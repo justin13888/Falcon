@@ -7,6 +7,7 @@ use axum::{
     response::{Html, IntoResponse},
     routing::{get, post},
 };
+use eyre::Result;
 use listenfd::ListenFd;
 use tokio::net::TcpListener;
 use tower_http::cors::CorsLayer;
@@ -86,7 +87,8 @@ async fn health_check() -> impl IntoResponse {
 }
 
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn main() -> Result<()> {
+    color_eyre::install()?;
     // Initialize tracing subscriber with envfilter
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
