@@ -4,17 +4,19 @@ Code for GraphQL API server written in Rust, Axum, and async-graphql.
 
 ## Development
 
-1. Run the server:
+- `cargo install cargo-watch systemfd`
+
+- Run the server:
 
    ```bash
-   cargo run
+   systemfd --no-pid -s http::3000 -- cargo watch -x run
    ```
 
-2. Open your browser and visit:
+- Open your browser and visit:
 
-   - Server health check: <http://localhost:3001/health>
-   - GraphQL Playground: <http://localhost:3001/playground>
-   - GraphQL endpoint: <http://localhost:3001/graphql>
+  - Server health check: <http://localhost:3001/health>
+  - GraphQL Playground: <http://localhost:3001/playground>
+  - GraphQL endpoint: <http://localhost:3001/graphql>
 
 ### API Endpoints
 

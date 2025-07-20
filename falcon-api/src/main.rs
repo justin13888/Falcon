@@ -7,6 +7,8 @@ use axum::{
     response::{Html, IntoResponse},
     routing::{get, post},
 };
+use listenfd::ListenFd;
+use tokio::net::TcpListener;
 use tower_http::cors::CorsLayer;
 
 // Define a simple GraphQL object
@@ -98,9 +100,20 @@ async fn main() -> anyhow::Result<()> {
         .layer(CorsLayer::permissive());
 
     // Start the server
-    let listener = tokio::net::TcpListener::bind("0.0.0.0:3001").await?;
-    println!("🚀 Falcon GraphQL Server running at http://localhost:3001");
-    println!("📊 GraphQL Playground available at http://localhost:3001/playground");
+    let mut listenfd = ListenFd::from_env();
+    let listener = match listenfd.take_tcp_listener(0).unwrap() {
+        // if we are given a tcp listener on listen fd 0, we use that one
+        Some(listener) => {
+            listener.set_nonblocking(true).unwrap();
+            TcpListener::from_std(listener).unwrap()
+        }
+        // otherwise fall back to local listening
+        None => TcpListener::bind("127.0.0.1:3000").await.unwrap(),
+    };
+
+    let addr = listener.local_addr()?;
+    println!("🚀 Falcon GraphQL Server running at http://{addr}");
+    println!("📊 GraphQL Playground available at http://{addr}/playground");
 
     axum::serve(listener, app).await?;
 
