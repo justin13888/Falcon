@@ -87,6 +87,11 @@ async fn health_check() -> impl IntoResponse {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    // Initialize tracing subscriber with envfilter
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .init();
+
     // Create GraphQL schema
     let schema = Schema::build(Query, EmptyMutation, EmptySubscription).finish();
 
