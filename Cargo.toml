@@ -1,5 +1,5 @@
 [workspace]
-members = ["falcon-api", "falcon-cv"]
+members = ["falcon-api", "falcon-cv", "falcon-stream"]
 resolver = "3"
 
 [workspace.dependencies]
