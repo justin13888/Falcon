@@ -1,0 +1,6 @@
+net.git-fetch-with-cli = true
+
+[env]
+LIBTORCH = { value = "./libtorch", relative = true }
+LD_LIBRARY_PATH = { value = "./libtorch/lib", relative = true }
+DYLD_LIBRARY_PATH = { value = "./libtorch/lib", relative = true }
