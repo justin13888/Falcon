@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-axum = { version = "0.8", features = ["tracing"] }
+axum = { version = "0.8", features = ["tracing", "http2", "macros"] }
 async-graphql = "7.0"
 async-graphql-axum = "7.0"
 tokio = { version = "1", features = ["full"] }
@@ -16,3 +16,13 @@ tracing = { version = "0.1.41", features = ["release_max_level_debug"] }
 tracing-subscriber = { version = "0.3.19", features = ["env-filter", "json"] }
 eyre = "0.6.12"
 color-eyre = "0.6.5"
+chrono = { version = "0.4.41", features = ["serde"] }
+uuid = { version = "1.17.0", features = ["v7"] }
+secrecy = { version = "0.10.3", features = ["serde"] }
+thiserror = "2.0.12"
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
