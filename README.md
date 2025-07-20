@@ -6,31 +6,6 @@ A modern, state-of-the-art, open surveillance system with a high-performance Gra
 
 We need something that feels modern, up-to-date and undisputedly robust. Home surveillance software is nothing new nor is the technology but Falcon is a solution that is built with proven technologies, fault-tolerance, and state-of-the-art features.
 
-## GraphQL API
-
-Falcon includes a high-performance GraphQL server built with Rust, Axum, and async-graphql.
-
-### Quick Start
-
-1. Run the server:
-
-   ```bash
-   cargo run
-   ```
-
-2. Open your browser and visit:
-
-   - Server health check: <http://localhost:3001/health>
-   - GraphQL Playground: <http://localhost:3001/playground>
-   - GraphQL endpoint: <http://localhost:3001/graphql>
-
-### API Endpoints
-
-- `GET /` - Health check endpoint
-- `GET /health` - Health check endpoint  
-- `POST /graphql` - GraphQL endpoint
-- `GET /playground` - GraphQL Playground interface
-
 ## Features
 
 - [ ] **99.99% uptime**: The server is designed to be highly available and fault-tolerant (assuming you have power and OS is working). If it started, it should stasy up. It has multiple fallback mechanisms, automatic recovery, and production-grade logging/monitoring.
@@ -67,13 +42,14 @@ The server could be built as a binary but we distribute it as a OCI container im
 - Install Rust toolchain via [rustup](https://rustup.rs/)
 - Install Bun via [bun.sh](https://bun.sh/)
 - Clone the repository
+- Install dependencies:
 
-```bash
-cargo build
+  ```bash
+  cargo check
+  bun install
+  ```
 
-bun install
-bun dev
-```
+- Refer to individual README for each component.
 
 ### Roadmap
 
