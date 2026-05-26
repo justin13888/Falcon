@@ -25,6 +25,7 @@ chrono = { workspace = true }
 uuid = { workspace = true }
 parking_lot = { workspace = true }
 opendal = { workspace = true }
+url = { workspace = true }
 chacha20poly1305 = { workspace = true }
 hkdf = { workspace = true }
 sha2 = { workspace = true }
@@ -40,6 +41,7 @@ tempfile = { workspace = true }
 mockall = { workspace = true }
 assert_matches = { workspace = true }
 proptest = { workspace = true }
+figment = { workspace = true, features = ["toml", "env", "test"] }
 falcon-core = { workspace = true, features = ["mocks"] }
 
 [lints]

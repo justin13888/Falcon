@@ -1469,6 +1469,7 @@ dependencies = [
  "chacha20poly1305",
  "chrono",
  "falcon-core",
+ "figment",
  "futures",
  "hex",
  "hkdf",
@@ -1485,6 +1486,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "url",
  "uuid",
  "zeroize",
 ]
