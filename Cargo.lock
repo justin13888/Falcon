@@ -1498,6 +1498,7 @@ version = "0.1.0"
 dependencies = [
  "arc-swap",
  "assert_matches",
+ "async-stream",
  "async-trait",
  "axum 0.8.9",
  "bytes",

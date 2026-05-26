@@ -34,6 +34,7 @@ arc-swap = { workspace = true }
 url = { workspace = true }
 retina = { workspace = true }
 h264-reader = { workspace = true }
+async-stream = "0.3"
 mockall = { workspace = true, optional = true }
 axum = { workspace = true }
 http = { workspace = true }

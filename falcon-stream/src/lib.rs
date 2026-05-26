@@ -1,2 +1,35 @@
-//! Falcon video streaming: RTSP/HTTP ingest, per-camera supervised pipeline,
-//! fMP4 recorder, retention sweeper, and Low-Latency HLS server.
+//! Falcon video streaming: RTSP / synthetic ingest, per-camera supervised
+//! pipeline, fMP4 recorder, retention sweeper, and (Phase 5) Low-Latency
+//! HLS server.
+
+pub mod error;
+pub mod frame;
+pub mod ingest;
+pub mod keyframe;
+pub mod motion;
+pub mod muxer;
+pub mod pipeline;
+pub mod recorder;
+pub mod retention;
+pub mod supervisor;
+
+#[cfg(test)]
+mod test_helpers;
+
+pub use error::StreamError;
+pub use frame::{AudioCodec, FrameKind, MediaFrame, StreamParameters, VideoCodec};
+pub use ingest::{CameraIngest, FrameStream, SyntheticCameraIngest};
+pub use keyframe::{KeyframeBroadcaster, KeyframeNotice, KeyframeStream};
+pub use motion::{AlwaysRecord, MotionDecision, MotionGate, PayloadDeltaGate};
+pub use muxer::{ConcatSegmentMuxer, SegmentMuxer};
+pub use pipeline::tee_keyframes;
+pub use recorder::{Recorder, RecorderConfig};
+pub use retention::{RetentionConfig, RetentionSweeper};
+pub use supervisor::{BackoffConfig, CameraSupervisor, SupervisorConfig};
+
+#[cfg(any(test, feature = "mocks"))]
+pub use ingest::MockCameraIngest;
+#[cfg(any(test, feature = "mocks"))]
+pub use motion::MockMotionGate;
+#[cfg(any(test, feature = "mocks"))]
+pub use muxer::MockSegmentMuxer;
