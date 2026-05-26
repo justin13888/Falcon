@@ -1,0 +1,43 @@
+//! Error types for the `falcon-db` crate.
+
+/// Errors raised by database operations.
+#[derive(Debug, thiserror::Error)]
+pub enum DbError {
+    #[error("database connection failed: {0}")]
+    Connect(#[source] sqlx::Error),
+
+    #[error("migration failed: {0}")]
+    Migrate(#[source] sqlx::migrate::MigrateError),
+
+    #[error("not found: {entity} {id}")]
+    NotFound { entity: &'static str, id: String },
+
+    #[error("conflict: {entity} {key:?} already exists")]
+    Conflict { entity: &'static str, key: String },
+
+    #[error("invalid row for {entity}: {source}")]
+    InvalidRow {
+        entity: &'static str,
+        #[source]
+        source: anyhow::Error,
+    },
+
+    #[error("sqlx error: {0}")]
+    Sqlx(#[from] sqlx::Error),
+}
+
+impl DbError {
+    /// Classify a generic `sqlx::Error` into `Conflict` if it's a unique
+    /// constraint violation, or pass through.
+    pub fn from_sqlx(entity: &'static str, key: impl Into<String>, err: sqlx::Error) -> Self {
+        if let sqlx::Error::Database(ref db) = err {
+            if db.is_unique_violation() {
+                return Self::Conflict {
+                    entity,
+                    key: key.into(),
+                };
+            }
+        }
+        Self::Sqlx(err)
+    }
+}

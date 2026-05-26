@@ -1,0 +1,143 @@
+//! System events — operational messages emitted by long-running tasks.
+
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use falcon_core::EventId;
+use sqlx::Row;
+use tracing::instrument;
+use uuid::Uuid;
+
+use crate::error::DbError;
+use crate::pool::Pool;
+use crate::types::{SystemEventRow, SystemEventSeverity};
+
+#[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
+#[async_trait]
+pub trait SystemEventRepo: Send + Sync + 'static {
+    async fn record(&self, event: &SystemEventRow) -> Result<(), DbError>;
+    async fn list(
+        &self,
+        since: Option<DateTime<Utc>>,
+        component: Option<String>,
+        limit: u32,
+    ) -> Result<Vec<SystemEventRow>, DbError>;
+}
+
+#[derive(Debug, Clone)]
+pub struct SqlxSystemEventRepo {
+    pool: Pool,
+}
+
+impl SqlxSystemEventRepo {
+    #[must_use]
+    pub fn new(pool: Pool) -> Self {
+        Self { pool }
+    }
+}
+
+#[async_trait]
+impl SystemEventRepo for SqlxSystemEventRepo {
+    #[instrument(skip(self, event), fields(event_id = %event.id, component = %event.component, severity = event.severity.as_str()))]
+    async fn record(&self, event: &SystemEventRow) -> Result<(), DbError> {
+        let details = event
+            .details
+            .as_ref()
+            .map(|v| {
+                serde_json::to_string(v).map_err(|e| DbError::InvalidRow {
+                    entity: "system_event",
+                    source: anyhow::anyhow!("failed to serialize details: {e}"),
+                })
+            })
+            .transpose()?;
+        sqlx::query(
+            "INSERT INTO system_events
+             (id, occurred_at, component, severity, message, details_json)
+             VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(event.id.to_string())
+        .bind(event.occurred_at)
+        .bind(&event.component)
+        .bind(event.severity.as_str())
+        .bind(&event.message)
+        .bind(details)
+        .execute(self.pool.inner())
+        .await?;
+        Ok(())
+    }
+
+    #[instrument(skip(self))]
+    async fn list(
+        &self,
+        since: Option<DateTime<Utc>>,
+        component: Option<String>,
+        limit: u32,
+    ) -> Result<Vec<SystemEventRow>, DbError> {
+        let mut q = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+            "SELECT id, occurred_at, component, severity, message, details_json FROM system_events WHERE 1=1",
+        );
+        if let Some(since) = since {
+            q.push(" AND occurred_at >= ").push_bind(since);
+        }
+        if let Some(component) = component {
+            q.push(" AND component = ").push_bind(component);
+        }
+        q.push(" ORDER BY occurred_at DESC LIMIT ").push_bind(limit);
+        let rows = q.build().fetch_all(self.pool.inner()).await?;
+        rows.into_iter().map(row_to_event).collect()
+    }
+}
+
+fn row_to_event(row: sqlx::sqlite::SqliteRow) -> Result<SystemEventRow, DbError> {
+    let id_str: String = row.try_get("id")?;
+    let sev_str: String = row.try_get("severity")?;
+    let id = Uuid::parse_str(&id_str).map_err(|e| DbError::InvalidRow {
+        entity: "system_event",
+        source: anyhow::anyhow!("invalid id {id_str:?}: {e}"),
+    })?;
+    let severity = SystemEventSeverity::parse(&sev_str).ok_or_else(|| DbError::InvalidRow {
+        entity: "system_event",
+        source: anyhow::anyhow!("invalid severity {sev_str:?}"),
+    })?;
+    let details_str: Option<String> = row.try_get("details_json")?;
+    let details = details_str
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(|e| DbError::InvalidRow {
+            entity: "system_event",
+            source: anyhow::anyhow!("invalid details_json: {e}"),
+        })?;
+    Ok(SystemEventRow {
+        id: EventId::from_uuid(id),
+        occurred_at: row.try_get("occurred_at")?,
+        component: row.try_get("component")?,
+        severity,
+        message: row.try_get("message")?,
+        details,
+    })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn record_and_list() {
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let repo = SqlxSystemEventRepo::new(pool);
+        let evt = SystemEventRow {
+            id: EventId::new(),
+            occurred_at: Utc::now(),
+            component: "camera-supervisor".into(),
+            severity: SystemEventSeverity::Warn,
+            message: "camera dropped frames".into(),
+            details: Some(serde_json::json!({"dropped": 17})),
+        };
+        repo.record(&evt).await.unwrap();
+        let list = repo.list(None, None, 10).await.unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].severity, SystemEventSeverity::Warn);
+        assert_eq!(list[0].details, Some(serde_json::json!({"dropped": 17})));
+    }
+}

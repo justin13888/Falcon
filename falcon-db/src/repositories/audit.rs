@@ -1,0 +1,144 @@
+//! Append-only audit log.
+
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use falcon_core::EventId;
+use sqlx::Row;
+use tracing::instrument;
+use uuid::Uuid;
+
+use crate::error::DbError;
+use crate::pool::Pool;
+use crate::types::AuditLogEntry;
+
+#[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
+#[async_trait]
+pub trait AuditRepo: Send + Sync + 'static {
+    async fn record(&self, entry: &AuditLogEntry) -> Result<(), DbError>;
+    async fn list(
+        &self,
+        since: Option<DateTime<Utc>>,
+        resource: Option<String>,
+        limit: u32,
+    ) -> Result<Vec<AuditLogEntry>, DbError>;
+}
+
+#[derive(Debug, Clone)]
+pub struct SqlxAuditRepo {
+    pool: Pool,
+}
+
+impl SqlxAuditRepo {
+    #[must_use]
+    pub fn new(pool: Pool) -> Self {
+        Self { pool }
+    }
+}
+
+#[async_trait]
+impl AuditRepo for SqlxAuditRepo {
+    #[instrument(skip(self, entry), fields(action = %entry.action, resource = %entry.resource))]
+    async fn record(&self, entry: &AuditLogEntry) -> Result<(), DbError> {
+        let details = entry
+            .details
+            .as_ref()
+            .map(|v| {
+                serde_json::to_string(v).map_err(|e| DbError::InvalidRow {
+                    entity: "audit_log",
+                    source: anyhow::anyhow!("failed to serialize details: {e}"),
+                })
+            })
+            .transpose()?;
+        sqlx::query(
+            "INSERT INTO audit_log
+             (id, occurred_at, actor, action, resource, resource_id, details_json)
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(entry.id.to_string())
+        .bind(entry.occurred_at)
+        .bind(&entry.actor)
+        .bind(&entry.action)
+        .bind(&entry.resource)
+        .bind(entry.resource_id.as_deref())
+        .bind(details)
+        .execute(self.pool.inner())
+        .await?;
+        Ok(())
+    }
+
+    #[instrument(skip(self))]
+    async fn list(
+        &self,
+        since: Option<DateTime<Utc>>,
+        resource: Option<String>,
+        limit: u32,
+    ) -> Result<Vec<AuditLogEntry>, DbError> {
+        let mut q = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+            "SELECT id, occurred_at, actor, action, resource, resource_id, details_json
+             FROM audit_log WHERE 1=1",
+        );
+        if let Some(since) = since {
+            q.push(" AND occurred_at >= ").push_bind(since);
+        }
+        if let Some(resource) = resource {
+            q.push(" AND resource = ").push_bind(resource);
+        }
+        q.push(" ORDER BY occurred_at DESC LIMIT ").push_bind(limit);
+        let rows = q.build().fetch_all(self.pool.inner()).await?;
+        rows.into_iter().map(row_to_entry).collect()
+    }
+}
+
+fn row_to_entry(row: sqlx::sqlite::SqliteRow) -> Result<AuditLogEntry, DbError> {
+    let id_str: String = row.try_get("id")?;
+    let id = Uuid::parse_str(&id_str).map_err(|e| DbError::InvalidRow {
+        entity: "audit_log",
+        source: anyhow::anyhow!("invalid id {id_str:?}: {e}"),
+    })?;
+    let details_str: Option<String> = row.try_get("details_json")?;
+    let details = details_str
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(|e| DbError::InvalidRow {
+            entity: "audit_log",
+            source: anyhow::anyhow!("invalid details_json: {e}"),
+        })?;
+    Ok(AuditLogEntry {
+        id: EventId::from_uuid(id),
+        occurred_at: row.try_get("occurred_at")?,
+        actor: row.try_get("actor")?,
+        action: row.try_get("action")?,
+        resource: row.try_get("resource")?,
+        resource_id: row.try_get("resource_id")?,
+        details,
+    })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn record_and_list() {
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let repo = SqlxAuditRepo::new(pool);
+        let e = AuditLogEntry {
+            id: EventId::new(),
+            occurred_at: Utc::now(),
+            actor: "user:abc".into(),
+            action: "camera.create".into(),
+            resource: "camera".into(),
+            resource_id: Some("cam-1".into()),
+            details: Some(serde_json::json!({"name": "front"})),
+        };
+        repo.record(&e).await.unwrap();
+        let list = repo
+            .list(None, Some("camera".into()), 10)
+            .await
+            .unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].action, "camera.create");
+    }
+}

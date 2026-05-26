@@ -1,0 +1,428 @@
+//! Face identities, enrollments, and match events.
+
+use async_trait::async_trait;
+use chrono::Utc;
+use falcon_core::{CameraId, EventId, FaceEnrollmentId, FaceIdentityId};
+use sqlx::Row;
+use tracing::instrument;
+use uuid::Uuid;
+
+use crate::error::DbError;
+use crate::pool::Pool;
+use crate::types::{
+    FaceEnrollment, FaceIdentity, FaceMatchRow, decode_embedding, encode_embedding,
+};
+
+#[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
+#[async_trait]
+pub trait FaceRepo: Send + Sync + 'static {
+    // Identities
+    async fn create_identity(&self, identity: &FaceIdentity) -> Result<(), DbError>;
+    async fn rename_identity(
+        &self,
+        id: FaceIdentityId,
+        name: String,
+        description: Option<String>,
+    ) -> Result<(), DbError>;
+    async fn delete_identity(&self, id: FaceIdentityId) -> Result<(), DbError>;
+    async fn get_identity(&self, id: FaceIdentityId) -> Result<Option<FaceIdentity>, DbError>;
+    async fn list_identities(&self) -> Result<Vec<FaceIdentity>, DbError>;
+
+    // Enrollments
+    async fn add_enrollment(&self, enrollment: &FaceEnrollment) -> Result<(), DbError>;
+    async fn delete_enrollment(&self, id: FaceEnrollmentId) -> Result<(), DbError>;
+    async fn list_enrollments(&self) -> Result<Vec<FaceEnrollment>, DbError>;
+    async fn list_enrollments_for_identity(
+        &self,
+        id: FaceIdentityId,
+    ) -> Result<Vec<FaceEnrollment>, DbError>;
+
+    // Match events
+    async fn record_match(&self, m: &FaceMatchRow) -> Result<(), DbError>;
+    async fn list_matches_for_camera(
+        &self,
+        camera_id: CameraId,
+        limit: u32,
+    ) -> Result<Vec<FaceMatchRow>, DbError>;
+    async fn list_matches_for_identity(
+        &self,
+        identity_id: FaceIdentityId,
+        limit: u32,
+    ) -> Result<Vec<FaceMatchRow>, DbError>;
+}
+
+#[derive(Debug, Clone)]
+pub struct SqlxFaceRepo {
+    pool: Pool,
+}
+
+impl SqlxFaceRepo {
+    #[must_use]
+    pub fn new(pool: Pool) -> Self {
+        Self { pool }
+    }
+}
+
+#[async_trait]
+impl FaceRepo for SqlxFaceRepo {
+    #[instrument(skip(self), fields(identity_id = %identity.id))]
+    async fn create_identity(&self, identity: &FaceIdentity) -> Result<(), DbError> {
+        sqlx::query(
+            "INSERT INTO face_identities (id, name, description, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(identity.id.to_string())
+        .bind(&identity.name)
+        .bind(identity.description.as_deref())
+        .bind(identity.created_at)
+        .bind(identity.updated_at)
+        .execute(self.pool.inner())
+        .await
+        .map_err(|e| DbError::from_sqlx("face_identity", identity.name.clone(), e))?;
+        Ok(())
+    }
+
+    #[instrument(skip(self), fields(identity_id = %id))]
+    async fn rename_identity(
+        &self,
+        id: FaceIdentityId,
+        name: String,
+        description: Option<String>,
+    ) -> Result<(), DbError> {
+        let res = sqlx::query(
+            "UPDATE face_identities SET name = ?, description = ?, updated_at = ? WHERE id = ?",
+        )
+        .bind(&name)
+        .bind(description.as_deref())
+        .bind(Utc::now())
+        .bind(id.to_string())
+        .execute(self.pool.inner())
+        .await
+        .map_err(|e| DbError::from_sqlx("face_identity", name.clone(), e))?;
+        if res.rows_affected() == 0 {
+            return Err(DbError::NotFound {
+                entity: "face_identity",
+                id: id.to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    #[instrument(skip(self), fields(identity_id = %id))]
+    async fn delete_identity(&self, id: FaceIdentityId) -> Result<(), DbError> {
+        sqlx::query("DELETE FROM face_identities WHERE id = ?")
+            .bind(id.to_string())
+            .execute(self.pool.inner())
+            .await?;
+        Ok(())
+    }
+
+    #[instrument(skip(self), fields(identity_id = %id))]
+    async fn get_identity(&self, id: FaceIdentityId) -> Result<Option<FaceIdentity>, DbError> {
+        let row = sqlx::query(
+            "SELECT id, name, description, created_at, updated_at FROM face_identities
+             WHERE id = ?",
+        )
+        .bind(id.to_string())
+        .fetch_optional(self.pool.inner())
+        .await?;
+        row.map(row_to_identity).transpose()
+    }
+
+    #[instrument(skip(self))]
+    async fn list_identities(&self) -> Result<Vec<FaceIdentity>, DbError> {
+        let rows = sqlx::query(
+            "SELECT id, name, description, created_at, updated_at FROM face_identities
+             ORDER BY name ASC",
+        )
+        .fetch_all(self.pool.inner())
+        .await?;
+        rows.into_iter().map(row_to_identity).collect()
+    }
+
+    #[instrument(skip(self, enrollment), fields(enrollment_id = %enrollment.id, identity_id = %enrollment.identity_id))]
+    async fn add_enrollment(&self, enrollment: &FaceEnrollment) -> Result<(), DbError> {
+        let blob = encode_embedding(&enrollment.embedding);
+        sqlx::query(
+            "INSERT INTO face_enrollments (id, identity_id, embedding, source_storage_key, created_at)
+             VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(enrollment.id.to_string())
+        .bind(enrollment.identity_id.to_string())
+        .bind(blob)
+        .bind(enrollment.source_storage_key.as_deref())
+        .bind(enrollment.created_at)
+        .execute(self.pool.inner())
+        .await?;
+        Ok(())
+    }
+
+    #[instrument(skip(self), fields(enrollment_id = %id))]
+    async fn delete_enrollment(&self, id: FaceEnrollmentId) -> Result<(), DbError> {
+        sqlx::query("DELETE FROM face_enrollments WHERE id = ?")
+            .bind(id.to_string())
+            .execute(self.pool.inner())
+            .await?;
+        Ok(())
+    }
+
+    #[instrument(skip(self))]
+    async fn list_enrollments(&self) -> Result<Vec<FaceEnrollment>, DbError> {
+        let rows = sqlx::query(
+            "SELECT id, identity_id, embedding, source_storage_key, created_at
+             FROM face_enrollments ORDER BY created_at ASC",
+        )
+        .fetch_all(self.pool.inner())
+        .await?;
+        rows.into_iter().map(row_to_enrollment).collect()
+    }
+
+    #[instrument(skip(self), fields(identity_id = %id))]
+    async fn list_enrollments_for_identity(
+        &self,
+        id: FaceIdentityId,
+    ) -> Result<Vec<FaceEnrollment>, DbError> {
+        let rows = sqlx::query(
+            "SELECT id, identity_id, embedding, source_storage_key, created_at
+             FROM face_enrollments WHERE identity_id = ? ORDER BY created_at ASC",
+        )
+        .bind(id.to_string())
+        .fetch_all(self.pool.inner())
+        .await?;
+        rows.into_iter().map(row_to_enrollment).collect()
+    }
+
+    #[instrument(skip(self, m), fields(match_id = %m.id))]
+    async fn record_match(&self, m: &FaceMatchRow) -> Result<(), DbError> {
+        sqlx::query(
+            "INSERT INTO face_matches
+             (id, camera_id, identity_id, enrollment_id, occurred_at, similarity,
+              bbox_xmin, bbox_ymin, bbox_xmax, bbox_ymax, acknowledged_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(m.id.to_string())
+        .bind(m.camera_id.to_string())
+        .bind(m.identity_id.to_string())
+        .bind(m.enrollment_id.to_string())
+        .bind(m.occurred_at)
+        .bind(m.similarity)
+        .bind(m.bbox[0])
+        .bind(m.bbox[1])
+        .bind(m.bbox[2])
+        .bind(m.bbox[3])
+        .bind(m.acknowledged_at)
+        .execute(self.pool.inner())
+        .await?;
+        Ok(())
+    }
+
+    #[instrument(skip(self), fields(camera_id = %camera_id, limit))]
+    async fn list_matches_for_camera(
+        &self,
+        camera_id: CameraId,
+        limit: u32,
+    ) -> Result<Vec<FaceMatchRow>, DbError> {
+        let rows = sqlx::query(
+            "SELECT id, camera_id, identity_id, enrollment_id, occurred_at, similarity,
+                    bbox_xmin, bbox_ymin, bbox_xmax, bbox_ymax, acknowledged_at
+             FROM face_matches WHERE camera_id = ? ORDER BY occurred_at DESC LIMIT ?",
+        )
+        .bind(camera_id.to_string())
+        .bind(limit)
+        .fetch_all(self.pool.inner())
+        .await?;
+        rows.into_iter().map(row_to_match).collect()
+    }
+
+    #[instrument(skip(self), fields(identity_id = %identity_id, limit))]
+    async fn list_matches_for_identity(
+        &self,
+        identity_id: FaceIdentityId,
+        limit: u32,
+    ) -> Result<Vec<FaceMatchRow>, DbError> {
+        let rows = sqlx::query(
+            "SELECT id, camera_id, identity_id, enrollment_id, occurred_at, similarity,
+                    bbox_xmin, bbox_ymin, bbox_xmax, bbox_ymax, acknowledged_at
+             FROM face_matches WHERE identity_id = ? ORDER BY occurred_at DESC LIMIT ?",
+        )
+        .bind(identity_id.to_string())
+        .bind(limit)
+        .fetch_all(self.pool.inner())
+        .await?;
+        rows.into_iter().map(row_to_match).collect()
+    }
+}
+
+fn row_to_identity(row: sqlx::sqlite::SqliteRow) -> Result<FaceIdentity, DbError> {
+    let id_str: String = row.try_get("id")?;
+    let id = Uuid::parse_str(&id_str).map_err(|e| DbError::InvalidRow {
+        entity: "face_identity",
+        source: anyhow::anyhow!("invalid id {id_str:?}: {e}"),
+    })?;
+    Ok(FaceIdentity {
+        id: FaceIdentityId::from_uuid(id),
+        name: row.try_get("name")?,
+        description: row.try_get("description")?,
+        created_at: row.try_get("created_at")?,
+        updated_at: row.try_get("updated_at")?,
+    })
+}
+
+fn row_to_enrollment(row: sqlx::sqlite::SqliteRow) -> Result<FaceEnrollment, DbError> {
+    let id_str: String = row.try_get("id")?;
+    let iid_str: String = row.try_get("identity_id")?;
+    let blob: Vec<u8> = row.try_get("embedding")?;
+    let id = Uuid::parse_str(&id_str).map_err(|e| DbError::InvalidRow {
+        entity: "face_enrollment",
+        source: anyhow::anyhow!("invalid id {id_str:?}: {e}"),
+    })?;
+    let iid = Uuid::parse_str(&iid_str).map_err(|e| DbError::InvalidRow {
+        entity: "face_enrollment",
+        source: anyhow::anyhow!("invalid identity_id {iid_str:?}: {e}"),
+    })?;
+    let embedding = decode_embedding(&blob).map_err(|e| DbError::InvalidRow {
+        entity: "face_enrollment",
+        source: anyhow::anyhow!("invalid embedding blob: {e}"),
+    })?;
+    Ok(FaceEnrollment {
+        id: FaceEnrollmentId::from_uuid(id),
+        identity_id: FaceIdentityId::from_uuid(iid),
+        embedding,
+        source_storage_key: row.try_get("source_storage_key")?,
+        created_at: row.try_get("created_at")?,
+    })
+}
+
+fn row_to_match(row: sqlx::sqlite::SqliteRow) -> Result<FaceMatchRow, DbError> {
+    let id_str: String = row.try_get("id")?;
+    let cid_str: String = row.try_get("camera_id")?;
+    let iid_str: String = row.try_get("identity_id")?;
+    let eid_str: String = row.try_get("enrollment_id")?;
+    let id = Uuid::parse_str(&id_str).map_err(|e| DbError::InvalidRow {
+        entity: "face_match",
+        source: anyhow::anyhow!("invalid id {id_str:?}: {e}"),
+    })?;
+    let cid = Uuid::parse_str(&cid_str).map_err(|e| DbError::InvalidRow {
+        entity: "face_match",
+        source: anyhow::anyhow!("invalid camera_id {cid_str:?}: {e}"),
+    })?;
+    let iid = Uuid::parse_str(&iid_str).map_err(|e| DbError::InvalidRow {
+        entity: "face_match",
+        source: anyhow::anyhow!("invalid identity_id {iid_str:?}: {e}"),
+    })?;
+    let eid = Uuid::parse_str(&eid_str).map_err(|e| DbError::InvalidRow {
+        entity: "face_match",
+        source: anyhow::anyhow!("invalid enrollment_id {eid_str:?}: {e}"),
+    })?;
+    Ok(FaceMatchRow {
+        id: EventId::from_uuid(id),
+        camera_id: CameraId::from_uuid(cid),
+        identity_id: FaceIdentityId::from_uuid(iid),
+        enrollment_id: FaceEnrollmentId::from_uuid(eid),
+        occurred_at: row.try_get("occurred_at")?,
+        similarity: row.try_get("similarity")?,
+        bbox: [
+            row.try_get("bbox_xmin")?,
+            row.try_get("bbox_ymin")?,
+            row.try_get("bbox_xmax")?,
+            row.try_get("bbox_ymax")?,
+        ],
+        acknowledged_at: row.try_get("acknowledged_at")?,
+    })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+
+    fn make_identity(name: &str) -> FaceIdentity {
+        let now = Utc::now();
+        FaceIdentity {
+            id: FaceIdentityId::new(),
+            name: name.into(),
+            description: None,
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    fn make_enrollment(iid: FaceIdentityId) -> FaceEnrollment {
+        FaceEnrollment {
+            id: FaceEnrollmentId::new(),
+            identity_id: iid,
+            embedding: (0..512).map(|i| i as f32 * 0.001).collect(),
+            source_storage_key: None,
+            created_at: Utc::now(),
+        }
+    }
+
+    fn make_match(cid: CameraId, iid: FaceIdentityId, eid: FaceEnrollmentId) -> FaceMatchRow {
+        FaceMatchRow {
+            id: EventId::new(),
+            camera_id: cid,
+            identity_id: iid,
+            enrollment_id: eid,
+            occurred_at: Utc::now(),
+            similarity: 0.8,
+            bbox: [0.0, 0.0, 1.0, 1.0],
+            acknowledged_at: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn identity_crud() {
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let repo = SqlxFaceRepo::new(pool);
+        let alice = make_identity("Alice");
+        repo.create_identity(&alice).await.unwrap();
+        assert_eq!(repo.list_identities().await.unwrap().len(), 1);
+        repo.rename_identity(alice.id, "Alice Smith".into(), Some("desc".into()))
+            .await
+            .unwrap();
+        let got = repo.get_identity(alice.id).await.unwrap().unwrap();
+        assert_eq!(got.name, "Alice Smith");
+        assert_eq!(got.description.as_deref(), Some("desc"));
+        repo.delete_identity(alice.id).await.unwrap();
+        assert!(repo.list_identities().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn duplicate_name_is_a_conflict() {
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let repo = SqlxFaceRepo::new(pool);
+        let a = make_identity("Bob");
+        let b = make_identity("Bob");
+        repo.create_identity(&a).await.unwrap();
+        let err = repo.create_identity(&b).await.unwrap_err();
+        assert!(matches!(err, DbError::Conflict { .. }));
+    }
+
+    #[tokio::test]
+    async fn enrollments_round_trip_embedding() {
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let repo = SqlxFaceRepo::new(pool);
+        let id = make_identity("Carol");
+        repo.create_identity(&id).await.unwrap();
+        let enr = make_enrollment(id.id);
+        repo.add_enrollment(&enr).await.unwrap();
+        let list = repo.list_enrollments_for_identity(id.id).await.unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].embedding, enr.embedding);
+    }
+
+    #[tokio::test]
+    async fn matches_round_trip() {
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let repo = SqlxFaceRepo::new(pool);
+        let id = make_identity("Dave");
+        repo.create_identity(&id).await.unwrap();
+        let enr = make_enrollment(id.id);
+        repo.add_enrollment(&enr).await.unwrap();
+        let cid = CameraId::new();
+        let m = make_match(cid, id.id, enr.id);
+        repo.record_match(&m).await.unwrap();
+        assert_eq!(repo.list_matches_for_camera(cid, 10).await.unwrap().len(), 1);
+        assert_eq!(repo.list_matches_for_identity(id.id, 10).await.unwrap().len(), 1);
+    }
+}

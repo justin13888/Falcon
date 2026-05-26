@@ -1,0 +1,256 @@
+//! Domain types stored in the database.
+//!
+//! Each struct mirrors a single table row in shape but uses the typed IDs
+//! from [`falcon_core`] so callers can't, e.g., pass a `RecordingId` where
+//! a `SegmentId` is expected.
+
+use chrono::{DateTime, Utc};
+use falcon_core::{
+    CameraId, EventId, FaceEnrollmentId, FaceIdentityId, RecordingId, SegmentId,
+};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Camera {
+    pub id: CameraId,
+    pub name: String,
+    pub url: String,
+    pub transport: String,
+    pub state: CameraDbState,
+    pub state_detail: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CameraDbState {
+    Disabled,
+    Connecting,
+    Healthy,
+    Degraded,
+    Unhealthy,
+}
+
+impl CameraDbState {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Disabled => "disabled",
+            Self::Connecting => "connecting",
+            Self::Healthy => "healthy",
+            Self::Degraded => "degraded",
+            Self::Unhealthy => "unhealthy",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "disabled" => Self::Disabled,
+            "connecting" => Self::Connecting,
+            "healthy" => Self::Healthy,
+            "degraded" => Self::Degraded,
+            "unhealthy" => Self::Unhealthy,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Recording {
+    pub id: RecordingId,
+    pub camera_id: CameraId,
+    pub started_at: DateTime<Utc>,
+    pub ended_at: Option<DateTime<Utc>>,
+    pub status: RecordingStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordingStatus {
+    Active,
+    Completed,
+    Failed,
+}
+
+impl RecordingStatus {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "active" => Self::Active,
+            "completed" => Self::Completed,
+            "failed" => Self::Failed,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Segment {
+    pub id: SegmentId,
+    pub recording_id: RecordingId,
+    pub camera_id: CameraId,
+    pub sequence: u64,
+    pub started_at: DateTime<Utc>,
+    pub duration_seconds: f64,
+    pub size_bytes: u64,
+    pub storage_key: String,
+    pub content_type: String,
+    pub is_keyframe_aligned: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DetectionEventRow {
+    pub id: EventId,
+    pub camera_id: CameraId,
+    pub recording_id: Option<RecordingId>,
+    pub segment_id: Option<SegmentId>,
+    pub occurred_at: DateTime<Utc>,
+    pub label: String,
+    pub confidence: f32,
+    pub bbox: [f32; 4],
+    pub acknowledged_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FaceIdentity {
+    pub id: FaceIdentityId,
+    pub name: String,
+    pub description: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FaceEnrollment {
+    pub id: FaceEnrollmentId,
+    pub identity_id: FaceIdentityId,
+    /// Length 512 (f32 little-endian on disk, owned `Vec<f32>` in memory).
+    pub embedding: Vec<f32>,
+    pub source_storage_key: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FaceMatchRow {
+    pub id: EventId,
+    pub camera_id: CameraId,
+    pub identity_id: FaceIdentityId,
+    pub enrollment_id: FaceEnrollmentId,
+    pub occurred_at: DateTime<Utc>,
+    pub similarity: f32,
+    pub bbox: [f32; 4],
+    pub acknowledged_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SystemEventRow {
+    pub id: EventId,
+    pub occurred_at: DateTime<Utc>,
+    pub component: String,
+    pub severity: SystemEventSeverity,
+    pub message: String,
+    pub details: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SystemEventSeverity {
+    Info,
+    Warn,
+    Error,
+}
+
+impl SystemEventSeverity {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Info => "info",
+            Self::Warn => "warn",
+            Self::Error => "error",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "info" => Self::Info,
+            "warn" => Self::Warn,
+            "error" => Self::Error,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AuditLogEntry {
+    pub id: EventId,
+    pub occurred_at: DateTime<Utc>,
+    pub actor: String,
+    pub action: String,
+    pub resource: String,
+    pub resource_id: Option<String>,
+    pub details: Option<serde_json::Value>,
+}
+
+/// Encode an f32 embedding as little-endian bytes for BLOB storage.
+#[must_use]
+pub fn encode_embedding(embedding: &[f32]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(embedding.len() * 4);
+    for v in embedding {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out
+}
+
+/// Decode an f32 embedding from little-endian BLOB bytes. Rejects inputs
+/// that aren't a multiple of 4 bytes.
+pub fn decode_embedding(bytes: &[u8]) -> Result<Vec<f32>, &'static str> {
+    if bytes.len() % 4 != 0 {
+        return Err("embedding blob must be a multiple of 4 bytes");
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 4);
+    for chunk in bytes.chunks_exact(4) {
+        // chunks_exact yields exact 4-byte slices, so try_into never fails.
+        let arr: [u8; 4] = chunk
+            .try_into()
+            .map_err(|_| "chunks_exact produced wrong length")?;
+        out.push(f32::from_le_bytes(arr));
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedding_round_trips() {
+        let v: Vec<f32> = (0..512).map(|i| (i as f32) * 0.001).collect();
+        let bytes = encode_embedding(&v);
+        assert_eq!(bytes.len(), 2048);
+        let back = decode_embedding(&bytes).unwrap();
+        assert_eq!(back, v);
+    }
+
+    #[test]
+    fn embedding_rejects_odd_length() {
+        assert!(decode_embedding(&[1, 2, 3]).is_err());
+    }
+
+    #[test]
+    fn camera_state_round_trip() {
+        for s in [
+            CameraDbState::Disabled,
+            CameraDbState::Healthy,
+            CameraDbState::Unhealthy,
+        ] {
+            assert_eq!(CameraDbState::parse(s.as_str()), Some(s));
+        }
+    }
+}

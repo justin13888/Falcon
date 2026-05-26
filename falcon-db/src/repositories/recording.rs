@@ -1,0 +1,230 @@
+//! Recordings: per-camera session boundaries.
+
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use falcon_core::{CameraId, RecordingId};
+use sqlx::Row;
+use tracing::instrument;
+use uuid::Uuid;
+
+use crate::error::DbError;
+use crate::pool::Pool;
+use crate::types::{Recording, RecordingStatus};
+
+#[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
+#[async_trait]
+pub trait RecordingRepo: Send + Sync + 'static {
+    async fn start(&self, camera_id: CameraId, started_at: DateTime<Utc>) -> Result<Recording, DbError>;
+    async fn end(
+        &self,
+        id: RecordingId,
+        ended_at: DateTime<Utc>,
+        status: RecordingStatus,
+    ) -> Result<(), DbError>;
+    async fn get(&self, id: RecordingId) -> Result<Option<Recording>, DbError>;
+    async fn list_for_camera(
+        &self,
+        camera_id: CameraId,
+        limit: u32,
+        offset: u32,
+    ) -> Result<Vec<Recording>, DbError>;
+    async fn list_active(&self) -> Result<Vec<Recording>, DbError>;
+}
+
+#[derive(Debug, Clone)]
+pub struct SqlxRecordingRepo {
+    pool: Pool,
+}
+
+impl SqlxRecordingRepo {
+    #[must_use]
+    pub fn new(pool: Pool) -> Self {
+        Self { pool }
+    }
+}
+
+#[async_trait]
+impl RecordingRepo for SqlxRecordingRepo {
+    #[instrument(skip(self), fields(camera_id = %camera_id))]
+    async fn start(
+        &self,
+        camera_id: CameraId,
+        started_at: DateTime<Utc>,
+    ) -> Result<Recording, DbError> {
+        let id = RecordingId::new();
+        sqlx::query(
+            "INSERT INTO recordings (id, camera_id, started_at, status) VALUES (?, ?, ?, ?)",
+        )
+        .bind(id.to_string())
+        .bind(camera_id.to_string())
+        .bind(started_at)
+        .bind(RecordingStatus::Active.as_str())
+        .execute(self.pool.inner())
+        .await?;
+        Ok(Recording {
+            id,
+            camera_id,
+            started_at,
+            ended_at: None,
+            status: RecordingStatus::Active,
+        })
+    }
+
+    #[instrument(skip(self), fields(recording_id = %id))]
+    async fn end(
+        &self,
+        id: RecordingId,
+        ended_at: DateTime<Utc>,
+        status: RecordingStatus,
+    ) -> Result<(), DbError> {
+        let res = sqlx::query(
+            "UPDATE recordings SET ended_at = ?, status = ? WHERE id = ?",
+        )
+        .bind(ended_at)
+        .bind(status.as_str())
+        .bind(id.to_string())
+        .execute(self.pool.inner())
+        .await?;
+        if res.rows_affected() == 0 {
+            return Err(DbError::NotFound {
+                entity: "recording",
+                id: id.to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    #[instrument(skip(self), fields(recording_id = %id))]
+    async fn get(&self, id: RecordingId) -> Result<Option<Recording>, DbError> {
+        let row = sqlx::query(
+            "SELECT id, camera_id, started_at, ended_at, status FROM recordings WHERE id = ?",
+        )
+        .bind(id.to_string())
+        .fetch_optional(self.pool.inner())
+        .await?;
+        row.map(row_to_recording).transpose()
+    }
+
+    #[instrument(skip(self), fields(camera_id = %camera_id, limit, offset))]
+    async fn list_for_camera(
+        &self,
+        camera_id: CameraId,
+        limit: u32,
+        offset: u32,
+    ) -> Result<Vec<Recording>, DbError> {
+        let rows = sqlx::query(
+            "SELECT id, camera_id, started_at, ended_at, status FROM recordings
+             WHERE camera_id = ? ORDER BY started_at DESC LIMIT ? OFFSET ?",
+        )
+        .bind(camera_id.to_string())
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(self.pool.inner())
+        .await?;
+        rows.into_iter().map(row_to_recording).collect()
+    }
+
+    #[instrument(skip(self))]
+    async fn list_active(&self) -> Result<Vec<Recording>, DbError> {
+        let rows = sqlx::query(
+            "SELECT id, camera_id, started_at, ended_at, status FROM recordings
+             WHERE status = 'active'",
+        )
+        .fetch_all(self.pool.inner())
+        .await?;
+        rows.into_iter().map(row_to_recording).collect()
+    }
+}
+
+fn row_to_recording(row: sqlx::sqlite::SqliteRow) -> Result<Recording, DbError> {
+    let id_str: String = row.try_get("id")?;
+    let camera_id_str: String = row.try_get("camera_id")?;
+    let status_str: String = row.try_get("status")?;
+    let id = Uuid::parse_str(&id_str).map_err(|e| DbError::InvalidRow {
+        entity: "recording",
+        source: anyhow::anyhow!("invalid recording.id {id_str:?}: {e}"),
+    })?;
+    let camera_id = Uuid::parse_str(&camera_id_str).map_err(|e| DbError::InvalidRow {
+        entity: "recording",
+        source: anyhow::anyhow!("invalid recording.camera_id {camera_id_str:?}: {e}"),
+    })?;
+    let status = RecordingStatus::parse(&status_str).ok_or_else(|| DbError::InvalidRow {
+        entity: "recording",
+        source: anyhow::anyhow!("invalid recording.status {status_str:?}"),
+    })?;
+    Ok(Recording {
+        id: RecordingId::from_uuid(id),
+        camera_id: CameraId::from_uuid(camera_id),
+        started_at: row.try_get("started_at")?,
+        ended_at: row.try_get("ended_at")?,
+        status,
+    })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use chrono::{Duration, Utc};
+
+    use super::*;
+    use crate::repositories::camera::{CameraRepo, SqlxCameraRepo};
+    use crate::types::{Camera, CameraDbState};
+
+    async fn make_camera(repo: &SqlxCameraRepo) -> CameraId {
+        let cam = Camera {
+            id: CameraId::new(),
+            name: "c".into(),
+            url: "rtsp://".into(),
+            transport: "tcp".into(),
+            state: CameraDbState::Disabled,
+            state_detail: None,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        };
+        repo.create(&cam).await.unwrap();
+        cam.id
+    }
+
+    #[tokio::test]
+    async fn start_end_round_trip() {
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let cams = SqlxCameraRepo::new(pool.clone());
+        let cid = make_camera(&cams).await;
+        let recs = SqlxRecordingRepo::new(pool);
+        let now = Utc::now();
+        let r = recs.start(cid, now).await.unwrap();
+        assert_eq!(r.status, RecordingStatus::Active);
+        recs.end(r.id, now + Duration::seconds(60), RecordingStatus::Completed)
+            .await
+            .unwrap();
+        let got = recs.get(r.id).await.unwrap().unwrap();
+        assert_eq!(got.status, RecordingStatus::Completed);
+        assert!(got.ended_at.is_some());
+    }
+
+    #[tokio::test]
+    async fn list_for_camera_orders_by_started_desc() {
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let cams = SqlxCameraRepo::new(pool.clone());
+        let cid = make_camera(&cams).await;
+        let recs = SqlxRecordingRepo::new(pool);
+        let t0 = Utc::now();
+        let r1 = recs.start(cid, t0).await.unwrap();
+        let r2 = recs.start(cid, t0 + Duration::seconds(1)).await.unwrap();
+        let list = recs.list_for_camera(cid, 10, 0).await.unwrap();
+        assert_eq!(list[0].id, r2.id);
+        assert_eq!(list[1].id, r1.id);
+    }
+
+    #[tokio::test]
+    async fn list_active_filters_status() {
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let cams = SqlxCameraRepo::new(pool.clone());
+        let cid = make_camera(&cams).await;
+        let recs = SqlxRecordingRepo::new(pool);
+        let r = recs.start(cid, Utc::now()).await.unwrap();
+        recs.end(r.id, Utc::now(), RecordingStatus::Completed).await.unwrap();
+        let _r2 = recs.start(cid, Utc::now()).await.unwrap();
+        assert_eq!(recs.list_active().await.unwrap().len(), 1);
+    }
+}
