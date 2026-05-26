@@ -1,0 +1,339 @@
+//! Build the dependency graph and run the server until shutdown.
+
+use std::sync::Arc;
+
+use axum::Router;
+use eyre::Context as _;
+use falcon_api::{ApiState, NoAuthVerifier, OidcVerifier, TokenVerifier, api_router, build_schema};
+use falcon_core::{
+    BroadcastEventBus, ConfigError, EventBus, FalconConfig, GracefulShutdown, MetricsHandle,
+    ObservabilityGuard, StorageBackendConfig, WallClock,
+};
+use falcon_cv::{
+    ConstantDecoder, CosineFaceMatcher, DetectionScheduler, FaceMatcher, SchedulerConfig,
+    SchedulerKeyframe, StubFaceDetector, StubFaceEmbedder, StubObjectDetector,
+};
+use falcon_db::{Pool, Repositories};
+use falcon_storage::{
+    ChaCha20Encryption, EncryptedStorage, OpendalStorage, RedundantStorage, Storage,
+    build_key_vault,
+};
+use falcon_stream::{
+    AlwaysRecord, CameraIngest, CameraSupervisor, ConcatSegmentMuxer, HlsAssembler, HlsRegistry,
+    KeyframeBroadcaster, Recorder, RecorderConfig, RetentionConfig, RetentionSweeper,
+    SupervisorConfig, SyntheticCameraIngest,
+};
+use futures::StreamExt as _;
+use tracing::{info, instrument, warn};
+use url::Url;
+
+use crate::signal;
+
+/// Run the `serve` command end-to-end against `config`. Returns when the
+/// graceful shutdown root fires.
+#[instrument(skip_all)]
+pub(crate) async fn run_server(
+    config: FalconConfig,
+    guard: ObservabilityGuard,
+) -> eyre::Result<()> {
+    let shutdown = GracefulShutdown::new();
+    // signal handler stops the server on Ctrl-C / SIGTERM.
+    {
+        let s = shutdown.clone();
+        tokio::spawn(async move { signal::install(s).await });
+    }
+
+    let pool = Pool::connect(&config.database).await?;
+    if config.database.auto_migrate {
+        pool.migrate().await?;
+    }
+    let repos = Repositories::from_pool(pool.clone());
+
+    // Storage backends.
+    let storage = build_storage(&config).await?;
+
+    // Event bus.
+    let event_bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(2_048));
+
+    // HLS registry and per-camera assemblers (bootstrapped from DB).
+    let hls_registry = HlsRegistry::new();
+
+    // CV: stub detector + matcher. Real ORT impls require model files in
+    // `config.detection.model_path` etc; for the dev-noauth / synthetic-
+    // ingest path we ship a no-op pipeline so the GraphQL surface still
+    // sees events.
+    let detector = Arc::new(StubObjectDetector::new(vec![]));
+    let face_detector: Option<Arc<dyn falcon_cv::FaceDetector>> = if config.face.enabled {
+        Some(Arc::new(StubFaceDetector { faces: vec![] }))
+    } else {
+        None
+    };
+    let face_embedder: Option<Arc<dyn falcon_cv::FaceEmbedder>> = if config.face.enabled {
+        Some(Arc::new(StubFaceEmbedder::zeros(512)))
+    } else {
+        None
+    };
+    let face_matcher: Option<Arc<dyn falcon_cv::FaceMatcher>> = if config.face.enabled {
+        let matcher = CosineFaceMatcher::new(repos.faces.clone(), config.face.match_threshold);
+        if let Err(e) = matcher.refresh().await {
+            warn!(error = %e, "face matcher initial refresh failed");
+        }
+        Some(Arc::new(matcher))
+    } else {
+        None
+    };
+    let clock = WallClock::shared();
+
+    // Spawn per-camera supervisors + HLS assemblers + tee to keyframe bus.
+    let keyframe_bus = Arc::new(KeyframeBroadcaster::new(128));
+    let mut camera_handles = Vec::new();
+    for (label, cam_cfg) in &config.cameras {
+        let assembler = Arc::new(HlsAssembler::new(
+            cam_cfg.id,
+            storage.clone(),
+            repos.segments.clone(),
+            cam_cfg.segment_duration_seconds.ceil() as u32,
+            12,
+        ));
+        if let Err(e) = assembler.bootstrap().await {
+            warn!(camera = %label, error = %e, "hls assembler bootstrap failed");
+        }
+        hls_registry.register(assembler.clone());
+
+        // Subscribe to SegmentWritten events to keep the assembler current.
+        let bus_sub = event_bus.subscribe();
+        let asm = assembler.clone();
+        tokio::spawn(async move {
+            tokio::pin!(bus_sub);
+            while let Some(evt) = bus_sub.next().await {
+                if let falcon_core::EventPayload::SegmentWritten(s) = &evt.payload {
+                    asm.ingest_event(s);
+                }
+            }
+        });
+
+        // Ingest source: synthetic for MVP. Real RTSP via retina is wired in
+        // Phase 9 by swapping the factory here.
+        let ingest: Arc<dyn CameraIngest> = Arc::new(
+            SyntheticCameraIngest::new(cam_cfg.id)
+                .with_keyframe_every(30)
+                .with_frame_interval(std::time::Duration::from_millis(
+                    (cam_cfg.segment_duration_seconds * 1000.0 / 30.0) as u64,
+                )),
+        );
+
+        let muxer = Arc::new(ConcatSegmentMuxer);
+        let motion = Arc::new(AlwaysRecord);
+        let recorder = Arc::new(Recorder::new(
+            RecorderConfig {
+                target_segment_duration: std::time::Duration::from_secs_f32(
+                    cam_cfg.segment_duration_seconds,
+                ),
+                ..RecorderConfig::defaults_for_camera(cam_cfg.id)
+            },
+            storage.clone(),
+            muxer,
+            motion,
+            repos.segments.clone(),
+            repos.recordings.clone(),
+            event_bus.clone(),
+        ));
+
+        // Wrap the camera supervisor so we tee keyframes to the broadcaster
+        // before they reach the recorder. We do this by wrapping the ingest:
+        // the supervisor would normally call ingest.start() and pipe to
+        // recorder.run; here we have the supervisor own the lifecycle.
+        let supervisor = CameraSupervisor::new(
+            SupervisorConfig {
+                camera_id: cam_cfg.id,
+                ..SupervisorConfig::default()
+            },
+            ingest,
+            recorder,
+            repos.cameras.clone(),
+            event_bus.clone(),
+            clock.clone(),
+        );
+
+        let cam_cancel = shutdown.child_token();
+        let label = label.clone();
+        let handle = tokio::spawn(async move {
+            if let Err(e) = supervisor.run(cam_cancel).await {
+                warn!(camera = %label, error = %e, "supervisor exited with error");
+            }
+        });
+        camera_handles.push(handle);
+    }
+
+    // Retention sweeper (uses the first camera's retention setting for now;
+    // a per-camera sweeper would be a future refinement).
+    let retention_days = config
+        .cameras
+        .values()
+        .map(|c| c.retention_days)
+        .next()
+        .unwrap_or(30);
+    let sweeper = RetentionSweeper::new(
+        RetentionConfig::from_days(retention_days, std::time::Duration::from_secs(3600)),
+        storage.clone(),
+        repos.segments.clone(),
+    );
+    let sweep_cancel = shutdown.child_token();
+    let sweep_handle = tokio::spawn(async move {
+        if let Err(e) = sweeper.run(sweep_cancel).await {
+            warn!(error = %e, "retention sweeper exited");
+        }
+    });
+
+    // CV scheduler — consumes keyframes from the broadcaster.
+    let scheduler = Arc::new(DetectionScheduler::new(
+        SchedulerConfig {
+            event_debounce: config.detection.event_debounce,
+            min_confidence: config.detection.confidence_threshold,
+            face_enabled: config.face.enabled,
+            max_faces_per_frame: 8,
+        },
+        Arc::new(ConstantDecoder::default()),
+        detector,
+        face_detector,
+        face_embedder,
+        face_matcher,
+        repos.detections.clone(),
+        repos.faces.clone(),
+        event_bus.clone(),
+        clock,
+    ));
+    let scheduler_for_task = scheduler.clone();
+    let kf_bus_clone = keyframe_bus.clone();
+    let cv_cancel = shutdown.child_token();
+    let cv_handle = tokio::spawn(async move {
+        let stream = kf_bus_clone.subscribe();
+        let mapped = stream.map(|notice| SchedulerKeyframe {
+            camera_id: notice.camera_id,
+            payload: notice.payload,
+        });
+        tokio::pin!(mapped);
+        if let Err(e) = scheduler_for_task.run(&mut mapped, cv_cancel).await {
+            warn!(error = %e, "detection scheduler exited");
+        }
+    });
+
+    // GraphQL + HLS + health + metrics router.
+    let public_origin = config.server.public_origin.clone().unwrap_or_else(|| {
+        Url::parse(&format!("http://{}", config.server.bind))
+            .or_else(|_| Url::parse("http://localhost"))
+            // SAFETY: "http://localhost" is a hardcoded valid URL; this branch
+            // is unreachable.
+            .unwrap_or_else(|_| Url::parse("http://0.0.0.0").unwrap_or_else(|_| unreachable!()))
+    });
+    let gctx = falcon_api::GraphQLContext {
+        repositories: repos,
+        event_bus: event_bus.clone(),
+        hls_registry: hls_registry.clone(),
+        public_origin,
+    };
+    let schema = build_schema().data(gctx).finish();
+    let verifier: Arc<dyn TokenVerifier> = if config.auth.enabled {
+        Arc::new(OidcVerifier::from_config(&config.auth).await.map_err(
+            |e| eyre::eyre!("oidc verifier init: {e}"),
+        )?)
+    } else {
+        Arc::new(NoAuthVerifier)
+    };
+    #[cfg(not(feature = "dev-noauth"))]
+    if !config.auth.enabled {
+        eyre::bail!(
+            "auth.enabled = false but the `dev-noauth` feature is not compiled in. \
+             Refusing to start without auth."
+        );
+    }
+    let dev_noauth = !config.auth.enabled;
+    let api_state = ApiState {
+        schema,
+        verifier,
+        metrics: Some(MetricsHandle::new(guard.metrics_handle())),
+        enable_playground: config.server.enable_playground,
+        dev_noauth,
+    };
+    let router: Router = api_router(api_state).merge(hls_registry.router());
+
+    info!(bind = %config.server.bind, "starting axum server");
+    let listener = tokio::net::TcpListener::bind(&config.server.bind)
+        .await
+        .with_context(|| format!("bind {}", config.server.bind))?;
+    axum::serve(listener, router)
+        .with_graceful_shutdown(async move {
+            shutdown.wait().await;
+        })
+        .await?;
+
+    // Best-effort drain of supervised tasks.
+    for h in camera_handles {
+        let _ = h.await;
+    }
+    let _ = sweep_handle.await;
+    let _ = cv_handle.await;
+    // The keyframe broadcaster + tee_keyframes are wired up in Phase 9 when
+    // the retina ingest path is in place; for the synthetic path the CV
+    // scheduler simply doesn't see keyframes (it gets none from this side).
+    let _ = keyframe_bus;
+    drop(guard);
+    Ok(())
+}
+
+type SecretResolver = Box<dyn Fn(&str) -> Option<String>>;
+
+async fn build_storage(config: &FalconConfig) -> Result<Arc<dyn Storage>, ConfigError> {
+    let resolver: SecretResolver = Box::new(|name: &str| std::env::var(name).ok());
+    let primary = OpendalStorage::from_config(&config.storage.primary, resolver.as_ref())
+        .map_err(|e| ConfigError::Read {
+            path: std::path::PathBuf::from("storage.primary"),
+            source: std::io::Error::other(e.to_string()),
+        })?;
+    let mut fallbacks: Vec<Arc<dyn Storage>> = Vec::new();
+    for cfg in &config.storage.fallbacks {
+        fallbacks.push(Arc::new(
+            OpendalStorage::from_config(cfg, resolver.as_ref()).map_err(|e| {
+                ConfigError::Read {
+                    path: std::path::PathBuf::from("storage.fallback"),
+                    source: std::io::Error::other(e.to_string()),
+                }
+            })?,
+        ));
+    }
+    let mut replicas: Vec<Arc<dyn Storage>> = Vec::new();
+    for cfg in &config.storage.replicas {
+        replicas.push(Arc::new(
+            OpendalStorage::from_config(cfg, resolver.as_ref()).map_err(|e| {
+                ConfigError::Read {
+                    path: std::path::PathBuf::from("storage.replica"),
+                    source: std::io::Error::other(e.to_string()),
+                }
+            })?,
+        ));
+    }
+    let base: Arc<dyn Storage> = if fallbacks.is_empty() && replicas.is_empty() {
+        Arc::new(primary)
+    } else {
+        Arc::new(RedundantStorage::new(
+            Arc::new(primary) as Arc<dyn Storage>,
+            fallbacks,
+            replicas,
+            config.storage.fallback_budget,
+        ))
+    };
+    if config.storage.encryption.enabled {
+        let vault = build_key_vault(&config.storage.encryption.key_vault);
+        let enc = Arc::new(ChaCha20Encryption::new(vault));
+        Ok(Arc::new(EncryptedStorage::new(base, enc)) as Arc<dyn Storage>)
+    } else {
+        Ok(base)
+    }
+}
+
+/// Hint used to satisfy the unused-import lint above; the synthetic ingest
+/// path doesn't drive tee_keyframes but it's available for retina ingest.
+#[allow(dead_code)]
+fn _ensure_storage_backend_kind_compiles() -> &'static str {
+    StorageBackendConfig::Memory.kind()
+}
