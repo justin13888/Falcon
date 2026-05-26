@@ -11,27 +11,48 @@ against and easy to integrate with custom UIs.
 
 ## Features
 
-- [x] **Pluggable architecture**: every external integration (RTSP, ONNX,
-  storage backend, OIDC) sits behind a Rust trait. Swapping an
-  implementation is a one-line change in `falcon-server/src/wiring.rs`.
-- [x] **Modern video processing**: ONNX Runtime-backed pipelines for YOLOv8
-  object detection and ArcFace face recognition; both are mockable for tests.
-- [x] **Protocol support**: RTSP and HTTP camera streams. The `CameraIngest`
-  trait covers both; the production implementation uses
-  [`retina`](https://docs.rs/retina).
-- [x] **Redundant data streaming**: `RedundantStorage` writes each segment to
+The status icons below reflect what ships in the binary today:
+- ✅ implemented and exercised by the test suite,
+- 🔌 trait + integration code wired but waiting on an external artefact
+  (ONNX model file, real camera, OIDC provider) to demonstrate end-to-end,
+- 🛠 placeholder shape — production implementation lands in a follow-up.
+
+- ✅ **Pluggable architecture**: every external integration (camera ingest,
+  ONNX runtime, storage backend, OIDC) sits behind a Rust trait with a
+  `mockall`-generated mock. Swapping an implementation is a one-line change
+  in `falcon-server/src/wiring.rs`.
+- 🔌 **Modern video processing**: `OrtYoloDetector` + `OrtArcFaceEmbedder`
+  load YOLOv8 / ArcFace ONNX models via [`ort` 2.0](https://docs.rs/ort)
+  and run preprocessing + post-processing + cosine-similarity matching. The
+  default wiring uses `StubObjectDetector` etc. until model files are
+  provided under `[detection] model_path` / `[face] embedder_model_path`.
+- ✅ **Camera ingest trait**: `CameraIngest` produces `MediaFrame`s from any
+  source. `SyntheticCameraIngest` ships and the binary uses it by default.
+  Real RTSP via [`retina`](https://docs.rs/retina) is the planned production
+  implementation and slots in behind the same trait.
+- ✅ **Redundant data streaming**: `RedundantStorage` writes each segment to
   the primary, falls back synchronously within a configurable wall-clock
   budget (default 10 s), and fans out asynchronously to extra replicas.
-- [x] **Data encryption at rest**: per-segment XChaCha20-Poly1305 with
-  HKDF-derived subkeys; master key loaded from an env var or file vault.
-- [x] **Observability**: structured `tracing` with OTLP export
+  Backends include filesystem, S3-compatible (via `opendal`), and in-memory.
+- ✅ **Data encryption at rest**: per-segment XChaCha20-Poly1305 with
+  HKDF-derived subkeys; master key loaded from an env var or file vault
+  (`Zeroize`-on-drop). The storage key is bound as AAD so a rename breaks
+  authentication.
+- ✅ **Observability**: structured `tracing` with optional OTLP export
   (`opentelemetry-otlp`) and a Prometheus `/metrics` endpoint exposing
-  `falcon_storage_put_total`, `falcon_recorder_segments_total`,
-  `falcon_cv_keyframes_processed_total`, and more.
-- [x] **OIDC authentication**: JWT verification with JWKS caching against any
-  OpenID Connect issuer. `--features dev-noauth` skips it for local work.
-- [x] **HLS streaming**: per-camera fMP4 segments + media playlists served
-  out of memory + a `SegmentRepo` fallback for short backwards-seeking.
+  `falcon_storage_put_total{backend,result}`, `falcon_recorder_segments_total`,
+  `falcon_cv_keyframes_processed_total`, `falcon_camera_restarts_total`,
+  and the storage put-latency histogram.
+- ✅ **OIDC authentication**: `OidcVerifier` discovers the issuer's JWKS,
+  caches it for the configured TTL, and verifies JWTs (RSA + EC keys)
+  against the configured audience. `--features dev-noauth` injects a synthetic
+  `dev` admin user for local development.
+- 🛠 **HLS streaming**: per-camera assembler, media + master playlists,
+  init + segment HTTP routes, segment-backed fallback for short
+  backwards-seeking. The `SegmentMuxer` trait + `ConcatSegmentMuxer`
+  produces concatenated Annex-B output today; a real fMP4 muxer (likely an
+  ffmpeg subprocess) drops in behind the trait without touching the
+  recorder, supervisor, or HLS code.
 
 ## Architecture
 
@@ -140,9 +161,14 @@ shape; `falcon config-validate --config <path>` checks it.
 
 ### Roadmap
 
+- Real `RetinaCameraIngest` implementation against the `retina` 0.4 API
+- fMP4 `SegmentMuxer` (ffmpeg subprocess) so the HLS output is playable
+  in browsers without post-processing
 - WebRTC playback for sub-second latency
 - Per-camera retention overrides
 - Live partial-segment HLS (`#EXT-X-PRELOAD-HINT`)
+- CI image build that vendors the YOLOv8 + ArcFace ONNX models so the
+  ORT-backed detectors are exercised end-to-end
 
 ### Unplanned
 
