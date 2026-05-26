@@ -1,0 +1,66 @@
+# Local dev / integration-test compose stack:
+#   - falcon: the surveillance server
+#   - mediamtx: an RTSP server you can point a real camera at (or stream
+#     a local file into via `ffmpeg -re -stream_loop -1 -i clip.mp4 -c copy
+#     -f rtsp rtsp://localhost:8554/cam`)
+#   - dex: OIDC provider (configure your client + redirect URI in dex.yaml)
+#   - prometheus: scrapes falcon's /metrics
+#   - otel-collector: receives OTLP traces from falcon and forwards them
+
+services:
+  falcon:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: falcon:dev
+    container_name: falcon
+    ports:
+      - "3000:3000"
+    environment:
+      RUST_LOG: "info,falcon=debug"
+      FALCON_CONFIG: "/etc/falcon/config.toml"
+      FALCON_MASTER_KEY: "${FALCON_MASTER_KEY:?run `falcon generate-key` and set this}"
+    volumes:
+      - falcon-data:/app/data
+      - ./falcon.example.toml:/etc/falcon/config.toml:ro
+    depends_on:
+      - mediamtx
+      - otel-collector
+
+  mediamtx:
+    image: bluenviron/mediamtx:latest
+    container_name: mediamtx
+    ports:
+      - "8554:8554" # RTSP
+      - "1935:1935" # RTMP
+      - "8888:8888" # HLS
+
+  dex:
+    image: dexidp/dex:v2.40.0
+    container_name: dex
+    command: ["dex", "serve", "/etc/dex/dex.yaml"]
+    ports:
+      - "5556:5556"
+    volumes:
+      - ./dex.yaml:/etc/dex/dex.yaml:ro
+
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus.yaml:/etc/prometheus/prometheus.yml:ro
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:latest
+    container_name: otel-collector
+    command: ["--config=/etc/otelcol/config.yaml"]
+    ports:
+      - "4317:4317" # OTLP/gRPC
+      - "4318:4318" # OTLP/HTTP
+    volumes:
+      - ./otel-collector.yaml:/etc/otelcol/config.yaml:ro
+
+volumes:
+  falcon-data:

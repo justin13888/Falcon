@@ -1,0 +1,62 @@
+# Example Falcon configuration. Override any field via `FALCON_*` env vars,
+# e.g. `FALCON_SERVER__BIND=0.0.0.0:3001`.
+
+[server]
+bind = "0.0.0.0:3000"
+public_origin = "http://localhost:3000"
+enable_playground = true
+
+[observability]
+log_filter = "info,falcon=debug"
+log_json = false
+service_name = "falcon"
+trace_sample_ratio = 1.0
+# otlp_endpoint = "http://otel-collector:4317"
+
+[database]
+url = "sqlite:///app/data/falcon.sqlite?mode=rwc"
+max_connections = 16
+auto_migrate = true
+
+[storage.primary]
+kind = "filesystem"
+root = "/app/data/segments"
+
+[storage]
+fallback_budget = "10s"
+
+[storage.encryption]
+enabled = true
+[storage.encryption.key_vault]
+source = "env"
+var = "FALCON_MASTER_KEY"
+
+[detection]
+enabled = true
+interval = "500ms"
+confidence_threshold = 0.45
+model_path = "/app/models/yolov8n.onnx"
+
+[face]
+enabled = true
+match_threshold = 0.55
+detector_confidence = 0.7
+detector_model_path = "/app/models/retinaface.onnx"
+embedder_model_path = "/app/models/arcface.onnx"
+
+[auth]
+enabled = false   # Set to true and configure issuer/audience to require OIDC.
+# issuer  = "http://dex:5556/dex"
+# audience = "falcon"
+# client_id = "falcon-web"
+
+# [cameras.front_door]
+# id = "0192f7b8-7c80-7000-8000-000000000001"
+# name = "Front door"
+# url = "rtsp://mediamtx:8554/cam"
+# transport = "tcp"
+# segment_duration_seconds = 2.0
+# retention_days = 30
+# motion_gating = false
+# detection_enabled = true
+# face_enabled = true

@@ -1,26 +1,63 @@
-# Falcon API
+# falcon-api
 
-Code for GraphQL API server written in Rust, Axum, and async-graphql.
+GraphQL / HTTP surface for [Falcon](../README.md).
 
-## Development
+## What it exposes
 
-- `cargo install cargo-watch systemfd`
+- `POST /graphql` — GraphQL HTTP transport
+- `GET /graphql` (Upgrade: websocket) — GraphQL subscriptions over
+  `graphql-transport-ws` and `graphql-ws`
+- `GET /playground` — GraphiQL-style explorer (gated to dev configs)
+- `GET /health/live` — liveness probe
+- `GET /health/ready` — readiness probe
+- `GET /metrics` — Prometheus exposition
 
-- Run the server:
+## Schema sketch
 
-   ```bash
-   systemfd --no-pid -s http::3000 -- cargo watch -x run
-   ```
+```graphql
+type Query {
+  me: MeOut
+  cameras: [Camera!]!
+  camera(id: ID!): Camera
+  recordings(cameraId: ID!, limit: Int, offset: Int): [Recording!]!
+  recording(id: ID!): Recording
+  segments(recordingId: ID!): [Segment!]!
+  detectionEvents(filter: DetectionFilterInput, limit: Int, offset: Int): [DetectionEventOut!]!
+  faceIdentities: [FaceIdentity!]!
+  liveStream(cameraId: ID!): LiveStream!
+  systemHealth: [SystemHealth!]!
+  auditLog: [AuditEntry!]!  # admin-only
+}
 
-- Open your browser and visit:
+type Mutation {
+  addCamera(input: AddCameraInput!): Camera!     # admin-only
+  updateCamera(input: UpdateCameraInput!): Camera!
+  removeCamera(id: ID!): Boolean!
+  enrollFace(input: EnrollFaceInput!): FaceIdentity!
+  deleteFaceIdentity(id: ID!): Boolean!
+  acknowledgeDetection(eventId: ID!): Boolean!
+}
 
-  - Server health check: <http://localhost:3001/health>
-  - GraphQL Playground: <http://localhost:3001/playground>
-  - GraphQL endpoint: <http://localhost:3001/graphql>
+type Subscription {
+  detectionEvents(cameraId: ID): DetectionEventOut!
+  faceMatches(cameraId: ID): FaceMatch!
+  cameraStateChanged: CameraStateChange!
+  segmentsWritten(cameraId: ID): SegmentWritten!
+  systemHealth: SystemHealth!
+}
+```
 
-### API Endpoints
+## Auth
 
-- `GET /` - Health check endpoint
-- `GET /health` - Health check endpoint  
-- `POST /graphql` - GraphQL endpoint
-- `GET /playground` - GraphQL Playground interface
+- Default: OIDC. Configure `[auth]` with `issuer`, `audience`, `client_id`;
+  the `OidcVerifier` fetches `/.well-known/openid-configuration`, caches
+  the JWKS, and verifies each token's signature, `aud`, `iss`, `exp`.
+- `--features dev-noauth` builds skip JWT verification and inject a
+  synthetic `dev` user with the `admin` role.
+
+## Trying it locally
+
+```bash
+cargo run -p falcon-server --bin falcon --features dev-noauth -- serve
+open http://localhost:3000/playground
+```

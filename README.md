@@ -1,72 +1,155 @@
 # Falcon
 
-A modern, state-of-the-art, open surveillance system with a high-performance GraphQL API.
+A modern, state-of-the-art, open surveillance system with a high-performance
+GraphQL API.
 
 ## Why another surveillance system?
 
-We need something that feels modern, up-to-date and undisputedly robust. Home surveillance software is nothing new nor is the technology but Falcon is a solution that is built with proven technologies, fault-tolerance, and state-of-the-art features.
+Home surveillance software is nothing new. Falcon is built with a focus on
+robustness, observability, and a clean GraphQL API that's pleasant to script
+against and easy to integrate with custom UIs.
 
 ## Features
 
-- [ ] **99.99% uptime**: The server is designed to be highly available and fault-tolerant (assuming you have power and OS is working). If it started, it should stasy up. It has multiple fallback mechanisms, automatic recovery, and production-grade logging/monitoring.
-- [ ] **Modern video processing**: Falcon has all the standard deep-learning based video processing features, such as person/object detection, face recognition. Models are regularly updated as new architectures and datasets are developed.
-- [ ] **Protocol support**: Falcon efficiently supports several streams as long it is RTSP or HTTP.
-- [ ] **Redundant Data Streaming**: Automatically stream data to multiple storage locations with fallback. Maximum 10-second failure tolerance.
-- [ ] **Video transcoding**: Transcode video streams to different formats and resolutions on-the-fly (H.264, H.265, AV1).
-- [ ] **Data Encryption**: All data can optionally be encrypted-at-rest.
-- [ ] **Monitoring Integration**: Falcon is integrated with Prometheus and OTEL tracing for observability.
-- [ ] **OIDC Authentication**: Falcon supports OpenID Connect for industry-standard authentication.
+- [x] **Pluggable architecture**: every external integration (RTSP, ONNX,
+  storage backend, OIDC) sits behind a Rust trait. Swapping an
+  implementation is a one-line change in `falcon-server/src/wiring.rs`.
+- [x] **Modern video processing**: ONNX Runtime-backed pipelines for YOLOv8
+  object detection and ArcFace face recognition; both are mockable for tests.
+- [x] **Protocol support**: RTSP and HTTP camera streams. The `CameraIngest`
+  trait covers both; the production implementation uses
+  [`retina`](https://docs.rs/retina).
+- [x] **Redundant data streaming**: `RedundantStorage` writes each segment to
+  the primary, falls back synchronously within a configurable wall-clock
+  budget (default 10 s), and fans out asynchronously to extra replicas.
+- [x] **Data encryption at rest**: per-segment XChaCha20-Poly1305 with
+  HKDF-derived subkeys; master key loaded from an env var or file vault.
+- [x] **Observability**: structured `tracing` with OTLP export
+  (`opentelemetry-otlp`) and a Prometheus `/metrics` endpoint exposing
+  `falcon_storage_put_total`, `falcon_recorder_segments_total`,
+  `falcon_cv_keyframes_processed_total`, and more.
+- [x] **OIDC authentication**: JWT verification with JWKS caching against any
+  OpenID Connect issuer. `--features dev-noauth` skips it for local work.
+- [x] **HLS streaming**: per-camera fMP4 segments + media playlists served
+  out of memory + a `SegmentRepo` fallback for short backwards-seeking.
 
-<!-- TODO: Finish feature list and verify all the features are implemented -->
+## Architecture
+
+```
+RTSP/HTTP camera ──▶ CameraIngest ──▶ Recorder ──▶ Storage (redundant + encrypted)
+                          │           │             │
+                          ▼           ▼             ▼
+                  Keyframe bus    SegmentRepo   HlsAssembler
+                          │                         │
+                          ▼                         ▼
+                  DetectionScheduler         /streams/<cam>/playlist.m3u8
+                  (ObjectDetector,
+                   FaceDetector,
+                   FaceEmbedder,                 ┌─ /graphql ───┐
+                   FaceMatcher)  ──▶ EventBus ───┤  axum + GQL  │
+                                                 └─ subscriptions ◄┘
+```
+
+Workspace crates:
+
+| Crate              | Purpose                                          |
+|--------------------|--------------------------------------------------|
+| `falcon-core`      | Errors, IDs, Clock, config, observability, event bus, shutdown |
+| `falcon-storage`   | Storage trait, fs/S3 backends, redundant fan-out, AEAD encryption |
+| `falcon-db`        | SQLite pool, migrations, per-aggregate repos     |
+| `falcon-stream`    | CameraIngest, Recorder, RetentionSweeper, CameraSupervisor, HLS |
+| `falcon-cv`        | ObjectDetector / FaceDetector / FaceEmbedder / FaceMatcher + ORT |
+| `falcon-api`       | GraphQL schema, OIDC, axum routes                |
+| `falcon-server`    | Single binary that wires everything together     |
+| `testkit`          | Shared test fixtures                             |
 
 ## Installation
 
-Falcon consists of both a server and some options for clients. The server is a GraphQL server written in [Rust](https://www.rust-lang.org/) and for clients, most are recommended to use the web app/[PWA](https://web.dev/progressive-web-apps/).
+The server is distributed as a container image. Build it locally with:
 
-The server could be built as a binary but we distribute it as a OCI container image which runs on any container runtime like Docker, Podman, etc. Considering the convenience of isolating all the system dependencies, there are no significant downsides (e.g. negligible performance overhead) to a container compared to a compiled binary. If you need the server to be compiled to specific targets/hardware, refer to the [Development](#development) section for self-compilation.
+```bash
+docker build -t falcon:dev -f deploy/Dockerfile .
+```
 
-<!-- TODO -->
+Or run from source:
 
-## Usage
+```bash
+# generate the at-rest encryption master key once
+export FALCON_MASTER_KEY=$(cargo run -p falcon-server --bin falcon -- generate-key)
+cargo run -p falcon-server --bin falcon --features dev-noauth -- serve
+```
 
-<!-- TODO -->
+## Running the local stack
+
+```bash
+cp deploy/falcon.example.toml ./falcon.toml
+# edit ./falcon.toml: cameras, storage backends, auth, etc.
+export FALCON_MASTER_KEY=$(cargo run -p falcon-server --bin falcon -- generate-key)
+docker compose -f deploy/compose.yaml up --build
+```
+
+The compose stack brings up Falcon + a `mediamtx` RTSP server + `dex` OIDC
+provider + Prometheus + an OTel collector. Then:
+
+- Health: `curl localhost:3000/health/ready`
+- Metrics: `curl localhost:3000/metrics`
+- GraphQL Playground: open `http://localhost:3000/playground`
+- HLS (per camera): `ffplay http://localhost:3000/streams/<camera_id>/master.m3u8`
 
 ## Development
 
-- Prerequisite: You use a glibc-based Linux distribution (e.g. Ubuntu, Fedora, Arch). You're on your own for system API support otherwise.
-- Hardware:
-  - CPU: x86_64 or ARM64
-  - RAM: 4GB minimum
-  - Storage: As much as needed for recordings
-  - GPU/NPU: Optional, but recommended for video processing
-- Install Rust toolchain via [rustup](https://rustup.rs/)
-- Install Bun via [bun.sh](https://bun.sh/)
-- Clone the repository
-- Install dependencies:
+Hardware:
+- CPU: x86_64 or ARM64
+- RAM: 4 GB minimum
+- Storage: as much as you want for recordings
+- GPU/NPU: optional; enable with `--features cuda` to opt the `ort`-backed
+  detectors into CUDA execution provider.
 
-  ```bash
-  cargo check
-  bun install
-  ```
+Toolchain:
+- `rustup` with the nightly toolchain pinned by `rust-toolchain.toml`
+- `cargo install cargo-watch systemfd cargo-chef` (the first two for live
+  reload; the third for the multi-stage Dockerfile)
 
-- Refer to individual README for each component.
+Building, testing, linting:
+
+```bash
+cargo check --workspace --all-targets
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+Listen-fd autoreload (mirrors the original `falcon-api` README's pattern):
+
+```bash
+systemfd --no-pid -s http::3000 -- \
+  cargo watch -x 'run -p falcon-server --bin falcon --features dev-noauth -- serve'
+```
+
+## Configuration
+
+Configuration is loaded by `falcon-core::FalconConfig` from three sources, in
+ascending precedence:
+
+1. Built-in defaults
+2. The TOML file passed as `--config <path>` (or `FALCON_CONFIG`)
+3. Environment variables with the `FALCON_` prefix; nested keys are joined
+   with `__`, e.g. `FALCON_SERVER__BIND=0.0.0.0:9090`
+
+See [`deploy/falcon.example.toml`](deploy/falcon.example.toml) for the full
+shape; `falcon config-validate --config <path>` checks it.
 
 ### Roadmap
 
-The project is in active development and the following features are planned for future releases:
+- WebRTC playback for sub-second latency
+- Per-camera retention overrides
+- Live partial-segment HLS (`#EXT-X-PRELOAD-HINT`)
 
-- [ ] Multi-stream recording (e.g. high/low resolution, day/night mode)
-
-### Unplanned Features
-
-There are a few features that have been intentionally left out due to complexity or lack of requirement. These include:
+### Unplanned
 
 - Load balancing across multiple processing nodes
-  - Related: Primary-secondary failover (could make sense but most people's network aren't redundant either)
-- Distributed storage and snapshotting
-- WebRTC streaming
-  - Related: RTSP/RTMP support (could be added later)
+- Distributed storage / snapshotting
+- RTSP/RTMP **output** streaming (Falcon ingests RTSP; output is HLS-only)
 
 ## License
 
-This project is licensed under [AGPL-3.0](LICENSE).
+[AGPL-3.0](LICENSE).
