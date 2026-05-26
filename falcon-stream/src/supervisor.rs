@@ -104,7 +104,8 @@ impl CameraSupervisor {
 
         loop {
             if cancel.is_cancelled() {
-                self.mark_state(CameraState::Disabled, Some("shutdown".into())).await;
+                self.mark_state(CameraState::Disabled, Some("shutdown".into()))
+                    .await;
                 return Ok(());
             }
 
@@ -119,7 +120,8 @@ impl CameraSupervisor {
                             info!("ingest ended cleanly; will reconnect");
                         }
                         Err(StreamError::Shutdown) => {
-                            self.mark_state(CameraState::Disabled, Some("shutdown".into())).await;
+                            self.mark_state(CameraState::Disabled, Some("shutdown".into()))
+                                .await;
                             return Ok(());
                         }
                         Err(err) => {
@@ -141,21 +143,21 @@ impl CameraSupervisor {
                     Some(format!("{consecutive_failures} consecutive failures")),
                 )
                 .await;
-                self.event_bus.publish(Event::new(EventPayload::SystemHealth(
-                    SystemHealthEvent {
+                self.event_bus
+                    .publish(Event::new(EventPayload::SystemHealth(SystemHealthEvent {
                         component: format!("camera:{}", self.config.camera_id),
                         status: HealthStatus::Degraded,
                         detail: Some(format!(
                             "{consecutive_failures} consecutive ingest failures"
                         )),
-                    },
-                )));
+                    })));
             } else if consecutive_failures > 0 {
                 self.mark_state(CameraState::Degraded, None).await;
             }
 
             counter!("falcon_camera_restarts_total",
-                "camera" => self.config.camera_id.to_string()).increment(1);
+                "camera" => self.config.camera_id.to_string())
+            .increment(1);
 
             // Backoff before retrying. Honor cancellation while waiting.
             debug!(?delay, "backing off before reconnect");
@@ -185,22 +187,22 @@ impl CameraSupervisor {
         {
             error!(%e, "failed to persist camera state");
         }
-        self.event_bus.publish(Event::new(EventPayload::CameraStateChanged(
-            CameraStateChangedEvent {
-                camera_id: self.config.camera_id,
-                state,
-                detail,
-            },
-        )));
+        self.event_bus
+            .publish(Event::new(EventPayload::CameraStateChanged(
+                CameraStateChangedEvent {
+                    camera_id: self.config.camera_id,
+                    state,
+                    detail,
+                },
+            )));
         let _ = self.clock.now(); // surface clock usage; supports TestClock paths
         let _ = Utc::now();
     }
 }
 
 fn compute_next_delay(current: Duration, config: &BackoffConfig) -> Duration {
-    let next_ms = (current.as_secs_f64() * 1000.0 * config.multiplier).min(
-        config.max.as_secs_f64() * 1000.0,
-    );
+    let next_ms =
+        (current.as_secs_f64() * 1000.0 * config.multiplier).min(config.max.as_secs_f64() * 1000.0);
     Duration::from_millis(next_ms as u64)
 }
 

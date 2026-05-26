@@ -51,7 +51,9 @@ impl std::fmt::Debug for Inner {
 
 impl std::fmt::Debug for RedundantStorage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RedundantStorage").field("inner", &self.inner).finish()
+        f.debug_struct("RedundantStorage")
+            .field("inner", &self.inner)
+            .finish()
     }
 }
 
@@ -203,7 +205,12 @@ impl Storage for RedundantStorage {
         if let Err(e) = self.inner.primary.delete(key).await {
             err = Some(e);
         }
-        for s in self.inner.fallbacks.iter().chain(self.inner.replicas.iter()) {
+        for s in self
+            .inner
+            .fallbacks
+            .iter()
+            .chain(self.inner.replicas.iter())
+        {
             if let Err(e) = s.delete(key).await {
                 debug!(error = %e, backend = %s.name(), "secondary delete failed (continuing)");
             }
@@ -272,10 +279,7 @@ impl RedundantStorage {
             for replica in &replicas {
                 let backend_name = replica.name().to_string();
                 let started = Instant::now();
-                match replica
-                    .put(&key, body.clone(), content_type.clone())
-                    .await
-                {
+                match replica.put(&key, body.clone(), content_type.clone()).await {
                     Ok(()) => {
                         counter!("falcon_storage_put_total", "backend" => backend_name.clone(), "result" => "replica_ok")
                             .increment(1);
@@ -302,8 +306,8 @@ mod tests {
     use bytes::Bytes;
 
     use super::*;
-    use crate::storage::{ContentType, ObjectMetadata, Storage, StorageKey};
     use crate::OpendalStorage;
+    use crate::storage::{ContentType, ObjectMetadata, Storage, StorageKey};
 
     /// A test backend that fails the first N `put`s and succeeds after.
     struct FlakyBackend {
@@ -346,10 +350,7 @@ mod tests {
         async fn delete(&self, _key: &StorageKey) -> Result<(), StorageError> {
             Ok(())
         }
-        async fn head(
-            &self,
-            _key: &StorageKey,
-        ) -> Result<Option<ObjectMetadata>, StorageError> {
+        async fn head(&self, _key: &StorageKey) -> Result<Option<ObjectMetadata>, StorageError> {
             Ok(None)
         }
         async fn list(
@@ -400,18 +401,16 @@ mod tests {
     async fn all_backends_fail_returns_all_backends_failed() {
         let primary: Arc<dyn Storage> = Arc::new(FlakyBackend::new("p", 100));
         let fallback: Arc<dyn Storage> = Arc::new(FlakyBackend::new("fb", 100));
-        let r = RedundantStorage::new(
-            primary,
-            vec![fallback],
-            vec![],
-            Duration::from_secs(5),
-        );
+        let r = RedundantStorage::new(primary, vec![fallback], vec![], Duration::from_secs(5));
         let key = StorageKey::new("a.bin").unwrap();
         let err = r
             .put(&key, Bytes::from_static(b"x"), ContentType::octet_stream())
             .await
             .unwrap_err();
-        assert!(matches!(err, StorageError::AllBackendsFailed { .. }), "got {err:?}");
+        assert!(
+            matches!(err, StorageError::AllBackendsFailed { .. }),
+            "got {err:?}"
+        );
     }
 
     #[tokio::test]

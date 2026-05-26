@@ -6,9 +6,7 @@
 //! other way is `IntoId::into_id()`.
 
 use async_graphql::ID;
-use falcon_core::{
-    CameraId, EventId, FaceEnrollmentId, FaceIdentityId, RecordingId, SegmentId,
-};
+use falcon_core::{CameraId, EventId, FaceEnrollmentId, FaceIdentityId, RecordingId, SegmentId};
 
 use crate::error::ApiError;
 
@@ -47,4 +45,8 @@ impl_parse!(parse_recording_id, RecordingId, "RecordingId");
 impl_parse!(parse_segment_id, SegmentId, "SegmentId");
 impl_parse!(parse_event_id, EventId, "EventId");
 impl_parse!(parse_face_identity_id, FaceIdentityId, "FaceIdentityId");
-impl_parse!(parse_face_enrollment_id, FaceEnrollmentId, "FaceEnrollmentId");
+impl_parse!(
+    parse_face_enrollment_id,
+    FaceEnrollmentId,
+    "FaceEnrollmentId"
+);

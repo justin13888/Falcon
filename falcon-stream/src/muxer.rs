@@ -63,8 +63,9 @@ impl ConcatSegmentMuxer {
 impl SegmentMuxer for ConcatSegmentMuxer {
     async fn init_segment(&self, params: &StreamParameters) -> Result<Bytes, StreamError> {
         // Init segment = SPS + PPS (+VPS) concatenated.
-        let mut buf =
-            Vec::with_capacity(estimate_size(&params.sps) + estimate_size(&params.pps) + estimate_size(&params.vps));
+        let mut buf = Vec::with_capacity(
+            estimate_size(&params.sps) + estimate_size(&params.pps) + estimate_size(&params.vps),
+        );
         for nal in &params.vps {
             buf.extend_from_slice(nal);
         }

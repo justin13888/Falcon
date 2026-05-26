@@ -72,7 +72,11 @@ async fn synthetic_camera_records_then_graphql_observes_segments() {
     assert!(!recording_id.to_string().is_empty());
 
     // The recorder should have written multiple segments to memory storage.
-    let segments = repos.segments.list_for_recording(recording_id).await.unwrap();
+    let segments = repos
+        .segments
+        .list_for_recording(recording_id)
+        .await
+        .unwrap();
     assert!(!segments.is_empty(), "recorder produced no segments");
     for seg in &segments {
         let key = falcon_storage::StorageKey::new(seg.storage_key.clone()).unwrap();
@@ -100,7 +104,9 @@ async fn synthetic_camera_records_then_graphql_observes_segments() {
     };
 
     // Query cameras
-    let resp = schema.execute(Request::new("{ cameras { id name state } }")).await;
+    let resp = schema
+        .execute(Request::new("{ cameras { id name state } }"))
+        .await;
     assert!(resp.errors.is_empty(), "errors: {:?}", resp.errors);
     let data = resp.data.into_json().unwrap();
     let cameras = data["cameras"].as_array().unwrap();
@@ -108,9 +114,7 @@ async fn synthetic_camera_records_then_graphql_observes_segments() {
     assert_eq!(cameras[0]["name"], "Front door");
 
     // Query recordings for this camera
-    let q = format!(
-        r#"{{ recordings(cameraId: "{camera_id}") {{ id status }} }}"#
-    );
+    let q = format!(r#"{{ recordings(cameraId: "{camera_id}") {{ id status }} }}"#);
     let resp = schema.execute(Request::new(q)).await;
     assert!(resp.errors.is_empty(), "errors: {:?}", resp.errors);
     let recs = resp.data.into_json().unwrap()["recordings"]
@@ -132,9 +136,7 @@ async fn synthetic_camera_records_then_graphql_observes_segments() {
     assert_eq!(segs.len(), segments.len());
 
     // Live stream URL is generated correctly
-    let q = format!(
-        r#"{{ liveStream(cameraId: "{camera_id}") {{ masterUrl playlistUrl }} }}"#
-    );
+    let q = format!(r#"{{ liveStream(cameraId: "{camera_id}") {{ masterUrl playlistUrl }} }}"#);
     let resp = schema.execute(Request::new(q)).await;
     assert!(resp.errors.is_empty(), "errors: {:?}", resp.errors);
     let data = resp.data.into_json().unwrap();

@@ -12,19 +12,19 @@
 use std::sync::Arc;
 
 use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusHandle};
-use opentelemetry::trace::TracerProvider as _;
 use opentelemetry::KeyValue;
+use opentelemetry::trace::TracerProvider as _;
 use opentelemetry_otlp::WithExportConfig as _;
+use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::runtime::Tokio as TokioRuntime;
 use opentelemetry_sdk::trace::{Config as TraceConfig, Sampler};
-use opentelemetry_sdk::Resource;
 use tracing::Subscriber;
+use tracing_subscriber::Layer;
 use tracing_subscriber::filter::EnvFilter;
 use tracing_subscriber::fmt;
 use tracing_subscriber::layer::SubscriberExt as _;
 use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::util::SubscriberInitExt as _;
-use tracing_subscriber::Layer;
 
 use crate::config::ObservabilityConfig;
 use crate::error::ObservabilityError;
@@ -122,7 +122,12 @@ where
     if json {
         Box::new(fmt::layer().with_target(true).with_thread_ids(true).json())
     } else {
-        Box::new(fmt::layer().with_target(true).with_thread_ids(false).compact())
+        Box::new(
+            fmt::layer()
+                .with_target(true)
+                .with_thread_ids(false)
+                .compact(),
+        )
     }
 }
 

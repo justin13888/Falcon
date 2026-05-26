@@ -35,11 +35,7 @@ impl BoundingBox {
         let yb = self.ymax.min(other.ymax);
         let inter = ((xb - xa).max(0.0)) * ((yb - ya).max(0.0));
         let union = self.area() + other.area() - inter;
-        if union <= 0.0 {
-            0.0
-        } else {
-            inter / union
-        }
+        if union <= 0.0 { 0.0 } else { inter / union }
     }
 }
 

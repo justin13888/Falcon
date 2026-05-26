@@ -7,8 +7,7 @@
 use async_graphql::{Enum, ID, InputObject, SimpleObject};
 use chrono::{DateTime, Utc};
 use falcon_core::{
-    CameraStateChangedEvent, DetectionEvent, FaceMatchEvent, SegmentWrittenEvent,
-    SystemHealthEvent,
+    CameraStateChangedEvent, DetectionEvent, FaceMatchEvent, SegmentWrittenEvent, SystemHealthEvent,
 };
 use falcon_db::{
     AuditLogEntry, Camera as DbCamera, CameraDbState, DetectionEventRow,

@@ -5,9 +5,7 @@
 //! a `SegmentId` is expected.
 
 use chrono::{DateTime, Utc};
-use falcon_core::{
-    CameraId, EventId, FaceEnrollmentId, FaceIdentityId, RecordingId, SegmentId,
-};
+use falcon_core::{CameraId, EventId, FaceEnrollmentId, FaceIdentityId, RecordingId, SegmentId};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

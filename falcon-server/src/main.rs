@@ -32,9 +32,7 @@ fn run_serve(config_path: Option<std::path::PathBuf>) -> Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
-    runtime.block_on(async {
-        wiring::run_server(cfg, guard).await
-    })
+    runtime.block_on(async { wiring::run_server(cfg, guard).await })
 }
 
 fn run_migrate(config_path: Option<std::path::PathBuf>) -> Result<()> {
@@ -52,7 +50,11 @@ fn run_migrate(config_path: Option<std::path::PathBuf>) -> Result<()> {
 
 fn run_config_validate(config_path: Option<std::path::PathBuf>) -> Result<()> {
     let cfg = FalconConfig::load(config_path.as_deref())?;
-    println!("config OK ({} cameras, bind {})", cfg.cameras.len(), cfg.server.bind);
+    println!(
+        "config OK ({} cameras, bind {})",
+        cfg.cameras.len(),
+        cfg.server.bind
+    );
     Ok(())
 }
 

@@ -86,7 +86,9 @@ mod tests {
 
     #[tokio::test]
     async fn missing_model_returns_not_found() {
-        let err = ModelStore::ensure("/nope/does-not-exist.onnx", None).await.unwrap_err();
+        let err = ModelStore::ensure("/nope/does-not-exist.onnx", None)
+            .await
+            .unwrap_err();
         assert!(matches!(err, CvError::ModelNotFound { .. }));
     }
 

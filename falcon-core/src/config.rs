@@ -50,8 +50,7 @@ impl FalconConfig {
     /// Load configuration from defaults, optional TOML file, and `FALCON_*`
     /// environment variables, then validate the result.
     pub fn load(path: Option<&Path>) -> Result<Self, ConfigError> {
-        let mut figment =
-            Figment::from(Serialized::defaults(FalconConfig::default()));
+        let mut figment = Figment::from(Serialized::defaults(FalconConfig::default()));
         if let Some(path) = path {
             // Verify the file exists with a friendly error instead of relying
             // on figment's generic "missing file" diagnostic.
@@ -75,8 +74,7 @@ impl FalconConfig {
                 let leaked: &'static str = Box::leak(format!("cameras.{key}").into_boxed_str());
                 wrapped.add(
                     leaked,
-                    ValidationError::new("camera_invalid")
-                        .with_message(errors.to_string().into()),
+                    ValidationError::new("camera_invalid").with_message(errors.to_string().into()),
                 );
                 return Err(ConfigError::Validation(wrapped));
             }
@@ -226,10 +224,16 @@ impl EncryptionConfig {
         if self.enabled {
             match &self.key_vault {
                 KeyVaultConfig::Env { var } if var.is_empty() => {
-                    errors.add("key_vault.var", ValidationError::new("env var name must be set"));
+                    errors.add(
+                        "key_vault.var",
+                        ValidationError::new("env var name must be set"),
+                    );
                 }
                 KeyVaultConfig::File { path } if path.as_os_str().is_empty() => {
-                    errors.add("key_vault.path", ValidationError::new("key file path must be set"));
+                    errors.add(
+                        "key_vault.path",
+                        ValidationError::new("key file path must be set"),
+                    );
                 }
                 _ => {}
             }
@@ -421,7 +425,10 @@ fn validate_camera_config(camera: &CameraConfig) -> Result<(), ValidationError> 
             "camera.username requires camera.password_env",
         ));
     }
-    if camera.url.scheme() != "rtsp" && camera.url.scheme() != "http" && camera.url.scheme() != "https" {
+    if camera.url.scheme() != "rtsp"
+        && camera.url.scheme() != "http"
+        && camera.url.scheme() != "https"
+    {
         return Err(ValidationError::new("camera.url must be rtsp/http/https"));
     }
     Ok(())
@@ -469,27 +476,43 @@ mod humantime_serde_compat {
     fn parse(s: &str) -> Result<Duration, String> {
         let s = s.trim();
         if let Some(rest) = s.strip_suffix("ms") {
-            return rest.trim().parse::<u64>().map(Duration::from_millis)
+            return rest
+                .trim()
+                .parse::<u64>()
+                .map(Duration::from_millis)
                 .map_err(|e| format!("invalid milliseconds in {s:?}: {e}"));
         }
         if let Some(rest) = s.strip_suffix('s') {
-            return rest.trim().parse::<u64>().map(Duration::from_secs)
+            return rest
+                .trim()
+                .parse::<u64>()
+                .map(Duration::from_secs)
                 .map_err(|e| format!("invalid seconds in {s:?}: {e}"));
         }
         if let Some(rest) = s.strip_suffix('m') {
-            return rest.trim().parse::<u64>().map(|m| Duration::from_secs(m * 60))
+            return rest
+                .trim()
+                .parse::<u64>()
+                .map(|m| Duration::from_secs(m * 60))
                 .map_err(|e| format!("invalid minutes in {s:?}: {e}"));
         }
         if let Some(rest) = s.strip_suffix('h') {
-            return rest.trim().parse::<u64>().map(|h| Duration::from_secs(h * 3_600))
+            return rest
+                .trim()
+                .parse::<u64>()
+                .map(|h| Duration::from_secs(h * 3_600))
                 .map_err(|e| format!("invalid hours in {s:?}: {e}"));
         }
         if let Some(rest) = s.strip_suffix('d') {
-            return rest.trim().parse::<u64>().map(|d| Duration::from_secs(d * 86_400))
+            return rest
+                .trim()
+                .parse::<u64>()
+                .map(|d| Duration::from_secs(d * 86_400))
                 .map_err(|e| format!("invalid days in {s:?}: {e}"));
         }
         // Fall back to plain integer seconds.
-        s.parse::<u64>().map(Duration::from_secs)
+        s.parse::<u64>()
+            .map(Duration::from_secs)
             .map_err(|e| format!("invalid duration {s:?}: {e}"))
     }
 }
@@ -509,7 +532,8 @@ mod tests {
     fn defaults_validate_and_have_sensible_shape() {
         Jail::expect_with(|_jail| {
             let cfg = FalconConfig::default();
-            cfg.validate().map_err(|e| figment::Error::from(e.to_string()))?;
+            cfg.validate()
+                .map_err(|e| figment::Error::from(e.to_string()))?;
             assert_eq!(cfg.server.bind, "0.0.0.0:3000");
             assert!(cfg.cameras.is_empty());
             assert!(cfg.storage.fallback_budget.as_secs() == 10);
@@ -608,8 +632,7 @@ mod tests {
     #[test]
     fn missing_path_returns_friendly_error() {
         Jail::expect_with(|_| {
-            let err = FalconConfig::load(Some(Path::new("/nope/does-not-exist.toml")))
-                .unwrap_err();
+            let err = FalconConfig::load(Some(Path::new("/nope/does-not-exist.toml"))).unwrap_err();
             assert!(matches!(err, ConfigError::Read { .. }));
             Ok(())
         });

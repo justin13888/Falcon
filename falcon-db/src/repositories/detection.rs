@@ -24,11 +24,7 @@ pub struct DetectionFilter {
 #[async_trait]
 pub trait DetectionRepo: Send + Sync + 'static {
     async fn insert(&self, event: &DetectionEventRow) -> Result<(), DbError>;
-    async fn acknowledge(
-        &self,
-        id: EventId,
-        at: DateTime<Utc>,
-    ) -> Result<(), DbError>;
+    async fn acknowledge(&self, id: EventId, at: DateTime<Utc>) -> Result<(), DbError>;
     async fn list(
         &self,
         filter: &DetectionFilter,
@@ -230,10 +226,7 @@ mod tests {
         repo.insert(&e1).await.unwrap();
         repo.insert(&e2).await.unwrap();
 
-        let list = repo
-            .list(&DetectionFilter::default(), 10, 0)
-            .await
-            .unwrap();
+        let list = repo.list(&DetectionFilter::default(), 10, 0).await.unwrap();
         assert_eq!(list.len(), 2);
         // Newest first.
         assert_eq!(list[0].id, e2.id);
@@ -260,8 +253,12 @@ mod tests {
         let repo = SqlxDetectionRepo::new(pool);
         let cid = CameraId::new();
         let base = Utc::now();
-        repo.insert(&make_event(cid, "person", base - Duration::hours(2))).await.unwrap();
-        repo.insert(&make_event(cid, "car", base - Duration::hours(1))).await.unwrap();
+        repo.insert(&make_event(cid, "person", base - Duration::hours(2)))
+            .await
+            .unwrap();
+        repo.insert(&make_event(cid, "car", base - Duration::hours(1)))
+            .await
+            .unwrap();
         repo.insert(&make_event(cid, "person", base)).await.unwrap();
 
         let filtered = repo

@@ -65,7 +65,12 @@ mod tests {
         let (params, stream) = ingest.start().await.unwrap();
         let broadcaster = Arc::new(KeyframeBroadcaster::new(32));
         let mut sub = broadcaster.subscribe();
-        let mut teed = Box::pin(tee_keyframes(camera_id, Arc::new(params), broadcaster.clone(), stream));
+        let mut teed = Box::pin(tee_keyframes(
+            camera_id,
+            Arc::new(params),
+            broadcaster.clone(),
+            stream,
+        ));
         let mut frames_seen = 0;
         while let Some(_f) = teed.next().await {
             frames_seen += 1;

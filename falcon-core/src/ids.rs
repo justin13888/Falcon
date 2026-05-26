@@ -132,7 +132,10 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(2));
         let b = CameraId::new();
         assert_ne!(a, b);
-        assert!(b > a, "UUIDv7 should be monotonically increasing across calls");
+        assert!(
+            b > a,
+            "UUIDv7 should be monotonically increasing across calls"
+        );
     }
 
     #[test]

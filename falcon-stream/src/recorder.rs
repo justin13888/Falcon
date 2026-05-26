@@ -105,7 +105,10 @@ impl Recorder {
         use futures::StreamExt as _;
 
         let started_at = Utc::now();
-        let recording: Recording = self.recordings.start(self.config.camera_id, started_at).await?;
+        let recording: Recording = self
+            .recordings
+            .start(self.config.camera_id, started_at)
+            .await?;
         let recording_id = recording.id;
         info!(%recording_id, "recorder started");
 
@@ -154,7 +157,10 @@ impl Recorder {
         // Flush remaining buffer if any.
         if let Some(final_cut) = buffer.drain() {
             if !final_cut.frames.is_empty() {
-                if let Err(e) = self.emit_segment(recording_id, sequence, &params, final_cut).await {
+                if let Err(e) = self
+                    .emit_segment(recording_id, sequence, &params, final_cut)
+                    .await
+                {
                     warn!(error = %e, "failed to flush final segment");
                 }
             }
@@ -182,11 +188,7 @@ impl Recorder {
         );
         let key = StorageKey::new(key_str).map_err(StreamError::Storage)?;
         self.storage
-            .put(
-                &key,
-                body,
-                ContentType::new(self.muxer.content_type()),
-            )
+            .put(&key, body, ContentType::new(self.muxer.content_type()))
             .await?;
         debug!(%key, "uploaded init segment");
         Ok(())
@@ -214,15 +216,12 @@ impl Recorder {
         let key = StorageKey::new(key_str.clone()).map_err(StreamError::Storage)?;
         let started = std::time::Instant::now();
         self.storage
-            .put(
-                &key,
-                body,
-                ContentType::new(self.muxer.content_type()),
-            )
+            .put(&key, body, ContentType::new(self.muxer.content_type()))
             .await?;
         let upload_seconds = started.elapsed().as_secs_f64();
         histogram!("falcon_recorder_segment_upload_seconds",
-            "muxer" => self.muxer.name()).record(upload_seconds);
+            "muxer" => self.muxer.name())
+        .record(upload_seconds);
 
         let segment = Segment {
             id: segment_id,
@@ -238,20 +237,22 @@ impl Recorder {
         };
         self.segments.insert(&segment).await?;
 
-        self.event_bus.publish(Event::new(EventPayload::SegmentWritten(
-            SegmentWrittenEvent {
-                camera_id: self.config.camera_id,
-                recording_id,
-                segment_id,
-                sequence,
-                duration_seconds: cut.duration.as_secs_f64(),
-                size_bytes: bytes_len as u64,
-                storage_key: key_str,
-            },
-        )));
+        self.event_bus
+            .publish(Event::new(EventPayload::SegmentWritten(
+                SegmentWrittenEvent {
+                    camera_id: self.config.camera_id,
+                    recording_id,
+                    segment_id,
+                    sequence,
+                    duration_seconds: cut.duration.as_secs_f64(),
+                    size_bytes: bytes_len as u64,
+                    storage_key: key_str,
+                },
+            )));
 
         counter!("falcon_recorder_segments_total",
-            "camera" => self.config.camera_id.to_string()).increment(1);
+            "camera" => self.config.camera_id.to_string())
+        .increment(1);
         debug!(
             camera_id = %self.config.camera_id,
             %segment_id,
@@ -312,7 +313,10 @@ impl<'a> SegmentBuffer<'a> {
             .map(|first| frame.pts.saturating_sub(first))
             .unwrap_or_default();
 
-        if !self.frames.is_empty() && elapsed >= self.cfg.target_segment_duration && frame.is_keyframe {
+        if !self.frames.is_empty()
+            && elapsed >= self.cfg.target_segment_duration
+            && frame.is_keyframe
+        {
             let mut frames_out = std::mem::take(&mut self.frames);
             let started_at = self.started_at.unwrap_or_else(Utc::now);
             let starts_on_keyframe = self.started_on_keyframe;
@@ -323,7 +327,10 @@ impl<'a> SegmentBuffer<'a> {
             self.first_pts = Some(frame.pts);
             self.frames.push(frame);
             return Some(SegmentCut {
-                frames: { frames_out.shrink_to_fit(); frames_out },
+                frames: {
+                    frames_out.shrink_to_fit();
+                    frames_out
+                },
                 duration,
                 started_at,
                 starts_on_keyframe,
@@ -480,15 +487,7 @@ mod tests {
         let segments: Arc<dyn SegmentRepo> = Arc::new(SqlxSegmentRepo::new(pool.clone()));
         let recordings: Arc<dyn RecordingRepo> = Arc::new(SqlxRecordingRepo::new(pool.clone()));
         let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(32));
-        let recorder = Recorder::new(
-            cfg,
-            storage,
-            muxer,
-            motion,
-            segments,
-            recordings,
-            bus,
-        );
+        let recorder = Recorder::new(cfg, storage, muxer, motion, segments, recordings, bus);
         let ingest = SyntheticCameraIngest::new(camera_id)
             .with_frame_interval(Duration::from_millis(5))
             .with_total_frames(10_000);
@@ -502,4 +501,3 @@ mod tests {
         let _ = recorder.run(params, stream, cancel).await.unwrap();
     }
 }
-

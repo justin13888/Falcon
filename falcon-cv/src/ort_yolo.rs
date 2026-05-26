@@ -81,7 +81,16 @@ impl ObjectDetector for OrtYoloDetector {
         // Inference is CPU-blocking; offload.
         let detections = tokio::task::spawn_blocking(move || {
             let mut guard = session.lock();
-            run_inference(&mut guard, input_tensor, &config, src_w, src_h, scale, pad_x, pad_y)
+            run_inference(
+                &mut guard,
+                input_tensor,
+                &config,
+                src_w,
+                src_h,
+                scale,
+                pad_x,
+                pad_y,
+            )
         })
         .await
         .map_err(|e| CvError::Scheduler(format!("blocking task panicked: {e}")))??;
@@ -178,17 +187,28 @@ fn run_inference(
         by_label.entry(d.label.clone()).or_default().push(d);
     }
     for (_label, mut group) in by_label {
-        group.sort_by(|a, b| b.confidence.partial_cmp(&a.confidence).unwrap_or(std::cmp::Ordering::Equal));
+        group.sort_by(|a, b| {
+            b.confidence
+                .partial_cmp(&a.confidence)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         let mut kept: Vec<Detection> = Vec::new();
         for cand in group {
-            if kept.iter().any(|k| k.bbox.iou(&cand.bbox) >= config.iou_threshold) {
+            if kept
+                .iter()
+                .any(|k| k.bbox.iou(&cand.bbox) >= config.iou_threshold)
+            {
                 continue;
             }
             kept.push(cand);
         }
         filtered.extend(kept);
     }
-    filtered.sort_by(|a, b| b.confidence.partial_cmp(&a.confidence).unwrap_or(std::cmp::Ordering::Equal));
+    filtered.sort_by(|a, b| {
+        b.confidence
+            .partial_cmp(&a.confidence)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
     filtered.truncate(config.max_detections);
     Ok(filtered)
 }

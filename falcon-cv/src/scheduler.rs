@@ -16,8 +16,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use falcon_core::{
-    CameraId, Clock, DetectionEvent, Event, EventBus, EventPayload, EventId,
-    FaceMatchEvent,
+    CameraId, Clock, DetectionEvent, Event, EventBus, EventId, EventPayload, FaceMatchEvent,
 };
 use falcon_db::{DetectionEventRow, DetectionRepo, FaceMatchRow, FaceRepo};
 use futures::{Stream, StreamExt as _};
@@ -125,7 +124,10 @@ impl DetectionScheduler {
     where
         S: Stream<Item = SchedulerKeyframe> + Unpin + Send,
     {
-        info!(detector = self.detector.name(), "detection scheduler started");
+        info!(
+            detector = self.detector.name(),
+            "detection scheduler started"
+        );
         loop {
             tokio::select! {
                 biased;
@@ -163,8 +165,7 @@ impl DetectionScheduler {
                 warn!(error = %e, "face pipeline failed for keyframe");
             }
         }
-        histogram!("falcon_cv_keyframe_total_seconds")
-            .record(started.elapsed().as_secs_f64());
+        histogram!("falcon_cv_keyframe_total_seconds").record(started.elapsed().as_secs_f64());
         counter!("falcon_cv_keyframes_processed_total").increment(1);
         Ok(())
     }
@@ -205,18 +206,18 @@ impl DetectionScheduler {
                 acknowledged_at: None,
             };
             self.detections_repo.insert(&row).await?;
-            self.event_bus.publish(Event::new(EventPayload::DetectionEvent(
-                DetectionEvent {
+            self.event_bus
+                .publish(Event::new(EventPayload::DetectionEvent(DetectionEvent {
                     camera_id,
                     recording_id: None,
                     segment_id: None,
                     label: det.label.clone(),
                     confidence: det.confidence,
                     bbox: det.bbox.as_array(),
-                },
-            )));
+                })));
             counter!("falcon_cv_detection_events_total",
-                "label" => det.label.clone()).increment(1);
+                "label" => det.label.clone())
+            .increment(1);
         }
         Ok(())
     }
@@ -226,11 +227,9 @@ impl DetectionScheduler {
         camera_id: CameraId,
         image: DynamicImage,
     ) -> Result<(), CvError> {
-        let (Some(detector), Some(embedder), Some(matcher)) = (
-            &self.face_detector,
-            &self.face_embedder,
-            &self.face_matcher,
-        ) else {
+        let (Some(detector), Some(embedder), Some(matcher)) =
+            (&self.face_detector, &self.face_embedder, &self.face_matcher)
+        else {
             return Ok(());
         };
         let faces = detector.detect_faces(image.clone()).await?;
@@ -242,7 +241,9 @@ impl DetectionScheduler {
                 continue;
             };
             let identity = self.faces_repo.get_identity(m.identity_id).await?;
-            let name = identity.map(|i| i.name).unwrap_or_else(|| "unknown".to_string());
+            let name = identity
+                .map(|i| i.name)
+                .unwrap_or_else(|| "unknown".to_string());
             let now = self.clock.now();
             let row = FaceMatchRow {
                 id: EventId::new(),
@@ -255,16 +256,15 @@ impl DetectionScheduler {
                 acknowledged_at: None,
             };
             self.faces_repo.record_match(&row).await?;
-            self.event_bus.publish(Event::new(EventPayload::FaceMatchEvent(
-                FaceMatchEvent {
+            self.event_bus
+                .publish(Event::new(EventPayload::FaceMatchEvent(FaceMatchEvent {
                     camera_id,
                     identity_id: m.identity_id,
                     enrollment_id: m.enrollment_id,
                     identity_name: name,
                     similarity: m.similarity,
                     bbox: face.bbox.as_array(),
-                },
-            )));
+                })));
             emitted += 1;
         }
         if emitted > 0 {
@@ -325,7 +325,12 @@ mod tests {
         face_embedder: Option<Arc<dyn FaceEmbedder>>,
         face_matcher: Option<Arc<dyn FaceMatcher>>,
         debounce: Duration,
-    ) -> (DetectionScheduler, Arc<dyn DetectionRepo>, Arc<dyn FaceRepo>, Arc<dyn EventBus>) {
+    ) -> (
+        DetectionScheduler,
+        Arc<dyn DetectionRepo>,
+        Arc<dyn FaceRepo>,
+        Arc<dyn EventBus>,
+    ) {
         let pool = Pool::connect_in_memory_for_tests().await.unwrap();
         let detections: Arc<dyn DetectionRepo> = Arc::new(SqlxDetectionRepo::new(pool.clone()));
         let faces: Arc<dyn FaceRepo> = Arc::new(SqlxFaceRepo::new(pool));
@@ -379,7 +384,12 @@ mod tests {
         assert_eq!(rows.len(), 2);
 
         let mut received = Vec::new();
-        while let Ok(Some(evt)) = tokio::time::timeout(Duration::from_millis(20), tokio_stream::StreamExt::next(&mut sub)).await {
+        while let Ok(Some(evt)) = tokio::time::timeout(
+            Duration::from_millis(20),
+            tokio_stream::StreamExt::next(&mut sub),
+        )
+        .await
+        {
             if let EventPayload::DetectionEvent(d) = evt.payload {
                 received.push(d.label);
             }
@@ -396,9 +406,18 @@ mod tests {
             scheduler_with(detector, None, None, None, Duration::from_secs(60)).await;
         let camera_id = CameraId::new();
         let keyframes = stream::iter(vec![
-            SchedulerKeyframe { camera_id, payload: bytes::Bytes::from_static(b"a") },
-            SchedulerKeyframe { camera_id, payload: bytes::Bytes::from_static(b"b") },
-            SchedulerKeyframe { camera_id, payload: bytes::Bytes::from_static(b"c") },
+            SchedulerKeyframe {
+                camera_id,
+                payload: bytes::Bytes::from_static(b"a"),
+            },
+            SchedulerKeyframe {
+                camera_id,
+                payload: bytes::Bytes::from_static(b"b"),
+            },
+            SchedulerKeyframe {
+                camera_id,
+                payload: bytes::Bytes::from_static(b"c"),
+            },
         ]);
         let cancel = CancellationToken::new();
         let cancel_clone = cancel.clone();
@@ -448,8 +467,7 @@ mod tests {
                 confidence: 0.95,
             }],
         });
-        let face_embedder: Arc<dyn FaceEmbedder> =
-            Arc::new(StubFaceEmbedder::one_hot(4, 0));
+        let face_embedder: Arc<dyn FaceEmbedder> = Arc::new(StubFaceEmbedder::one_hot(4, 0));
         let matcher = CosineFaceMatcher::new(face_repo.clone(), 0.9);
         matcher.refresh().await.unwrap();
         let face_matcher: Arc<dyn FaceMatcher> = Arc::new(matcher);
@@ -487,7 +505,12 @@ mod tests {
         scheduler.run(keyframes, cancel).await.unwrap();
 
         let mut got_match = false;
-        while let Ok(Some(evt)) = tokio::time::timeout(Duration::from_millis(20), tokio_stream::StreamExt::next(&mut sub)).await {
+        while let Ok(Some(evt)) = tokio::time::timeout(
+            Duration::from_millis(20),
+            tokio_stream::StreamExt::next(&mut sub),
+        )
+        .await
+        {
             if let EventPayload::FaceMatchEvent(m) = &evt.payload {
                 assert_eq!(m.identity_name, "Alice");
                 got_match = true;

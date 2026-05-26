@@ -17,11 +17,8 @@ pub fn letterbox(image: &DynamicImage, target: u32) -> (DynamicImage, f32, u32, 
     let new_w = ((w as f32 * scale).round() as u32).min(target);
     let new_h = ((h as f32 * scale).round() as u32).min(target);
     let resized = image.resize_exact(new_w, new_h, image::imageops::FilterType::Triangle);
-    let mut canvas: ImageBuffer<Rgb<u8>, Vec<u8>> = ImageBuffer::from_pixel(
-        target,
-        target,
-        Rgb([114, 114, 114]),
-    );
+    let mut canvas: ImageBuffer<Rgb<u8>, Vec<u8>> =
+        ImageBuffer::from_pixel(target, target, Rgb([114, 114, 114]));
     let pad_x = (target - new_w) / 2;
     let pad_y = (target - new_h) / 2;
     image::imageops::overlay(
@@ -101,7 +98,12 @@ mod tests {
     fn unletterbox_round_trips_corner() {
         let img = DynamicImage::new_rgb8(640, 480);
         let (_, scale, pad_x, pad_y) = letterbox(&img, 640);
-        let lb = [pad_x as f32, pad_y as f32, 640.0 - pad_x as f32, 640.0 - pad_y as f32];
+        let lb = [
+            pad_x as f32,
+            pad_y as f32,
+            640.0 - pad_x as f32,
+            640.0 - pad_y as f32,
+        ];
         let recovered = unletterbox_bbox(lb, scale, pad_x, pad_y, 640, 480);
         // (corner of the letterboxed region) ~= (0, 0, src_w-1, src_h-1)
         assert!(recovered[0].abs() < 1.5);

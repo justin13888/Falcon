@@ -103,8 +103,12 @@ impl CameraIngest for SyntheticCameraIngest {
         debug!("starting synthetic camera ingest");
         let params = StreamParameters {
             video_codec: Some(VideoCodec::H264),
-            sps: vec![Bytes::from_static(&[0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0x00, 0x1f])],
-            pps: vec![Bytes::from_static(&[0x00, 0x00, 0x00, 0x01, 0x68, 0xce, 0x3c, 0x80])],
+            sps: vec![Bytes::from_static(&[
+                0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0x00, 0x1f,
+            ])],
+            pps: vec![Bytes::from_static(&[
+                0x00, 0x00, 0x00, 0x01, 0x68, 0xce, 0x3c, 0x80,
+            ])],
             vps: Vec::new(),
             width: Some(self.width),
             height: Some(self.height),

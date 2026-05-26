@@ -14,7 +14,11 @@ use crate::types::{Recording, RecordingStatus};
 #[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
 #[async_trait]
 pub trait RecordingRepo: Send + Sync + 'static {
-    async fn start(&self, camera_id: CameraId, started_at: DateTime<Utc>) -> Result<Recording, DbError>;
+    async fn start(
+        &self,
+        camera_id: CameraId,
+        started_at: DateTime<Utc>,
+    ) -> Result<Recording, DbError>;
     async fn end(
         &self,
         id: RecordingId,
@@ -77,14 +81,12 @@ impl RecordingRepo for SqlxRecordingRepo {
         ended_at: DateTime<Utc>,
         status: RecordingStatus,
     ) -> Result<(), DbError> {
-        let res = sqlx::query(
-            "UPDATE recordings SET ended_at = ?, status = ? WHERE id = ?",
-        )
-        .bind(ended_at)
-        .bind(status.as_str())
-        .bind(id.to_string())
-        .execute(self.pool.inner())
-        .await?;
+        let res = sqlx::query("UPDATE recordings SET ended_at = ?, status = ? WHERE id = ?")
+            .bind(ended_at)
+            .bind(status.as_str())
+            .bind(id.to_string())
+            .execute(self.pool.inner())
+            .await?;
         if res.rows_affected() == 0 {
             return Err(DbError::NotFound {
                 entity: "recording",
@@ -194,9 +196,13 @@ mod tests {
         let now = Utc::now();
         let r = recs.start(cid, now).await.unwrap();
         assert_eq!(r.status, RecordingStatus::Active);
-        recs.end(r.id, now + Duration::seconds(60), RecordingStatus::Completed)
-            .await
-            .unwrap();
+        recs.end(
+            r.id,
+            now + Duration::seconds(60),
+            RecordingStatus::Completed,
+        )
+        .await
+        .unwrap();
         let got = recs.get(r.id).await.unwrap().unwrap();
         assert_eq!(got.status, RecordingStatus::Completed);
         assert!(got.ended_at.is_some());
@@ -223,7 +229,9 @@ mod tests {
         let cid = make_camera(&cams).await;
         let recs = SqlxRecordingRepo::new(pool);
         let r = recs.start(cid, Utc::now()).await.unwrap();
-        recs.end(r.id, Utc::now(), RecordingStatus::Completed).await.unwrap();
+        recs.end(r.id, Utc::now(), RecordingStatus::Completed)
+            .await
+            .unwrap();
         let _r2 = recs.start(cid, Utc::now()).await.unwrap();
         assert_eq!(recs.list_active().await.unwrap().len(), 1);
     }

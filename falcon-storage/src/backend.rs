@@ -67,10 +67,7 @@ impl OpendalStorage {
         access_key_id: Option<&str>,
         secret_key: Option<&str>,
     ) -> Result<Self, StorageError> {
-        let mut builder = S3::default()
-            .bucket(bucket)
-            .region(region)
-            .root(prefix);
+        let mut builder = S3::default().bucket(bucket).region(region).root(prefix);
         if let Some(endpoint) = endpoint {
             builder = builder.endpoint(endpoint);
         }
@@ -111,9 +108,7 @@ impl OpendalStorage {
                 access_key_id,
                 secret_key_env,
             } => {
-                let secret = secret_key_env
-                    .as_deref()
-                    .and_then(secret_key_resolver);
+                let secret = secret_key_env.as_deref().and_then(secret_key_resolver);
                 Self::s3(
                     bucket,
                     region,
@@ -186,7 +181,10 @@ impl Storage for OpendalStorage {
 
     #[instrument(skip(self), fields(backend = %self.name, key = %key))]
     async fn delete(&self, key: &StorageKey) -> Result<(), StorageError> {
-        self.op.delete(key.as_str()).await.map_err(|e| self.map_err(e))
+        self.op
+            .delete(key.as_str())
+            .await
+            .map_err(|e| self.map_err(e))
     }
 
     #[instrument(skip(self), fields(backend = %self.name, key = %key))]
@@ -198,7 +196,9 @@ impl Storage for OpendalStorage {
                 last_modified: meta.last_modified().map(|t| {
                     let secs = t.timestamp();
                     let nsecs = t.timestamp_subsec_nanos();
-                    Utc.timestamp_opt(secs, nsecs).single().unwrap_or_else(Utc::now)
+                    Utc.timestamp_opt(secs, nsecs)
+                        .single()
+                        .unwrap_or_else(Utc::now)
                 }),
                 content_type: meta.content_type().map(str::to_string),
             })),
@@ -219,8 +219,11 @@ impl Storage for OpendalStorage {
         let entries = self
             .op
             .lister_with(&prefix)
-            .metakey(opendal::Metakey::ContentLength | opendal::Metakey::LastModified
-                | opendal::Metakey::ContentType)
+            .metakey(
+                opendal::Metakey::ContentLength
+                    | opendal::Metakey::LastModified
+                    | opendal::Metakey::ContentType,
+            )
             .await
             .map_err(|e| self.map_err(e))?;
         let mut out = Vec::new();
@@ -248,7 +251,9 @@ impl Storage for OpendalStorage {
                 last_modified: meta.last_modified().map(|t| {
                     let secs = t.timestamp();
                     let nsecs = t.timestamp_subsec_nanos();
-                    Utc.timestamp_opt(secs, nsecs).single().unwrap_or_else(Utc::now)
+                    Utc.timestamp_opt(secs, nsecs)
+                        .single()
+                        .unwrap_or_else(Utc::now)
                 }),
                 content_type: meta.content_type().map(str::to_string),
             });
@@ -271,7 +276,11 @@ mod tests {
     async fn round_trip(storage: &dyn Storage) {
         let key = StorageKey::new("dir/a.bin").unwrap();
         storage
-            .put(&key, Bytes::from_static(b"hello"), ContentType::octet_stream())
+            .put(
+                &key,
+                Bytes::from_static(b"hello"),
+                ContentType::octet_stream(),
+            )
             .await
             .unwrap();
         let got = storage.get(&key).await.unwrap();

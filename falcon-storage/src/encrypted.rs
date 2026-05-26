@@ -84,9 +84,9 @@ mod tests {
     use bytes::Bytes;
 
     use super::*;
+    use crate::OpendalStorage;
     use crate::encryption::ChaCha20Encryption;
     use crate::key_vault::{KeyVault, SecretKey};
-    use crate::OpendalStorage;
 
     struct StaticVault;
     #[async_trait]
@@ -124,7 +124,11 @@ mod tests {
         let key_b = StorageKey::new("camera-1/segment-2.m4s").unwrap();
         let plaintext = Bytes::from_static(b"v");
         store
-            .put(&key_a, plaintext.clone(), ContentType::video_fragmented_mp4())
+            .put(
+                &key_a,
+                plaintext.clone(),
+                ContentType::video_fragmented_mp4(),
+            )
             .await
             .unwrap();
         let raw = inner.get(&key_a).await.unwrap();

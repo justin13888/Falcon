@@ -17,8 +17,8 @@ use chrono::{DateTime, Utc};
 use futures::Stream;
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
-use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::StreamExt as _;
+use tokio_stream::wrappers::BroadcastStream;
 
 use crate::ids::{CameraId, EventId, FaceEnrollmentId, FaceIdentityId, RecordingId, SegmentId};
 
@@ -40,7 +40,9 @@ pub enum EventPayload {
     SystemHealth(SystemHealthEvent),
     /// Emitted by the bus itself when a subscriber falls behind. The `lost`
     /// count is the number of dropped events for that subscriber.
-    Lagged { lost: u64 },
+    Lagged {
+        lost: u64,
+    },
 }
 
 /// Envelope shared by all events: timestamp + monotonic ID. Useful for
@@ -221,8 +223,14 @@ mod tests {
         let evt = detection();
         bus.publish(evt.clone());
 
-        let recv_a = timeout(Duration::from_millis(100), a.next()).await.unwrap().unwrap();
-        let recv_b = timeout(Duration::from_millis(100), b.next()).await.unwrap().unwrap();
+        let recv_a = timeout(Duration::from_millis(100), a.next())
+            .await
+            .unwrap()
+            .unwrap();
+        let recv_b = timeout(Duration::from_millis(100), b.next())
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(recv_a, evt);
         assert_eq!(recv_b, evt);
     }
@@ -246,9 +254,11 @@ mod tests {
         while let Ok(Some(evt)) = timeout(Duration::from_millis(50), sub.next()).await {
             payloads.push(evt.payload);
         }
-        assert!(payloads
-            .iter()
-            .any(|p| matches!(p, EventPayload::Lagged { .. })));
+        assert!(
+            payloads
+                .iter()
+                .any(|p| matches!(p, EventPayload::Lagged { .. }))
+        );
     }
 
     #[test]

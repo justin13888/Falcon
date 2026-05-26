@@ -57,12 +57,7 @@ impl ChaCha20Encryption {
         }
     }
 
-    fn derive_subkey(
-        &self,
-        master: &[u8; 32],
-        nonce: &[u8; NONCE_LEN],
-        aad: &[u8],
-    ) -> [u8; 32] {
+    fn derive_subkey(&self, master: &[u8; 32], nonce: &[u8; NONCE_LEN], aad: &[u8]) -> [u8; 32] {
         // Salt = nonce; info = static + AAD. HKDF-Expand outputs 32 bytes.
         let hk = Hkdf::<Sha256>::new(Some(nonce), master);
         let mut subkey = [0u8; 32];
@@ -116,12 +111,13 @@ impl SegmentEncryption for ChaCha20Encryption {
         }
         let master = self.vault.current_key().await?;
         let (nonce_bytes, ciphertext) = sealed.split_at(NONCE_LEN);
-        let nonce_arr: [u8; NONCE_LEN] = nonce_bytes
-            .try_into()
-            .map_err(|_| EncryptionError::PayloadTooShort {
-                got: sealed.len(),
-                need: min_len,
-            })?;
+        let nonce_arr: [u8; NONCE_LEN] =
+            nonce_bytes
+                .try_into()
+                .map_err(|_| EncryptionError::PayloadTooShort {
+                    got: sealed.len(),
+                    need: min_len,
+                })?;
         let subkey = self.derive_subkey(master.as_bytes(), &nonce_arr, aad);
         let cipher = XChaCha20Poly1305::new(Key::from_slice(&subkey));
         let xnonce = XNonce::from_slice(&nonce_arr);
@@ -187,7 +183,10 @@ mod tests {
     #[tokio::test]
     async fn payload_too_short() {
         let e = enc();
-        let err = e.open(Bytes::from_static(b"short"), b"aad").await.unwrap_err();
+        let err = e
+            .open(Bytes::from_static(b"short"), b"aad")
+            .await
+            .unwrap_err();
         assert!(matches!(err, EncryptionError::PayloadTooShort { .. }));
     }
 

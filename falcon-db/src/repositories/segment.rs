@@ -34,7 +34,11 @@ pub trait SegmentRepo: Send + Sync + 'static {
     ) -> Result<Vec<Segment>, DbError>;
     /// Segments older than `cutoff`. Used by the retention sweeper to delete
     /// from storage + database in one pass.
-    async fn list_expired(&self, cutoff: DateTime<Utc>, limit: u32) -> Result<Vec<Segment>, DbError>;
+    async fn list_expired(
+        &self,
+        cutoff: DateTime<Utc>,
+        limit: u32,
+    ) -> Result<Vec<Segment>, DbError>;
     /// Most recent N segments for a camera, newest first. Used to build the
     /// live HLS window.
     async fn list_recent_for_camera(
@@ -114,10 +118,7 @@ impl SegmentRepo for SqlxSegmentRepo {
     }
 
     #[instrument(skip(self), fields(recording_id = %recording_id))]
-    async fn list_for_recording(
-        &self,
-        recording_id: RecordingId,
-    ) -> Result<Vec<Segment>, DbError> {
+    async fn list_for_recording(&self, recording_id: RecordingId) -> Result<Vec<Segment>, DbError> {
         let rows = sqlx::query(
             "SELECT id, recording_id, camera_id, sequence, started_at, duration_seconds,
                     size_bytes, storage_key, content_type, is_keyframe_aligned
@@ -250,7 +251,12 @@ mod tests {
         (pool, cam.id, rec.id)
     }
 
-    fn make_segment(rec_id: RecordingId, cam_id: CameraId, sequence: u64, started_at: DateTime<Utc>) -> Segment {
+    fn make_segment(
+        rec_id: RecordingId,
+        cam_id: CameraId,
+        sequence: u64,
+        started_at: DateTime<Utc>,
+    ) -> Segment {
         Segment {
             id: SegmentId::new(),
             recording_id: rec_id,
@@ -281,12 +287,20 @@ mod tests {
         let repo = SqlxSegmentRepo::new(pool);
         let now = Utc::now();
         for i in (0..3u64).rev() {
-            repo.insert(&make_segment(rid, cid, i, now + Duration::seconds(i as i64)))
-                .await
-                .unwrap();
+            repo.insert(&make_segment(
+                rid,
+                cid,
+                i,
+                now + Duration::seconds(i as i64),
+            ))
+            .await
+            .unwrap();
         }
         let list = repo.list_for_recording(rid).await.unwrap();
-        assert_eq!(list.iter().map(|s| s.sequence).collect::<Vec<_>>(), vec![0, 1, 2]);
+        assert_eq!(
+            list.iter().map(|s| s.sequence).collect::<Vec<_>>(),
+            vec![0, 1, 2]
+        );
     }
 
     #[tokio::test]
@@ -297,7 +311,10 @@ mod tests {
         let new = Utc::now();
         repo.insert(&make_segment(rid, cid, 0, old)).await.unwrap();
         repo.insert(&make_segment(rid, cid, 1, new)).await.unwrap();
-        let expired = repo.list_expired(Utc::now() - Duration::days(30), 10).await.unwrap();
+        let expired = repo
+            .list_expired(Utc::now() - Duration::days(30), 10)
+            .await
+            .unwrap();
         assert_eq!(expired.len(), 1);
         assert_eq!(expired[0].sequence, 0);
     }
@@ -308,9 +325,14 @@ mod tests {
         let repo = SqlxSegmentRepo::new(pool);
         let now = Utc::now();
         for i in 0..3u64 {
-            repo.insert(&make_segment(rid, cid, i, now + Duration::seconds(i as i64)))
-                .await
-                .unwrap();
+            repo.insert(&make_segment(
+                rid,
+                cid,
+                i,
+                now + Duration::seconds(i as i64),
+            ))
+            .await
+            .unwrap();
         }
         let recent = repo.list_recent_for_camera(cid, 2).await.unwrap();
         assert_eq!(recent.len(), 2);

@@ -422,7 +422,16 @@ mod tests {
         let cid = CameraId::new();
         let m = make_match(cid, id.id, enr.id);
         repo.record_match(&m).await.unwrap();
-        assert_eq!(repo.list_matches_for_camera(cid, 10).await.unwrap().len(), 1);
-        assert_eq!(repo.list_matches_for_identity(id.id, 10).await.unwrap().len(), 1);
+        assert_eq!(
+            repo.list_matches_for_camera(cid, 10).await.unwrap().len(),
+            1
+        );
+        assert_eq!(
+            repo.list_matches_for_identity(id.id, 10)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
     }
 }

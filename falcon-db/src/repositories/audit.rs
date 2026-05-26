@@ -134,10 +134,7 @@ mod tests {
             details: Some(serde_json::json!({"name": "front"})),
         };
         repo.record(&e).await.unwrap();
-        let list = repo
-            .list(None, Some("camera".into()), 10)
-            .await
-            .unwrap();
+        let list = repo.list(None, Some("camera".into()), 10).await.unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].action, "camera.create");
     }

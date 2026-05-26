@@ -19,9 +19,9 @@ use crate::scalars::{
     IntoId, parse_camera_id, parse_event_id, parse_face_identity_id, parse_recording_id,
 };
 use crate::types::{
-    AddCameraInput, AuditEntry, Camera, CameraStateChange, DetectionEventOut,
-    DetectionFilterInput, EnrollFaceInput, FaceIdentity, FaceMatch, LiveStream, MeOut, Recording,
-    Segment, SegmentWritten, SystemHealth, UpdateCameraInput,
+    AddCameraInput, AuditEntry, Camera, CameraStateChange, DetectionEventOut, DetectionFilterInput,
+    EnrollFaceInput, FaceIdentity, FaceMatch, LiveStream, MeOut, Recording, Segment,
+    SegmentWritten, SystemHealth, UpdateCameraInput,
 };
 
 pub type FalconSchema = Schema<Query, Mutation, SubscriptionRoot>;
@@ -82,11 +82,7 @@ impl Query {
         Ok(rows.into_iter().map(Recording::from).collect())
     }
 
-    async fn recording<'a>(
-        &self,
-        ctx: &Context<'a>,
-        id: ID,
-    ) -> FieldResult<Option<Recording>> {
+    async fn recording<'a>(&self, ctx: &Context<'a>, id: ID) -> FieldResult<Option<Recording>> {
         require_user(ctx)?;
         let gctx = ctx.data_unchecked::<GraphQLContext>();
         let rid = parse_recording_id(&id)?;
@@ -98,11 +94,7 @@ impl Query {
             .map(Recording::from))
     }
 
-    async fn segments<'a>(
-        &self,
-        ctx: &Context<'a>,
-        recording_id: ID,
-    ) -> FieldResult<Vec<Segment>> {
+    async fn segments<'a>(&self, ctx: &Context<'a>, recording_id: ID) -> FieldResult<Vec<Segment>> {
         require_user(ctx)?;
         let gctx = ctx.data_unchecked::<GraphQLContext>();
         let rid = parse_recording_id(&recording_id)?;
@@ -152,11 +144,7 @@ impl Query {
         Ok(rows.into_iter().map(FaceIdentity::from).collect())
     }
 
-    async fn live_stream<'a>(
-        &self,
-        ctx: &Context<'a>,
-        camera_id: ID,
-    ) -> FieldResult<LiveStream> {
+    async fn live_stream<'a>(&self, ctx: &Context<'a>, camera_id: ID) -> FieldResult<LiveStream> {
         require_user(ctx)?;
         let gctx = ctx.data_unchecked::<GraphQLContext>();
         let cid = parse_camera_id(&camera_id)?;
@@ -171,11 +159,7 @@ impl Query {
     async fn system_health<'a>(&self, ctx: &Context<'a>) -> FieldResult<Vec<SystemHealth>> {
         require_user(ctx)?;
         let gctx = ctx.data_unchecked::<GraphQLContext>();
-        let rows = gctx
-            .repositories
-            .system_events
-            .list(None, None, 32)
-            .await?;
+        let rows = gctx.repositories.system_events.list(None, None, 32).await?;
         Ok(rows.into_iter().map(SystemHealth::from_row).collect())
     }
 
@@ -217,8 +201,14 @@ impl Mutation {
             updated_at: now,
         };
         gctx.repositories.cameras.create(&cam).await?;
-        record_audit(gctx, user, "camera.create", "camera", Some(cam.id.to_string()))
-            .await;
+        record_audit(
+            gctx,
+            user,
+            "camera.create",
+            "camera",
+            Some(cam.id.to_string()),
+        )
+        .await;
         info!(camera_id = %cam.id, "camera added");
         Ok(cam.into())
     }
@@ -232,15 +222,10 @@ impl Mutation {
         let user = require_user(ctx)?;
         let gctx = ctx.data_unchecked::<GraphQLContext>();
         let cid = parse_camera_id(&input.id)?;
-        let mut cam = gctx
-            .repositories
-            .cameras
-            .get(cid)
-            .await?
-            .ok_or_else(|| {
-                async_graphql::Error::new("camera not found")
-                    .extend_with(|_, e| e.set("code", "NOT_FOUND"))
-            })?;
+        let mut cam = gctx.repositories.cameras.get(cid).await?.ok_or_else(|| {
+            async_graphql::Error::new("camera not found")
+                .extend_with(|_, e| e.set("code", "NOT_FOUND"))
+        })?;
         if let Some(name) = input.name {
             cam.name = name;
         }
@@ -249,8 +234,7 @@ impl Mutation {
         }
         cam.updated_at = Utc::now();
         gctx.repositories.cameras.update(&cam).await?;
-        record_audit(gctx, user, "camera.update", "camera", Some(cid.to_string()))
-            .await;
+        record_audit(gctx, user, "camera.update", "camera", Some(cid.to_string())).await;
         Ok(cam.into())
     }
 
@@ -260,8 +244,7 @@ impl Mutation {
         let gctx = ctx.data_unchecked::<GraphQLContext>();
         let cid = parse_camera_id(&id)?;
         gctx.repositories.cameras.delete(cid).await?;
-        record_audit(gctx, user, "camera.delete", "camera", Some(cid.to_string()))
-            .await;
+        record_audit(gctx, user, "camera.delete", "camera", Some(cid.to_string())).await;
         Ok(true)
     }
 
@@ -327,8 +310,14 @@ impl Mutation {
         let gctx = ctx.data_unchecked::<GraphQLContext>();
         let fid = parse_face_identity_id(&id)?;
         gctx.repositories.faces.delete_identity(fid).await?;
-        record_audit(gctx, user, "face.delete", "face_identity", Some(fid.to_string()))
-            .await;
+        record_audit(
+            gctx,
+            user,
+            "face.delete",
+            "face_identity",
+            Some(fid.to_string()),
+        )
+        .await;
         Ok(true)
     }
 

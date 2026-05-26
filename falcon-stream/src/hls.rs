@@ -229,21 +229,20 @@ impl HlsAssembler {
     /// Build the storage key for the current recording's init.m4s.
     fn current_init_key(&self) -> Option<String> {
         let state = self.state.load();
-        state
-            .recording_id_str
-            .as_ref()
-            .and_then(|rid| {
-                state.entries.first().map(|e| {
-                    // Storage key prefix: cameras/<camera_id>/segments/recording-<rid>/seg-...
-                    // The recorder writes init.m4s under .../recording-<rid>/init.m4s.
-                    let prefix = e
-                        .storage_key
-                        .rsplit_once("/seg-")
-                        .map(|(p, _)| p.to_string())
-                        .unwrap_or_else(|| format!("cameras/{}/segments/recording-{rid}", self.camera_id));
-                    format!("{prefix}/init.m4s")
-                })
+        state.recording_id_str.as_ref().and_then(|rid| {
+            state.entries.first().map(|e| {
+                // Storage key prefix: cameras/<camera_id>/segments/recording-<rid>/seg-...
+                // The recorder writes init.m4s under .../recording-<rid>/init.m4s.
+                let prefix = e
+                    .storage_key
+                    .rsplit_once("/seg-")
+                    .map(|(p, _)| p.to_string())
+                    .unwrap_or_else(|| {
+                        format!("cameras/{}/segments/recording-{rid}", self.camera_id)
+                    });
+                format!("{prefix}/init.m4s")
             })
+        })
     }
 
     pub async fn init_bytes(&self) -> Result<Option<Bytes>, StreamError> {
@@ -302,7 +301,10 @@ impl HlsRegistry {
             .route("/streams/{camera_id}/master.m3u8", get(master_handler))
             .route("/streams/{camera_id}/playlist.m3u8", get(playlist_handler))
             .route("/streams/{camera_id}/init.m4s", get(init_handler))
-            .route("/streams/{camera_id}/segments/{filename}", get(segment_handler))
+            .route(
+                "/streams/{camera_id}/segments/{filename}",
+                get(segment_handler),
+            )
             .with_state(self)
     }
 }
@@ -466,10 +468,7 @@ mod tests {
             segments.insert(&seg).await.unwrap();
         }
         // Also write the init segment.
-        let init_key = format!(
-            "cameras/{camera_id}/segments/recording-{}/init.m4s",
-            rec.id
-        );
+        let init_key = format!("cameras/{camera_id}/segments/recording-{}/init.m4s", rec.id);
         storage
             .put(
                 &StorageKey::new(init_key).unwrap(),
@@ -479,7 +478,13 @@ mod tests {
             .await
             .unwrap();
 
-        let assembler = Arc::new(HlsAssembler::new(camera_id, storage.clone(), segments, 2, 4));
+        let assembler = Arc::new(HlsAssembler::new(
+            camera_id,
+            storage.clone(),
+            segments,
+            2,
+            4,
+        ));
         assembler.bootstrap().await.unwrap();
         (camera_id, assembler, storage)
     }
@@ -510,9 +515,8 @@ mod tests {
         let (camera_id, assembler, _) = setup().await;
         // Simulate a new segment via event ingestion.
         let recording_id = RecordingId::new();
-        let storage_key = format!(
-            "cameras/{camera_id}/segments/recording-{recording_id}/seg-00000004.m4s",
-        );
+        let storage_key =
+            format!("cameras/{camera_id}/segments/recording-{recording_id}/seg-00000004.m4s",);
         assembler.ingest_event(&SegmentWrittenEvent {
             camera_id,
             recording_id,

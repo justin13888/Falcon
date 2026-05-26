@@ -234,9 +234,11 @@ pub(crate) async fn run_server(
     };
     let schema = build_schema().data(gctx).finish();
     let verifier: Arc<dyn TokenVerifier> = if config.auth.enabled {
-        Arc::new(OidcVerifier::from_config(&config.auth).await.map_err(
-            |e| eyre::eyre!("oidc verifier init: {e}"),
-        )?)
+        Arc::new(
+            OidcVerifier::from_config(&config.auth)
+                .await
+                .map_err(|e| eyre::eyre!("oidc verifier init: {e}"))?,
+        )
     } else {
         Arc::new(NoAuthVerifier)
     };
@@ -285,30 +287,28 @@ type SecretResolver = Box<dyn Fn(&str) -> Option<String>>;
 
 async fn build_storage(config: &FalconConfig) -> Result<Arc<dyn Storage>, ConfigError> {
     let resolver: SecretResolver = Box::new(|name: &str| std::env::var(name).ok());
-    let primary = OpendalStorage::from_config(&config.storage.primary, resolver.as_ref())
-        .map_err(|e| ConfigError::Read {
-            path: std::path::PathBuf::from("storage.primary"),
-            source: std::io::Error::other(e.to_string()),
+    let primary =
+        OpendalStorage::from_config(&config.storage.primary, resolver.as_ref()).map_err(|e| {
+            ConfigError::Read {
+                path: std::path::PathBuf::from("storage.primary"),
+                source: std::io::Error::other(e.to_string()),
+            }
         })?;
     let mut fallbacks: Vec<Arc<dyn Storage>> = Vec::new();
     for cfg in &config.storage.fallbacks {
         fallbacks.push(Arc::new(
-            OpendalStorage::from_config(cfg, resolver.as_ref()).map_err(|e| {
-                ConfigError::Read {
-                    path: std::path::PathBuf::from("storage.fallback"),
-                    source: std::io::Error::other(e.to_string()),
-                }
+            OpendalStorage::from_config(cfg, resolver.as_ref()).map_err(|e| ConfigError::Read {
+                path: std::path::PathBuf::from("storage.fallback"),
+                source: std::io::Error::other(e.to_string()),
             })?,
         ));
     }
     let mut replicas: Vec<Arc<dyn Storage>> = Vec::new();
     for cfg in &config.storage.replicas {
         replicas.push(Arc::new(
-            OpendalStorage::from_config(cfg, resolver.as_ref()).map_err(|e| {
-                ConfigError::Read {
-                    path: std::path::PathBuf::from("storage.replica"),
-                    source: std::io::Error::other(e.to_string()),
-                }
+            OpendalStorage::from_config(cfg, resolver.as_ref()).map_err(|e| ConfigError::Read {
+                path: std::path::PathBuf::from("storage.replica"),
+                source: std::io::Error::other(e.to_string()),
             })?,
         ));
     }

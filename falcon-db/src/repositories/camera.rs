@@ -127,26 +127,23 @@ impl CameraRepo for SqlxCameraRepo {
         detail: Option<String>,
     ) -> Result<(), DbError> {
         let now = Utc::now();
-        sqlx::query(
-            "UPDATE cameras SET state = ?, state_detail = ?, updated_at = ? WHERE id = ?",
-        )
-        .bind(state.as_str())
-        .bind(detail.as_deref())
-        .bind(now)
-        .bind(id.to_string())
-        .execute(self.pool.inner())
-        .await?;
+        sqlx::query("UPDATE cameras SET state = ?, state_detail = ?, updated_at = ? WHERE id = ?")
+            .bind(state.as_str())
+            .bind(detail.as_deref())
+            .bind(now)
+            .bind(id.to_string())
+            .execute(self.pool.inner())
+            .await?;
         Ok(())
     }
 }
 
 fn row_to_camera(row: sqlx::sqlite::SqliteRow) -> Result<Camera, DbError> {
     let id_str: String = row.try_get("id")?;
-    let id = Uuid::parse_str(&id_str)
-        .map_err(|e| DbError::InvalidRow {
-            entity: "camera",
-            source: anyhow::anyhow!("invalid camera.id {id_str:?}: {e}"),
-        })?;
+    let id = Uuid::parse_str(&id_str).map_err(|e| DbError::InvalidRow {
+        entity: "camera",
+        source: anyhow::anyhow!("invalid camera.id {id_str:?}: {e}"),
+    })?;
     let state_str: String = row.try_get("state")?;
     let state = CameraDbState::parse(&state_str).ok_or_else(|| DbError::InvalidRow {
         entity: "camera",
@@ -219,7 +216,13 @@ mod tests {
         let mut cam = make_camera("ghost");
         cam.name = "renamed".into();
         let err = repo.update(&cam).await.unwrap_err();
-        assert!(matches!(err, DbError::NotFound { entity: "camera", .. }));
+        assert!(matches!(
+            err,
+            DbError::NotFound {
+                entity: "camera",
+                ..
+            }
+        ));
     }
 
     #[tokio::test]
@@ -229,7 +232,13 @@ mod tests {
         let cam = make_camera("x");
         repo.create(&cam).await.unwrap();
         let err = repo.create(&cam).await.unwrap_err();
-        assert!(matches!(err, DbError::Conflict { entity: "camera", .. }));
+        assert!(matches!(
+            err,
+            DbError::Conflict {
+                entity: "camera",
+                ..
+            }
+        ));
     }
 
     #[tokio::test]

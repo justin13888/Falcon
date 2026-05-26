@@ -39,7 +39,10 @@ async fn make_state() -> (ApiState, Arc<dyn EventBus>) {
 #[tokio::test]
 async fn me_returns_dev_user_under_noauth() {
     let (state, _) = make_state().await;
-    let response = state.schema.execute(Request::new("{ me { sub roles } }")).await;
+    let response = state
+        .schema
+        .execute(Request::new("{ me { sub roles } }"))
+        .await;
     assert!(response.errors.is_empty(), "errors: {:?}", response.errors);
     let data = response.data.into_json().unwrap();
     assert_eq!(data["me"]["sub"], "dev");
@@ -70,7 +73,11 @@ async fn add_camera_and_query_it_back() {
         .schema
         .execute(Request::new("{ cameras { id name } }"))
         .await;
-    assert!(list_resp.errors.is_empty(), "errors: {:?}", list_resp.errors);
+    assert!(
+        list_resp.errors.is_empty(),
+        "errors: {:?}",
+        list_resp.errors
+    );
     let list_data = list_resp.data.into_json().unwrap();
     let arr = list_data["cameras"].as_array().unwrap();
     assert_eq!(arr.len(), 1);
@@ -97,11 +104,13 @@ async fn live_stream_returns_url_for_camera() {
         .unwrap()
         .to_string();
 
-    let live_query = format!(
-        r#"{{ liveStream(cameraId: "{id}") {{ masterUrl playlistUrl }} }}"#
-    );
+    let live_query = format!(r#"{{ liveStream(cameraId: "{id}") {{ masterUrl playlistUrl }} }}"#);
     let live_resp = state.schema.execute(Request::new(live_query)).await;
-    assert!(live_resp.errors.is_empty(), "errors: {:?}", live_resp.errors);
+    assert!(
+        live_resp.errors.is_empty(),
+        "errors: {:?}",
+        live_resp.errors
+    );
     let data = live_resp.data.into_json().unwrap();
     let master = data["liveStream"]["masterUrl"].as_str().unwrap();
     assert!(master.starts_with("http://localhost:3000/streams/"));
@@ -117,7 +126,12 @@ async fn health_live_returns_200() {
     let (state, _) = make_state().await;
     let app = api_router(state);
     let resp = app
-        .oneshot(Request::builder().uri("/health/live").body(Body::empty()).unwrap())
+        .oneshot(
+            Request::builder()
+                .uri("/health/live")
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);

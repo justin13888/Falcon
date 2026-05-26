@@ -61,9 +61,7 @@ pub fn require_role(
     if user.has_role(role) {
         Ok(())
     } else {
-        Err(
-            async_graphql::Error::new(format!("role `{role}` required"))
-                .extend_with(|_, e| e.set("code", "FORBIDDEN")),
-        )
+        Err(async_graphql::Error::new(format!("role `{role}` required"))
+            .extend_with(|_, e| e.set("code", "FORBIDDEN")))
     }
 }

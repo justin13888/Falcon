@@ -155,6 +155,12 @@ mod tests {
         let repo: Arc<dyn FaceRepo> = Arc::new(SqlxFaceRepo::new(pool));
         let matcher = CosineFaceMatcher::new(repo, 0.5);
         matcher.refresh().await.unwrap();
-        assert!(matcher.match_face(&[1.0, 0.0, 0.0, 0.0]).await.unwrap().is_none());
+        assert!(
+            matcher
+                .match_face(&[1.0, 0.0, 0.0, 0.0])
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 }

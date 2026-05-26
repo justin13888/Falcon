@@ -95,9 +95,9 @@ impl FileKeyVault {
 #[async_trait]
 impl KeyVault for FileKeyVault {
     async fn current_key(&self) -> Result<SecretKey, EncryptionError> {
-        let bytes = tokio::fs::read(&self.path).await.map_err(|e| {
-            EncryptionError::KeyVault(format!("read {}: {e}", self.path.display()))
-        })?;
+        let bytes = tokio::fs::read(&self.path)
+            .await
+            .map_err(|e| EncryptionError::KeyVault(format!("read {}: {e}", self.path.display())))?;
         SecretKey::from_slice(&bytes)
     }
 }

@@ -17,8 +17,8 @@ use chrono::{DateTime, Utc};
 use falcon_core::CameraId;
 use futures::Stream;
 use tokio::sync::broadcast;
-use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::StreamExt as _;
+use tokio_stream::wrappers::BroadcastStream;
 
 use crate::frame::{StreamParameters, VideoCodec};
 
@@ -102,8 +102,14 @@ mod tests {
         let mut a = bcaster.subscribe();
         let mut b = bcaster.subscribe();
         bcaster.publish(notice());
-        let got_a = timeout(Duration::from_millis(100), a.next()).await.unwrap().unwrap();
-        let got_b = timeout(Duration::from_millis(100), b.next()).await.unwrap().unwrap();
+        let got_a = timeout(Duration::from_millis(100), a.next())
+            .await
+            .unwrap()
+            .unwrap();
+        let got_b = timeout(Duration::from_millis(100), b.next())
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(got_a.payload, got_b.payload);
     }
 

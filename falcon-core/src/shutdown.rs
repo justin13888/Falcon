@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
-use tracing::{error, info, warn, Instrument as _, Span};
+use tracing::{Instrument as _, Span, error, info, warn};
 
 #[derive(Clone, Debug)]
 pub struct GracefulShutdown {
@@ -94,7 +94,10 @@ where
             match fut.await {
                 Ok(_) => {
                     if !shutdown_for_task.is_shutting_down() {
-                        warn!(task = name, "supervised task exited Ok unexpectedly; tripping shutdown");
+                        warn!(
+                            task = name,
+                            "supervised task exited Ok unexpectedly; tripping shutdown"
+                        );
                         shutdown_for_task.trigger();
                     }
                 }
@@ -126,7 +129,10 @@ where
         async move {
             fut.await;
             if !shutdown_for_task.is_shutting_down() {
-                warn!(task = name, "supervised task exited unexpectedly; tripping shutdown");
+                warn!(
+                    task = name,
+                    "supervised task exited unexpectedly; tripping shutdown"
+                );
                 shutdown_for_task.trigger();
             }
         }
@@ -187,9 +193,7 @@ mod tests {
     #[tokio::test]
     async fn supervised_task_trips_root_on_err() {
         let s = GracefulShutdown::new();
-        let h = spawn_supervised("flaky", s.clone(), async {
-            Err::<(), _>("boom")
-        });
+        let h = spawn_supervised("flaky", s.clone(), async { Err::<(), _>("boom") });
         h.await.unwrap();
         assert!(s.is_shutting_down());
     }

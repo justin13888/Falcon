@@ -136,7 +136,9 @@ impl RetentionSweeper {
 mod tests {
     use bytes::Bytes;
     use falcon_core::{CameraId, RecordingId, SegmentId};
-    use falcon_db::{Pool, RecordingRepo, Segment, SqlxCameraRepo, SqlxRecordingRepo, SqlxSegmentRepo};
+    use falcon_db::{
+        Pool, RecordingRepo, Segment, SqlxCameraRepo, SqlxRecordingRepo, SqlxSegmentRepo,
+    };
     use falcon_storage::{ContentType, OpendalStorage};
 
     use super::*;
@@ -153,7 +155,11 @@ mod tests {
         let key = format!("c/{camera_id}/seg-{seq:08}.m4s");
         let storage_key = StorageKey::new(key.clone()).unwrap();
         storage
-            .put(&storage_key, Bytes::from_static(b"x"), ContentType::octet_stream())
+            .put(
+                &storage_key,
+                Bytes::from_static(b"x"),
+                ContentType::octet_stream(),
+            )
             .await
             .unwrap();
         let seg = Segment {
@@ -179,7 +185,11 @@ mod tests {
         let cam_id = CameraId::new();
         insert_camera(&cam_repo, cam_id).await;
         let rec_repo = SqlxRecordingRepo::new(pool.clone());
-        let rid = rec_repo.start(cam_id, Utc::now() - ChronoDuration::days(40)).await.unwrap().id;
+        let rid = rec_repo
+            .start(cam_id, Utc::now() - ChronoDuration::days(40))
+            .await
+            .unwrap()
+            .id;
 
         let segs: Arc<dyn SegmentRepo> = Arc::new(SqlxSegmentRepo::new(pool.clone()));
         let storage: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());

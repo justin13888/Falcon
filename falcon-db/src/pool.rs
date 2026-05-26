@@ -41,7 +41,10 @@ impl Pool {
             .connect_with(opts)
             .await
             .map_err(DbError::Connect)?;
-        info!("connected to sqlite pool ({} max conns)", config.max_connections);
+        info!(
+            "connected to sqlite pool ({} max conns)",
+            config.max_connections
+        );
         Ok(Self { pool })
     }
 
