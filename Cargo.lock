@@ -1306,6 +1306,7 @@ dependencies = [
 name = "falcon-api"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "arc-swap",
  "assert_matches",
  "async-graphql",
@@ -1329,6 +1330,7 @@ dependencies = [
  "mockall",
  "openidconnect",
  "parking_lot",
+ "reqwest",
  "serde",
  "serde_json",
  "tempfile",

@@ -1,0 +1,466 @@
+//! GraphQL schema: Query / Mutation / Subscription roots.
+
+use async_graphql::{
+    Context, ErrorExtensions, FieldResult, ID, Object, Schema, SchemaBuilder, Subscription,
+};
+use chrono::Utc;
+use falcon_core::{CameraId, EventId, EventPayload, FaceEnrollmentId, FaceIdentityId};
+use falcon_db::{
+    AuditLogEntry, Camera as DbCamera, CameraDbState, DetectionFilter as DbDetectionFilter,
+    FaceEnrollment as DbFaceEnrollment, FaceIdentity as DbFaceIdentity,
+};
+use futures::Stream;
+use tokio_stream::StreamExt as _;
+use tracing::{info, instrument};
+
+use crate::auth::User;
+use crate::context::{GraphQLContext, require_role, require_user};
+use crate::scalars::{
+    IntoId, parse_camera_id, parse_event_id, parse_face_identity_id, parse_recording_id,
+};
+use crate::types::{
+    AddCameraInput, AuditEntry, Camera, CameraStateChange, DetectionEventOut,
+    DetectionFilterInput, EnrollFaceInput, FaceIdentity, FaceMatch, LiveStream, MeOut, Recording,
+    Segment, SegmentWritten, SystemHealth, UpdateCameraInput,
+};
+
+pub type FalconSchema = Schema<Query, Mutation, SubscriptionRoot>;
+
+pub fn build() -> SchemaBuilder<Query, Mutation, SubscriptionRoot> {
+    Schema::build(Query, Mutation, SubscriptionRoot)
+}
+
+// ---------------------------------------------------------------------------
+// Query
+// ---------------------------------------------------------------------------
+
+#[derive(Default, Debug)]
+pub struct Query;
+
+#[Object]
+impl Query {
+    async fn me<'a>(&self, ctx: &Context<'a>) -> Option<MeOut> {
+        GraphQLContext::current_user(ctx).map(|u| MeOut {
+            sub: u.sub.clone(),
+            email: u.email.clone(),
+            name: u.name.clone(),
+            roles: u.roles.clone(),
+        })
+    }
+
+    #[instrument(skip(self, ctx))]
+    async fn cameras<'a>(&self, ctx: &Context<'a>) -> FieldResult<Vec<Camera>> {
+        require_user(ctx)?;
+        let gctx = ctx.data_unchecked::<GraphQLContext>();
+        let rows = gctx.repositories.cameras.list().await?;
+        Ok(rows.into_iter().map(Camera::from).collect())
+    }
+
+    async fn camera<'a>(&self, ctx: &Context<'a>, id: ID) -> FieldResult<Option<Camera>> {
+        require_user(ctx)?;
+        let gctx = ctx.data_unchecked::<GraphQLContext>();
+        let cid = parse_camera_id(&id)?;
+        Ok(gctx.repositories.cameras.get(cid).await?.map(Camera::from))
+    }
+
+    #[instrument(skip(self, ctx))]
+    async fn recordings<'a>(
+        &self,
+        ctx: &Context<'a>,
+        camera_id: ID,
+        limit: Option<u32>,
+        offset: Option<u32>,
+    ) -> FieldResult<Vec<Recording>> {
+        require_user(ctx)?;
+        let gctx = ctx.data_unchecked::<GraphQLContext>();
+        let cid = parse_camera_id(&camera_id)?;
+        let rows = gctx
+            .repositories
+            .recordings
+            .list_for_camera(cid, limit.unwrap_or(50), offset.unwrap_or(0))
+            .await?;
+        Ok(rows.into_iter().map(Recording::from).collect())
+    }
+
+    async fn recording<'a>(
+        &self,
+        ctx: &Context<'a>,
+        id: ID,
+    ) -> FieldResult<Option<Recording>> {
+        require_user(ctx)?;
+        let gctx = ctx.data_unchecked::<GraphQLContext>();
+        let rid = parse_recording_id(&id)?;
+        Ok(gctx
+            .repositories
+            .recordings
+            .get(rid)
+            .await?
+            .map(Recording::from))
+    }
+
+    async fn segments<'a>(
+        &self,
+        ctx: &Context<'a>,
+        recording_id: ID,
+    ) -> FieldResult<Vec<Segment>> {
+        require_user(ctx)?;
+        let gctx = ctx.data_unchecked::<GraphQLContext>();
+        let rid = parse_recording_id(&recording_id)?;
+        let rows = gctx.repositories.segments.list_for_recording(rid).await?;
+        Ok(rows.into_iter().map(Segment::from).collect())
+    }
+
+    async fn detection_events<'a>(
+        &self,
+        ctx: &Context<'a>,
+        filter: Option<DetectionFilterInput>,
+        limit: Option<u32>,
+        offset: Option<u32>,
+    ) -> FieldResult<Vec<DetectionEventOut>> {
+        require_user(ctx)?;
+        let gctx = ctx.data_unchecked::<GraphQLContext>();
+        let f = filter.unwrap_or(DetectionFilterInput {
+            camera_id: None,
+            label: None,
+            since: None,
+            until: None,
+            only_unacknowledged: None,
+        });
+        let camera_id: Option<CameraId> = match f.camera_id {
+            Some(id) => Some(parse_camera_id(&id)?),
+            None => None,
+        };
+        let db_filter = DbDetectionFilter {
+            camera_id,
+            label: f.label,
+            since: f.since,
+            until: f.until,
+            only_unacknowledged: f.only_unacknowledged.unwrap_or(false),
+        };
+        let rows = gctx
+            .repositories
+            .detections
+            .list(&db_filter, limit.unwrap_or(50), offset.unwrap_or(0))
+            .await?;
+        Ok(rows.into_iter().map(DetectionEventOut::from).collect())
+    }
+
+    async fn face_identities<'a>(&self, ctx: &Context<'a>) -> FieldResult<Vec<FaceIdentity>> {
+        require_user(ctx)?;
+        let gctx = ctx.data_unchecked::<GraphQLContext>();
+        let rows = gctx.repositories.faces.list_identities().await?;
+        Ok(rows.into_iter().map(FaceIdentity::from).collect())
+    }
+
+    async fn live_stream<'a>(
+        &self,
+        ctx: &Context<'a>,
+        camera_id: ID,
+    ) -> FieldResult<LiveStream> {
+        require_user(ctx)?;
+        let gctx = ctx.data_unchecked::<GraphQLContext>();
+        let cid = parse_camera_id(&camera_id)?;
+        let origin = gctx.public_origin.as_str().trim_end_matches('/');
+        Ok(LiveStream {
+            camera_id: cid.into_id(),
+            master_url: format!("{origin}/streams/{cid}/master.m3u8"),
+            playlist_url: format!("{origin}/streams/{cid}/playlist.m3u8"),
+        })
+    }
+
+    async fn system_health<'a>(&self, ctx: &Context<'a>) -> FieldResult<Vec<SystemHealth>> {
+        require_user(ctx)?;
+        let gctx = ctx.data_unchecked::<GraphQLContext>();
+        let rows = gctx
+            .repositories
+            .system_events
+            .list(None, None, 32)
+            .await?;
+        Ok(rows.into_iter().map(SystemHealth::from_row).collect())
+    }
+
+    async fn audit_log<'a>(&self, ctx: &Context<'a>) -> FieldResult<Vec<AuditEntry>> {
+        require_role(ctx, "admin")?;
+        let gctx = ctx.data_unchecked::<GraphQLContext>();
+        let rows = gctx.repositories.audit.list(None, None, 50).await?;
+        Ok(rows.into_iter().map(AuditEntry::from).collect())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Mutation
+// ---------------------------------------------------------------------------
+
+#[derive(Default, Debug)]
+pub struct Mutation;
+
+#[Object]
+impl Mutation {
+    #[instrument(skip(self, ctx, input), fields(name = %input.name))]
+    async fn add_camera<'a>(
+        &self,
+        ctx: &Context<'a>,
+        input: AddCameraInput,
+    ) -> FieldResult<Camera> {
+        require_role(ctx, "admin")?;
+        let user = require_user(ctx)?;
+        let gctx = ctx.data_unchecked::<GraphQLContext>();
+        let now = Utc::now();
+        let cam = DbCamera {
+            id: CameraId::new(),
+            name: input.name.clone(),
+            url: input.url.clone(),
+            transport: input.transport.unwrap_or_else(|| "tcp".to_string()),
+            state: CameraDbState::Disabled,
+            state_detail: None,
+            created_at: now,
+            updated_at: now,
+        };
+        gctx.repositories.cameras.create(&cam).await?;
+        record_audit(gctx, user, "camera.create", "camera", Some(cam.id.to_string()))
+            .await;
+        info!(camera_id = %cam.id, "camera added");
+        Ok(cam.into())
+    }
+
+    async fn update_camera<'a>(
+        &self,
+        ctx: &Context<'a>,
+        input: UpdateCameraInput,
+    ) -> FieldResult<Camera> {
+        require_role(ctx, "admin")?;
+        let user = require_user(ctx)?;
+        let gctx = ctx.data_unchecked::<GraphQLContext>();
+        let cid = parse_camera_id(&input.id)?;
+        let mut cam = gctx
+            .repositories
+            .cameras
+            .get(cid)
+            .await?
+            .ok_or_else(|| {
+                async_graphql::Error::new("camera not found")
+                    .extend_with(|_, e| e.set("code", "NOT_FOUND"))
+            })?;
+        if let Some(name) = input.name {
+            cam.name = name;
+        }
+        if let Some(url) = input.url {
+            cam.url = url;
+        }
+        cam.updated_at = Utc::now();
+        gctx.repositories.cameras.update(&cam).await?;
+        record_audit(gctx, user, "camera.update", "camera", Some(cid.to_string()))
+            .await;
+        Ok(cam.into())
+    }
+
+    async fn remove_camera<'a>(&self, ctx: &Context<'a>, id: ID) -> FieldResult<bool> {
+        require_role(ctx, "admin")?;
+        let user = require_user(ctx)?;
+        let gctx = ctx.data_unchecked::<GraphQLContext>();
+        let cid = parse_camera_id(&id)?;
+        gctx.repositories.cameras.delete(cid).await?;
+        record_audit(gctx, user, "camera.delete", "camera", Some(cid.to_string()))
+            .await;
+        Ok(true)
+    }
+
+    async fn enroll_face<'a>(
+        &self,
+        ctx: &Context<'a>,
+        input: EnrollFaceInput,
+    ) -> FieldResult<FaceIdentity> {
+        require_role(ctx, "admin")?;
+        let user = require_user(ctx)?;
+        let gctx = ctx.data_unchecked::<GraphQLContext>();
+        let now = Utc::now();
+        let identity_id = match input.identity_id {
+            Some(id) => {
+                let parsed = parse_face_identity_id(&id)?;
+                let existing = gctx.repositories.faces.get_identity(parsed).await?;
+                if existing.is_none() {
+                    return Err(async_graphql::Error::new("identity not found")
+                        .extend_with(|_, e| e.set("code", "NOT_FOUND")));
+                }
+                parsed
+            }
+            None => {
+                let identity = DbFaceIdentity {
+                    id: FaceIdentityId::new(),
+                    name: input.name.clone(),
+                    description: None,
+                    created_at: now,
+                    updated_at: now,
+                };
+                gctx.repositories.faces.create_identity(&identity).await?;
+                identity.id
+            }
+        };
+        let enrollment = DbFaceEnrollment {
+            id: FaceEnrollmentId::new(),
+            identity_id,
+            embedding: input.embedding,
+            source_storage_key: None,
+            created_at: now,
+        };
+        gctx.repositories.faces.add_enrollment(&enrollment).await?;
+        record_audit(
+            gctx,
+            user,
+            "face.enroll",
+            "face_identity",
+            Some(identity_id.to_string()),
+        )
+        .await;
+        let identity = gctx
+            .repositories
+            .faces
+            .get_identity(identity_id)
+            .await?
+            .ok_or_else(|| async_graphql::Error::new("identity vanished after enroll"))?;
+        Ok(identity.into())
+    }
+
+    async fn delete_face_identity<'a>(&self, ctx: &Context<'a>, id: ID) -> FieldResult<bool> {
+        require_role(ctx, "admin")?;
+        let user = require_user(ctx)?;
+        let gctx = ctx.data_unchecked::<GraphQLContext>();
+        let fid = parse_face_identity_id(&id)?;
+        gctx.repositories.faces.delete_identity(fid).await?;
+        record_audit(gctx, user, "face.delete", "face_identity", Some(fid.to_string()))
+            .await;
+        Ok(true)
+    }
+
+    async fn acknowledge_detection<'a>(
+        &self,
+        ctx: &Context<'a>,
+        event_id: ID,
+    ) -> FieldResult<bool> {
+        require_user(ctx)?;
+        let gctx = ctx.data_unchecked::<GraphQLContext>();
+        let eid = parse_event_id(&event_id)?;
+        gctx.repositories
+            .detections
+            .acknowledge(eid, Utc::now())
+            .await?;
+        Ok(true)
+    }
+}
+
+async fn record_audit(
+    gctx: &GraphQLContext,
+    user: &User,
+    action: &str,
+    resource: &str,
+    resource_id: Option<String>,
+) {
+    let entry = AuditLogEntry {
+        id: EventId::new(),
+        occurred_at: Utc::now(),
+        actor: format!("user:{}", user.sub),
+        action: action.into(),
+        resource: resource.into(),
+        resource_id,
+        details: None,
+    };
+    if let Err(e) = gctx.repositories.audit.record(&entry).await {
+        tracing::warn!(error = %e, "audit log insert failed");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Subscription
+// ---------------------------------------------------------------------------
+
+#[derive(Default, Debug)]
+pub struct SubscriptionRoot;
+
+#[Subscription]
+impl SubscriptionRoot {
+    async fn detection_events<'a>(
+        &self,
+        ctx: &Context<'a>,
+        camera_id: Option<ID>,
+    ) -> FieldResult<impl Stream<Item = DetectionEventOut>> {
+        require_user(ctx)?;
+        let camera_filter: Option<CameraId> = match camera_id {
+            Some(id) => Some(parse_camera_id(&id)?),
+            None => None,
+        };
+        let gctx = ctx.data_unchecked::<GraphQLContext>();
+        let stream = gctx.event_bus.subscribe();
+        Ok(stream.filter_map(move |evt| match evt.payload {
+            EventPayload::DetectionEvent(d) if camera_filter.is_none_or(|c| c == d.camera_id) => {
+                Some(DetectionEventOut::from(d))
+            }
+            _ => None,
+        }))
+    }
+
+    async fn face_matches<'a>(
+        &self,
+        ctx: &Context<'a>,
+        camera_id: Option<ID>,
+    ) -> FieldResult<impl Stream<Item = FaceMatch>> {
+        require_user(ctx)?;
+        let camera_filter: Option<CameraId> = match camera_id {
+            Some(id) => Some(parse_camera_id(&id)?),
+            None => None,
+        };
+        let gctx = ctx.data_unchecked::<GraphQLContext>();
+        let stream = gctx.event_bus.subscribe();
+        Ok(stream.filter_map(move |evt| match evt.payload {
+            EventPayload::FaceMatchEvent(m) if camera_filter.is_none_or(|c| c == m.camera_id) => {
+                Some(FaceMatch::from(m))
+            }
+            _ => None,
+        }))
+    }
+
+    async fn camera_state_changed<'a>(
+        &self,
+        ctx: &Context<'a>,
+    ) -> FieldResult<impl Stream<Item = CameraStateChange>> {
+        require_user(ctx)?;
+        let gctx = ctx.data_unchecked::<GraphQLContext>();
+        let stream = gctx.event_bus.subscribe();
+        Ok(stream.filter_map(|evt| match evt.payload {
+            EventPayload::CameraStateChanged(c) => Some(CameraStateChange::from(c)),
+            _ => None,
+        }))
+    }
+
+    async fn segments_written<'a>(
+        &self,
+        ctx: &Context<'a>,
+        camera_id: Option<ID>,
+    ) -> FieldResult<impl Stream<Item = SegmentWritten>> {
+        require_user(ctx)?;
+        let camera_filter: Option<CameraId> = match camera_id {
+            Some(id) => Some(parse_camera_id(&id)?),
+            None => None,
+        };
+        let gctx = ctx.data_unchecked::<GraphQLContext>();
+        let stream = gctx.event_bus.subscribe();
+        Ok(stream.filter_map(move |evt| match evt.payload {
+            EventPayload::SegmentWritten(s) if camera_filter.is_none_or(|c| c == s.camera_id) => {
+                Some(SegmentWritten::from(s))
+            }
+            _ => None,
+        }))
+    }
+
+    async fn system_health<'a>(
+        &self,
+        ctx: &Context<'a>,
+    ) -> FieldResult<impl Stream<Item = SystemHealth>> {
+        require_user(ctx)?;
+        let gctx = ctx.data_unchecked::<GraphQLContext>();
+        let stream = gctx.event_bus.subscribe();
+        Ok(stream.filter_map(|evt| match evt.payload {
+            EventPayload::SystemHealth(s) => Some(SystemHealth::from_event(s)),
+            _ => None,
+        }))
+    }
+}
