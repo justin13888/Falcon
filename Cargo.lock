@@ -1380,6 +1380,7 @@ dependencies = [
 name = "falcon-cv"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "arc-swap",
  "assert_matches",
  "async-trait",
@@ -1402,6 +1403,7 @@ dependencies = [
  "thiserror 2.0.12",
  "tokio",
  "tokio-stream",
+ "tokio-util",
  "tracing",
  "uuid",
 ]

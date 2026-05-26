@@ -17,6 +17,7 @@ cuda = ["ort/cuda"]
 falcon-core = { workspace = true }
 falcon-db = { workspace = true }
 tokio = { workspace = true }
+tokio-util = { workspace = true }
 tokio-stream = { workspace = true }
 futures = { workspace = true }
 async-trait = { workspace = true }
@@ -29,6 +30,7 @@ tracing = { workspace = true }
 metrics = { workspace = true }
 parking_lot = { workspace = true }
 dashmap = { workspace = true }
+anyhow = "1"
 arc-swap = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
