@@ -44,6 +44,8 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"
 mockall = { workspace = true }
 tempfile = { workspace = true }
 assert_matches = { workspace = true }
+# Enable figment's test-only Jail isolation utility.
+figment = { workspace = true, features = ["toml", "env", "test"] }
 
 [lints]
 workspace = true

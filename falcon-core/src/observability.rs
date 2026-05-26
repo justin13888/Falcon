@@ -1,0 +1,187 @@
+//! Initialize structured logging, OpenTelemetry tracing export, and the
+//! Prometheus metrics handler in one place.
+//!
+//! `init` consumes an [`ObservabilityConfig`] and returns an
+//! [`ObservabilityGuard`]. Hold the guard for the lifetime of the process;
+//! dropping it shuts the OTLP exporter down cleanly so spans aren't lost.
+//!
+//! The Prometheus handle returned by [`ObservabilityGuard::metrics_handle`]
+//! is what the HTTP `/metrics` endpoint serves -- typically by calling
+//! `.render()` inside an axum handler.
+
+use std::sync::Arc;
+
+use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusHandle};
+use opentelemetry::trace::TracerProvider as _;
+use opentelemetry::KeyValue;
+use opentelemetry_otlp::WithExportConfig as _;
+use opentelemetry_sdk::runtime::Tokio as TokioRuntime;
+use opentelemetry_sdk::trace::{Config as TraceConfig, Sampler};
+use opentelemetry_sdk::Resource;
+use tracing::Subscriber;
+use tracing_subscriber::filter::EnvFilter;
+use tracing_subscriber::fmt;
+use tracing_subscriber::layer::SubscriberExt as _;
+use tracing_subscriber::registry::LookupSpan;
+use tracing_subscriber::util::SubscriberInitExt as _;
+use tracing_subscriber::Layer;
+
+use crate::config::ObservabilityConfig;
+use crate::error::ObservabilityError;
+
+/// Resources held for the lifetime of the observability stack. Drop on
+/// shutdown to flush queued spans/metrics.
+#[derive(Debug)]
+pub struct ObservabilityGuard {
+    otlp_enabled: bool,
+    metrics: PrometheusHandle,
+}
+
+impl ObservabilityGuard {
+    /// The Prometheus snapshot handle: feed its `render()` output to
+    /// whatever HTTP route serves `/metrics`.
+    #[must_use]
+    pub fn metrics_handle(&self) -> PrometheusHandle {
+        self.metrics.clone()
+    }
+
+    /// Best-effort flush of any queued spans. Idempotent.
+    pub fn shutdown(self) {
+        if self.otlp_enabled {
+            opentelemetry::global::shutdown_tracer_provider();
+        }
+    }
+}
+
+impl Drop for ObservabilityGuard {
+    fn drop(&mut self) {
+        if self.otlp_enabled {
+            opentelemetry::global::shutdown_tracer_provider();
+        }
+    }
+}
+
+/// Install global tracing + metrics. Must be called exactly once per process.
+pub fn init(config: &ObservabilityConfig) -> Result<ObservabilityGuard, ObservabilityError> {
+    let filter = build_filter(&config.log_filter)?;
+    let fmt_layer = build_fmt_layer(config.log_json);
+    let (otel_layer, otlp_enabled) = build_otel_layer(config)?;
+
+    let subscriber = tracing_subscriber::registry().with(filter).with(fmt_layer);
+    if let Some(otel) = otel_layer {
+        subscriber
+            .with(otel)
+            .try_init()
+            .map_err(|e| ObservabilityError::Subscriber(e.to_string()))?;
+    } else {
+        subscriber
+            .try_init()
+            .map_err(|e| ObservabilityError::Subscriber(e.to_string()))?;
+    }
+
+    let metrics = PrometheusBuilder::new()
+        .install_recorder()
+        .map_err(|e| ObservabilityError::Prometheus(e.to_string()))?;
+
+    Ok(ObservabilityGuard {
+        otlp_enabled,
+        metrics,
+    })
+}
+
+/// Install a minimal subscriber for tests / CLI subcommands. Sets up a fmt
+/// layer and a Prometheus recorder; never installs OTLP.
+pub fn init_minimal(filter: &str) -> Result<ObservabilityGuard, ObservabilityError> {
+    let filter = build_filter(filter)?;
+    let fmt_layer = build_fmt_layer(false);
+    tracing_subscriber::registry()
+        .with(filter)
+        .with(fmt_layer)
+        .try_init()
+        .map_err(|e| ObservabilityError::Subscriber(e.to_string()))?;
+    let metrics = PrometheusBuilder::new()
+        .install_recorder()
+        .map_err(|e| ObservabilityError::Prometheus(e.to_string()))?;
+    Ok(ObservabilityGuard {
+        otlp_enabled: false,
+        metrics,
+    })
+}
+
+fn build_filter(input: &str) -> Result<EnvFilter, ObservabilityError> {
+    EnvFilter::try_new(input).map_err(|source| ObservabilityError::InvalidFilter {
+        filter: input.to_string(),
+        source,
+    })
+}
+
+fn build_fmt_layer<S>(json: bool) -> Box<dyn Layer<S> + Send + Sync + 'static>
+where
+    S: Subscriber + for<'a> LookupSpan<'a> + Send + Sync,
+{
+    if json {
+        Box::new(fmt::layer().with_target(true).with_thread_ids(true).json())
+    } else {
+        Box::new(fmt::layer().with_target(true).with_thread_ids(false).compact())
+    }
+}
+
+type BoxedLayer<S> = Box<dyn Layer<S> + Send + Sync + 'static>;
+
+fn build_otel_layer<S>(
+    config: &ObservabilityConfig,
+) -> Result<(Option<BoxedLayer<S>>, bool), ObservabilityError>
+where
+    S: Subscriber + for<'a> LookupSpan<'a> + Send + Sync,
+{
+    let Some(endpoint) = config.otlp_endpoint.as_ref() else {
+        return Ok((None, false));
+    };
+
+    let sampler = if config.trace_sample_ratio >= 1.0 {
+        Sampler::AlwaysOn
+    } else if config.trace_sample_ratio <= 0.0 {
+        Sampler::AlwaysOff
+    } else {
+        Sampler::TraceIdRatioBased(config.trace_sample_ratio)
+    };
+
+    let resource = Resource::new(vec![KeyValue::new(
+        "service.name",
+        config.service_name.clone(),
+    )]);
+    let trace_config = TraceConfig::default()
+        .with_resource(resource)
+        .with_sampler(sampler);
+
+    let provider = opentelemetry_otlp::new_pipeline()
+        .tracing()
+        .with_exporter(
+            opentelemetry_otlp::new_exporter()
+                .tonic()
+                .with_endpoint(endpoint.as_str()),
+        )
+        .with_trace_config(trace_config)
+        .install_batch(TokioRuntime)
+        .map_err(|e| ObservabilityError::Otlp(e.to_string()))?;
+    let tracer = provider.tracer(config.service_name.clone());
+    opentelemetry::global::set_tracer_provider(provider);
+    let layer = tracing_opentelemetry::layer().with_tracer(tracer);
+
+    Ok((Some(Box::new(layer) as BoxedLayer<S>), true))
+}
+
+/// Shared metrics handle wrapper for ergonomic axum state.
+#[derive(Clone, Debug)]
+pub struct MetricsHandle(Arc<PrometheusHandle>);
+
+impl MetricsHandle {
+    #[must_use]
+    pub fn new(handle: PrometheusHandle) -> Self {
+        Self(Arc::new(handle))
+    }
+    #[must_use]
+    pub fn render(&self) -> String {
+        self.0.render()
+    }
+}

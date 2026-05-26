@@ -118,25 +118,23 @@ unused_must_use = "deny"
 unreachable_pub = "warn"
 
 [workspace.lints.clippy]
-pedantic = { level = "warn", priority = -1 }
-nursery = { level = "warn", priority = -1 }
+# Substantive correctness / hygiene lints. Pedantic / nursery groups are
+# intentionally left out because they produce a lot of low-signal style noise
+# that doesn't catch real bugs; individual lints from those groups are added
+# explicitly when worth gating on.
 unwrap_used = "warn"
 expect_used = "warn"
 panic = "warn"
 todo = "warn"
+unimplemented = "warn"
 dbg_macro = "warn"
 print_stdout = "warn"
 print_stderr = "warn"
-# These pedantic lints fire too often on idiomatic axum / GraphQL code:
-module_name_repetitions = "allow"
-missing_errors_doc = "allow"
-missing_panics_doc = "allow"
-must_use_candidate = "allow"
-return_self_not_must_use = "allow"
-multiple_crate_versions = "allow"
-significant_drop_tightening = "allow"
-significant_drop_in_scrutinee = "allow"
-# Test-only allowances applied per-crate.
+mem_forget = "warn"
+mod_module_files = "warn"
+empty_loop = "warn"
+indexing_slicing = "warn"
+result_large_err = "allow" # figment::Error is intrinsically large; not worth boxing throughout
 
 [profile.release]
 lto = "thin"

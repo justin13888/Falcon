@@ -1,0 +1,617 @@
+//! Layered configuration loading.
+//!
+//! Sources, in increasing precedence:
+//! 1. Built-in defaults (this file).
+//! 2. The TOML file at `--config <path>` (or `FALCON_CONFIG` env var).
+//! 3. Environment variables with the `FALCON_` prefix, using `__` to
+//!    separate nested keys, e.g. `FALCON_SERVER__BIND=0.0.0.0:3001`.
+//!
+//! Everything in this file is `serde::Deserialize` + `validator::Validate`
+//! so a single `cargo run -- config validate` catches bad configurations
+//! before any service starts.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use figment::Figment;
+use figment::providers::{Env, Format, Serialized, Toml};
+use serde::{Deserialize, Serialize};
+use url::Url;
+use validator::{Validate, ValidationError, ValidationErrors};
+
+use crate::error::ConfigError;
+use crate::ids::CameraId;
+
+/// Root configuration; mirrors the on-disk TOML structure 1:1.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, Validate)]
+#[serde(deny_unknown_fields, default)]
+pub struct FalconConfig {
+    #[validate(nested)]
+    pub server: ServerConfig,
+    #[validate(nested)]
+    pub observability: ObservabilityConfig,
+    #[validate(nested)]
+    pub storage: StorageConfig,
+    #[validate(nested)]
+    pub database: DatabaseConfig,
+    #[validate(nested)]
+    pub detection: DetectionConfig,
+    #[validate(nested)]
+    pub face: FaceConfig,
+    #[validate(nested)]
+    pub auth: AuthConfig,
+    /// Per-camera configuration. The key is a stable human label; the
+    /// embedded `id` is the UUID that appears in the database.
+    pub cameras: BTreeMap<String, CameraConfig>,
+}
+
+impl FalconConfig {
+    /// Load configuration from defaults, optional TOML file, and `FALCON_*`
+    /// environment variables, then validate the result.
+    pub fn load(path: Option<&Path>) -> Result<Self, ConfigError> {
+        let mut figment =
+            Figment::from(Serialized::defaults(FalconConfig::default()));
+        if let Some(path) = path {
+            // Verify the file exists with a friendly error instead of relying
+            // on figment's generic "missing file" diagnostic.
+            if !path.exists() {
+                return Err(ConfigError::Read {
+                    path: path.to_path_buf(),
+                    source: std::io::Error::from(std::io::ErrorKind::NotFound),
+                });
+            }
+            figment = figment.merge(Toml::file(path));
+        }
+        figment = figment.merge(Env::prefixed("FALCON_").split("__"));
+        let cfg: FalconConfig = figment.extract()?;
+        cfg.validate()?;
+        // `#[validate(nested)]` doesn't descend into BTreeMap values, so we
+        // run per-camera validation explicitly. We surface the first failure
+        // with the offending camera key for an actionable error message.
+        for (key, camera) in &cfg.cameras {
+            if let Err(errors) = camera.validate() {
+                let mut wrapped = validator::ValidationErrors::new();
+                let leaked: &'static str = Box::leak(format!("cameras.{key}").into_boxed_str());
+                wrapped.add(
+                    leaked,
+                    ValidationError::new("camera_invalid")
+                        .with_message(errors.to_string().into()),
+                );
+                return Err(ConfigError::Validation(wrapped));
+            }
+        }
+        Ok(cfg)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Validate)]
+#[serde(deny_unknown_fields, default)]
+pub struct ServerConfig {
+    /// `host:port` to bind the HTTP/GraphQL/HLS server.
+    #[validate(length(min = 3))]
+    pub bind: String,
+    /// Origin (`https://…`) used when materializing absolute URLs (HLS
+    /// playlist `liveStream` query, share links). Falls back to the bind
+    /// address if unset.
+    pub public_origin: Option<Url>,
+    /// Comma-separated CORS origins; empty means same-origin only.
+    pub cors_allow_origins: Vec<Url>,
+    /// Whether to expose the GraphQL Playground at `/playground`.
+    pub enable_playground: bool,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            bind: "0.0.0.0:3000".to_string(),
+            public_origin: None,
+            cors_allow_origins: Vec::new(),
+            enable_playground: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Validate)]
+#[serde(deny_unknown_fields, default)]
+pub struct ObservabilityConfig {
+    /// `tracing-subscriber` env filter (e.g. `falcon=debug,info`).
+    #[validate(length(min = 1))]
+    pub log_filter: String,
+    /// Emit logs as line-delimited JSON. `false` = pretty fmt for terminals.
+    pub log_json: bool,
+    /// Optional OTLP gRPC endpoint, e.g. `http://localhost:4317`.
+    pub otlp_endpoint: Option<Url>,
+    /// `service.name` resource attribute for exported spans/metrics.
+    #[validate(length(min = 1))]
+    pub service_name: String,
+    /// Sample fraction in `[0.0, 1.0]` for span export. 1.0 = always.
+    #[validate(range(min = 0.0, max = 1.0))]
+    pub trace_sample_ratio: f64,
+}
+
+impl Default for ObservabilityConfig {
+    fn default() -> Self {
+        Self {
+            log_filter: "info,falcon=debug".to_string(),
+            log_json: false,
+            otlp_endpoint: None,
+            service_name: "falcon".to_string(),
+            trace_sample_ratio: 1.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Validate)]
+#[serde(deny_unknown_fields, default)]
+pub struct StorageConfig {
+    /// Primary backend; segments are durable iff this write succeeds (or a
+    /// fallback within the budget).
+    pub primary: StorageBackendConfig,
+    /// Synchronous fallbacks tried in order if `primary` fails.
+    pub fallbacks: Vec<StorageBackendConfig>,
+    /// Async replicas; failures here are logged but do not block recording.
+    pub replicas: Vec<StorageBackendConfig>,
+    /// Maximum wall-clock budget for the primary→fallback chain before a
+    /// segment write is declared failed. Matches the README's "10 s tolerance"
+    /// promise.
+    #[serde(with = "humantime_serde_compat")]
+    pub fallback_budget: Duration,
+    /// At-rest encryption settings. Disabled by default; recommended for prod.
+    #[validate(nested)]
+    pub encryption: EncryptionConfig,
+}
+
+impl Default for StorageConfig {
+    fn default() -> Self {
+        Self {
+            primary: StorageBackendConfig::Filesystem {
+                root: PathBuf::from("data/segments"),
+            },
+            fallbacks: Vec::new(),
+            replicas: Vec::new(),
+            fallback_budget: Duration::from_secs(10),
+            encryption: EncryptionConfig::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum StorageBackendConfig {
+    Filesystem {
+        root: PathBuf,
+    },
+    S3 {
+        bucket: String,
+        region: String,
+        #[serde(default)]
+        prefix: String,
+        endpoint: Option<Url>,
+        /// Optional named access key. The secret is read from
+        /// `FALCON_STORAGE__*__SECRET_KEY` or the value referenced by
+        /// `secret_key_env` (an env var name).
+        access_key_id: Option<String>,
+        secret_key_env: Option<String>,
+    },
+    /// In-process map; only intended for tests and the `dev-noauth` server.
+    Memory,
+}
+
+impl StorageBackendConfig {
+    #[must_use]
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Filesystem { .. } => "filesystem",
+            Self::S3 { .. } => "s3",
+            Self::Memory => "memory",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, Validate)]
+#[serde(deny_unknown_fields, default)]
+pub struct EncryptionConfig {
+    pub enabled: bool,
+    /// Where to read the 32-byte master key from. Required when enabled.
+    pub key_vault: KeyVaultConfig,
+}
+
+impl EncryptionConfig {
+    /// Validate the encryption configuration. When `enabled` is set the
+    /// `key_vault` must be reachable; we only check the configuration shape
+    /// here, not whether the key actually exists.
+    pub fn check(&self) -> Result<(), ValidationErrors> {
+        let mut errors = ValidationErrors::new();
+        if self.enabled {
+            match &self.key_vault {
+                KeyVaultConfig::Env { var } if var.is_empty() => {
+                    errors.add("key_vault.var", ValidationError::new("env var name must be set"));
+                }
+                KeyVaultConfig::File { path } if path.as_os_str().is_empty() => {
+                    errors.add("key_vault.path", ValidationError::new("key file path must be set"));
+                }
+                _ => {}
+            }
+        }
+        if errors.errors().is_empty() {
+            Ok(())
+        } else {
+            Err(errors)
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "source", rename_all = "snake_case", deny_unknown_fields)]
+pub enum KeyVaultConfig {
+    /// Read the base64-encoded master key from this env var.
+    Env { var: String },
+    /// Read the master key bytes from a file (must be exactly 32 bytes).
+    File { path: PathBuf },
+}
+
+impl Default for KeyVaultConfig {
+    fn default() -> Self {
+        Self::Env {
+            var: "FALCON_MASTER_KEY".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Validate)]
+#[serde(deny_unknown_fields, default)]
+pub struct DatabaseConfig {
+    /// SQLite URL, e.g. `sqlite://data/falcon.sqlite?mode=rwc`.
+    #[validate(length(min = 1))]
+    pub url: String,
+    /// `sqlx` connection pool size.
+    #[validate(range(min = 1, max = 256))]
+    pub max_connections: u32,
+    /// Run pending migrations automatically on startup.
+    pub auto_migrate: bool,
+}
+
+impl Default for DatabaseConfig {
+    fn default() -> Self {
+        Self {
+            url: "sqlite://data/falcon.sqlite?mode=rwc".to_string(),
+            max_connections: 16,
+            auto_migrate: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Validate)]
+#[serde(deny_unknown_fields, default)]
+pub struct DetectionConfig {
+    /// Master switch.
+    pub enabled: bool,
+    /// Run detection at most this often per camera.
+    #[serde(with = "humantime_serde_compat")]
+    pub interval: Duration,
+    /// Path to the YOLO ONNX model.
+    pub model_path: PathBuf,
+    /// Optional SHA-256 of the ONNX model (lowercase hex). Verified at startup.
+    pub model_sha256: Option<String>,
+    /// Minimum confidence to publish a detection.
+    #[validate(range(min = 0.0, max = 1.0))]
+    pub confidence_threshold: f32,
+    /// Debounce per (camera, label) so a still scene of the same person
+    /// doesn't flood subscribers.
+    #[serde(with = "humantime_serde_compat")]
+    pub event_debounce: Duration,
+}
+
+impl Default for DetectionConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            interval: Duration::from_millis(500),
+            model_path: PathBuf::from("models/yolov8n.onnx"),
+            model_sha256: None,
+            confidence_threshold: 0.45,
+            event_debounce: Duration::from_secs(10),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Validate)]
+#[serde(deny_unknown_fields, default)]
+pub struct FaceConfig {
+    pub enabled: bool,
+    /// Path to the face detector ONNX (e.g. RetinaFace or BlazeFace).
+    pub detector_model_path: PathBuf,
+    pub detector_model_sha256: Option<String>,
+    /// Path to the face embedding ONNX (e.g. ArcFace).
+    pub embedder_model_path: PathBuf,
+    pub embedder_model_sha256: Option<String>,
+    /// Cosine-similarity threshold above which a face matches an identity.
+    #[validate(range(min = 0.0, max = 1.0))]
+    pub match_threshold: f32,
+    /// Minimum face detection confidence.
+    #[validate(range(min = 0.0, max = 1.0))]
+    pub detector_confidence: f32,
+}
+
+impl Default for FaceConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            detector_model_path: PathBuf::from("models/retinaface.onnx"),
+            detector_model_sha256: None,
+            embedder_model_path: PathBuf::from("models/arcface.onnx"),
+            embedder_model_sha256: None,
+            match_threshold: 0.55,
+            detector_confidence: 0.7,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Validate)]
+#[serde(deny_unknown_fields, default)]
+pub struct AuthConfig {
+    /// Master switch. When `false` (and `dev-noauth` feature is compiled in),
+    /// the server skips JWT verification entirely. Refuses to start in
+    /// release builds.
+    pub enabled: bool,
+    /// OIDC issuer URL (the one used in the `iss` claim and for discovery).
+    pub issuer: Option<Url>,
+    /// Expected `aud` claim.
+    pub audience: Option<String>,
+    /// The OIDC client ID, used for token validation and for the future
+    /// admin-only management UI.
+    pub client_id: Option<String>,
+    /// How long to cache the JWKS document before refetching.
+    #[serde(with = "humantime_serde_compat")]
+    pub jwks_cache_ttl: Duration,
+    /// Maximum allowed clock skew when validating `iat`/`exp` claims.
+    #[serde(with = "humantime_serde_compat")]
+    pub clock_skew: Duration,
+}
+
+impl Default for AuthConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            issuer: None,
+            audience: None,
+            client_id: None,
+            jwks_cache_ttl: Duration::from_secs(600),
+            clock_skew: Duration::from_secs(30),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+#[validate(schema(function = "validate_camera_config"))]
+pub struct CameraConfig {
+    pub id: CameraId,
+    #[validate(length(min = 1))]
+    pub name: String,
+    /// Where to pull frames from. `rtsp://` or `http://` URLs are accepted;
+    /// HTTP support is best-effort and primarily intended for MJPEG sources.
+    pub url: Url,
+    /// Optional basic/digest credentials. The password is read from the env
+    /// var named here so secrets never sit in the TOML.
+    pub username: Option<String>,
+    pub password_env: Option<String>,
+    /// Preferred RTP transport.
+    #[serde(default)]
+    pub transport: RtspTransport,
+    /// Target segment duration in seconds. Real segment length is rounded to
+    /// the nearest keyframe boundary.
+    #[validate(range(min = 1.0, max = 60.0))]
+    pub segment_duration_seconds: f32,
+    /// Keep at most this many days of recordings. 0 = forever.
+    #[validate(range(min = 0, max = 3650))]
+    pub retention_days: u32,
+    /// Run motion gating before recording? Off = always record.
+    pub motion_gating: bool,
+    /// Run object/face detection on this camera?
+    pub detection_enabled: bool,
+    /// Run face recognition on this camera?
+    pub face_enabled: bool,
+}
+
+fn validate_camera_config(camera: &CameraConfig) -> Result<(), ValidationError> {
+    if camera.username.is_some() && camera.password_env.is_none() {
+        return Err(ValidationError::new(
+            "camera.username requires camera.password_env",
+        ));
+    }
+    if camera.url.scheme() != "rtsp" && camera.url.scheme() != "http" && camera.url.scheme() != "https" {
+        return Err(ValidationError::new("camera.url must be rtsp/http/https"));
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RtspTransport {
+    #[default]
+    Tcp,
+    Udp,
+}
+
+/// `humantime_serde` is convenient but adds another dep; this small adapter
+/// keeps `chrono` already-present, supporting strings like `"500ms"` /
+/// `"10s"` / `"15m"` and plain seconds.
+mod humantime_serde_compat {
+    use std::time::Duration;
+
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub(super) fn serialize<S: Serializer>(value: &Duration, ser: S) -> Result<S::Ok, S::Error> {
+        let ms = value.as_millis();
+        if ms % 1_000 == 0 {
+            format!("{}s", ms / 1_000).serialize(ser)
+        } else {
+            format!("{ms}ms").serialize(ser)
+        }
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(de: D) -> Result<Duration, D::Error> {
+        use serde::de::Error;
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Repr {
+            Str(String),
+            Number(u64),
+        }
+        match Repr::deserialize(de)? {
+            Repr::Number(secs) => Ok(Duration::from_secs(secs)),
+            Repr::Str(s) => parse(&s).map_err(D::Error::custom),
+        }
+    }
+
+    fn parse(s: &str) -> Result<Duration, String> {
+        let s = s.trim();
+        if let Some(rest) = s.strip_suffix("ms") {
+            return rest.trim().parse::<u64>().map(Duration::from_millis)
+                .map_err(|e| format!("invalid milliseconds in {s:?}: {e}"));
+        }
+        if let Some(rest) = s.strip_suffix('s') {
+            return rest.trim().parse::<u64>().map(Duration::from_secs)
+                .map_err(|e| format!("invalid seconds in {s:?}: {e}"));
+        }
+        if let Some(rest) = s.strip_suffix('m') {
+            return rest.trim().parse::<u64>().map(|m| Duration::from_secs(m * 60))
+                .map_err(|e| format!("invalid minutes in {s:?}: {e}"));
+        }
+        if let Some(rest) = s.strip_suffix('h') {
+            return rest.trim().parse::<u64>().map(|h| Duration::from_secs(h * 3_600))
+                .map_err(|e| format!("invalid hours in {s:?}: {e}"));
+        }
+        if let Some(rest) = s.strip_suffix('d') {
+            return rest.trim().parse::<u64>().map(|d| Duration::from_secs(d * 86_400))
+                .map_err(|e| format!("invalid days in {s:?}: {e}"));
+        }
+        // Fall back to plain integer seconds.
+        s.parse::<u64>().map(Duration::from_secs)
+            .map_err(|e| format!("invalid duration {s:?}: {e}"))
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use figment::Jail;
+
+    use super::*;
+
+    // All tests that touch `FalconConfig::load` go through `Jail::expect_with`
+    // so they share the same global lock and never see leaked `FALCON_*` env
+    // vars from sibling tests.
+
+    #[test]
+    fn defaults_validate_and_have_sensible_shape() {
+        Jail::expect_with(|_jail| {
+            let cfg = FalconConfig::default();
+            cfg.validate().map_err(|e| figment::Error::from(e.to_string()))?;
+            assert_eq!(cfg.server.bind, "0.0.0.0:3000");
+            assert!(cfg.cameras.is_empty());
+            assert!(cfg.storage.fallback_budget.as_secs() == 10);
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn toml_round_trip_with_camera() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [server]
+                    bind = "127.0.0.1:8081"
+                    enable_playground = false
+
+                    [storage.primary]
+                    kind = "filesystem"
+                    root = "/var/lib/falcon/segments"
+
+                    [storage]
+                    fallback_budget = "8s"
+
+                    [storage.encryption]
+                    enabled = true
+                    [storage.encryption.key_vault]
+                    source = "env"
+                    var = "FALCON_MASTER_KEY"
+
+                    [cameras.front_door]
+                    id = "0192f7b8-7c80-7000-8000-000000000001"
+                    name = "Front door"
+                    url = "rtsp://cam-1.lan:554/h264/main"
+                    segment_duration_seconds = 2.0
+                    retention_days = 30
+                    motion_gating = false
+                    detection_enabled = true
+                    face_enabled = true
+                "#,
+            )?;
+            let cfg = FalconConfig::load(Some(Path::new("config.toml"))).unwrap();
+            assert_eq!(cfg.server.bind, "127.0.0.1:8081");
+            assert!(!cfg.server.enable_playground);
+            assert_eq!(cfg.storage.fallback_budget, Duration::from_secs(8));
+            assert!(cfg.storage.encryption.enabled);
+            assert_eq!(cfg.cameras.len(), 1);
+            let cam = &cfg.cameras["front_door"];
+            assert_eq!(cam.name, "Front door");
+            assert_eq!(cam.url.scheme(), "rtsp");
+            assert_eq!(cam.retention_days, 30);
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn env_var_override_wins_over_toml() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [server]
+                    bind = "127.0.0.1:8081"
+                "#,
+            )?;
+            jail.set_env("FALCON_SERVER__BIND", "0.0.0.0:9090");
+            let cfg = FalconConfig::load(Some(Path::new("config.toml"))).unwrap();
+            assert_eq!(cfg.server.bind, "0.0.0.0:9090");
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn rejects_invalid_camera_url() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [cameras.bad]
+                    id = "0192f7b8-7c80-7000-8000-000000000002"
+                    name = "x"
+                    url = "ftp://nope/"
+                    segment_duration_seconds = 2.0
+                    retention_days = 1
+                    motion_gating = false
+                    detection_enabled = false
+                    face_enabled = false
+                "#,
+            )?;
+            let err = FalconConfig::load(Some(Path::new("config.toml"))).unwrap_err();
+            assert!(matches!(err, ConfigError::Validation(_)));
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn missing_path_returns_friendly_error() {
+        Jail::expect_with(|_| {
+            let err = FalconConfig::load(Some(Path::new("/nope/does-not-exist.toml")))
+                .unwrap_err();
+            assert!(matches!(err, ConfigError::Read { .. }));
+            Ok(())
+        });
+    }
+}
