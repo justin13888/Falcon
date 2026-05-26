@@ -1,0 +1,33 @@
+[package]
+name = "testkit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+default = []
+
+[dependencies]
+falcon-core = { workspace = true, features = ["mocks"] }
+falcon-storage = { workspace = true, features = ["mocks"] }
+falcon-db = { workspace = true, features = ["mocks"] }
+falcon-stream = { workspace = true, features = ["mocks"] }
+falcon-cv = { workspace = true, features = ["mocks"] }
+tokio = { workspace = true }
+tokio-stream = { workspace = true }
+async-trait = { workspace = true }
+bytes = { workspace = true }
+chrono = { workspace = true }
+uuid = { workspace = true }
+parking_lot = { workspace = true }
+tracing = { workspace = true }
+mockall = { workspace = true }
+tempfile = { workspace = true }
+sqlx = { workspace = true }
+opendal = { workspace = true }
+
+[lints]
+workspace = true

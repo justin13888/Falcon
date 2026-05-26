@@ -1,0 +1,51 @@
+[package]
+name = "falcon-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Single-binary entrypoint that wires the Falcon dependency graph"
+
+[[bin]]
+name = "falcon"
+path = "src/main.rs"
+
+[features]
+default = []
+dev-noauth = ["falcon-api/dev-noauth"]
+cuda = ["falcon-cv/cuda"]
+
+[dependencies]
+falcon-core = { workspace = true }
+falcon-storage = { workspace = true }
+falcon-db = { workspace = true }
+falcon-stream = { workspace = true }
+falcon-cv = { workspace = true }
+falcon-api = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+futures = { workspace = true }
+async-trait = { workspace = true }
+serde = { workspace = true }
+chrono = { workspace = true }
+uuid = { workspace = true }
+thiserror = { workspace = true }
+eyre = { workspace = true }
+color-eyre = { workspace = true }
+tracing = { workspace = true }
+clap = { workspace = true }
+listenfd = { workspace = true }
+figment = { workspace = true }
+axum = { workspace = true }
+url = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tempfile = { workspace = true }
+assert_matches = { workspace = true }
+reqwest = { version = "0.12", features = ["json"] }
+wiremock = { workspace = true }
+
+[lints]
+workspace = true

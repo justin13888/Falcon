@@ -1,4 +1,24 @@
 TODO.md
 .vscode/
+.idea/
 
 /target
+
+# Local artefacts (runtime-only, never committed)
+recordings/
+data/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+# Vendored ML model artefacts (downloaded by deploy scripts; committed via LFS only)
+models/*.onnx
+
+# Local config overrides
+falcon.local.toml
+.env
+.env.*
+!.env.example
+
+# Mac
+.DS_Store

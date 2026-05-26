@@ -1,20 +1,49 @@
 [package]
 name = "falcon-cv"
-version = "0.1.0"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+mocks = ["dep:mockall"]
+# Optional CUDA acceleration for `ort`. The feature itself is gated so dev
+# machines without CUDA don't pay the compile cost.
+cuda = ["ort/cuda"]
 
 [dependencies]
-yolox-burn = { git = "https://github.com/tracel-ai/models", package = "yolox-burn", features = [
-    "pretrained",
-] }
+falcon-core = { workspace = true }
+falcon-db = { workspace = true }
+tokio = { workspace = true }
+tokio-stream = { workspace = true }
+futures = { workspace = true }
+async-trait = { workspace = true }
+serde = { workspace = true }
+bytes = { workspace = true }
+chrono = { workspace = true }
+uuid = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+metrics = { workspace = true }
+parking_lot = { workspace = true }
+dashmap = { workspace = true }
+arc-swap = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+ort = { workspace = true }
+ndarray = { workspace = true }
+image = { workspace = true }
+mockall = { workspace = true, optional = true }
 
-tokio = { version = "1.46.1", features = ["full"] }
-burn = { version = "0.17.1", features = ["ndarray"] }
-image = { version = "0.24.9", features = ["png", "jpeg"] }
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
+tempfile = { workspace = true }
+mockall = { workspace = true }
+assert_matches = { workspace = true }
+falcon-core = { workspace = true, features = ["mocks"] }
+falcon-db = { workspace = true, features = ["mocks"] }
 
-anyhow = "1.0.98"
-tracing = "0.1.41"
-rayon = "1.10.0"
-crossbeam = "0.8.4"
-oneshot = "0.1.11"
-parking_lot = "0.12.4"
+[lints]
+workspace = true
