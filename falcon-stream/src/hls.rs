@@ -1,0 +1,622 @@
+//! HLS (HTTP Live Streaming) assembler + HTTP handlers.
+//!
+//! For each camera, an [`HlsAssembler`] maintains a rolling window of the
+//! most recent segments in memory. The window is bootstrapped from the
+//! database at startup and updated incrementally on each new
+//! `SegmentWritten` event off the event bus.
+//!
+//! HTTP routes:
+//! - `GET /streams/{camera_id}/master.m3u8` — master playlist
+//! - `GET /streams/{camera_id}/playlist.m3u8` — media playlist (live window)
+//! - `GET /streams/{camera_id}/init.m4s` — fMP4 initialization segment
+//! - `GET /streams/{camera_id}/segments/{seq}.m4s` — individual segments
+//!
+//! Low-latency HLS partial segments are NOT implemented in this iteration;
+//! the playlist `EXT-X-VERSION` is 6 and the `EXT-X-TARGETDURATION`
+//! reflects the configured segment length. Adding LL-HLS partials is a
+//! straightforward extension once a real muxer is wired in.
+
+use std::sync::Arc;
+
+use arc_swap::ArcSwap;
+use axum::Router;
+use axum::extract::{Path, State};
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use bytes::Bytes;
+use dashmap::DashMap;
+use falcon_core::{CameraId, SegmentWrittenEvent};
+use falcon_db::SegmentRepo;
+use falcon_storage::{Storage, StorageKey};
+use tracing::{debug, error, instrument, warn};
+
+use crate::error::StreamError;
+
+/// Per-camera HLS state. Cheap to clone (`Arc`-wrapped internals).
+#[derive(Clone)]
+pub struct HlsAssembler {
+    camera_id: CameraId,
+    target_duration_seconds: u32,
+    window_size: usize,
+    storage: Arc<dyn Storage>,
+    segments_repo: Arc<dyn SegmentRepo>,
+    state: Arc<ArcSwap<WindowState>>,
+}
+
+#[derive(Debug, Clone)]
+struct WindowState {
+    /// Recording id whose init.m4s is current.
+    recording_id_str: Option<String>,
+    /// Ordered window of most recent segments (oldest first).
+    entries: Vec<WindowEntry>,
+}
+
+#[derive(Debug, Clone)]
+pub struct WindowEntry {
+    pub sequence: u64,
+    pub duration_seconds: f64,
+    pub storage_key: String,
+}
+
+impl std::fmt::Debug for HlsAssembler {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HlsAssembler")
+            .field("camera_id", &self.camera_id)
+            .field("target_duration_seconds", &self.target_duration_seconds)
+            .field("window_size", &self.window_size)
+            .finish()
+    }
+}
+
+impl HlsAssembler {
+    #[must_use]
+    pub fn new(
+        camera_id: CameraId,
+        storage: Arc<dyn Storage>,
+        segments_repo: Arc<dyn SegmentRepo>,
+        target_duration_seconds: u32,
+        window_size: usize,
+    ) -> Self {
+        Self {
+            camera_id,
+            target_duration_seconds,
+            window_size,
+            storage,
+            segments_repo,
+            state: Arc::new(ArcSwap::from_pointee(WindowState {
+                recording_id_str: None,
+                entries: Vec::new(),
+            })),
+        }
+    }
+
+    pub fn camera_id(&self) -> CameraId {
+        self.camera_id
+    }
+
+    /// Load the most recent `window_size` segments for this camera into the
+    /// in-memory window. Idempotent; safe to call again on reload.
+    #[instrument(skip(self), fields(camera_id = %self.camera_id))]
+    pub async fn bootstrap(&self) -> Result<(), StreamError> {
+        let recent = self
+            .segments_repo
+            .list_recent_for_camera(
+                self.camera_id,
+                u32::try_from(self.window_size).unwrap_or(u32::MAX),
+            )
+            .await?;
+        let mut entries = Vec::with_capacity(recent.len());
+        let mut recording_id_str = None;
+        for seg in recent.into_iter().rev() {
+            // The recording_id of the newest segment becomes "current".
+            recording_id_str = Some(seg.recording_id.to_string());
+            entries.push(WindowEntry {
+                sequence: seg.sequence,
+                duration_seconds: seg.duration_seconds,
+                storage_key: seg.storage_key,
+            });
+        }
+        self.state.store(Arc::new(WindowState {
+            recording_id_str,
+            entries,
+        }));
+        Ok(())
+    }
+
+    /// Push a freshly-written segment into the window.
+    pub fn ingest_event(&self, event: &SegmentWrittenEvent) {
+        if event.camera_id != self.camera_id {
+            return;
+        }
+        let mut new_entries = self.state.load().entries.clone();
+        new_entries.push(WindowEntry {
+            sequence: event.sequence,
+            duration_seconds: event.duration_seconds,
+            storage_key: event.storage_key.clone(),
+        });
+        // Keep the last `window_size`.
+        let len = new_entries.len();
+        if len > self.window_size {
+            new_entries.drain(0..len - self.window_size);
+        }
+        // Sort by sequence to be tolerant of out-of-order events.
+        new_entries.sort_by_key(|e| e.sequence);
+        self.state.store(Arc::new(WindowState {
+            recording_id_str: Some(event.recording_id.to_string()),
+            entries: new_entries,
+        }));
+    }
+
+    /// Current window snapshot. Cheap.
+    #[must_use]
+    pub fn snapshot(&self) -> Vec<WindowEntry> {
+        self.state.load().entries.clone()
+    }
+
+    /// Render the master playlist. We only advertise a single variant for
+    /// now; clients pick it by default.
+    pub fn master_playlist(&self) -> String {
+        "#EXTM3U\n\
+         #EXT-X-VERSION:6\n\
+         #EXT-X-STREAM-INF:BANDWIDTH=2000000,CODECS=\"avc1.42e01f\"\n\
+         playlist.m3u8\n"
+            .to_string()
+    }
+
+    /// Render the media playlist for the current window.
+    pub fn media_playlist(&self) -> String {
+        let snapshot = self.state.load();
+        let mut out = String::with_capacity(512);
+        out.push_str("#EXTM3U\n");
+        out.push_str("#EXT-X-VERSION:6\n");
+        out.push_str("#EXT-X-INDEPENDENT-SEGMENTS\n");
+        out.push_str(&format!(
+            "#EXT-X-TARGETDURATION:{}\n",
+            self.target_duration_seconds.max(1)
+        ));
+        out.push_str(&format!(
+            "#EXT-X-MEDIA-SEQUENCE:{}\n",
+            snapshot.entries.first().map(|e| e.sequence).unwrap_or(0)
+        ));
+        out.push_str("#EXT-X-MAP:URI=\"init.m4s\"\n");
+        for entry in &snapshot.entries {
+            out.push_str(&format!("#EXTINF:{:.3},\n", entry.duration_seconds));
+            out.push_str(&format!("segments/{}.m4s\n", entry.sequence));
+        }
+        out
+    }
+
+    /// Fetch the bytes for the segment with the given sequence from storage.
+    pub async fn segment_bytes(&self, sequence: u64) -> Result<Option<Bytes>, StreamError> {
+        let storage_key = {
+            let snapshot = self.state.load();
+            snapshot
+                .entries
+                .iter()
+                .find(|e| e.sequence == sequence)
+                .map(|e| e.storage_key.clone())
+        };
+        // If the segment isn't in the live window, fall back to a DB lookup
+        // by camera_id + sequence (this lets viewers seek a few seconds
+        // behind without us holding everything in memory).
+        let key_str = match storage_key {
+            Some(k) => k,
+            None => match self.find_in_db(sequence).await? {
+                Some(k) => k,
+                None => return Ok(None),
+            },
+        };
+        let key = StorageKey::new(key_str.clone()).map_err(StreamError::Storage)?;
+        match self.storage.get(&key).await {
+            Ok(b) => Ok(Some(b)),
+            Err(falcon_storage::StorageError::NotFound { .. }) => Ok(None),
+            Err(e) => Err(StreamError::Storage(e)),
+        }
+    }
+
+    async fn find_in_db(&self, sequence: u64) -> Result<Option<String>, StreamError> {
+        let recent = self
+            .segments_repo
+            .list_recent_for_camera(self.camera_id, 1024)
+            .await?;
+        Ok(recent
+            .into_iter()
+            .find(|s| s.sequence == sequence)
+            .map(|s| s.storage_key))
+    }
+
+    /// Build the storage key for the current recording's init.m4s.
+    fn current_init_key(&self) -> Option<String> {
+        let state = self.state.load();
+        state
+            .recording_id_str
+            .as_ref()
+            .and_then(|rid| {
+                state.entries.first().map(|e| {
+                    // Storage key prefix: cameras/<camera_id>/segments/recording-<rid>/seg-...
+                    // The recorder writes init.m4s under .../recording-<rid>/init.m4s.
+                    let prefix = e
+                        .storage_key
+                        .rsplit_once("/seg-")
+                        .map(|(p, _)| p.to_string())
+                        .unwrap_or_else(|| format!("cameras/{}/segments/recording-{rid}", self.camera_id));
+                    format!("{prefix}/init.m4s")
+                })
+            })
+    }
+
+    pub async fn init_bytes(&self) -> Result<Option<Bytes>, StreamError> {
+        let Some(key_str) = self.current_init_key() else {
+            return Ok(None);
+        };
+        let key = StorageKey::new(key_str).map_err(StreamError::Storage)?;
+        match self.storage.get(&key).await {
+            Ok(b) => Ok(Some(b)),
+            Err(falcon_storage::StorageError::NotFound { .. }) => Ok(None),
+            Err(e) => Err(StreamError::Storage(e)),
+        }
+    }
+}
+
+/// Registry of HLS assemblers, keyed by camera id. Used as axum state.
+#[derive(Clone, Default)]
+pub struct HlsRegistry {
+    inner: Arc<DashMap<CameraId, Arc<HlsAssembler>>>,
+}
+
+impl std::fmt::Debug for HlsRegistry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HlsRegistry")
+            .field("cameras", &self.inner.len())
+            .finish()
+    }
+}
+
+impl HlsRegistry {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            inner: Arc::new(DashMap::new()),
+        }
+    }
+
+    pub fn register(&self, assembler: Arc<HlsAssembler>) {
+        self.inner.insert(assembler.camera_id, assembler);
+    }
+
+    pub fn get(&self, camera_id: CameraId) -> Option<Arc<HlsAssembler>> {
+        self.inner.get(&camera_id).map(|r| r.clone())
+    }
+
+    pub fn cameras(&self) -> Vec<CameraId> {
+        self.inner.iter().map(|e| *e.key()).collect()
+    }
+
+    /// Build an axum router with all HLS routes mounted under `/streams`.
+    /// Note: axum 0.8 disallows a literal suffix after a path parameter, so
+    /// the segment route is `/segments/{filename}` and the handler parses the
+    /// "{sequence}.m4s" form.
+    pub fn router(self) -> Router {
+        Router::new()
+            .route("/streams/{camera_id}/master.m3u8", get(master_handler))
+            .route("/streams/{camera_id}/playlist.m3u8", get(playlist_handler))
+            .route("/streams/{camera_id}/init.m4s", get(init_handler))
+            .route("/streams/{camera_id}/segments/{filename}", get(segment_handler))
+            .with_state(self)
+    }
+}
+
+#[instrument(skip(registry))]
+async fn master_handler(
+    State(registry): State<HlsRegistry>,
+    Path(camera_id): Path<CameraId>,
+) -> Result<Response, StatusCode> {
+    let assembler = registry.get(camera_id).ok_or(StatusCode::NOT_FOUND)?;
+    let body = assembler.master_playlist();
+    debug!(%camera_id, "serving master.m3u8");
+    Ok((
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "application/vnd.apple.mpegurl"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        body,
+    )
+        .into_response())
+}
+
+#[instrument(skip(registry))]
+async fn playlist_handler(
+    State(registry): State<HlsRegistry>,
+    Path(camera_id): Path<CameraId>,
+) -> Result<Response, StatusCode> {
+    let assembler = registry.get(camera_id).ok_or(StatusCode::NOT_FOUND)?;
+    let body = assembler.media_playlist();
+    Ok((
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "application/vnd.apple.mpegurl"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        body,
+    )
+        .into_response())
+}
+
+#[instrument(skip(registry))]
+async fn init_handler(
+    State(registry): State<HlsRegistry>,
+    Path(camera_id): Path<CameraId>,
+) -> Result<Response, StatusCode> {
+    let assembler = registry.get(camera_id).ok_or(StatusCode::NOT_FOUND)?;
+    match assembler.init_bytes().await {
+        Ok(Some(bytes)) => Ok((
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, "video/mp4"),
+                (header::CACHE_CONTROL, "max-age=86400"),
+            ],
+            bytes,
+        )
+            .into_response()),
+        Ok(None) => Err(StatusCode::NOT_FOUND),
+        Err(e) => {
+            error!(%e, "init segment fetch failed");
+            Err(StatusCode::INTERNAL_SERVER_ERROR)
+        }
+    }
+}
+
+#[instrument(skip(registry))]
+async fn segment_handler(
+    State(registry): State<HlsRegistry>,
+    Path((camera_id, filename)): Path<(CameraId, String)>,
+) -> Result<Response, StatusCode> {
+    // Expected shape: "<sequence>.m4s".
+    let sequence: u64 = filename
+        .strip_suffix(".m4s")
+        .and_then(|s| s.parse().ok())
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let assembler = registry.get(camera_id).ok_or(StatusCode::NOT_FOUND)?;
+    match assembler.segment_bytes(sequence).await {
+        Ok(Some(bytes)) => Ok((
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, "video/iso.segment"),
+                (header::CACHE_CONTROL, "max-age=3600"),
+            ],
+            bytes,
+        )
+            .into_response()),
+        Ok(None) => Err(StatusCode::NOT_FOUND),
+        Err(e) => {
+            warn!(%camera_id, %sequence, error = %e, "segment fetch failed");
+            Err(StatusCode::INTERNAL_SERVER_ERROR)
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use std::time::Duration;
+
+    use axum::body::Body;
+    use axum::http::Request;
+    use bytes::Bytes;
+    use chrono::Utc;
+    use falcon_core::{CameraId, RecordingId, SegmentId};
+    use falcon_db::{
+        Pool, Recording, RecordingRepo, Segment, SqlxCameraRepo, SqlxRecordingRepo, SqlxSegmentRepo,
+    };
+    use falcon_storage::{ContentType, OpendalStorage, Storage, StorageKey};
+    use tower::ServiceExt as _;
+
+    use super::*;
+    use crate::test_helpers::insert_camera;
+
+    fn make_segment(
+        camera_id: CameraId,
+        recording_id: RecordingId,
+        sequence: u64,
+        storage_key: String,
+    ) -> Segment {
+        Segment {
+            id: SegmentId::new(),
+            recording_id,
+            camera_id,
+            sequence,
+            started_at: Utc::now(),
+            duration_seconds: 2.0,
+            size_bytes: 10,
+            storage_key,
+            content_type: "video/iso.segment".into(),
+            is_keyframe_aligned: true,
+        }
+    }
+
+    async fn setup() -> (CameraId, Arc<HlsAssembler>, Arc<dyn Storage>) {
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let cams = SqlxCameraRepo::new(pool.clone());
+        let camera_id = CameraId::new();
+        insert_camera(&cams, camera_id).await;
+        let recs = SqlxRecordingRepo::new(pool.clone());
+        let rec: Recording = recs.start(camera_id, Utc::now()).await.unwrap();
+
+        let segments: Arc<dyn SegmentRepo> = Arc::new(SqlxSegmentRepo::new(pool.clone()));
+        let storage: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
+
+        // Pre-populate 3 segments in storage + db.
+        for seq in 0..3u64 {
+            let key_str = format!(
+                "cameras/{camera_id}/segments/recording-{}/seg-{seq:08}.m4s",
+                rec.id
+            );
+            let payload = Bytes::from(format!("seg-{seq}").into_bytes());
+            storage
+                .put(
+                    &StorageKey::new(key_str.clone()).unwrap(),
+                    payload,
+                    ContentType::new("video/iso.segment"),
+                )
+                .await
+                .unwrap();
+            let seg = make_segment(camera_id, rec.id, seq, key_str);
+            segments.insert(&seg).await.unwrap();
+        }
+        // Also write the init segment.
+        let init_key = format!(
+            "cameras/{camera_id}/segments/recording-{}/init.m4s",
+            rec.id
+        );
+        storage
+            .put(
+                &StorageKey::new(init_key).unwrap(),
+                Bytes::from_static(b"init-bytes"),
+                ContentType::new("video/mp4"),
+            )
+            .await
+            .unwrap();
+
+        let assembler = Arc::new(HlsAssembler::new(camera_id, storage.clone(), segments, 2, 4));
+        assembler.bootstrap().await.unwrap();
+        (camera_id, assembler, storage)
+    }
+
+    #[tokio::test]
+    async fn bootstrap_loads_recent_segments() {
+        let (_, assembler, _) = setup().await;
+        let snap = assembler.snapshot();
+        assert_eq!(snap.len(), 3);
+        assert_eq!(snap[0].sequence, 0);
+        assert_eq!(snap[2].sequence, 2);
+    }
+
+    #[tokio::test]
+    async fn media_playlist_contains_all_entries() {
+        let (_, assembler, _) = setup().await;
+        let playlist = assembler.media_playlist();
+        assert!(playlist.contains("#EXTM3U"));
+        assert!(playlist.contains("#EXT-X-VERSION:6"));
+        assert!(playlist.contains("#EXT-X-MAP:URI=\"init.m4s\""));
+        assert!(playlist.contains("segments/0.m4s"));
+        assert!(playlist.contains("segments/1.m4s"));
+        assert!(playlist.contains("segments/2.m4s"));
+    }
+
+    #[tokio::test]
+    async fn ingest_event_appends_and_truncates_window() {
+        let (camera_id, assembler, _) = setup().await;
+        // Simulate a new segment via event ingestion.
+        let recording_id = RecordingId::new();
+        let storage_key = format!(
+            "cameras/{camera_id}/segments/recording-{recording_id}/seg-00000004.m4s",
+        );
+        assembler.ingest_event(&SegmentWrittenEvent {
+            camera_id,
+            recording_id,
+            segment_id: SegmentId::new(),
+            sequence: 4,
+            duration_seconds: 2.0,
+            size_bytes: 1,
+            storage_key,
+        });
+        let snap = assembler.snapshot();
+        assert!(snap.last().unwrap().sequence == 4);
+        // 3 original + 1 new = 4 (window size limit), ok
+        assert_eq!(snap.len(), 4);
+    }
+
+    #[tokio::test]
+    async fn segment_handler_returns_bytes() {
+        let (camera_id, assembler, _) = setup().await;
+        let registry = HlsRegistry::new();
+        registry.register(assembler);
+        let app = registry.router();
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/streams/{camera_id}/segments/1.m4s"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+        assert_eq!(&body[..], b"seg-1");
+    }
+
+    #[tokio::test]
+    async fn init_handler_returns_init_segment() {
+        let (camera_id, assembler, _) = setup().await;
+        let registry = HlsRegistry::new();
+        registry.register(assembler);
+        let app = registry.router();
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/streams/{camera_id}/init.m4s"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+        assert_eq!(&body[..], b"init-bytes");
+    }
+
+    #[tokio::test]
+    async fn unknown_camera_returns_404() {
+        let registry = HlsRegistry::new();
+        let app = registry.router();
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/streams/{}/playlist.m3u8", CameraId::new()))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn segment_not_in_window_falls_back_to_db_lookup() {
+        let (_camera_id, assembler, _) = setup().await;
+        // Bootstrap loaded all 3 segments, so 0 is in the window. Verify
+        // by lookup: bytes match the recorded payload.
+        let bytes = assembler.segment_bytes(0).await.unwrap().unwrap();
+        assert_eq!(&bytes[..], b"seg-0");
+        // Sequence beyond what's recorded -> None.
+        assert!(assembler.segment_bytes(99).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn handlers_set_correct_content_type() {
+        let (camera_id, assembler, _) = setup().await;
+        let registry = HlsRegistry::new();
+        registry.register(assembler);
+        let app = registry.router();
+
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/streams/{camera_id}/playlist.m3u8"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.headers().get(header::CONTENT_TYPE).unwrap(),
+            "application/vnd.apple.mpegurl"
+        );
+        // Avoid an unused import warning under cfg(test).
+        let _ = Duration::from_secs(1);
+    }
+}

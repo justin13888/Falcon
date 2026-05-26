@@ -4,6 +4,7 @@
 
 pub mod error;
 pub mod frame;
+pub mod hls;
 pub mod ingest;
 pub mod keyframe;
 pub mod motion;
@@ -17,6 +18,7 @@ pub mod supervisor;
 mod test_helpers;
 
 pub use error::StreamError;
+pub use hls::{HlsAssembler, HlsRegistry, WindowEntry};
 pub use frame::{AudioCodec, FrameKind, MediaFrame, StreamParameters, VideoCodec};
 pub use ingest::{CameraIngest, FrameStream, SyntheticCameraIngest};
 pub use keyframe::{KeyframeBroadcaster, KeyframeNotice, KeyframeStream};
