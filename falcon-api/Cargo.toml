@@ -48,6 +48,7 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio-util = { workspace = true }
 wiremock = { workspace = true }
 tempfile = { workspace = true }
 assert_matches = { workspace = true }
