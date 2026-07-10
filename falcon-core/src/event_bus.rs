@@ -22,13 +22,6 @@ use tokio_stream::wrappers::BroadcastStream;
 
 use crate::ids::{CameraId, EventId, FaceEnrollmentId, FaceIdentityId, RecordingId, SegmentId};
 
-/// Errors returned by event bus operations.
-#[derive(Debug, thiserror::Error)]
-pub enum EventBusError {
-    #[error("event bus closed: no remaining receivers")]
-    Closed,
-}
-
 /// Body of a single event.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]

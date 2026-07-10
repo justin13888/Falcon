@@ -87,8 +87,7 @@ with **2048** (`falcon-server/src/wiring.rs:56`).
 (`falcon-core/src/event_bus.rs:164-168`).
 
 There is no error type on this surface: publish cannot fail and subscribe
-cannot fail, so the bus API is entirely infallible (see V2 for the dead
-`EventBusError` currently in the file).
+cannot fail, so the bus API is entirely infallible.
 
 ## Decisions
 
@@ -132,7 +131,3 @@ cannot fail, so the bus API is entirely infallible (see V2 for the dead
   match this document's table. Target: delete `CameraDbState`; `falcon-db`
   stores/parses the canonical `CameraState` via an explicit string mapping
   (cross-ref [db/schema](../db/schema.md)).
-- **V2** — `EventBusError::Closed` is defined
-  (`falcon-core/src/event_bus.rs:26-30`) and re-exported
-  (`falcon-core/src/lib.rs:27`) but never constructed — `publish` swallows
-  send errors by design. Target: remove the dead type and its re-export.

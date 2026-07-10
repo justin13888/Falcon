@@ -86,8 +86,7 @@ fields, letting the caller escalate (exit nonzero, let the orchestrator
 SIGKILL).
 
 There is no error type on this surface: shutdown coordination reports via
-logs and the pending count, never via `Result` (the unconstructed
-`ShutdownError` is being removed — [core/errors](errors.md) V1).
+logs and the pending count, never via `Result`.
 
 ## Decisions
 

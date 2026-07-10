@@ -26,7 +26,7 @@ independent unless *Depends on* says otherwise.
 ## Phase 1 — Consistency and dead code
 
 ### S1: Remove dead error types; give wiring a real error
-- [ ] **Docs:** core/errors.md V1, V2; core/event-bus.md V2
+- [x] **Docs:** core/errors.md V1, V2; core/event-bus.md V2
 - **Files:** `falcon-core/src/error.rs`, `falcon-core/src/event_bus.rs`, `falcon-core/src/lib.rs`, `falcon-server/src/wiring.rs`
 - **Change:** Delete `ShutdownError` (never constructed) and its re-export. Delete `ConfigError::InvalidUrl` (never constructed). Delete `EventBusError` entirely — `publish` is fire-and-forget by design (core/event-bus.md D2). While here, stop `wiring.rs` fabricating `ConfigError::Read` with fake paths for storage-build failures (core/errors.md V3 — discharged in S9's error type if preferred; see note there): introduce a `WiringError` (thiserror) in falcon-server and map storage/db build failures into it honestly.
 - **Depends on:** —

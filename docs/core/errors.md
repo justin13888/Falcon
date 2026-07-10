@@ -14,8 +14,7 @@ docs; this document fixes the shape they all share.
 
 ### `falcon-core` error types
 
-`falcon-core/src/error.rs` defines exactly two enums, both `thiserror`
-(the dead third, `ShutdownError`, is removed — see V1):
+`falcon-core/src/error.rs` defines exactly two enums, both `thiserror`:
 
 **`ConfigError`** (`falcon-core/src/error.rs:10-27`) — raised by
 `FalconConfig::load`:
@@ -25,7 +24,6 @@ docs; this document fixes the shape they all share.
 | `Read { path, source: io::Error }` | `failed to read configuration file {path}: {source}` | `--config` path does not exist (`falcon-core/src/config.rs:58`) |
 | `Parse(figment::Error)` | `failed to parse configuration: {0}` | figment extraction fails (bad TOML, unknown key, bad duration) |
 | `Validation(validator::ValidationErrors)` | `configuration validation failed: {0}` | a `validator` rule fails, including per-camera checks (`falcon-core/src/config.rs:79`) |
-| `InvalidUrl { input, source }` | `invalid url {input:?}: {source}` | reserved for URL normalization; currently never constructed (see V2) |
 
 **`ObservabilityError`** (`falcon-core/src/error.rs:31-44`) — raised by
 `init` / `init_minimal`:
@@ -66,7 +64,8 @@ pending-task count ([core/shutdown](shutdown.md) D4).
   variant message names the failing thing (path, key, backend, entity) so
   a log line is actionable without a debugger.
 - **C4 — Every variant is constructed.** A variant nothing constructs is
-  dead API surface and is deleted (this is how `ShutdownError` dies, V1).
+  dead API surface and is deleted (this is why `ShutdownError` and
+  `ConfigError::InvalidUrl` were removed).
 - **C5 — Lint posture** (root `Cargo.toml:114-137`,
   `[workspace.lints]`): `unsafe_code = "forbid"`; `unwrap_used`,
   `expect_used`, `panic`, `todo`, `unimplemented`, `indexing_slicing` are
@@ -101,18 +100,11 @@ pending-task count ([core/shutdown](shutdown.md) D4).
 
 ## Current deviations
 
-- **V1** — `ShutdownError` (`falcon-core/src/error.rs:48-53`, variants
-  `Panicked { task }` and `Timeout { timeout_ms, pending }`) is defined and
-  re-exported (`falcon-core/src/lib.rs:24`) but never constructed anywhere
-  in the workspace — shutdown reports via logs and counts by design.
-  Target: delete the enum and its re-export (violates C4).
-- **V2** — `ConfigError::InvalidUrl` is never constructed
-  (`falcon-core/src/error.rs:21-26`); URL parsing happens inside serde via
-  the `url` crate and surfaces as `Parse`. Target: delete the variant
-  (violates C4).
-- **V3** — `falcon-server` fabricates `ConfigError::Read` with a fake path
-  (`"storage.primary"`) to wrap storage-backend construction failures
-  (`falcon-server/src/wiring.rs:291-296`, `:300-303`, `:309-312`),
-  misusing a file-read variant for a non-file failure. Target: a proper
-  variant or a wiring-local error type; authoritative entry in
-  [server/wiring](../server/wiring.md).
+- **V3** — `falcon-server` previously fabricated `ConfigError::Read` with a
+  fake path (`"storage.primary"`) to wrap storage-backend construction
+  failures, misusing a file-read variant for a non-file failure. Slice S1
+  introduced a wiring-local `WiringError` (`falcon-server/src/wiring.rs`,
+  variants `Storage(#[from] StorageError)` and `Database(#[from] DbError)`)
+  and storage/db build failures now map into it honestly, so the
+  fabrication is gone. Formal discharge of this entry is owned by slice S9;
+  authoritative entry in [server/wiring](../server/wiring.md).

@@ -21,10 +21,10 @@ pub use config::{
     FalconConfig, KeyVaultConfig, ObservabilityConfig, RtspTransport, ServerConfig,
     StorageBackendConfig, StorageConfig,
 };
-pub use error::{ConfigError, ObservabilityError, ShutdownError};
+pub use error::{ConfigError, ObservabilityError};
 pub use event_bus::{
     BroadcastEventBus, CameraState, CameraStateChangedEvent, DetectionEvent, Event, EventBus,
-    EventBusError, EventPayload, EventStream, FaceMatchEvent, HealthStatus, SegmentWrittenEvent,
+    EventPayload, EventStream, FaceMatchEvent, HealthStatus, SegmentWrittenEvent,
     SystemHealthEvent,
 };
 pub use ids::{

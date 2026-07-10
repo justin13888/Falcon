@@ -6,16 +6,16 @@ use axum::Router;
 use eyre::Context as _;
 use falcon_api::{ApiState, NoAuthVerifier, OidcVerifier, TokenVerifier, api_router, build_schema};
 use falcon_core::{
-    BroadcastEventBus, ConfigError, EventBus, FalconConfig, GracefulShutdown, MetricsHandle,
-    ObservabilityGuard, StorageBackendConfig, WallClock,
+    BroadcastEventBus, EventBus, FalconConfig, GracefulShutdown, MetricsHandle, ObservabilityGuard,
+    StorageBackendConfig, WallClock,
 };
 use falcon_cv::{
     ConstantDecoder, CosineFaceMatcher, DetectionScheduler, FaceMatcher, SchedulerConfig,
     SchedulerKeyframe, StubFaceDetector, StubFaceEmbedder, StubObjectDetector,
 };
-use falcon_db::{Pool, Repositories};
+use falcon_db::{DbError, Pool, Repositories};
 use falcon_storage::{
-    ChaCha20Encryption, EncryptedStorage, OpendalStorage, RedundantStorage, Storage,
+    ChaCha20Encryption, EncryptedStorage, OpendalStorage, RedundantStorage, Storage, StorageError,
     build_key_vault,
 };
 use falcon_stream::{
@@ -28,6 +28,17 @@ use tracing::{info, instrument, warn};
 use url::Url;
 
 use crate::signal;
+
+/// Errors raised while assembling the server's runtime dependency graph
+/// (storage backends, database). These are honest wiring failures — not the
+/// config-file read errors that [`falcon_core::ConfigError::Read`] models.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum WiringError {
+    #[error("failed to build storage backend: {0}")]
+    Storage(#[from] StorageError),
+    #[error("failed to initialise database: {0}")]
+    Database(#[from] DbError),
+}
 
 /// Run the `serve` command end-to-end against `config`. Returns when the
 /// graceful shutdown root fires.
@@ -43,9 +54,11 @@ pub(crate) async fn run_server(
         tokio::spawn(async move { signal::install(s).await });
     }
 
-    let pool = Pool::connect(&config.database).await?;
+    let pool = Pool::connect(&config.database)
+        .await
+        .map_err(WiringError::Database)?;
     if config.database.auto_migrate {
-        pool.migrate().await?;
+        pool.migrate().await.map_err(WiringError::Database)?;
     }
     let repos = Repositories::from_pool(pool.clone());
 
@@ -285,32 +298,22 @@ pub(crate) async fn run_server(
 
 type SecretResolver = Box<dyn Fn(&str) -> Option<String>>;
 
-async fn build_storage(config: &FalconConfig) -> Result<Arc<dyn Storage>, ConfigError> {
+async fn build_storage(config: &FalconConfig) -> Result<Arc<dyn Storage>, WiringError> {
     let resolver: SecretResolver = Box::new(|name: &str| std::env::var(name).ok());
-    let primary =
-        OpendalStorage::from_config(&config.storage.primary, resolver.as_ref()).map_err(|e| {
-            ConfigError::Read {
-                path: std::path::PathBuf::from("storage.primary"),
-                source: std::io::Error::other(e.to_string()),
-            }
-        })?;
+    let primary = OpendalStorage::from_config(&config.storage.primary, resolver.as_ref())?;
     let mut fallbacks: Vec<Arc<dyn Storage>> = Vec::new();
     for cfg in &config.storage.fallbacks {
-        fallbacks.push(Arc::new(
-            OpendalStorage::from_config(cfg, resolver.as_ref()).map_err(|e| ConfigError::Read {
-                path: std::path::PathBuf::from("storage.fallback"),
-                source: std::io::Error::other(e.to_string()),
-            })?,
-        ));
+        fallbacks.push(Arc::new(OpendalStorage::from_config(
+            cfg,
+            resolver.as_ref(),
+        )?));
     }
     let mut replicas: Vec<Arc<dyn Storage>> = Vec::new();
     for cfg in &config.storage.replicas {
-        replicas.push(Arc::new(
-            OpendalStorage::from_config(cfg, resolver.as_ref()).map_err(|e| ConfigError::Read {
-                path: std::path::PathBuf::from("storage.replica"),
-                source: std::io::Error::other(e.to_string()),
-            })?,
-        ));
+        replicas.push(Arc::new(OpendalStorage::from_config(
+            cfg,
+            resolver.as_ref(),
+        )?));
     }
     let base: Arc<dyn Storage> = if fallbacks.is_empty() && replicas.is_empty() {
         Arc::new(primary)
@@ -336,4 +339,41 @@ async fn build_storage(config: &FalconConfig) -> Result<Arc<dyn Storage>, Config
 #[allow(dead_code)]
 fn _ensure_storage_backend_kind_compiles() -> &'static str {
     StorageBackendConfig::Memory.kind()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn storage_failure_maps_to_wiring_error_without_fabricated_path() {
+        let storage_err = StorageError::InvalidKey {
+            key: "s3://oops".into(),
+            reason: "bad key",
+        };
+        let wiring: WiringError = storage_err.into();
+        assert!(matches!(wiring, WiringError::Storage(_)));
+        let msg = wiring.to_string();
+        assert!(msg.starts_with("failed to build storage backend:"), "{msg}");
+        // The old code fabricated a file path like "storage.primary"; the
+        // honest error must not pretend a config file was read.
+        assert!(!msg.contains("storage.primary"), "{msg}");
+        assert!(!msg.contains("read configuration file"), "{msg}");
+    }
+
+    #[test]
+    fn database_failure_maps_to_wiring_error() {
+        let db_err = DbError::NotFound {
+            entity: "camera",
+            id: "abc".into(),
+        };
+        let wiring: WiringError = db_err.into();
+        assert!(matches!(wiring, WiringError::Database(_)));
+        assert!(
+            wiring
+                .to_string()
+                .starts_with("failed to initialise database:"),
+            "{wiring}"
+        );
+    }
 }

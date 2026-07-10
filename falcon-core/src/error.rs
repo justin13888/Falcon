@@ -1,4 +1,4 @@
-//! Errors raised by `falcon-core` itself (config + observability + shutdown).
+//! Errors raised by `falcon-core` itself (config + observability).
 //!
 //! Other crates own their own error enums; conversions into a top-level
 //! application error live in `falcon-server`.
@@ -18,12 +18,6 @@ pub enum ConfigError {
     Parse(#[from] figment::Error),
     #[error("configuration validation failed: {0}")]
     Validation(#[from] validator::ValidationErrors),
-    #[error("invalid url {input:?}: {source}")]
-    InvalidUrl {
-        input: String,
-        #[source]
-        source: url::ParseError,
-    },
 }
 
 /// Errors raised while initialising the observability stack.
@@ -41,13 +35,4 @@ pub enum ObservabilityError {
     Prometheus(String),
     #[error("failed to install global subscriber: {0}")]
     Subscriber(String),
-}
-
-/// Errors raised during graceful shutdown coordination.
-#[derive(Debug, thiserror::Error)]
-pub enum ShutdownError {
-    #[error("task {task} panicked during shutdown")]
-    Panicked { task: String },
-    #[error("shutdown timeout after {timeout_ms} ms; {pending} tasks still in flight")]
-    Timeout { timeout_ms: u64, pending: usize },
 }
