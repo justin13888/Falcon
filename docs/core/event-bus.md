@@ -54,8 +54,9 @@ its database string encoding are the same `snake_case` strings:
 | `Disabled` | `disabled` |
 
 `falcon-db` persists these strings in the `cameras.state` column via an
-explicit string mapping (`as_str`/`parse`) on the core enum — it does not
-maintain a parallel enum (see V1). `HealthStatus`
+explicit string codec (`camera_state_as_db_str` / `parse_camera_db_state`,
+`falcon-db/src/types.rs`) over the core enum — it does not maintain a
+parallel enum. `HealthStatus`
 (`falcon-core/src/event_bus.rs:125-131`) is `up` / `degraded` / `down`,
 also `snake_case`.
 
@@ -123,11 +124,4 @@ cannot fail, so the bus API is entirely infallible.
 
 ## Current deviations
 
-- **V1** — `falcon-db` maintains a parallel `CameraDbState` enum with its
-  own `as_str`/`parse` string mapping
-  (`falcon-db/src/types.rs:25-53`), and the camera supervisor hand-maps
-  `CameraState` → `CameraDbState` variant-by-variant
-  (`falcon-stream/src/supervisor.rs:176-182`). The string values already
-  match this document's table. Target: delete `CameraDbState`; `falcon-db`
-  stores/parses the canonical `CameraState` via an explicit string mapping
-  (cross-ref [db/schema](../db/schema.md)).
+None.

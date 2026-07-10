@@ -420,7 +420,7 @@ mod tests {
             name: "c".into(),
             url: "synthetic://".into(),
             transport: "tcp".into(),
-            state: falcon_db::CameraDbState::Healthy,
+            state: falcon_core::CameraState::Healthy,
             state_detail: None,
             created_at: Utc::now(),
             updated_at: Utc::now(),

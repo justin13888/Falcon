@@ -16,9 +16,9 @@ pub use repositories::{
     SqlxSegmentRepo, SqlxSystemEventRepo, SystemEventRepo,
 };
 pub use types::{
-    AuditLogEntry, Camera, CameraDbState, DetectionEventRow, FaceEnrollment, FaceIdentity,
-    FaceMatchRow, Recording, RecordingStatus, Segment, SystemEventRow, SystemEventSeverity,
-    decode_embedding, encode_embedding,
+    AuditLogEntry, Camera, DetectionEventRow, FaceEnrollment, FaceIdentity, FaceMatchRow,
+    Recording, RecordingStatus, Segment, SystemEventRow, SystemEventSeverity,
+    camera_state_as_db_str, decode_embedding, encode_embedding, parse_camera_db_state,
 };
 
 #[cfg(any(test, feature = "mocks"))]

@@ -1,7 +1,7 @@
 # Database schema
 
 **Owns:** `falcon-db/migrations/*.sql`, `falcon-db/src/types.rs`
-**Related:** [repositories.md](repositories.md) (how rows are read/written), [../storage/interface.md](../storage/interface.md) (the `storage_key` namespace), [../stream/hls.md](../stream/hls.md) (consumer of `init_storage_key`, V1), [../core/event-bus.md](../core/event-bus.md) (the `CameraState` enum, V2).
+**Related:** [repositories.md](repositories.md) (how rows are read/written), [../storage/interface.md](../storage/interface.md) (the `storage_key` namespace), [../stream/hls.md](../stream/hls.md) (consumer of `init_storage_key`, V1), [../core/event-bus.md](../core/event-bus.md) (the `CameraState` enum).
 
 ## Purpose
 
@@ -203,10 +203,13 @@ storage-side sweep; the two planes are allowed to diverge
 Structs mirror tables 1:1 with typed IDs: `Camera`, `Recording`, `Segment`,
 `DetectionEventRow`, `FaceIdentity`, `FaceEnrollment`, `FaceMatchRow`,
 `SystemEventRow`, `AuditLogEntry`. String enums with `as_str`/`parse`
-pairs: `CameraDbState` (`disabled|connecting|healthy|degraded|unhealthy`,
-`types.rs:23-54`), `RecordingStatus` (`active|completed|failed`,
-`types.rs:65-90`), `SystemEventSeverity` (`info|warn|error`,
-`types.rs:160-185`).
+pairs: `RecordingStatus` (`active|completed|failed`, `types.rs`),
+`SystemEventSeverity` (`info|warn|error`, `types.rs`). The `cameras.state`
+column stores the canonical `falcon_core::CameraState`
+(`disabled|connecting|healthy|degraded|unhealthy`) encoded through the
+free-function codec `camera_state_as_db_str` / `parse_camera_db_state`
+(`types.rs`), not a parallel DB enum (cross-ref
+[../core/event-bus.md](../core/event-bus.md)).
 
 **Embedding codec** (`types.rs:198-223`): `encode_embedding` writes each
 `f32` as **little-endian** bytes; a 512-dim embedding is exactly
@@ -264,8 +267,3 @@ pipeline), not by the column or the codec (D7).
   Discharged by adding the migration + field and having the recorder set it
   after the init upload (`falcon-stream/src/recorder.rs:115-118`); see
   [../stream/hls.md](../stream/hls.md).
-- **V2** — `CameraDbState` (`falcon-db/src/types.rs:23-54`) duplicates
-  `falcon_core::CameraState` (`falcon-core/src/event_bus.rs:108-116`)
-  variant-for-variant. Target: a single enum in `falcon-core` with the DB
-  string mapping (`as_str`/`parse`) kept here as an explicit codec; see
-  [../core/event-bus.md](../core/event-bus.md).

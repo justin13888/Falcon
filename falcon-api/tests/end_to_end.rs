@@ -9,8 +9,8 @@ use std::time::Duration;
 use async_graphql::{Request, Variables};
 use chrono::Utc;
 use falcon_api::{ApiState, GraphQLContext, build_schema};
-use falcon_core::{BroadcastEventBus, CameraId, EventBus};
-use falcon_db::{Camera, CameraDbState, Pool, Repositories};
+use falcon_core::{BroadcastEventBus, CameraId, CameraState, EventBus};
+use falcon_db::{Camera, Pool, Repositories};
 use falcon_storage::{OpendalStorage, Storage};
 use falcon_stream::{
     AlwaysRecord, CameraIngest, ConcatSegmentMuxer, HlsRegistry, MotionGate, Recorder,
@@ -37,7 +37,7 @@ async fn synthetic_camera_records_then_graphql_observes_segments() {
             name: "Front door".into(),
             url: "synthetic://test".into(),
             transport: "tcp".into(),
-            state: CameraDbState::Healthy,
+            state: CameraState::Healthy,
             state_detail: None,
             created_at: Utc::now(),
             updated_at: Utc::now(),

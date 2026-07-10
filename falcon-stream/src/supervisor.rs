@@ -13,7 +13,7 @@ use falcon_core::event_bus::{
     CameraState, CameraStateChangedEvent, EventBus, EventPayload, HealthStatus, SystemHealthEvent,
 };
 use falcon_core::{CameraId, Clock, Event};
-use falcon_db::{CameraDbState, CameraRepo};
+use falcon_db::CameraRepo;
 use metrics::counter;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, instrument, warn};
@@ -173,16 +173,9 @@ impl CameraSupervisor {
     }
 
     async fn mark_state(&self, state: CameraState, detail: Option<String>) {
-        let db_state = match state {
-            CameraState::Connecting => CameraDbState::Connecting,
-            CameraState::Healthy => CameraDbState::Healthy,
-            CameraState::Degraded => CameraDbState::Degraded,
-            CameraState::Unhealthy => CameraDbState::Unhealthy,
-            CameraState::Disabled => CameraDbState::Disabled,
-        };
         if let Err(e) = self
             .cameras
-            .set_state(self.config.camera_id, db_state, detail.clone())
+            .set_state(self.config.camera_id, state, detail.clone())
             .await
         {
             error!(%e, "failed to persist camera state");
@@ -309,6 +302,6 @@ mod tests {
         });
         supervisor.run(cancel).await.unwrap();
         let final_state = cams.get(camera_id).await.unwrap().unwrap();
-        assert_eq!(final_state.state, CameraDbState::Disabled);
+        assert_eq!(final_state.state, CameraState::Disabled);
     }
 }

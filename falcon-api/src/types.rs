@@ -10,9 +10,9 @@ use falcon_core::{
     CameraStateChangedEvent, DetectionEvent, FaceMatchEvent, SegmentWrittenEvent, SystemHealthEvent,
 };
 use falcon_db::{
-    AuditLogEntry, Camera as DbCamera, CameraDbState, DetectionEventRow,
-    FaceIdentity as DbFaceIdentity, FaceMatchRow, Recording as DbRecording, RecordingStatus,
-    Segment as DbSegment, SystemEventRow, SystemEventSeverity,
+    AuditLogEntry, Camera as DbCamera, DetectionEventRow, FaceIdentity as DbFaceIdentity,
+    FaceMatchRow, Recording as DbRecording, RecordingStatus, Segment as DbSegment, SystemEventRow,
+    SystemEventSeverity,
 };
 
 use crate::scalars::IntoId;
@@ -24,18 +24,6 @@ pub enum CameraState {
     Healthy,
     Degraded,
     Unhealthy,
-}
-
-impl From<CameraDbState> for CameraState {
-    fn from(s: CameraDbState) -> Self {
-        match s {
-            CameraDbState::Disabled => Self::Disabled,
-            CameraDbState::Connecting => Self::Connecting,
-            CameraDbState::Healthy => Self::Healthy,
-            CameraDbState::Degraded => Self::Degraded,
-            CameraDbState::Unhealthy => Self::Unhealthy,
-        }
-    }
 }
 
 impl From<falcon_core::CameraState> for CameraState {

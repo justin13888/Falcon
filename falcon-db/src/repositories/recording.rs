@@ -170,7 +170,8 @@ mod tests {
 
     use super::*;
     use crate::repositories::camera::{CameraRepo, SqlxCameraRepo};
-    use crate::types::{Camera, CameraDbState};
+    use crate::types::Camera;
+    use falcon_core::CameraState;
 
     async fn make_camera(repo: &SqlxCameraRepo) -> CameraId {
         let cam = Camera {
@@ -178,7 +179,7 @@ mod tests {
             name: "c".into(),
             url: "rtsp://".into(),
             transport: "tcp".into(),
-            state: CameraDbState::Disabled,
+            state: CameraState::Disabled,
             state_detail: None,
             created_at: Utc::now(),
             updated_at: Utc::now(),

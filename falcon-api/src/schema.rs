@@ -4,9 +4,9 @@ use async_graphql::{
     Context, ErrorExtensions, FieldResult, ID, Object, Schema, SchemaBuilder, Subscription,
 };
 use chrono::Utc;
-use falcon_core::{CameraId, EventId, EventPayload, FaceEnrollmentId, FaceIdentityId};
+use falcon_core::{CameraId, CameraState, EventId, EventPayload, FaceEnrollmentId, FaceIdentityId};
 use falcon_db::{
-    AuditLogEntry, Camera as DbCamera, CameraDbState, DetectionFilter as DbDetectionFilter,
+    AuditLogEntry, Camera as DbCamera, DetectionFilter as DbDetectionFilter,
     FaceEnrollment as DbFaceEnrollment, FaceIdentity as DbFaceIdentity,
 };
 use futures::Stream;
@@ -195,7 +195,7 @@ impl Mutation {
             name: input.name.clone(),
             url: input.url.clone(),
             transport: input.transport.unwrap_or_else(|| "tcp".to_string()),
-            state: CameraDbState::Disabled,
+            state: CameraState::Disabled,
             state_detail: None,
             created_at: now,
             updated_at: now,

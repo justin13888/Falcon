@@ -5,7 +5,9 @@
 //! a `SegmentId` is expected.
 
 use chrono::{DateTime, Utc};
-use falcon_core::{CameraId, EventId, FaceEnrollmentId, FaceIdentityId, RecordingId, SegmentId};
+use falcon_core::{
+    CameraId, CameraState, EventId, FaceEnrollmentId, FaceIdentityId, RecordingId, SegmentId,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -14,43 +16,38 @@ pub struct Camera {
     pub name: String,
     pub url: String,
     pub transport: String,
-    pub state: CameraDbState,
+    pub state: CameraState,
     pub state_detail: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CameraDbState {
-    Disabled,
-    Connecting,
-    Healthy,
-    Degraded,
-    Unhealthy,
+/// Map the canonical [`CameraState`] to its pinned `cameras.state` database
+/// string (`disabled|connecting|healthy|degraded|unhealthy`). This is the
+/// only place `falcon-db` encodes the enum; there is no parallel DB enum.
+#[must_use]
+pub fn camera_state_as_db_str(state: CameraState) -> &'static str {
+    match state {
+        CameraState::Disabled => "disabled",
+        CameraState::Connecting => "connecting",
+        CameraState::Healthy => "healthy",
+        CameraState::Degraded => "degraded",
+        CameraState::Unhealthy => "unhealthy",
+    }
 }
 
-impl CameraDbState {
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Disabled => "disabled",
-            Self::Connecting => "connecting",
-            Self::Healthy => "healthy",
-            Self::Degraded => "degraded",
-            Self::Unhealthy => "unhealthy",
-        }
-    }
-    pub fn parse(s: &str) -> Option<Self> {
-        Some(match s {
-            "disabled" => Self::Disabled,
-            "connecting" => Self::Connecting,
-            "healthy" => Self::Healthy,
-            "degraded" => Self::Degraded,
-            "unhealthy" => Self::Unhealthy,
-            _ => return None,
-        })
-    }
+/// Parse a `cameras.state` database string into the canonical [`CameraState`].
+/// Returns `None` for any value outside the pinned set.
+#[must_use]
+pub fn parse_camera_db_state(s: &str) -> Option<CameraState> {
+    Some(match s {
+        "disabled" => CameraState::Disabled,
+        "connecting" => CameraState::Connecting,
+        "healthy" => CameraState::Healthy,
+        "degraded" => CameraState::Degraded,
+        "unhealthy" => CameraState::Unhealthy,
+        _ => return None,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -244,11 +241,13 @@ mod tests {
     #[test]
     fn camera_state_round_trip() {
         for s in [
-            CameraDbState::Disabled,
-            CameraDbState::Healthy,
-            CameraDbState::Unhealthy,
+            CameraState::Disabled,
+            CameraState::Connecting,
+            CameraState::Healthy,
+            CameraState::Degraded,
+            CameraState::Unhealthy,
         ] {
-            assert_eq!(CameraDbState::parse(s.as_str()), Some(s));
+            assert_eq!(parse_camera_db_state(camera_state_as_db_str(s)), Some(s));
         }
     }
 }

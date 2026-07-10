@@ -7,8 +7,8 @@
 #![allow(clippy::unwrap_used)]
 
 use chrono::Utc;
-use falcon_core::CameraId;
-use falcon_db::{Camera, CameraDbState, CameraRepo};
+use falcon_core::{CameraId, CameraState};
+use falcon_db::{Camera, CameraRepo};
 
 pub(crate) async fn insert_camera<R: CameraRepo>(repo: &R, id: CameraId) {
     let cam = Camera {
@@ -16,7 +16,7 @@ pub(crate) async fn insert_camera<R: CameraRepo>(repo: &R, id: CameraId) {
         name: format!("camera-{id}"),
         url: "synthetic://".into(),
         transport: "tcp".into(),
-        state: CameraDbState::Healthy,
+        state: CameraState::Healthy,
         state_detail: None,
         created_at: Utc::now(),
         updated_at: Utc::now(),

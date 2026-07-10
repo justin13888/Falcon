@@ -2,14 +2,14 @@
 
 use async_trait::async_trait;
 use chrono::Utc;
-use falcon_core::CameraId;
+use falcon_core::{CameraId, CameraState};
 use sqlx::Row;
 use tracing::instrument;
 use uuid::Uuid;
 
 use crate::error::DbError;
 use crate::pool::Pool;
-use crate::types::{Camera, CameraDbState};
+use crate::types::{Camera, camera_state_as_db_str, parse_camera_db_state};
 
 #[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
 #[async_trait]
@@ -22,7 +22,7 @@ pub trait CameraRepo: Send + Sync + 'static {
     async fn set_state(
         &self,
         id: CameraId,
-        state: CameraDbState,
+        state: CameraState,
         detail: Option<String>,
     ) -> Result<(), DbError>;
 }
@@ -52,7 +52,7 @@ impl CameraRepo for SqlxCameraRepo {
         .bind(&camera.name)
         .bind(&camera.url)
         .bind(&camera.transport)
-        .bind(camera.state.as_str())
+        .bind(camera_state_as_db_str(camera.state))
         .bind(camera.state_detail.as_deref())
         .bind(camera.created_at)
         .bind(camera.updated_at)
@@ -72,7 +72,7 @@ impl CameraRepo for SqlxCameraRepo {
         .bind(&camera.name)
         .bind(&camera.url)
         .bind(&camera.transport)
-        .bind(camera.state.as_str())
+        .bind(camera_state_as_db_str(camera.state))
         .bind(camera.state_detail.as_deref())
         .bind(now)
         .bind(camera.id.to_string())
@@ -119,18 +119,18 @@ impl CameraRepo for SqlxCameraRepo {
         rows.into_iter().map(row_to_camera).collect()
     }
 
-    #[instrument(skip(self), fields(camera_id = %id, state = state.as_str()))]
+    #[instrument(skip(self), fields(camera_id = %id, state = camera_state_as_db_str(state)))]
     async fn set_state(
         &self,
         id: CameraId,
-        state: CameraDbState,
+        state: CameraState,
         detail: Option<String>,
     ) -> Result<(), DbError> {
         let now = Utc::now();
         let res = sqlx::query(
             "UPDATE cameras SET state = ?, state_detail = ?, updated_at = ? WHERE id = ?",
         )
-        .bind(state.as_str())
+        .bind(camera_state_as_db_str(state))
         .bind(detail.as_deref())
         .bind(now)
         .bind(id.to_string())
@@ -153,7 +153,7 @@ fn row_to_camera(row: sqlx::sqlite::SqliteRow) -> Result<Camera, DbError> {
         source: anyhow::anyhow!("invalid camera.id {id_str:?}: {e}"),
     })?;
     let state_str: String = row.try_get("state")?;
-    let state = CameraDbState::parse(&state_str).ok_or_else(|| DbError::InvalidRow {
+    let state = parse_camera_db_state(&state_str).ok_or_else(|| DbError::InvalidRow {
         entity: "camera",
         source: anyhow::anyhow!("invalid camera.state {state_str:?}"),
     })?;
@@ -184,7 +184,7 @@ mod tests {
             name: name.to_string(),
             url: "rtsp://cam.lan/main".into(),
             transport: "tcp".into(),
-            state: CameraDbState::Disabled,
+            state: CameraState::Disabled,
             state_detail: None,
             created_at: now,
             updated_at: now,
@@ -209,11 +209,11 @@ mod tests {
         let repo = SqlxCameraRepo::new(pool);
         let cam = make_camera("back");
         repo.create(&cam).await.unwrap();
-        repo.set_state(cam.id, CameraDbState::Healthy, Some("ok".into()))
+        repo.set_state(cam.id, CameraState::Healthy, Some("ok".into()))
             .await
             .unwrap();
         let got = repo.get(cam.id).await.unwrap().unwrap();
-        assert_eq!(got.state, CameraDbState::Healthy);
+        assert_eq!(got.state, CameraState::Healthy);
         assert_eq!(got.state_detail.as_deref(), Some("ok"));
     }
 
@@ -238,7 +238,7 @@ mod tests {
         let pool = Pool::connect_in_memory_for_tests().await.unwrap();
         let repo = SqlxCameraRepo::new(pool);
         let err = repo
-            .set_state(CameraId::new(), CameraDbState::Healthy, None)
+            .set_state(CameraId::new(), CameraState::Healthy, None)
             .await
             .unwrap_err();
         assert!(matches!(

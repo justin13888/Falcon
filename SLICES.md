@@ -33,7 +33,7 @@ independent unless *Depends on* says otherwise.
 - **Verify:** `cargo build --workspace` + `cargo test --workspace`; `grep -r "ShutdownError\|EventBusError\|InvalidUrl"` returns nothing outside docs.
 
 ### S2: One canonical `CameraState`
-- [ ] **Docs:** core/event-bus.md V1; db/schema.md V2
+- [x] **Docs:** core/event-bus.md V1; db/schema.md V2
 - **Files:** `falcon-core/src/event_bus.rs`, `falcon-db/src/types.rs`, `falcon-db/src/repositories/camera.rs`, `falcon-stream/src/supervisor.rs`
 - **Change:** Keep `falcon_core::CameraState` as the single enum. Delete `CameraDbState`; `falcon-db` gains `as_db_str()/parse_db_str()` (or a private mapping) for the pinned strings `disabled|connecting|healthy|degraded|unhealthy` (core/event-bus.md Design). `CameraRepo::set_state` and `Camera.state` use the core enum. Delete the hand mapping in `supervisor.rs`.
 - **Depends on:** —
