@@ -115,8 +115,8 @@ and `falcon-db` emit no metrics.
   every other key ([configuration](../configuration.md) D1), instead of a
   second, competing env-var channel. `EnvFilter` is built with `try_new`,
   never `from_default_env`, so `RUST_LOG` is intentionally inert
-  (`falcon-core/src/observability.rs:112`). See V2 for the Docker image
-  contradiction.
+  (`falcon-core/src/observability.rs:112`). The Docker image accordingly
+  sets no `RUST_LOG` ([operations/deployment](../operations/deployment.md)).
 - **D3 — Guard-based lifecycle.** Tying exporter shutdown to an owned
   value makes span flushing on clean exit automatic and keeps `init`'s
   contract ("call once, hold the result") enforceable by the type system.
@@ -140,8 +140,4 @@ and `falcon-db` emit no metrics.
 
 ## Current deviations
 
-- **V2** — The Docker image sets `RUST_LOG=info,falcon=debug`
-  (`deploy/Dockerfile:50`), which per D2 the process never reads — a
-  misleading knob for operators. Target: the image sets
-  `FALCON_OBSERVABILITY__LOG_FILTER` instead (change owned by
-  [operations/deployment](../operations/deployment.md)).
+None.

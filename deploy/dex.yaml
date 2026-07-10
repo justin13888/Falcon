@@ -9,14 +9,24 @@ web:
 oauth2:
   skipApprovalScreen: true
 
-# Static client used by the future Falcon web app. Adjust the redirect URI
-# to match your client configuration.
+# Falcon is a pure OIDC resource server (docs/api/auth.md D1): it only
+# *verifies* bearer JWTs and never runs an OAuth flow, so it exposes no
+# /oidc/callback and must never be a redirect target. Tokens are obtained
+# HERE, out-of-band, and presented to Falcon as `Authorization: Bearer <token>`.
+#
+# The example client `falcon-web` is public and set up for the device flow
+# (RFC 8628, served by dex at /dex/device/code) — no redirect URI required.
+# If instead you drive a browser SPA's authorization-code + PKCE flow, point
+# the redirect at the SPA's OWN callback (a separate app you host), as shown
+# commented below — never at Falcon.
 staticClients:
   - id: falcon-web
     public: true
-    redirectURIs:
-      - http://localhost:3000/oidc/callback
     name: Falcon Web
+    # Device flow needs no redirect URI. Uncomment and set this to your SPA's
+    # own callback only if you use the browser authorization-code flow:
+    # redirectURIs:
+    #   - http://localhost:5173/callback
 
 staticPasswords:
   - email: admin@falcon.local

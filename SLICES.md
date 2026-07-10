@@ -227,7 +227,7 @@ independent unless *Depends on* says otherwise.
 - **Verify:** Clean `cargo build --workspace && cargo test --workspace` on stable 1.85; Docker image builds.
 
 ### S28: Deploy hygiene — dex, RUST_LOG, migrations COPY
-- [ ] **Docs:** operations/deployment.md V2, V3, V4; core/observability.md V2
+- [x] **Docs:** operations/deployment.md V2, V3, V4; core/observability.md V2
 - **Files:** `deploy/dex.yaml`, `deploy/Dockerfile`, `deploy/compose.yaml`
 - **Change:** dex example reconfigured per api/auth.md D1 (Falcon is a pure resource server): device-flow client or documented SPA redirect, with a comment stating tokens are obtained out-of-band — remove the nonexistent `/oidc/callback` redirect. Remove the dead `RUST_LOG` ENV from the image and compose (log filter comes from `observability.log_filter`; the doc pins this) — or, if env-based override is genuinely wanted, that is a config feature to propose against configuration.md first, not an ENV. Remove the redundant `/app/migrations` COPY (migrations are compile-time embedded).
 - **Depends on:** —

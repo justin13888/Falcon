@@ -3,7 +3,8 @@
 #   - mediamtx: an RTSP server you can point a real camera at (or stream
 #     a local file into via `ffmpeg -re -stream_loop -1 -i clip.mp4 -c copy
 #     -f rtsp rtsp://localhost:8554/cam`)
-#   - dex: OIDC provider (configure your client + redirect URI in dex.yaml)
+#   - dex: OIDC provider (Falcon only verifies tokens; obtain them from dex
+#     out-of-band via the device flow — see dex.yaml)
 #   - prometheus: scrapes falcon's /metrics
 #   - otel-collector: receives OTLP traces from falcon and forwards them
 
@@ -17,7 +18,8 @@ services:
     ports:
       - "3000:3000"
     environment:
-      RUST_LOG: "info,falcon=debug"
+      # Log verbosity is config, not RUST_LOG (never read): set
+      # FALCON_OBSERVABILITY__LOG_FILTER to override observability.log_filter.
       FALCON_CONFIG: "/etc/falcon/config.toml"
       FALCON_MASTER_KEY: "${FALCON_MASTER_KEY:?run `falcon generate-key` and set this}"
     volumes:

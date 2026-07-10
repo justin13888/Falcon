@@ -132,9 +132,9 @@ proceeded and every operation failed `UNAUTHENTICATED`.
   Assistant, curl); baking one redirect flow into the server couples it to
   a UI it doesn't ship, while bearer-JWT verification serves all of them.
   Rejected: authorization-code flow in-server (needs state/session
-  storage, and the `deploy/dex.yaml` redirect pointing at Falcon is
-  exactly the confusion this decision forbids —
-  [operations/deployment](../operations/deployment.md) V2).
+  storage; the `deploy/dex.yaml` example is configured for the device flow
+  and never redirects into Falcon —
+  [operations/deployment](../operations/deployment.md)).
 - **D2 — Stampede-allowed JWKS refresh.** On cache expiry, concurrent
   requests may each fetch the JWKS; the last store wins atomically
   (`falcon-api/src/auth.rs:157-172`). A refresh happens at most once per

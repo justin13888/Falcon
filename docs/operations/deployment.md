@@ -15,11 +15,15 @@ integration testing.
 ### Toolchain
 
 The workspace builds on **stable Rust, pinned to the `rust-version` in
-the manifest** — currently `1.85` (`Cargo.toml:17`), edition 2024
+the manifest** — currently `1.90` (`Cargo.toml:17`), edition 2024
 (`Cargo.toml:16`), resolver 3 (`Cargo.toml:12`). `rust-toolchain.toml`
 pins the same stable version so local builds, CI, and the Dockerfile
-(`ARG RUST_VERSION=1.85`, `deploy/Dockerfile:4`) compile with one
-compiler. See V1 — today the toolchain file says `nightly`.
+(`ARG RUST_VERSION=1.90`, `deploy/Dockerfile:4`) compile with one
+compiler. The pin is `1.90`, not the historical `1.85`: edition-2024
+let-chains (e.g. `falcon-server/src/wiring.rs` `resolve_public_origin`)
+stabilized in 1.88, and a transitive dependency (`wide` / `safe_arch`)
+requires rustc ≥ 1.89, so 1.90 is the lowest current stable that
+compiles the workspace — bump all three pins together (D3).
 `.cargo/config.toml` sets `net.git-fetch-with-cli = true`
 (`.cargo/config.toml:1`) so cargo uses the system git (credentials,
 proxies) for fetches.
@@ -69,9 +73,9 @@ Four stages, cargo-chef for dependency-layer caching:
 
 | Stage | Base | Does |
 |---|---|---|
-| 1 `planner` | `lukemathwalker/cargo-chef:latest-rust-1.85` | `cargo chef prepare` → `recipe.json` |
+| 1 `planner` | `lukemathwalker/cargo-chef:latest-rust-1.90` | `cargo chef prepare` → `recipe.json` |
 | 2 `cacher` | same | `cargo chef cook --release` (deps only; cached while the recipe is stable) |
-| 3 `builder` | `rust:1.85-bookworm-slim` | copies target + cargo home from cacher, `cargo build --release --bin falcon` |
+| 3 `builder` | `rust:1.90-bookworm-slim` | copies target + cargo home from cacher, `cargo build --release --bin falcon` |
 | 4 `runtime` | `gcr.io/distroless/cc-debian12` | binary at `/usr/local/bin/falcon` |
 
 Runtime stage contract: `WORKDIR /app`, `USER 65532:65532` (distroless
@@ -80,16 +84,17 @@ nonroot), `EXPOSE 3000`, `ENTRYPOINT ["/usr/local/bin/falcon"]`,
 distroless variant is required for the `libgcc` that `ort` and `chrono`
 need (Dockerfile stage-4 comment). Database migrations are embedded in
 the binary at compile time (`sqlx::migrate!`,
-`falcon-db/src/pool.rs:53-54`) — the image needs no migration files (V4)
-— and models are vendored under `/app/models` when CI produces them
-(commented `COPY`).
+`falcon-db/src/pool.rs:53-54`) — the image copies no migration files — and
+models are vendored under `/app/models` when CI produces them (commented
+`COPY`).
 
 **Log filtering is config, not environment:** the filter comes solely from
 `observability.log_filter` (default `"info,falcon=debug"`); `RUST_LOG` is
 never read — `EnvFilter::try_new(config)` is used, not `from_env`
 (`falcon-core/src/observability.rs:66`, `:111-116`;
 [core/observability](../core/observability.md)). The image therefore sets
-no `RUST_LOG` (V3).
+no `RUST_LOG`; verbosity is overridden per-environment via
+`FALCON_OBSERVABILITY__LOG_FILTER`.
 
 ### Compose stack (`deploy/compose.yaml`)
 
@@ -115,7 +120,7 @@ A dev/integration stack, not a production reference (D2):
   so the example static client `falcon-web` (public) is configured for
   **device flow or an SPA redirect to a documented client app** — never a
   redirect into Falcon itself — with a comment in the file saying exactly
-  that. See V2.
+  that.
 - **prometheus** (`deploy/prometheus.yaml`): global `scrape_interval:
   15s`, one job `falcon`, target `falcon:3000`, `metrics_path: /metrics`
   (unauthenticated by design, [api/http](../api/http.md) A2).
@@ -159,25 +164,4 @@ A dev/integration stack, not a production reference (D2):
 
 ## Current deviations
 
-- **V1** — `rust-toolchain.toml` pins bare, undated **`nightly`**
-  (`rust-toolchain.toml:2`) while the Dockerfile builds stable 1.85
-  (`deploy/Dockerfile:4`) and the manifest declares `rust-version = "1.85"`
-  (`Cargo.toml:17`): local and container builds use different compilers
-  and drift daily. Target: `channel = "1.85"` per D3.
-- **V2** — `deploy/dex.yaml` registers redirect URI
-  `http://localhost:3000/oidc/callback` (`deploy/dex.yaml:18`) — a route
-  that does not exist and never will ([api/auth](../api/auth.md) D1; the
-  route table in [api/http](../api/http.md) has no `/oidc/*`). Target per
-  the design above: device-flow/SPA client example plus an explanatory
-  comment.
-- **V3** — Dead `RUST_LOG`: set in the image (`deploy/Dockerfile`
-  runtime-stage `ENV`) and in compose (`deploy/compose.yaml:20`) but the
-  application never reads it (verified:
-  `falcon-core/src/observability.rs:111-116` builds the filter from
-  config only). Misleads operators debugging log verbosity. Target:
-  remove both and document `observability.log_filter` /
-  `FALCON_OBSERVABILITY__LOG_FILTER` instead.
-- **V4** — The image copies `falcon-db/migrations` to `/app/migrations`
-  (`deploy/Dockerfile` runtime stage) but migrations are compile-time
-  embedded (`falcon-db/src/pool.rs:53-54`); the directory is dead weight.
-  Target: drop the `COPY`.
+None.
