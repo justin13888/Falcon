@@ -152,11 +152,4 @@ and fails with `CvError` (never panics) on a bad model.
 
 ## Current deviations
 
-- **V1** — The shipped wiring unconditionally installs
-  `StubObjectDetector::new(vec![])` (`falcon-server/src/wiring.rs:65`) — an
-  empty stub, so no detection events can ever be produced — and never
-  consults `detection.model_path` or constructs `OrtYoloDetector`. There is
-  also no startup warning that detection is inert.
-- **V2** — The ORT path is not exercised by `cargo test`: it needs a real
-  model artefact and a working ONNX Runtime (`ort_yolo.rs:3`). Pre/post
-  processing (`image_ops.rs`) is unit-tested; `run_inference` is not.
+None.

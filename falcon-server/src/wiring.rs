@@ -9,13 +9,14 @@ use falcon_api::{
     readiness_probe,
 };
 use falcon_core::{
-    BroadcastEventBus, CameraConfig, EventBus, FalconConfig, GracefulShutdown, MetricsHandle,
-    ObservabilityGuard, ServerConfig, WallClock, await_with_timeout, spawn_supervised,
-    spawn_supervised_unit,
+    BroadcastEventBus, CameraConfig, DetectionConfig, EventBus, FalconConfig, GracefulShutdown,
+    MetricsHandle, ObservabilityGuard, ServerConfig, WallClock, await_with_timeout,
+    spawn_supervised, spawn_supervised_unit,
 };
 use falcon_cv::{
-    CosineFaceMatcher, DetectionScheduler, FaceMatcher, OpenH264Decoder, SchedulerConfig,
-    SchedulerKeyframe, StubFaceDetector, StubFaceEmbedder, StubObjectDetector,
+    CosineFaceMatcher, CvError, DetectionScheduler, FaceMatcher, ModelStore, ObjectDetector,
+    OpenH264Decoder, OrtYoloDetector, SchedulerConfig, SchedulerKeyframe, StubFaceDetector,
+    StubFaceEmbedder, StubObjectDetector, YoloConfig,
 };
 use falcon_db::{DbError, Pool, Repositories};
 use falcon_storage::{
@@ -141,6 +142,55 @@ fn build_camera_ingest(cam_cfg: &CameraConfig) -> Arc<dyn CameraIngest> {
     }
 }
 
+/// Resolve the object detector per the [server/wiring] implementation-selection
+/// matrix (Object detector row). `detection.model_path` is run through
+/// [`ModelStore::ensure`] ([cv/models](../../docs/cv/models.md)), verifying
+/// `detection.model_sha256` when it is set:
+///
+/// - **file present (and, if a hash is configured, verified)** → the production
+///   [`OrtYoloDetector`];
+/// - **file absent** (`CvError::ModelNotFound`) → [`StubObjectDetector`] with an
+///   empty canned list and a prominent startup `warn!` that object detection is
+///   inert, naming the missing path (cv/detection.md `StubObjectDetector`);
+/// - **integrity failure** (`CvError::IntegrityFailed`) or any other error →
+///   propagated so startup aborts (fail closed, cv/models.md D2).
+///
+/// The detector's own confidence threshold mirrors the scheduler's
+/// `detection.confidence_threshold` so postprocessing does not carry candidates
+/// the scheduler would only drop again (cv/detection.md D5).
+async fn select_object_detector(
+    detection: &DetectionConfig,
+) -> Result<Arc<dyn ObjectDetector>, CvError> {
+    match ModelStore::ensure(&detection.model_path, detection.model_sha256.as_deref()).await {
+        Ok(handle) => {
+            let detector = OrtYoloDetector::load(
+                &handle,
+                YoloConfig {
+                    confidence_threshold: detection.confidence_threshold,
+                    ..YoloConfig::default()
+                },
+            )?;
+            info!(
+                model = %handle.path.display(),
+                sha256 = %handle.sha256,
+                size = handle.size,
+                "object detection: OrtYoloDetector loaded"
+            );
+            Ok(Arc::new(detector))
+        }
+        Err(CvError::ModelNotFound { path }) => {
+            warn!(
+                model = %path.display(),
+                "OBJECT DETECTION DISABLED: detection.model_path does not exist, falling back to \
+                 an inert StubObjectDetector — no detection events will be produced. Provision a \
+                 YOLOv8 ONNX model at this path, or set detection.enabled = false to silence this."
+            );
+            Ok(Arc::new(StubObjectDetector::new(vec![])))
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// Run the `serve` command end-to-end against `config`. Returns when the
 /// graceful shutdown root fires.
 #[instrument(skip_all)]
@@ -175,11 +225,19 @@ pub(crate) async fn run_server(
     // HLS registry and per-camera assemblers (bootstrapped from DB).
     let hls_registry = HlsRegistry::new();
 
-    // CV: stub detector + matcher. Real ORT impls require model files in
-    // `config.detection.model_path` etc; for the dev-noauth / synthetic-
-    // ingest path we ship a no-op pipeline so the GraphQL surface still
-    // sees events.
-    let detector = Arc::new(StubObjectDetector::new(vec![]));
+    // CV object detector + scheduler master switch ([server/wiring] matrix,
+    // Object detector row). `detection.enabled = false` skips object detection
+    // wholesale: no model is resolved, no camera is teed, and the
+    // `DetectionScheduler` is never spawned. When enabled, the detector is the
+    // production `OrtYoloDetector` if `detection.model_path` resolves through
+    // `ModelStore` (sha-verified when configured), else an inert stub with a
+    // loud startup warning.
+    let object_detector: Option<Arc<dyn ObjectDetector>> = if config.detection.enabled {
+        Some(select_object_detector(&config.detection).await?)
+    } else {
+        info!("detection.enabled = false; object detection scheduler not spawned");
+        None
+    };
     let face_detector: Option<Arc<dyn falcon_cv::FaceDetector>> = if config.face.enabled {
         Some(Arc::new(StubFaceDetector { faces: vec![] }))
     } else {
@@ -285,8 +343,19 @@ pub(crate) async fn run_server(
             repos.cameras.clone(),
             event_bus.clone(),
             clock.clone(),
-        )
-        .with_keyframe_broadcaster(keyframe_bus.clone());
+        );
+        // Per-camera object-detection gate ([configuration]
+        // `cameras.*.detection_enabled`): only tee this camera's keyframes to
+        // the shared CV broadcaster when object detection is globally enabled
+        // *and* this camera opts in. A camera with `detection_enabled = false`
+        // (or when `detection.enabled = false`) still records normally; its
+        // keyframes are simply never fed to the analysis pipeline. (S24 widens
+        // this to also honor `cameras.*.face_enabled` for the ORT face stack.)
+        let supervisor = if object_detector.is_some() && cam_cfg.detection_enabled {
+            supervisor.with_keyframe_broadcaster(keyframe_bus.clone())
+        } else {
+            supervisor
+        };
 
         let cam_cancel = shutdown.child_token();
         let handle = spawn_supervised("camera-supervisor", shutdown.clone(), async move {
@@ -317,37 +386,48 @@ pub(crate) async fn run_server(
         sweeper.run(sweep_cancel).await
     });
 
-    // CV scheduler — consumes keyframes from the broadcaster.
-    let scheduler = Arc::new(DetectionScheduler::new(
-        SchedulerConfig {
-            sample_interval: config.detection.interval,
-            event_debounce: config.detection.event_debounce,
-            min_confidence: config.detection.confidence_threshold,
-            face_enabled: config.face.enabled,
-            max_faces_per_frame: 8,
-        },
-        Arc::new(OpenH264Decoder::new()),
-        detector,
-        face_detector,
-        face_embedder,
-        scheduler_face_matcher,
-        repos.detections.clone(),
-        repos.faces.clone(),
-        event_bus.clone(),
-        clock,
-    ));
-    let scheduler_for_task = scheduler.clone();
-    let kf_bus_clone = keyframe_bus.clone();
-    let cv_cancel = shutdown.child_token();
-    let cv_handle = spawn_supervised("detection-scheduler", shutdown.clone(), async move {
-        let stream = kf_bus_clone.subscribe();
-        let mapped = stream.map(|notice| SchedulerKeyframe {
-            camera_id: notice.camera_id,
-            payload: notice.payload,
-        });
-        tokio::pin!(mapped);
-        scheduler_for_task.run(&mut mapped, cv_cancel).await
-    });
+    // CV scheduler — consumes keyframes from the broadcaster. Spawned only when
+    // object detection is enabled ([server/wiring] matrix): with
+    // `detection.enabled = false` the `object_detector` is `None`, no camera was
+    // teed above, and the scheduler is never started.
+    let cv_handle = if let Some(detector) = object_detector {
+        let scheduler = Arc::new(DetectionScheduler::new(
+            SchedulerConfig {
+                sample_interval: config.detection.interval,
+                event_debounce: config.detection.event_debounce,
+                min_confidence: config.detection.confidence_threshold,
+                face_enabled: config.face.enabled,
+                max_faces_per_frame: 8,
+            },
+            Arc::new(OpenH264Decoder::new()),
+            detector,
+            face_detector,
+            face_embedder,
+            scheduler_face_matcher,
+            repos.detections.clone(),
+            repos.faces.clone(),
+            event_bus.clone(),
+            clock,
+        ));
+        let scheduler_for_task = scheduler.clone();
+        let kf_bus_clone = keyframe_bus.clone();
+        let cv_cancel = shutdown.child_token();
+        Some(spawn_supervised(
+            "detection-scheduler",
+            shutdown.clone(),
+            async move {
+                let stream = kf_bus_clone.subscribe();
+                let mapped = stream.map(|notice| SchedulerKeyframe {
+                    camera_id: notice.camera_id,
+                    payload: notice.payload,
+                });
+                tokio::pin!(mapped);
+                scheduler_for_task.run(&mut mapped, cv_cancel).await
+            },
+        ))
+    } else {
+        None
+    };
 
     // Face matcher periodic refresh: a supervised safety-net task that
     // reconciles the in-memory index with out-of-band DB edits (direct SQL,
@@ -438,7 +518,9 @@ pub(crate) async fn run_server(
     // aborted — the container runtime's SIGKILL is the hard deadline.
     let mut handles = camera_handles;
     handles.push(sweep_handle);
-    handles.push(cv_handle);
+    if let Some(cv_handle) = cv_handle {
+        handles.push(cv_handle);
+    }
     handles.push(refresh_handle);
     let pending = await_with_timeout(handles, std::time::Duration::from_secs(30)).await;
     if pending > 0 {

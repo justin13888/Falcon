@@ -223,13 +223,10 @@ the env var named by `password_env`.
 ## Current deviations
 
 - **V1** — Dead keys: several keys are parsed and validated but consumed by
-  nothing. `detection.enabled` and
-  `detection.model_path`/`model_sha256` (the
-  wiring unconditionally builds a stub detector and never reads them,
-  `falcon-server/src/wiring.rs:65`, `falcon-server/src/wiring.rs:189-195`),
-  `face.detector_confidence` and the face model path/sha keys (stub face
-  pipeline, `falcon-server/src/wiring.rs:66-75`),
-  and `cameras.*.detection_enabled` /
-  `cameras.*.face_enabled` (wiring only reads the global `face.enabled`,
-  `falcon-server/src/wiring.rs:66`, `falcon-server/src/wiring.rs:193`).
-  Target: each key is wired to its consumer or deleted.
+  nothing. `face.detector_confidence` and the face model path/sha keys
+  (`face.detector_model_path`, `face.detector_model_sha256`,
+  `face.embedder_model_path`, `face.embedder_model_sha256`) drive a stub face
+  pipeline (`falcon-server/src/wiring.rs`), and `cameras.*.face_enabled` is not
+  yet a per-camera gate (wiring reads only the global `face.enabled`). All are
+  wired by S24 (the ORT face stack). Target: each key is wired to its consumer
+  or deleted.

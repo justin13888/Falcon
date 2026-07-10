@@ -105,11 +105,4 @@ did not pass through `ensure`.
 
 ## Current deviations
 
-- **V1** — `ModelStore` is dead code in the shipped binary: no call site
-  outside its own unit tests exists, because the wiring installs stub
-  detector/embedder implementations unconditionally and never resolves any
-  model path (`falcon-server/src/wiring.rs:65`, `wiring.rs:66`,
-  `wiring.rs:71`, `wiring.rs:196`). All six config keys in the table above
-  are consequently dead ([server/wiring.md](../server/wiring.md) owns the
-  wiring-side fix; [detection.md](detection.md) V1 and [face.md](face.md) V2
-  record the per-model consequences).
+None.

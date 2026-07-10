@@ -188,7 +188,7 @@ independent unless *Depends on* says otherwise.
 - **Verify:** Unit test decoding a checked-in H.264 IDR fixture to expected dimensions; e2e with RTSP camera yields non-blank frames (assert non-constant pixel variance).
 
 ### S23: Model-gated ORT object detection
-- [ ] **Docs:** cv/detection.md V1, V2; cv/models.md V1; server/wiring.md V6
+- [x] **Docs:** cv/detection.md V1, V2; cv/models.md V1; server/wiring.md V6
 - **Files:** `falcon-server/src/wiring.rs`, `falcon-cv/src/model_store.rs` (as-is), `falcon-cv/tests/` (new, model-gated)
 - **Change:** Wiring resolves `detection.model_path` through `ModelStore::ensure` (verifying `model_sha256` when set): file present → `OrtYoloDetector`; absent → stub + prominent startup `warn!` (server/wiring.md impl-selection matrix). `detection.enabled=false` skips the scheduler entirely. Add `#[ignore]`-by-default (env-gated) integration tests that run real YOLO inference when a model file is provided.
 - **Depends on:** S21, S22 (for end-to-end value; wiring change itself independent)
