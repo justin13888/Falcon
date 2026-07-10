@@ -220,7 +220,7 @@ independent unless *Depends on* says otherwise.
 - **Verify:** `cargo test --workspace`; no unused dev-deps flagged.
 
 ### S27: Pin the toolchain to stable
-- [ ] **Docs:** operations/deployment.md V1
+- [x] **Docs:** operations/deployment.md V1
 - **Files:** `rust-toolchain.toml`
 - **Change:** `channel = "1.85"` (stable, matching `rust-version` and the Dockerfile) instead of undated `nightly`.
 - **Depends on:** — (run `cargo build --workspace` first to confirm nothing needs nightly)
