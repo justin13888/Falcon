@@ -90,7 +90,7 @@ deviation):
 | Face detector | `face.enabled` + model via `ModelStore` (sha-verified) | `OrtRetinaFaceDetector` | `StubFaceDetector` + `WARN` | stub (`wiring.rs:66-70`); no RetinaFace impl exists in `falcon-cv` — V7 |
 | Face embedder | `face.enabled` + model via `ModelStore` (sha-verified) | `OrtArcFaceEmbedder` | `StubFaceEmbedder` + `WARN` | `StubFaceEmbedder::zeros(512)` (`wiring.rs:71-75`) — V7 |
 | Face matcher | `face.enabled` | `CosineFaceMatcher` + periodic and mutation-triggered index refresh | — | real matcher, startup-only refresh (`wiring.rs:76-84`) — V8 |
-| Retention | per camera | one sweeper per camera using its own `retention_days` | — | single global sweeper on the **first** camera's setting (`wiring.rs:169-177`) — V9 |
+| Retention | per camera | one supervised sweeper iterating cameras, each honoring its own `retention_days` (0 = keep forever) | — | as designed (`wiring.rs`; [stream/retention](../stream/retention.md)) |
 | Token verifier | `auth.enabled` | `OidcVerifier` | `NoAuthVerifier` | as designed (`wiring.rs:236-244`) |
 | HTTP middleware | `server.cors_allow_origins` | `CorsLayer` (policy in [api/http](../api/http.md)) + `TraceLayer` | — | as designed: `cors_layer(&server.cors_allow_origins)` + `TraceLayer::new_for_http()` layered on the merged router |
 | `public_origin` | `server.public_origin` | use it verbatim | **required**: startup error when unset and `server.bind` is a wildcard address (`0.0.0.0`/`[::]`) — the fallback `http://{bind}` would be unusable | as designed: `resolve_public_origin` errors on wildcard binds, falls back to `http://{bind}` only for concrete loopback/routable binds |
@@ -104,8 +104,8 @@ deviation):
 | HLS window size | 12 segments | `wiring.rs:96` ([stream/hls](../stream/hls.md)) |
 | HLS target duration | `ceil(cameras.*.segment_duration_seconds)` as u32 | `wiring.rs:95` |
 | Synthetic ingest cadence | keyframe every 30 frames, frame interval `segment_duration/30` | `wiring.rs:120-122` |
-| Retention sweep interval | 3 600 s | `wiring.rs:177` |
-| Retention default (no cameras) | 30 days | `wiring.rs:175` |
+| Retention sweep interval | 3 600 s | `wiring.rs` |
+| Retention per-sweep cap | 200 segments (shared across cameras) | `RetentionConfig::new` |
 | Scheduler `max_faces_per_frame` | 8 | `wiring.rs:194` |
 
 The recorder's `target_segment_duration` comes from
@@ -174,5 +174,3 @@ The recorder's `target_segment_duration` comes from
 - **V8** — `CosineFaceMatcher` refreshes only once at startup, warn-on-
   failure (`wiring.rs:78-80`); enrollments added later via GraphQL are
   invisible to matching until restart.
-- **V9** — Retention uses the first camera's `retention_days` for all
-  cameras, default 30 with none configured (`wiring.rs:169-177`).

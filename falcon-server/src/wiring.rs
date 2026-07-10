@@ -22,9 +22,9 @@ use falcon_storage::{
     build_key_vault,
 };
 use falcon_stream::{
-    AlwaysRecord, CameraIngest, CameraSupervisor, ConcatSegmentMuxer, HlsAssembler, HlsRegistry,
-    KeyframeBroadcaster, Recorder, RecorderConfig, RetentionConfig, RetentionSweeper,
-    SupervisorConfig, SyntheticCameraIngest,
+    AlwaysRecord, CameraIngest, CameraRetention, CameraSupervisor, ConcatSegmentMuxer,
+    HlsAssembler, HlsRegistry, KeyframeBroadcaster, Recorder, RecorderConfig, RetentionConfig,
+    RetentionSweeper, SupervisorConfig, SyntheticCameraIngest,
 };
 use futures::StreamExt as _;
 use tower_http::trace::TraceLayer;
@@ -227,16 +227,20 @@ pub(crate) async fn run_server(
         camera_handles.push(handle);
     }
 
-    // Retention sweeper (uses the first camera's retention setting for now;
-    // a per-camera sweeper would be a future refinement).
-    let retention_days = config
+    // Retention sweeper: one supervised task iterating every configured
+    // camera each tick, honoring that camera's own `retention_days`
+    // (0 = keep forever). Disabled outright when every camera opts out
+    // ([stream/retention](../../docs/stream/retention.md) Design).
+    let retention_cameras: Vec<CameraRetention> = config
         .cameras
         .values()
-        .map(|c| c.retention_days)
-        .next()
-        .unwrap_or(30);
+        .map(|c| CameraRetention {
+            camera_id: c.id,
+            retention_days: c.retention_days,
+        })
+        .collect();
     let sweeper = RetentionSweeper::new(
-        RetentionConfig::from_days(retention_days, std::time::Duration::from_secs(3600)),
+        RetentionConfig::new(retention_cameras, std::time::Duration::from_secs(3600)),
         storage.clone(),
         repos.segments.clone(),
     );

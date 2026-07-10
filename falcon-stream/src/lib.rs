@@ -26,7 +26,7 @@ pub use motion::{AlwaysRecord, MotionDecision, MotionGate, PayloadDeltaGate};
 pub use muxer::{ConcatSegmentMuxer, SegmentMuxer};
 pub use pipeline::tee_keyframes;
 pub use recorder::{Recorder, RecorderConfig};
-pub use retention::{RetentionConfig, RetentionSweeper};
+pub use retention::{CameraRetention, RetentionConfig, RetentionSweeper};
 pub use supervisor::{BackoffConfig, CameraSupervisor, SupervisorConfig};
 
 #[cfg(any(test, feature = "mocks"))]

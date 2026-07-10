@@ -121,7 +121,7 @@ independent unless *Depends on* says otherwise.
 - **Verify:** `falcon config-validate` / `serve` with default bind and no public_origin errors; with `bind=127.0.0.1:3000` it starts.
 
 ### S14: Per-camera retention
-- [ ] **Docs:** stream/retention.md V1; server/wiring.md V9
+- [x] **Docs:** stream/retention.md V1; server/wiring.md V9
 - **Files:** `falcon-stream/src/retention.rs`, `falcon-db/src/repositories/segment.rs`, `falcon-server/src/wiring.rs`
 - **Change:** `SegmentRepo` gains `list_expired_for_camera(camera_id, cutoff, limit)`. The sweeper iterates the configured cameras each tick, computing a per-camera cutoff from that camera's `retention_days` (0 = keep forever). Wiring passes the full camera map, not the first entry's policy (stream/retention.md Design).
 - **Depends on:** —

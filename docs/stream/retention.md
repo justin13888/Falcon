@@ -13,62 +13,59 @@ is the only component that removes recorded data.
 
 ### Configuration
 
-`RetentionConfig` (`falcon-stream/src/retention.rs:16-35`):
+`RetentionConfig` (`falcon-stream/src/retention.rs`):
 
 | Field | Value |
 |---|---|
-| `keep_for` | `ChronoDuration`; `<= 0` **disables** retention (`retention.rs:69-73`) |
-| `sweep_interval` | wiring passes **3600 s** (`falcon-server/src/wiring.rs:177`) |
-| `max_per_sweep` | **200** via `from_days` (`retention.rs:32`) |
+| `cameras` | `Vec<CameraRetention>` — each camera's `id` + `retention_days`; `retention_days = 0` **keeps that camera forever** |
+| `sweep_interval` | wiring passes **3600 s** (`falcon-server/src/wiring.rs`) |
+| `max_per_sweep` | **200** via `RetentionConfig::new` — a shared budget across all cameras per pass |
 
-`from_days(days, interval)` maps `cameras.*.retention_days`
-(`falcon-core/src/config.rs:411-413`, `0 = forever`) to `keep_for`.
+Wiring builds `cameras` from `config.cameras` (`id` +
+`cameras.*.retention_days`, `falcon-core/src/config.rs:445,464`,
+`0 = forever`). Retention is disabled — the whole sweeper parks — only
+when *every* camera opts out (all `retention_days = 0`, or no cameras
+configured).
 
 ### Sweep loop
 
-`run(cancel)` (`retention.rs:66-95`): if disabled, park on the
-cancellation token and return. Otherwise tick on a `tokio::time::interval`
-with `MissedTickBehavior::Skip` (`retention.rs:79-80`) — a slow sweep
-never causes a burst of catch-up sweeps — in a `biased` select that
-honors cancellation first. A failed sweep pass is logged (`error!`) and
-the loop continues.
+`run(cancel)`: if disabled, park on the cancellation token and return.
+Otherwise tick on a `tokio::time::interval` with
+`MissedTickBehavior::Skip` — a slow sweep never causes a burst of
+catch-up sweeps — in a `biased` select that honors cancellation first. A
+failed sweep pass is logged (`error!`) and the loop continues. One
+sweeper task serves the whole process
+([../core/shutdown.md](../core/shutdown.md) — a single supervised task).
 
 ### One pass — `sweep_once`
 
-(`retention.rs:97-124`; also public for tests and a manual sweep.)
+(Public for tests and a manual sweep.) Each pass iterates the configured
+cameras, honoring each camera's own window against a shared per-pass
+`budget` (initialized to `max_per_sweep = 200`):
 
-1. `cutoff = Utc::now() − keep_for` (`retention.rs:100`).
-2. `SegmentRepo::list_expired(cutoff, max_per_sweep)` — segments whose
-   `started_at` predates the cutoff, capped at 200 per pass
-   (`falcon-db/src/repositories/segment.rs:37`).
-3. Per segment, `delete_one`: **storage delete first, then DB row delete**
-   (`retention.rs:126-131`). Any failure logs a `warn!` and moves on —
-   the segment still matches `list_expired` next sweep and is retried
-   (`retention.rs:107-114`).
-4. Each success increments **`falcon_retention_deleted_total`**
-   (`retention.rs:115`).
+1. Skip any camera with `retention_days = 0` (kept forever); stop once the
+   shared `budget` reaches 0.
+2. `cutoff = Utc::now() − retention_days(camera)` — computed fresh per
+   camera, per pass.
+3. `SegmentRepo::list_expired_for_camera(camera_id, cutoff, budget)` —
+   that camera's segments whose `started_at` predates its cutoff, capped
+   at the remaining shared budget
+   (`falcon-db/src/repositories/segment.rs`). Every row fetched decrements
+   `budget`, so total load per pass stays bounded across the fleet.
+4. Per segment, `delete_one`: **storage delete first, then DB row delete**.
+   Any failure logs a `warn!` and moves on — the segment still matches
+   `list_expired_for_camera` next sweep and is retried.
+5. Each success increments **`falcon_retention_deleted_total`**.
 
-Backlogs drain at ≤ 200 segments/hour per sweeper at the pinned wiring
-interval; that is accepted for the target camera scale (A2).
-
-### Per-camera retention (target)
-
-Each camera's `retention_days` is honored individually. The sweeper
-iterates the configured cameras each tick, computing a per-camera cutoff
-`now − retention_days(camera)` and listing expirees per camera — via a
-repo method `list_expired_for_camera(camera_id, cutoff, limit)` (or an
-equivalent `(camera_id, cutoff)` pair list on the existing call) — then
-deletes with the same storage-first discipline and shared per-sweep cap.
-Cameras with `retention_days = 0` are skipped (kept forever); retention
-is disabled only when *every* camera opts out. One sweeper task still
-serves the whole process ([../core/shutdown.md](../core/shutdown.md) —
-it remains a single supervised task).
+Backlogs drain at ≤ 200 segments/hour total per sweeper at the pinned
+wiring interval; that is accepted for the target camera scale (A2).
 
 ## Decisions
 
 - **D1 — Storage-first deletion; the DB row is the retry marker.**
   Deleting bytes before the row means a crash or storage failure leaves
-  an *orphaned row*, which `list_expired` returns again next sweep — so
+  an *orphaned row*, which `list_expired_for_camera` returns again next
+  sweep — so
   deletion is retried until it sticks and **the sweeper never orphans
   bytes** (a row deleted first would make its bytes invisible and
   immortal). The inverse tolerance — recorder crash orphaning bytes with
@@ -87,7 +84,7 @@ it remains a single supervised task).
 
 ## Assumptions
 
-- **A1** — No transaction spans the two deletes (`retention.rs:126-131`);
+- **A1** — No transaction spans the two deletes (`delete_one`);
   crash-consistency relies entirely on D1's ordering plus retry. Storage
   `delete` of an already-missing key must be idempotent (succeed or
   return not-found without error) for retries to converge — see
@@ -101,11 +98,4 @@ it remains a single supervised task).
 
 ## Current deviations
 
-- **V1** — Retention is global, not per-camera: wiring builds **one**
-  sweeper from the **first** configured camera's `retention_days`
-  (default 30 when no cameras), applied to every camera's segments
-  (`falcon-server/src/wiring.rs:168-180`). "First" is deterministic —
-  `config.cameras` is a `BTreeMap`, so it is the lexicographically first
-  camera label (`falcon-core/src/config.rs:46`) — but still wrong for any
-  fleet with differing `retention_days`. Discharged by the per-camera
-  design above.
+None.

@@ -44,6 +44,15 @@ pub trait SegmentRepo: Send + Sync + 'static {
         cutoff: DateTime<Utc>,
         limit: u32,
     ) -> Result<Vec<Segment>, DbError>;
+    /// Segments for a single camera older than `cutoff`, oldest first, capped
+    /// at `limit`. Used by the per-camera retention sweeper so each camera's
+    /// `retention_days` window is honored independently.
+    async fn list_expired_for_camera(
+        &self,
+        camera_id: CameraId,
+        cutoff: DateTime<Utc>,
+        limit: u32,
+    ) -> Result<Vec<Segment>, DbError>;
     /// Most recent N segments for a camera, newest first. Used to build the
     /// live HLS window.
     async fn list_recent_for_camera(
@@ -175,6 +184,26 @@ impl SegmentRepo for SqlxSegmentRepo {
                     size_bytes, storage_key, content_type, is_keyframe_aligned
              FROM segments WHERE started_at < ? ORDER BY started_at ASC LIMIT ?",
         )
+        .bind(cutoff)
+        .bind(limit)
+        .fetch_all(self.pool.inner())
+        .await?;
+        rows.into_iter().map(row_to_segment).collect()
+    }
+
+    #[instrument(skip(self), fields(camera_id = %camera_id, limit))]
+    async fn list_expired_for_camera(
+        &self,
+        camera_id: CameraId,
+        cutoff: DateTime<Utc>,
+        limit: u32,
+    ) -> Result<Vec<Segment>, DbError> {
+        let rows = sqlx::query(
+            "SELECT id, recording_id, camera_id, sequence, started_at, duration_seconds,
+                    size_bytes, storage_key, content_type, is_keyframe_aligned
+             FROM segments WHERE camera_id = ? AND started_at < ? ORDER BY started_at ASC LIMIT ?",
+        )
+        .bind(camera_id.to_string())
         .bind(cutoff)
         .bind(limit)
         .fetch_all(self.pool.inner())
@@ -362,6 +391,41 @@ mod tests {
             .unwrap();
         assert_eq!(expired.len(), 1);
         assert_eq!(expired[0].sequence, 0);
+    }
+
+    #[tokio::test]
+    async fn list_expired_for_camera_scopes_to_camera() {
+        let (pool, cid, rid) = setup().await;
+        let repo = SqlxSegmentRepo::new(pool.clone());
+        // A second camera + recording sharing the pool.
+        let cam_repo = SqlxCameraRepo::new(pool.clone());
+        let other_cam = Camera {
+            id: CameraId::new(),
+            name: "other".into(),
+            url: "rtsp://".into(),
+            transport: "tcp".into(),
+            state: CameraState::Disabled,
+            state_detail: None,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        };
+        cam_repo.create(&other_cam).await.unwrap();
+        let other_rid = SqlxRecordingRepo::new(pool.clone())
+            .start(other_cam.id, Utc::now())
+            .await
+            .unwrap()
+            .id;
+
+        let old = Utc::now() - Duration::days(40);
+        repo.insert(&make_segment(rid, cid, 0, old)).await.unwrap();
+        repo.insert(&make_segment(other_rid, other_cam.id, 0, old))
+            .await
+            .unwrap();
+
+        let cutoff = Utc::now() - Duration::days(30);
+        let expired = repo.list_expired_for_camera(cid, cutoff, 10).await.unwrap();
+        assert_eq!(expired.len(), 1);
+        assert_eq!(expired[0].camera_id, cid);
     }
 
     #[tokio::test]

@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{Duration as ChronoDuration, Utc};
+use falcon_core::CameraId;
 use falcon_db::{Segment, SegmentRepo};
 use falcon_storage::{Storage, StorageKey};
 use metrics::counter;
@@ -12,25 +13,44 @@ use tracing::{debug, error, info, instrument, warn};
 
 use crate::error::StreamError;
 
+/// One camera's retention window.
+#[derive(Debug, Clone, Copy)]
+pub struct CameraRetention {
+    pub camera_id: CameraId,
+    /// Days to keep this camera's segments. `0` keeps them forever (the camera
+    /// is skipped every sweep).
+    pub retention_days: u32,
+}
+
 /// Tunables for the sweeper.
 #[derive(Debug, Clone)]
 pub struct RetentionConfig {
-    /// Delete segments older than this. `Duration::ZERO` disables retention.
-    pub keep_for: ChronoDuration,
+    /// Per-camera retention windows. Retention is disabled only when *every*
+    /// camera opts out (`retention_days = 0`, or no cameras configured).
+    pub cameras: Vec<CameraRetention>,
     /// How often to run a sweep.
     pub sweep_interval: Duration,
-    /// Maximum segments deleted per sweep pass.
+    /// Maximum segments deleted per sweep pass, shared across all cameras.
     pub max_per_sweep: u32,
 }
 
 impl RetentionConfig {
+    /// Build a config from the configured cameras. `max_per_sweep` defaults to
+    /// 200.
     #[must_use]
-    pub fn from_days(days: u32, sweep_interval: Duration) -> Self {
+    pub fn new(cameras: Vec<CameraRetention>, sweep_interval: Duration) -> Self {
         Self {
-            keep_for: ChronoDuration::days(i64::from(days)),
+            cameras,
             sweep_interval,
             max_per_sweep: 200,
         }
+    }
+
+    /// Retention runs only if at least one camera keeps its segments for a
+    /// bounded window.
+    #[must_use]
+    fn enabled(&self) -> bool {
+        self.cameras.iter().any(|c| c.retention_days > 0)
     }
 }
 
@@ -43,7 +63,7 @@ pub struct RetentionSweeper {
 impl std::fmt::Debug for RetentionSweeper {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RetentionSweeper")
-            .field("keep_for_secs", &self.config.keep_for.num_seconds())
+            .field("cameras", &self.config.cameras.len())
             .field("interval", &self.config.sweep_interval)
             .finish()
     }
@@ -66,13 +86,13 @@ impl RetentionSweeper {
     /// Run the sweeper until `cancel` fires.
     #[instrument(skip_all)]
     pub async fn run(&self, cancel: CancellationToken) -> Result<(), StreamError> {
-        if self.config.keep_for <= ChronoDuration::zero() {
-            info!("retention disabled (keep_for = 0)");
+        if !self.config.enabled() {
+            info!("retention disabled (every camera keeps segments forever)");
             cancel.cancelled().await;
             return Ok(());
         }
         info!(
-            keep_for_secs = self.config.keep_for.num_seconds(),
+            cameras = self.config.cameras.len(),
             interval_secs = self.config.sweep_interval.as_secs(),
             "retention sweeper started"
         );
@@ -97,23 +117,38 @@ impl RetentionSweeper {
     /// Run one sweep pass. Public for tests + manual `falcon retention sweep`.
     #[instrument(skip(self))]
     pub async fn sweep_once(&self) -> Result<usize, StreamError> {
-        let cutoff = Utc::now() - self.config.keep_for;
-        let expired = self
-            .segments
-            .list_expired(cutoff, self.config.max_per_sweep)
-            .await?;
+        let mut budget = self.config.max_per_sweep;
         let mut deleted = 0usize;
-        for seg in expired {
-            if let Err(e) = self.delete_one(&seg).await {
-                warn!(
-                    error = %e,
-                    storage_key = %seg.storage_key,
-                    "failed to delete expired segment; will retry next sweep"
-                );
+        for cam in &self.config.cameras {
+            if budget == 0 {
+                break;
+            }
+            // `retention_days = 0` means keep forever: skip this camera.
+            if cam.retention_days == 0 {
                 continue;
             }
-            counter!("falcon_retention_deleted_total").increment(1);
-            deleted += 1;
+            let cutoff = Utc::now() - ChronoDuration::days(i64::from(cam.retention_days));
+            let expired = self
+                .segments
+                .list_expired_for_camera(cam.camera_id, cutoff, budget)
+                .await?;
+            // The per-sweep cap is a shared budget: every row fetched counts
+            // against it so a single pass's storage/DB load stays bounded
+            // across the whole fleet.
+            budget = budget.saturating_sub(u32::try_from(expired.len()).unwrap_or(u32::MAX));
+            for seg in expired {
+                if let Err(e) = self.delete_one(&seg).await {
+                    warn!(
+                        error = %e,
+                        camera_id = %cam.camera_id,
+                        storage_key = %seg.storage_key,
+                        "failed to delete expired segment; will retry next sweep"
+                    );
+                    continue;
+                }
+                counter!("falcon_retention_deleted_total").increment(1);
+                deleted += 1;
+            }
         }
         if deleted > 0 {
             info!(deleted, "retention sweep complete");
@@ -198,7 +233,10 @@ mod tests {
 
         let sweeper = RetentionSweeper::new(
             RetentionConfig {
-                keep_for: ChronoDuration::days(7),
+                cameras: vec![CameraRetention {
+                    camera_id: cam_id,
+                    retention_days: 7,
+                }],
                 sweep_interval: Duration::from_secs(60),
                 max_per_sweep: 10,
             },
@@ -218,13 +256,105 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn keep_for_zero_disables_sweep() {
+    async fn per_camera_retention_honors_each_window() {
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let cam_repo = SqlxCameraRepo::new(pool.clone());
+        let rec_repo = SqlxRecordingRepo::new(pool.clone());
+        let segs: Arc<dyn SegmentRepo> = Arc::new(SqlxSegmentRepo::new(pool.clone()));
+        let storage: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
+
+        // Three cameras: 1-day, 30-day, and keep-forever (0) retention. Each
+        // owns one segment aged 5 days.
+        let short_cam = CameraId::new();
+        let long_cam = CameraId::new();
+        let forever_cam = CameraId::new();
+        for cam in [short_cam, long_cam, forever_cam] {
+            insert_camera(&cam_repo, cam).await;
+        }
+        let short_rid = rec_repo
+            .start(short_cam, Utc::now() - ChronoDuration::days(6))
+            .await
+            .unwrap()
+            .id;
+        let long_rid = rec_repo
+            .start(long_cam, Utc::now() - ChronoDuration::days(6))
+            .await
+            .unwrap()
+            .id;
+        let forever_rid = rec_repo
+            .start(forever_cam, Utc::now() - ChronoDuration::days(6))
+            .await
+            .unwrap()
+            .id;
+
+        let short_seg =
+            seed_segment(segs.as_ref(), storage.as_ref(), short_cam, short_rid, 0, 5).await;
+        let long_seg =
+            seed_segment(segs.as_ref(), storage.as_ref(), long_cam, long_rid, 0, 5).await;
+        let forever_seg = seed_segment(
+            segs.as_ref(),
+            storage.as_ref(),
+            forever_cam,
+            forever_rid,
+            0,
+            5,
+        )
+        .await;
+
+        let sweeper = RetentionSweeper::new(
+            RetentionConfig {
+                cameras: vec![
+                    CameraRetention {
+                        camera_id: short_cam,
+                        retention_days: 1,
+                    },
+                    CameraRetention {
+                        camera_id: long_cam,
+                        retention_days: 30,
+                    },
+                    CameraRetention {
+                        camera_id: forever_cam,
+                        retention_days: 0,
+                    },
+                ],
+                sweep_interval: Duration::from_secs(60),
+                max_per_sweep: 100,
+            },
+            storage.clone(),
+            segs.clone(),
+        );
+
+        let deleted = sweeper.sweep_once().await.unwrap();
+        // Only the 1-day camera's 5-day-old segment expires.
+        assert_eq!(deleted, 1);
+
+        // Short (1-day) camera: gone from storage and DB.
+        let short_key = StorageKey::new(short_seg.storage_key.clone()).unwrap();
+        assert!(storage.head(&short_key).await.unwrap().is_none());
+        assert!(segs.get(short_seg.id).await.unwrap().is_none());
+
+        // Long (30-day) camera: 5 days is well inside the window, retained.
+        assert!(segs.get(long_seg.id).await.unwrap().is_some());
+        let long_key = StorageKey::new(long_seg.storage_key.clone()).unwrap();
+        assert!(storage.head(&long_key).await.unwrap().is_some());
+
+        // Keep-forever (0) camera: retained regardless of age.
+        assert!(segs.get(forever_seg.id).await.unwrap().is_some());
+        let forever_key = StorageKey::new(forever_seg.storage_key.clone()).unwrap();
+        assert!(storage.head(&forever_key).await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn all_cameras_keep_forever_disables_sweep() {
         let pool = Pool::connect_in_memory_for_tests().await.unwrap();
         let segs: Arc<dyn SegmentRepo> = Arc::new(SqlxSegmentRepo::new(pool));
         let storage: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
         let sweeper = RetentionSweeper::new(
             RetentionConfig {
-                keep_for: ChronoDuration::zero(),
+                cameras: vec![CameraRetention {
+                    camera_id: CameraId::new(),
+                    retention_days: 0,
+                }],
                 sweep_interval: Duration::from_secs(60),
                 max_per_sweep: 10,
             },
