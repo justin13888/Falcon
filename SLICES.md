@@ -93,7 +93,7 @@ independent unless *Depends on* says otherwise.
 - **Verify:** Integration test (or manual): kill the sweeper task → process exits cleanly; SIGTERM under load exits within the drain timeout.
 
 ### S10: Persisted event identity end-to-end
-- [ ] **Docs:** api/graphql.md V1, V2
+- [x] **Docs:** api/graphql.md V1, V2
 - **Files:** `falcon-cv/src/scheduler.rs`, `falcon-stream/src/recorder.rs`, `falcon-stream/src/supervisor.rs`, `falcon-core/src/event_bus.rs`, `falcon-api/src/types.rs`, `falcon-api/src/schema.rs`
 - **Change:** Producer contract (api/graphql.md Design): the bus `Event` envelope carries the persisted row's identity — producers construct `Event { id: row_id, at: occurred_at, payload }` (add an `Event::with_identity` constructor) instead of `Event::new` minting fresh values. GraphQL subscription resolvers map from the full envelope (id, at) + payload; delete the `EventId::new()` / `Utc::now()` fabrication in `DetectionEventOut::from`, `FaceMatch::from`, `CameraStateChange`, `SystemHealth::from_event`.
 - **Depends on:** —

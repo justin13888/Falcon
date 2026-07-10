@@ -206,15 +206,21 @@ impl DetectionScheduler {
                 acknowledged_at: None,
             };
             self.detections_repo.insert(&row).await?;
-            self.event_bus
-                .publish(Event::new(EventPayload::DetectionEvent(DetectionEvent {
+            // Publish the envelope with the persisted row's identity so a
+            // subscriber's Event.id matches the DB row (correlation /
+            // acknowledgeDetection). See api/graphql.md.
+            self.event_bus.publish(Event::with_identity(
+                row.id,
+                row.occurred_at,
+                EventPayload::DetectionEvent(DetectionEvent {
                     camera_id,
                     recording_id: None,
                     segment_id: None,
                     label: det.label.clone(),
                     confidence: det.confidence,
                     bbox: det.bbox.as_array(),
-                })));
+                }),
+            ));
             counter!("falcon_cv_detection_events_total",
                 "label" => det.label.clone())
             .increment(1);
@@ -256,15 +262,19 @@ impl DetectionScheduler {
                 acknowledged_at: None,
             };
             self.faces_repo.record_match(&row).await?;
-            self.event_bus
-                .publish(Event::new(EventPayload::FaceMatchEvent(FaceMatchEvent {
+            // Publish with the persisted row's identity (see api/graphql.md).
+            self.event_bus.publish(Event::with_identity(
+                row.id,
+                row.occurred_at,
+                EventPayload::FaceMatchEvent(FaceMatchEvent {
                     camera_id,
                     identity_id: m.identity_id,
                     enrollment_id: m.enrollment_id,
                     identity_name: name,
                     similarity: m.similarity,
                     bbox: face.bbox.as_array(),
-                })));
+                }),
+            ));
             emitted += 1;
         }
         if emitted > 0 {

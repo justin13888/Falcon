@@ -49,6 +49,9 @@ pub struct Event {
 }
 
 impl Event {
+    /// Mint a fresh envelope: a new `EventId` and `Utc::now()`. Use this for
+    /// events that have no persisted row to borrow identity from (e.g. the
+    /// bus's synthetic `Lagged` marker, camera-state changes, system health).
     #[must_use]
     pub fn new(payload: EventPayload) -> Self {
         Self {
@@ -56,6 +59,17 @@ impl Event {
             at: Utc::now(),
             payload,
         }
+    }
+
+    /// Wrap a payload in an envelope carrying an already-persisted row's
+    /// identity. Producers that write a durable row first (detection events,
+    /// face matches) publish with `Event::with_identity(row.id, row.occurred_at,
+    /// payload)` so a subscriber's `Event.id` is the same id the row has in the
+    /// database — letting clients correlate a live event with its row (e.g.
+    /// `acknowledgeDetection`). See [api/graphql](../../docs/api/graphql.md).
+    #[must_use]
+    pub fn with_identity(id: EventId, at: DateTime<Utc>, payload: EventPayload) -> Self {
+        Self { id, at, payload }
     }
 }
 

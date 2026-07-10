@@ -96,16 +96,21 @@ bus's synthetic `Lagged` marker — are silently dropped.
 | `systemHealth` | — | `EventPayload::SystemHealth` | no (`schema.rs:450-453`) |
 
 **Event identity.** Bus payload structs deliberately carry no id or
-timestamp (`falcon-core/src/event_bus.rs:70-78`); those live on the
-`Event` envelope — `Event { id: EventId, at: DateTime<Utc>, payload }`
-(`falcon-core/src/event_bus.rs:52-56`). The target design: subscription
-resolvers map from the **full envelope**, taking `id` from `evt.id` and
-`occurred_at`/`at`/`recordedAt` from `evt.at`, so a subscription
+timestamp (`falcon-core/src/event_bus.rs`); those live on the `Event`
+envelope — `Event { id: EventId, at: DateTime<Utc>, payload }`
+(`falcon-core/src/event_bus.rs:44-49`). Subscription resolvers map from the
+**full envelope**, taking `id` from `evt.id` and
+`occurred_at`/`at`/`recordedAt` from `evt.at`
+(`falcon-api/src/schema.rs:382-453`), so a subscription
 `DetectionEventOut.id` is the same ID a client later passes to
-`acknowledgeDetection`. This requires the producer contract that the
-envelope is published with the persisted row's id and `occurred_at`
-(owned by [cv/pipeline](../cv/pipeline.md)); today neither half holds —
-see V1/V2.
+`acknowledgeDetection`. This holds because producers publish the envelope
+with the persisted row's id and `occurred_at` via `Event::with_identity`
+(`falcon-core/src/event_bus.rs`) — the CV scheduler does so for detection
+and face-match events, each *after* inserting the row
+(`falcon-cv/src/scheduler.rs`, owned by [cv/pipeline](../cv/pipeline.md)).
+Events with no persisted row (camera-state, system-health) keep
+`Event::new`'s minted id and creation time; their resolvers still read
+`evt.at` rather than fabricating a second timestamp at mapping time.
 
 ### Types and enums (`falcon-api/src/types.rs`)
 
@@ -114,12 +119,12 @@ see V1/V2.
 | `Camera` | `types.rs:53-63` | `falcon_db::Camera` (`types.rs:65-78`) |
 | `Recording` | `types.rs:97-104` | `falcon_db::Recording` (`types.rs:106-116`) |
 | `Segment` | `types.rs:118-129` | `falcon_db::Segment` (`types.rs:131-145`) |
-| `DetectionEventOut` | `types.rs:147-158` | row (`types.rs:160-174`) **and** bus payload (`types.rs:176-190`, V1) |
+| `DetectionEventOut` | `types.rs:147-158` | `From<DetectionEventRow>` (`types.rs:160-174`) **and** `from_event(id, occurred_at, payload)` off the bus envelope (`types.rs:176-193`) |
 | `FaceIdentity` | `types.rs:192-199` | `falcon_db::FaceIdentity` (`types.rs:201-211`) |
-| `FaceMatch` | `types.rs:213-223` | bus payload (`types.rs:225-238`, V1); `from_row_with_name` (`types.rs:240-253`) |
-| `SystemHealth` | `types.rs:272-278` | `from_event` (`types.rs:280-288`, V2) / `from_row` (`types.rs:290-302`, severity→status: Info→Up, Warn→Degraded, Error→Down) |
+| `FaceMatch` | `types.rs:213-223` | `from_event(id, occurred_at, payload)` off the bus envelope (`types.rs:225-241`); `from_row_with_name` (`types.rs:243-256`) |
+| `SystemHealth` | `types.rs:272-278` | `from_event(recorded_at, payload)` off the envelope (`types.rs:280-288`) / `from_row` (`types.rs:290-302`, severity→status: Info→Up, Warn→Degraded, Error→Down) |
 | `LiveStream` | `types.rs:304-309` | built inline by the resolver |
-| `CameraStateChange` | `types.rs:311-317` | bus payload (`types.rs:319-328`, V2) |
+| `CameraStateChange` | `types.rs:311-317` | `from_event(at, payload)` off the envelope (`types.rs:319-328`) |
 | `SegmentWritten` | `types.rs:330-339` | bus payload (`types.rs:341-353`); carries no id/timestamp field |
 | `MeOut` | `types.rs:355-361` | `User` |
 | `AuditEntry` | `types.rs:363-371` | `AuditLogEntry` (`types.rs:373-384`); `details` is not exposed |
@@ -184,21 +189,6 @@ surfaces as a GraphQL field error.
 
 ## Current deviations
 
-- **V1** — Subscription payloads fabricate identity:
-  `From<DetectionEvent> for DetectionEventOut` mints `EventId::new()` and
-  `Utc::now()` (`falcon-api/src/types.rs:176-190`), as does
-  `From<FaceMatchEvent> for FaceMatch` (`falcon-api/src/types.rs:225-238`).
-  Consequence: an event received over a subscription can never be
-  correlated with its DB row — its `id` is unusable with
-  `acknowledgeDetection`. Discharge needs both halves: resolvers map
-  `evt.id`/`evt.at` from the envelope, and the CV scheduler publishes the
-  envelope with the persisted row's id/`occurred_at` (today it mints a
-  second id via `Event::new`: `falcon-cv/src/scheduler.rs:198` vs `:210`,
-  `:249` vs `:260` — [cv/pipeline](../cv/pipeline.md)).
-- **V2** — Fabricated timestamps beyond V1: `CameraStateChange.at`
-  (`falcon-api/src/types.rs:325`) and subscription
-  `SystemHealth.recorded_at` (`falcon-api/src/types.rs:286`) are
-  `Utc::now()` at mapping time instead of the envelope's `at`.
 - **V3** — Unpaginated list fields: `segments`
   (`falcon-api/src/schema.rs:97-103`), `cameras` (`schema.rs:52-57`), and
   `faceIdentities` (`schema.rs:140-145`) return entire tables. Target:

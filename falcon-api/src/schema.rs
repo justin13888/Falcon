@@ -381,7 +381,7 @@ impl SubscriptionRoot {
         let stream = gctx.event_bus.subscribe();
         Ok(stream.filter_map(move |evt| match evt.payload {
             EventPayload::DetectionEvent(d) if camera_filter.is_none_or(|c| c == d.camera_id) => {
-                Some(DetectionEventOut::from(d))
+                Some(DetectionEventOut::from_event(evt.id, evt.at, d))
             }
             _ => None,
         }))
@@ -401,7 +401,7 @@ impl SubscriptionRoot {
         let stream = gctx.event_bus.subscribe();
         Ok(stream.filter_map(move |evt| match evt.payload {
             EventPayload::FaceMatchEvent(m) if camera_filter.is_none_or(|c| c == m.camera_id) => {
-                Some(FaceMatch::from(m))
+                Some(FaceMatch::from_event(evt.id, evt.at, m))
             }
             _ => None,
         }))
@@ -415,7 +415,7 @@ impl SubscriptionRoot {
         let gctx = ctx.data_unchecked::<GraphQLContext>();
         let stream = gctx.event_bus.subscribe();
         Ok(stream.filter_map(|evt| match evt.payload {
-            EventPayload::CameraStateChanged(c) => Some(CameraStateChange::from(c)),
+            EventPayload::CameraStateChanged(c) => Some(CameraStateChange::from_event(evt.at, c)),
             _ => None,
         }))
     }
@@ -448,7 +448,7 @@ impl SubscriptionRoot {
         let gctx = ctx.data_unchecked::<GraphQLContext>();
         let stream = gctx.event_bus.subscribe();
         Ok(stream.filter_map(|evt| match evt.payload {
-            EventPayload::SystemHealth(s) => Some(SystemHealth::from_event(s)),
+            EventPayload::SystemHealth(s) => Some(SystemHealth::from_event(evt.at, s)),
             _ => None,
         }))
     }

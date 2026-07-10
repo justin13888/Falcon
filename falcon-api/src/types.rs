@@ -7,7 +7,8 @@
 use async_graphql::{Enum, ID, InputObject, SimpleObject};
 use chrono::{DateTime, Utc};
 use falcon_core::{
-    CameraStateChangedEvent, DetectionEvent, FaceMatchEvent, SegmentWrittenEvent, SystemHealthEvent,
+    CameraStateChangedEvent, DetectionEvent, EventId, FaceMatchEvent, SegmentWrittenEvent,
+    SystemHealthEvent,
 };
 use falcon_db::{
     AuditLogEntry, Camera as DbCamera, DetectionEventRow, FaceIdentity as DbFaceIdentity,
@@ -161,14 +162,19 @@ impl From<DetectionEventRow> for DetectionEventOut {
     }
 }
 
-impl From<DetectionEvent> for DetectionEventOut {
-    fn from(e: DetectionEvent) -> Self {
+impl DetectionEventOut {
+    /// Build from a bus envelope. The `id` and `occurred_at` come from the
+    /// envelope — which the CV scheduler publishes with the persisted row's
+    /// identity — so `id` is the same value a client passes to
+    /// `acknowledgeDetection`. See api/graphql.md.
+    #[must_use]
+    pub fn from_event(id: EventId, occurred_at: DateTime<Utc>, e: DetectionEvent) -> Self {
         Self {
-            id: falcon_core::EventId::new().into_id(),
+            id: id.into_id(),
             camera_id: e.camera_id.into_id(),
             recording_id: e.recording_id.map(IntoId::into_id),
             segment_id: e.segment_id.map(IntoId::into_id),
-            occurred_at: Utc::now(),
+            occurred_at,
             label: e.label,
             confidence: e.confidence,
             bbox: e.bbox.to_vec(),
@@ -210,22 +216,24 @@ pub struct FaceMatch {
     pub bbox: Vec<f32>,
 }
 
-impl From<FaceMatchEvent> for FaceMatch {
-    fn from(m: FaceMatchEvent) -> Self {
+impl FaceMatch {
+    /// Build from a bus envelope. `id`/`occurred_at` come from the envelope,
+    /// which the CV scheduler publishes with the persisted row's identity.
+    /// See api/graphql.md.
+    #[must_use]
+    pub fn from_event(id: EventId, occurred_at: DateTime<Utc>, m: FaceMatchEvent) -> Self {
         Self {
-            id: falcon_core::EventId::new().into_id(),
+            id: id.into_id(),
             camera_id: m.camera_id.into_id(),
             identity_id: m.identity_id.into_id(),
             enrollment_id: m.enrollment_id.into_id(),
             identity_name: m.identity_name,
             similarity: m.similarity,
-            occurred_at: Utc::now(),
+            occurred_at,
             bbox: m.bbox.to_vec(),
         }
     }
-}
 
-impl FaceMatch {
     pub fn from_row_with_name(row: FaceMatchRow, name: String) -> Self {
         Self {
             id: row.id.into_id(),
@@ -266,12 +274,15 @@ pub struct SystemHealth {
 }
 
 impl SystemHealth {
-    pub fn from_event(e: SystemHealthEvent) -> Self {
+    /// Build from a bus envelope. `recorded_at` is the envelope's `at`, not a
+    /// fresh `Utc::now()` at mapping time. System-health events have no
+    /// persisted row, so the envelope carries `Event::new`'s creation time.
+    pub fn from_event(recorded_at: DateTime<Utc>, e: SystemHealthEvent) -> Self {
         Self {
             component: e.component,
             status: e.status.into(),
             detail: e.detail,
-            recorded_at: Utc::now(),
+            recorded_at,
         }
     }
 
@@ -304,13 +315,17 @@ pub struct CameraStateChange {
     pub at: DateTime<Utc>,
 }
 
-impl From<CameraStateChangedEvent> for CameraStateChange {
-    fn from(e: CameraStateChangedEvent) -> Self {
+impl CameraStateChange {
+    /// Build from a bus envelope. `at` is the envelope's `at`, not a fresh
+    /// `Utc::now()` at mapping time. Camera-state changes have no persisted
+    /// row, so the envelope carries `Event::new`'s creation time.
+    #[must_use]
+    pub fn from_event(at: DateTime<Utc>, e: CameraStateChangedEvent) -> Self {
         Self {
             camera_id: e.camera_id.into_id(),
             state: e.state.into(),
             detail: e.detail,
-            at: Utc::now(),
+            at,
         }
     }
 }
