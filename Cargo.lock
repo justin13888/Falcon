@@ -1438,7 +1438,6 @@ dependencies = [
 name = "falcon-server"
 version = "0.1.0"
 dependencies = [
- "assert_matches",
  "async-trait",
  "axum 0.8.9",
  "base64 0.22.1",
@@ -1458,6 +1457,7 @@ dependencies = [
  "reqwest",
  "serde",
  "tempfile",
+ "testkit",
  "thiserror 2.0.12",
  "tokio",
  "tokio-util",
@@ -1465,7 +1465,6 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
- "wiremock",
 ]
 
 [[package]]
@@ -4967,6 +4966,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-stream",
+ "toml",
  "tracing",
  "url",
  "uuid",

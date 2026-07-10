@@ -213,7 +213,7 @@ independent unless *Depends on* says otherwise.
 - **Verify:** `cargo test --workspace`; `testkit` has ≥1 consumer per fixture family.
 
 ### S26: Test debt — auth, server, dead dev-deps
-- [ ] **Docs:** operations/testing.md V3, V4, V5
+- [x] **Docs:** operations/testing.md V3, V4, V5
 - **Files:** `falcon-api/tests/` (new `oidc.rs`), `falcon-server/tests/` (new smoke test), `falcon-storage/` (proptest or remove), crate `Cargo.toml`s
 - **Change:** `OidcVerifier` gets wiremock-backed tests (discovery, JWKS rotation/TTL, RSA+EC keys, aud/iss/exp/skew failures) — the wiremock dev-dep is finally used. `falcon-server` gets a boot smoke test (in-memory config → serve → /health/live → shutdown) using its declared dev-deps. `proptest` in falcon-storage is either used (StorageKey validation properties) or removed.
 - **Depends on:** S25

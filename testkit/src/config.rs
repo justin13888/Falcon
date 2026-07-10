@@ -60,6 +60,16 @@ impl ConfigBuilder {
         self
     }
 
+    /// Set the database URL. The in-memory preset uses `sqlite::memory:`; an
+    /// out-of-process boot test wants a shared temp file (e.g.
+    /// `sqlite://<dir>/falcon.db?mode=rwc`) so every pooled connection sees the
+    /// same migrated schema.
+    #[must_use]
+    pub fn database_url(mut self, url: impl Into<String>) -> Self {
+        self.config.database.url = url.into();
+        self
+    }
+
     /// Turn OIDC auth on and point it at `issuer` / `audience`.
     #[must_use]
     pub fn with_auth(mut self, issuer: Url, audience: impl Into<String>) -> Self {
@@ -94,6 +104,23 @@ impl ConfigBuilder {
     #[must_use]
     pub fn build(self) -> FalconConfig {
         self.config
+    }
+
+    /// Serialize the config to TOML and write it to `path`, returning `path`.
+    ///
+    /// Used by out-of-process boot tests (e.g. `falcon-server`'s smoke test)
+    /// that spawn the compiled `falcon` binary with `--config <path> serve`:
+    /// the binary loads config only from a TOML file + `FALCON_*` env overlay,
+    /// so the test materializes the builder's config as a file the binary reads.
+    ///
+    /// # Panics
+    /// Panics if the config fails to serialize or the file cannot be written —
+    /// both are test-setup bugs, not conditions under test.
+    pub fn write_toml(&self, path: impl AsRef<std::path::Path>) -> std::path::PathBuf {
+        let path = path.as_ref().to_path_buf();
+        let toml = toml::to_string(&self.config).expect("config must serialize to TOML");
+        std::fs::write(&path, toml).expect("config TOML must be writable");
+        path
     }
 }
 

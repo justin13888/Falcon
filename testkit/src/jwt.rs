@@ -46,21 +46,53 @@ fB1z9nIc0T4OEZrQAVadITo=
 pub const JWKS_N: &str = "kxz9EPBz8e2C5drpa8HF_vRkjfpzVkUlg0A0B6_yyVQka51Bo-t1wSr-VRCVrdDvhuiZ5j6qyDdIGzUvWcPGaa6_D0Ly0jtL8mRzesAWtrWfuNQN1OPhoa5HV1R9hG91BC1vWMEuIyruBodNdzMDWp9pYL8Sdp8e7ENssiCPcevlDXjhYxDa9TuS2KCAuNgJaTZMOBvxwsj49wWvEuTo-zGVtM4oOZH6x4Y82m1mNTFbbAxyPmCMwKEYAsTaBkO3mZSeC7yXxsJFMl-o_A8BvjdFC6QIL2esTGP_HgFNxurRlE17DEFKbowCBtWivQmORWfC0Gde9i3pNgxvfdqUeQ";
 /// RSA public exponent (`e`) of the fixture key, base64url (65537 / `AQAB`).
 pub const JWKS_E: &str = "AQAB";
-/// The `kid` published in the JWKS and stamped into signed tokens.
+/// The `kid` published in the JWKS and stamped into RSA-signed tokens.
 pub const KID: &str = "falcon-test-key-1";
 
-/// The JWKS document (`{ "keys": [ … ] }`) publishing the fixture public key.
+/// PKCS#8 PEM of the fixture EC P-256 private key. Its public coordinates are
+/// published as the second JWKS key ([`EC_X`] / [`EC_Y`]); ES256 tokens signed
+/// with it verify against that key. Exercises `OidcVerifier`'s EC branch.
+pub const EC_PRIVATE_KEY_PEM: &str = "\
+-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgavtnwsokL0rTiOEd
+IwnYfz78TKtHrOzzrkqMUfaetX+hRANCAAS6avC++pwNcoV53CRN7rwXdZt8an2x
+EZYx7lDKrLFa3U6qVwT2kIUT+iT3TMwUQhzI1p+zmp+8KNpD6k9f6Jrw
+-----END PRIVATE KEY-----";
+
+/// EC curve of the fixture EC key.
+pub const EC_CRV: &str = "P-256";
+/// EC `x` coordinate of the fixture EC key, base64url.
+pub const EC_X: &str = "umrwvvqcDXKFedwkTe68F3WbfGp9sRGWMe5QyqyxWt0";
+/// EC `y` coordinate of the fixture EC key, base64url.
+pub const EC_Y: &str = "TqpXBPaQhRP6JPdMzBRCHMjWn7Oan7wo2kPqT1_omvA";
+/// The `kid` published for the EC key and stamped into ES256-signed tokens.
+pub const EC_KID: &str = "falcon-test-ec-1";
+
+/// The JWKS document (`{ "keys": [ … ] }`) publishing both fixture public keys:
+/// the RSA-2048 signing key ([`KID`]) and the EC P-256 key ([`EC_KID`]). A
+/// single issuer therefore serves keys for both RS256 and ES256 tokens.
 #[must_use]
 pub fn jwks() -> Value {
     json!({
-        "keys": [{
-            "kty": "RSA",
-            "use": "sig",
-            "alg": "RS256",
-            "kid": KID,
-            "n": JWKS_N,
-            "e": JWKS_E,
-        }]
+        "keys": [
+            {
+                "kty": "RSA",
+                "use": "sig",
+                "alg": "RS256",
+                "kid": KID,
+                "n": JWKS_N,
+                "e": JWKS_E,
+            },
+            {
+                "kty": "EC",
+                "use": "sig",
+                "alg": "ES256",
+                "kid": EC_KID,
+                "crv": EC_CRV,
+                "x": EC_X,
+                "y": EC_Y,
+            }
+        ]
     })
 }
 
@@ -174,6 +206,15 @@ impl TokenBuilder {
         self
     }
 
+    /// Sign with ES256 using the fixture EC key instead of RS256. Switches the
+    /// header `kid` to [`EC_KID`] so the token resolves to the EC JWKS entry.
+    #[must_use]
+    pub fn es256(mut self) -> Self {
+        self.algorithm = Algorithm::ES256;
+        self.kid = Some(EC_KID.to_string());
+        self
+    }
+
     /// Sign and return the compact JWT string.
     ///
     /// # Panics
@@ -193,8 +234,14 @@ impl TokenBuilder {
         };
         let mut header = Header::new(self.algorithm);
         header.kid = self.kid.clone();
-        let key = EncodingKey::from_rsa_pem(RSA_PRIVATE_KEY_PEM.as_bytes())
-            .expect("fixture RSA private key must parse");
+        let key = match self.algorithm {
+            Algorithm::ES256 | Algorithm::ES384 => {
+                EncodingKey::from_ec_pem(EC_PRIVATE_KEY_PEM.as_bytes())
+                    .expect("fixture EC private key must parse")
+            }
+            _ => EncodingKey::from_rsa_pem(RSA_PRIVATE_KEY_PEM.as_bytes())
+                .expect("fixture RSA private key must parse"),
+        };
         jsonwebtoken::encode(&header, &claims, &key)
             .expect("signing the fixture token must succeed")
     }
@@ -262,6 +309,17 @@ mod issuer {
         pub fn issuer_url(&self) -> String {
             self.server.uri()
         }
+
+        /// How many times the JWKS endpoint has been fetched. Lets a test assert
+        /// the verifier's JWKS cache is honored (one fetch across several
+        /// verifies within TTL) or refreshed (a fetch per verify past TTL).
+        pub async fn jwks_fetch_count(&self) -> usize {
+            self.server
+                .received_requests()
+                .await
+                .map(|reqs| reqs.iter().filter(|r| r.url.path() == "/jwks.json").count())
+                .unwrap_or(0)
+        }
     }
 }
 
@@ -311,12 +369,29 @@ mod tests {
     }
 
     #[test]
-    fn jwks_document_shape_is_a_single_rsa_sig_key() {
+    fn jwks_document_publishes_the_rsa_and_ec_sig_keys() {
         let doc = jwks();
         let keys = doc["keys"].as_array().unwrap();
-        assert_eq!(keys.len(), 1);
+        assert_eq!(keys.len(), 2);
         assert_eq!(keys[0]["kty"], "RSA");
         assert_eq!(keys[0]["kid"], KID);
+        assert_eq!(keys[1]["kty"], "EC");
+        assert_eq!(keys[1]["kid"], EC_KID);
+        assert_eq!(keys[1]["crv"], EC_CRV);
+    }
+
+    #[test]
+    fn es256_token_verifies_against_the_published_ec_jwks() {
+        let token = TokenBuilder::new("https://issuer.test", "falcon")
+            .subject("bob")
+            .es256()
+            .sign();
+        let key = DecodingKey::from_ec_components(EC_X, EC_Y).unwrap();
+        let mut validation = Validation::new(Algorithm::ES256);
+        validation.set_audience(&["falcon"]);
+        validation.set_issuer(&["https://issuer.test"]);
+        let data = decode::<Decoded>(&token, &key, &validation).unwrap();
+        assert_eq!(data.claims.sub, "bob");
     }
 
     #[tokio::test]

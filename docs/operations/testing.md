@@ -51,8 +51,9 @@ fixture crate.
 
 ### Integration tests (`falcon-api/tests/`)
 
-The only `tests/` directory in the workspace; it exercises the API crate
-against real (in-memory) infrastructure rather than mocks.
+The primary integration suite; it exercises the API crate against real
+(in-memory) infrastructure rather than mocks. (`falcon-server/tests/`
+adds one out-of-process boot smoke test — see below.)
 
 | File | Test | Covers |
 |---|---|---|
@@ -63,9 +64,22 @@ against real (in-memory) infrastructure rather than mocks.
 | | `unknown_camera_returns_null` | nullable lookup, no error (`schema.rs:140-152`) |
 | `end_to_end.rs` | `synthetic_camera_records_then_graphql_observes_segments` | the recording dataflow end-to-end: `SyntheticCameraIngest` → `Recorder` → memory storage + segment rows → GraphQL `cameras`/`recordings`/`segments`/`liveStream` observe them (`falcon-api/tests/end_to_end.rs:23-149`) |
 | | `face_enrollment_via_graphql_persists_to_db` | `enrollFace` mutation → `CosineFaceMatcher.refresh()` sees the embedding and matches at similarity ≈ 1.0 (`end_to_end.rs:151-197`) |
+| `oidc.rs` | discovery + RSA/EC round-trips, aud/iss/exp/skew/kid rejection, JWKS cache + refetch, discovery-failure, key rotation | `OidcVerifier` against a `wiremock`-served issuer (`testkit::MockIssuer` + a bespoke `wiremock` server for rotation) |
 
-Both files build the schema with `User::dev_admin()` as schema-level data
-and `dev_noauth: true` — the authenticated path is never exercised (V4).
+`schema.rs` / `end_to_end.rs` build the schema with `User::dev_admin()` as
+schema-level data and `dev_noauth: true`; the authenticated JWT path is
+exercised separately in `oidc.rs`.
+
+### Boot smoke test (`falcon-server/tests/`)
+
+`smoke.rs` spawns the compiled `falcon` binary (`CARGO_BIN_EXE_falcon`)
+with a `testkit::ConfigBuilder`-generated TOML config (in-memory storage,
+temp-file SQLite, auth on against a `testkit::MockIssuer`), polls
+`/health/live` until it answers `200`, then sends SIGTERM and asserts a
+clean exit. Reaching a binary crate's wiring this way — out of process
+over its HTTP surface — needs no `pub`/lib-target changes to
+`falcon-server`. Auth is on because the default (`dev-noauth`-less) build
+refuses to start with auth disabled; `/health/live` is unauthenticated.
 
 ### `testkit`: the shared fixture crate
 
@@ -80,7 +94,7 @@ true }`); production code must not depend on it
 | Config builders — `FalconConfig` presets (in-memory storage, one synthetic camera, auth off) | wiring/server tests without TOML files |
 | Camera/frame fixtures — synthetic H.264 Annex-B access units with controlled keyframe cadence | recorder, muxer, keyframe-tee, decoder tests |
 | Infra bundle — one helper returning migrated in-memory `Repositories` + memory `Storage` + `BroadcastEventBus` | collapses the copy-pasted preamble in `falcon-api/tests/*` |
-| JWT/JWKS fixtures — an RSA test keypair, a JWKS document, signed-token builders, a wiremock-based issuer serving discovery + JWKS | `OidcVerifier` tests, which today don't exist (V3/V4) |
+| JWT/JWKS fixtures — RSA + EC (P-256) test keypairs, a JWKS document publishing both, RS256/ES256 signed-token builders, and a wiremock-based issuer serving discovery + JWKS (with a JWKS-fetch counter) | `OidcVerifier` tests in `falcon-api/tests/oidc.rs` and the `falcon-server` boot smoke test |
 
 ## Decisions
 
@@ -111,17 +125,4 @@ true }`); production code must not depend on it
 
 ## Current deviations
 
-- **V3** — `falcon-server` has no tests at all (no `tests/` directory, no
-  inline tests), yet declares dev-dependencies `reqwest`, `wiremock`,
-  `tempfile`, `assert_matches` (`falcon-server/Cargo.toml`
-  dev-dependencies) — all unused. Target: wiring smoke tests (boot
-  against in-memory config, probe `/health/live`, shut down) using the
-  testkit bundle.
-- **V4** — Auth is untested: `wiremock` is also an unused dev-dependency
-  in `falcon-api` (`falcon-api/Cargo.toml`; no `.rs` file references it),
-  so `OidcVerifier` — discovery, JWKS caching, kid/audience/issuer
-  rejection — has zero coverage and every integration test runs
-  `dev_noauth`. Target: JWT/JWKS fixtures per the testkit table.
-- **V5** — `proptest` is an unused dev-dependency of `falcon-storage`
-  (`falcon-storage/Cargo.toml:43`; no property tests exist). Target: use
-  it (key/roundtrip properties) or drop it.
+None.

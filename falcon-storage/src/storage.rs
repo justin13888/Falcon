@@ -173,8 +173,10 @@ pub trait Storage: Send + Sync + 'static {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
 
     #[test]
     fn rejects_dangerous_keys() {
@@ -188,6 +190,45 @@ mod tests {
     fn accepts_normal_keys() {
         for ok in ["a", "a/b", "deeply/nested/path.txt", "cam-1/seg/00001.m4s"] {
             assert!(StorageKey::new(ok).is_ok(), "should accept {ok:?}");
+        }
+    }
+
+    /// The three documented rejection rules — empty, leading `/`, `..`, NUL —
+    /// are exhaustive: `StorageKey::new` accepts a string **iff** none of them
+    /// apply. This pins the whole accept/reject boundary as one property rather
+    /// than a handful of examples.
+    fn is_valid_key(s: &str) -> bool {
+        !s.is_empty() && !s.starts_with('/') && !s.contains("..") && !s.bytes().any(|b| b == 0)
+    }
+
+    proptest! {
+        #[test]
+        fn accepts_exactly_the_keys_that_satisfy_the_rules(s in ".*") {
+            prop_assert_eq!(StorageKey::new(s.clone()).is_ok(), is_valid_key(&s));
+        }
+
+        /// Any accepted key round-trips byte-for-byte through the wrapper — no
+        /// normalization, trimming, or re-encoding that would desync the
+        /// in-memory key from the object actually written to the backend.
+        #[test]
+        fn accepted_keys_round_trip_unchanged(s in ".*") {
+            if let Ok(key) = StorageKey::new(s.clone()) {
+                prop_assert_eq!(key.as_str(), s.as_str());
+                prop_assert_eq!(key.to_string(), s.clone());
+                prop_assert_eq!(key.into_string(), s);
+            }
+        }
+
+        /// A realistic key shape — segment-like slash-separated paths — is always
+        /// accepted (the constructor never rejects a legitimate object key).
+        #[test]
+        fn segment_shaped_keys_are_always_accepted(
+            // Slash-joined name segments, each a leading alnum then word chars
+            // with optional dotted extensions — a dot is always followed by a
+            // non-dot, so the generator never produces a `..` sequence.
+            s in "[a-zA-Z0-9][a-zA-Z0-9_-]*(\\.[a-zA-Z0-9_-]+)*(/[a-zA-Z0-9][a-zA-Z0-9_-]*(\\.[a-zA-Z0-9_-]+)*){0,5}"
+        ) {
+            prop_assert!(StorageKey::new(s).is_ok());
         }
     }
 }

@@ -38,5 +38,6 @@ pub use clock::TestClock;
 pub use config::{ConfigBuilder, synthetic_camera_config};
 pub use infra::{InfraError, TestInfra};
 pub use jwt::{
-    JWKS_E, JWKS_N, KID, MockIssuer, RSA_PRIVATE_KEY_PEM, TokenBuilder, jwks, signed_token,
+    EC_CRV, EC_KID, EC_PRIVATE_KEY_PEM, EC_X, EC_Y, JWKS_E, JWKS_N, KID, MockIssuer,
+    RSA_PRIVATE_KEY_PEM, TokenBuilder, jwks, signed_token,
 };
