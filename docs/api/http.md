@@ -23,7 +23,8 @@ The router state (`falcon-api/src/routes.rs:20-27`):
 | `verifier` | `Arc<dyn TokenVerifier>` | bearer-token verifier ([api/auth](auth.md)) |
 | `metrics` | `Option<MetricsHandle>` | Prometheus render handle; `None` ⇒ no `/metrics` route |
 | `enable_playground` | `bool` | from `server.enable_playground` (default `true`) |
-| `dev_noauth` | `bool` | runtime no-auth switch (= `!auth.enabled`, `falcon-server/src/wiring.rs:252`) |
+| `dev_noauth` | `bool` | runtime no-auth switch (= `!auth.enabled`, `falcon-server/src/wiring.rs`) |
+| `readiness` | `Option<ReadinessProbe>` | composition-root-provided dependency probe for `/health/ready`; `None` ⇒ readiness collapses to liveness (tests/embeddings with nothing to probe) |
 
 ### Route table
 
@@ -32,9 +33,9 @@ The router state (`falcon-api/src/routes.rs:20-27`):
 | Method + path | Handler | Auth | Response |
 |---|---|---|---|
 | `POST /graphql` | `graphql_handler` (`routes.rs:61-88`) | bearer, pre-execution | GraphQL JSON |
-| `GET /graphql` | `graphql_ws_handler` (`routes.rs:90-115`) | bearer pre-upgrade (see [api/auth](auth.md) V1) | WS upgrade, subprotocols `graphql-transport-ws`, `graphql-ws` (`routes.rs:99`) |
+| `GET /graphql` | `graphql_ws_handler` | bearer pre-upgrade **or** `connection_init` payload (see [api/auth](auth.md)) | WS upgrade, subprotocols `graphql-transport-ws`, `graphql-ws` |
 | `GET /health/live` | `health_live` (`routes.rs:143-145`) | none | `200 ok` |
-| `GET /health/ready` | `health_ready` (`routes.rs:147-151`) | none | dependency checks (target — V1) |
+| `GET /health/ready` | `health_ready` | none | dependency checks: `200 {"status":"ready",…}` healthy, `503 {"status":"degraded",…}` on any failure |
 | `GET /playground` | `playground` (`routes.rs:137-141`) | none | HTML; route exists only when `enable_playground` (`routes.rs:52-54`); points at `/graphql` for both queries and subscriptions |
 | `GET /metrics` | `metrics_handler` (`routes.rs:153-163`) | none | `Content-Type: text/plain; version=0.0.4` (`routes.rs:159`); route exists only when `metrics.is_some()` (`routes.rs:55-57`) |
 | `GET /streams/…` | merged HLS router | none | owned by [stream/hls](../stream/hls.md); merged in `falcon-server/src/wiring.rs:260` |
@@ -54,30 +55,51 @@ reads `Authorization`, requires the `Bearer ` prefix
   verification error → **401** with the error text. Every POST therefore
   requires a valid token outside dev-noauth — execution is never reached
   anonymously.
-- **GET `/graphql` (WS)** (`routes.rs:100-114`): the resolved user (or
-  dev-admin) is inserted into the connection's `Data`; on failure the
-  upgrade still proceeds with no user and each operation fails with
-  `UNAUTHENTICATED` ([api/auth](auth.md) V1 covers the target).
+- **GET `/graphql` (WS)**: the `Authorization` header is resolved before
+  the upgrade; the outcome plus the `connection_init` payload are handed to
+  `resolve_ws_user` inside `on_connection_init`, which decides the
+  connection's principal ([api/auth](auth.md)). A valid header token or a
+  valid `connection_init` token authenticates; a present-but-invalid token
+  (from either source) **rejects the handshake** with a `connection_error`
+  rather than opening an anonymous connection. Under `dev_noauth` the
+  synthetic `dev_admin()` is injected.
 
-### Readiness (target)
+### Readiness
 
 `/health/live` answers process liveness only. `/health/ready` performs
-real dependency checks: a database `SELECT 1` through the pool and a
-storage `head` probe on a sentinel key; all healthy → `200` with a JSON
-body naming each check, any failure → **503** with
-`{"status":"degraded","checks":{…}}` detail. The composition root
-provides the pool and storage handles to `ApiState` for this purpose.
-Today it is a stub — V1.
+real dependency checks through the composition-root-provided
+`ReadinessProbe` closure (`readiness_probe(repos, storage)`,
+`falcon-api/src/routes.rs`): a lightweight database query through the pool
+(the `database` check) and a storage `head` on the sentinel key
+`_falcon/readiness-probe` (the `storage` check — a missing object still
+proves the backend reachable; only an error is a failure). The probe
+returns a `ReadinessReport` mapping each check name to `Ok` or
+`Failed(detail)`.
+
+The handler renders it as JSON: all healthy → **200**
+`{"status":"ready","checks":{"database":"ok","storage":"ok"}}`; any check
+failed → **503** `{"status":"degraded","checks":{…}}` where the failed
+check's value is its error detail string. When `readiness` is `None` (no
+dependencies to probe — tests, embeddings) readiness collapses to
+liveness: `200 {"status":"ready","checks":{}}`.
+
+The composition root builds the probe from the runtime `Repositories`
+and `Arc<dyn Storage>` handles before they are moved into the GraphQL
+context (`falcon-server/src/wiring.rs`).
 
 ### CORS policy
 
-The policy (owned here; the layer is installed by
-[server/wiring](../server/wiring.md)): a `tower_http::cors::CorsLayer`
+The policy is owned here — the builder `cors_layer(origins)`
+(`falcon-api/src/routes.rs`) — and the layer is installed by
+[server/wiring](../server/wiring.md). It is a `tower_http::cors::CorsLayer`
 built from `server.cors_allow_origins`
-(`falcon-core/src/config.rs:97`) as an **exact-origin allowlist** — no
-wildcards, no regex. An empty list (the default) means **no CORS headers
-at all**: browsers enforce same-origin, non-browser clients are
-unaffected. Today no layer exists anywhere — V2.
+(`falcon-core/src/config.rs`) as an **exact-origin allowlist** — no
+wildcards, no regex. Origins are compared by their canonical ASCII
+serialization (`Url::origin().ascii_serialization()`), so a listed origin
+echoes back verbatim in `Access-Control-Allow-Origin` while any other
+origin receives no such header. An empty list (the default) means **no
+CORS headers at all** (`CorsLayer::new()`): browsers enforce same-origin,
+non-browser clients are unaffected.
 
 ### Error taxonomy: `ApiError`
 
@@ -139,11 +161,4 @@ into a field error; auth guards attach string `code` extensions instead
 
 ## Current deviations
 
-- **V1** — `/health/ready` is an identical stub to `/health/live`: it
-  ignores state and returns `200 ready` unconditionally
-  (`falcon-api/src/routes.rs:147-151`). Target: real DB + storage checks
-  with 503-on-degraded as designed above.
-- **V2** — No CORS layer exists; `server.cors_allow_origins` is parsed
-  but dead (`falcon-core/src/config.rs:97`,
-  [configuration](../configuration.md) V1). Target: `CorsLayer` per the
-  policy above, installed in [server/wiring](../server/wiring.md).
+None.

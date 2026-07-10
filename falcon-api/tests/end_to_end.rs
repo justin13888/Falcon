@@ -101,6 +101,7 @@ async fn synthetic_camera_records_then_graphql_observes_segments() {
         metrics: None,
         enable_playground: false,
         dev_noauth: true,
+        readiness: None,
     };
 
     // Query cameras

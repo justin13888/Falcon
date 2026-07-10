@@ -107,7 +107,7 @@ independent unless *Depends on* says otherwise.
 - **Verify:** Schema-level tests: limit=9999 clamps to 500; defaults are 50; `segments(recordingId, limit, offset)` pages correctly.
 
 ### S12: Real readiness, CORS, and request tracing
-- [ ] **Docs:** api/http.md V1, V2; server/wiring.md V10
+- [x] **Docs:** api/http.md V1, V2; server/wiring.md V10
 - **Files:** `falcon-api/src/routes.rs`, `falcon-server/src/wiring.rs`
 - **Change:** `/health/ready` executes `SELECT 1` on the pool and a storage `head` probe on a sentinel key; any failure → `503` with JSON detail (api/http.md Design). `ApiState` gains the needed handles (pool + storage) or a `ReadinessProbe` closure. Wiring installs `CorsLayer` built from `server.cors_allow_origins` (exact-origin allowlist; empty = no CORS headers) and `TraceLayer` on the router.
 - **Depends on:** —

@@ -4,7 +4,10 @@ use std::sync::Arc;
 
 use axum::Router;
 use eyre::Context as _;
-use falcon_api::{ApiState, NoAuthVerifier, OidcVerifier, TokenVerifier, api_router, build_schema};
+use falcon_api::{
+    ApiState, NoAuthVerifier, OidcVerifier, TokenVerifier, api_router, build_schema, cors_layer,
+    readiness_probe,
+};
 use falcon_core::{
     BroadcastEventBus, EventBus, FalconConfig, GracefulShutdown, MetricsHandle, ObservabilityGuard,
     ServerConfig, WallClock, await_with_timeout, spawn_supervised, spawn_supervised_unit,
@@ -24,6 +27,7 @@ use falcon_stream::{
     SupervisorConfig, SyntheticCameraIngest,
 };
 use futures::StreamExt as _;
+use tower_http::trace::TraceLayer;
 use tracing::{info, instrument, warn};
 use url::Url;
 
@@ -274,6 +278,10 @@ pub(crate) async fn run_server(
 
     // GraphQL + HLS + health + metrics router.
     let public_origin = resolve_public_origin(&config.server)?;
+    // Readiness probe over the live dependency handles (pool via the
+    // repositories, object storage). Built before `repos` is moved into the
+    // GraphQL context ([api/http] readiness Design).
+    let readiness = readiness_probe(repos.clone(), storage.clone());
     let gctx = falcon_api::GraphQLContext {
         repositories: repos,
         event_bus: event_bus.clone(),
@@ -304,8 +312,15 @@ pub(crate) async fn run_server(
         metrics: Some(MetricsHandle::new(guard.metrics_handle())),
         enable_playground: config.server.enable_playground,
         dev_noauth,
+        readiness: Some(readiness),
     };
-    let router: Router = api_router(api_state).merge(hls_registry.router());
+    // Middleware: an exact-origin CORS allowlist from `server.cors_allow_origins`
+    // (empty ⇒ no CORS headers) and request tracing on every route
+    // ([server/wiring] HTTP-middleware row, [api/http] CORS policy).
+    let router: Router = api_router(api_state)
+        .merge(hls_registry.router())
+        .layer(cors_layer(&config.server.cors_allow_origins))
+        .layer(TraceLayer::new_for_http());
 
     info!(bind = %config.server.bind, "starting axum server");
     let listener = tokio::net::TcpListener::bind(&config.server.bind)

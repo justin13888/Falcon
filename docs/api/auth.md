@@ -102,13 +102,27 @@ the stale doc comment claiming otherwise).
 ### WebSocket authentication
 
 For `GET /graphql` subscriptions, the `Authorization` header is read
-**before the upgrade** (`falcon-api/src/routes.rs:90-115`, owned by
+**before the upgrade** (`graphql_ws_handler`, owned by
 [api/http](http.md)). Browsers cannot set headers on a WebSocket handshake,
-so the target design additionally accepts the token in the
-`graphql-transport-ws` `connection_init` payload
-(`{"payload": {"Authorization": "Bearer …"}}`), verified via the same
-`TokenVerifier` during `on_connection_init`; the header path remains for
-non-browser clients. See V1.
+so the token is additionally accepted in the `graphql-transport-ws`
+`connection_init` payload (`{"payload": {"Authorization": "Bearer …"}}`),
+verified via the same `TokenVerifier` during `on_connection_init`; the
+header path remains for non-browser clients.
+
+`resolve_ws_user` (`falcon-api/src/routes.rs`) pins the precedence, run
+inside `on_connection_init`:
+
+1. A valid `Authorization` **header** wins (non-browser clients).
+2. A header that was present but failed verification **rejects** the
+   handshake — no silent fallthrough to an anonymous connection.
+3. Under `dev_noauth`, `User::dev_admin()` is injected.
+4. Otherwise the `connection_init` payload's `Authorization: Bearer …` is
+   verified; success authenticates, absence or a bad token **rejects** the
+   handshake with a `connection_error`.
+
+Rejection returns `Err` from `on_connection_init`, so the connection never
+opens — replacing the earlier behaviour where an unauthenticated upgrade
+proceeded and every operation failed `UNAUTHENTICATED`.
 
 ## Decisions
 
@@ -153,11 +167,4 @@ non-browser clients. See V1.
 
 ## Current deviations
 
-- **V1** — WebSocket auth is header-only: the token is read pre-upgrade
-  from `Authorization` (`falcon-api/src/routes.rs:96`, `routes.rs:117-135`)
-  and there is no `connection_init` payload path, so browser clients
-  cannot authenticate subscriptions at all. Additionally, a failed header
-  verification does not reject the upgrade — the connection proceeds with
-  no user and every operation fails `UNAUTHENTICATED`
-  (`routes.rs:102-109`). Target: accept the token via `connection_init`
-  as designed above.
+None.

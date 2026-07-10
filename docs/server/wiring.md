@@ -92,7 +92,7 @@ deviation):
 | Face matcher | `face.enabled` | `CosineFaceMatcher` + periodic and mutation-triggered index refresh | — | real matcher, startup-only refresh (`wiring.rs:76-84`) — V8 |
 | Retention | per camera | one sweeper per camera using its own `retention_days` | — | single global sweeper on the **first** camera's setting (`wiring.rs:169-177`) — V9 |
 | Token verifier | `auth.enabled` | `OidcVerifier` | `NoAuthVerifier` | as designed (`wiring.rs:236-244`) |
-| HTTP middleware | `server.cors_allow_origins` | `CorsLayer` (policy in [api/http](../api/http.md)) + `TraceLayer` | — | none (`wiring.rs:260`) — V10 |
+| HTTP middleware | `server.cors_allow_origins` | `CorsLayer` (policy in [api/http](../api/http.md)) + `TraceLayer` | — | as designed: `cors_layer(&server.cors_allow_origins)` + `TraceLayer::new_for_http()` layered on the merged router |
 | `public_origin` | `server.public_origin` | use it verbatim | **required**: startup error when unset and `server.bind` is a wildcard address (`0.0.0.0`/`[::]`) — the fallback `http://{bind}` would be unusable | as designed: `resolve_public_origin` errors on wildcard binds, falls back to `http://{bind}` only for concrete loopback/routable binds |
 
 ### Pinned constants set here
@@ -176,5 +176,3 @@ The recorder's `target_segment_duration` comes from
   invisible to matching until restart.
 - **V9** — Retention uses the first camera's `retention_days` for all
   cameras, default 30 with none configured (`wiring.rs:169-177`).
-- **V10** — No middleware: neither `CorsLayer` nor `TraceLayer` is
-  applied to the router (`wiring.rs:260`).

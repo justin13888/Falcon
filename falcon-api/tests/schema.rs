@@ -32,6 +32,7 @@ async fn make_state() -> (ApiState, Arc<dyn EventBus>) {
         metrics: None,
         enable_playground: false,
         dev_noauth: true,
+        readiness: None,
     };
     (state, bus)
 }
