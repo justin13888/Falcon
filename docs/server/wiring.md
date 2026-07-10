@@ -93,7 +93,7 @@ deviation):
 | Retention | per camera | one sweeper per camera using its own `retention_days` | — | single global sweeper on the **first** camera's setting (`wiring.rs:169-177`) — V9 |
 | Token verifier | `auth.enabled` | `OidcVerifier` | `NoAuthVerifier` | as designed (`wiring.rs:236-244`) |
 | HTTP middleware | `server.cors_allow_origins` | `CorsLayer` (policy in [api/http](../api/http.md)) + `TraceLayer` | — | none (`wiring.rs:260`) — V10 |
-| `public_origin` | `server.public_origin` | use it verbatim | **required**: startup error when unset and `server.bind` is a wildcard address (`0.0.0.0`/`[::]`) — the fallback `http://{bind}` would be unusable | silent fallback to `http://{bind}` (`wiring.rs:222-228`) — V12 |
+| `public_origin` | `server.public_origin` | use it verbatim | **required**: startup error when unset and `server.bind` is a wildcard address (`0.0.0.0`/`[::]`) — the fallback `http://{bind}` would be unusable | as designed: `resolve_public_origin` errors on wildcard binds, falls back to `http://{bind}` only for concrete loopback/routable binds |
 
 ### Pinned constants set here
 
@@ -178,8 +178,3 @@ The recorder's `target_segment_duration` comes from
   cameras, default 30 with none configured (`wiring.rs:169-177`).
 - **V10** — No middleware: neither `CorsLayer` nor `TraceLayer` is
   applied to the router (`wiring.rs:260`).
-- **V12** — `public_origin` silently falls back to `http://{bind}`
-  (`wiring.rs:222-228`); with the default `0.0.0.0:3000` bind this
-  materializes client-facing URLs like `http://0.0.0.0:3000/streams/…`
-  that no client can use. Target: startup error demanding
-  `server.public_origin` when the bind is a wildcard address.

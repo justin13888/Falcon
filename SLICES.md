@@ -114,7 +114,7 @@ independent unless *Depends on* says otherwise.
 - **Verify:** Integration test: ready = 200 with live deps; stop DB (in-memory: drop pool) → 503. CORS preflight from an allowed origin echoes it; disallowed origin gets no ACAO header.
 
 ### S13: `public_origin` startup validation
-- [ ] **Docs:** server/wiring.md V12
+- [x] **Docs:** server/wiring.md V12
 - **Files:** `falcon-server/src/wiring.rs`
 - **Change:** If `server.public_origin` is unset and the bind address is unroutable (`0.0.0.0` / `[::]`), startup fails with an actionable error naming the key; the `http://{bind}` fallback remains only for concrete loopback binds (server/wiring.md Design).
 - **Depends on:** —

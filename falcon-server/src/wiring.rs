@@ -7,7 +7,7 @@ use eyre::Context as _;
 use falcon_api::{ApiState, NoAuthVerifier, OidcVerifier, TokenVerifier, api_router, build_schema};
 use falcon_core::{
     BroadcastEventBus, EventBus, FalconConfig, GracefulShutdown, MetricsHandle, ObservabilityGuard,
-    WallClock, await_with_timeout, spawn_supervised, spawn_supervised_unit,
+    ServerConfig, WallClock, await_with_timeout, spawn_supervised, spawn_supervised_unit,
 };
 use falcon_cv::{
     ConstantDecoder, CosineFaceMatcher, DetectionScheduler, FaceMatcher, SchedulerConfig,
@@ -38,6 +38,40 @@ pub(crate) enum WiringError {
     Storage(#[from] StorageError),
     #[error("failed to initialise database: {0}")]
     Database(#[from] DbError),
+    #[error("{0}")]
+    PublicOrigin(String),
+}
+
+/// Resolve the externally reachable origin used to materialize absolute URLs
+/// (HLS playlist `liveStream` query, share links).
+///
+/// An explicit `server.public_origin` always wins. Otherwise we fall back to
+/// `http://{server.bind}` — but only for concrete loopback/routable binds. A
+/// wildcard bind (`0.0.0.0` / `[::]`) has no client-usable host, so rather than
+/// silently emitting `http://0.0.0.0:3000/…` URLs that no client can reach, we
+/// fail startup with an actionable error naming `server.public_origin`
+/// ([server/wiring](../../docs/server/wiring.md) Design).
+fn resolve_public_origin(server: &ServerConfig) -> Result<Url, WiringError> {
+    if let Some(origin) = &server.public_origin {
+        return Ok(origin.clone());
+    }
+    if let Ok(addr) = server.bind.parse::<std::net::SocketAddr>()
+        && addr.ip().is_unspecified()
+    {
+        return Err(WiringError::PublicOrigin(format!(
+            "server.public_origin is unset and server.bind = `{}` is a wildcard address \
+             (0.0.0.0 / [::]); the http://{{bind}} fallback would be unusable by clients. \
+             Set server.public_origin to the externally reachable origin.",
+            server.bind
+        )));
+    }
+    Url::parse(&format!("http://{}", server.bind)).map_err(|e| {
+        WiringError::PublicOrigin(format!(
+            "server.public_origin is unset and the fallback `http://{}` is not a valid URL: {e}. \
+             Set server.public_origin explicitly.",
+            server.bind
+        ))
+    })
 }
 
 /// Run the `serve` command end-to-end against `config`. Returns when the
@@ -239,13 +273,7 @@ pub(crate) async fn run_server(
     });
 
     // GraphQL + HLS + health + metrics router.
-    let public_origin = config.server.public_origin.clone().unwrap_or_else(|| {
-        Url::parse(&format!("http://{}", config.server.bind))
-            .or_else(|_| Url::parse("http://localhost"))
-            // SAFETY: "http://localhost" is a hardcoded valid URL; this branch
-            // is unreachable.
-            .unwrap_or_else(|_| Url::parse("http://0.0.0.0").unwrap_or_else(|_| unreachable!()))
-    });
+    let public_origin = resolve_public_origin(&config.server)?;
     let gctx = falcon_api::GraphQLContext {
         repositories: repos,
         event_bus: event_bus.clone(),
@@ -407,6 +435,49 @@ mod tests {
         // honest error must not pretend a config file was read.
         assert!(!msg.contains("storage.primary"), "{msg}");
         assert!(!msg.contains("read configuration file"), "{msg}");
+    }
+
+    fn server_config(bind: &str, public_origin: Option<&str>) -> ServerConfig {
+        ServerConfig {
+            bind: bind.to_string(),
+            public_origin: public_origin.map(|s| Url::parse(s).expect("valid test URL")),
+            ..ServerConfig::default()
+        }
+    }
+
+    #[test]
+    fn wildcard_bind_without_public_origin_errors_naming_the_key() {
+        // Default bind is the wildcard `0.0.0.0:3000`; with no public_origin the
+        // http://{bind} fallback is unusable, so startup must refuse with a
+        // message naming `server.public_origin`.
+        let cfg = server_config("0.0.0.0:3000", None);
+        let err = resolve_public_origin(&cfg).expect_err("wildcard bind must error");
+        assert!(matches!(err, WiringError::PublicOrigin(_)));
+        let msg = err.to_string();
+        assert!(msg.contains("server.public_origin"), "{msg}");
+        assert!(msg.contains("0.0.0.0:3000"), "{msg}");
+    }
+
+    #[test]
+    fn ipv6_wildcard_bind_without_public_origin_errors() {
+        let cfg = server_config("[::]:3000", None);
+        let err = resolve_public_origin(&cfg).expect_err("ipv6 wildcard bind must error");
+        assert!(matches!(err, WiringError::PublicOrigin(_)));
+        assert!(err.to_string().contains("server.public_origin"), "{err}");
+    }
+
+    #[test]
+    fn loopback_bind_without_public_origin_falls_back_to_http_bind() {
+        let cfg = server_config("127.0.0.1:3000", None);
+        let origin = resolve_public_origin(&cfg).expect("loopback fallback must succeed");
+        assert_eq!(origin.as_str(), "http://127.0.0.1:3000/");
+    }
+
+    #[test]
+    fn explicit_public_origin_always_wins_even_for_wildcard_bind() {
+        let cfg = server_config("0.0.0.0:3000", Some("https://falcon.example.com"));
+        let origin = resolve_public_origin(&cfg).expect("explicit origin must win");
+        assert_eq!(origin.as_str(), "https://falcon.example.com/");
     }
 
     #[test]
