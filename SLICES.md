@@ -234,7 +234,7 @@ independent unless *Depends on* says otherwise.
 - **Verify:** `docker build` succeeds; compose stack boots; obtaining a dex token via the documented flow authenticates a GraphQL request.
 
 ### S29: README and pointer docs
-- [ ] **Docs:** — (housekeeping mandated by docs/README.md; no V entries)
+- [x] **Docs:** — (housekeeping mandated by docs/README.md; no V entries)
 - **Files:** `README.md`, `falcon-api/README.md`, `falcon-stream/README.md`
 - **Change:** Trim the root README to overview + quickstart + a pointer into `docs/`; delete its hand-maintained feature matrix and architecture details now owned by `docs/architecture.md`. Replace the two crate READMEs' duplicated design content (including `falcon-api`'s driftable hand-written SDL sketch) with short pointers to the owning docs.
 - **Depends on:** — (best done last, after Phase 1–3 change what's true)
