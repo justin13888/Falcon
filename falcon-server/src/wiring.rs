@@ -9,8 +9,9 @@ use falcon_api::{
     readiness_probe,
 };
 use falcon_core::{
-    BroadcastEventBus, EventBus, FalconConfig, GracefulShutdown, MetricsHandle, ObservabilityGuard,
-    ServerConfig, WallClock, await_with_timeout, spawn_supervised, spawn_supervised_unit,
+    BroadcastEventBus, CameraConfig, EventBus, FalconConfig, GracefulShutdown, MetricsHandle,
+    ObservabilityGuard, ServerConfig, WallClock, await_with_timeout, spawn_supervised,
+    spawn_supervised_unit,
 };
 use falcon_cv::{
     ConstantDecoder, CosineFaceMatcher, DetectionScheduler, FaceMatcher, SchedulerConfig,
@@ -24,7 +25,8 @@ use falcon_storage::{
 use falcon_stream::{
     AlwaysRecord, CameraIngest, CameraRetention, CameraSupervisor, ConcatSegmentMuxer,
     HlsAssembler, HlsRegistry, KeyframeBroadcaster, MotionGate, PayloadDeltaGate, Recorder,
-    RecorderConfig, RetentionConfig, RetentionSweeper, SupervisorConfig, SyntheticCameraIngest,
+    RecorderConfig, RetentionConfig, RetentionSweeper, RetinaCameraIngest, SupervisorConfig,
+    SyntheticCameraIngest,
 };
 use futures::StreamExt as _;
 use tower_http::trace::TraceLayer;
@@ -102,6 +104,41 @@ fn select_motion_gate(motion_gating: bool) -> Arc<dyn MotionGate> {
         Arc::new(PayloadDeltaGate::new(MOTION_GATE_DELTA_BYTES))
     } else {
         Arc::new(AlwaysRecord)
+    }
+}
+
+/// Which ingest implementation a camera's URL selects
+/// ([server/wiring](../../docs/server/wiring.md) matrix). Pure so the scheme
+/// dispatch is unit-testable without opening any connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IngestKind {
+    /// Production RTSP ingest (`rtsp://`).
+    Retina,
+    /// Synthetic dev/test ingest (any non-`rtsp` scheme).
+    Synthetic,
+}
+
+fn select_ingest_kind(url: &Url) -> IngestKind {
+    if url.scheme() == "rtsp" {
+        IngestKind::Retina
+    } else {
+        IngestKind::Synthetic
+    }
+}
+
+/// Build the camera's ingest per the selection matrix. `rtsp://` cameras get the
+/// production `RetinaCameraIngest`; every other scheme (http/https dev/test
+/// configs) gets the `SyntheticCameraIngest` with the pinned cadence.
+fn build_camera_ingest(cam_cfg: &CameraConfig) -> Arc<dyn CameraIngest> {
+    match select_ingest_kind(&cam_cfg.url) {
+        IngestKind::Retina => Arc::new(RetinaCameraIngest::new(cam_cfg.id, cam_cfg)),
+        IngestKind::Synthetic => Arc::new(
+            SyntheticCameraIngest::new(cam_cfg.id)
+                .with_keyframe_every(30)
+                .with_frame_interval(std::time::Duration::from_millis(
+                    (cam_cfg.segment_duration_seconds * 1000.0 / 30.0) as u64,
+                )),
+        ),
     }
 }
 
@@ -211,15 +248,10 @@ pub(crate) async fn run_server(
         });
         camera_handles.push(bus_handle);
 
-        // Ingest source: synthetic for MVP. Real RTSP via retina is wired in
-        // Phase 9 by swapping the factory here.
-        let ingest: Arc<dyn CameraIngest> = Arc::new(
-            SyntheticCameraIngest::new(cam_cfg.id)
-                .with_keyframe_every(30)
-                .with_frame_interval(std::time::Duration::from_millis(
-                    (cam_cfg.segment_duration_seconds * 1000.0 / 30.0) as u64,
-                )),
-        );
+        // Ingest source selected by URL scheme ([server/wiring] matrix):
+        // `rtsp://` -> production `RetinaCameraIngest`; any other scheme
+        // (http/https dev/test configs) -> `SyntheticCameraIngest`.
+        let ingest = build_camera_ingest(cam_cfg);
 
         let muxer = Arc::new(ConcatSegmentMuxer);
         let motion = select_motion_gate(cam_cfg.motion_gating);
@@ -572,6 +604,23 @@ mod tests {
     fn motion_gating_off_selects_always_record() {
         // `false` selects the neutral gate, so recording is unconditional.
         assert_eq!(select_motion_gate(false).name(), "always_record");
+    }
+
+    #[test]
+    fn rtsp_scheme_selects_retina_ingest() {
+        // `cameras.*.url` with an `rtsp://` scheme selects the production ingest
+        // ([server/wiring] matrix, Camera ingest row).
+        let url = Url::parse("rtsp://cam.example/stream").unwrap();
+        assert_eq!(select_ingest_kind(&url), IngestKind::Retina);
+    }
+
+    #[test]
+    fn non_rtsp_schemes_select_synthetic_ingest() {
+        // http/https dev/test configs fall back to the synthetic generator.
+        for u in ["http://cam.example/mjpeg", "https://cam.example/mjpeg"] {
+            let url = Url::parse(u).unwrap();
+            assert_eq!(select_ingest_kind(&url), IngestKind::Synthetic, "{u}");
+        }
     }
 
     #[test]

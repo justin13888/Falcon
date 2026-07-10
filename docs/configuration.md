@@ -182,9 +182,10 @@ Cross-field rules live in `validate_camera_config`
 (`falcon-core/src/config.rs:422-435`). Per-camera validation errors carry the
 offending camera key in an owned error message under the static `cameras`
 field — no `Box::leak` of a fabricated `&'static str`. `url`, `username`,
-`password_env`, and `transport` are consumed by the RTSP ingest path, which
-is not yet shipped ([architecture](architecture.md) V2); they are pending,
-not dead.
+`password_env`, and `transport` are consumed by `RetinaCameraIngest` on the
+`rtsp://` ingest path ([stream/ingest](stream/ingest.md)): the URL and
+transport drive the retina session, and the password is read at `start` from
+the env var named by `password_env`.
 
 ## Decisions
 

@@ -160,7 +160,7 @@ independent unless *Depends on* says otherwise.
 ## Phase 3 — Production capability
 
 ### S19: RTSP ingest (`RetinaCameraIngest`)
-- [ ] **Docs:** stream/ingest.md V1, V2; server/wiring.md V2
+- [x] **Docs:** stream/ingest.md V1, V2; server/wiring.md V2
 - **Files:** `falcon-stream/src/ingest.rs` (or new `ingest/retina.rs`), `falcon-server/src/wiring.rs`
 - **Change:** Implement `RetinaCameraIngest` per stream/ingest.md Design: `retina` session with credentials from `username`/`password_env`, transport per `cameras.*.transport`, demux to Annex-B access units, `is_keyframe` from NAL type via `h264-reader`, parameter sets into `StreamParameters`. No internal reconnection (supervisor loops). Wiring dispatches on URL scheme: `rtsp://` → retina; the synthetic ingest remains selectable for dev/test configs (scheme or explicit flag per the doc).
 - **Depends on:** —

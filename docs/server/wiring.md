@@ -83,7 +83,7 @@ deviation):
 
 | Integration point | Config condition | Production impl | Fallback impl | Today |
 |---|---|---|---|---|
-| Camera ingest | `cameras.*.url` scheme `rtsp` | `RetinaCameraIngest` | `SyntheticCameraIngest` (non-rtsp/test configs) | synthetic unconditional (`wiring.rs:117-123`) — V2 |
+| Camera ingest | `cameras.*.url` scheme `rtsp` | `RetinaCameraIngest` | `SyntheticCameraIngest` (non-rtsp/test configs) | as designed: `build_camera_ingest` dispatches on URL scheme — `rtsp://` selects `RetinaCameraIngest`, any other scheme the synthetic ingest |
 | Segment muxer | always | `Mp4SegmentMuxer` (fMP4) | — | `ConcatSegmentMuxer` (`wiring.rs:125`) — V3 |
 | Keyframe tee | always | `tee_keyframes` wrapping each camera's frame stream, feeding the `KeyframeBroadcaster` | — | broadcaster created but never fed (`wiring.rs:88`, `wiring.rs:278-281`) — V1 |
 | Motion gate | `cameras.*.motion_gating` | `PayloadDeltaGate` when `true` | `AlwaysRecord` when `false` | as designed: `select_motion_gate(cam_cfg.motion_gating)` |
@@ -157,9 +157,6 @@ The recorder's `target_segment_duration` comes from
   (`falcon-server/src/wiring.rs:88`, `wiring.rs:278-281`), so the
   `DetectionScheduler` receives zero keyframes and the entire analysis
   path is dead end-to-end ([architecture](../architecture.md) V1).
-- **V2** — Ingest is `SyntheticCameraIngest` unconditionally
-  (`wiring.rs:117-123`); no `RetinaCameraIngest` exists yet (the `retina`
-  dependency is declared, `falcon-stream/Cargo.toml:35`).
 - **V3** — Muxer is the byte-concatenation placeholder
   `ConcatSegmentMuxer` (`wiring.rs:125`); no `Mp4SegmentMuxer` exists
   ([stream/recording](../stream/recording.md)).

@@ -63,9 +63,10 @@ implementation never retries internally; it fails or ends its stream and
 the supervisor loops. A `mockall` mock (`MockCameraIngest`) is generated
 under the `mocks` feature (`ingest.rs:31`).
 
-### `RetinaCameraIngest` — RTSP ingest (target)
+### `RetinaCameraIngest` — RTSP ingest
 
-The production ingest for `rtsp://` cameras, built on the `retina` crate
+The production ingest for `rtsp://` cameras
+(`falcon-stream/src/ingest.rs`), built on the `retina` crate
 (declared at `falcon-stream/Cargo.toml:35`, workspace pin `retina = "0.4"`
 at root `Cargo.toml:77`).
 
@@ -179,14 +180,4 @@ All of `falcon-stream` shares one error enum
 
 ## Current deviations
 
-- **V1** — `RetinaCameraIngest` does not exist. `retina` and `h264-reader`
-  are declared but entirely unused dependencies
-  (`falcon-stream/Cargo.toml:35-36`); the only RTSP trace in code is the
-  `StreamError::Rtsp` variant (`falcon-stream/src/error.rs:29-30`).
-  `CameraConfig.username`/`password_env`/`transport` are validated
-  (`falcon-core/src/config.rs:422-434`) but never consumed.
-- **V2** — `SyntheticCameraIngest` is hardwired as the production ingest
-  for every configured camera regardless of URL scheme
-  (`falcon-server/src/wiring.rs:115-123`), with `keyframe_every = 30` and a
-  frame interval derived from `segment_duration_seconds / 30`. See
-  [../server/wiring.md](../server/wiring.md).
+None.
