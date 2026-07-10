@@ -40,7 +40,7 @@ independent unless *Depends on* says otherwise.
 - **Verify:** `cargo test -p falcon-db -p falcon-stream`; round-trip test for all five variants.
 
 ### S3: Storage backend `list` ordering + dead branch
-- [ ] **Docs:** storage/backends.md V1, V2; storage/interface.md V1
+- [x] **Docs:** storage/backends.md V1, V2; storage/interface.md V1
 - **Files:** `falcon-storage/src/backend.rs`, `falcon-storage/src/storage.rs`
 - **Change:** `OpendalStorage::list` collects all matching entries, sorts by key, **then** truncates to `limit` (drain-then-sort-then-truncate, storage/backends.md Design) so `after`-pagination is globally consistent. Collapse the identical-arms `NotFound` branch in `map_err`. Add the ascending-order guarantee to the `Storage::list` doc comment so trait doc matches the contract in storage/interface.md.
 - **Depends on:** —

@@ -122,13 +122,9 @@ impl OpendalStorage {
     }
 
     fn map_err(&self, err: opendal::Error) -> StorageError {
-        if err.kind() == opendal::ErrorKind::NotFound {
-            // Backends shouldn't be asked to format a key here; callers add it.
-            return StorageError::Backend {
-                backend: self.name.clone(),
-                source: BackendError::OpenDal(err),
-            };
-        }
+        // Callers that need `NotFound` semantics (`get`, `head`) match on the
+        // opendal error kind themselves before delegating here, so every error
+        // reaching this helper is a generic backend failure.
         StorageError::Backend {
             backend: self.name.clone(),
             source: BackendError::OpenDal(err),
@@ -257,11 +253,14 @@ impl Storage for OpendalStorage {
                 }),
                 content_type: meta.content_type().map(str::to_string),
             });
-            if out.len() >= limit {
-                break;
-            }
         }
+        // Drain-then-sort-then-truncate: the lister is drained completely
+        // above (opendal does not guarantee a cross-service entry order, e.g.
+        // the fs lister yields directory-iteration order), so we must sort the
+        // full survivor set before truncating to `limit`. Truncating first
+        // would return an arbitrary subset, breaking cross-page ordering.
         out.sort_by(|a, b| a.key.cmp(&b.key));
+        out.truncate(limit);
         Ok(out)
     }
 }
@@ -308,5 +307,78 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let s = OpendalStorage::filesystem(tmp.path()).unwrap();
         round_trip(&s).await;
+    }
+
+    /// Insert keys in non-lexicographic order, then page through the listing
+    /// with a small `limit`. The concatenation of pages (each paged by the
+    /// last returned key) must be the globally sorted, gap-free walk of all
+    /// keys — proving drain-then-sort-then-truncate keeps cross-page ordering
+    /// correct even when the backend's native lister order is not sorted.
+    async fn paginated_walk_is_globally_sorted(storage: &dyn Storage) {
+        // 9 keys under a common prefix, inserted in a deliberately jumbled
+        // (non-lexicographic) order.
+        let insert_order = [
+            "walk/seg-00000005.m4s",
+            "walk/seg-00000001.m4s",
+            "walk/seg-00000008.m4s",
+            "walk/seg-00000000.m4s",
+            "walk/seg-00000003.m4s",
+            "walk/seg-00000007.m4s",
+            "walk/seg-00000002.m4s",
+            "walk/seg-00000006.m4s",
+            "walk/seg-00000004.m4s",
+        ];
+        for k in insert_order {
+            let key = StorageKey::new(k).unwrap();
+            storage
+                .put(&key, Bytes::from_static(b"x"), ContentType::octet_stream())
+                .await
+                .unwrap();
+        }
+
+        let mut sorted = insert_order.to_vec();
+        sorted.sort_unstable();
+
+        // Page with limit=3 → exactly 3 pages of 3 for 9 keys.
+        let limit = 3;
+        let mut after: Option<String> = None;
+        let mut walked: Vec<String> = Vec::new();
+        let mut pages = 0;
+        loop {
+            let page = storage
+                .list("walk/".to_string(), after.clone(), limit)
+                .await
+                .unwrap();
+            if page.is_empty() {
+                break;
+            }
+            pages += 1;
+            assert!(page.len() <= limit, "page exceeded limit: {}", page.len());
+            // Each page is itself ascending.
+            for w in page.windows(2) {
+                assert!(w[0].key < w[1].key, "page not ascending");
+            }
+            after = Some(page.last().unwrap().key.as_str().to_string());
+            for m in page {
+                walked.push(m.key.into_string());
+            }
+        }
+
+        assert_eq!(pages, 3, "expected 3 pages of 3 keys each");
+        // Globally sorted and gap-free: the walk equals the fully sorted set.
+        assert_eq!(walked, sorted, "paginated walk was not globally sorted");
+    }
+
+    #[tokio::test]
+    async fn memory_paginated_walk_is_globally_sorted() {
+        let s = OpendalStorage::memory().unwrap();
+        paginated_walk_is_globally_sorted(&s).await;
+    }
+
+    #[tokio::test]
+    async fn filesystem_paginated_walk_is_globally_sorted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = OpendalStorage::filesystem(tmp.path()).unwrap();
+        paginated_walk_is_globally_sorted(&s).await;
     }
 }

@@ -159,7 +159,11 @@ pub trait Storage: Send + Sync + 'static {
     async fn head(&self, key: &StorageKey) -> Result<Option<ObjectMetadata>, StorageError>;
 
     /// List objects under `prefix`, paginated by `after` (return values
-    /// strictly greater than `after`). Returns up to `limit` entries.
+    /// strictly greater than `after`). Results are **sorted ascending by key**
+    /// (byte-lexicographic [`StorageKey`] order) and capped at `limit` entries.
+    /// Because the ordering is total and stable, paging by passing the last
+    /// returned key as the next call's `after` never overlaps or skips a key
+    /// that existed for the whole traversal.
     async fn list(
         &self,
         prefix: String,

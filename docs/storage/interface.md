@@ -157,7 +157,4 @@ cameras/{camera_id}/segments/recording-{recording_id}/seg-{sequence:08}.m4s
 
 ## Current deviations
 
-- **V1** — The `list` doc comment states the after-exclusive rule but not
-  the ascending-order guarantee (`falcon-storage/src/storage.rs:162-168`),
-  and the opendal implementation does not uphold global ordering across
-  pages — see [backends.md](backends.md) V1, which owns the fix.
+None.

@@ -74,7 +74,7 @@ native order. Target algorithm:
 
 Draining before truncating is what makes cross-page ordering correct; the
 cost is bounded because callers always list narrow prefixes (a single
-recording directory). See V1 for how today's code differs.
+recording directory).
 
 ## Decisions
 
@@ -112,16 +112,4 @@ recording directory). See V1 for how today's code differs.
 
 ## Current deviations
 
-- **V1** — `list` sorts only the collected page **after** the limit-break:
-  the loop breaks as soon as `out.len() >= limit`
-  (`falcon-storage/src/backend.rs:260-262`) and sorts afterwards
-  (`backend.rs:264`), so the page contains the first `limit` entries in
-  opendal's native order, sorted among themselves. When native order is not
-  lexicographic (fs), cross-page traversal can skip or repeat keys. Target:
-  drain-then-sort-then-truncate per Design/D5.
-- **V2** — `map_err` has an identical-arms `NotFound` branch: both the
-  `NotFound` arm and the fall-through build the same
-  `StorageError::Backend` value (`falcon-storage/src/backend.rs:124-136`).
-  Dead code; collapse to the single unconditional arm (the callers that need
-  NotFound semantics — `get`, `head` — already match on the error kind
-  themselves before calling `map_err`).
+None.
