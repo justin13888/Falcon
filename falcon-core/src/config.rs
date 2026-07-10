@@ -65,16 +65,39 @@ impl FalconConfig {
         figment = figment.merge(Env::prefixed("FALCON_").split("__"));
         let cfg: FalconConfig = figment.extract()?;
         cfg.validate()?;
+        // Validate the encryption section: `enabled = true` requires a
+        // reachable key vault (non-empty env var / key file). `?` converts the
+        // returned `ValidationErrors` into `ConfigError::Validation`.
+        cfg.storage.encryption.check()?;
+        // Load-time auth rule: `auth.enabled = true` cannot start without an
+        // issuer and audience — otherwise the failure surfaces much later in
+        // `OidcVerifier::from_config`. Fail here with a message naming the exact
+        // keys and the escape hatch.
+        if cfg.auth.enabled && (cfg.auth.issuer.is_none() || cfg.auth.audience.is_none()) {
+            let mut wrapped = ValidationErrors::new();
+            wrapped.add(
+                "auth",
+                ValidationError::new("auth_incomplete").with_message(
+                    "auth.enabled = true requires auth.issuer and auth.audience to be set; \
+                     set both, or set auth.enabled = false (with the dev-noauth feature) to \
+                     skip JWT verification"
+                        .into(),
+                ),
+            );
+            return Err(ConfigError::Validation(wrapped));
+        }
         // `#[validate(nested)]` doesn't descend into BTreeMap values, so we
         // run per-camera validation explicitly. We surface the first failure
-        // with the offending camera key for an actionable error message.
+        // with the offending camera key for an actionable error message. The
+        // key rides in the error message (owned) so we avoid leaking a
+        // `&'static str` field name.
         for (key, camera) in &cfg.cameras {
             if let Err(errors) = camera.validate() {
-                let mut wrapped = validator::ValidationErrors::new();
-                let leaked: &'static str = Box::leak(format!("cameras.{key}").into_boxed_str());
+                let mut wrapped = ValidationErrors::new();
                 wrapped.add(
-                    leaked,
-                    ValidationError::new("camera_invalid").with_message(errors.to_string().into()),
+                    "cameras",
+                    ValidationError::new("camera_invalid")
+                        .with_message(format!("cameras.{key}: {errors}").into()),
                 );
                 return Err(ConfigError::Validation(wrapped));
             }
@@ -217,25 +240,57 @@ pub struct EncryptionConfig {
 
 impl EncryptionConfig {
     /// Validate the encryption configuration. When `enabled` is set the
-    /// `key_vault` must be reachable; we only check the configuration shape
-    /// here, not whether the key actually exists.
+    /// `key_vault` must be reachable: the reference itself must be non-empty
+    /// (an env var name / a file path) *and* the material it points at must be
+    /// present and non-empty. We do not check that the key decodes to 32 bytes
+    /// here — that happens when the cipher is constructed.
     pub fn check(&self) -> Result<(), ValidationErrors> {
         let mut errors = ValidationErrors::new();
         if self.enabled {
             match &self.key_vault {
-                KeyVaultConfig::Env { var } if var.is_empty() => {
-                    errors.add(
-                        "key_vault.var",
-                        ValidationError::new("env var name must be set"),
-                    );
+                KeyVaultConfig::Env { var } => {
+                    if var.is_empty() {
+                        errors.add(
+                            "key_vault.var",
+                            ValidationError::new("env var name must be set"),
+                        );
+                    } else if std::env::var(var)
+                        .map(|v| v.trim().is_empty())
+                        .unwrap_or(true)
+                    {
+                        errors.add(
+                            "key_vault.var",
+                            ValidationError::new("env_var_empty").with_message(
+                                format!(
+                                    "encryption is enabled but env var {var:?} is unset or empty"
+                                )
+                                .into(),
+                            ),
+                        );
+                    }
                 }
-                KeyVaultConfig::File { path } if path.as_os_str().is_empty() => {
-                    errors.add(
-                        "key_vault.path",
-                        ValidationError::new("key file path must be set"),
-                    );
+                KeyVaultConfig::File { path } => {
+                    if path.as_os_str().is_empty() {
+                        errors.add(
+                            "key_vault.path",
+                            ValidationError::new("key file path must be set"),
+                        );
+                    } else if std::fs::metadata(path)
+                        .map(|m| m.len() == 0)
+                        .unwrap_or(true)
+                    {
+                        errors.add(
+                            "key_vault.path",
+                            ValidationError::new("key_file_empty").with_message(
+                                format!(
+                                    "encryption is enabled but key file {} is missing or empty",
+                                    path.display()
+                                )
+                                .into(),
+                            ),
+                        );
+                    }
                 }
-                _ => {}
             }
         }
         if errors.errors().is_empty() {
@@ -363,9 +418,6 @@ pub struct AuthConfig {
     pub issuer: Option<Url>,
     /// Expected `aud` claim.
     pub audience: Option<String>,
-    /// The OIDC client ID, used for token validation and for the future
-    /// admin-only management UI.
-    pub client_id: Option<String>,
     /// How long to cache the JWKS document before refetching.
     #[serde(with = "humantime_serde_compat")]
     pub jwks_cache_ttl: Duration,
@@ -380,7 +432,6 @@ impl Default for AuthConfig {
             enabled: true,
             issuer: None,
             audience: None,
-            client_id: None,
             jwks_cache_ttl: Duration::from_secs(600),
             clock_skew: Duration::from_secs(30),
         }
@@ -544,12 +595,23 @@ mod tests {
     #[test]
     fn toml_round_trip_with_camera() {
         Jail::expect_with(|jail| {
+            // Encryption is enabled below, so the referenced key must be
+            // present. The var name is deliberately *not* `FALCON_`-prefixed:
+            // figment's `Env::prefixed("FALCON_")` provider would otherwise try
+            // to parse it as a config key and trip `deny_unknown_fields`.
+            jail.set_env(
+                "TEST_MASTER_KEY",
+                "dGVzdC1tYXN0ZXIta2V5LTMyLWJ5dGVzLXBhZA==",
+            );
             jail.create_file(
                 "config.toml",
                 r#"
                     [server]
                     bind = "127.0.0.1:8081"
                     enable_playground = false
+
+                    [auth]
+                    enabled = false
 
                     [storage.primary]
                     kind = "filesystem"
@@ -562,7 +624,7 @@ mod tests {
                     enabled = true
                     [storage.encryption.key_vault]
                     source = "env"
-                    var = "FALCON_MASTER_KEY"
+                    var = "TEST_MASTER_KEY"
 
                     [cameras.front_door]
                     id = "0192f7b8-7c80-7000-8000-000000000001"
@@ -597,6 +659,9 @@ mod tests {
                 r#"
                     [server]
                     bind = "127.0.0.1:8081"
+
+                    [auth]
+                    enabled = false
                 "#,
             )?;
             jail.set_env("FALCON_SERVER__BIND", "0.0.0.0:9090");
@@ -612,6 +677,9 @@ mod tests {
             jail.create_file(
                 "config.toml",
                 r#"
+                    [auth]
+                    enabled = false
+
                     [cameras.bad]
                     id = "0192f7b8-7c80-7000-8000-000000000002"
                     name = "x"
@@ -634,6 +702,84 @@ mod tests {
         Jail::expect_with(|_| {
             let err = FalconConfig::load(Some(Path::new("/nope/does-not-exist.toml"))).unwrap_err();
             assert!(matches!(err, ConfigError::Read { .. }));
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn encryption_enabled_with_missing_key_errors_at_load() {
+        Jail::expect_with(|jail| {
+            // Encryption enabled, but the referenced env var is never set, so
+            // the key is missing and `load` must reject the config. The var
+            // name avoids the `FALCON_` prefix so figment's env provider does
+            // not treat it as a config key.
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [auth]
+                    enabled = false
+
+                    [storage.encryption]
+                    enabled = true
+                    [storage.encryption.key_vault]
+                    source = "env"
+                    var = "TEST_MASTER_KEY_ABSENT"
+                "#,
+            )?;
+            let err = FalconConfig::load(Some(Path::new("config.toml"))).unwrap_err();
+            assert!(
+                matches!(err, ConfigError::Validation(_)),
+                "expected validation error, got {err:?}"
+            );
+            let msg = err.to_string();
+            assert!(
+                msg.contains("TEST_MASTER_KEY_ABSENT"),
+                "message should name the missing env var, got: {msg}"
+            );
+
+            // Setting the env var to an empty value is still rejected.
+            jail.set_env("TEST_MASTER_KEY_ABSENT", "");
+            let err = FalconConfig::load(Some(Path::new("config.toml"))).unwrap_err();
+            assert!(
+                matches!(err, ConfigError::Validation(_)),
+                "empty env var must error, got {err:?}"
+            );
+
+            // A non-empty value loads cleanly.
+            jail.set_env("TEST_MASTER_KEY_ABSENT", "not-empty");
+            let cfg = FalconConfig::load(Some(Path::new("config.toml"))).unwrap();
+            assert!(cfg.storage.encryption.enabled);
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn auth_enabled_without_issuer_errors_at_load() {
+        Jail::expect_with(|jail| {
+            // `auth.enabled` defaults to true with no issuer/audience; a
+            // from-defaults start must fail at load with an actionable message.
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [auth]
+                    enabled = true
+                    audience = "falcon"
+                "#,
+            )?;
+            let err = FalconConfig::load(Some(Path::new("config.toml"))).unwrap_err();
+            assert!(
+                matches!(err, ConfigError::Validation(_)),
+                "expected validation error, got {err:?}"
+            );
+            let msg = err.to_string();
+            assert!(
+                msg.contains(
+                    "auth.enabled = true requires auth.issuer and auth.audience to be set; \
+                     set both, or set auth.enabled = false (with the dev-noauth feature) to \
+                     skip JWT verification"
+                ),
+                "auth error must name both keys and the escape hatch, got: {msg}"
+            );
             Ok(())
         });
     }

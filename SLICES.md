@@ -75,7 +75,7 @@ independent unless *Depends on* says otherwise.
 - **Verify:** Unit test: `set_state` on a random `CameraId` returns `NotFound`.
 
 ### S8: Config load hardening
-- [ ] **Docs:** configuration.md V2, V3, V4
+- [x] **Docs:** configuration.md V2, V3, V4
 - **Files:** `falcon-core/src/config.rs`
 - **Change:** `FalconConfig::load` invokes `EncryptionConfig::check()` (and extend it to verify the env var / file is non-empty when `enabled`). Replace the `Box::leak` in per-camera validation with an owned-string error path. Add a load-time rule: `auth.enabled = true` requires `issuer` and `audience`, failing with an actionable message naming the exact keys (configuration.md Design).
 - **Depends on:** —

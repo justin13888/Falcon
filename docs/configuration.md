@@ -32,7 +32,8 @@ After extraction, `load` runs `validator::Validate` on the tree, then
 explicitly validates each `cameras.*` entry (because `#[validate(nested)]`
 does not descend into map values), surfacing the first failure with the
 offending camera key (`falcon-core/src/config.rs:67-81`). `load` also
-validates the encryption section via `EncryptionConfig::check()` — see V2.
+validates the encryption section via `EncryptionConfig::check()` and enforces
+the `auth.enabled ⇒ issuer + audience` rule below.
 `cargo run -- config validate` exercises exactly this path
 (`falcon-server/src/main.rs:51`).
 
@@ -103,8 +104,11 @@ Backend tables are internally tagged with `kind`
 | `env` | `var` — env var holding the base64 32-byte master key | `var = "FALCON_MASTER_KEY"` (`falcon-core/src/config.rs:258-264`) |
 | `file` | `path` — file of exactly 32 key bytes | |
 
-`EncryptionConfig::check()` (`falcon-core/src/config.rs:222-246`) rejects
-`enabled = true` with an empty `key_vault.var` / `key_vault.path`.
+`EncryptionConfig::check()` rejects `enabled = true` unless the key vault is
+reachable: the reference itself (`key_vault.var` / `key_vault.path`) must be
+non-empty **and** the material it points at — the value of the named env var,
+or the contents of the key file — must be present and non-empty.
+`FalconConfig::load` invokes it (it does not merely define it).
 
 ### `[database]` (`falcon-core/src/config.rs:266-287`)
 
@@ -144,14 +148,14 @@ Backend tables are internally tagged with `kind`
 | `enabled` | `true` | `false` skips JWT verification; refused unless the `dev-noauth` feature is compiled in (`falcon-server/src/wiring.rs:245-251`) |
 | `issuer` | unset | OIDC issuer URL (`iss` claim + discovery) |
 | `audience` | unset | expected `aud` claim |
-| `client_id` | unset | OIDC client ID (reserved for the admin UI) |
 | `jwks_cache_ttl` | `600s` | JWKS document cache TTL |
 | `clock_skew` | `30s` | leeway for `iat`/`exp` validation |
 
 **Rule: `enabled = true` requires `issuer` and `audience`.** Validation
 enforces this at load time with an error naming the missing keys — a
-from-defaults start must fail with a message that says exactly what to set
-(see V4). The example config ships `enabled = false`
+from-defaults start fails with a message that says exactly what to set and
+names the `auth.enabled = false` + `dev-noauth` escape hatch. The example
+config ships `enabled = false`
 (`deploy/falcon.example.toml:48`).
 
 ### `[cameras.<label>]` (`falcon-core/src/config.rs:390-435`)
@@ -175,8 +179,9 @@ label, the embedded `id` is the UUID used in the database
 | `face_enabled` | required | — | run face recognition on this camera |
 
 Cross-field rules live in `validate_camera_config`
-(`falcon-core/src/config.rs:422-435`). Per-camera validation errors use
-owned field names — no `Box::leak` (see V3). `url`, `username`,
+(`falcon-core/src/config.rs:422-435`). Per-camera validation errors carry the
+offending camera key in an owned error message under the static `cameras`
+field — no `Box::leak` of a fabricated `&'static str`. `url`, `username`,
 `password_env`, and `transport` are consumed by the RTSP ingest path, which
 is not yet shipped ([architecture](architecture.md) V2); they are pending,
 not dead.
@@ -226,30 +231,9 @@ not dead.
   wiring unconditionally builds a stub detector and never reads them,
   `falcon-server/src/wiring.rs:65`, `falcon-server/src/wiring.rs:189-195`),
   `face.detector_confidence` and the face model path/sha keys (stub face
-  pipeline, `falcon-server/src/wiring.rs:66-75`), `auth.client_id`
-  (`falcon-api/src/auth.rs` reads only issuer/audience/TTL/skew),
+  pipeline, `falcon-server/src/wiring.rs:66-75`),
   `cameras.*.motion_gating` (wiring always installs `AlwaysRecord`,
   `falcon-server/src/wiring.rs:126`), and `cameras.*.detection_enabled` /
   `cameras.*.face_enabled` (wiring only reads the global `face.enabled`,
   `falcon-server/src/wiring.rs:66`, `falcon-server/src/wiring.rs:193`).
   Target: each key is wired to its consumer or deleted.
-- **V2** — `EncryptionConfig::check()` exists
-  (`falcon-core/src/config.rs:222`) but `FalconConfig::load` never calls it
-  (`falcon-core/src/config.rs:52-83`): `enabled = true` with an empty vault
-  reference passes validation and fails later at runtime. Target: `load()`
-  invokes it.
-- **V3** — The per-camera validation error path leaks memory:
-  `Box::leak(format!("cameras.{key}")…)` fabricates the `&'static str`
-  field name that `validator::ValidationErrors::add` requires
-  (`falcon-core/src/config.rs:74`). Harmless in practice (validation
-  failures abort startup) but still a leak on the happy-to-retry `config
-  validate` path. Target: build the error with owned field names.
-- **V4** — The auth footgun is not caught at load: `auth.enabled` defaults
-  `true` with `issuer`/`audience` `None`
-  (`falcon-core/src/config.rs:377-388`), so a from-defaults start passes
-  config validation and dies later in `OidcVerifier::from_config` with the
-  bare messages `auth.issuer not configured` / `auth.audience not
-  configured` (`falcon-api/src/auth.rs:128`, `falcon-api/src/auth.rs:135`).
-  Target: `load()` enforces the rule "`auth.enabled = true` requires
-  `issuer` + `audience`" and the error message names both keys and the
-  `auth.enabled = false` + `dev-noauth` escape hatch.

@@ -48,7 +48,6 @@ embedder_model_path = "/app/models/arcface.onnx"
 enabled = false   # Set to true and configure issuer/audience to require OIDC.
 # issuer  = "http://dex:5556/dex"
 # audience = "falcon"
-# client_id = "falcon-web"
 
 # [cameras.front_door]
 # id = "0192f7b8-7c80-7000-8000-000000000001"
