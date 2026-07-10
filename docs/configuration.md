@@ -225,7 +225,7 @@ not dead.
 
 - **V1** — Dead keys: several keys are parsed and validated but consumed by
   nothing. `detection.enabled` and
-  `detection.interval` and `detection.model_path`/`model_sha256` (the
+  `detection.model_path`/`model_sha256` (the
   wiring unconditionally builds a stub detector and never reads them,
   `falcon-server/src/wiring.rs:65`, `falcon-server/src/wiring.rs:189-195`),
   `face.detector_confidence` and the face model path/sha keys (stub face

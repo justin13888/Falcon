@@ -272,6 +272,7 @@ pub(crate) async fn run_server(
     // CV scheduler — consumes keyframes from the broadcaster.
     let scheduler = Arc::new(DetectionScheduler::new(
         SchedulerConfig {
+            sample_interval: config.detection.interval,
             event_debounce: config.detection.event_debounce,
             min_confidence: config.detection.confidence_threshold,
             face_enabled: config.face.enabled,

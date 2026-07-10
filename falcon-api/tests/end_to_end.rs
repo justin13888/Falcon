@@ -247,6 +247,7 @@ async fn detection_subscription_id_matches_row_and_acknowledges() {
     }]));
     let scheduler = DetectionScheduler::new(
         SchedulerConfig {
+            sample_interval: Duration::ZERO,
             event_debounce: Duration::from_millis(0),
             min_confidence: 0.5,
             face_enabled: false,

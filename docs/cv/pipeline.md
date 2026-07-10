@@ -47,17 +47,22 @@ detections
       → FaceRepo::record_match THEN publish FaceMatchEvent                ── falcon_cv_face_matches_total
 ```
 
-Steps as implemented today start at step 2 (`scheduler.rs:155`); step 1 is the
-target sampling throttle (see below and V2). Details:
+All steps below are implemented, including the step-1 sampling throttle.
+Details:
 
-- **Sampling throttle (step 1, target).** `SchedulerConfig` gains a
-  `min_interval: Duration` populated from the `detection.interval` config key
-  (default 500 ms, `falcon-core/src/config.rs:314`). The scheduler keeps a
-  per-camera `HashMap<CameraId, Instant>` of the last *processed* keyframe and
-  drops any keyframe arriving within `min_interval` of it, **before** decode
-  and inference — a skipped keyframe costs nothing. The throttle bounds
-  inference cost per camera; the debounce (step 4) separately bounds event
-  *emission* after inference. The two are independent controls.
+- **Sampling throttle (step 1).** `SchedulerConfig::sample_interval: Duration`
+  is populated from the `detection.interval` config key (default 500 ms,
+  `falcon-core/src/config.rs:314`). The scheduler keeps a per-camera
+  `HashMap<CameraId, DateTime<Utc>>` of the last *processed* keyframe's time —
+  taken from the injected `Clock` — and drops any keyframe arriving within
+  `sample_interval` of it, **before** decode and inference, so a skipped
+  keyframe costs nothing (`DetectionScheduler::should_process`). A skipped
+  keyframe never advances the window, so a steady feed is sampled at roughly
+  one keyframe per `sample_interval` per camera; `sample_interval = 0` disables
+  the throttle. The throttle bounds inference cost per camera; the debounce
+  (step 4) separately bounds event *emission* after inference. The two are
+  independent controls. The throttle reads the injected `Clock` rather than a
+  raw `Instant` so it is deterministically testable (see D3).
 - **Decode (step 2).** `KeyframeDecoder::decode(&[u8]) -> DynamicImage`
   (`decoder.rs:15`). See "Decoders" below.
 - **Confidence filter (step 3).** Detections below
@@ -91,7 +96,7 @@ target sampling throttle (see below and V2). Details:
 | `min_confidence` | 0.45 | `detection.confidence_threshold` | `scheduler.rs:53`, `config.rs:317` |
 | `face_enabled` | `true` | `face.enabled` | `scheduler.rs:54`, `config.rs:344` |
 | `max_faces_per_frame` | 8 | — (no config key) | `scheduler.rs:55`, `wiring.rs:194` |
-| `min_interval` *(target)* | 500 ms | `detection.interval` | `config.rs:314`; see V2 |
+| `sample_interval` | 500 ms | `detection.interval` | `scheduler.rs`, `config.rs:314` |
 
 ### Run loop and cancellation
 
@@ -163,7 +168,12 @@ Catalogued in [core/observability.md](../core/observability.md).
   debounce (`detection.event_debounce`, post-inference) bounds *event noise*.
   Debounce alone cannot save CPU because it runs after inference
   (`scheduler.rs:37-39`); throttle alone cannot deduplicate a person standing
-  in frame. Both use monotonic `Instant` (architecture A4).
+  in frame. The debounce uses monotonic `Instant` (architecture A4); the
+  throttle instead keys on the injected `Clock`'s wall-clock time so it can be
+  driven deterministically in tests. That trade is acceptable here — a
+  keyframe-sampling window is best-effort compute shedding, not a
+  security-sensitive retention boundary, so a small backward NTP step at worst
+  processes one extra keyframe.
 - **D4 — In-process `openh264` decoding over an ffmpeg subprocess.** One
   keyframe every few hundred milliseconds per camera does not justify a
   subprocess pipeline, its lifecycle supervision, or the container-image
@@ -201,14 +211,6 @@ Catalogued in [core/observability.md](../core/observability.md).
   as the production decoder (`falcon-server/src/wiring.rs:196`); no
   `OpenH264Decoder` exists yet, so even a fed pipeline would run inference on
   black frames.
-- **V2** — `detection.interval` is a dead config key: it is parsed and
-  defaulted (`falcon-core/src/config.rs:295`, `config.rs:314`) but
-  `SchedulerConfig` has no corresponding field (`scheduler.rs:36`) and the
-  wiring never reads it (`wiring.rs:190`). There is no sampling throttle;
-  every delivered keyframe is decoded and inferred. (The `detection.enabled`
-  master switch and per-camera `detection_enabled`/`face_enabled` flags,
-  `config.rs:293`/`config.rs:417`, are likewise never consulted — the wiring
-  side of that is owned by [server/wiring.md](../server/wiring.md).)
 - **V3** — The scheduler receives zero keyframes today: it subscribes to the
   `KeyframeBroadcaster` (`wiring.rs:209`) but nothing ever feeds that
   broadcaster (`wiring.rs:278`). That deviation is owned by

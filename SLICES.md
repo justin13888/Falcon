@@ -149,7 +149,7 @@ independent unless *Depends on* says otherwise.
 - **Verify:** Unit test on the selection function; recorder metrics show skipped frames with the gate on and a static synthetic stream.
 
 ### S18: Detection sampling throttle (`detection.interval`)
-- [ ] **Docs:** cv/pipeline.md V2
+- [x] **Docs:** cv/pipeline.md V2
 - **Files:** `falcon-cv/src/scheduler.rs`, `falcon-server/src/wiring.rs`
 - **Change:** `SchedulerConfig` gains `sample_interval` wired from `detection.interval` (default 500ms). The scheduler drops keyframes arriving within `sample_interval` of the last **processed** keyframe per camera, *before* decode/inference (cv/pipeline.md Design); the existing debounce continues to gate event emission after inference. Also respect `detection.enabled` and per-camera `detection_enabled`/`face_enabled` flags here or in S23/S24 wiring (docs pin them as live keys).
 - **Depends on:** —

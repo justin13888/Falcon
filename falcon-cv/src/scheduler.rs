@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use chrono::{DateTime, Utc};
 use falcon_core::{
     CameraId, Clock, DetectionEvent, Event, EventBus, EventId, EventPayload, FaceMatchEvent,
 };
@@ -34,6 +35,13 @@ use crate::face::{FaceDetector, FaceEmbedder, FaceMatcher};
 /// Configuration for the scheduler.
 #[derive(Debug, Clone)]
 pub struct SchedulerConfig {
+    /// Per-camera minimum spacing between *processed* keyframes
+    /// (`detection.interval`). A keyframe arriving within this window of the
+    /// last processed one for the same camera is dropped BEFORE decode and
+    /// inference, so a skipped keyframe costs nothing. Bounds inference cost;
+    /// `Duration::ZERO` disables the throttle. Independent of `event_debounce`
+    /// (which gates event *emission* after inference).
+    pub sample_interval: Duration,
     /// Skip detection runs that arrive within this window of the previous
     /// emission for the same (camera, label). Applies AFTER inference; the
     /// inference itself still runs every keyframe so latency stays low.
@@ -49,6 +57,7 @@ pub struct SchedulerConfig {
 impl Default for SchedulerConfig {
     fn default() -> Self {
         Self {
+            sample_interval: Duration::from_millis(500),
             event_debounce: Duration::from_secs(10),
             min_confidence: 0.45,
             face_enabled: true,
@@ -77,6 +86,11 @@ pub struct DetectionScheduler {
     event_bus: Arc<dyn EventBus>,
     clock: Arc<dyn Clock>,
     last_emit: Mutex<HashMap<(CameraId, String), Instant>>,
+    /// Wall-clock time (from the injected `Clock`) of the last keyframe that
+    /// passed the sampling throttle, per camera. Drives the pre-decode
+    /// `sample_interval` throttle. Uses the `Clock` — not a raw `Instant` —
+    /// so the throttle is deterministically testable.
+    last_processed: Mutex<HashMap<CameraId, DateTime<Utc>>>,
 }
 
 impl std::fmt::Debug for DetectionScheduler {
@@ -115,6 +129,7 @@ impl DetectionScheduler {
             event_bus,
             clock,
             last_emit: Mutex::new(HashMap::new()),
+            last_processed: Mutex::new(HashMap::new()),
         }
     }
 
@@ -151,8 +166,37 @@ impl DetectionScheduler {
         }
     }
 
+    /// Sampling throttle (cv/pipeline.md Design step 1): drop a keyframe that
+    /// arrives within `sample_interval` of the last *processed* keyframe for
+    /// the same camera. Returns `true` and records `now` as the new
+    /// last-processed time when the keyframe should be processed; returns
+    /// `false` (leaving the map untouched) when it should be skipped. A
+    /// skipped keyframe never advances the window, so a steady stream is
+    /// sampled at roughly one keyframe per `sample_interval` per camera.
+    fn should_process(&self, camera_id: CameraId, now: DateTime<Utc>) -> bool {
+        if self.config.sample_interval.is_zero() {
+            return true;
+        }
+        let min_ms = self.config.sample_interval.as_millis() as i64;
+        let mut guard = self.last_processed.lock();
+        match guard.get(&camera_id).copied() {
+            Some(last) if now.signed_duration_since(last).num_milliseconds() < min_ms => false,
+            _ => {
+                guard.insert(camera_id, now);
+                true
+            }
+        }
+    }
+
     #[instrument(skip(self, kf), fields(camera_id = %kf.camera_id, bytes = kf.payload.len()))]
     async fn handle_one(&self, kf: &SchedulerKeyframe) -> Result<(), CvError> {
+        // Pre-decode sampling throttle: a keyframe within `sample_interval` of
+        // the last processed one for this camera is dropped before any decode
+        // or inference cost is paid (cv/pipeline.md Design step 1).
+        if !self.should_process(kf.camera_id, self.clock.now()) {
+            debug!(camera_id = %kf.camera_id, "keyframe dropped by sampling throttle");
+            return Ok(());
+        }
         let started = std::time::Instant::now();
         let image = self.decoder.decode(&kf.payload).await?;
         let detect_started = std::time::Instant::now();
@@ -347,6 +391,7 @@ mod tests {
         let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(64));
         let scheduler = DetectionScheduler::new(
             SchedulerConfig {
+                sample_interval: Duration::ZERO,
                 event_debounce: debounce,
                 min_confidence: 0.5,
                 face_enabled: face_detector.is_some(),
@@ -485,6 +530,7 @@ mod tests {
         let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(64));
         let scheduler = DetectionScheduler::new(
             SchedulerConfig {
+                sample_interval: Duration::ZERO,
                 face_enabled: true,
                 event_debounce: Duration::from_millis(0),
                 min_confidence: 0.5,
@@ -532,5 +578,105 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(matches.len(), 1);
+    }
+
+    /// Deterministic hand-rolled clock: each `now()` call advances virtual
+    /// time by a fixed step. `falcon-core` gains a shared `TestClock` in S25;
+    /// until then this local stand-in drives the throttle without real sleeps.
+    struct StepClock {
+        start: DateTime<Utc>,
+        step_ms: i64,
+        calls: std::sync::atomic::AtomicI64,
+    }
+
+    impl StepClock {
+        fn new(step_ms: i64) -> Self {
+            Self {
+                start: DateTime::<Utc>::from_timestamp(0, 0).unwrap(),
+                step_ms,
+                calls: std::sync::atomic::AtomicI64::new(0),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Clock for StepClock {
+        fn now(&self) -> DateTime<Utc> {
+            let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.start + chrono::Duration::milliseconds(self.step_ms * n)
+        }
+        async fn sleep(&self, _dur: Duration) {}
+    }
+
+    /// Object detector that counts how many times inference ran and returns no
+    /// detections (so the scheduler never re-consults the clock for
+    /// `occurred_at`, keeping exactly one `now()` call per keyframe).
+    #[derive(Default)]
+    struct CountingDetector {
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl ObjectDetector for CountingDetector {
+        async fn detect(&self, _image: DynamicImage) -> Result<Vec<Detection>, CvError> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(Vec::new())
+        }
+        fn labels(&self) -> &[&'static str] {
+            &[]
+        }
+        fn name(&self) -> &'static str {
+            "counting"
+        }
+    }
+
+    /// S18 verification (SLICES.md): 10 keyframes spanning ~1s at a 500ms
+    /// `sample_interval` yield at most 3 inferences. Uses `StepClock` so the
+    /// per-camera pre-decode throttle is exercised deterministically without
+    /// real time. With the empty-detection detector the scheduler calls
+    /// `clock.now()` exactly once per keyframe (the throttle), so the 10
+    /// keyframes land at t = 0,100,…,900ms and only those ≥500ms apart from
+    /// the last processed one run inference.
+    #[tokio::test]
+    async fn sampling_throttle_bounds_inferences_per_camera() {
+        let detector = Arc::new(CountingDetector::default());
+        let calls = detector.calls.clone();
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(64));
+        let scheduler = DetectionScheduler::new(
+            SchedulerConfig {
+                sample_interval: Duration::from_millis(500),
+                event_debounce: Duration::ZERO,
+                min_confidence: 0.5,
+                face_enabled: false,
+                max_faces_per_frame: 4,
+            },
+            Arc::new(ConstantDecoder::default()),
+            detector,
+            None,
+            None,
+            None,
+            Arc::new(SqlxDetectionRepo::new(pool.clone())),
+            Arc::new(SqlxFaceRepo::new(pool)),
+            bus,
+            Arc::new(StepClock::new(100)),
+        );
+
+        let camera_id = CameraId::new();
+        let keyframes = stream::iter((0..10).map(move |_| SchedulerKeyframe {
+            camera_id,
+            payload: bytes::Bytes::from_static(b"k"),
+        }));
+        // Stream ends after 10 items, so run returns without cancellation.
+        scheduler
+            .run(keyframes, CancellationToken::new())
+            .await
+            .unwrap();
+
+        let inferences = calls.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(
+            (1..=3).contains(&inferences),
+            "expected 1..=3 inferences for 10 keyframes at 500ms interval, got {inferences}"
+        );
     }
 }
