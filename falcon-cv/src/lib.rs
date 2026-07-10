@@ -15,7 +15,7 @@ pub mod ort_yolo;
 pub mod scheduler;
 
 pub use coco::{COCO_CLASSES, LabelCategory, categorize, label_for_class};
-pub use decoder::{ConstantDecoder, KeyframeDecoder};
+pub use decoder::{KeyframeDecoder, OpenH264Decoder};
 pub use detector::{BoundingBox, Detection, ObjectDetector, StubObjectDetector};
 pub use error::CvError;
 pub use face::{
@@ -29,7 +29,7 @@ pub use ort_yolo::{OrtYoloDetector, YoloConfig};
 pub use scheduler::{DetectionScheduler, SchedulerConfig, SchedulerKeyframe};
 
 #[cfg(any(test, feature = "mocks"))]
-pub use decoder::MockKeyframeDecoder;
+pub use decoder::{ConstantDecoder, MockKeyframeDecoder};
 #[cfg(any(test, feature = "mocks"))]
 pub use detector::MockObjectDetector;
 #[cfg(any(test, feature = "mocks"))]

@@ -181,7 +181,7 @@ independent unless *Depends on* says otherwise.
 - **Verify:** End-to-end test: synthetic camera + mock decoder/detector → `falcon_cv_keyframes_processed_total` increments; detection rows appear.
 
 ### S22: Real keyframe decoder (`OpenH264Decoder`)
-- [ ] **Docs:** cv/pipeline.md V1; server/wiring.md V5
+- [x] **Docs:** cv/pipeline.md V1; server/wiring.md V5
 - **Files:** `falcon-cv/src/decoder.rs` (or new `decoder/openh264.rs`), `falcon-cv/Cargo.toml`, `falcon-server/src/wiring.rs`
 - **Change:** Implement `OpenH264Decoder` per cv/pipeline.md Design (in-process `openh264` crate, Annex-B keyframe → RGB `DynamicImage`; license note pinned in the doc). Wire as production decoder; `ConstantDecoder` demoted to tests.
 - **Depends on:** S21 (useful only once keyframes flow); S19 for real streams

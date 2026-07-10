@@ -90,7 +90,7 @@ deviation):
 | Segment muxer | always | `Mp4SegmentMuxer` (fMP4) | — | `ConcatSegmentMuxer` (`wiring.rs:125`) — V3 |
 | Keyframe tee | always | `tee_keyframes` wrapping each camera's frame stream, feeding the `KeyframeBroadcaster` | — | as designed: the shared broadcaster (`wiring.rs:88`) is handed to each `CameraSupervisor` via `with_keyframe_broadcaster`, which wraps the stream inside the supervised chain so the CV scheduler is fed |
 | Motion gate | `cameras.*.motion_gating` | `PayloadDeltaGate` when `true` | `AlwaysRecord` when `false` | as designed: `select_motion_gate(cam_cfg.motion_gating)` |
-| Keyframe decoder | always | `OpenH264Decoder` | — | `ConstantDecoder` (`wiring.rs:196`) — V5 |
+| Keyframe decoder | always | `OpenH264Decoder` | — | as designed: `OpenH264Decoder` (`wiring.rs:329`) |
 | Object detector | `detection.enabled` **and** `ModelStore::load(detection.model_path, detection.model_sha256)` succeeds ([cv/models](../cv/models.md)) | `OrtYoloDetector` | `StubObjectDetector` + startup `WARN` naming the missing model | stub unconditional (`wiring.rs:65`) — V6 |
 | Face detector | `face.enabled` + model via `ModelStore` (sha-verified) | `OrtRetinaFaceDetector` | `StubFaceDetector` + `WARN` | stub (`wiring.rs:66-70`); no RetinaFace impl exists in `falcon-cv` — V7 |
 | Face embedder | `face.enabled` + model via `ModelStore` (sha-verified) | `OrtArcFaceEmbedder` | `StubFaceEmbedder` + `WARN` | `StubFaceEmbedder::zeros(512)` (`wiring.rs:71-75`) — V7 |
@@ -158,8 +158,6 @@ The recorder's `target_segment_duration` comes from
 - **V3** — Muxer is the byte-concatenation placeholder
   `ConcatSegmentMuxer` (`wiring.rs:125`); no `Mp4SegmentMuxer` exists
   ([stream/recording](../stream/recording.md)).
-- **V5** — Decoder is `ConstantDecoder` (`wiring.rs:196`); no
-  `OpenH264Decoder` exists ([cv/pipeline](../cv/pipeline.md)).
 - **V6** — Object detector is `StubObjectDetector::new(vec![])`
   unconditionally (`wiring.rs:65`); `detection.enabled`, `model_path`,
   `model_sha256` are never read and `ModelStore` is never invoked.

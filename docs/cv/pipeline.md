@@ -111,14 +111,16 @@ continues — one bad keyframe never kills the scheduler.
 `KeyframeDecoder` (`decoder.rs:15`): `async fn decode(&self, keyframe: &[u8])
 -> Result<DynamicImage, CvError>` plus `name()` for metrics.
 
-- **`OpenH264Decoder` (target, production).** Decodes H.264 Annex-B keyframe
-  access units to RGB in-process via the `openh264` crate, reporting failures
-  as `CvError::NalDecode`. `name()` = `"openh264"`. See D4 for the
-  build/licensing trade-off. H.265 remains out of scope until ingest carries
-  it (architecture A2).
+- **`OpenH264Decoder` (production).** Decodes H.264 Annex-B keyframe access
+  units to RGB in-process via the `openh264` crate, reporting failures as
+  `CvError::NalDecode`. `name()` = `"openh264"`. A fresh `openh264` decoder is
+  created per `decode` call so decoding is stateless and safe to share across
+  interleaved cameras (no decoder state leaks between cameras); the CPU-bound
+  decode runs on `spawn_blocking`. See D4 for the build/licensing trade-off.
+  H.265 remains out of scope until ingest carries it (architecture A2).
 - **`ConstantDecoder` (tests only).** Returns a fixed blank RGB image, default
-  640×480 (`decoder.rs:41`), `name()` = `"constant"`. Target: used only in
-  unit tests, never wired in production (see V1).
+  640×480, `name()` = `"constant"`. Gated behind the `test`/`mocks` cfg so it
+  is compiled only for unit tests and never wired in production.
 
 ### Metrics
 
@@ -143,7 +145,7 @@ Catalogued in [core/observability.md](../core/observability.md).
 | `Ort(ort::Error)` | ORT session build/run ([detection.md](detection.md), [face.md](face.md)) |
 | `Image(image::ImageError)` | reserved for image codec failures; currently unraised |
 | `InvalidDimensions { width, height }` | reserved; currently unraised |
-| `NalDecode(&'static str)` | keyframe decoding (target `OpenH264Decoder`); currently unraised |
+| `NalDecode(&'static str)` | keyframe decoding (`OpenH264Decoder`) |
 | `Scheduler(String)` | catch-all: blocking-task panics, unexpected model output shapes |
 | `Database(DbError)` | repo calls from the scheduler |
 | `Io(std::io::Error)` | model file reads |
@@ -207,7 +209,4 @@ Catalogued in [core/observability.md](../core/observability.md).
 
 ## Current deviations
 
-- **V1** — `ConstantDecoder` (blank 640×480 image, `decoder.rs:41`) is wired
-  as the production decoder (`falcon-server/src/wiring.rs:196`); no
-  `OpenH264Decoder` exists yet, so even a fed pipeline would run inference on
-  black frames.
+None.

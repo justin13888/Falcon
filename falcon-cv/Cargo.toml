@@ -38,6 +38,7 @@ ort = { workspace = true }
 ndarray = { workspace = true }
 image = { workspace = true }
 mockall = { workspace = true, optional = true }
+openh264 = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }

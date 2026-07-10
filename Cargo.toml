@@ -76,6 +76,10 @@ ndarray = "0.16"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 retina = "0.4"
 h264-reader = "0.7"
+# In-process H.264 decoder. `source` builds the codec (BSD-2-Clause) from
+# vendored C/asm with nasm + cc — no prebuilt Cisco binary, so Cisco's H.264
+# royalty coverage does not attach (cv/pipeline.md D4).
+openh264 = { version = "0.9.7", default-features = false, features = ["source"] }
 
 # Crypto / encoding
 chacha20poly1305 = { version = "0.10", features = ["stream", "alloc"] }

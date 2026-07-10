@@ -14,7 +14,7 @@ use falcon_core::{
     spawn_supervised_unit,
 };
 use falcon_cv::{
-    ConstantDecoder, CosineFaceMatcher, DetectionScheduler, FaceMatcher, SchedulerConfig,
+    CosineFaceMatcher, DetectionScheduler, FaceMatcher, OpenH264Decoder, SchedulerConfig,
     SchedulerKeyframe, StubFaceDetector, StubFaceEmbedder, StubObjectDetector,
 };
 use falcon_db::{DbError, Pool, Repositories};
@@ -326,7 +326,7 @@ pub(crate) async fn run_server(
             face_enabled: config.face.enabled,
             max_faces_per_frame: 8,
         },
-        Arc::new(ConstantDecoder::default()),
+        Arc::new(OpenH264Decoder::new()),
         detector,
         face_detector,
         face_embedder,
