@@ -89,7 +89,7 @@ error is a database error with `is_unique_violation()` it becomes
 | `delete` | Idempotent; cascades recordings → segments rows ([schema.md](schema.md)). |
 | `get` | `Option<Camera>`. |
 | `list` | `ORDER BY name ASC` (`camera.rs:115`). |
-| `set_state` | Updates `state`/`state_detail` + server-side `updated_at`; **no NotFound on unknown id** (see V1) (`camera.rs:122-138`). |
+| `set_state` | Updates `state`/`state_detail` + server-side `updated_at`; 0 rows → `NotFound` (`camera.rs:122-146`). |
 
 **`RecordingRepo`** (`repositories/recording.rs:16-36`)
 
@@ -203,9 +203,4 @@ the same struct from mocks.
 
 ## Current deviations
 
-- **V1** — `SqlxCameraRepo::set_state` does not check `rows_affected` and
-  silently succeeds for an unknown camera id
-  (`falcon-db/src/repositories/camera.rs:122-138`), unlike `update`, `end`,
-  `acknowledge`, and `rename_identity` which return `NotFound` on zero
-  rows. Target (D4): `NotFound { entity: "camera" }` when no row matched,
-  so a supervisor publishing state for a deleted camera is detectable.
+None.

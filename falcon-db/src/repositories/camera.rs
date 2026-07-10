@@ -127,13 +127,21 @@ impl CameraRepo for SqlxCameraRepo {
         detail: Option<String>,
     ) -> Result<(), DbError> {
         let now = Utc::now();
-        sqlx::query("UPDATE cameras SET state = ?, state_detail = ?, updated_at = ? WHERE id = ?")
-            .bind(state.as_str())
-            .bind(detail.as_deref())
-            .bind(now)
-            .bind(id.to_string())
-            .execute(self.pool.inner())
-            .await?;
+        let res = sqlx::query(
+            "UPDATE cameras SET state = ?, state_detail = ?, updated_at = ? WHERE id = ?",
+        )
+        .bind(state.as_str())
+        .bind(detail.as_deref())
+        .bind(now)
+        .bind(id.to_string())
+        .execute(self.pool.inner())
+        .await?;
+        if res.rows_affected() == 0 {
+            return Err(DbError::NotFound {
+                entity: "camera",
+                id: id.to_string(),
+            });
+        }
         Ok(())
     }
 }
@@ -216,6 +224,23 @@ mod tests {
         let mut cam = make_camera("ghost");
         cam.name = "renamed".into();
         let err = repo.update(&cam).await.unwrap_err();
+        assert!(matches!(
+            err,
+            DbError::NotFound {
+                entity: "camera",
+                ..
+            }
+        ));
+    }
+
+    #[tokio::test]
+    async fn set_state_returns_not_found_for_unknown_id() {
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let repo = SqlxCameraRepo::new(pool);
+        let err = repo
+            .set_state(CameraId::new(), CameraDbState::Healthy, None)
+            .await
+            .unwrap_err();
         assert!(matches!(
             err,
             DbError::NotFound {

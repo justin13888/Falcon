@@ -68,7 +68,7 @@ independent unless *Depends on* says otherwise.
 - **Verify:** `cargo build --workspace`; `/metrics` shows renamed counters; `cargo machete` (or `cargo udeps`) no longer flags `listenfd`.
 
 ### S7: `CameraRepo::set_state` returns NotFound
-- [ ] **Docs:** db/repositories.md V1
+- [x] **Docs:** db/repositories.md V1
 - **Files:** `falcon-db/src/repositories/camera.rs`
 - **Change:** `set_state` checks `rows_affected() == 0` → `DbError::NotFound`, matching every other must-hit mutation (db/repositories.md Design contract table).
 - **Depends on:** —
