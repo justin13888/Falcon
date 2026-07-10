@@ -9,14 +9,15 @@ use falcon_api::{
     readiness_probe,
 };
 use falcon_core::{
-    BroadcastEventBus, CameraConfig, DetectionConfig, EventBus, FalconConfig, GracefulShutdown,
-    MetricsHandle, ObservabilityGuard, ServerConfig, WallClock, await_with_timeout,
-    spawn_supervised, spawn_supervised_unit,
+    BroadcastEventBus, CameraConfig, DetectionConfig, EventBus, FaceConfig, FalconConfig,
+    GracefulShutdown, MetricsHandle, ObservabilityGuard, ServerConfig, WallClock,
+    await_with_timeout, spawn_supervised, spawn_supervised_unit,
 };
 use falcon_cv::{
-    CosineFaceMatcher, CvError, DetectionScheduler, FaceMatcher, ModelStore, ObjectDetector,
-    OpenH264Decoder, OrtYoloDetector, SchedulerConfig, SchedulerKeyframe, StubFaceDetector,
-    StubFaceEmbedder, StubObjectDetector, YoloConfig,
+    ArcFaceConfig, CosineFaceMatcher, CvError, DetectionScheduler, FaceDetector, FaceEmbedder,
+    FaceMatcher, ModelStore, ObjectDetector, OpenH264Decoder, OrtArcFaceEmbedder,
+    OrtRetinaFaceDetector, OrtYoloDetector, RetinaFaceConfig, SchedulerConfig, SchedulerKeyframe,
+    StubFaceDetector, StubFaceEmbedder, StubObjectDetector, YoloConfig,
 };
 use falcon_db::{DbError, Pool, Repositories};
 use falcon_storage::{
@@ -191,6 +192,95 @@ async fn select_object_detector(
     }
 }
 
+/// Resolve the face detector per the [server/wiring] implementation-selection
+/// matrix (Face detector row), mirroring [`select_object_detector`].
+/// `face.detector_model_path` runs through [`ModelStore::ensure`]
+/// ([cv/models](../../docs/cv/models.md)), verifying `face.detector_model_sha256`
+/// when set:
+///
+/// - **file present (and, if a hash is configured, verified)** → the production
+///   [`OrtRetinaFaceDetector`], its score threshold wired from
+///   `face.detector_confidence`;
+/// - **file absent** (`CvError::ModelNotFound`) → an inert [`StubFaceDetector`]
+///   with an empty face list and a prominent startup `warn!`;
+/// - **integrity failure** / any other error → propagated so startup aborts
+///   (fail closed, cv/models.md D2).
+async fn select_face_detector(face: &FaceConfig) -> Result<Arc<dyn FaceDetector>, CvError> {
+    match ModelStore::ensure(
+        &face.detector_model_path,
+        face.detector_model_sha256.as_deref(),
+    )
+    .await
+    {
+        Ok(handle) => {
+            let detector = OrtRetinaFaceDetector::load(
+                &handle,
+                RetinaFaceConfig {
+                    confidence_threshold: face.detector_confidence,
+                    ..RetinaFaceConfig::default()
+                },
+            )?;
+            info!(
+                model = %handle.path.display(),
+                sha256 = %handle.sha256,
+                size = handle.size,
+                "face detection: OrtRetinaFaceDetector loaded"
+            );
+            Ok(Arc::new(detector))
+        }
+        Err(CvError::ModelNotFound { path }) => {
+            warn!(
+                model = %path.display(),
+                "FACE DETECTION DISABLED: face.detector_model_path does not exist, falling back to \
+                 an inert StubFaceDetector — no faces will be detected or matched. Provision a \
+                 RetinaFace ONNX model at this path, or set face.enabled = false to silence this."
+            );
+            Ok(Arc::new(StubFaceDetector { faces: vec![] }))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Resolve the face embedder per the [server/wiring] matrix (Face embedder
+/// row): `face.embedder_model_path` through [`ModelStore::ensure`], verifying
+/// `face.embedder_model_sha256` when set:
+///
+/// - **file present (verified)** → the production [`OrtArcFaceEmbedder`]
+///   (512-d, inputs normalized to `[-1, 1]`, cv/face.md D1);
+/// - **file absent** → `StubFaceEmbedder::zeros(512)` + startup `warn!` (zero
+///   embeddings never match — cv/face.md D5 — so faces are detected but never
+///   matched);
+/// - **integrity failure** / any other error → propagated so startup aborts.
+async fn select_face_embedder(face: &FaceConfig) -> Result<Arc<dyn FaceEmbedder>, CvError> {
+    match ModelStore::ensure(
+        &face.embedder_model_path,
+        face.embedder_model_sha256.as_deref(),
+    )
+    .await
+    {
+        Ok(handle) => {
+            let embedder = OrtArcFaceEmbedder::load(&handle, ArcFaceConfig::default())?;
+            info!(
+                model = %handle.path.display(),
+                sha256 = %handle.sha256,
+                size = handle.size,
+                "face embedding: OrtArcFaceEmbedder loaded"
+            );
+            Ok(Arc::new(embedder))
+        }
+        Err(CvError::ModelNotFound { path }) => {
+            warn!(
+                model = %path.display(),
+                "FACE EMBEDDING DISABLED: face.embedder_model_path does not exist, falling back to \
+                 a zero StubFaceEmbedder — faces will be detected but never match an identity. \
+                 Provision an ArcFace ONNX model at this path, or set face.enabled = false."
+            );
+            Ok(Arc::new(StubFaceEmbedder::zeros(512)))
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// Run the `serve` command end-to-end against `config`. Returns when the
 /// graceful shutdown root fires.
 #[instrument(skip_all)]
@@ -235,16 +325,23 @@ pub(crate) async fn run_server(
     let object_detector: Option<Arc<dyn ObjectDetector>> = if config.detection.enabled {
         Some(select_object_detector(&config.detection).await?)
     } else {
-        info!("detection.enabled = false; object detection scheduler not spawned");
+        info!("detection.enabled = false; object detection skipped");
         None
     };
-    let face_detector: Option<Arc<dyn falcon_cv::FaceDetector>> = if config.face.enabled {
-        Some(Arc::new(StubFaceDetector { faces: vec![] }))
+    // Face detector + embedder per the matrix (Face detector / Face embedder
+    // rows), gated on `face.enabled`. Each resolves its model through
+    // `ModelStore`: present ⇒ the production ORT impl (RetinaFace / ArcFace),
+    // missing ⇒ an inert stub with a loud startup warning (the same
+    // present-or-stub-with-warning rule as `select_object_detector`). This
+    // wires `face.detector_model_path`/`_sha256`, `face.embedder_model_path`/
+    // `_sha256`, and `face.detector_confidence` to their consumers.
+    let face_detector: Option<Arc<dyn FaceDetector>> = if config.face.enabled {
+        Some(select_face_detector(&config.face).await?)
     } else {
         None
     };
-    let face_embedder: Option<Arc<dyn falcon_cv::FaceEmbedder>> = if config.face.enabled {
-        Some(Arc::new(StubFaceEmbedder::zeros(512)))
+    let face_embedder: Option<Arc<dyn FaceEmbedder>> = if config.face.enabled {
+        Some(select_face_embedder(&config.face).await?)
     } else {
         None
     };
@@ -344,14 +441,17 @@ pub(crate) async fn run_server(
             event_bus.clone(),
             clock.clone(),
         );
-        // Per-camera object-detection gate ([configuration]
-        // `cameras.*.detection_enabled`): only tee this camera's keyframes to
-        // the shared CV broadcaster when object detection is globally enabled
-        // *and* this camera opts in. A camera with `detection_enabled = false`
-        // (or when `detection.enabled = false`) still records normally; its
-        // keyframes are simply never fed to the analysis pipeline. (S24 widens
-        // this to also honor `cameras.*.face_enabled` for the ORT face stack.)
-        let supervisor = if object_detector.is_some() && cam_cfg.detection_enabled {
+        // Per-camera keyframe-tee gate ([configuration]
+        // `cameras.*.detection_enabled` / `cameras.*.face_enabled`,
+        // [server/wiring] keyframe-tee row): tee this camera's keyframes to the
+        // shared CV broadcaster when object detection is globally enabled *and*
+        // this camera opts in, OR face recognition is globally enabled *and*
+        // this camera opts in. A camera opted out of both still records
+        // normally; its keyframes are simply never fed to the analysis
+        // pipeline.
+        let tee = (object_detector.is_some() && cam_cfg.detection_enabled)
+            || (config.face.enabled && cam_cfg.face_enabled);
+        let supervisor = if tee {
             supervisor.with_keyframe_broadcaster(keyframe_bus.clone())
         } else {
             supervisor
@@ -386,11 +486,18 @@ pub(crate) async fn run_server(
         sweeper.run(sweep_cancel).await
     });
 
-    // CV scheduler — consumes keyframes from the broadcaster. Spawned only when
-    // object detection is enabled ([server/wiring] matrix): with
-    // `detection.enabled = false` the `object_detector` is `None`, no camera was
-    // teed above, and the scheduler is never started.
-    let cv_handle = if let Some(detector) = object_detector {
+    // CV scheduler — consumes keyframes from the broadcaster and drives object
+    // detection and/or the face pipeline. Spawned when *either* object
+    // detection or face recognition is enabled ([server/wiring] matrix): only
+    // with both `detection.enabled = false` and `face.enabled = false` is no
+    // camera teed and the scheduler never started. When detection is off but
+    // faces are on, object detection is an inert `StubObjectDetector` so the
+    // same scheduler still runs the face stack on teed keyframes.
+    let cv_active = object_detector.is_some() || config.face.enabled;
+    let cv_handle = if cv_active {
+        let detector = object_detector.unwrap_or_else(|| {
+            Arc::new(StubObjectDetector::new(vec![])) as Arc<dyn ObjectDetector>
+        });
         let scheduler = Arc::new(DetectionScheduler::new(
             SchedulerConfig {
                 sample_interval: config.detection.interval,

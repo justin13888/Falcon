@@ -1,10 +1,10 @@
 //! ArcFace embedding via `ort`.
 //!
-//! Inputs:  `(1, 3, 112, 112)` f32 in `[-1, 1]` (or `[0, 1]` depending on the
-//!          model -- this impl uses `[0, 1]` which matches the most common
-//!          OpenVINO Model Zoo export. Configure the normalization in
-//!          `ArcFaceConfig` if your model expects something different.)
-//! Outputs: `(1, 512)` f32 embedding.
+//! Inputs:  `(1, 3, 112, 112)` f32 RGB CHW normalized to `[-1, 1]` via the
+//!          pinned ArcFace/InsightFace convention `(x/255 − 0.5)/0.5`
+//!          (cv/face.md D1). Standard `arcface.onnx` exports are trained with
+//!          mean/std 127.5; feeding `[0, 1]` silently degrades embeddings.
+//! Outputs: `(1, 512)` f32 embedding, L2-normalized here before return.
 
 use std::sync::Arc;
 
@@ -17,7 +17,7 @@ use tracing::instrument;
 
 use crate::error::CvError;
 use crate::face::{FaceEmbedder, FaceEmbedding};
-use crate::image_ops::rgb_to_tensor;
+use crate::image_ops::rgb_to_tensor_arcface;
 use crate::model_store::ModelHandle;
 
 #[derive(Debug, Clone)]
@@ -68,7 +68,8 @@ impl FaceEmbedder for OrtArcFaceEmbedder {
             self.config.input_size,
             image::imageops::FilterType::Triangle,
         );
-        let input_tensor: Array4<f32> = rgb_to_tensor(&resized, self.config.input_size);
+        // Pinned ArcFace normalization: (x/255 − 0.5)/0.5 ⇒ [-1, 1] (D1).
+        let input_tensor: Array4<f32> = rgb_to_tensor_arcface(&resized, self.config.input_size);
         let session = self.session.clone();
         let dim = self.config.dimension;
         let embedding = tokio::task::spawn_blocking(move || -> Result<Vec<f32>, CvError> {

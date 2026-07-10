@@ -1,6 +1,6 @@
 # Face recognition
 
-**Owns:** `falcon-cv/src/face.rs`, `falcon-cv/src/ort_arcface.rs`, `falcon-cv/src/matcher.rs`
+**Owns:** `falcon-cv/src/face.rs`, `falcon-cv/src/ort_retinaface.rs`, `falcon-cv/src/ort_arcface.rs`, `falcon-cv/src/matcher.rs`
 **Related:** [pipeline.md](pipeline.md), [detection.md](detection.md), [models.md](models.md), [../server/wiring.md](../server/wiring.md), [../api/graphql.md](../api/graphql.md), [../db/schema.md](../db/schema.md), [../configuration.md](../configuration.md)
 
 ## Purpose
@@ -16,10 +16,11 @@ model be swapped in the composition root.
 ### Types
 
 - **`FaceDetection`** (`face.rs:16`): `bbox: BoundingBox` (source-image px,
-  [detection.md](detection.md) semantics), `confidence: f32`. Target
-  addition: `landmarks: Option<[[f32; 2]; 5]>` — the standard 5-point set
-  (eyes, nose tip, mouth corners) in source-image px, produced by the
-  RetinaFace detector below and consumed by alignment (D4).
+  [detection.md](detection.md) semantics), `confidence: f32`, and
+  `landmarks: Option<[[f32; 2]; 5]>` — the standard 5-point set (eyes, nose
+  tip, mouth corners) in source-image px, populated by the RetinaFace detector
+  below (`None` for detectors without a landmark head, e.g. the stub) and
+  consumed by alignment (D4, future work).
 - **`FaceEmbedding`** (`face.rs:22`): `type FaceEmbedding = Vec<f32>`,
   512-dimensional in production (ArcFace convention).
 - **`FaceMatch`** (`face.rs:43`): `identity_id`, `enrollment_id`,
@@ -84,9 +85,9 @@ Pinned pipeline:
 
 1. `resize_exact` the crop to `112×112` with the `Triangle` filter
    (`ort_arcface.rs:66`) — no aspect preservation; alignment is D4.
-2. Tensorize to `(1, 3, 112, 112)` f32 RGB CHW. **Target normalization is
-   the standard ArcFace `(x/255 − 0.5)/0.5`, i.e. values in `[−1, 1]`**
-   (see D1 and V1).
+2. Tensorize to `(1, 3, 112, 112)` f32 RGB CHW via `rgb_to_tensor_arcface`
+   (`image_ops.rs`). **Normalization is the standard ArcFace `(x/255 − 0.5)/0.5`,
+   i.e. values in `[−1, 1]`** (see D1).
 3. Run the session under `spawn_blocking` with a `parking_lot::Mutex<Session>`
    (`ort_arcface.rs:74`) — single in-flight embed, same rationale as
    [detection.md](detection.md) D1.
@@ -97,21 +98,31 @@ Pinned pipeline:
 
 `name()` = `"ort-arcface"` (`ort_arcface.rs:110`).
 
-### `OrtRetinaFaceDetector` (target)
+### `OrtRetinaFaceDetector` (`ort_retinaface.rs`)
 
-A real ORT `FaceDetector` does not exist yet (V2). Target contract:
+The production ORT `FaceDetector`, loaded via
+`OrtRetinaFaceDetector::load(&ModelHandle, RetinaFaceConfig)`:
 
 - Loads `face.detector_model_path` (default `models/retinaface.onnx`,
   `config.rs:345`) through `ModelStore::ensure` with
   `face.detector_model_sha256`.
 - Score threshold from the `face.detector_confidence` config key (default
-  0.7, `config.rs:350`) — today a dead key.
-- Decodes RetinaFace outputs to source-pixel bboxes (letterbox/unletterbox
-  via `image_ops`, same conventions as [detection.md](detection.md)), applies
-  NMS on face boxes, and populates `FaceDetection.landmarks` from the model's
-  5-point landmark head.
+  0.7, `config.rs:350`), wired into `RetinaFaceConfig.confidence_threshold`.
+- Letterboxes to a square `input_size` (default 640) and tensorizes with the
+  shared `[0, 1]` `rgb_to_tensor` (same conventions as
+  [detection.md](detection.md)). Decodes the canonical three-head RetinaFace
+  output — box regressions `(1, N, 4)`, class scores `(1, N, 2)`, landmark
+  regressions `(1, N, 10)`, heads matched by trailing dimension so output
+  order is irrelevant — against anchor priors generated for strides 8/16/32
+  (variances `[0.1, 0.2]`), un-letterboxes bboxes and the 5 landmark points
+  back to source px, applies single-class NMS on face boxes, and populates
+  `FaceDetection.landmarks`.
 - Session concurrency identical to the other ORT impls: `Mutex<Session>` +
-  `spawn_blocking`.
+  `spawn_blocking`. `name()` = `"ort-retinaface"`.
+
+Assumes the common biubug6/InsightFace RetinaFace export (softmax applied to
+the two-class score here; a differently-headed model needs a new impl, not
+config — same posture as the YOLO detector, [detection.md](detection.md) A1).
 
 ### Stubs
 
@@ -125,9 +136,9 @@ A real ORT `FaceDetector` does not exist yet (V2). Target contract:
   This is the ArcFace/InsightFace reference convention; standard
   `arcface.onnx` exports are trained with mean 127.5, std 127.5. Feeding
   `[0, 1]` inputs to such a model degrades embeddings silently — matches get
-  worse, nothing errors. The current code uses `[0, 1]` and its own header
-  comment flags the uncertainty (`ort_arcface.rs:3`); the target pins the
-  convention instead of leaving it per-model. Rejected: a configurable
+  worse, nothing errors. The embedder tensorizes through
+  `rgb_to_tensor_arcface` (`image_ops.rs`), which pins the convention instead
+  of leaving it per-model. Rejected: a configurable
   normalization knob (an invisible-failure footgun; users who need a
   differently normalized model should add a new embedder impl).
 - **D2 — Cosine similarity over normalized embeddings.** Embeddings are
@@ -142,12 +153,12 @@ A real ORT `FaceDetector` does not exist yet (V2). Target contract:
 - **D4 — 5-point landmark alignment is declared future work.** Target
   quality design: estimate a similarity transform from the detector's five
   landmarks to the canonical ArcFace 112×112 template and warp before
-  embedding. It is *not* prescribed for immediate implementation because it
-  hard-depends on the `OrtRetinaFaceDetector` landmark head (V2); until then
-  the embedder receives a plain clamped crop + `resize_exact`, which is a
-  known accuracy gap, and `FaceEmbedder::embed`'s "already cropped +
+  embedding. `OrtRetinaFaceDetector` now populates `FaceDetection.landmarks`,
+  so the alignment inputs exist; the warp itself is still *not* implemented.
+  Until it lands the embedder receives a plain clamped crop + `resize_exact`,
+  which is a known accuracy gap, and `FaceEmbedder::embed`'s "already cropped +
   aligned" doc comment (`face.rs:34`) is aspirational. The D1 normalization
-  fix, by contrast, is prescribed now — it needs no new models.
+  fix, by contrast, shipped in this slice — it needed no new models.
 - **D5 — Zero means no match.** `cosine_similarity` returning `0.0` for
   zero/mismatched vectors (`face.rs:126`) makes degenerate embeddings
   un-matchable rather than an error path through the scheduler.
@@ -169,15 +180,4 @@ A real ORT `FaceDetector` does not exist yet (V2). Target contract:
 
 ## Current deviations
 
-- **V1** — The ArcFace input is normalized to `[0, 1]` (via the shared
-  `rgb_to_tensor`, `image_ops.rs:43`) instead of the target `[−1, 1]`; the
-  module comment itself hedges about which is right (`ort_arcface.rs:3`).
-  Discharging this deviation implements D1 and re-enrolls per A2.
-- **V2** — No ORT face detector exists at all — there is no RetinaFace (or
-  any other) `FaceDetector` implementation in the crate, and the shipped
-  wiring installs `StubFaceDetector { faces: vec![] }` plus
-  `StubFaceEmbedder::zeros(512)` (`falcon-server/src/wiring.rs:66`,
-  `wiring.rs:71`), so production can never detect a face, and zero embeddings
-  can never match (D5). `face.detector_model_path`,
-  `face.detector_model_sha256`, and `face.detector_confidence`
-  (`config.rs:345`, `config.rs:350`) are dead keys.
+None.

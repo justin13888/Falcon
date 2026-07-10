@@ -11,6 +11,7 @@ pub mod image_ops;
 pub mod matcher;
 pub mod model_store;
 pub mod ort_arcface;
+pub mod ort_retinaface;
 pub mod ort_yolo;
 pub mod scheduler;
 
@@ -25,6 +26,7 @@ pub use face::{
 pub use matcher::CosineFaceMatcher;
 pub use model_store::{ModelHandle, ModelStore};
 pub use ort_arcface::{ArcFaceConfig, OrtArcFaceEmbedder};
+pub use ort_retinaface::{OrtRetinaFaceDetector, RetinaFaceConfig};
 pub use ort_yolo::{OrtYoloDetector, YoloConfig};
 pub use scheduler::{DetectionScheduler, SchedulerConfig, SchedulerKeyframe};
 

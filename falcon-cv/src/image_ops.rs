@@ -31,18 +31,42 @@ pub fn letterbox(image: &DynamicImage, target: u32) -> (DynamicImage, f32, u32, 
 }
 
 /// Convert a letterboxed RGB image into a `(1, 3, H, W)` f32 tensor in
-/// `[0, 1]`.
+/// `[0, 1]` (`x / 255`). Used by the YOLO and RetinaFace detectors, whose
+/// preprocessing shares this convention (cv/detection.md, cv/face.md).
 #[must_use]
 pub fn rgb_to_tensor(image: &DynamicImage, side: u32) -> Array4<f32> {
+    // value = x * (1/255) + 0.0  ⇒  [0, 1].
+    rgb_to_tensor_scaled(image, side, 1.0 / 255.0, 0.0)
+}
+
+/// Convert an RGB face crop into a `(1, 3, H, W)` f32 tensor normalized to
+/// `[-1, 1]` via the ArcFace/InsightFace convention `(x/255 − 0.5) / 0.5`
+/// (equivalently mean 127.5, std 127.5). This is the pinned ArcFace input
+/// normalization (cv/face.md D1): `x = 0 → −1`, `x = 255 → +1`, and a
+/// mid-grey `x = 128 → ≈0.00392`. Feeding `[0, 1]` inputs to a standard
+/// `arcface.onnx` export silently degrades embeddings, so the convention is
+/// pinned here rather than left per-model.
+#[must_use]
+pub fn rgb_to_tensor_arcface(image: &DynamicImage, side: u32) -> Array4<f32> {
+    // (x/255 − 0.5)/0.5 = x * (1/127.5) − 1.0.
+    rgb_to_tensor_scaled(image, side, 1.0 / 127.5, -1.0)
+}
+
+/// Core RGB → `(1, 3, H, W)` CHW tensorizer applying the affine map
+/// `value = x * scale + bias` to every 8-bit channel value. Callers pick the
+/// `(scale, bias)` for their model's normalization ([`rgb_to_tensor`] for
+/// `[0, 1]`, [`rgb_to_tensor_arcface`] for `[-1, 1]`).
+#[must_use]
+fn rgb_to_tensor_scaled(image: &DynamicImage, side: u32, scale: f32, bias: f32) -> Array4<f32> {
     let rgb = image.to_rgb8();
     let h = side as usize;
     let w = side as usize;
     let mut data = vec![0.0f32; 3 * h * w];
     // CHW layout: data[c*h*w + y*w + x]
     for (x, y, pixel) in rgb.enumerate_pixels() {
-        let r = f32::from(pixel.0[0]) / 255.0;
-        let g = f32::from(pixel.0[1]) / 255.0;
-        let b = f32::from(pixel.0[2]) / 255.0;
+        let r = f32::from(pixel.0[0]).mul_add(scale, bias);
+        let g = f32::from(pixel.0[1]).mul_add(scale, bias);
+        let b = f32::from(pixel.0[2]).mul_add(scale, bias);
         let xi = x as usize;
         let yi = y as usize;
         let plane = h * w;
@@ -75,6 +99,26 @@ pub fn unletterbox_bbox(
     let xmax = ((bbox[2] - pad_x) / scale).clamp(0.0, (src_w as f32) - 1.0);
     let ymax = ((bbox[3] - pad_y) / scale).clamp(0.0, (src_h as f32) - 1.0);
     [xmin, ymin, xmax, ymax]
+}
+
+/// Inverse of [`letterbox`] for a single `(x, y)` point (a facial landmark):
+/// map network coordinates back to source-image pixels with the same
+/// `(v - pad)/scale` transform and clamp used by [`unletterbox_bbox`]. Used to
+/// carry RetinaFace's 5-point landmarks into source coordinates ([cv/face.md]
+/// `OrtRetinaFaceDetector`).
+#[must_use]
+pub fn unletterbox_point(
+    x: f32,
+    y: f32,
+    scale: f32,
+    pad_x: u32,
+    pad_y: u32,
+    src_w: u32,
+    src_h: u32,
+) -> [f32; 2] {
+    let px = ((x - pad_x as f32) / scale).clamp(0.0, (src_w as f32) - 1.0);
+    let py = ((y - pad_y as f32) / scale).clamp(0.0, (src_h as f32) - 1.0);
+    [px, py]
 }
 
 #[cfg(test)]
@@ -117,5 +161,55 @@ mod tests {
         let img = DynamicImage::new_rgb8(64, 64);
         let t = rgb_to_tensor(&img, 64);
         assert_eq!(t.shape(), &[1, 3, 64, 64]);
+    }
+
+    #[test]
+    fn rgb_to_tensor_maps_pixels_to_unit_interval() {
+        // A constant mid-grey image maps to 128/255 ≈ 0.50196 under the [0, 1]
+        // convention used by the YOLO / RetinaFace detectors.
+        let img = DynamicImage::ImageRgb8(ImageBuffer::from_pixel(4, 4, Rgb([128, 128, 128])));
+        let t = rgb_to_tensor(&img, 4);
+        for v in t.iter() {
+            assert!(
+                (v - 128.0 / 255.0).abs() < 1e-6,
+                "expected ~0.50196, got {v}"
+            );
+        }
+    }
+
+    /// Reference check for cv/face.md D1: the ArcFace preprocessing maps 8-bit
+    /// pixels through `(x/255 − 0.5)/0.5` onto `[-1, 1]`. A constant-128 image
+    /// must land at `(128/255 − 0.5)/0.5 ≈ 0.00392` — the exact bug the [0, 1]
+    /// path (V1) got wrong.
+    #[test]
+    fn rgb_to_tensor_arcface_maps_pixels_to_signed_unit_interval() {
+        let expected_mid = (128.0f32 / 255.0 - 0.5) / 0.5; // ≈ 0.00392
+        let mid = DynamicImage::ImageRgb8(ImageBuffer::from_pixel(4, 4, Rgb([128, 128, 128])));
+        let t = rgb_to_tensor_arcface(&mid, 4);
+        for v in t.iter() {
+            assert!(
+                (v - expected_mid).abs() < 1e-6,
+                "mid-grey must map to ~0.00392, got {v}"
+            );
+        }
+        // Endpoints: 0 → −1, 255 → +1.
+        let black = DynamicImage::ImageRgb8(ImageBuffer::from_pixel(2, 2, Rgb([0, 0, 0])));
+        for v in rgb_to_tensor_arcface(&black, 2).iter() {
+            assert!((v + 1.0).abs() < 1e-6, "black must map to −1, got {v}");
+        }
+        let white = DynamicImage::ImageRgb8(ImageBuffer::from_pixel(2, 2, Rgb([255, 255, 255])));
+        for v in rgb_to_tensor_arcface(&white, 2).iter() {
+            assert!((v - 1.0).abs() < 1e-6, "white must map to +1, got {v}");
+        }
+    }
+
+    #[test]
+    fn unletterbox_point_round_trips_center() {
+        let img = DynamicImage::new_rgb8(640, 480);
+        let (_, scale, pad_x, pad_y) = letterbox(&img, 640);
+        // Center of the letterboxed image maps to the center of the source.
+        let p = unletterbox_point(320.0, 320.0, scale, pad_x, pad_y, 640, 480);
+        assert!((p[0] - 320.0).abs() < 2.0, "x: {}", p[0]);
+        assert!((p[1] - 240.0).abs() < 2.0, "y: {}", p[1]);
     }
 }

@@ -16,6 +16,13 @@ use crate::error::CvError;
 pub struct FaceDetection {
     pub bbox: BoundingBox,
     pub confidence: f32,
+    /// The standard 5-point landmark set (left eye, right eye, nose tip, left
+    /// mouth corner, right mouth corner) in source-image pixels, produced by
+    /// the RetinaFace detector. `None` for detectors without a landmark head
+    /// (e.g. `StubFaceDetector`). Consumed by landmark-based alignment, which
+    /// is declared future work (cv/face.md D4): the field is populated now so
+    /// alignment can land without a further detector change.
+    pub landmarks: Option<[[f32; 2]; 5]>,
 }
 
 /// 512-dim ArcFace-style embedding.

@@ -520,6 +520,7 @@ mod tests {
                     ymax: 50.0,
                 },
                 confidence: 0.95,
+                landmarks: None,
             }],
         });
         let face_embedder: Arc<dyn FaceEmbedder> = Arc::new(StubFaceEmbedder::one_hot(4, 0));

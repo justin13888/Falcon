@@ -42,7 +42,7 @@ Every struct in the tree is `#[serde(deny_unknown_fields, default)]`
 load error, and any omitted key falls back to its default.
 
 **Every key is consumed by exactly one component or does not exist.** A key
-the wiring never reads is a bug in either the config or the wiring (see V1).
+the wiring never reads is a bug in either the config or the wiring.
 
 ### Duration format
 
@@ -222,11 +222,4 @@ the env var named by `password_env`.
 
 ## Current deviations
 
-- **V1** — Dead keys: several keys are parsed and validated but consumed by
-  nothing. `face.detector_confidence` and the face model path/sha keys
-  (`face.detector_model_path`, `face.detector_model_sha256`,
-  `face.embedder_model_path`, `face.embedder_model_sha256`) drive a stub face
-  pipeline (`falcon-server/src/wiring.rs`), and `cameras.*.face_enabled` is not
-  yet a per-camera gate (wiring reads only the global `face.enabled`). All are
-  wired by S24 (the ORT face stack). Target: each key is wired to its consumer
-  or deleted.
+None.

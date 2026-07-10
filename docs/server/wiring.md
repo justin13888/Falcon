@@ -33,14 +33,17 @@ heart of it — the implementation-selection matrix.
    `CameraSupervisor` spawned on a child token (`wiring.rs:146-165`). The
    shared broadcaster is handed to a supervisor via
    `with_keyframe_broadcaster` — which installs `tee_keyframes` inside the
-   supervised chain ([stream/keyframes](../stream/keyframes.md)) — **only when
-   `detection.enabled && cameras.*.detection_enabled`**; a camera with object
-   detection off records normally but is never teed to the CV pipeline. (S24
-   widens the tee gate to also honor `cameras.*.face_enabled`.)
+   supervised chain ([stream/keyframes](../stream/keyframes.md)) — **when
+   `(detection.enabled && cameras.*.detection_enabled) || (face.enabled &&
+   cameras.*.face_enabled)`**; a camera opted out of both object detection and
+   face recognition records normally but is never teed to the CV pipeline.
 10. Retention sweeper, hourly interval (`wiring.rs:169-186`).
 11. `DetectionScheduler` consuming the keyframe bus
-    (`max_faces_per_frame: 8`) — spawned **only when `detection.enabled`**; with
-    detection off the scheduler is never started and no camera was teed. The
+    (`max_faces_per_frame: 8`) — spawned **when `detection.enabled ||
+    face.enabled`**; only with both off is the scheduler never started and no
+    camera teed. When detection is off but faces are on, the scheduler's object
+    detector is an inert `StubObjectDetector` so the same scheduler still drives
+    the face stack over teed keyframes. The
     supervised face-matcher refresh task on a 60s interval
     (`FACE_MATCHER_REFRESH_INTERVAL`, the safety net for out-of-band enrollment
     DB edits) is always started.
@@ -96,9 +99,9 @@ deviation):
 | Keyframe tee | always | `tee_keyframes` wrapping each camera's frame stream, feeding the `KeyframeBroadcaster` | — | as designed: the shared broadcaster (`wiring.rs:88`) is handed to each `CameraSupervisor` via `with_keyframe_broadcaster`, which wraps the stream inside the supervised chain so the CV scheduler is fed |
 | Motion gate | `cameras.*.motion_gating` | `PayloadDeltaGate` when `true` | `AlwaysRecord` when `false` | as designed: `select_motion_gate(cam_cfg.motion_gating)` |
 | Keyframe decoder | always | `OpenH264Decoder` | — | as designed: `OpenH264Decoder` (`wiring.rs:329`) |
-| Object detector | `detection.enabled` **and** `ModelStore::ensure(detection.model_path, detection.model_sha256)` succeeds ([cv/models](../cv/models.md)) | `OrtYoloDetector` | `StubObjectDetector` + startup `WARN` naming the missing model | as designed: `select_object_detector` runs `ModelStore::ensure` — file present ⇒ `OrtYoloDetector`, `ModelNotFound` ⇒ stub + loud `warn!`, `IntegrityFailed` ⇒ startup aborts; `detection.enabled = false` skips detector selection and never spawns the scheduler; a camera is teed to the CV broadcaster only when `detection.enabled && cameras.*.detection_enabled` |
-| Face detector | `face.enabled` + model via `ModelStore` (sha-verified) | `OrtRetinaFaceDetector` | `StubFaceDetector` + `WARN` | stub (`wiring.rs:66-70`); no RetinaFace impl exists in `falcon-cv` — V7 |
-| Face embedder | `face.enabled` + model via `ModelStore` (sha-verified) | `OrtArcFaceEmbedder` | `StubFaceEmbedder` + `WARN` | `StubFaceEmbedder::zeros(512)` (`wiring.rs:71-75`) — V7 |
+| Object detector | `detection.enabled` **and** `ModelStore::ensure(detection.model_path, detection.model_sha256)` succeeds ([cv/models](../cv/models.md)) | `OrtYoloDetector` | `StubObjectDetector` + startup `WARN` naming the missing model | as designed: `select_object_detector` runs `ModelStore::ensure` — file present ⇒ `OrtYoloDetector`, `ModelNotFound` ⇒ stub + loud `warn!`, `IntegrityFailed` ⇒ startup aborts; `detection.enabled = false` skips detector selection (the scheduler still spawns if `face.enabled`); a camera is teed to the CV broadcaster when `(detection.enabled && cameras.*.detection_enabled) || (face.enabled && cameras.*.face_enabled)` |
+| Face detector | `face.enabled` + model via `ModelStore` (sha-verified) | `OrtRetinaFaceDetector` | `StubFaceDetector` + `WARN` | as designed: `select_face_detector` runs `ModelStore::ensure(face.detector_model_path, face.detector_model_sha256)` — file present ⇒ `OrtRetinaFaceDetector` (score threshold from `face.detector_confidence`), `ModelNotFound` ⇒ `StubFaceDetector` + loud `warn!`, `IntegrityFailed` ⇒ startup aborts; skipped entirely when `face.enabled = false` |
+| Face embedder | `face.enabled` + model via `ModelStore` (sha-verified) | `OrtArcFaceEmbedder` | `StubFaceEmbedder` + `WARN` | as designed: `select_face_embedder` runs `ModelStore::ensure(face.embedder_model_path, face.embedder_model_sha256)` — file present ⇒ `OrtArcFaceEmbedder` (512-d, `[-1, 1]` inputs), `ModelNotFound` ⇒ `StubFaceEmbedder::zeros(512)` + `warn!`, `IntegrityFailed` ⇒ aborts |
 | Face matcher | `face.enabled` | `CosineFaceMatcher` + periodic and mutation-triggered index refresh | — | as designed: matcher built unconditionally and carried in `GraphQLContext`; refreshed at startup, every 60s by a supervised task, and after each `enrollFace`/`deleteFaceIdentity` mutation (`wiring.rs`) |
 | Retention | per camera | one supervised sweeper iterating cameras, each honoring its own `retention_days` (0 = keep forever) | — | as designed (`wiring.rs`; [stream/retention](../stream/retention.md)) |
 | Token verifier | `auth.enabled` | `OidcVerifier` | `NoAuthVerifier` | as designed (`wiring.rs:236-244`) |
@@ -163,6 +166,3 @@ The recorder's `target_segment_duration` comes from
 - **V3** — Muxer is the byte-concatenation placeholder
   `ConcatSegmentMuxer` (`wiring.rs:125`); no `Mp4SegmentMuxer` exists
   ([stream/recording](../stream/recording.md)).
-- **V7** — Face detector/embedder are stubs (`wiring.rs:66-75`); no
-  RetinaFace ORT impl exists in `falcon-cv`, and the existing
-  `OrtArcFaceEmbedder` is not wired.

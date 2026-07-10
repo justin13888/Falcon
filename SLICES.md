@@ -195,7 +195,7 @@ independent unless *Depends on* says otherwise.
 - **Verify:** Startup log matrix: with/without model file selects the right impl; gated test passes with `FALCON_TEST_YOLO_MODEL=… cargo test -- --ignored`.
 
 ### S24: ORT face stack (RetinaFace + ArcFace)
-- [ ] **Docs:** cv/face.md V1, V2; server/wiring.md V7
+- [x] **Docs:** cv/face.md V1, V2; server/wiring.md V7
 - **Files:** `falcon-cv/src/face.rs` (or new `ort_retinaface.rs`), `falcon-cv/src/ort_arcface.rs`, `falcon-cv/src/image_ops.rs`, `falcon-server/src/wiring.rs`
 - **Change:** Implement `OrtRetinaFaceDetector` per cv/face.md Design (loads `face.detector_model_path`, score threshold `face.detector_confidence`, NMS, landmark output). Fix ArcFace input normalization to the pinned `[−1,1]` (`(x/255 − 0.5)/0.5`). Wire both through `ModelStore` with the same present-or-stub-with-warning rule as S23. Landmark-based alignment lands with the detector's landmarks (scoped in the doc as the follow-up decision if deferred).
 - **Depends on:** S23 (shares the selection scaffolding)
