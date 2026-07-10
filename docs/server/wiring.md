@@ -95,7 +95,7 @@ deviation):
 | Integration point | Config condition | Production impl | Fallback impl | Today |
 |---|---|---|---|---|
 | Camera ingest | `cameras.*.url` scheme `rtsp` | `RetinaCameraIngest` | `SyntheticCameraIngest` (non-rtsp/test configs) | as designed: `build_camera_ingest` dispatches on URL scheme — `rtsp://` selects `RetinaCameraIngest`, any other scheme the synthetic ingest |
-| Segment muxer | always | `Mp4SegmentMuxer` (fMP4) | — | `ConcatSegmentMuxer` (`wiring.rs:125`) — V3 |
+| Segment muxer | always | `Mp4SegmentMuxer` (fMP4) | — | as designed: `Mp4SegmentMuxer::new()` per camera (`wiring.rs:410`); `ConcatSegmentMuxer` is a test fixture only |
 | Keyframe tee | always | `tee_keyframes` wrapping each camera's frame stream, feeding the `KeyframeBroadcaster` | — | as designed: the shared broadcaster (`wiring.rs:88`) is handed to each `CameraSupervisor` via `with_keyframe_broadcaster`, which wraps the stream inside the supervised chain so the CV scheduler is fed |
 | Motion gate | `cameras.*.motion_gating` | `PayloadDeltaGate` when `true` | `AlwaysRecord` when `false` | as designed: `select_motion_gate(cam_cfg.motion_gating)` |
 | Keyframe decoder | always | `OpenH264Decoder` | — | as designed: `OpenH264Decoder` (`wiring.rs:329`) |
@@ -163,6 +163,4 @@ The recorder's `target_segment_duration` comes from
 
 ## Current deviations
 
-- **V3** — Muxer is the byte-concatenation placeholder
-  `ConcatSegmentMuxer` (`wiring.rs:125`); no `Mp4SegmentMuxer` exists
-  ([stream/recording](../stream/recording.md)).
+None.
