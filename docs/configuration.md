@@ -26,7 +26,10 @@ figment sources, later wins:
    (`falcon-core/src/config.rs:57-62`).
 3. Environment variables prefixed `FALCON_` with `__` as the nesting
    separator (`falcon-core/src/config.rs:65`), e.g.
-   `FALCON_SERVER__BIND=0.0.0.0:3001`.
+   `FALCON_SERVER__BIND=0.0.0.0:3001`. Two `FALCON_`-prefixed variables are
+   **reserved, not config keys**, and the env provider ignores them:
+   `FALCON_CONFIG` (the CLI config-file path) and `FALCON_MASTER_KEY` (the
+   default encryption key vault variable).
 
 After extraction, `load` runs `validator::Validate` on the tree, then
 explicitly validates each `cameras.*` entry (because `#[validate(nested)]`

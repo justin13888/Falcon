@@ -62,7 +62,16 @@ impl FalconConfig {
             }
             figment = figment.merge(Toml::file(path));
         }
-        figment = figment.merge(Env::prefixed("FALCON_").split("__"));
+        // `FALCON_CONFIG` (CLI config-file path) and `FALCON_MASTER_KEY` (the
+        // default encryption key vault env var) share the config prefix but are
+        // not config keys: without ignoring them here, `deny_unknown_fields`
+        // rejects any process started with either set — including the documented
+        // compose deployment.
+        figment = figment.merge(
+            Env::prefixed("FALCON_")
+                .ignore(&["CONFIG", "MASTER_KEY"])
+                .split("__"),
+        );
         let cfg: FalconConfig = figment.extract()?;
         cfg.validate()?;
         // Validate the encryption section: `enabled = true` requires a
@@ -667,6 +676,28 @@ mod tests {
             jail.set_env("FALCON_SERVER__BIND", "0.0.0.0:9090");
             let cfg = FalconConfig::load(Some(Path::new("config.toml"))).unwrap();
             assert_eq!(cfg.server.bind, "0.0.0.0:9090");
+            Ok(())
+        });
+    }
+
+    /// `FALCON_CONFIG` and `FALCON_MASTER_KEY` share the config env prefix but
+    /// are not config keys (the CLI config path and the default encryption key
+    /// vault var). Loading must ignore them instead of tripping
+    /// `deny_unknown_fields` — the documented compose deployment sets both.
+    #[test]
+    fn reserved_falcon_env_vars_do_not_break_load() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [auth]
+                    enabled = false
+                "#,
+            )?;
+            jail.set_env("FALCON_CONFIG", "/etc/falcon/config.toml");
+            jail.set_env("FALCON_MASTER_KEY", "c2VjcmV0LW1hc3Rlci1rZXktbWF0ZXJpYWw=");
+            let cfg = FalconConfig::load(Some(Path::new("config.toml"))).unwrap();
+            assert!(!cfg.auth.enabled);
             Ok(())
         });
     }
