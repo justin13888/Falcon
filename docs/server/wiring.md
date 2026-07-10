@@ -84,7 +84,7 @@ deviation):
 | Camera ingest | `cameras.*.url` scheme `rtsp` | `RetinaCameraIngest` | `SyntheticCameraIngest` (non-rtsp/test configs) | synthetic unconditional (`wiring.rs:117-123`) — V2 |
 | Segment muxer | always | `Mp4SegmentMuxer` (fMP4) | — | `ConcatSegmentMuxer` (`wiring.rs:125`) — V3 |
 | Keyframe tee | always | `tee_keyframes` wrapping each camera's frame stream, feeding the `KeyframeBroadcaster` | — | broadcaster created but never fed (`wiring.rs:88`, `wiring.rs:278-281`) — V1 |
-| Motion gate | `cameras.*.motion_gating` | `PayloadDeltaGate` when `true` | `AlwaysRecord` when `false` | `AlwaysRecord` unconditional (`wiring.rs:126`) — V4 |
+| Motion gate | `cameras.*.motion_gating` | `PayloadDeltaGate` when `true` | `AlwaysRecord` when `false` | as designed: `select_motion_gate(cam_cfg.motion_gating)` |
 | Keyframe decoder | always | `OpenH264Decoder` | — | `ConstantDecoder` (`wiring.rs:196`) — V5 |
 | Object detector | `detection.enabled` **and** `ModelStore::load(detection.model_path, detection.model_sha256)` succeeds ([cv/models](../cv/models.md)) | `OrtYoloDetector` | `StubObjectDetector` + startup `WARN` naming the missing model | stub unconditional (`wiring.rs:65`) — V6 |
 | Face detector | `face.enabled` + model via `ModelStore` (sha-verified) | `OrtRetinaFaceDetector` | `StubFaceDetector` + `WARN` | stub (`wiring.rs:66-70`); no RetinaFace impl exists in `falcon-cv` — V7 |
@@ -160,9 +160,6 @@ The recorder's `target_segment_duration` comes from
 - **V3** — Muxer is the byte-concatenation placeholder
   `ConcatSegmentMuxer` (`wiring.rs:125`); no `Mp4SegmentMuxer` exists
   ([stream/recording](../stream/recording.md)).
-- **V4** — Motion gate is `AlwaysRecord` unconditionally
-  (`wiring.rs:126`); `cameras.*.motion_gating` is unread
-  ([configuration](../configuration.md) V1).
 - **V5** — Decoder is `ConstantDecoder` (`wiring.rs:196`); no
   `OpenH264Decoder` exists ([cv/pipeline](../cv/pipeline.md)).
 - **V6** — Object detector is `StubObjectDetector::new(vec![])`

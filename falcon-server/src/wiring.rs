@@ -23,8 +23,8 @@ use falcon_storage::{
 };
 use falcon_stream::{
     AlwaysRecord, CameraIngest, CameraRetention, CameraSupervisor, ConcatSegmentMuxer,
-    HlsAssembler, HlsRegistry, KeyframeBroadcaster, Recorder, RecorderConfig, RetentionConfig,
-    RetentionSweeper, SupervisorConfig, SyntheticCameraIngest,
+    HlsAssembler, HlsRegistry, KeyframeBroadcaster, MotionGate, PayloadDeltaGate, Recorder,
+    RecorderConfig, RetentionConfig, RetentionSweeper, SupervisorConfig, SyntheticCameraIngest,
 };
 use futures::StreamExt as _;
 use tower_http::trace::TraceLayer;
@@ -76,6 +76,26 @@ fn resolve_public_origin(server: &ServerConfig) -> Result<Url, WiringError> {
             server.bind
         ))
     })
+}
+
+/// Payload-size delta (bytes) above which [`PayloadDeltaGate`] treats a frame
+/// as motion. Keyframes are markedly larger than inter-frames, so this
+/// threshold separates them in the synthetic / low-motion path. The
+/// SSIM-grade gate is future work behind the same trait
+/// ([stream/recording](../../docs/stream/recording.md) Design).
+const MOTION_GATE_DELTA_BYTES: u32 = 512;
+
+/// Select a camera's motion gate from its `cameras.*.motion_gating` flag
+/// ([stream/recording](../../docs/stream/recording.md) Design,
+/// [server/wiring](../../docs/server/wiring.md) matrix): `true` selects the
+/// `PayloadDeltaGate` stand-in, `false` the neutral `AlwaysRecord`. Pure so it
+/// is unit-testable without standing up the whole camera chain.
+fn select_motion_gate(motion_gating: bool) -> Arc<dyn MotionGate> {
+    if motion_gating {
+        Arc::new(PayloadDeltaGate::new(MOTION_GATE_DELTA_BYTES))
+    } else {
+        Arc::new(AlwaysRecord)
+    }
 }
 
 /// Run the `serve` command end-to-end against `config`. Returns when the
@@ -188,7 +208,7 @@ pub(crate) async fn run_server(
         );
 
         let muxer = Arc::new(ConcatSegmentMuxer);
-        let motion = Arc::new(AlwaysRecord);
+        let motion = select_motion_gate(cam_cfg.motion_gating);
         let recorder = Arc::new(Recorder::new(
             RecorderConfig {
                 target_segment_duration: std::time::Duration::from_secs_f32(
@@ -497,6 +517,19 @@ mod tests {
         let cfg = server_config("0.0.0.0:3000", Some("https://falcon.example.com"));
         let origin = resolve_public_origin(&cfg).expect("explicit origin must win");
         assert_eq!(origin.as_str(), "https://falcon.example.com/");
+    }
+
+    #[test]
+    fn motion_gating_on_selects_payload_delta_gate() {
+        // `cameras.*.motion_gating = true` must select the PayloadDeltaGate
+        // stand-in ([stream/recording] Design, [server/wiring] matrix).
+        assert_eq!(select_motion_gate(true).name(), "payload_delta");
+    }
+
+    #[test]
+    fn motion_gating_off_selects_always_record() {
+        // `false` selects the neutral gate, so recording is unconditional.
+        assert_eq!(select_motion_gate(false).name(), "always_record");
     }
 
     #[test]

@@ -230,8 +230,7 @@ not dead.
   `falcon-server/src/wiring.rs:65`, `falcon-server/src/wiring.rs:189-195`),
   `face.detector_confidence` and the face model path/sha keys (stub face
   pipeline, `falcon-server/src/wiring.rs:66-75`),
-  `cameras.*.motion_gating` (wiring always installs `AlwaysRecord`,
-  `falcon-server/src/wiring.rs:126`), and `cameras.*.detection_enabled` /
+  and `cameras.*.detection_enabled` /
   `cameras.*.face_enabled` (wiring only reads the global `face.enabled`,
   `falcon-server/src/wiring.rs:66`, `falcon-server/src/wiring.rs:193`).
   Target: each key is wired to its consumer or deleted.

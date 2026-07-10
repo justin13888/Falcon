@@ -142,7 +142,7 @@ independent unless *Depends on* says otherwise.
 - **Verify:** Test: enroll via GraphQL, then `match_face` finds the new enrollment without restart.
 
 ### S17: Honor `cameras.*.motion_gating`
-- [ ] **Docs:** stream/recording.md V2; server/wiring.md V4
+- [x] **Docs:** stream/recording.md V2; server/wiring.md V4
 - **Files:** `falcon-server/src/wiring.rs`
 - **Change:** Per camera: `motion_gating = true` selects `PayloadDeltaGate`, `false` selects `AlwaysRecord` (stream/recording.md Design; the SSIM-grade gate remains future work behind the same trait).
 - **Depends on:** —

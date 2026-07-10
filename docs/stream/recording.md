@@ -99,8 +99,9 @@ MotionDecision::{Record, Skip}` plus a stable `name()`. Implementations:
 
 **Target for now:** the config key `cameras.*.motion_gating`
 (`falcon-core/src/config.rs:414-415`) must select the gate in wiring —
-`true` → `PayloadDeltaGate`, `false` → `AlwaysRecord` — so the key is not
-dead (V2). The *real* gate (SSIM or luma delta on downscaled decoded
+`true` → `PayloadDeltaGate`, `false` → `AlwaysRecord`
+(`falcon-server/src/wiring.rs` `select_motion_gate`). The *real* gate
+(SSIM or luma delta on downscaled decoded
 keyframes) is future work beyond this design generation, explicitly not
 pinned here.
 
@@ -191,6 +192,3 @@ declare an honest content type (`application/octet-stream`), not
   persists into every segment row. The module doc still promises an
   ffmpeg-backed muxer (`muxer.rs:9-12`), contradicting D3. This is
   architecture V2's recording half.
-- **V2** — `cameras.*.motion_gating` is dead config: wiring hardwires
-  `AlwaysRecord` for every camera (`falcon-server/src/wiring.rs:126`) and
-  never reads the flag; `PayloadDeltaGate` has no production call site.
