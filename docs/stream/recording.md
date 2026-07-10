@@ -29,8 +29,8 @@ recording row:
    (`recorder.rs:123-155`). Per frame:
    - non-video frames are ignored (`recorder.rs:140, 267-269`);
    - the motion gate is consulted; `Skip` drops the frame and increments
-     `falcon_recorder_frames_skipped` (`recorder.rs:141-144`);
-   - recorded frames increment `falcon_recorder_frames_recorded` and are
+     `falcon_recorder_frames_skipped_total` (`recorder.rs:141-144`);
+   - recorded frames increment `falcon_recorder_frames_recorded_total` and are
      pushed into the `SegmentBuffer`; a returned cut is emitted with the
      next sequence number (`recorder.rs:146-151`).
    Stream end breaks `Ok`; a stream error breaks `Err`.
@@ -79,8 +79,8 @@ is PTS delta, not wall clock**: `elapsed = frame.pts − first_pts`
 
 **Bytes → row → event** is a decision (D1), not an accident.
 
-Metrics catalog entries: `falcon_recorder_frames_skipped`,
-`falcon_recorder_frames_recorded` (`recorder.rs:142, 146`),
+Metrics catalog entries: `falcon_recorder_frames_skipped_total`,
+`falcon_recorder_frames_recorded_total` (`recorder.rs:142, 146`),
 `falcon_recorder_segment_upload_seconds` (`recorder.rs:222-224`),
 `falcon_recorder_segments_total` (`recorder.rs:253-255`) — see
 [../core/observability.md](../core/observability.md).
@@ -194,7 +194,3 @@ declare an honest content type (`application/octet-stream`), not
 - **V2** — `cameras.*.motion_gating` is dead config: wiring hardwires
   `AlwaysRecord` for every camera (`falcon-server/src/wiring.rs:126`) and
   never reads the flag; `PayloadDeltaGate` has no production call site.
-- **V3** — `RecorderConfig.target_segment_duration`'s doc-comment says
-  "after this much wall-clock has elapsed" (`recorder.rs:30-32`); the
-  implementation measures PTS delta per D2. The comment is wrong, not the
-  code.

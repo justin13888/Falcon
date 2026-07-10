@@ -61,7 +61,7 @@ independent unless *Depends on* says otherwise.
 - **Verify:** Unit test: 3 handles, 1 hangs past timeout → returns 1.
 
 ### S6: Comment, naming, and dead-dependency hygiene
-- [ ] **Docs:** core/observability.md V1; stream/ingest.md V3; stream/recording.md V3; stream/keyframes.md V2; stream/supervision.md V1; api/auth.md V2; server/wiring.md V13; server/runtime.md V1
+- [x] **Docs:** core/observability.md V1; stream/ingest.md V3; stream/recording.md V3; stream/keyframes.md V2; stream/supervision.md V1; api/auth.md V2; server/wiring.md V13; server/runtime.md V1
 - **Files:** `falcon-stream/src/recorder.rs`, `ingest.rs`, `pipeline.rs`, `supervisor.rs`, `muxer.rs` (comment), `lib.rs` (comment), `falcon-api/src/auth.rs`, `falcon-server/src/wiring.rs`, `falcon-server/Cargo.toml`
 - **Change:** Rename frame counters to `falcon_recorder_frames_recorded_total` / `..._skipped_total` (Prometheus `_total` convention; update docs/core/observability.md catalog in same PR). Fix stale/false doc comments: synthetic payload byte layout (`ingest.rs`), wall-clock vs PTS cut policy (`recorder.rs:30-32`), stale storage-key form (`recorder.rs:36`), `auth.rs` module doc mis-stating dev-noauth as `--release`-specific, `falcon-stream/src/lib.rs` "(Phase 5) LL-HLS" claim (LL-HLS is a non-goal, stream/hls.md D1), `muxer.rs` "ffmpeg Phase 9" promise (superseded by stream/recording.md D-muxer). Remove the `let _ = Utc::now()`-style lint hacks in `pipeline.rs`/`supervisor.rs` (drop the unused imports instead). Delete `_ensure_storage_backend_kind_compiles`. Drop the unused `listenfd` dependency.
 - **Depends on:** —

@@ -8,7 +8,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::Utc;
 use falcon_core::event_bus::{
     CameraState, CameraStateChangedEvent, EventBus, EventPayload, HealthStatus, SystemHealthEvent,
 };
@@ -188,8 +187,6 @@ impl CameraSupervisor {
                     detail,
                 },
             )));
-        let _ = self.clock.now(); // surface clock usage; supports TestClock paths
-        let _ = Utc::now();
     }
 }
 

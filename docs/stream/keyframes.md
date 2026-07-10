@@ -105,13 +105,6 @@ and subscribed once by the CV scheduler. See
   and subscribes the CV scheduler to it, but deliberately leaves the bus
   unfed — the supervisor is handed the raw ingest, and the placeholder
   `let _ = keyframe_bus;` marks the gap
-  (`falcon-server/src/wiring.rs:278-281`; the companion lint-suppression
-  helper at `wiring.rs:334-339`). Consequently the `DetectionScheduler`
+  (`falcon-server/src/wiring.rs:278-281`). Consequently the `DetectionScheduler`
   receives zero keyframes — architecture V1's stream-side half. See
   [../server/wiring.md](../server/wiring.md).
-- **V2** — Dead-code hack in the tee: `let _ = Utc::now();` sits at the
-  end of the stream body to suppress an unused-import warning
-  (`falcon-stream/src/pipeline.rs:43`). Target code imports only what it
-  uses; the hack (and its cousins elsewhere, e.g.
-  `falcon-stream/src/supervisor.rs:198-199`,
-  [supervision.md](supervision.md) V1) goes away.

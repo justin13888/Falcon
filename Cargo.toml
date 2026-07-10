@@ -91,7 +91,6 @@ hex = "0.4"
 figment = { version = "0.10", features = ["toml", "env"] }
 toml = "0.8"
 validator = { version = "0.18", features = ["derive"] }
-listenfd = "1"
 clap = { version = "4", features = ["derive", "env"] }
 
 # Test utilities

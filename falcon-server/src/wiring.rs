@@ -7,7 +7,7 @@ use eyre::Context as _;
 use falcon_api::{ApiState, NoAuthVerifier, OidcVerifier, TokenVerifier, api_router, build_schema};
 use falcon_core::{
     BroadcastEventBus, EventBus, FalconConfig, GracefulShutdown, MetricsHandle, ObservabilityGuard,
-    StorageBackendConfig, WallClock,
+    WallClock,
 };
 use falcon_cv::{
     ConstantDecoder, CosineFaceMatcher, DetectionScheduler, FaceMatcher, SchedulerConfig,
@@ -332,13 +332,6 @@ async fn build_storage(config: &FalconConfig) -> Result<Arc<dyn Storage>, Wiring
     } else {
         Ok(base)
     }
-}
-
-/// Hint used to satisfy the unused-import lint above; the synthetic ingest
-/// path doesn't drive tee_keyframes but it's available for retina ingest.
-#[allow(dead_code)]
-fn _ensure_storage_backend_kind_compiles() -> &'static str {
-    StorageBackendConfig::Memory.kind()
 }
 
 #[cfg(test)]

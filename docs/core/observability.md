@@ -75,8 +75,8 @@ implementation names, `label` is a COCO class, `result` is the enum below.
 |---|---|---|---|
 | `falcon_storage_put_total` | counter | `backend`, `result` ∈ {`ok`, `err`, `fallback_ok`, `replica_ok`, `replica_err`} | `falcon-storage/src/redundant.rs:113`, `:121`, `:148`, `:162`, `:284`, `:290` |
 | `falcon_storage_put_seconds` | histogram | `backend` | `falcon-storage/src/redundant.rs:115`, `:150`, `:286` |
-| `falcon_recorder_frames_recorded` | counter | `camera` | `falcon-stream/src/recorder.rs:146` |
-| `falcon_recorder_frames_skipped` | counter | `camera` | `falcon-stream/src/recorder.rs:142` |
+| `falcon_recorder_frames_recorded_total` | counter | `camera` | `falcon-stream/src/recorder.rs:146` |
+| `falcon_recorder_frames_skipped_total` | counter | `camera` | `falcon-stream/src/recorder.rs:142` |
 | `falcon_recorder_segment_upload_seconds` | histogram | `muxer` | `falcon-stream/src/recorder.rs:222` |
 | `falcon_recorder_segments_total` | counter | `camera` | `falcon-stream/src/recorder.rs:253` |
 | `falcon_camera_restarts_total` | counter | `camera` | `falcon-stream/src/supervisor.rs:158` |
@@ -140,13 +140,6 @@ and `falcon-db` emit no metrics.
 
 ## Current deviations
 
-- **V1** — `falcon_recorder_frames_recorded` and
-  `falcon_recorder_frames_skipped` violate the `_total` counter-suffix
-  convention (`falcon-stream/src/recorder.rs:142-147`). Target: rename to
-  `falcon_recorder_frames_recorded_total` /
-  `falcon_recorder_frames_skipped_total` (rename is owned by
-  [stream/recording](../stream/recording.md); the convention is owned
-  here).
 - **V2** — The Docker image sets `RUST_LOG=info,falcon=debug`
   (`deploy/Dockerfile:50`), which per D2 the process never reads — a
   misleading knob for operators. Target: the image sets

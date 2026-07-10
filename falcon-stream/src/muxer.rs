@@ -6,10 +6,10 @@
 //! - [`ConcatSegmentMuxer`] is the test / placeholder impl that simply
 //!   concatenates NALs. It produces predictable output for tests but is
 //!   not a playable HLS segment.
-//! - The production fMP4 implementation backed by `ffmpeg` ships in
-//!   the deploy artefacts in Phase 9; the trait is what the rest of the
-//!   pipeline depends on, so swapping in the real muxer is a one-line
-//!   change in `wiring.rs`.
+//! - The production fMP4 implementation muxes in-process (no `ffmpeg`, no
+//!   external process; see stream/recording.md D3); the trait is what the
+//!   rest of the pipeline depends on, so swapping in the real muxer is a
+//!   one-line change in `wiring.rs`.
 
 use std::time::Duration;
 

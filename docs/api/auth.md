@@ -161,9 +161,3 @@ non-browser clients. See V1.
   no user and every operation fails `UNAUTHENTICATED`
   (`routes.rs:102-109`). Target: accept the token via `connection_init`
   as designed above.
-- **V2** — The module doc comment misstates the escape hatch: it claims
-  the `dev-noauth` *feature* skips verification and that the refusal is
-  `--release`-specific (`falcon-api/src/auth.rs:8-12`). In truth the
-  runtime switch is `auth.enabled = false` and the refusal triggers in any
-  featureless build (`falcon-server/src/wiring.rs:245-251`). Target:
-  correct the comment to the two-layer table above.

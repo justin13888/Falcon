@@ -35,7 +35,6 @@ eyre = { workspace = true }
 color-eyre = { workspace = true }
 tracing = { workspace = true }
 clap = { workspace = true }
-listenfd = { workspace = true }
 figment = { workspace = true }
 axum = { workspace = true }
 url = { workspace = true }

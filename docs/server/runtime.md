@@ -98,9 +98,4 @@ Default features: none.
 
 ## Current deviations
 
-- **V1** — `listenfd` is declared as a dependency
-  (`falcon-server/Cargo.toml`) but never used: there is no socket
-  activation / `systemfd` dev-reload support despite the dep being pulled
-  into every build. Target: either wire `ListenFd::take_tcp_listener`
-  into the bind path in [server/wiring](wiring.md) or drop the
-  dependency.
+None.

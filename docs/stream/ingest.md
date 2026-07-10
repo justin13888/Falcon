@@ -190,8 +190,3 @@ All of `falcon-stream` shares one error enum
   (`falcon-server/src/wiring.rs:115-123`), with `keyframe_every = 30` and a
   frame interval derived from `segment_duration_seconds / 30`. See
   [../server/wiring.md](../server/wiring.md).
-- **V3** — `SyntheticCameraIngest`'s doc-comment claims the payload is the
-  ASCII sequence `b"NAL{seq:08}"` (`falcon-stream/src/ingest.rs:48-49`);
-  the implementation actually appends the 4-byte big-endian sequence
-  number (`ingest.rs:150-156`). The Design table above pins the real
-  format; the comment is wrong.

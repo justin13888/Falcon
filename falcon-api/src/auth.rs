@@ -5,11 +5,14 @@
 //! Tokens are validated with `jsonwebtoken`; the JWKS document is cached
 //! for `AuthConfig.jwks_cache_ttl` and refreshed on miss.
 //!
-//! With the `dev-noauth` feature compiled in, JWT verification is skipped
-//! entirely and a synthetic "dev" user with the `admin` role is injected
-//! for every request. This is intended only for local development and
-//! end-to-end tests; the server refuses to start with `dev-noauth` enabled
-//! in `--release` builds.
+//! Authentication has two layers. The compile-time `dev-noauth` feature
+//! makes [`NoAuthVerifier`] available (injecting a synthetic "dev" user with
+//! the `admin` role for every request); the runtime switch is
+//! `auth.enabled = false`, which selects that verifier. This is intended
+//! only for local development and end-to-end tests: a featureless build (one
+//! compiled without `dev-noauth`) refuses to start whenever auth is
+//! disabled, regardless of `--debug`/`--release` profile
+//! (`falcon-server/src/wiring.rs`).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};

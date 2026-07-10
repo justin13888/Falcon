@@ -7,7 +7,6 @@
 
 use std::sync::Arc;
 
-use chrono::Utc;
 use futures::{Stream, StreamExt as _};
 
 use crate::error::StreamError;
@@ -40,7 +39,6 @@ pub fn tee_keyframes(
             }
             yield item;
         }
-        let _ = Utc::now(); // suppress unused import warning when no frames flow
     }
 }
 

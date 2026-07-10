@@ -45,8 +45,10 @@ pub trait CameraIngest: Send + Sync + 'static {
 
 /// In-memory ingest that emits a configurable cadence of synthetic NALs.
 ///
-/// Each emitted "frame" is the byte sequence `b"NAL{seq:08}"`; every Nth
-/// frame is marked as a keyframe (the recorder cuts segments on those).
+/// Each emitted "frame" is 11 bytes: the 4-byte Annex-B start code
+/// `0x00000001`, the ASCII bytes `NAL`, then the 4-byte big-endian sequence
+/// number (see `synthetic_nal`); every Nth frame is marked as a keyframe
+/// (the recorder cuts segments on those).
 #[derive(Debug, Clone)]
 pub struct SyntheticCameraIngest {
     camera_id: CameraId,

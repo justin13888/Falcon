@@ -190,6 +190,3 @@ The recorder's `target_segment_duration` comes from
   materializes client-facing URLs like `http://0.0.0.0:3000/streams/…`
   that no client can use. Target: startup error demanding
   `server.public_origin` when the bind is a wildcard address.
-- **V13** — Dead code: `_ensure_storage_backend_kind_compiles`
-  (`wiring.rs:336-339`) exists only to satisfy an import lint and should
-  be deleted with the import it props up.

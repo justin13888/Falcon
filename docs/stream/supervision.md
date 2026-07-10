@@ -126,11 +126,6 @@ tests (`supervisor.rs:229-249`) and exercises the restart/backoff path.
 
 ## Current deviations
 
-- **V1** — Lint-suppression dead code in `mark_state`:
-  `let _ = self.clock.now(); let _ = Utc::now();`
-  (`falcon-stream/src/supervisor.rs:198-199`). The `Utc` import exists
-  only to feed that no-op. Target code has neither line (same cleanup
-  family as [keyframes.md](keyframes.md) V2).
 - **V2** — The target composition's keyframe tee is absent from the
   chain the supervisor drives: it hands the raw ingest stream to the
   recorder (`supervisor.rs:118`) and wiring never installs

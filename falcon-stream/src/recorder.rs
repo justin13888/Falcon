@@ -27,13 +27,17 @@ use crate::muxer::SegmentMuxer;
 #[derive(Debug, Clone)]
 pub struct RecorderConfig {
     pub camera_id: CameraId,
-    /// Target segment length. We always cut on a keyframe AFTER this much
-    /// wall-clock has elapsed.
+    /// Target segment length, measured in media time (PTS delta, not wall
+    /// clock): we cut on the first keyframe once `frame.pts - first_pts`
+    /// reaches this. See recording.md D2.
     pub target_segment_duration: Duration,
     /// Maximum segment length before we cut anyway, even without a keyframe.
     /// Acts as a safety net against bad ingest streams.
     pub max_segment_duration: Duration,
-    /// `cameras/<camera_id>/segments/<sequence>.m4s` -- this prefix.
+    /// Storage key prefix for this camera's segments. The recorder writes
+    /// each segment under `{key_prefix}/recording-{rid}/seg-{seq:08}.m4s`
+    /// (init at `{key_prefix}/recording-{rid}/init.m4s`); default below is
+    /// `cameras/{camera_id}/segments`.
     pub key_prefix: String,
 }
 
@@ -139,11 +143,11 @@ impl Recorder {
                     Some(Ok(frame)) => {
                         if !is_video(&frame) { continue; }
                         if matches!(self.motion.decide(&frame).await?, MotionDecision::Skip) {
-                            counter!("falcon_recorder_frames_skipped",
+                            counter!("falcon_recorder_frames_skipped_total",
                                 "camera" => self.config.camera_id.to_string()).increment(1);
                             continue;
                         }
-                        counter!("falcon_recorder_frames_recorded",
+                        counter!("falcon_recorder_frames_recorded_total",
                             "camera" => self.config.camera_id.to_string()).increment(1);
                         if let Some(cut) = buffer.push(frame) {
                             self.emit_segment(recording_id, sequence, &params, cut).await?;
