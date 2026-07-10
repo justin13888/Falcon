@@ -26,7 +26,7 @@ pub trait FaceRepo: Send + Sync + 'static {
     ) -> Result<(), DbError>;
     async fn delete_identity(&self, id: FaceIdentityId) -> Result<(), DbError>;
     async fn get_identity(&self, id: FaceIdentityId) -> Result<Option<FaceIdentity>, DbError>;
-    async fn list_identities(&self) -> Result<Vec<FaceIdentity>, DbError>;
+    async fn list_identities(&self, limit: u32, offset: u32) -> Result<Vec<FaceIdentity>, DbError>;
 
     // Enrollments
     async fn add_enrollment(&self, enrollment: &FaceEnrollment) -> Result<(), DbError>;
@@ -129,12 +129,14 @@ impl FaceRepo for SqlxFaceRepo {
         row.map(row_to_identity).transpose()
     }
 
-    #[instrument(skip(self))]
-    async fn list_identities(&self) -> Result<Vec<FaceIdentity>, DbError> {
+    #[instrument(skip(self), fields(limit, offset))]
+    async fn list_identities(&self, limit: u32, offset: u32) -> Result<Vec<FaceIdentity>, DbError> {
         let rows = sqlx::query(
             "SELECT id, name, description, created_at, updated_at FROM face_identities
-             ORDER BY name ASC",
+             ORDER BY name ASC LIMIT ? OFFSET ?",
         )
+        .bind(limit)
+        .bind(offset)
         .fetch_all(self.pool.inner())
         .await?;
         rows.into_iter().map(row_to_identity).collect()
@@ -376,7 +378,7 @@ mod tests {
         let repo = SqlxFaceRepo::new(pool);
         let alice = make_identity("Alice");
         repo.create_identity(&alice).await.unwrap();
-        assert_eq!(repo.list_identities().await.unwrap().len(), 1);
+        assert_eq!(repo.list_identities(50, 0).await.unwrap().len(), 1);
         repo.rename_identity(alice.id, "Alice Smith".into(), Some("desc".into()))
             .await
             .unwrap();
@@ -384,7 +386,26 @@ mod tests {
         assert_eq!(got.name, "Alice Smith");
         assert_eq!(got.description.as_deref(), Some("desc"));
         repo.delete_identity(alice.id).await.unwrap();
-        assert!(repo.list_identities().await.unwrap().is_empty());
+        assert!(repo.list_identities(50, 0).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn list_identities_paginates_ordered_by_name() {
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let repo = SqlxFaceRepo::new(pool);
+        for name in ["Ann", "Bea", "Cal", "Dan"] {
+            repo.create_identity(&make_identity(name)).await.unwrap();
+        }
+        let page = repo.list_identities(2, 0).await.unwrap();
+        assert_eq!(
+            page.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(),
+            vec!["Ann", "Bea"]
+        );
+        let page = repo.list_identities(2, 2).await.unwrap();
+        assert_eq!(
+            page.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(),
+            vec!["Cal", "Dan"]
+        );
     }
 
     #[tokio::test]

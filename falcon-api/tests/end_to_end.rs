@@ -74,7 +74,7 @@ async fn synthetic_camera_records_then_graphql_observes_segments() {
     // The recorder should have written multiple segments to memory storage.
     let segments = repos
         .segments
-        .list_for_recording(recording_id)
+        .list_for_recording(recording_id, 50, 0)
         .await
         .unwrap();
     assert!(!segments.is_empty(), "recorder produced no segments");
@@ -207,7 +207,7 @@ async fn detection_subscription_id_matches_row_and_acknowledges() {
         BoundingBox, ConstantDecoder, Detection, DetectionScheduler, ObjectDetector,
         SchedulerConfig, SchedulerKeyframe, StubObjectDetector,
     };
-    use falcon_db::{DetectionFilter, DetectionRepo};
+    use falcon_db::DetectionFilter;
     use futures::StreamExt as _;
 
     let pool = Pool::connect_in_memory_for_tests().await.unwrap();

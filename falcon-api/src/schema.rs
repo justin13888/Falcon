@@ -30,6 +30,22 @@ pub fn build() -> SchemaBuilder<Query, Mutation, SubscriptionRoot> {
     Schema::build(Query, Mutation, SubscriptionRoot)
 }
 
+/// Pagination policy (api/graphql.md Design): every list field defaults to
+/// [`DEFAULT_LIMIT`] rows and clamps a larger request down to [`MAX_LIMIT`].
+const DEFAULT_LIMIT: u32 = 50;
+const MAX_LIMIT: u32 = 500;
+
+/// Resolve a client-supplied `limit` under the pinned policy: absent → 50,
+/// anything above the hard cap → 500 (a large value clamps, it is not an error).
+fn clamp_limit(limit: Option<u32>) -> u32 {
+    limit.unwrap_or(DEFAULT_LIMIT).min(MAX_LIMIT)
+}
+
+/// Resolve a client-supplied `offset`: absent → 0.
+fn resolve_offset(offset: Option<u32>) -> u32 {
+    offset.unwrap_or(0)
+}
+
 // ---------------------------------------------------------------------------
 // Query
 // ---------------------------------------------------------------------------
@@ -49,10 +65,19 @@ impl Query {
     }
 
     #[instrument(skip(self, ctx))]
-    async fn cameras<'a>(&self, ctx: &Context<'a>) -> FieldResult<Vec<Camera>> {
+    async fn cameras<'a>(
+        &self,
+        ctx: &Context<'a>,
+        limit: Option<u32>,
+        offset: Option<u32>,
+    ) -> FieldResult<Vec<Camera>> {
         require_user(ctx)?;
         let gctx = ctx.data_unchecked::<GraphQLContext>();
-        let rows = gctx.repositories.cameras.list().await?;
+        let rows = gctx
+            .repositories
+            .cameras
+            .list(clamp_limit(limit), resolve_offset(offset))
+            .await?;
         Ok(rows.into_iter().map(Camera::from).collect())
     }
 
@@ -77,7 +102,7 @@ impl Query {
         let rows = gctx
             .repositories
             .recordings
-            .list_for_camera(cid, limit.unwrap_or(50), offset.unwrap_or(0))
+            .list_for_camera(cid, clamp_limit(limit), resolve_offset(offset))
             .await?;
         Ok(rows.into_iter().map(Recording::from).collect())
     }
@@ -94,11 +119,21 @@ impl Query {
             .map(Recording::from))
     }
 
-    async fn segments<'a>(&self, ctx: &Context<'a>, recording_id: ID) -> FieldResult<Vec<Segment>> {
+    async fn segments<'a>(
+        &self,
+        ctx: &Context<'a>,
+        recording_id: ID,
+        limit: Option<u32>,
+        offset: Option<u32>,
+    ) -> FieldResult<Vec<Segment>> {
         require_user(ctx)?;
         let gctx = ctx.data_unchecked::<GraphQLContext>();
         let rid = parse_recording_id(&recording_id)?;
-        let rows = gctx.repositories.segments.list_for_recording(rid).await?;
+        let rows = gctx
+            .repositories
+            .segments
+            .list_for_recording(rid, clamp_limit(limit), resolve_offset(offset))
+            .await?;
         Ok(rows.into_iter().map(Segment::from).collect())
     }
 
@@ -132,15 +167,24 @@ impl Query {
         let rows = gctx
             .repositories
             .detections
-            .list(&db_filter, limit.unwrap_or(50), offset.unwrap_or(0))
+            .list(&db_filter, clamp_limit(limit), resolve_offset(offset))
             .await?;
         Ok(rows.into_iter().map(DetectionEventOut::from).collect())
     }
 
-    async fn face_identities<'a>(&self, ctx: &Context<'a>) -> FieldResult<Vec<FaceIdentity>> {
+    async fn face_identities<'a>(
+        &self,
+        ctx: &Context<'a>,
+        limit: Option<u32>,
+        offset: Option<u32>,
+    ) -> FieldResult<Vec<FaceIdentity>> {
         require_user(ctx)?;
         let gctx = ctx.data_unchecked::<GraphQLContext>();
-        let rows = gctx.repositories.faces.list_identities().await?;
+        let rows = gctx
+            .repositories
+            .faces
+            .list_identities(clamp_limit(limit), resolve_offset(offset))
+            .await?;
         Ok(rows.into_iter().map(FaceIdentity::from).collect())
     }
 
@@ -156,17 +200,35 @@ impl Query {
         })
     }
 
-    async fn system_health<'a>(&self, ctx: &Context<'a>) -> FieldResult<Vec<SystemHealth>> {
+    async fn system_health<'a>(
+        &self,
+        ctx: &Context<'a>,
+        limit: Option<u32>,
+        offset: Option<u32>,
+    ) -> FieldResult<Vec<SystemHealth>> {
         require_user(ctx)?;
         let gctx = ctx.data_unchecked::<GraphQLContext>();
-        let rows = gctx.repositories.system_events.list(None, None, 32).await?;
+        let rows = gctx
+            .repositories
+            .system_events
+            .list(None, None, clamp_limit(limit), resolve_offset(offset))
+            .await?;
         Ok(rows.into_iter().map(SystemHealth::from_row).collect())
     }
 
-    async fn audit_log<'a>(&self, ctx: &Context<'a>) -> FieldResult<Vec<AuditEntry>> {
+    async fn audit_log<'a>(
+        &self,
+        ctx: &Context<'a>,
+        limit: Option<u32>,
+        offset: Option<u32>,
+    ) -> FieldResult<Vec<AuditEntry>> {
         require_role(ctx, "admin")?;
         let gctx = ctx.data_unchecked::<GraphQLContext>();
-        let rows = gctx.repositories.audit.list(None, None, 50).await?;
+        let rows = gctx
+            .repositories
+            .audit
+            .list(None, None, clamp_limit(limit), resolve_offset(offset))
+            .await?;
         Ok(rows.into_iter().map(AuditEntry::from).collect())
     }
 }

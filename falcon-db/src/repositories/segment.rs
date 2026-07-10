@@ -25,7 +25,12 @@ pub trait SegmentRepo: Send + Sync + 'static {
     async fn delete(&self, id: SegmentId) -> Result<(), DbError>;
     async fn delete_by_storage_key(&self, key: &str) -> Result<(), DbError>;
     async fn get(&self, id: SegmentId) -> Result<Option<Segment>, DbError>;
-    async fn list_for_recording(&self, recording_id: RecordingId) -> Result<Vec<Segment>, DbError>;
+    async fn list_for_recording(
+        &self,
+        recording_id: RecordingId,
+        limit: u32,
+        offset: u32,
+    ) -> Result<Vec<Segment>, DbError>;
     async fn list_for_camera_in_window(
         &self,
         camera_id: CameraId,
@@ -117,14 +122,21 @@ impl SegmentRepo for SqlxSegmentRepo {
         row.map(row_to_segment).transpose()
     }
 
-    #[instrument(skip(self), fields(recording_id = %recording_id))]
-    async fn list_for_recording(&self, recording_id: RecordingId) -> Result<Vec<Segment>, DbError> {
+    #[instrument(skip(self), fields(recording_id = %recording_id, limit, offset))]
+    async fn list_for_recording(
+        &self,
+        recording_id: RecordingId,
+        limit: u32,
+        offset: u32,
+    ) -> Result<Vec<Segment>, DbError> {
         let rows = sqlx::query(
             "SELECT id, recording_id, camera_id, sequence, started_at, duration_seconds,
                     size_bytes, storage_key, content_type, is_keyframe_aligned
-             FROM segments WHERE recording_id = ? ORDER BY sequence ASC",
+             FROM segments WHERE recording_id = ? ORDER BY sequence ASC LIMIT ? OFFSET ?",
         )
         .bind(recording_id.to_string())
+        .bind(limit)
+        .bind(offset)
         .fetch_all(self.pool.inner())
         .await?;
         rows.into_iter().map(row_to_segment).collect()
@@ -297,11 +309,43 @@ mod tests {
             .await
             .unwrap();
         }
-        let list = repo.list_for_recording(rid).await.unwrap();
+        let list = repo.list_for_recording(rid, 50, 0).await.unwrap();
         assert_eq!(
             list.iter().map(|s| s.sequence).collect::<Vec<_>>(),
             vec![0, 1, 2]
         );
+    }
+
+    #[tokio::test]
+    async fn list_for_recording_paginates() {
+        let (pool, cid, rid) = setup().await;
+        let repo = SqlxSegmentRepo::new(pool);
+        let now = Utc::now();
+        for i in 0..5u64 {
+            repo.insert(&make_segment(
+                rid,
+                cid,
+                i,
+                now + Duration::seconds(i as i64),
+            ))
+            .await
+            .unwrap();
+        }
+        // limit clamps the page size
+        let page = repo.list_for_recording(rid, 2, 0).await.unwrap();
+        assert_eq!(
+            page.iter().map(|s| s.sequence).collect::<Vec<_>>(),
+            vec![0, 1]
+        );
+        // offset advances into the sequence
+        let page = repo.list_for_recording(rid, 2, 2).await.unwrap();
+        assert_eq!(
+            page.iter().map(|s| s.sequence).collect::<Vec<_>>(),
+            vec![2, 3]
+        );
+        // offset past the end yields nothing
+        let page = repo.list_for_recording(rid, 2, 10).await.unwrap();
+        assert!(page.is_empty());
     }
 
     #[tokio::test]

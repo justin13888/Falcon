@@ -20,6 +20,7 @@ pub trait SystemEventRepo: Send + Sync + 'static {
         since: Option<DateTime<Utc>>,
         component: Option<String>,
         limit: u32,
+        offset: u32,
     ) -> Result<Vec<SystemEventRow>, DbError>;
 }
 
@@ -65,12 +66,13 @@ impl SystemEventRepo for SqlxSystemEventRepo {
         Ok(())
     }
 
-    #[instrument(skip(self))]
+    #[instrument(skip(self), fields(limit, offset))]
     async fn list(
         &self,
         since: Option<DateTime<Utc>>,
         component: Option<String>,
         limit: u32,
+        offset: u32,
     ) -> Result<Vec<SystemEventRow>, DbError> {
         let mut q = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
             "SELECT id, occurred_at, component, severity, message, details_json FROM system_events WHERE 1=1",
@@ -81,7 +83,10 @@ impl SystemEventRepo for SqlxSystemEventRepo {
         if let Some(component) = component {
             q.push(" AND component = ").push_bind(component);
         }
-        q.push(" ORDER BY occurred_at DESC LIMIT ").push_bind(limit);
+        q.push(" ORDER BY occurred_at DESC LIMIT ")
+            .push_bind(limit)
+            .push(" OFFSET ")
+            .push_bind(offset);
         let rows = q.build().fetch_all(self.pool.inner()).await?;
         rows.into_iter().map(row_to_event).collect()
     }
@@ -135,9 +140,36 @@ mod tests {
             details: Some(serde_json::json!({"dropped": 17})),
         };
         repo.record(&evt).await.unwrap();
-        let list = repo.list(None, None, 10).await.unwrap();
+        let list = repo.list(None, None, 10, 0).await.unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].severity, SystemEventSeverity::Warn);
         assert_eq!(list[0].details, Some(serde_json::json!({"dropped": 17})));
+    }
+
+    #[tokio::test]
+    async fn list_paginates_newest_first() {
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let repo = SqlxSystemEventRepo::new(pool);
+        for i in 0..4 {
+            let evt = SystemEventRow {
+                id: EventId::new(),
+                occurred_at: Utc::now() + chrono::Duration::seconds(i),
+                component: "c".into(),
+                severity: SystemEventSeverity::Info,
+                message: format!("m{i}"),
+                details: None,
+            };
+            repo.record(&evt).await.unwrap();
+        }
+        let page = repo.list(None, None, 2, 0).await.unwrap();
+        assert_eq!(
+            page.iter().map(|e| e.message.as_str()).collect::<Vec<_>>(),
+            vec!["m3", "m2"]
+        );
+        let page = repo.list(None, None, 2, 2).await.unwrap();
+        assert_eq!(
+            page.iter().map(|e| e.message.as_str()).collect::<Vec<_>>(),
+            vec!["m1", "m0"]
+        );
     }
 }

@@ -100,7 +100,7 @@ independent unless *Depends on* says otherwise.
 - **Verify:** End-to-end test: subscribe to `detectionEvents`, insert via scheduler, assert the subscription event's `id` equals the DB row id and `acknowledgeDetection(eventId)` succeeds with it.
 
 ### S11: Pagination policy everywhere
-- [ ] **Docs:** api/graphql.md V3, V4, V5
+- [x] **Docs:** api/graphql.md V3, V4, V5
 - **Files:** `falcon-api/src/schema.rs`, `falcon-db/src/repositories/{segment,camera,face,system_event,audit}.rs` (add limit/offset params where missing)
 - **Change:** Apply the pinned policy (api/graphql.md Design): every list field takes `limit` (default 50, clamp to hard cap 500) + `offset`. Add args to `segments`, `cameras`, `faceIdentities`; convert `systemHealth` (was fixed 32) and `auditLog` (was fixed 50) to paginated; clamp `recordings`/`detectionEvents`.
 - **Depends on:** —

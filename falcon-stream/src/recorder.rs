@@ -469,7 +469,7 @@ mod tests {
 
         let cancel = CancellationToken::new();
         let rid = recorder.run(params, stream, cancel).await.unwrap();
-        let segs = segments.list_for_recording(rid).await.unwrap();
+        let segs = segments.list_for_recording(rid, u32::MAX, 0).await.unwrap();
         assert!(!segs.is_empty(), "should have written at least one segment");
         for s in &segs {
             // Each segment should be non-empty in the storage backend.

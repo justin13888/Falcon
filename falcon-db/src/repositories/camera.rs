@@ -18,7 +18,7 @@ pub trait CameraRepo: Send + Sync + 'static {
     async fn update(&self, camera: &Camera) -> Result<(), DbError>;
     async fn delete(&self, id: CameraId) -> Result<(), DbError>;
     async fn get(&self, id: CameraId) -> Result<Option<Camera>, DbError>;
-    async fn list(&self) -> Result<Vec<Camera>, DbError>;
+    async fn list(&self, limit: u32, offset: u32) -> Result<Vec<Camera>, DbError>;
     async fn set_state(
         &self,
         id: CameraId,
@@ -108,12 +108,14 @@ impl CameraRepo for SqlxCameraRepo {
         row.map(row_to_camera).transpose()
     }
 
-    #[instrument(skip(self))]
-    async fn list(&self) -> Result<Vec<Camera>, DbError> {
+    #[instrument(skip(self), fields(limit, offset))]
+    async fn list(&self, limit: u32, offset: u32) -> Result<Vec<Camera>, DbError> {
         let rows = sqlx::query(
             "SELECT id, name, url, transport, state, state_detail, created_at, updated_at
-             FROM cameras ORDER BY name ASC",
+             FROM cameras ORDER BY name ASC LIMIT ? OFFSET ?",
         )
+        .bind(limit)
+        .bind(offset)
         .fetch_all(self.pool.inner())
         .await?;
         rows.into_iter().map(row_to_camera).collect()
@@ -199,8 +201,27 @@ mod tests {
         repo.create(&cam).await.unwrap();
         let got = repo.get(cam.id).await.unwrap().unwrap();
         assert_eq!(got, cam);
-        let listed = repo.list().await.unwrap();
+        let listed = repo.list(50, 0).await.unwrap();
         assert_eq!(listed.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn list_paginates_ordered_by_name() {
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let repo = SqlxCameraRepo::new(pool);
+        for name in ["a", "b", "c", "d"] {
+            repo.create(&make_camera(name)).await.unwrap();
+        }
+        let page = repo.list(2, 0).await.unwrap();
+        assert_eq!(
+            page.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+            vec!["a", "b"]
+        );
+        let page = repo.list(2, 2).await.unwrap();
+        assert_eq!(
+            page.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+            vec!["c", "d"]
+        );
     }
 
     #[tokio::test]

@@ -20,6 +20,7 @@ pub trait AuditRepo: Send + Sync + 'static {
         since: Option<DateTime<Utc>>,
         resource: Option<String>,
         limit: u32,
+        offset: u32,
     ) -> Result<Vec<AuditLogEntry>, DbError>;
 }
 
@@ -66,12 +67,13 @@ impl AuditRepo for SqlxAuditRepo {
         Ok(())
     }
 
-    #[instrument(skip(self))]
+    #[instrument(skip(self), fields(limit, offset))]
     async fn list(
         &self,
         since: Option<DateTime<Utc>>,
         resource: Option<String>,
         limit: u32,
+        offset: u32,
     ) -> Result<Vec<AuditLogEntry>, DbError> {
         let mut q = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
             "SELECT id, occurred_at, actor, action, resource, resource_id, details_json
@@ -83,7 +85,10 @@ impl AuditRepo for SqlxAuditRepo {
         if let Some(resource) = resource {
             q.push(" AND resource = ").push_bind(resource);
         }
-        q.push(" ORDER BY occurred_at DESC LIMIT ").push_bind(limit);
+        q.push(" ORDER BY occurred_at DESC LIMIT ")
+            .push_bind(limit)
+            .push(" OFFSET ")
+            .push_bind(offset);
         let rows = q.build().fetch_all(self.pool.inner()).await?;
         rows.into_iter().map(row_to_entry).collect()
     }
@@ -134,8 +139,36 @@ mod tests {
             details: Some(serde_json::json!({"name": "front"})),
         };
         repo.record(&e).await.unwrap();
-        let list = repo.list(None, Some("camera".into()), 10).await.unwrap();
+        let list = repo.list(None, Some("camera".into()), 10, 0).await.unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].action, "camera.create");
+    }
+
+    #[tokio::test]
+    async fn list_paginates_newest_first() {
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let repo = SqlxAuditRepo::new(pool);
+        for i in 0..4 {
+            let e = AuditLogEntry {
+                id: EventId::new(),
+                occurred_at: Utc::now() + chrono::Duration::seconds(i),
+                actor: "user:abc".into(),
+                action: format!("a{i}"),
+                resource: "camera".into(),
+                resource_id: None,
+                details: None,
+            };
+            repo.record(&e).await.unwrap();
+        }
+        let page = repo.list(None, None, 2, 0).await.unwrap();
+        assert_eq!(
+            page.iter().map(|e| e.action.as_str()).collect::<Vec<_>>(),
+            vec!["a3", "a2"]
+        );
+        let page = repo.list(None, None, 2, 2).await.unwrap();
+        assert_eq!(
+            page.iter().map(|e| e.action.as_str()).collect::<Vec<_>>(),
+            vec!["a1", "a0"]
+        );
     }
 }

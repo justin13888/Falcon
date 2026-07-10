@@ -42,27 +42,29 @@ rejected before execution ([api/http](http.md)).
 
 **This is the policy for every list-returning field:** `limit: Int`
 (default **50**, hard cap **500** — a larger value clamps to 500, it is not
-an error) and `offset: Int` (default **0**). `recordings` and
-`detectionEvents` already take these args with default 50/0
-(`schema.rs:80`, `schema.rs:135`); `segments`, `cameras`, and
-`faceIdentities` gain them; `systemHealth` and `auditLog` replace their
-hardcoded limits with them. See V3–V5 for today's gaps.
+an error) and `offset: Int` (default **0**). It is enforced uniformly by two
+shared helpers in the schema — `clamp_limit(limit)` (absent → 50, above cap
+→ 500) and `resolve_offset(offset)` (absent → 0) — applied by every list
+resolver before the repo call. `cameras`, `recordings`, `segments`,
+`detectionEvents`, `faceIdentities`, `systemHealth`, and `auditLog` all take
+`limit`/`offset` and clamp through these helpers; the repo layer takes the
+resolved `limit`/`offset` as `LIMIT ? OFFSET ?`.
 
 ### Query
 
 | Field | Args | Auth | Returns | Notes |
 |---|---|---|---|---|
 | `me` | — | none | `MeOut?` | current user or null (`schema.rs:42-49`) |
-| `cameras` | limit, offset | user | `[Camera!]!` | today unpaginated (`schema.rs:52-57`, V3) |
+| `cameras` | limit, offset | user | `[Camera!]!` | default 50/0, clamped to 500 |
 | `camera` | `id: ID!` | user | `Camera?` | (`schema.rs:59-64`) |
-| `recordings` | `cameraId: ID!`, limit, offset | user | `[Recording!]!` | default 50/0 (`schema.rs:66-83`) |
+| `recordings` | `cameraId: ID!`, limit, offset | user | `[Recording!]!` | default 50/0, clamped to 500 |
 | `recording` | `id: ID!` | user | `Recording?` | (`schema.rs:85-95`) |
-| `segments` | `recordingId: ID!`, limit, offset | user | `[Segment!]!` | today unpaginated (`schema.rs:97-103`, V3) |
-| `detectionEvents` | `filter: DetectionFilterInput`, limit, offset | user | `[DetectionEventOut!]!` | default 50/0 (`schema.rs:105-138`); absent filter = match-all (`schema.rs:114-120`) |
-| `faceIdentities` | limit, offset | user | `[FaceIdentity!]!` | today unpaginated (`schema.rs:140-145`, V3) |
+| `segments` | `recordingId: ID!`, limit, offset | user | `[Segment!]!` | default 50/0, clamped to 500 |
+| `detectionEvents` | `filter: DetectionFilterInput`, limit, offset | user | `[DetectionEventOut!]!` | default 50/0, clamped to 500; absent filter = match-all |
+| `faceIdentities` | limit, offset | user | `[FaceIdentity!]!` | default 50/0, clamped to 500 |
 | `liveStream` | `cameraId: ID!` | user | `LiveStream!` | URLs `{public_origin}/streams/{cameraId}/master.m3u8` and `…/playlist.m3u8` (`schema.rs:147-157`); no existence check on the camera |
-| `systemHealth` | limit, offset | user | `[SystemHealth!]!` | today hardcoded limit 32 (`schema.rs:162`, V4) |
-| `auditLog` | limit, offset | **admin** | `[AuditEntry!]!` | today hardcoded limit 50 (`schema.rs:169`, V4) |
+| `systemHealth` | limit, offset | user | `[SystemHealth!]!` | default 50/0, clamped to 500 |
+| `auditLog` | limit, offset | **admin** | `[AuditEntry!]!` | default 50/0, clamped to 500 |
 
 ### Mutation
 
@@ -189,13 +191,4 @@ surfaces as a GraphQL field error.
 
 ## Current deviations
 
-- **V3** — Unpaginated list fields: `segments`
-  (`falcon-api/src/schema.rs:97-103`), `cameras` (`schema.rs:52-57`), and
-  `faceIdentities` (`schema.rs:140-145`) return entire tables. Target:
-  `limit`/`offset` per the pagination policy.
-- **V4** — `systemHealth` hardcodes limit 32
-  (`falcon-api/src/schema.rs:162`) and `auditLog` hardcodes limit 50
-  (`schema.rs:169`) with no args. Target: standard `limit`/`offset`.
-- **V5** — No hard cap: `recordings` and `detectionEvents` pass the
-  client's `limit` straight through (`falcon-api/src/schema.rs:80`,
-  `schema.rs:135`); `limit: 4000000000` is accepted. Target: clamp to 500.
+None.
