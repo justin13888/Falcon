@@ -40,15 +40,14 @@ heart of it — the implementation-selection matrix.
 13. Bind `server.bind` and serve with graceful shutdown on the root token
     (`wiring.rs:262-270`).
 14. Drain: join supervised tasks with a bounded timeout
-    (`await_with_timeout`, [core/shutdown](../core/shutdown.md)), then
-    drop the observability guard (target; see V11 for today's untimed
-    drain, `wiring.rs:272-282`).
+    (`await_with_timeout`, 30s, [core/shutdown](../core/shutdown.md)), then
+    drop the observability guard (`wiring.rs`).
 
 Long-running tasks are started with `spawn_supervised` /
-`spawn_supervised_unit` so any task exit trips process-wide shutdown
-([architecture](../architecture.md) D5,
-[core/shutdown](../core/shutdown.md)) — target; today they are bare
-`tokio::spawn` (V11).
+`spawn_supervised_unit` (the signal handler, each camera supervisor, each
+HLS bus-listener, the retention sweeper, and the CV scheduler) so any task
+exit trips process-wide shutdown ([architecture](../architecture.md) D5,
+[core/shutdown](../core/shutdown.md)).
 
 ### Storage stack (`build_storage`, `wiring.rs:288-332`)
 
@@ -179,12 +178,6 @@ The recorder's `target_segment_duration` comes from
   cameras, default 30 with none configured (`wiring.rs:169-177`).
 - **V10** — No middleware: neither `CorsLayer` nor `TraceLayer` is
   applied to the router (`wiring.rs:260`).
-- **V11** — Tasks are spawned with bare `tokio::spawn` (`wiring.rs:41-44`,
-  `:106`, `:160`, `:182`, `:209`) instead of `spawn_supervised`, so a
-  crashed supervisor/sweeper/scheduler does **not** trip process shutdown
-  — contradicting [architecture](../architecture.md) D5 — and the
-  post-serve drain awaits handles without any timeout
-  (`wiring.rs:272-277`).
 - **V12** — `public_origin` silently falls back to `http://{bind}`
   (`wiring.rs:222-228`); with the default `0.0.0.0:3000` bind this
   materializes client-facing URLs like `http://0.0.0.0:3000/streams/…`

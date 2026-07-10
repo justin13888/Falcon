@@ -124,10 +124,4 @@ logs and the pending count, never via `Result`.
 
 ## Current deviations
 
-- **V3** — The shipped composition root never calls these helpers: all
-  five long-running tasks are bare `tokio::spawn`s that log-and-swallow
-  errors (`falcon-server/src/wiring.rs:43`, `:106`, `:160`, `:182`,
-  `:209`), so a dead sweeper or CV scheduler does *not* stop the process,
-  and `await_with_timeout` is unused. The authoritative deviation entry is
-  [server/wiring](../server/wiring.md); recorded here because it voids D1
-  in practice.
+None.

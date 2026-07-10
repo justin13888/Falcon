@@ -7,7 +7,7 @@ use eyre::Context as _;
 use falcon_api::{ApiState, NoAuthVerifier, OidcVerifier, TokenVerifier, api_router, build_schema};
 use falcon_core::{
     BroadcastEventBus, EventBus, FalconConfig, GracefulShutdown, MetricsHandle, ObservabilityGuard,
-    WallClock,
+    WallClock, await_with_timeout, spawn_supervised, spawn_supervised_unit,
 };
 use falcon_cv::{
     ConstantDecoder, CosineFaceMatcher, DetectionScheduler, FaceMatcher, SchedulerConfig,
@@ -48,11 +48,14 @@ pub(crate) async fn run_server(
     guard: ObservabilityGuard,
 ) -> eyre::Result<()> {
     let shutdown = GracefulShutdown::new();
-    // signal handler stops the server on Ctrl-C / SIGTERM.
-    {
-        let s = shutdown.clone();
-        tokio::spawn(async move { signal::install(s).await });
-    }
+    // Signal handler stops the server on Ctrl-C / SIGTERM. Supervised so that
+    // an unexpected early exit (before it trips shutdown itself) still brings
+    // the process down rather than leaving it deaf to signals.
+    let _signal_handle = spawn_supervised_unit(
+        "signal-handler",
+        shutdown.clone(),
+        signal::install(shutdown.clone()),
+    );
 
     let pool = Pool::connect(&config.database)
         .await
@@ -116,14 +119,24 @@ pub(crate) async fn run_server(
         // Subscribe to SegmentWritten events to keep the assembler current.
         let bus_sub = event_bus.subscribe();
         let asm = assembler.clone();
-        tokio::spawn(async move {
+        let bus_cancel = shutdown.child_token();
+        let bus_handle = spawn_supervised_unit("hls-bus-listener", shutdown.clone(), async move {
             tokio::pin!(bus_sub);
-            while let Some(evt) = bus_sub.next().await {
-                if let falcon_core::EventPayload::SegmentWritten(s) = &evt.payload {
-                    asm.ingest_event(s);
+            loop {
+                tokio::select! {
+                    () = bus_cancel.cancelled() => break,
+                    evt = bus_sub.next() => match evt {
+                        Some(evt) => {
+                            if let falcon_core::EventPayload::SegmentWritten(s) = &evt.payload {
+                                asm.ingest_event(s);
+                            }
+                        }
+                        None => break,
+                    },
                 }
             }
         });
+        camera_handles.push(bus_handle);
 
         // Ingest source: synthetic for MVP. Real RTSP via retina is wired in
         // Phase 9 by swapping the factory here.
@@ -169,11 +182,8 @@ pub(crate) async fn run_server(
         );
 
         let cam_cancel = shutdown.child_token();
-        let label = label.clone();
-        let handle = tokio::spawn(async move {
-            if let Err(e) = supervisor.run(cam_cancel).await {
-                warn!(camera = %label, error = %e, "supervisor exited with error");
-            }
+        let handle = spawn_supervised("camera-supervisor", shutdown.clone(), async move {
+            supervisor.run(cam_cancel).await
         });
         camera_handles.push(handle);
     }
@@ -192,10 +202,8 @@ pub(crate) async fn run_server(
         repos.segments.clone(),
     );
     let sweep_cancel = shutdown.child_token();
-    let sweep_handle = tokio::spawn(async move {
-        if let Err(e) = sweeper.run(sweep_cancel).await {
-            warn!(error = %e, "retention sweeper exited");
-        }
+    let sweep_handle = spawn_supervised("retention-sweeper", shutdown.clone(), async move {
+        sweeper.run(sweep_cancel).await
     });
 
     // CV scheduler — consumes keyframes from the broadcaster.
@@ -219,16 +227,14 @@ pub(crate) async fn run_server(
     let scheduler_for_task = scheduler.clone();
     let kf_bus_clone = keyframe_bus.clone();
     let cv_cancel = shutdown.child_token();
-    let cv_handle = tokio::spawn(async move {
+    let cv_handle = spawn_supervised("detection-scheduler", shutdown.clone(), async move {
         let stream = kf_bus_clone.subscribe();
         let mapped = stream.map(|notice| SchedulerKeyframe {
             camera_id: notice.camera_id,
             payload: notice.payload,
         });
         tokio::pin!(mapped);
-        if let Err(e) = scheduler_for_task.run(&mut mapped, cv_cancel).await {
-            warn!(error = %e, "detection scheduler exited");
-        }
+        scheduler_for_task.run(&mut mapped, cv_cancel).await
     });
 
     // GraphQL + HLS + health + metrics router.
@@ -282,12 +288,21 @@ pub(crate) async fn run_server(
         })
         .await?;
 
-    // Best-effort drain of supervised tasks.
-    for h in camera_handles {
-        let _ = h.await;
+    // Drain the supervised long-running tasks with a bounded deadline
+    // ([core/shutdown] `await_with_timeout`): after the root token has fired,
+    // wait up to 30s for the camera supervisors, HLS bus-listeners, retention
+    // sweeper, and CV scheduler to unwind. Stragglers are reported, not
+    // aborted — the container runtime's SIGKILL is the hard deadline.
+    let mut handles = camera_handles;
+    handles.push(sweep_handle);
+    handles.push(cv_handle);
+    let pending = await_with_timeout(handles, std::time::Duration::from_secs(30)).await;
+    if pending > 0 {
+        warn!(
+            pending,
+            "some supervised tasks did not drain before the deadline"
+        );
     }
-    let _ = sweep_handle.await;
-    let _ = cv_handle.await;
     // The keyframe broadcaster + tee_keyframes are wired up in Phase 9 when
     // the retina ingest path is in place; for the synthetic path the CV
     // scheduler simply doesn't see keyframes (it gets none from this side).
@@ -337,6 +352,45 @@ async fn build_storage(config: &FalconConfig) -> Result<Arc<dyn Storage>, Wiring
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Mirrors the wiring pattern: a long-running task that exits early (a
+    /// dead retention sweeper / CV scheduler) must trip the shared root token
+    /// so the whole process winds down rather than running half-alive
+    /// ([architecture] D5, [core/shutdown] D1).
+    #[tokio::test]
+    async fn dead_supervised_task_trips_root_token() {
+        let shutdown = GracefulShutdown::new();
+        let handle = spawn_supervised("sweeper-like", shutdown.clone(), async {
+            Err::<(), &str>("sweeper died")
+        });
+        let _ = handle.await;
+        assert!(
+            shutdown.is_shutting_down(),
+            "a supervised task exit must trip the root token"
+        );
+    }
+
+    /// Mirrors the post-serve drain: supervised tasks that honor their child
+    /// token unwind promptly once the root fires, so `await_with_timeout`
+    /// reports zero pending well inside the 30s deadline.
+    #[tokio::test]
+    async fn drain_joins_cancellation_aware_tasks_within_timeout() {
+        let shutdown = GracefulShutdown::new();
+        let mut handles = Vec::new();
+        for _ in 0..3 {
+            let token = shutdown.child_token();
+            handles.push(spawn_supervised_unit(
+                "worker",
+                shutdown.clone(),
+                async move {
+                    token.cancelled().await;
+                },
+            ));
+        }
+        shutdown.trigger();
+        let pending = await_with_timeout(handles, std::time::Duration::from_secs(30)).await;
+        assert_eq!(pending, 0, "cancellation-aware tasks must drain in time");
+    }
 
     #[test]
     fn storage_failure_maps_to_wiring_error_without_fabricated_path() {

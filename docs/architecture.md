@@ -202,11 +202,6 @@ becomes `pub` in `lib.rs` without a doc owning it.
   [stream/recording.md](stream/recording.md) V1).
 - **V3** — `testkit` is an empty crate despite being the designated home
   of shared fixtures ([operations/testing.md](operations/testing.md) V1).
-- **V4** — The composition root does not actually use the supervision
-  helpers: its long-running tasks are bare `tokio::spawn`s whose exits are
-  logged and swallowed, so the fail-fast philosophy (D5) is currently
-  voided in practice ([core/shutdown.md](core/shutdown.md) V3,
-  [server/wiring.md](server/wiring.md) V11).
 
 (These are the system-level rollups; the authoritative, itemized deviation
 registers live in the component docs and are indexed in

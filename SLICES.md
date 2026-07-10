@@ -86,7 +86,7 @@ independent unless *Depends on* says otherwise.
 ## Phase 2 — Correctness and API contract
 
 ### S9: Actually supervise the composition root
-- [ ] **Docs:** core/shutdown.md V3; server/wiring.md V11; core/errors.md V3; architecture.md V4
+- [x] **Docs:** core/shutdown.md V3; server/wiring.md V11; core/errors.md V3; architecture.md V4
 - **Files:** `falcon-server/src/wiring.rs`
 - **Change:** Replace the five bare `tokio::spawn`s (signal, per-camera supervisors, sweeper, CV scheduler) with `spawn_supervised`/`spawn_supervised_unit` so any task exit trips the root token (architecture.md D5). Post-serve drain becomes `await_with_timeout(handles, 30s)` instead of untimed awaits. Storage/db build failures return the honest `WiringError` from S1 instead of fabricated `ConfigError::Read`.
 - **Depends on:** S1, S5

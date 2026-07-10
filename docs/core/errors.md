@@ -100,11 +100,4 @@ pending-task count ([core/shutdown](shutdown.md) D4).
 
 ## Current deviations
 
-- **V3** — `falcon-server` previously fabricated `ConfigError::Read` with a
-  fake path (`"storage.primary"`) to wrap storage-backend construction
-  failures, misusing a file-read variant for a non-file failure. Slice S1
-  introduced a wiring-local `WiringError` (`falcon-server/src/wiring.rs`,
-  variants `Storage(#[from] StorageError)` and `Database(#[from] DbError)`)
-  and storage/db build failures now map into it honestly, so the
-  fabrication is gone. Formal discharge of this entry is owned by slice S9;
-  authoritative entry in [server/wiring](../server/wiring.md).
+None.
