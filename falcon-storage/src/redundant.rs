@@ -134,6 +134,8 @@ impl Storage for RedundantStorage {
                 });
             }
             let backend_name = fallback.name().to_string();
+            // Measure only this backend's attempt latency, not elapsed-since-put-start.
+            let attempt_started = Instant::now();
             match try_put(
                 fallback.as_ref(),
                 key,
@@ -148,7 +150,7 @@ impl Storage for RedundantStorage {
                     counter!("falcon_storage_put_total", "backend" => backend_name.clone(), "result" => "fallback_ok")
                         .increment(1);
                     histogram!("falcon_storage_put_seconds", "backend" => backend_name.clone())
-                        .record(started.elapsed().as_secs_f64());
+                        .record(attempt_started.elapsed().as_secs_f64());
                     warn!(
                         backend = %backend_name,
                         tried = ?tried,
@@ -276,23 +278,32 @@ impl RedundantStorage {
         }
         let replicas = self.inner.replicas.clone();
         tokio::spawn(async move {
-            for replica in &replicas {
-                let backend_name = replica.name().to_string();
-                let started = Instant::now();
-                match replica.put(&key, body.clone(), content_type.clone()).await {
-                    Ok(()) => {
-                        counter!("falcon_storage_put_total", "backend" => backend_name.clone(), "result" => "replica_ok")
-                            .increment(1);
-                        histogram!("falcon_storage_put_seconds", "backend" => backend_name.clone())
-                            .record(started.elapsed().as_secs_f64());
+            // One task per replica so a slow replica does not delay the others;
+            // wall-clock is the max of replica latencies, not the sum.
+            let mut set = tokio::task::JoinSet::new();
+            for replica in replicas {
+                let key = key.clone();
+                let body = body.clone();
+                let content_type = content_type.clone();
+                set.spawn(async move {
+                    let backend_name = replica.name().to_string();
+                    let started = Instant::now();
+                    match replica.put(&key, body, content_type).await {
+                        Ok(()) => {
+                            counter!("falcon_storage_put_total", "backend" => backend_name.clone(), "result" => "replica_ok")
+                                .increment(1);
+                            histogram!("falcon_storage_put_seconds", "backend" => backend_name.clone())
+                                .record(started.elapsed().as_secs_f64());
+                        }
+                        Err(e) => {
+                            counter!("falcon_storage_put_total", "backend" => backend_name.clone(), "result" => "replica_err")
+                                .increment(1);
+                            warn!(error = %e, backend = %backend_name, key = %key, "replica write failed");
+                        }
                     }
-                    Err(e) => {
-                        counter!("falcon_storage_put_total", "backend" => backend_name.clone(), "result" => "replica_err")
-                            .increment(1);
-                        warn!(error = %e, backend = %backend_name, key = %key, "replica write failed");
-                    }
-                }
+                });
             }
+            set.join_all().await;
         });
     }
 }
@@ -435,6 +446,99 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         panic!("replica never received the write");
+    }
+
+    /// A test backend that sleeps `delay` before delegating to an in-memory
+    /// store — used to prove replica fan-out is concurrent, not sequential.
+    struct SlowBackend {
+        name: &'static str,
+        delay: Duration,
+        inner: OpendalStorage,
+    }
+    impl SlowBackend {
+        fn new(name: &'static str, delay: Duration) -> Self {
+            Self {
+                name,
+                delay,
+                inner: OpendalStorage::memory().unwrap(),
+            }
+        }
+    }
+    #[async_trait]
+    impl Storage for SlowBackend {
+        fn name(&self) -> &str {
+            self.name
+        }
+        async fn put(
+            &self,
+            key: &StorageKey,
+            body: Bytes,
+            content_type: ContentType,
+        ) -> Result<(), StorageError> {
+            tokio::time::sleep(self.delay).await;
+            self.inner.put(key, body, content_type).await
+        }
+        async fn get(&self, key: &StorageKey) -> Result<Bytes, StorageError> {
+            self.inner.get(key).await
+        }
+        async fn delete(&self, key: &StorageKey) -> Result<(), StorageError> {
+            self.inner.delete(key).await
+        }
+        async fn head(&self, key: &StorageKey) -> Result<Option<ObjectMetadata>, StorageError> {
+            self.inner.head(key).await
+        }
+        async fn list(
+            &self,
+            prefix: String,
+            after: Option<String>,
+            limit: usize,
+        ) -> Result<Vec<ObjectMetadata>, StorageError> {
+            self.inner.list(prefix, after, limit).await
+        }
+    }
+
+    #[tokio::test]
+    async fn replicas_fan_out_concurrently() {
+        // Two replicas, each of which takes ~200ms to write. If the fan-out is
+        // concurrent, wall-clock until both land is ~max (≈200ms); if it were
+        // sequential it would be ~sum (≈400ms).
+        let replica_delay = Duration::from_millis(200);
+        let primary: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
+        let replica_a: Arc<dyn Storage> = Arc::new(SlowBackend::new("ra", replica_delay));
+        let replica_b: Arc<dyn Storage> = Arc::new(SlowBackend::new("rb", replica_delay));
+        let r = RedundantStorage::new(
+            primary,
+            vec![],
+            vec![replica_a.clone(), replica_b.clone()],
+            Duration::from_secs(5),
+        );
+        let key = StorageKey::new("a.bin").unwrap();
+
+        let start = Instant::now();
+        r.put(&key, Bytes::from_static(b"x"), ContentType::octet_stream())
+            .await
+            .unwrap();
+        // Wait until both replicas have received the write.
+        loop {
+            let a = replica_a.head(&key).await.unwrap().is_some();
+            let b = replica_b.head(&key).await.unwrap().is_some();
+            if a && b {
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(2),
+                "replicas never both landed"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let elapsed = start.elapsed();
+        // Concurrent fan-out finishes near the max (~200ms). Sequential would be
+        // ~400ms. A 350ms ceiling separates the two while tolerating scheduling
+        // jitter and the 5ms poll granularity.
+        assert!(
+            elapsed < Duration::from_millis(350),
+            "replica fan-out took {elapsed:?}; expected ~max (200ms) not ~sum (400ms) — looks sequential"
+        );
     }
 
     #[tokio::test]

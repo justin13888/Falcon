@@ -75,8 +75,10 @@ writes, they never race an undecided one. It is a no-op with zero replicas
 spawned tokio task and each replica's `put` runs **concurrently**, each
 outcome recorded independently as `result="replica_ok"` +
 per-replica latency, or `result="replica_err"` + a `warn!`
-(`redundant.rs:280-295`). Replica errors never reach the caller. See V1 for
-today's sequential implementation.
+(`redundant.rs:280-295`). Replica errors never reach the caller. Each replica
+runs in its own spawned task (`tokio::task::JoinSet`), so one slow replica
+does not delay the others and wall-clock is the max, not the sum, of replica
+latencies.
 
 ### Read/delete/list semantics
 
@@ -92,7 +94,7 @@ today's sequential implementation.
 | Metric | Type | Labels |
 |---|---|---|
 | `falcon_storage_put_total` | counter | `backend` = the individual backend's `name()`; `result` ∈ `ok` \| `err` \| `fallback_ok` \| `replica_ok` \| `replica_err` |
-| `falcon_storage_put_seconds` | histogram | `backend` — records that backend's own attempt latency (see V2) |
+| `falcon_storage_put_seconds` | histogram | `backend` — records that backend's own attempt latency (fresh `Instant` per attempt) |
 
 Emission sites: `redundant.rs:113-116` (ok), `redundant.rs:121-122` /
 `redundant.rs:162-163` (err), `redundant.rs:148-151` (fallback_ok),
@@ -137,16 +139,4 @@ Emission sites: `redundant.rs:113-116` (ok), `redundant.rs:121-122` /
 
 ## Current deviations
 
-- **V1** — Replicas are written **sequentially** inside a single spawned
-  task (`falcon-storage/src/redundant.rs:273-297`: one `tokio::spawn`, then
-  a `for` loop awaiting each replica in turn). Target (Design): concurrent
-  fan-out — one task per replica or `join_all` — so one slow replica does
-  not delay the others.
-- **V2** — `falcon_storage_put_seconds` for `fallback_ok` records
-  `started.elapsed()` measured from the **overall put start**
-  (`falcon-storage/src/redundant.rs:150-151`), so a fallback's histogram
-  sample includes the primary's failed-attempt time. Target (Design):
-  per-backend attempt latency for every sample. The primary sample
-  (`redundant.rs:115-116`) and the replica samples (per-replica `Instant`
-  at `redundant.rs:281`, recorded at `redundant.rs:286-287`) already
-  measure a single backend's attempt.
+None.

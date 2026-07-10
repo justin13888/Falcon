@@ -47,7 +47,7 @@ independent unless *Depends on* says otherwise.
 - **Verify:** New unit test: 3 pages over ≥7 keys inserted in non-lexicographic order yield a globally sorted, gap-free walk on both fs and memory backends.
 
 ### S4: Redundant storage — concurrent replicas, honest fallback latency
-- [ ] **Docs:** storage/redundancy.md V1, V2
+- [x] **Docs:** storage/redundancy.md V1, V2
 - **Files:** `falcon-storage/src/redundant.rs`
 - **Change:** Replica fan-out runs one task per replica (`JoinSet` or `futures::join_all` inside the spawned task) instead of sequentially. The `falcon_storage_put_seconds` sample for `fallback_ok` measures only that backend's attempt (fresh `Instant` per attempt), not elapsed-since-put-start; replicas already measure per-backend.
 - **Depends on:** —
