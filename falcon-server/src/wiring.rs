@@ -85,6 +85,13 @@ fn resolve_public_origin(server: &ServerConfig) -> Result<Url, WiringError> {
 /// ([stream/recording](../../docs/stream/recording.md) Design).
 const MOTION_GATE_DELTA_BYTES: u32 = 512;
 
+/// Interval between periodic face-matcher index refreshes — the safety net for
+/// out-of-band enrollment DB edits (direct SQL, backup restores) that bypass
+/// the GraphQL mutations (cv/face.md Design, [server/wiring] matrix). The
+/// mutation-triggered refresh keeps the common enroll/delete path fresh within
+/// milliseconds; this bound caps staleness for everything else.
+const FACE_MATCHER_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// Select a camera's motion gate from its `cameras.*.motion_gating` flag
 /// ([stream/recording](../../docs/stream/recording.md) Design,
 /// [server/wiring](../../docs/server/wiring.md) matrix): `true` selects the
@@ -147,12 +154,19 @@ pub(crate) async fn run_server(
     } else {
         None
     };
-    let face_matcher: Option<Arc<dyn falcon_cv::FaceMatcher>> = if config.face.enabled {
-        let matcher = CosineFaceMatcher::new(repos.faces.clone(), config.face.match_threshold);
-        if let Err(e) = matcher.refresh().await {
-            warn!(error = %e, "face matcher initial refresh failed");
-        }
-        Some(Arc::new(matcher))
+    // Face matcher: a `CosineFaceMatcher` is built unconditionally so the
+    // GraphQL `enrollFace` / `deleteFaceIdentity` mutations always have a handle
+    // to `refresh()` after they commit (cv/face.md freshness contract). It is
+    // only handed to the scheduler for live matching when `face.enabled`.
+    let face_matcher: Arc<dyn FaceMatcher> = Arc::new(CosineFaceMatcher::new(
+        repos.faces.clone(),
+        config.face.match_threshold,
+    ));
+    if let Err(e) = face_matcher.refresh().await {
+        warn!(error = %e, "face matcher initial refresh failed");
+    }
+    let scheduler_face_matcher: Option<Arc<dyn FaceMatcher>> = if config.face.enabled {
+        Some(face_matcher.clone())
     } else {
         None
     };
@@ -282,7 +296,7 @@ pub(crate) async fn run_server(
         detector,
         face_detector,
         face_embedder,
-        face_matcher,
+        scheduler_face_matcher,
         repos.detections.clone(),
         repos.faces.clone(),
         event_bus.clone(),
@@ -301,6 +315,30 @@ pub(crate) async fn run_server(
         scheduler_for_task.run(&mut mapped, cv_cancel).await
     });
 
+    // Face matcher periodic refresh: a supervised safety-net task that
+    // reconciles the in-memory index with out-of-band DB edits (direct SQL,
+    // restores) that bypass the enrollFace/deleteFaceIdentity mutations. The
+    // interval is pinned at 60s (cv/face.md Design). Child-token `select!` so it
+    // unwinds promptly on shutdown; its handle joins the drain set.
+    let refresh_matcher = face_matcher.clone();
+    let refresh_cancel = shutdown.child_token();
+    let refresh_handle =
+        spawn_supervised_unit("face-matcher-refresh", shutdown.clone(), async move {
+            let mut interval = tokio::time::interval(FACE_MATCHER_REFRESH_INTERVAL);
+            // Skip the immediate first tick: startup already refreshed once.
+            interval.tick().await;
+            loop {
+                tokio::select! {
+                    () = refresh_cancel.cancelled() => break,
+                    _ = interval.tick() => {
+                        if let Err(e) = refresh_matcher.refresh().await {
+                            warn!(error = %e, "periodic face matcher refresh failed");
+                        }
+                    }
+                }
+            }
+        });
+
     // GraphQL + HLS + health + metrics router.
     let public_origin = resolve_public_origin(&config.server)?;
     // Readiness probe over the live dependency handles (pool via the
@@ -312,6 +350,7 @@ pub(crate) async fn run_server(
         event_bus: event_bus.clone(),
         hls_registry: hls_registry.clone(),
         public_origin,
+        matcher: face_matcher,
     };
     let schema = build_schema().data(gctx).finish();
     let verifier: Arc<dyn TokenVerifier> = if config.auth.enabled {
@@ -360,11 +399,13 @@ pub(crate) async fn run_server(
     // Drain the supervised long-running tasks with a bounded deadline
     // ([core/shutdown] `await_with_timeout`): after the root token has fired,
     // wait up to 30s for the camera supervisors, HLS bus-listeners, retention
-    // sweeper, and CV scheduler to unwind. Stragglers are reported, not
+    // sweeper, CV scheduler, and face-matcher refresh to unwind. Stragglers are
+    // reported, not
     // aborted — the container runtime's SIGKILL is the hard deadline.
     let mut handles = camera_handles;
     handles.push(sweep_handle);
     handles.push(cv_handle);
+    handles.push(refresh_handle);
     let pending = await_with_timeout(handles, std::time::Duration::from_secs(30)).await;
     if pending > 0 {
         warn!(

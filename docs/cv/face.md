@@ -59,14 +59,18 @@ An in-memory index mirroring the `face_enrollments` table
   (one query + one allocation), idempotent, and safe to call concurrently
   with matching — readers keep their snapshot until the swap.
 
-**Freshness contract (target):** `refresh()` runs (1) once at startup,
-(2) on a periodic timer, and (3) immediately after any enrollment mutation —
-the GraphQL `enrollFace` / `deleteFaceIdentity` mutations
-(`falcon-api/src/schema.rs:251`, `schema.rs:307`) trigger it. The trigger
-mechanism and timer period are owned by [server/wiring.md](../server/wiring.md)
-and [api/graphql.md](../api/graphql.md); this side guarantees only that
-`refresh()` may be called from anywhere, at any frequency, without locking
-out matchers. See V3.
+**Freshness contract:** `refresh()` runs (1) once at startup, (2) on a
+periodic timer — **pinned at 60s** — and (3) immediately after any enrollment
+mutation. The GraphQL `enrollFace` / `deleteFaceIdentity` mutations
+(`falcon-api/src/schema.rs`) call `refresh()` on the `FaceMatcher` handle
+carried in `GraphQLContext` right after they commit, so a just-enrolled face
+is matchable — and a just-deleted one un-matchable — without a restart. The
+60s periodic timer is a safety net for out-of-band DB edits (direct SQL,
+backup restores) that bypass the mutations; the trigger wiring and the
+supervised timer live in [server/wiring.md](../server/wiring.md) (matcher
+handle into the context, `FACE_MATCHER_REFRESH_INTERVAL`). This side
+guarantees only that `refresh()` may be called from anywhere, at any
+frequency, without locking out matchers.
 
 ### `OrtArcFaceEmbedder` (`ort_arcface.rs:38`)
 
@@ -152,13 +156,16 @@ A real ORT `FaceDetector` does not exist yet (V2). Target contract:
 
 - **A1** — Enrollment counts are small (tens to low hundreds of identities,
   a few enrollments each), so full-index rebuilds on refresh and linear
-  scans per face are cheap.
+  scans per face are cheap — cheap enough that every enrollment mutation can
+  refresh synchronously and a 60s timer can rebuild unconditionally.
 - **A2** — All stored enrollments were produced by the same embedder and
   normalization as live traffic. Changing the embedder model (or fixing V1)
   invalidates stored embeddings; existing identities must be re-enrolled.
 - **A3** — The matcher's DB mirror may lag mutations by at most one refresh
   interval; a just-enrolled face missing for seconds is acceptable, missing
-  until restart is not (hence the freshness contract and V3).
+  until restart is not (hence the freshness contract). The mutation-triggered
+  refresh in fact closes the common-path lag entirely; the 60s interval bounds
+  only out-of-band DB edits.
 
 ## Current deviations
 
@@ -174,7 +181,3 @@ A real ORT `FaceDetector` does not exist yet (V2). Target contract:
   can never match (D5). `face.detector_model_path`,
   `face.detector_model_sha256`, and `face.detector_confidence`
   (`config.rs:345`, `config.rs:350`) are dead keys.
-- **V3** — `refresh()` runs exactly once, at startup
-  (`falcon-server/src/wiring.rs:78`); there is no periodic re-run and no
-  trigger from the `enrollFace`/`deleteFaceIdentity` mutations, so new
-  enrollments are invisible to matching until the process restarts.

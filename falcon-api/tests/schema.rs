@@ -16,11 +16,13 @@ async fn make_state() -> (ApiState, Arc<dyn EventBus>) {
     let pool = Pool::connect_in_memory_for_tests().await.unwrap();
     let repos = Repositories::from_pool(pool);
     let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(64));
+    let matcher = Arc::new(falcon_cv::CosineFaceMatcher::new(repos.faces.clone(), 0.9));
     let gctx = GraphQLContext {
         repositories: repos,
         event_bus: bus.clone(),
         hls_registry: HlsRegistry::new(),
         public_origin: Url::parse("http://localhost:3000").unwrap(),
+        matcher,
     };
     let schema = build_schema()
         .data(gctx)

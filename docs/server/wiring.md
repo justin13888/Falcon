@@ -33,7 +33,9 @@ heart of it — the implementation-selection matrix.
    `CameraSupervisor` spawned on a child token (`wiring.rs:146-165`).
 10. Retention sweeper, hourly interval (`wiring.rs:169-186`).
 11. `DetectionScheduler` consuming the keyframe bus (`wiring.rs:189-219`;
-    `max_faces_per_frame: 8`, `wiring.rs:194`).
+    `max_faces_per_frame: 8`, `wiring.rs:194`), then the supervised
+    face-matcher refresh task on a 60s interval (`FACE_MATCHER_REFRESH_INTERVAL`,
+    the safety net for out-of-band enrollment DB edits).
 12. GraphQL context/schema, token verifier, release-safety guard,
     `ApiState`, router = API merged with the HLS router
     (`wiring.rs:222-260`).
@@ -45,8 +47,8 @@ heart of it — the implementation-selection matrix.
 
 Long-running tasks are started with `spawn_supervised` /
 `spawn_supervised_unit` (the signal handler, each camera supervisor, each
-HLS bus-listener, the retention sweeper, and the CV scheduler) so any task
-exit trips process-wide shutdown ([architecture](../architecture.md) D5,
+HLS bus-listener, the retention sweeper, the CV scheduler, and the
+face-matcher refresh task) so any task exit trips process-wide shutdown ([architecture](../architecture.md) D5,
 [core/shutdown](../core/shutdown.md)).
 
 ### Storage stack (`build_storage`, `wiring.rs:288-332`)
@@ -89,7 +91,7 @@ deviation):
 | Object detector | `detection.enabled` **and** `ModelStore::load(detection.model_path, detection.model_sha256)` succeeds ([cv/models](../cv/models.md)) | `OrtYoloDetector` | `StubObjectDetector` + startup `WARN` naming the missing model | stub unconditional (`wiring.rs:65`) — V6 |
 | Face detector | `face.enabled` + model via `ModelStore` (sha-verified) | `OrtRetinaFaceDetector` | `StubFaceDetector` + `WARN` | stub (`wiring.rs:66-70`); no RetinaFace impl exists in `falcon-cv` — V7 |
 | Face embedder | `face.enabled` + model via `ModelStore` (sha-verified) | `OrtArcFaceEmbedder` | `StubFaceEmbedder` + `WARN` | `StubFaceEmbedder::zeros(512)` (`wiring.rs:71-75`) — V7 |
-| Face matcher | `face.enabled` | `CosineFaceMatcher` + periodic and mutation-triggered index refresh | — | real matcher, startup-only refresh (`wiring.rs:76-84`) — V8 |
+| Face matcher | `face.enabled` | `CosineFaceMatcher` + periodic and mutation-triggered index refresh | — | as designed: matcher built unconditionally and carried in `GraphQLContext`; refreshed at startup, every 60s by a supervised task, and after each `enrollFace`/`deleteFaceIdentity` mutation (`wiring.rs`) |
 | Retention | per camera | one supervised sweeper iterating cameras, each honoring its own `retention_days` (0 = keep forever) | — | as designed (`wiring.rs`; [stream/retention](../stream/retention.md)) |
 | Token verifier | `auth.enabled` | `OidcVerifier` | `NoAuthVerifier` | as designed (`wiring.rs:236-244`) |
 | HTTP middleware | `server.cors_allow_origins` | `CorsLayer` (policy in [api/http](../api/http.md)) + `TraceLayer` | — | as designed: `cors_layer(&server.cors_allow_origins)` + `TraceLayer::new_for_http()` layered on the merged router |
@@ -107,6 +109,7 @@ deviation):
 | Retention sweep interval | 3 600 s | `wiring.rs` |
 | Retention per-sweep cap | 200 segments (shared across cameras) | `RetentionConfig::new` |
 | Scheduler `max_faces_per_frame` | 8 | `wiring.rs:194` |
+| Face-matcher refresh interval | 60 s | `FACE_MATCHER_REFRESH_INTERVAL`, `wiring.rs` |
 
 The recorder's `target_segment_duration` comes from
 `cameras.*.segment_duration_seconds`; everything else uses
@@ -168,6 +171,3 @@ The recorder's `target_segment_duration` comes from
 - **V7** — Face detector/embedder are stubs (`wiring.rs:66-75`); no
   RetinaFace ORT impl exists in `falcon-cv`, and the existing
   `OrtArcFaceEmbedder` is not wired.
-- **V8** — `CosineFaceMatcher` refreshes only once at startup, warn-on-
-  failure (`wiring.rs:78-80`); enrollments added later via GraphQL are
-  invisible to matching until restart.

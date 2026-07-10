@@ -27,6 +27,7 @@ async fn make_state(readiness: Option<ReadinessProbe>) -> (ApiState, Repositorie
         event_bus: bus,
         hls_registry: HlsRegistry::new(),
         public_origin: Url::parse("http://localhost:3000").unwrap(),
+        matcher: Arc::new(falcon_cv::CosineFaceMatcher::new(repos.faces.clone(), 0.9)),
     };
     let schema = build_schema()
         .data(gctx)

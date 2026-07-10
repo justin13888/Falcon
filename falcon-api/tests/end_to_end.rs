@@ -90,6 +90,7 @@ async fn synthetic_camera_records_then_graphql_observes_segments() {
         event_bus: bus.clone(),
         hls_registry: HlsRegistry::new(),
         public_origin: Url::parse("http://localhost:3000").unwrap(),
+        matcher: Arc::new(falcon_cv::CosineFaceMatcher::new(repos.faces.clone(), 0.9)),
     };
     let schema = build_schema()
         .data(gctx)
@@ -149,29 +150,48 @@ async fn synthetic_camera_records_then_graphql_observes_segments() {
     );
 }
 
+/// S16 freshness contract (cv/face.md, server/wiring.md): the `enrollFace` /
+/// `deleteFaceIdentity` mutations trigger `FaceMatcher::refresh()` after they
+/// commit, so a just-enrolled face is matchable — and a just-deleted one is
+/// un-matchable — with no periodic tick and no process restart. The matcher
+/// handle the mutations refresh is the one carried in `GraphQLContext`, so the
+/// test asserts against that exact handle and never calls `refresh()` itself.
 #[tokio::test]
-async fn face_enrollment_via_graphql_persists_to_db() {
+async fn face_enrollment_via_graphql_is_matchable_without_restart() {
+    use falcon_cv::FaceMatcher as _;
+
     let pool = Pool::connect_in_memory_for_tests().await.unwrap();
     let repos = Repositories::from_pool(pool);
     let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(16));
+    // The same matcher handle lives in the context (so mutations refresh it)
+    // and is asserted against directly below.
+    let matcher = Arc::new(falcon_cv::CosineFaceMatcher::new(repos.faces.clone(), 0.9));
     let gctx = GraphQLContext {
         repositories: repos.clone(),
         event_bus: bus,
         hls_registry: HlsRegistry::new(),
         public_origin: Url::parse("http://localhost:3000").unwrap(),
+        matcher: matcher.clone(),
     };
     let schema = build_schema()
         .data(gctx)
         .data(falcon_api::User::dev_admin())
         .finish();
 
+    let mut embedding = vec![0.0f32; 512];
+    embedding[0] = 1.0;
+
+    // Before enrollment the index is empty, so nothing matches.
+    assert!(
+        matcher.match_face(&embedding).await.unwrap().is_none(),
+        "empty index must not match"
+    );
+
     let mutation = r#"
         mutation Enroll($input: EnrollFaceInput!) {
             enrollFace(input: $input) { id name }
         }
     "#;
-    let mut embedding = vec![0.0f32; 512];
-    embedding[0] = 1.0;
     let resp = schema
         .execute(
             Request::new(mutation).variables(Variables::from_json(json!({
@@ -189,12 +209,25 @@ async fn face_enrollment_via_graphql_persists_to_db() {
         .to_string();
     assert!(!identity_id.is_empty());
 
-    // The matcher index sees the new embedding after refresh.
-    let matcher = falcon_cv::CosineFaceMatcher::new(repos.faces.clone(), 0.9);
-    matcher.refresh().await.unwrap();
-    use falcon_cv::FaceMatcher as _;
-    let m = matcher.match_face(&embedding).await.unwrap().unwrap();
+    // The mutation refreshed the context matcher itself: no manual refresh,
+    // no restart, yet the enrollment is already matchable.
+    let m = matcher
+        .match_face(&embedding)
+        .await
+        .unwrap()
+        .expect("enrolled face must match after the mutation-triggered refresh");
     assert!((m.similarity - 1.0).abs() < 1e-6);
+
+    // Deleting the identity refreshes the same handle, dropping the (cascade-
+    // deleted) enrollment from the live index, so the face stops matching.
+    let del = format!(r#"mutation {{ deleteFaceIdentity(id: "{identity_id}") }}"#);
+    let resp = schema.execute(Request::new(del)).await;
+    assert!(resp.errors.is_empty(), "errors: {:?}", resp.errors);
+    assert_eq!(resp.data.into_json().unwrap()["deleteFaceIdentity"], true);
+    assert!(
+        matcher.match_face(&embedding).await.unwrap().is_none(),
+        "deleted identity must not match after the mutation-triggered refresh"
+    );
 }
 
 /// Persisted event identity end-to-end (S10 / api/graphql.md V1): a detection
@@ -220,6 +253,7 @@ async fn detection_subscription_id_matches_row_and_acknowledges() {
         event_bus: bus.clone(),
         hls_registry: HlsRegistry::new(),
         public_origin: Url::parse("http://localhost:3000").unwrap(),
+        matcher: Arc::new(falcon_cv::CosineFaceMatcher::new(repos.faces.clone(), 0.9)),
     };
     let schema = build_schema()
         .data(gctx)

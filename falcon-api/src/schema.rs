@@ -349,6 +349,11 @@ impl Mutation {
             created_at: now,
         };
         gctx.repositories.faces.add_enrollment(&enrollment).await?;
+        // Make the new enrollment visible to matching immediately, without
+        // waiting for the periodic safety-net refresh (cv/face.md freshness
+        // contract). A refresh failure is logged, not surfaced: the enrollment
+        // is already committed and the periodic task will retry.
+        refresh_matcher(gctx, "enroll_face").await;
         record_audit(
             gctx,
             user,
@@ -372,6 +377,9 @@ impl Mutation {
         let gctx = ctx.data_unchecked::<GraphQLContext>();
         let fid = parse_face_identity_id(&id)?;
         gctx.repositories.faces.delete_identity(fid).await?;
+        // Drop the deleted identity's enrollments from the live index so it
+        // stops matching immediately (cv/face.md freshness contract).
+        refresh_matcher(gctx, "delete_face_identity").await;
         record_audit(
             gctx,
             user,
@@ -396,6 +404,16 @@ impl Mutation {
             .acknowledge(eid, Utc::now())
             .await?;
         Ok(true)
+    }
+}
+
+/// Refresh the face-match index from the DB after an enrollment mutation.
+/// Best-effort: a failure is logged and swallowed because the mutation's DB
+/// write has already committed and the periodic safety-net refresh
+/// (server/wiring.md) will reconcile within one interval.
+async fn refresh_matcher(gctx: &GraphQLContext, trigger: &str) {
+    if let Err(e) = gctx.matcher.refresh().await {
+        tracing::warn!(error = %e, trigger, "face matcher refresh after mutation failed");
     }
 }
 

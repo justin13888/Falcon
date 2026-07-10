@@ -135,7 +135,7 @@ independent unless *Depends on* says otherwise.
 - **Verify:** Migration applies on an existing DB; end-to-end test asserts `/streams/{id}/init.m4s` serves bytes fetched via the recording row.
 
 ### S16: Face matcher freshness
-- [ ] **Docs:** cv/face.md V3; server/wiring.md V8
+- [x] **Docs:** cv/face.md V3; server/wiring.md V8
 - **Files:** `falcon-cv/src/matcher.rs`, `falcon-api/src/schema.rs`, `falcon-server/src/wiring.rs`
 - **Change:** `enrollFace` / `deleteFaceIdentity` mutations trigger `FaceMatcher::refresh()` after commit (matcher handle enters `GraphQLContext`); wiring also spawns a periodic refresh (supervised, interval pinned in cv/face.md Design — 60s) as a safety net for out-of-band DB edits.
 - **Depends on:** S9 (supervised spawn helper usage)

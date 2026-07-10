@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use async_graphql::ErrorExtensions;
 use falcon_core::EventBus;
+use falcon_cv::FaceMatcher;
 use falcon_db::Repositories;
 use falcon_stream::HlsRegistry;
 use url::Url;
@@ -23,6 +24,11 @@ pub struct GraphQLContext {
     /// Absolute URL prefix to use when materializing client-facing URLs
     /// (e.g. `liveStream(cameraId)`).
     pub public_origin: Url,
+    /// Face-match index. The `enrollFace` / `deleteFaceIdentity` mutations
+    /// call [`FaceMatcher::refresh`] on this handle after committing so a
+    /// just-enrolled (or just-deleted) identity is visible to matching without
+    /// a restart (cv/face.md freshness contract).
+    pub matcher: Arc<dyn FaceMatcher>,
 }
 
 impl std::fmt::Debug for GraphQLContext {
