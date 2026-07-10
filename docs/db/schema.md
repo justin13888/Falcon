@@ -1,0 +1,271 @@
+# Database schema
+
+**Owns:** `falcon-db/migrations/*.sql`, `falcon-db/src/types.rs`
+**Related:** [repositories.md](repositories.md) (how rows are read/written), [../storage/interface.md](../storage/interface.md) (the `storage_key` namespace), [../stream/hls.md](../stream/hls.md) (consumer of `init_storage_key`, V1), [../core/event-bus.md](../core/event-bus.md) (the `CameraState` enum, V2).
+
+## Purpose
+
+SQLite is Falcon's metadata plane: cameras and their lifecycle, recording
+sessions, segment rows (the index into object storage), CV events, face
+identities, and the audit trail. This document pins the schema — three
+shipped migrations plus one prescribed — and the Rust row types and codecs
+in `types.rs` that mirror it.
+
+## Design
+
+### Conventions
+
+| Convention | Detail |
+|---|---|
+| IDs | UUIDv7, stored as canonical hyphenated `TEXT` (`0001_init.sql:2-3`); typed wrappers from `falcon-core` on the Rust side (`types.rs:1-8`). |
+| Timestamps | ISO-8601 `TEXT`; sqlx maps `DateTime<Utc>` ↔ `TEXT` (`0001_init.sql:2`). Lexicographic order on the column equals chronological order, which every `ORDER BY … DESC` index relies on. |
+| Booleans | `INTEGER` 0/1 (e.g. `is_keyframe_aligned`, `0001_init.sql:38`; read back as `!= 0`). |
+| Bounding boxes | Four `REAL` columns `bbox_xmin/ymin/xmax/ymax`, surfaced in Rust as `bbox: [f32; 4]` (`types.rs:115`, `types.rs:146`). |
+| Enum columns | Plain `TEXT`; legal values are enforced by the Rust `parse` functions, not `CHECK` constraints (`types.rs:44-53`, `types.rs:82-89`, `types.rs:177-184`). |
+| JSON payloads | `details_json TEXT`, serialized/deserialized as `serde_json::Value` by the repositories. |
+
+### Migration 0001 — cameras, recordings, segments, events
+
+`0001_init.sql`, reproduced:
+
+```sql
+CREATE TABLE cameras (
+    id           TEXT PRIMARY KEY,
+    name         TEXT NOT NULL,
+    url          TEXT NOT NULL,
+    transport    TEXT NOT NULL DEFAULT 'tcp',
+    state        TEXT NOT NULL DEFAULT 'disabled', -- disabled|connecting|healthy|degraded|unhealthy
+    state_detail TEXT,
+    created_at   TEXT NOT NULL,
+    updated_at   TEXT NOT NULL
+);
+
+CREATE TABLE recordings (
+    id         TEXT PRIMARY KEY,
+    camera_id  TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    ended_at   TEXT,
+    status     TEXT NOT NULL DEFAULT 'active', -- active|completed|failed
+    FOREIGN KEY (camera_id) REFERENCES cameras(id) ON DELETE CASCADE
+);
+CREATE INDEX idx_recordings_camera_started ON recordings(camera_id, started_at DESC);
+CREATE INDEX idx_recordings_status ON recordings(status, started_at DESC);
+
+CREATE TABLE segments (
+    id               TEXT PRIMARY KEY,
+    recording_id     TEXT NOT NULL,
+    camera_id        TEXT NOT NULL,
+    sequence         INTEGER NOT NULL,
+    started_at       TEXT NOT NULL,
+    duration_seconds REAL NOT NULL,
+    size_bytes       INTEGER NOT NULL,
+    storage_key      TEXT NOT NULL UNIQUE,
+    content_type     TEXT NOT NULL,
+    is_keyframe_aligned INTEGER NOT NULL DEFAULT 1,
+    FOREIGN KEY (recording_id) REFERENCES recordings(id) ON DELETE CASCADE,
+    UNIQUE (recording_id, sequence)
+);
+CREATE INDEX idx_segments_camera_started ON segments(camera_id, started_at DESC);
+CREATE INDEX idx_segments_recording_seq  ON segments(recording_id, sequence);
+
+CREATE TABLE detection_events (
+    id              TEXT PRIMARY KEY,
+    camera_id       TEXT NOT NULL,
+    recording_id    TEXT,
+    segment_id      TEXT,
+    occurred_at     TEXT NOT NULL,
+    label           TEXT NOT NULL,
+    confidence      REAL NOT NULL,
+    bbox_xmin       REAL NOT NULL,
+    bbox_ymin       REAL NOT NULL,
+    bbox_xmax       REAL NOT NULL,
+    bbox_ymax       REAL NOT NULL,
+    acknowledged_at TEXT
+);
+CREATE INDEX idx_detection_camera_time ON detection_events(camera_id, occurred_at DESC);
+CREATE INDEX idx_detection_label_time  ON detection_events(label, occurred_at DESC);
+
+CREATE TABLE system_events (
+    id          TEXT PRIMARY KEY,
+    occurred_at TEXT NOT NULL,
+    component   TEXT NOT NULL,
+    severity    TEXT NOT NULL, -- info|warn|error
+    message     TEXT NOT NULL,
+    details_json TEXT
+);
+CREATE INDEX idx_system_events_time ON system_events(occurred_at DESC);
+```
+
+`segments` carries **two uniqueness invariants** (`0001_init.sql:36`,
+`0001_init.sql:40`): `storage_key` is globally unique (one row per object in
+the [storage namespace](../storage/interface.md)), and
+`(recording_id, sequence)` is unique (no duplicate sequence numbers within a
+recording). Either violation surfaces as `DbError::Conflict` keyed by the
+storage key ([repositories.md](repositories.md)).
+
+### Migration 0002 — face recognition
+
+`0002_face_recognition.sql`, reproduced:
+
+```sql
+CREATE TABLE face_identities (
+    id          TEXT PRIMARY KEY,
+    name        TEXT NOT NULL UNIQUE,
+    description TEXT,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+
+CREATE TABLE face_enrollments (
+    id                 TEXT PRIMARY KEY,
+    identity_id        TEXT NOT NULL,
+    embedding          BLOB NOT NULL,  -- f32 * 512 (little-endian), 2048 bytes
+    source_storage_key TEXT,
+    created_at         TEXT NOT NULL,
+    FOREIGN KEY (identity_id) REFERENCES face_identities(id) ON DELETE CASCADE
+);
+CREATE INDEX idx_face_enrollments_identity ON face_enrollments(identity_id);
+
+CREATE TABLE face_matches (
+    id              TEXT PRIMARY KEY,
+    camera_id       TEXT NOT NULL,
+    identity_id     TEXT NOT NULL,
+    enrollment_id   TEXT NOT NULL,
+    occurred_at     TEXT NOT NULL,
+    similarity      REAL NOT NULL,
+    bbox_xmin       REAL NOT NULL,
+    bbox_ymin       REAL NOT NULL,
+    bbox_xmax       REAL NOT NULL,
+    bbox_ymax       REAL NOT NULL,
+    acknowledged_at TEXT,
+    FOREIGN KEY (identity_id)   REFERENCES face_identities(id) ON DELETE CASCADE,
+    FOREIGN KEY (enrollment_id) REFERENCES face_enrollments(id) ON DELETE CASCADE
+);
+CREATE INDEX idx_face_matches_identity_time ON face_matches(identity_id, occurred_at DESC);
+CREATE INDEX idx_face_matches_camera_time   ON face_matches(camera_id, occurred_at DESC);
+```
+
+### Migration 0003 — audit log
+
+`0003_audit.sql`, reproduced. Append-only; never pruned automatically
+(`0003_audit.sql:1-2`):
+
+```sql
+CREATE TABLE audit_log (
+    id           TEXT PRIMARY KEY,
+    occurred_at  TEXT NOT NULL,
+    actor        TEXT NOT NULL,  -- "user:<UserId>" or "system"
+    action       TEXT NOT NULL,  -- e.g. "camera.create", "face.enroll"
+    resource     TEXT NOT NULL,  -- e.g. "camera"
+    resource_id  TEXT,
+    details_json TEXT
+);
+CREATE INDEX idx_audit_time     ON audit_log(occurred_at DESC);
+CREATE INDEX idx_audit_resource ON audit_log(resource, occurred_at DESC);
+```
+
+### Migration 0004 — recording init key (target, not yet shipped)
+
+```sql
+ALTER TABLE recordings ADD COLUMN init_storage_key TEXT;
+```
+
+The recorder writes each recording's `init.m4s` once, immediately after
+`recordings.start` (`falcon-stream/src/recorder.rs:115-118`), and sets
+`init_storage_key` on the row. HLS then reads the init-segment key straight
+from the recording instead of reconstructing it from a media segment's key
+(see V1 and [../stream/hls.md](../stream/hls.md)). Nullable because
+pre-0004 rows and recordings that died before the init upload have no key.
+
+### FK / cascade map
+
+| Table | FK | On camera delete… |
+|---|---|---|
+| `recordings.camera_id` → `cameras` | `ON DELETE CASCADE` | recordings rows go |
+| `segments.recording_id` → `recordings` | `ON DELETE CASCADE` | …and their segment rows go (transitively) |
+| `segments.camera_id` | **no FK** (denormalized query column) | — |
+| `detection_events` | **no FKs at all** (`camera_id`, `recording_id`, `segment_id` are plain TEXT) | detection events **survive** |
+| `face_enrollments.identity_id` → `face_identities` | `ON DELETE CASCADE` | (identity delete) enrollments go |
+| `face_matches.identity_id`, `.enrollment_id` | both `ON DELETE CASCADE` | (identity delete) match history goes |
+| `face_matches.camera_id` | **no FK** | face matches survive camera deletion |
+| `system_events`, `audit_log` | none | survive everything |
+
+Consequences, deliberate (D6): deleting a camera erases its recording and
+segment **rows** (the DB index) but leaves detection history, face matches,
+system events, and audit entries pointing at a now-dangling `camera_id` —
+events are historical record, not owned children. The cascade also does
+**not** touch object storage: segment bytes become orphans until a
+storage-side sweep; the two planes are allowed to diverge
+([architecture.md](../architecture.md), [../stream/retention.md](../stream/retention.md)).
+
+### Row types and codecs (`types.rs`)
+
+Structs mirror tables 1:1 with typed IDs: `Camera`, `Recording`, `Segment`,
+`DetectionEventRow`, `FaceIdentity`, `FaceEnrollment`, `FaceMatchRow`,
+`SystemEventRow`, `AuditLogEntry`. String enums with `as_str`/`parse`
+pairs: `CameraDbState` (`disabled|connecting|healthy|degraded|unhealthy`,
+`types.rs:23-54`), `RecordingStatus` (`active|completed|failed`,
+`types.rs:65-90`), `SystemEventSeverity` (`info|warn|error`,
+`types.rs:160-185`).
+
+**Embedding codec** (`types.rs:198-223`): `encode_embedding` writes each
+`f32` as **little-endian** bytes; a 512-dim embedding is exactly
+**2048 bytes** (asserted at `types.rs:234`). `decode_embedding` rejects
+blobs whose length is not a multiple of 4 but accepts *any* multiple of 4 —
+the 512-dim length is a convention enforced by the writer (the CV
+pipeline), not by the column or the codec (D7).
+
+## Decisions
+
+- **D1 — UUIDv7 as TEXT.** Time-ordered IDs give free recency locality in
+  the primary-key B-tree; TEXT (vs BLOB) keeps rows greppable in `sqlite3`.
+  Rejected: integer autoincrement (leaks counts, complicates merge/import).
+- **D2 — ISO-8601 TEXT timestamps.** sqlx's native `DateTime<Utc>` mapping;
+  string order = time order makes every `(x, occurred_at DESC)` index work
+  without conversion.
+- **D3 — Bbox as four REAL columns.** Filterable/indexable without JSON
+  functions; the shape is fixed forever at 4 floats.
+- **D4 — Dual uniqueness on `segments`.** `storage_key` UNIQUE makes the
+  object-plane join injective; `(recording_id, sequence)` UNIQUE makes
+  recorder crash-replays of the same sequence a detectable conflict rather
+  than a silent duplicate.
+- **D5 — Enum validity lives in Rust, not `CHECK`.** One source of truth
+  for legal values (`types.rs`), and an unknown string read back is a loud
+  `DbError::InvalidRow` instead of an un-insertable row during rollout.
+- **D6 — Deliberate loose coupling for event tables.** `detection_events`
+  has no FKs and `segments.camera_id` / `face_matches.camera_id` are
+  FK-free denormalized columns: events must survive entity deletion and
+  event ingest must never fail because a camera was deleted mid-flight.
+- **D7 — Embedding BLOB is convention-typed.** The column accepts any
+  multiple-of-4 length; dimension (512) is pinned by the ArcFace model
+  ([../cv/face.md](../cv/face.md)), and a schema `CHECK(length(embedding) = 2048)`
+  would hard-code a model detail into a migration.
+
+## Assumptions
+
+- **A1** — `PRAGMA foreign_keys = ON` is set on every connection
+  ([repositories.md](repositories.md)); the cascade map above is void
+  without it.
+- **A2** — All writers go through the repositories, so enum strings, UUID
+  formats, and embedding lengths are valid by construction; `InvalidRow` on
+  read indicates corruption or out-of-band writes.
+- **A3** — The object plane and this schema may diverge in either direction
+  at any time (crash between storage write and row insert, or between row
+  delete and blob delete); consumers treat `storage_key` as a hint to be
+  verified, not a guarantee.
+
+## Current deviations
+
+- **V1** — Migration `0004` does not exist: `recordings` has no
+  `init_storage_key` column, and `Recording` (`falcon-db/src/types.rs:56-63`)
+  has no corresponding field. The HLS assembler instead derives the init
+  key by string-splitting a media segment's key on `"/seg-"`
+  (`falcon-stream/src/hls.rs:230-243`), coupling it to the key layout.
+  Discharged by adding the migration + field and having the recorder set it
+  after the init upload (`falcon-stream/src/recorder.rs:115-118`); see
+  [../stream/hls.md](../stream/hls.md).
+- **V2** — `CameraDbState` (`falcon-db/src/types.rs:23-54`) duplicates
+  `falcon_core::CameraState` (`falcon-core/src/event_bus.rs:108-116`)
+  variant-for-variant. Target: a single enum in `falcon-core` with the DB
+  string mapping (`as_str`/`parse`) kept here as an explicit codec; see
+  [../core/event-bus.md](../core/event-bus.md).

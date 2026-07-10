@@ -1,0 +1,213 @@
+# System architecture
+
+**Owns:** `falcon-core/src/lib.rs`, `falcon-storage/src/lib.rs`, `falcon-db/src/lib.rs`, `falcon-stream/src/lib.rs`, `falcon-cv/src/lib.rs`, `falcon-api/src/lib.rs` — the crate boundaries, layering rule, and each crate's public re-export surface.
+**Related:** every other document; start here.
+
+## Purpose
+
+Falcon is an open surveillance server: it ingests camera video, records it
+as encrypted, redundantly stored fMP4 segments, runs object/face detection
+on keyframes, and exposes everything — live HLS, recordings, detection
+events, face identities — through a GraphQL API in a single binary. This
+document fixes the system-level shape: crate layering, the two dataflows,
+the process model, and the failure philosophy. Component internals live in
+the per-component documents.
+
+## Design
+
+### Workspace layout and layering rule
+
+Eight crates, one binary:
+
+| Crate | Role | May depend on (workspace) |
+|---|---|---|
+| `falcon-core` | IDs, clock, config, errors, event bus, observability, shutdown | — (nothing) |
+| `falcon-storage` | `Storage` trait, fs/S3/memory backends, redundancy, encryption | core |
+| `falcon-db` | SQLite pool, migrations, per-aggregate repositories | core |
+| `falcon-stream` | Camera ingest, recorder, muxing, HLS, retention, supervision | core, storage, db |
+| `falcon-cv` | Detection scheduler, YOLO/ArcFace ONNX, face matching | core, db |
+| `falcon-api` | GraphQL schema, OIDC auth, axum routes | core, storage, db, stream, cv |
+| `falcon-server` | Composition root: CLI, wiring, signals | all of the above |
+| `testkit` | Shared test fixtures | all of the above (dev only) |
+
+The layering rule (stated in `falcon-core/src/lib.rs`): **every crate may
+depend on `falcon-core`; `falcon-core` depends on nothing in the
+workspace** and must stay free of DB drivers, HTTP, and ONNX. `falcon-cv`
+deliberately does not depend on `falcon-stream` (it mirrors the keyframe
+type instead — see [cv/pipeline.md](cv/pipeline.md)) and does not depend on
+`falcon-storage` (models load from the local filesystem).
+
+Each library crate's `lib.rs` is a flat re-export hub: modules are private
+implementation detail; the public surface is what `lib.rs` re-exports.
+Every library crate exposes a `mocks` cargo feature that enables
+`mockall`-generated `Mock*` types for its traits; downstream crates consume
+these in dev-dependencies. This is the workspace-wide testing convention
+(see [operations/testing.md](operations/testing.md)).
+
+### Dataflow 1 — recording path
+
+```
+camera (RTSP)                     per camera, one supervised task chain
+   │
+   ▼
+CameraIngest ──(MediaFrame stream)──▶ tee_keyframes ──▶ Recorder
+                                          │                │ cuts segments on keyframe
+                                          ▼                ▼
+                                   KeyframeBroadcaster   SegmentMuxer (fMP4)
+                                   (feeds dataflow 2)      │
+                                                           ▼
+                                              Storage (encrypt → redundant fan-out)
+                                                           │
+                                              SegmentRepo row + SegmentWritten event
+                                                           │
+                                                           ▼
+                                                    HlsAssembler window
+                                                           │
+                                          /streams/{camera_id}/playlist.m3u8 …
+```
+
+One `CameraSupervisor` per configured camera owns this chain: it connects
+the ingest, hands the frame stream (wrapped by the keyframe tee) to the
+`Recorder`, restarts with exponential backoff on failure, and publishes
+camera-state transitions. Segments land in storage under
+`cameras/{camera_id}/segments/recording-{recording_id}/…`, are recorded in
+SQLite, and are announced on the event bus; the HLS assembler and GraphQL
+subscriptions are pure consumers of those events.
+
+### Dataflow 2 — analysis path
+
+```
+KeyframeBroadcaster ──(KeyframeNotice)──▶ DetectionScheduler
+                                              │ sample-throttle, decode keyframe
+                                              ▼
+                                    ObjectDetector (YOLOv8) ──▶ DetectionEvent rows + bus events
+                                              │
+                                    FaceDetector ▶ FaceEmbedder ▶ FaceMatcher
+                                              │
+                                    FaceMatch rows + bus events
+```
+
+The analysis path is **strictly decoupled** from recording: it subscribes
+to the keyframe bus (a lossy broadcast — if analysis lags, keyframes are
+dropped, recording is never blocked) and writes only to its own tables and
+the event bus.
+
+### The event bus
+
+A process-internal broadcast bus (`falcon-core`, capacity 2048 in the
+server wiring) carries the domain event taxonomy: `DetectionEvent`,
+`FaceMatchEvent`, `SegmentWritten`, `CameraStateChanged`, `SystemHealth`,
+plus a synthetic `Lagged { lost }` marker injected when a subscriber falls
+behind. Producers are the recorder, supervisor, and CV scheduler; consumers
+are the HLS assembler and GraphQL subscriptions. The bus is fire-and-forget:
+publishing with zero subscribers is a no-op. Details in
+[core/event-bus.md](core/event-bus.md).
+
+### Process model and failure philosophy
+
+Falcon is a **single process** supervising a fixed set of long-running
+tokio tasks: one supervisor per camera, the retention sweeper, the CV
+scheduler, the HTTP server, and the signal handler. Supervision is
+deliberately coarse: every long-running task is spawned through
+`spawn_supervised`, which ties it to one root `CancellationToken`, and
+**any supervised task exiting — even cleanly — trips process-wide
+shutdown** (panics are backstopped by `panic = "abort"` in the release
+profile). There is no in-process restart of arbitrary
+tasks (camera reconnects are handled *inside* the camera supervisor, which
+is the one component designed to loop). The process is the unit of
+recovery; the container orchestrator restarts it. See
+[core/shutdown.md](core/shutdown.md).
+
+Persistence is two-plane and intentionally loosely coupled: SQLite holds
+metadata (cameras, recordings, segments, events, faces, audit), object
+storage holds segment bytes. The join key is the segment's `storage_key`
+string — there is no transactional coupling between the planes, and
+components are written to tolerate one plane leading the other (see
+[db/schema.md](db/schema.md) A-numbers and
+[stream/retention.md](stream/retention.md)).
+
+### Public crate surfaces
+
+The re-export lists in each `lib.rs` are the inter-crate contract. In
+brief: `falcon-core` exports IDs, `Clock`, `FalconConfig` + sub-configs,
+error types, `Event`/`EventPayload`/`EventBus`/`BroadcastEventBus`,
+observability init, and `GracefulShutdown`; `falcon-storage` exports
+`Storage`, `StorageKey`, `ContentType`, backends, `RedundantStorage`,
+`EncryptedStorage`, key vaults; `falcon-db` exports `Pool`, `DbError`,
+domain row types, repository traits and their `Sqlx*` impls, and the
+`Repositories` bundle; `falcon-stream` exports the ingest/muxer/motion
+traits and impls, `Recorder`, `CameraSupervisor`, `RetentionSweeper`,
+`KeyframeBroadcaster`, HLS types; `falcon-cv` exports the five CV traits,
+their ORT and stub impls, and `DetectionScheduler`; `falcon-api` exports
+`build_schema`-adjacent types, `api_router`, `ApiState`, the verifiers.
+Additions to a public surface belong to the doc that owns the module being
+exported, but the *existence* of the export is governed here: nothing
+becomes `pub` in `lib.rs` without a doc owning it.
+
+## Decisions
+
+- **D1 — Trait-per-integration ("pluggable everything").** Every external
+  integration (camera, muxer, detector, embedder, matcher, decoder,
+  storage backend, key vault, token verifier, motion gate) is a Rust trait
+  with at least one production impl, one stub/synthetic impl, and an
+  auto-generated mock. Swapping an implementation is a one-line change in
+  the composition root (`falcon-server/src/wiring.rs`). Rejected: feature
+  flags per integration (combinatorial build matrix) and dynamic plugins
+  (no ABI story in Rust).
+- **D2 — Single binary, single process.** All components run in one
+  process; scaling out (multiple recorder nodes, external queues) is
+  explicitly out of scope for this design generation. Rejected:
+  microservices — operational cost unjustified at home/SMB scale.
+- **D3 — SQLite + object storage, no external services required.** The
+  default deployment needs zero infrastructure beyond a volume. Rejected:
+  Postgres (heavier default; SQLite in WAL mode is sufficient for the
+  write rates involved: segments arrive at ~0.5 Hz per camera).
+- **D4 — Events over calls.** Components communicate through the broadcast
+  event bus rather than direct references wherever a consumer is optional
+  (HLS, subscriptions). Only where ordering/durability matters (segment
+  row insert) does the producer call the repository directly, *before*
+  publishing the event.
+- **D5 — Fail fast, restart whole.** Coarse supervision (D2's corollary):
+  an unexpected task exit is a bug or an unrecoverable condition; the
+  correct response is a clean process exit and an orchestrator restart,
+  not a half-alive process. Camera reconnection is the sole in-process
+  retry loop, because camera flaps are expected operation, not bugs.
+- **D6 — `falcon-core` has no I/O dependencies.** Keeps compile times sane
+  and prevents dependency cycles; it is the vocabulary crate.
+
+## Assumptions
+
+- **A1** — Deployment target is a single host (container or bare) with a
+  persistent volume; camera count is small (units to low tens), so
+  per-camera task chains and a single SQLite database are adequate.
+- **A2** — Cameras speak RTSP carrying H.264 (H.265 is a stretch goal;
+  the frame contract already carries VPS for it). Frames arrive as whole
+  Annex-B access units.
+- **A3** — The process may be killed at any time; every component must be
+  crash-safe (idempotent writes, tolerate metadata/bytes divergence,
+  migrations on boot).
+- **A4** — Clock: wall-clock time is trusted for retention and event
+  timestamps; monotonic time for debounce/backoff. All time flows through
+  the `Clock` trait so tests can be deterministic.
+
+## Current deviations
+
+- **V1** — The analysis path is disconnected end-to-end in the shipped
+  wiring: the keyframe tee is never installed, so the `DetectionScheduler`
+  receives zero keyframes ([server/wiring.md](server/wiring.md) V1,
+  [stream/keyframes.md](stream/keyframes.md) V1).
+- **V2** — The recording path produces non-playable output: ingest is
+  synthetic-only (no RTSP) and the muxer is a byte-concatenation
+  placeholder, not fMP4 ([stream/ingest.md](stream/ingest.md) V1,
+  [stream/recording.md](stream/recording.md) V1).
+- **V3** — `testkit` is an empty crate despite being the designated home
+  of shared fixtures ([operations/testing.md](operations/testing.md) V1).
+- **V4** — The composition root does not actually use the supervision
+  helpers: its long-running tasks are bare `tokio::spawn`s whose exits are
+  logged and swallowed, so the fail-fast philosophy (D5) is currently
+  voided in practice ([core/shutdown.md](core/shutdown.md) V3,
+  [server/wiring.md](server/wiring.md) V11).
+
+(These are the system-level rollups; the authoritative, itemized deviation
+registers live in the component docs and are indexed in
+[`SLICES.md`](../SLICES.md).)

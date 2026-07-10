@@ -1,0 +1,197 @@
+# Camera ingest
+
+**Owns:** `falcon-stream/src/frame.rs`, `falcon-stream/src/ingest.rs`, `falcon-stream/src/error.rs`
+**Related:** [supervision.md](supervision.md) (reconnect loop), [recording.md](recording.md) (frame consumer), [keyframes.md](keyframes.md) (tee), [../configuration.md](../configuration.md) (`cameras.*`), [../server/wiring.md](../server/wiring.md) (ingest selection)
+
+## Purpose
+
+Ingest turns one camera into a stream of media frames. It defines the frame
+contract everything downstream (recorder, muxer, keyframe tee, CV) relies
+on, the `CameraIngest` trait that hides the transport, and the
+`StreamError` taxonomy for the whole `falcon-stream` crate.
+
+## Design
+
+### The frame contract — `MediaFrame`
+
+For video, one `MediaFrame` is one **access unit** — the bytes of a single
+H.264/H.265 access unit in **Annex-B form**, every NAL prefixed by the
+4-byte start code `0x00000001` (`falcon-stream/src/frame.rs:9-25`).
+
+| Field | Type | Meaning |
+|---|---|---|
+| `payload` | `Bytes` | Annex-B access unit |
+| `kind` | `FrameKind` | `Video(VideoCodec)` or `Audio(AudioCodec)` |
+| `pts` | `Duration` | presentation timestamp relative to stream start |
+| `dts` | `Duration` | decode timestamp; equal to `pts` without B-frames |
+| `is_keyframe` | `bool` | video keyframe: IDR for H.264, IRAP for H.265 |
+| `received_at` | `DateTime<Utc>` | wall-clock receive time, set by the ingest source |
+
+Codec enums (`frame.rs:27-57`): `VideoCodec::{H264, H265}` (with
+`as_str()` → `"h264"` / `"h265"`, `frame.rs:41-49`) and
+`AudioCodec::{Aac, Opus, Pcm}`. All serde-serialize in `snake_case`.
+
+### `StreamParameters`
+
+Session metadata captured at setup time (`frame.rs:61-76`): optional
+`video_codec`, `sps` / `pps` / `vps` NAL lists (each NAL Annex-B framed,
+VPS is H.265-only), optional `width` / `height`, and an optional
+`framerate` that is **informational only** — segments are cut on keyframe
+boundaries, never by frame count; the framerate feeds GraphQL
+`Camera.info` (`frame.rs:73-75`). The muxer needs the SPS/PPS(/VPS) to
+build the fMP4 init segment — see [recording.md](recording.md).
+
+### `CameraIngest` and `FrameStream`
+
+```rust
+pub type FrameStream =
+    Pin<Box<dyn Stream<Item = Result<MediaFrame, StreamError>> + Send>>;
+
+#[async_trait]
+pub trait CameraIngest: Send + Sync + 'static {
+    fn camera_id(&self) -> CameraId;
+    async fn start(&self) -> Result<(StreamParameters, FrameStream), StreamError>;
+}
+```
+
+(`falcon-stream/src/ingest.rs:23-40`.) Implementations are constructed
+lazily: the constructor records URL + credentials, `start` opens the
+connection, and the stream ends when the upstream disconnects. This lets
+the [supervisor](supervision.md) call `start` again to reconnect without
+re-resolving config. **Reconnection is not the ingest's job** — an ingest
+implementation never retries internally; it fails or ends its stream and
+the supervisor loops. A `mockall` mock (`MockCameraIngest`) is generated
+under the `mocks` feature (`ingest.rs:31`).
+
+### `RetinaCameraIngest` — RTSP ingest (target)
+
+The production ingest for `rtsp://` cameras, built on the `retina` crate
+(declared at `falcon-stream/Cargo.toml:35`, workspace pin `retina = "0.4"`
+at root `Cargo.toml:77`).
+
+- **Construction.** `RetinaCameraIngest::new(camera_id, &CameraConfig)`
+  captures the URL, credentials, and transport; no I/O happens until
+  `start`. Credentials come from `CameraConfig.username` plus the
+  environment variable named by `CameraConfig.password_env`
+  (`falcon-core/src/config.rs:400-403`) — the password never sits in TOML.
+  A missing/unreadable env var is a `StreamError::Ingest` at `start` time.
+- **Session setup.** `start` runs DESCRIBE/SETUP/PLAY against the camera,
+  selecting the first H.264 video stream. RTP transport is TCP
+  (interleaved) or UDP per `cameras.*.transport`
+  (`RtspTransport::{Tcp, Udp}`, default `Tcp` —
+  `falcon-core/src/config.rs:437-443`).
+- **Parameter extraction.** SPS/PPS from the session's video parameters
+  are re-framed with `0x00000001` start codes into
+  `StreamParameters.sps`/`pps`; width/height/framerate are parsed from the
+  SPS via `h264-reader` (declared at `falcon-stream/Cargo.toml:36`,
+  workspace pin `h264-reader = "0.7"` at root `Cargo.toml:78`) and fill
+  the optional fields.
+- **Demux.** Each retina video frame is emitted as one `MediaFrame`:
+  NALs repackaged to Annex-B, `pts`/`dts` normalized to `Duration`s
+  relative to the first frame, `received_at = Utc::now()`.
+  `is_keyframe` is decided from the NAL unit types in the access unit via
+  `h264-reader` (contains an IDR slice, NAL type 5), not from RTP marker
+  heuristics.
+- **Errors.** retina session/demux errors map to `StreamError::Rtsp`;
+  clean teardown by the camera ends the stream (`None`), TCP resets and
+  timeouts yield `Err(StreamError::Disconnected)` then end. The supervisor
+  treats both as "reconnect with backoff".
+
+H.265 and audio demux are out of scope for the first implementation
+(D3); the frame contract already carries what they need.
+
+### `SyntheticCameraIngest` — dev/test tooling
+
+An in-memory generator, **not a production ingest**: it exists for tests
+and `dev-noauth` runs (`ingest.rs:44-46`). Exact behavior
+(`ingest.rs:60-156`):
+
+| Knob | Default |
+|---|---|
+| `keyframe_every` | 30 (frame `seq % n == 0` is a keyframe; clamped ≥ 1) |
+| `frame_interval` | 33 ms |
+| `total_frames` | `u32::MAX` (builder `with_total_frames` for finite tests) |
+| reported size | 640×480, `framerate = 1000/interval_ms` |
+
+`start` reports hardcoded H.264 parameters (one canned SPS and PPS NAL,
+`ingest.rs:104-116`) and spawns a task feeding an
+`mpsc::channel` of **capacity 64** (`ingest.rs:118`). Each payload is 11
+bytes: `0x00000001` start code, ASCII `NAL`, then the 4-byte big-endian
+sequence number (`synthetic_nal`, `ingest.rs:150-156`). `pts = dts` =
+monotonic elapsed since `start`.
+
+### `StreamError` taxonomy
+
+All of `falcon-stream` shares one error enum
+(`falcon-stream/src/error.rs:6-34`):
+
+| Variant | Meaning / source |
+|---|---|
+| `Ingest(String)` | camera ingest failed (connect, auth, demux setup) |
+| `Muxer(String)` | segment muxing failed |
+| `Storage(StorageError)` | `#[from]` — see [../storage/interface.md](../storage/interface.md) |
+| `Database(DbError)` | `#[from]` — see [../db/repositories.md](../db/repositories.md) |
+| `Io(std::io::Error)` | `#[from]` |
+| `Disconnected(String)` | camera dropped mid-stream (supervisor retries) |
+| `InvalidFrame(&'static str)` | malformed access unit |
+| `Rtsp(String)` | retina RTSP session error |
+| `Shutdown` | cooperative shutdown; supervisor exits cleanly on it |
+
+## Decisions
+
+- **D1 — Annex-B access units at the trait boundary.** Every ingest
+  yields whole Annex-B access units, whatever the wire format was. One
+  canonical form keeps the recorder, tee, muxer, and CV decoder free of
+  per-transport parsing; the fMP4 muxer does the single Annex-B→AVCC
+  conversion at the edge ([recording.md](recording.md) D-numbers).
+  Rejected: passing raw RTP or length-prefixed NALs through and letting
+  each consumer normalize.
+- **D2 — `retina` for RTSP, in-process.** Pure-Rust RTSP/RTP client, no
+  ffmpeg/gstreamer subprocess or C linkage for the ingest hop. Rejected:
+  spawning `ffmpeg -i rtsp://…` per camera (opaque failure modes, per-camera
+  process management, harder credential handling).
+- **D3 — Keyframe detection by NAL type.** `is_keyframe` is derived from
+  the access unit's NAL types (IDR/IRAP) via `h264-reader`, because the
+  recorder's cut policy and the CV pipeline both key on it; guessing from
+  frame size or RTP markers is unreliable. H.264 first; H.265 IRAP later.
+- **D4 — Reconnection lives in the supervisor.** `start` is one attempt;
+  the ingest never loops. Backoff, health states, and restart metrics are
+  the supervisor's ([supervision.md](supervision.md)), so every ingest
+  implementation gets them for free.
+- **D5 — One error enum for the crate.** `StreamError` spans ingest,
+  muxing, storage, and DB rather than per-module enums; the supervisor
+  only distinguishes `Shutdown` from everything else, so finer granularity
+  would be ceremony. Convention context: [../core/errors.md](../core/errors.md).
+
+## Assumptions
+
+- **A1** — Cameras deliver whole access units per frame timestamp;
+  fragmented NALs are reassembled by retina before Falcon sees them
+  (architecture A2).
+- **A2** — `pts`/`dts` from an ingest are monotone non-decreasing within
+  one `start`; the recorder's PTS-based segment timing depends on it
+  ([recording.md](recording.md)).
+- **A3** — Camera credentials are available as process environment
+  variables at `start` time (`password_env` indirection).
+- **A4** — `received_at` uses wall clock directly (`Utc::now()`), not the
+  injected `Clock`; frame arrival times are not test-controlled
+  (architecture A4 covers where determinism is required).
+
+## Current deviations
+
+- **V1** — `RetinaCameraIngest` does not exist. `retina` and `h264-reader`
+  are declared but entirely unused dependencies
+  (`falcon-stream/Cargo.toml:35-36`); the only RTSP trace in code is the
+  `StreamError::Rtsp` variant (`falcon-stream/src/error.rs:29-30`).
+  `CameraConfig.username`/`password_env`/`transport` are validated
+  (`falcon-core/src/config.rs:422-434`) but never consumed.
+- **V2** — `SyntheticCameraIngest` is hardwired as the production ingest
+  for every configured camera regardless of URL scheme
+  (`falcon-server/src/wiring.rs:115-123`), with `keyframe_every = 30` and a
+  frame interval derived from `segment_duration_seconds / 30`. See
+  [../server/wiring.md](../server/wiring.md).
+- **V3** — `SyntheticCameraIngest`'s doc-comment claims the payload is the
+  ASCII sequence `b"NAL{seq:08}"` (`falcon-stream/src/ingest.rs:48-49`);
+  the implementation actually appends the 4-byte big-endian sequence
+  number (`ingest.rs:150-156`). The Design table above pins the real
+  format; the comment is wrong.

@@ -1,0 +1,102 @@
+# Falcon documentation
+
+This directory is the **single source of truth** for Falcon's design and
+architecture. Each document exclusively owns a slice of the codebase: the
+files it names in its **Owns:** line are specified by that document and no
+other. If code and its owning document disagree, the document wins — either
+the code is wrong (see the deviation register) or the document must be
+changed *first*, in the same PR.
+
+The companion file [`SLICES.md`](../SLICES.md) at the repository root maps
+every place where today's code deviates from these documents onto concrete,
+ordered work slices.
+
+## How each document is structured
+
+```markdown
+# <Component name>
+
+**Owns:** <exclusive file list>
+**Related:** <links to sibling docs>
+
+## Purpose            — why this component exists (2–4 sentences)
+## Design             — the target design: types, traits, dataflow,
+                        byte formats, constants, exact values
+## Decisions          — D1, D2, …  each decision, its rationale, and
+                        the alternatives that were rejected
+## Assumptions        — A1, A2, …  what the component assumes about
+                        its environment
+## Current deviations — V1, V2, …  where the code as of today differs
+                        from Design; each is discharged by a slice
+                        in SLICES.md
+```
+
+Conventions:
+
+- **Design sections describe the target system**, not necessarily what is
+  implemented today. Anything unimplemented or divergent is listed under
+  *Current deviations* — so a reader always knows exactly where reality
+  stands.
+- **Pin, don't paraphrase.** Constants, byte layouts, metric names, config
+  keys, SQL, thresholds, and route paths are stated literally. Where a value
+  is pinned from existing code, the doc cites `file:line` (line numbers are
+  as of the commit that introduced the doc; treat them as hints, the file
+  path as the contract).
+- **Stable IDs.** Decisions, assumptions, and deviations are referenced
+  globally as `<doc-path> <ID>`, e.g. `storage/encryption.md D3` or
+  `stream/hls.md V2`. PRs and SLICES.md use these IDs.
+- Cross-references use relative links, e.g. `[event bus](core/event-bus.md)`.
+
+## Reading order
+
+Start with [architecture.md](architecture.md) for the system-level picture,
+then [configuration.md](configuration.md) for the config surface everything
+else refers to. After that, documents are self-contained.
+
+## Ownership index
+
+Every source file in the workspace appears in **exactly one** document's
+Owns line. This table is the authoritative map.
+
+| Document | Owns |
+|---|---|
+| [architecture.md](architecture.md) | `falcon-core/src/lib.rs`, `falcon-storage/src/lib.rs`, `falcon-db/src/lib.rs`, `falcon-stream/src/lib.rs`, `falcon-cv/src/lib.rs`, `falcon-api/src/lib.rs` (crate layering + public surfaces) |
+| [configuration.md](configuration.md) | `falcon-core/src/config.rs`, `deploy/falcon.example.toml` |
+| [core/ids-and-time.md](core/ids-and-time.md) | `falcon-core/src/ids.rs`, `falcon-core/src/clock.rs` |
+| [core/event-bus.md](core/event-bus.md) | `falcon-core/src/event_bus.rs` |
+| [core/observability.md](core/observability.md) | `falcon-core/src/observability.rs` + the workspace metrics catalog |
+| [core/shutdown.md](core/shutdown.md) | `falcon-core/src/shutdown.rs` |
+| [core/errors.md](core/errors.md) | `falcon-core/src/error.rs` + workspace error-taxonomy conventions |
+| [storage/interface.md](storage/interface.md) | `falcon-storage/src/storage.rs`, `falcon-storage/src/error.rs` |
+| [storage/backends.md](storage/backends.md) | `falcon-storage/src/backend.rs` |
+| [storage/redundancy.md](storage/redundancy.md) | `falcon-storage/src/redundant.rs` |
+| [storage/encryption.md](storage/encryption.md) | `falcon-storage/src/encryption.rs`, `falcon-storage/src/key_vault.rs`, `falcon-storage/src/encrypted.rs` |
+| [db/schema.md](db/schema.md) | `falcon-db/migrations/*.sql`, `falcon-db/src/types.rs` |
+| [db/repositories.md](db/repositories.md) | `falcon-db/src/pool.rs`, `falcon-db/src/error.rs`, `falcon-db/src/repositories.rs`, `falcon-db/src/repositories/*.rs` |
+| [stream/ingest.md](stream/ingest.md) | `falcon-stream/src/frame.rs`, `falcon-stream/src/ingest.rs`, `falcon-stream/src/error.rs` |
+| [stream/recording.md](stream/recording.md) | `falcon-stream/src/recorder.rs`, `falcon-stream/src/motion.rs`, `falcon-stream/src/muxer.rs` |
+| [stream/keyframes.md](stream/keyframes.md) | `falcon-stream/src/keyframe.rs`, `falcon-stream/src/pipeline.rs` |
+| [stream/hls.md](stream/hls.md) | `falcon-stream/src/hls.rs` |
+| [stream/retention.md](stream/retention.md) | `falcon-stream/src/retention.rs` |
+| [stream/supervision.md](stream/supervision.md) | `falcon-stream/src/supervisor.rs` |
+| [cv/pipeline.md](cv/pipeline.md) | `falcon-cv/src/scheduler.rs`, `falcon-cv/src/decoder.rs`, `falcon-cv/src/error.rs` |
+| [cv/detection.md](cv/detection.md) | `falcon-cv/src/detector.rs`, `falcon-cv/src/ort_yolo.rs`, `falcon-cv/src/coco.rs`, `falcon-cv/src/image_ops.rs` |
+| [cv/face.md](cv/face.md) | `falcon-cv/src/face.rs`, `falcon-cv/src/ort_arcface.rs`, `falcon-cv/src/matcher.rs` |
+| [cv/models.md](cv/models.md) | `falcon-cv/src/model_store.rs` |
+| [api/graphql.md](api/graphql.md) | `falcon-api/src/schema.rs`, `falcon-api/src/types.rs`, `falcon-api/src/scalars.rs`, `falcon-api/src/context.rs` |
+| [api/auth.md](api/auth.md) | `falcon-api/src/auth.rs` |
+| [api/http.md](api/http.md) | `falcon-api/src/routes.rs`, `falcon-api/src/error.rs` |
+| [server/wiring.md](server/wiring.md) | `falcon-server/src/wiring.rs` |
+| [server/runtime.md](server/runtime.md) | `falcon-server/src/main.rs`, `falcon-server/src/cli.rs`, `falcon-server/src/signal.rs` |
+| [operations/deployment.md](operations/deployment.md) | `deploy/Dockerfile`, `deploy/compose.yaml`, `deploy/dex.yaml`, `deploy/prometheus.yaml`, `deploy/otel-collector.yaml`, root `Cargo.toml` (profiles/lints/deps), `rust-toolchain.toml`, `.cargo/config.toml` |
+| [operations/testing.md](operations/testing.md) | `testkit/src/lib.rs`, `falcon-api/tests/*.rs`, `falcon-stream/src/test_helpers.rs` + workspace testing conventions |
+
+## Keeping the docs true
+
+- A PR that changes owned code must update the owning doc in the same PR
+  (or state why no doc change is needed).
+- A PR that discharges a deviation removes the `V<n>` entry from the doc and
+  checks off the corresponding slice in `SLICES.md`. Deviation numbers are
+  never reused.
+- New source files must be added to exactly one doc's Owns line and to the
+  table above.

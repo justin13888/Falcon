@@ -1,0 +1,159 @@
+# HLS assembler and routes
+
+**Owns:** `falcon-stream/src/hls.rs`
+**Related:** [recording.md](recording.md) (produces segments), [../core/event-bus.md](../core/event-bus.md) (`SegmentWritten`), [../db/schema.md](../db/schema.md) (segment/recording rows, migration 0004), [../storage/interface.md](../storage/interface.md) (byte fetch), [../api/http.md](../api/http.md) (router merge), [../server/wiring.md](../server/wiring.md)
+
+## Purpose
+
+Serve each camera's live stream over plain HLS by maintaining an
+in-memory rolling window of the newest segments per camera, rendered as
+an m3u8 playlist whose media URLs are fetched straight from object
+storage. The assembler is a pure consumer of `SegmentWritten` events plus
+the segments table — it holds no coupling to the recorder.
+
+## Design
+
+### Routes
+
+`HlsRegistry::router()` mounts (`falcon-stream/src/hls.rs:299-309`):
+
+| Route | Handler returns | Content-Type | Cache-Control |
+|---|---|---|---|
+| `GET /streams/{camera_id}/master.m3u8` | master playlist | `application/vnd.apple.mpegurl` | `no-cache` (`hls.rs:322-326`) |
+| `GET /streams/{camera_id}/playlist.m3u8` | media playlist | `application/vnd.apple.mpegurl` | `no-cache` (`hls.rs:340-344`) |
+| `GET /streams/{camera_id}/init.m4s` | init segment bytes | `video/mp4` | `max-age=86400` (`hls.rs:357-361`) |
+| `GET /streams/{camera_id}/segments/{filename}` | segment bytes | `video/iso.segment` | `max-age=3600` (`hls.rs:386-390`) |
+
+axum 0.8 disallows a literal suffix after a path parameter, so the
+segment route captures `{filename}` and the handler parses the
+`<sequence>.m4s` shape itself, 404ing anything else
+(`hls.rs:296-298, 378-382`). Unknown camera → 404; storage/DB failure →
+500.
+
+### `HlsAssembler` and the window
+
+One assembler per camera (`hls.rs:37-45`), holding `camera_id`,
+`target_duration_seconds`, `window_size`, the `Storage`, the
+`SegmentRepo`, and an `ArcSwap<WindowState>` (lock-free snapshot swap).
+Wiring constructs it with `target_duration_seconds =
+ceil(cameras.*.segment_duration_seconds)` and **window size 12**
+(`falcon-server/src/wiring.rs:91-97`).
+
+- **Bootstrap** (`hls.rs:100-125`): `SegmentRepo::list_recent_for_camera`
+  fills the window (oldest first); the newest segment's `recording_id`
+  becomes "current". Idempotent.
+- **`ingest_event`** (`hls.rs:128-149`): ignores other cameras; appends
+  the entry, truncates from the front to `window_size`, then **sorts by
+  sequence** to tolerate out-of-order event delivery; the event's
+  `recording_id` becomes current. Fed by a per-camera task subscribed to
+  the event bus (`falcon-server/src/wiring.rs:103-113`).
+
+### Playlists (pinned formats)
+
+Master (`hls.rs:159-165`) — a single hardcoded variant:
+
+```
+#EXTM3U
+#EXT-X-VERSION:6
+#EXT-X-STREAM-INF:BANDWIDTH=2000000,CODECS="avc1.42e01f"
+playlist.m3u8
+```
+
+Target: `BANDWIDTH`/`CODECS` derived from the camera's
+`StreamParameters` — the codec string from the SPS
+profile_idc/constraint-flags/level_idc — not hardcoded (V2).
+
+Media (`hls.rs:168-188`), in exact order:
+
+```
+#EXTM3U
+#EXT-X-VERSION:6
+#EXT-X-INDEPENDENT-SEGMENTS
+#EXT-X-TARGETDURATION:<target_duration_seconds, min 1>
+#EXT-X-MEDIA-SEQUENCE:<first window entry's sequence, else 0>
+#EXT-X-MAP:URI="init.m4s"
+#EXTINF:<duration %.3f>,
+segments/<sequence>.m4s
+…
+```
+
+No `#EXT-X-ENDLIST` — the playlist is live-only (D1).
+`INDEPENDENT-SEGMENTS` is honest because the recorder cuts on keyframes
+([recording.md](recording.md) D4).
+
+### Segment fetch and the DB fallback
+
+`segment_bytes(sequence)` (`hls.rs:191-216`) resolves the storage key
+from the live window; on a miss it scans
+`list_recent_for_camera(camera_id, 1024)` — **the fallback is capped at
+the most recent 1024 segments** (`hls.rs:218-227`), so a viewer paused
+further behind than that (~34 min at 2 s segments) gets 404, not a
+DB-wide scan (D3). `StorageError::NotFound` maps to 404.
+
+### Init segment resolution (target)
+
+The init segment's key comes **from the recording row**: migration 0004
+adds `recordings.init_storage_key`, written by the recorder when it
+uploads `…/recording-{rid}/init.m4s`, and the assembler resolves
+`init.m4s` by looking up the current recording
+([../db/schema.md](../db/schema.md)). The window only needs to know
+*which* recording is current — which it already tracks — not how the
+recorder spells its storage keys.
+
+## Decisions
+
+- **D1 — LL-HLS is a non-goal for this design generation.** Plain HLS
+  version 6, no partial segments, no `#EXT-X-PART`/preload hints, no
+  blocking playlist reload; ~2×segment-duration latency is accepted at
+  home/SMB scale. The crate doc-comment still advertises "(Phase 5)
+  Low-Latency HLS" (`falcon-stream/src/lib.rs:1-3`) — this document
+  supersedes that claim. Rejected: implementing LL-HLS now (needs a
+  partial-emitting muxer and HTTP blocking semantics; pointless before
+  [recording.md](recording.md) V1 lands).
+- **D2 — Event-driven window over polling.** The window advances on
+  `SegmentWritten` events (architecture D4) with the DB only for
+  bootstrap and fallback; playlist rendering is a lock-free in-memory
+  snapshot and never touches SQLite on the hot path.
+- **D3 — Bounded fallback, bounded memory.** A small in-memory window
+  (12) plus a capped (1024) DB scan bounds both memory and query cost.
+  The consequence — seeks older than the cap 404 — is deliberate: deep
+  playback history belongs to the recordings API
+  ([../api/graphql.md](../api/graphql.md)), not the live endpoint.
+- **D4 — Sequence numbers are the segment URLs.** URLs are
+  `segments/{sequence}.m4s`, decoupled from storage keys; only the server
+  resolves sequence → storage key. Storage layout can change without
+  breaking players mid-session.
+
+## Assumptions
+
+- **A1** — Segment sequences per camera are monotonically increasing
+  within a recording; sorting the window by sequence yields playback
+  order. (Across recorder restarts the sequence resets with a new
+  recording and init segment — see A2.)
+- **A2** — Players re-fetch `init.m4s` when the media sequence
+  discontinuity from a new recording forces a fresh load; explicit
+  `#EXT-X-DISCONTINUITY` handling is future work tied to the fMP4 muxer.
+- **A3** — Segments in the window exist in storage: the recorder uploads
+  bytes before row and event ([recording.md](recording.md) D1). Retention
+  never deletes segments young enough to be in a live window
+  ([retention.md](retention.md)).
+
+## Current deviations
+
+- **V1** — Init key is derived by string surgery, not read from the
+  recording row: `current_init_key` takes the **oldest** window entry's
+  storage key, `rsplit_once("/seg-")`, and appends `init.m4s`, with a
+  hardcoded `cameras/{camera_id}/segments/recording-{rid}` fallback
+  (`falcon-stream/src/hls.rs:230-246`). Fragile: it couples the assembler
+  to the recorder's key spelling, and after a restart the oldest entry
+  may belong to the *previous* recording while `recording_id_str` already
+  points at the new one. Discharged by the migration-0004 design above.
+- **V2** — Master playlist advertises hardcoded
+  `BANDWIDTH=2000000,CODECS="avc1.42e01f"` (`hls.rs:159-165`) regardless
+  of the camera's actual stream; target derives both from
+  `StreamParameters` (SPS profile/level).
+- **V3** — Served segment bytes are not fMP4 today (concat muxer,
+  [recording.md](recording.md) V1), so the pinned playlist is
+  syntactically correct but unplayable end-to-end; the
+  `video/iso.segment` route content type (`hls.rs:388`) currently
+  mislabels concatenated Annex-B bytes.

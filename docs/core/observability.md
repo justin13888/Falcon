@@ -1,0 +1,154 @@
+# Observability
+
+**Owns:** `falcon-core/src/observability.rs` + the workspace metrics catalog
+**Related:** [configuration](../configuration.md), [core/errors](errors.md), [api/http](../api/http.md), [storage/redundancy](../storage/redundancy.md), [operations/deployment](../operations/deployment.md)
+
+## Purpose
+
+One initialization point for the three telemetry planes — structured logs
+(`tracing`), distributed traces (OTLP export), and Prometheus metrics — so
+every component just uses `tracing` macros and `metrics` macros and never
+touches exporter machinery. This document also owns the **authoritative
+catalog of every metric emitted anywhere in the workspace**: a metric that
+is not in the table below either gets added here in the same PR or does not
+ship.
+
+## Design
+
+### Initialization
+
+`init(&ObservabilityConfig) -> Result<ObservabilityGuard, ObservabilityError>`
+(`falcon-core/src/observability.rs:65-90`) is called exactly once per
+process (the `serve` path, `falcon-server/src/main.rs:31`). It composes a
+`tracing_subscriber::registry()` with:
+
+1. **EnvFilter** built strictly from `observability.log_filter` via
+   `EnvFilter::try_new` (`falcon-core/src/observability.rs:111-116`).
+   The `RUST_LOG` environment variable is **not** consulted (D2); an
+   invalid filter string is a startup error
+   (`ObservabilityError::InvalidFilter`).
+2. **fmt layer** (`falcon-core/src/observability.rs:118-132`):
+   `log_json = true` → line-delimited JSON with targets and thread IDs;
+   `false` → compact human format with targets, no thread IDs.
+3. **OTLP layer**, only when `otlp_endpoint` is set
+   (`falcon-core/src/observability.rs:136-177`): tonic gRPC exporter,
+   batch export on the tokio runtime, resource attribute
+   `service.name = observability.service_name`. Sampler thresholds:
+   `trace_sample_ratio >= 1.0` → `AlwaysOn`; `<= 0.0` → `AlwaysOff`;
+   otherwise `TraceIdRatioBased(ratio)`
+   (`falcon-core/src/observability.rs:146-152`).
+
+It then installs the global `metrics-exporter-prometheus` recorder
+(`falcon-core/src/observability.rs:82-84`).
+
+`init_minimal(filter: &str)` (`falcon-core/src/observability.rs:94-109`)
+serves tests and CLI subcommands (`config validate`,
+`falcon-server/src/main.rs:40`): compact fmt layer + Prometheus recorder,
+never OTLP.
+
+### `ObservabilityGuard`
+
+Both constructors return an `ObservabilityGuard`
+(`falcon-core/src/observability.rs:35-62`) that must be held for the
+process lifetime. Dropping it (or calling the idempotent `shutdown()`)
+calls `opentelemetry::global::shutdown_tracer_provider()` when OTLP was
+installed, flushing queued spans; when OTLP is off, drop is a no-op.
+`metrics_handle()` clones out the `PrometheusHandle`.
+
+### Serving `/metrics`
+
+`MetricsHandle` (`falcon-core/src/observability.rs:180-192`) is an
+`Arc`-wrapped `PrometheusHandle` for axum state; `render()` produces the
+exposition text. The wiring plugs `guard.metrics_handle()` into `ApiState`
+(`falcon-server/src/wiring.rs:256`) and the HTTP layer serves it at
+`/metrics` ([api/http](../api/http.md)).
+
+### Workspace metrics catalog
+
+Conventions: names are `falcon_<component>_<what>[_total|_seconds]`;
+counters end in `_total` (frame counters deviate, see V1); histograms
+record seconds as `f64`. Label values must be low-cardinality: `camera` is
+the camera UUID (bounded by config), `backend`/`muxer`/`detector` are
+implementation names, `label` is a COCO class, `result` is the enum below.
+
+| Metric | Type | Labels | Emitted from |
+|---|---|---|---|
+| `falcon_storage_put_total` | counter | `backend`, `result` ∈ {`ok`, `err`, `fallback_ok`, `replica_ok`, `replica_err`} | `falcon-storage/src/redundant.rs:113`, `:121`, `:148`, `:162`, `:284`, `:290` |
+| `falcon_storage_put_seconds` | histogram | `backend` | `falcon-storage/src/redundant.rs:115`, `:150`, `:286` |
+| `falcon_recorder_frames_recorded` | counter | `camera` | `falcon-stream/src/recorder.rs:146` |
+| `falcon_recorder_frames_skipped` | counter | `camera` | `falcon-stream/src/recorder.rs:142` |
+| `falcon_recorder_segment_upload_seconds` | histogram | `muxer` | `falcon-stream/src/recorder.rs:222` |
+| `falcon_recorder_segments_total` | counter | `camera` | `falcon-stream/src/recorder.rs:253` |
+| `falcon_camera_restarts_total` | counter | `camera` | `falcon-stream/src/supervisor.rs:158` |
+| `falcon_retention_deleted_total` | counter | — | `falcon-stream/src/retention.rs:115` |
+| `falcon_cv_detect_seconds` | histogram | `detector` | `falcon-cv/src/scheduler.rs:160` |
+| `falcon_cv_detection_events_total` | counter | `label` | `falcon-cv/src/scheduler.rs:218` |
+| `falcon_cv_face_matches_total` | counter | — | `falcon-cv/src/scheduler.rs:271` |
+| `falcon_cv_keyframe_total_seconds` | histogram | — | `falcon-cv/src/scheduler.rs:168` |
+| `falcon_cv_keyframes_processed_total` | counter | — | `falcon-cv/src/scheduler.rs:169` |
+| `falcon_cv_keyframe_errors_total` | counter | — | `falcon-cv/src/scheduler.rs:146` |
+
+Notes on `result` semantics for `falcon_storage_put_total`: `err` is used
+for both a failed primary attempt and a failed synchronous fallback attempt
+(distinguished by the `backend` label); `fallback_ok` marks a success on a
+fallback; `replica_ok`/`replica_err` come from the async replica fan-out.
+Known measurement bug: `falcon_storage_put_seconds` on the fallback path
+records elapsed time since the start of the *whole* put (including the
+failed primary attempt), not the fallback's own latency — that bug and its
+fix are owned by [storage/redundancy](../storage/redundancy.md), referenced
+here only so catalog readers don't trust fallback latencies.
+
+No `gauge!` is emitted anywhere in the workspace today, and `falcon-api`
+and `falcon-db` emit no metrics.
+
+## Decisions
+
+- **D1 — `metrics` facade + Prometheus pull, OTLP for traces only.**
+  Metrics macros are dependency-free at call sites; Prometheus scraping
+  needs zero infra (deploy ships `deploy/prometheus.yaml`); traces go OTLP
+  because spans without a collector are useless anyway. Rejected: OTLP
+  metrics export (forces a collector into the minimal deployment).
+- **D2 — Log filter comes from config, not `RUST_LOG`.** The filter is
+  `observability.log_filter` (default `"info,falcon=debug"`,
+  `falcon-core/src/config.rs:134`), overridable per-environment as
+  `FALCON_OBSERVABILITY__LOG_FILTER` — one precedence story shared with
+  every other key ([configuration](../configuration.md) D1), instead of a
+  second, competing env-var channel. `EnvFilter` is built with `try_new`,
+  never `from_default_env`, so `RUST_LOG` is intentionally inert
+  (`falcon-core/src/observability.rs:112`). See V2 for the Docker image
+  contradiction.
+- **D3 — Guard-based lifecycle.** Tying exporter shutdown to an owned
+  value makes span flushing on clean exit automatic and keeps `init`'s
+  contract ("call once, hold the result") enforceable by the type system.
+- **D4 — Central metrics catalog.** Metric names are cross-system contract
+  (dashboards, alerts) but are string literals scattered across crates;
+  the table above is the single registry that makes drift reviewable. A PR
+  adding/renaming a metric must update this table.
+
+## Assumptions
+
+- **A1** — Single global subscriber and single global metrics recorder per
+  process; `init`/`init_minimal` are never called twice (second call fails
+  with `ObservabilityError::Subscriber`/`Prometheus`). Tests that need
+  tracing use their own scoped subscribers.
+- **A2** — A tokio runtime is running when `init` installs the OTLP batch
+  exporter (`install_batch(TokioRuntime)`,
+  `falcon-core/src/observability.rs:170`).
+- **A3** — Metric label cardinality stays bounded: cameras are units to
+  low tens ([architecture](../architecture.md) A1), detection labels are
+  the 80 COCO classes.
+
+## Current deviations
+
+- **V1** — `falcon_recorder_frames_recorded` and
+  `falcon_recorder_frames_skipped` violate the `_total` counter-suffix
+  convention (`falcon-stream/src/recorder.rs:142-147`). Target: rename to
+  `falcon_recorder_frames_recorded_total` /
+  `falcon_recorder_frames_skipped_total` (rename is owned by
+  [stream/recording](../stream/recording.md); the convention is owned
+  here).
+- **V2** — The Docker image sets `RUST_LOG=info,falcon=debug`
+  (`deploy/Dockerfile:50`), which per D2 the process never reads — a
+  misleading knob for operators. Target: the image sets
+  `FALCON_OBSERVABILITY__LOG_FILTER` instead (change owned by
+  [operations/deployment](../operations/deployment.md)).

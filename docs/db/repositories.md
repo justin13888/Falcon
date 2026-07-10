@@ -1,0 +1,211 @@
+# Database pool and repositories
+
+**Owns:** `falcon-db/src/pool.rs`, `falcon-db/src/error.rs`, `falcon-db/src/repositories.rs`, `falcon-db/src/repositories/*.rs`
+**Related:** [schema.md](schema.md) (tables and invariants), [../stream/recording.md](../stream/recording.md) and [../stream/retention.md](../stream/retention.md) (main writers), [../api/graphql.md](../api/graphql.md) (main reader), [../configuration.md](../configuration.md) (`DatabaseConfig`).
+
+## Purpose
+
+One `Pool` wrapper keeps sqlx types out of the rest of the workspace and
+applies SQLite pragmas in a single place; seven per-aggregate repository
+traits (with `Sqlx*` impls and auto-generated mocks) are the only way rows
+are read or written. The `Repositories` bundle hands the whole set to the
+composition root as one value.
+
+## Design
+
+### `Pool`
+
+`Pool::connect(&DatabaseConfig)` (`pool.rs:27-49`) opens a
+`sqlx::SqlitePool` with, pinned:
+
+| Setting | Value |
+|---|---|
+| `journal_mode` | `WAL` (`pool.rs:30`) |
+| `synchronous` | `NORMAL` (`pool.rs:31`) |
+| `foreign_keys` | `ON` (`pool.rs:32`) — the cascade map in [schema.md](schema.md) depends on this |
+| `busy_timeout` | 5 s (`pool.rs:33`) |
+| statement logging | demoted to `Debug` (`pool.rs:34-36`) |
+| `max_connections` | `DatabaseConfig::max_connections`, default **16** (`falcon-core/src/config.rs:283`) |
+| `acquire_timeout` | 10 s (`pool.rs:40`) |
+
+`Pool::migrate` runs migrations **embedded at compile time** via
+`sqlx::migrate!("./migrations")` (`pool.rs:53-60`) — the binary carries its
+schema; no migration files ship alongside it.
+`Pool::connect_in_memory_for_tests` builds a migrated `sqlite::memory:`
+pool with `max_connections: 1` (`pool.rs:70-79`). The raw sqlx pool is
+`pub(crate)` only (`pool.rs:64-66`); connect-time tracing sanitizes the URL
+by stripping query params (`pool.rs:82-86`).
+
+### `DbError` taxonomy
+
+`error.rs:4-27`:
+
+| Variant | Meaning |
+|---|---|
+| `Connect(sqlx::Error)` | Pool open failed. |
+| `Migrate(MigrateError)` | Migration run failed. |
+| `NotFound { entity, id }` | A mutation matched zero rows. |
+| `Conflict { entity, key }` | Unique-constraint violation. |
+| `InvalidRow { entity, source }` | Row decoded from SQLite is malformed (bad UUID, unknown enum string, bad embedding blob, bad JSON). |
+| `Sqlx(sqlx::Error)` | Everything else, `#[from]`. |
+
+`DbError::from_sqlx(entity, key, err)` (`error.rs:32-42`) classifies: if the
+error is a database error with `is_unique_violation()` it becomes
+`Conflict { entity, key }`, otherwise it passes through as `Sqlx`.
+
+### Cross-repository conventions
+
+- **NotFound only from mutations.** UPDATEs that must hit a row check
+  `rows_affected() == 0` and return `NotFound`; point reads return
+  `Option`; list reads return possibly-empty `Vec`s. DELETEs are
+  idempotent — deleting a missing row is `Ok(())`.
+- **Conflict mapping where uniqueness is contractual.** `from_sqlx` is
+  applied only on inserts/updates that can legitimately collide (camera id,
+  segment storage_key / (recording_id, sequence), face identity name); event
+  inserts use freshly generated UUIDv7 ids where a collision is a bug, not
+  a domain outcome.
+- **u64 ↔ i64 saturation.** SQLite integers are i64; `Segment.sequence` and
+  `size_bytes` are written with `i64::try_from(x).unwrap_or(i64::MAX)`
+  (`segment.rs:76`, `segment.rs:79`) and read back with
+  `u64::try_from(x).unwrap_or(0)` (`segment.rs:215`, `segment.rs:218`);
+  `count` clamps to 0 (`detection.rs:148`). No error paths for range.
+- **Server-side `updated_at`.** Repos stamp `Utc::now()` inside the update
+  statement themselves (`camera.rs:67`, `camera.rs:129`, `face.rs:97`);
+  callers cannot forge modification times.
+- **Dynamic filters via `QueryBuilder`** with bound parameters, never
+  string interpolation (`detection.rs:99-121`, `system_event.rs:75-85`,
+  `audit.rs:76-87`).
+- Every trait is `mockall::automock`'d under the `mocks` feature; the
+  bundle re-exports `Mock*Repo` types (`repositories.rs:29-42`).
+
+### Per-repository contracts
+
+**`CameraRepo`** (`repositories/camera.rs:16-28`)
+
+| Method | Contract |
+|---|---|
+| `create` | Insert; duplicate id → `Conflict("camera")` (`camera.rs:61`). |
+| `update` | Full-row update, server-side `updated_at`; 0 rows → `NotFound` (`camera.rs:81-86`). |
+| `delete` | Idempotent; cascades recordings → segments rows ([schema.md](schema.md)). |
+| `get` | `Option<Camera>`. |
+| `list` | `ORDER BY name ASC` (`camera.rs:115`). |
+| `set_state` | Updates `state`/`state_detail` + server-side `updated_at`; **no NotFound on unknown id** (see V1) (`camera.rs:122-138`). |
+
+**`RecordingRepo`** (`repositories/recording.rs:16-36`)
+
+| Method | Contract |
+|---|---|
+| `start` | Generates a fresh `RecordingId`, inserts with `status='active'`, returns the row (`recording.rs:53-75`). |
+| `end` | Sets `ended_at` + status; 0 rows → `NotFound` (`recording.rs:90-95`). |
+| `get` | `Option<Recording>`. |
+| `list_for_camera` | `ORDER BY started_at DESC LIMIT ? OFFSET ?` (`recording.rs:117-124`). |
+| `list_active` | `WHERE status = 'active'`, no ordering guarantee (`recording.rs:130-138`). |
+
+**`SegmentRepo`** (`repositories/segment.rs:21-49`)
+
+| Method | Contract |
+|---|---|
+| `insert` | Duplicate `storage_key` or `(recording_id, sequence)` → `Conflict("segment")` keyed by the storage key (`segment.rs:85`); u64 saturation on write. |
+| `delete`, `delete_by_storage_key` | Idempotent. |
+| `get` | `Option<Segment>`. |
+| `list_for_recording` | `ORDER BY sequence ASC` (`segment.rs:125`). |
+| `list_for_camera_in_window` | `started_at ∈ [from, to)`, `ORDER BY started_at ASC LIMIT ?` (`segment.rs:140-149`). |
+| `list_expired` | `started_at < cutoff`, oldest first, `LIMIT ?` — the retention sweeper's feed (`segment.rs:156-171`). |
+| `list_recent_for_camera` | `ORDER BY started_at DESC LIMIT ?` — the live HLS window (`segment.rs:174-189`). |
+
+**`DetectionRepo`** (`repositories/detection.rs:23-35`)
+
+| Method | Contract |
+|---|---|
+| `insert` | Plain insert; no conflict classification (fresh `EventId`). |
+| `acknowledge` | Sets `acknowledged_at`; 0 rows → `NotFound` (`detection.rs:83-89`). |
+| `list` | `DetectionFilter { camera_id, label, since (>=), until (<), only_unacknowledged }`, `ORDER BY occurred_at DESC LIMIT ? OFFSET ?` (`detection.rs:99-121`). |
+| `count` | Same filter, `COUNT(*)` → u64 (clamped ≥ 0). |
+
+**`FaceRepo`** (`repositories/face.rs:16-52`)
+
+| Method | Contract |
+|---|---|
+| `create_identity` | Duplicate **name** → `Conflict("face_identity")` keyed by name (`face.rs:81`). |
+| `rename_identity` | Conflict on name collision *and* `NotFound` on 0 rows; server-side `updated_at` (`face.rs:92-108`). |
+| `delete_identity` | Idempotent; cascades enrollments and matches. |
+| `get_identity` / `list_identities` | `Option` / `ORDER BY name ASC` (`face.rs:135`). |
+| `add_enrollment` | Encodes the embedding via `encode_embedding` ([schema.md](schema.md) codec). |
+| `delete_enrollment` | Idempotent; cascades that enrollment's matches. |
+| `list_enrollments`, `list_enrollments_for_identity` | `ORDER BY created_at ASC` (`face.rs:173`, `face.rs:187`). |
+| `record_match` | Plain insert. |
+| `list_matches_for_camera` / `_for_identity` | `ORDER BY occurred_at DESC LIMIT ?` (`face.rs:228`, `face.rs:246`). |
+
+**`SystemEventRepo`** (`repositories/system_event.rs:16-24`): `record`
+(details serialized to `details_json`; serialization failure →
+`InvalidRow`, `system_event.rs:41-51`) and `list(since >=, component =,
+limit)` ordered `occurred_at DESC` (`system_event.rs:75-85`).
+
+**`AuditRepo`** (`repositories/audit.rs:16-24`): `record` and `list(since
+>=, resource =, limit)` ordered `occurred_at DESC` (`audit.rs:76-87`).
+Append-only — no update or delete methods exist by design.
+
+### The `Repositories` bundle
+
+`Repositories` (`repositories.rs:47-55`) holds one `Arc<dyn …Repo>` per
+aggregate: `cameras`, `recordings`, `segments`, `detections`, `faces`,
+`system_events`, `audit`. `Repositories::from_pool(pool)` wires all seven
+`Sqlx*` impls over clones of one pool (`repositories.rs:60-70`); tests build
+the same struct from mocks.
+
+## Decisions
+
+- **D1 — WAL + `synchronous=NORMAL` + 5 s busy timeout.** WAL lets the
+  GraphQL readers proceed under the recorder's steady insert load;
+  `NORMAL` in WAL risks only the last checkpoint on OS crash, which
+  crash-safe components tolerate ([architecture.md](../architecture.md) A3).
+  Rejected: `FULL` (fsync per commit for metadata that can be
+  reconstructed from storage listing is a poor trade).
+- **D2 — Compile-time embedded migrations.** The single binary is the
+  deployment unit; a version mismatch between binary and migration files is
+  impossible.
+- **D3 — No multi-statement transactions anywhere.** Every repository
+  method is one statement; there is no `begin()`/transaction surface on
+  `Pool`. Consequence accepted deliberately: cross-plane sequences are
+  non-atomic — retention deletes the storage object **then** the row
+  (`falcon-stream/src/retention.rs:126-129`), and a crash in between leaves
+  a row pointing at a deleted object until the next sweep retries
+  ([../stream/retention.md](../stream/retention.md)); the recorder writes
+  the object then inserts the row, leaving at worst an orphaned object.
+  Both divergences are tolerated by design. Rejected: exposing sqlx
+  transactions (invites cross-aggregate coupling and long write locks for
+  no correctness gain, since object storage can't join the transaction
+  anyway).
+- **D4 — `NotFound` from mutations, `Option`/empty from reads, idempotent
+  deletes.** Mutating something that doesn't exist is a caller bug worth
+  surfacing; asking about something that doesn't exist is a normal answer;
+  re-deleting must be safe for retry loops.
+- **D5 — Conflict classification only where uniqueness is contractual.**
+  `from_sqlx` names the entity and the human-meaningful key (camera id,
+  storage key, identity name) so the API layer can map conflicts to user
+  errors; event-table inserts skip it because their ids are generated.
+- **D6 — Saturate, don't error, on u64↔i64.** A segment larger than
+  9.2 EB or sequence beyond i64::MAX is not a real input; clamping keeps
+  the hot insert path infallible on range.
+- **D7 — `updated_at` is server-side.** Stamped by the repo at execution
+  time, so it means "row last touched" and cannot drift with caller clocks.
+
+## Assumptions
+
+- **A1** — All repos share one `Pool` (cheap clones of one sqlx pool); the
+  5 s busy timeout plus WAL absorbs writer contention at the expected write
+  rate (~0.5 segment rows/s per camera).
+- **A2** — Rows were written by these repositories: UUIDs parse, enum
+  strings match, embeddings decode. Violations surface as `InvalidRow`, not
+  panics.
+- **A3** — `limit`/`offset` are `u32`, bounded by the GraphQL layer; no
+  repo defends against pathological pagination values.
+
+## Current deviations
+
+- **V1** — `SqlxCameraRepo::set_state` does not check `rows_affected` and
+  silently succeeds for an unknown camera id
+  (`falcon-db/src/repositories/camera.rs:122-138`), unlike `update`, `end`,
+  `acknowledge`, and `rename_identity` which return `NotFound` on zero
+  rows. Target (D4): `NotFound { entity: "camera" }` when no row matched,
+  so a supervisor publishing state for a deleted camera is detectable.
