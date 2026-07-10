@@ -96,8 +96,7 @@ The escape hatch is frequently misread; the precise semantics:
 
 That is: the feature changes no runtime code path in `falcon-api`; all
 no-auth behaviour derives from configuration. The refusal applies to any
-build lacking the feature — dev or `--release` profile alike (see V2 for
-the stale doc comment claiming otherwise).
+build lacking the feature — dev or `--release` profile alike.
 
 ### WebSocket authentication
 

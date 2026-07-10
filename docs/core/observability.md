@@ -66,7 +66,7 @@ exposition text. The wiring plugs `guard.metrics_handle()` into `ApiState`
 ### Workspace metrics catalog
 
 Conventions: names are `falcon_<component>_<what>[_total|_seconds]`;
-counters end in `_total` (frame counters deviate, see V1); histograms
+counters end in `_total`; histograms
 record seconds as `f64`. Label values must be low-cardinality: `camera` is
 the camera UUID (bounded by config), `backend`/`muxer`/`detector` are
 implementation names, `label` is a COCO class, `result` is the enum below.

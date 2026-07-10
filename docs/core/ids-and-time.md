@@ -80,7 +80,7 @@ calling `Utc::now()` / `tokio::time::sleep` directly
   ([architecture](../architecture.md), public crate surfaces).
 - **`testkit::TestClock`** — the designated shared *stateful* test clock
   (manually advanced time, deterministic sleeps), specified in
-  [operations/testing](../operations/testing.md). Does not exist yet — see V1.
+  [operations/testing](../operations/testing.md) (`testkit/src/clock.rs`).
 
 Because `WallClock::sleep` delegates to tokio, tests using
 `#[tokio::test(start_paused = true)]` get auto-advanced virtual time even
