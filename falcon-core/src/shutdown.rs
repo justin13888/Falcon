@@ -87,7 +87,7 @@ where
     T: Send + 'static,
     E: std::fmt::Display + Send + 'static,
 {
-    let span = tracing::info_span!("supervised", task = name);
+    let span = tracing::info_span!(parent: Span::current(), "supervised", task = name);
     let shutdown_for_task = shutdown.clone();
     tokio::spawn(
         async move {
@@ -149,7 +149,15 @@ pub async fn await_with_timeout(
 ) -> usize {
     let joins: Vec<_> = joins.into_iter().collect();
     let count = joins.len();
-    let all = futures::future::join_all(joins);
+    let completed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let all = futures::future::join_all(joins.into_iter().map(|join| {
+        let completed = completed.clone();
+        async move {
+            let r = join.await;
+            completed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            r
+        }
+    }));
     match tokio::time::timeout(timeout, all).await {
         Ok(results) => {
             for r in &results {
@@ -160,12 +168,13 @@ pub async fn await_with_timeout(
             0
         }
         Err(_) => {
+            let pending = count - completed.load(std::sync::atomic::Ordering::SeqCst);
             warn!(
-                pending = count,
+                pending,
                 timeout_ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
                 "shutdown timed out waiting for tasks"
             );
-            count
+            pending
         }
     }
 }
@@ -234,6 +243,21 @@ mod tests {
         });
         s.trigger();
         let pending = await_with_timeout([handle], Duration::from_secs(1)).await;
+        assert_eq!(pending, 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn await_with_timeout_counts_only_unfinished() {
+        // Three tasks: two finish promptly, one hangs past the timeout.
+        // await_with_timeout must report exactly the one still pending.
+        let quick_a = tokio::spawn(async {});
+        let quick_b = tokio::spawn(async {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        });
+        let hung = tokio::spawn(async {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        });
+        let pending = await_with_timeout([quick_a, quick_b, hung], Duration::from_secs(1)).await;
         assert_eq!(pending, 1);
     }
 }

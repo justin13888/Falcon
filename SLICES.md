@@ -54,7 +54,7 @@ independent unless *Depends on* says otherwise.
 - **Verify:** Existing redundancy tests pass; new test with two slow replicas proves wall-clock ≈ max not sum.
 
 ### S5: Shutdown helper fixes
-- [ ] **Docs:** core/shutdown.md V1, V2
+- [x] **Docs:** core/shutdown.md V1, V2
 - **Files:** `falcon-core/src/shutdown.rs`
 - **Change:** Unify span parenting: both `spawn_supervised` and `spawn_supervised_unit` use `info_span!(parent: Span::current(), "supervised", task = name)`. Fix `await_with_timeout` to return the actual count of unfinished tasks on timeout (track completions; on timeout return `total - completed`), matching its doc comment.
 - **Depends on:** —

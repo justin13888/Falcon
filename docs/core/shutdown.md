@@ -66,8 +66,8 @@ supervised future ([stream/supervision](../stream/supervision.md)).
 
 Both functions parent their span identically: an `info_span!` explicitly
 parented to `Span::current()` at spawn time, so supervised tasks appear
-under the caller's span (today they differ — see V1). `fut` must honor
-`shutdown.child_token()` itself; the helpers do not inject the token.
+under the caller's span. `fut` must honor `shutdown.child_token()` itself;
+the helpers do not inject the token.
 
 ### Draining: `await_with_timeout`
 
@@ -83,7 +83,7 @@ Returns the number of tasks still pending: `0` when everything joined
 on timeout it returns the pending count and logs
 `shutdown timed out waiting for tasks` with `pending` and `timeout_ms`
 fields, letting the caller escalate (exit nonzero, let the orchestrator
-SIGKILL). Today's implementation over-reports on timeout — see V2.
+SIGKILL).
 
 There is no error type on this surface: shutdown coordination reports via
 logs and the pending count, never via `Result` (the unconstructed
@@ -125,18 +125,6 @@ logs and the pending count, never via `Result` (the unconstructed
 
 ## Current deviations
 
-- **V1** — Span parenting is inconsistent between the two spawn helpers:
-  `spawn_supervised` uses `info_span!("supervised", task = name)`
-  (contextual default parent, `falcon-core/src/shutdown.rs:90`) while
-  `spawn_supervised_unit` uses
-  `info_span!(parent: Span::current(), …)` (explicit parent,
-  `falcon-core/src/shutdown.rs:126`). Target: both explicit
-  `parent: Span::current()`.
-- **V2** — `await_with_timeout` returns the *total* handle count on
-  timeout, not the number actually still pending
-  (`falcon-core/src/shutdown.rs:162-169` returns `count` =
-  `joins.len()`), contradicting its own doc-comment. Target: count the
-  unfinished handles.
 - **V3** — The shipped composition root never calls these helpers: all
   five long-running tasks are bare `tokio::spawn`s that log-and-swallow
   errors (`falcon-server/src/wiring.rs:43`, `:106`, `:160`, `:182`,
