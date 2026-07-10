@@ -230,6 +230,167 @@ async fn face_enrollment_via_graphql_is_matchable_without_restart() {
     );
 }
 
+/// S21 (stream/keyframes.md, stream/supervision.md, cv/pipeline.md,
+/// server/wiring.md, architecture.md): the keyframe tee is connected inside
+/// the supervised chain. A synthetic camera driven by a `CameraSupervisor`
+/// wrapped with a shared `KeyframeBroadcaster` feeds the same broadcaster the
+/// `DetectionScheduler` subscribes to, so keyframes flow ingest ->
+/// tee_keyframes -> broadcaster -> scheduler and detection rows land in the DB
+/// end-to-end. This is the analysis path that architecture.md V1 flagged as
+/// dead.
+#[tokio::test]
+async fn supervised_camera_feeds_scheduler_and_persists_detections() {
+    use falcon_core::WallClock;
+    use falcon_cv::{
+        BoundingBox, ConstantDecoder, Detection, DetectionScheduler, ObjectDetector,
+        SchedulerConfig, SchedulerKeyframe, StubObjectDetector,
+    };
+    use falcon_db::DetectionFilter;
+    use falcon_stream::{BackoffConfig, CameraSupervisor, KeyframeBroadcaster, SupervisorConfig};
+    use futures::StreamExt as _;
+
+    let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+    let repos = Repositories::from_pool(pool.clone());
+    let storage: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
+    let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(256));
+
+    // Register the camera the supervisor updates state on.
+    let camera_id = CameraId::new();
+    repos
+        .cameras
+        .create(&Camera {
+            id: camera_id,
+            name: "Analysis cam".into(),
+            url: "synthetic://test".into(),
+            transport: "tcp".into(),
+            state: CameraState::Healthy,
+            state_detail: None,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        })
+        .await
+        .unwrap();
+
+    // Recording chain (ingest -> tee -> recorder), owned by the supervisor.
+    let recorder = Arc::new(Recorder::new(
+        RecorderConfig {
+            camera_id,
+            target_segment_duration: Duration::from_millis(40),
+            max_segment_duration: Duration::from_millis(200),
+            key_prefix: format!("cameras/{camera_id}/segments"),
+        },
+        storage.clone(),
+        Arc::new(ConcatSegmentMuxer),
+        Arc::new(AlwaysRecord),
+        repos.segments.clone(),
+        repos.recordings.clone(),
+        bus.clone(),
+    ));
+    let ingest: Arc<dyn CameraIngest> = Arc::new(
+        SyntheticCameraIngest::new(camera_id)
+            .with_frame_interval(Duration::from_millis(2))
+            .with_keyframe_every(5)
+            .with_total_frames(40),
+    );
+
+    // The one shared broadcaster: the supervised chain feeds it, the scheduler
+    // consumes it (mirrors falcon-server wiring).
+    let keyframe_bus = Arc::new(KeyframeBroadcaster::new(128));
+
+    let supervisor = CameraSupervisor::new(
+        SupervisorConfig {
+            camera_id,
+            backoff: BackoffConfig {
+                initial: Duration::from_millis(10),
+                max: Duration::from_millis(20),
+                multiplier: 1.0,
+            },
+            unhealthy_after_failures: 5,
+        },
+        ingest,
+        recorder,
+        repos.cameras.clone(),
+        bus.clone(),
+        WallClock::shared(),
+    )
+    .with_keyframe_broadcaster(keyframe_bus.clone());
+
+    // Scheduler: a stub detector that reports a person on every keyframe.
+    let detector: Arc<dyn ObjectDetector> = Arc::new(StubObjectDetector::new(vec![Detection {
+        label: "person".into(),
+        confidence: 0.9,
+        bbox: BoundingBox {
+            xmin: 0.0,
+            ymin: 0.0,
+            xmax: 10.0,
+            ymax: 10.0,
+        },
+    }]));
+    let scheduler = DetectionScheduler::new(
+        SchedulerConfig {
+            sample_interval: Duration::ZERO,
+            event_debounce: Duration::from_millis(0),
+            min_confidence: 0.5,
+            face_enabled: false,
+            max_faces_per_frame: 4,
+        },
+        Arc::new(ConstantDecoder::default()),
+        detector,
+        None,
+        None,
+        None,
+        repos.detections.clone(),
+        repos.faces.clone(),
+        bus.clone(),
+        WallClock::shared(),
+    );
+
+    let sup_cancel = CancellationToken::new();
+    let sched_cancel = CancellationToken::new();
+
+    // Scheduler task: subscribe to the SAME broadcaster the tee feeds, mapping
+    // each KeyframeNotice to the mirrored SchedulerKeyframe (as wiring.rs does).
+    let sched_cancel_task = sched_cancel.clone();
+    let sched_handle = tokio::spawn(async move {
+        let mapped = keyframe_bus.subscribe().map(|n| SchedulerKeyframe {
+            camera_id: n.camera_id,
+            payload: n.payload,
+        });
+        tokio::pin!(mapped);
+        scheduler.run(&mut mapped, sched_cancel_task).await
+    });
+
+    // Supervisor task: drives the synthetic camera through the teed chain.
+    let sup_cancel_task = sup_cancel.clone();
+    let sup_handle = tokio::spawn(async move { supervisor.run(sup_cancel_task).await });
+
+    // Poll until detection rows produced by the teed keyframes appear.
+    let mut rows = Vec::new();
+    for _ in 0..50 {
+        rows = repos
+            .detections
+            .list(&DetectionFilter::default(), 10, 0)
+            .await
+            .unwrap();
+        if !rows.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    sup_cancel.cancel();
+    sched_cancel.cancel();
+    let _ = sup_handle.await.unwrap();
+    let _ = sched_handle.await.unwrap();
+
+    assert!(
+        !rows.is_empty(),
+        "supervised chain -> tee -> broadcaster -> scheduler should persist detections"
+    );
+    assert_eq!(rows[0].camera_id, camera_id);
+    assert_eq!(rows[0].label, "person");
+}
+
 /// Persisted event identity end-to-end (S10 / api/graphql.md V1): a detection
 /// pushed through the CV scheduler is published on the bus with the DB row's
 /// identity, so the `id` a client sees over the `detectionEvents` subscription

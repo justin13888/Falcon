@@ -60,10 +60,13 @@ pub fn tee_keyframes(camera_id, params: Arc<StreamParameters>,
 item unchanged — **all** frames, including errors, pass through to the
 caller. The tee never filters, reorders, or blocks the recording path.
 
-**Target composition:** for every camera the supervisor installs the tee
+**Composition:** for every camera the supervisor installs the tee
 between ingest and recorder — `ingest.start()` → `tee_keyframes(...)` →
 `Recorder::run` — with the per-process broadcaster shared across cameras
-and subscribed once by the CV scheduler. See
+and subscribed once by the CV scheduler. The broadcaster is handed to each
+`CameraSupervisor` via `with_keyframe_broadcaster`
+(`falcon-stream/src/supervisor.rs`), and the wrap happens inside the
+supervised run loop on every reconnect. See
 [../server/wiring.md](../server/wiring.md) and
 [supervision.md](supervision.md).
 
@@ -101,10 +104,4 @@ and subscribed once by the CV scheduler. See
 
 ## Current deviations
 
-- **V1** — The tee is never invoked: wiring constructs the broadcaster
-  and subscribes the CV scheduler to it, but deliberately leaves the bus
-  unfed — the supervisor is handed the raw ingest, and the placeholder
-  `let _ = keyframe_bus;` marks the gap
-  (`falcon-server/src/wiring.rs:278-281`). Consequently the `DetectionScheduler`
-  receives zero keyframes — architecture V1's stream-side half. See
-  [../server/wiring.md](../server/wiring.md).
+None.

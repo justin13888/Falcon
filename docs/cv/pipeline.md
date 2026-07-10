@@ -211,8 +211,3 @@ Catalogued in [core/observability.md](../core/observability.md).
   as the production decoder (`falcon-server/src/wiring.rs:196`); no
   `OpenH264Decoder` exists yet, so even a fed pipeline would run inference on
   black frames.
-- **V3** — The scheduler receives zero keyframes today: it subscribes to the
-  `KeyframeBroadcaster` (`wiring.rs:209`) but nothing ever feeds that
-  broadcaster (`wiring.rs:278`). That deviation is owned by
-  [stream/keyframes.md](../stream/keyframes.md) V1 and rolled up in
-  [architecture.md](../architecture.md) V1; recorded here for context only.

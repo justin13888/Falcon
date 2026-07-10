@@ -174,7 +174,7 @@ independent unless *Depends on* says otherwise.
 - **Verify:** `ffprobe` validates init+segment concatenation; hls.js (or `ffplay` on the playlist) plays the live stream; end-to-end test asserts `styp/moof/mdat` box structure.
 
 ### S21: Connect the keyframe tee
-- [ ] **Docs:** stream/keyframes.md V1; stream/supervision.md V2; cv/pipeline.md V3; server/wiring.md V1; architecture.md V1
+- [x] **Docs:** stream/keyframes.md V1; stream/supervision.md V2; cv/pipeline.md V3; server/wiring.md V1; architecture.md V1
 - **Files:** `falcon-server/src/wiring.rs`, `falcon-stream/src/supervisor.rs` (thread the tee into the recorder chain)
 - **Change:** Every camera's frame stream is wrapped with `tee_keyframes(stream, broadcaster)` between ingest and recorder, so the keyframe bus feeds the `DetectionScheduler` (stream/keyframes.md Design). Delete the `let _ = keyframe_bus` escape hatch.
 - **Depends on:** —

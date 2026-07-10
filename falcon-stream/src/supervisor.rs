@@ -18,7 +18,9 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, instrument, warn};
 
 use crate::error::StreamError;
-use crate::ingest::CameraIngest;
+use crate::ingest::{CameraIngest, FrameStream};
+use crate::keyframe::KeyframeBroadcaster;
+use crate::pipeline::tee_keyframes;
 use crate::recorder::Recorder;
 
 #[derive(Debug, Clone)]
@@ -64,6 +66,11 @@ pub struct CameraSupervisor {
     cameras: Arc<dyn CameraRepo>,
     event_bus: Arc<dyn EventBus>,
     clock: Arc<dyn Clock>,
+    /// When present, every frame stream is wrapped with [`tee_keyframes`]
+    /// between ingest and recorder so keyframes fan out to the CV pipeline
+    /// without touching the recording path (stream/keyframes.md,
+    /// stream/supervision.md).
+    keyframe_broadcaster: Option<Arc<KeyframeBroadcaster>>,
 }
 
 impl std::fmt::Debug for CameraSupervisor {
@@ -90,7 +97,19 @@ impl CameraSupervisor {
             cameras,
             event_bus,
             clock,
+            keyframe_broadcaster: None,
         }
+    }
+
+    /// Install the keyframe tee: every ingest frame stream is wrapped with
+    /// [`tee_keyframes`] before it reaches the recorder, republishing each
+    /// keyframe on `broadcaster` for the CV pipeline. Without this the chain
+    /// records but broadcasts nothing (stream/supervision.md Design,
+    /// stream/keyframes.md).
+    #[must_use]
+    pub fn with_keyframe_broadcaster(mut self, broadcaster: Arc<KeyframeBroadcaster>) -> Self {
+        self.keyframe_broadcaster = Some(broadcaster);
+        self
     }
 
     /// Run forever until `cancel` is tripped. Each iteration opens the
@@ -114,6 +133,21 @@ impl CameraSupervisor {
                     self.mark_state(CameraState::Healthy, None).await;
                     consecutive_failures = 0;
                     delay = self.config.backoff.initial;
+                    // Install the keyframe tee inside the supervised chain:
+                    // ingest -> tee_keyframes -> recorder. The tee publishes
+                    // every keyframe on the shared broadcaster (feeding the CV
+                    // scheduler) and passes all frames through untouched, so
+                    // recording is never blocked or altered
+                    // (stream/keyframes.md Design, stream/supervision.md).
+                    let stream: FrameStream = match &self.keyframe_broadcaster {
+                        Some(broadcaster) => Box::pin(tee_keyframes(
+                            self.config.camera_id,
+                            Arc::new(params.clone()),
+                            broadcaster.clone(),
+                            stream,
+                        )),
+                        None => stream,
+                    };
                     match self.recorder.run(params, stream, cancel.clone()).await {
                         Ok(_recording_id) => {
                             info!("ingest ended cleanly; will reconnect");
@@ -300,5 +334,94 @@ mod tests {
         supervisor.run(cancel).await.unwrap();
         let final_state = cams.get(camera_id).await.unwrap().unwrap();
         assert_eq!(final_state.state, CameraState::Disabled);
+    }
+
+    /// S21: the supervised chain installs `tee_keyframes` between ingest and
+    /// recorder, so a subscriber to the shared `KeyframeBroadcaster` observes
+    /// every keyframe the camera produces while the recorder still runs
+    /// (stream/keyframes.md Design, stream/supervision.md Design).
+    #[tokio::test]
+    async fn supervised_chain_broadcasts_keyframes() {
+        use futures::StreamExt as _;
+        use tokio::time::timeout;
+
+        use crate::keyframe::KeyframeBroadcaster;
+
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let camera_id = CameraId::new();
+        let cam_repo = SqlxCameraRepo::new(pool.clone());
+        insert_camera(&cam_repo, camera_id).await;
+
+        let storage = Arc::new(OpendalStorage::memory().unwrap());
+        let muxer = Arc::new(ConcatSegmentMuxer);
+        let motion = Arc::new(AlwaysRecord);
+        let segments = Arc::new(SqlxSegmentRepo::new(pool.clone()));
+        let recordings = Arc::new(SqlxRecordingRepo::new(pool.clone()));
+        let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(64));
+        let recorder = Arc::new(Recorder::new(
+            RecorderConfig {
+                target_segment_duration: Duration::from_millis(40),
+                max_segment_duration: Duration::from_millis(200),
+                ..RecorderConfig::defaults_for_camera(camera_id)
+            },
+            storage,
+            muxer,
+            motion,
+            segments,
+            recordings,
+            bus.clone(),
+        ));
+        let ingest: Arc<dyn CameraIngest> = Arc::new(
+            SyntheticCameraIngest::new(camera_id)
+                .with_frame_interval(Duration::from_millis(2))
+                .with_keyframe_every(5)
+                .with_total_frames(20),
+        );
+        let cams: Arc<dyn CameraRepo> = Arc::new(cam_repo);
+        let clock = WallClock::shared();
+
+        // Shared broadcaster + a subscriber standing in for the CV scheduler.
+        let broadcaster = Arc::new(KeyframeBroadcaster::new(64));
+        let mut sub = broadcaster.subscribe();
+
+        let supervisor = CameraSupervisor::new(
+            SupervisorConfig {
+                camera_id,
+                backoff: BackoffConfig {
+                    initial: Duration::from_millis(10),
+                    max: Duration::from_millis(20),
+                    multiplier: 1.0,
+                },
+                unhealthy_after_failures: 5,
+            },
+            ingest,
+            recorder,
+            cams.clone(),
+            bus,
+            clock,
+        )
+        .with_keyframe_broadcaster(broadcaster);
+
+        let cancel = CancellationToken::new();
+        let cancel_clone = cancel.clone();
+        let run = tokio::spawn(async move { supervisor.run(cancel_clone).await });
+
+        // Collect keyframe notices the tee republishes for the first synthetic
+        // run (20 frames, keyframe every 5 => ~4 keyframes).
+        let mut keys = 0;
+        while let Ok(Some(notice)) = timeout(Duration::from_millis(200), sub.next()).await {
+            assert_eq!(notice.camera_id, camera_id);
+            keys += 1;
+            if keys >= 4 {
+                break;
+            }
+        }
+        cancel.cancel();
+        run.await.unwrap().unwrap();
+
+        assert!(
+            keys >= 4,
+            "supervised chain should broadcast keyframes; saw {keys}"
+        );
     }
 }

@@ -39,10 +39,11 @@ at `max` (`supervisor.rs:203-207`).
    `Ok` (`supervisor.rs:106-110`).
 2. Mark `Connecting`; call `ingest.start()` (`supervisor.rs:112-113`).
 3. On success: mark `Healthy`, reset `consecutive_failures = 0` and
-   `delay = initial`, hand `(params, stream)` to `Recorder::run` with the
-   same cancellation token (`supervisor.rs:114-118`). Target composition
-   wraps the stream with `tee_keyframes` here —
-   [keyframes.md](keyframes.md).
+   `delay = initial`. When a `KeyframeBroadcaster` was installed via
+   `with_keyframe_broadcaster`, wrap the stream with `tee_keyframes` here
+   ([keyframes.md](keyframes.md)) so keyframes fan out to the CV pipeline;
+   then hand `(params, stream)` to `Recorder::run` with the same
+   cancellation token (`supervisor.rs`).
    - `Ok(recording_id)` → clean stream end; log and reconnect (failures
      stay 0).
    - `Err(StreamError::Shutdown)` → mark `Disabled`, return `Ok`.
@@ -126,8 +127,4 @@ tests (`supervisor.rs:229-249`) and exercises the restart/backoff path.
 
 ## Current deviations
 
-- **V2** — The target composition's keyframe tee is absent from the
-  chain the supervisor drives: it hands the raw ingest stream to the
-  recorder (`supervisor.rs:118`) and wiring never installs
-  `tee_keyframes` ([keyframes.md](keyframes.md) V1,
-  `falcon-server/src/wiring.rs:278-281`).
+None.

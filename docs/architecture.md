@@ -192,10 +192,6 @@ becomes `pub` in `lib.rs` without a doc owning it.
 
 ## Current deviations
 
-- **V1** — The analysis path is disconnected end-to-end in the shipped
-  wiring: the keyframe tee is never installed, so the `DetectionScheduler`
-  receives zero keyframes ([server/wiring.md](server/wiring.md) V1,
-  [stream/keyframes.md](stream/keyframes.md) V1).
 - **V2** — The recording path produces non-playable output: ingest is
   synthetic-only (no RTSP) and the muxer is a byte-concatenation
   placeholder, not fMP4 ([stream/ingest.md](stream/ingest.md) V1,

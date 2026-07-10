@@ -30,7 +30,10 @@ heart of it — the implementation-selection matrix.
    camera (`wiring.rs:90-166`): HLS assembler (bootstrap + register), a
    `SegmentWritten` bus-listener task feeding it (`wiring.rs:104-113`),
    ingest + muxer + motion gate + `Recorder`, all owned by a
-   `CameraSupervisor` spawned on a child token (`wiring.rs:146-165`).
+   `CameraSupervisor` spawned on a child token (`wiring.rs:146-165`). The
+   shared broadcaster is handed to each supervisor via
+   `with_keyframe_broadcaster`, which installs `tee_keyframes` inside the
+   supervised chain ([stream/keyframes](../stream/keyframes.md)).
 10. Retention sweeper, hourly interval (`wiring.rs:169-186`).
 11. `DetectionScheduler` consuming the keyframe bus (`wiring.rs:189-219`;
     `max_faces_per_frame: 8`, `wiring.rs:194`), then the supervised
@@ -85,7 +88,7 @@ deviation):
 |---|---|---|---|---|
 | Camera ingest | `cameras.*.url` scheme `rtsp` | `RetinaCameraIngest` | `SyntheticCameraIngest` (non-rtsp/test configs) | as designed: `build_camera_ingest` dispatches on URL scheme — `rtsp://` selects `RetinaCameraIngest`, any other scheme the synthetic ingest |
 | Segment muxer | always | `Mp4SegmentMuxer` (fMP4) | — | `ConcatSegmentMuxer` (`wiring.rs:125`) — V3 |
-| Keyframe tee | always | `tee_keyframes` wrapping each camera's frame stream, feeding the `KeyframeBroadcaster` | — | broadcaster created but never fed (`wiring.rs:88`, `wiring.rs:278-281`) — V1 |
+| Keyframe tee | always | `tee_keyframes` wrapping each camera's frame stream, feeding the `KeyframeBroadcaster` | — | as designed: the shared broadcaster (`wiring.rs:88`) is handed to each `CameraSupervisor` via `with_keyframe_broadcaster`, which wraps the stream inside the supervised chain so the CV scheduler is fed |
 | Motion gate | `cameras.*.motion_gating` | `PayloadDeltaGate` when `true` | `AlwaysRecord` when `false` | as designed: `select_motion_gate(cam_cfg.motion_gating)` |
 | Keyframe decoder | always | `OpenH264Decoder` | — | `ConstantDecoder` (`wiring.rs:196`) — V5 |
 | Object detector | `detection.enabled` **and** `ModelStore::load(detection.model_path, detection.model_sha256)` succeeds ([cv/models](../cv/models.md)) | `OrtYoloDetector` | `StubObjectDetector` + startup `WARN` naming the missing model | stub unconditional (`wiring.rs:65`) — V6 |
@@ -152,11 +155,6 @@ The recorder's `target_segment_duration` comes from
 
 ## Current deviations
 
-- **V1** — The keyframe tee is never installed: `tee_keyframes` is
-  unused, the broadcaster is created and dropped unfed
-  (`falcon-server/src/wiring.rs:88`, `wiring.rs:278-281`), so the
-  `DetectionScheduler` receives zero keyframes and the entire analysis
-  path is dead end-to-end ([architecture](../architecture.md) V1).
 - **V3** — Muxer is the byte-concatenation placeholder
   `ConcatSegmentMuxer` (`wiring.rs:125`); no `Mp4SegmentMuxer` exists
   ([stream/recording](../stream/recording.md)).

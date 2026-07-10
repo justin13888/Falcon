@@ -270,10 +270,12 @@ pub(crate) async fn run_server(
             event_bus.clone(),
         ));
 
-        // Wrap the camera supervisor so we tee keyframes to the broadcaster
-        // before they reach the recorder. We do this by wrapping the ingest:
-        // the supervisor would normally call ingest.start() and pipe to
-        // recorder.run; here we have the supervisor own the lifecycle.
+        // The supervisor owns the ingest -> tee_keyframes -> recorder chain:
+        // it wraps each frame stream with the shared keyframe broadcaster
+        // between ingest and recorder, so keyframes fan out to the CV
+        // scheduler without touching the recording path
+        // ([stream/keyframes] Design, [stream/supervision] Design,
+        // [server/wiring] keyframe-tee matrix row).
         let supervisor = CameraSupervisor::new(
             SupervisorConfig {
                 camera_id: cam_cfg.id,
@@ -284,7 +286,8 @@ pub(crate) async fn run_server(
             repos.cameras.clone(),
             event_bus.clone(),
             clock.clone(),
-        );
+        )
+        .with_keyframe_broadcaster(keyframe_bus.clone());
 
         let cam_cancel = shutdown.child_token();
         let handle = spawn_supervised("camera-supervisor", shutdown.clone(), async move {
@@ -445,10 +448,6 @@ pub(crate) async fn run_server(
             "some supervised tasks did not drain before the deadline"
         );
     }
-    // The keyframe broadcaster + tee_keyframes are wired up in Phase 9 when
-    // the retina ingest path is in place; for the synthetic path the CV
-    // scheduler simply doesn't see keyframes (it gets none from this side).
-    let _ = keyframe_bus;
     drop(guard);
     Ok(())
 }
