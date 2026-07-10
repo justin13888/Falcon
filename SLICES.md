@@ -206,7 +206,7 @@ independent unless *Depends on* says otherwise.
 ## Phase 4 — Operations, testing, documentation debt
 
 ### S25: Populate `testkit`
-- [ ] **Docs:** operations/testing.md V1, V2; core/ids-and-time.md V1; architecture.md V3
+- [x] **Docs:** operations/testing.md V1, V2; core/ids-and-time.md V1; architecture.md V3
 - **Files:** `testkit/src/*.rs`, consumers' `Cargo.toml` dev-deps
 - **Change:** Implement the fixture set pinned in operations/testing.md Design: `TestClock` (manual-advance `Clock` impl — `falcon-core/src/clock.rs` doc already references it), config builders, camera/Annex-B frame fixtures, in-memory `Repositories` + memory-`Storage` bundle helper, JWKS/JWT fixtures. Migrate at least the duplicated setup in `falcon-api/tests/*` onto it.
 - **Depends on:** —

@@ -59,6 +59,7 @@ falcon-storage = { workspace = true, features = ["mocks"] }
 falcon-db = { workspace = true, features = ["mocks"] }
 falcon-stream = { workspace = true, features = ["mocks"] }
 falcon-cv = { workspace = true, features = ["mocks"] }
+testkit = { workspace = true }
 
 [lints]
 workspace = true

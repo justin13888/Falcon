@@ -6,20 +6,21 @@ use std::sync::Arc;
 
 use async_graphql::{Request, Variables};
 use falcon_api::{ApiState, GraphQLContext, api_router, build_schema};
-use falcon_core::{BroadcastEventBus, EventBus};
-use falcon_db::{Pool, Repositories};
+use falcon_core::EventBus;
 use falcon_stream::HlsRegistry;
 use serde_json::json;
+use testkit::TestInfra;
 use url::Url;
 
 async fn make_state() -> (ApiState, Arc<dyn EventBus>) {
-    let pool = Pool::connect_in_memory_for_tests().await.unwrap();
-    let repos = Repositories::from_pool(pool);
-    let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(64));
-    let matcher = Arc::new(falcon_cv::CosineFaceMatcher::new(repos.faces.clone(), 0.9));
+    let infra = TestInfra::new().await.unwrap();
+    let matcher = Arc::new(falcon_cv::CosineFaceMatcher::new(
+        infra.repos.faces.clone(),
+        0.9,
+    ));
     let gctx = GraphQLContext {
-        repositories: repos,
-        event_bus: bus.clone(),
+        repositories: infra.repos.clone(),
+        event_bus: infra.bus.clone(),
         hls_registry: HlsRegistry::new(),
         public_origin: Url::parse("http://localhost:3000").unwrap(),
         matcher,
@@ -36,7 +37,7 @@ async fn make_state() -> (ApiState, Arc<dyn EventBus>) {
         dev_noauth: true,
         readiness: None,
     };
-    (state, bus)
+    (state, infra.bus)
 }
 
 #[tokio::test]

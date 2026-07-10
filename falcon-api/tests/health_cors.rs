@@ -10,24 +10,25 @@ use axum::Router;
 use falcon_api::{
     ApiState, GraphQLContext, ReadinessProbe, api_router, build_schema, cors_layer, readiness_probe,
 };
-use falcon_core::{BroadcastEventBus, EventBus};
-use falcon_db::{Pool, Repositories};
+use falcon_db::Repositories;
 use falcon_storage::{MockStorage, OpendalStorage, Storage, StorageError};
 use falcon_stream::HlsRegistry;
+use testkit::TestInfra;
 use url::Url;
 
 /// Build an `ApiState` backed by a fresh in-memory DB, using the supplied
 /// readiness probe.
 async fn make_state(readiness: Option<ReadinessProbe>) -> (ApiState, Repositories) {
-    let pool = Pool::connect_in_memory_for_tests().await.unwrap();
-    let repos = Repositories::from_pool(pool);
-    let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(64));
+    let infra = TestInfra::new().await.unwrap();
     let gctx = GraphQLContext {
-        repositories: repos.clone(),
-        event_bus: bus,
+        repositories: infra.repos.clone(),
+        event_bus: infra.bus.clone(),
         hls_registry: HlsRegistry::new(),
         public_origin: Url::parse("http://localhost:3000").unwrap(),
-        matcher: Arc::new(falcon_cv::CosineFaceMatcher::new(repos.faces.clone(), 0.9)),
+        matcher: Arc::new(falcon_cv::CosineFaceMatcher::new(
+            infra.repos.faces.clone(),
+            0.9,
+        )),
     };
     let schema = build_schema()
         .data(gctx)
@@ -41,7 +42,7 @@ async fn make_state(readiness: Option<ReadinessProbe>) -> (ApiState, Repositorie
         dev_noauth: true,
         readiness,
     };
-    (state, repos)
+    (state, infra.repos)
 }
 
 /// Serve `router` on `127.0.0.1:0` and return the base URL.

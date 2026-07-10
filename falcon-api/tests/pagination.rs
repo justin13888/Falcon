@@ -9,29 +9,31 @@ use std::sync::Arc;
 use async_graphql::Request;
 use chrono::Utc;
 use falcon_api::{FalconSchema, GraphQLContext, build_schema};
-use falcon_core::{BroadcastEventBus, CameraId, EventBus, EventId};
-use falcon_db::{Camera, Pool, Repositories, Segment, SystemEventRow, SystemEventSeverity};
+use falcon_core::{CameraId, EventId};
+use falcon_db::{Camera, Repositories, Segment, SystemEventRow, SystemEventSeverity};
 use falcon_stream::HlsRegistry;
+use testkit::TestInfra;
 use url::Url;
 
 /// Build a schema over a fresh in-memory DB, returning both the schema and the
 /// repositories so tests can seed rows directly.
 async fn setup() -> (FalconSchema, Repositories) {
-    let pool = Pool::connect_in_memory_for_tests().await.unwrap();
-    let repos = Repositories::from_pool(pool);
-    let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(64));
+    let infra = TestInfra::new().await.unwrap();
     let gctx = GraphQLContext {
-        repositories: repos.clone(),
-        event_bus: bus,
+        repositories: infra.repos.clone(),
+        event_bus: infra.bus.clone(),
         hls_registry: HlsRegistry::new(),
         public_origin: Url::parse("http://localhost:3000").unwrap(),
-        matcher: Arc::new(falcon_cv::CosineFaceMatcher::new(repos.faces.clone(), 0.9)),
+        matcher: Arc::new(falcon_cv::CosineFaceMatcher::new(
+            infra.repos.faces.clone(),
+            0.9,
+        )),
     };
     let schema = build_schema()
         .data(gctx)
         .data(falcon_api::User::dev_admin())
         .finish();
-    (schema, repos)
+    (schema, infra.repos)
 }
 
 fn make_camera(name: &str) -> Camera {

@@ -7,41 +7,29 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_graphql::{Request, Variables};
-use chrono::Utc;
 use falcon_api::{ApiState, GraphQLContext, build_schema};
-use falcon_core::{BroadcastEventBus, CameraId, CameraState, EventBus};
-use falcon_db::{Camera, Pool, Repositories};
-use falcon_storage::{OpendalStorage, Storage};
+use falcon_core::CameraId;
 use falcon_stream::{
     AlwaysRecord, CameraIngest, ConcatSegmentMuxer, HlsRegistry, MotionGate, Recorder,
     RecorderConfig, SegmentMuxer, SyntheticCameraIngest,
 };
 use serde_json::json;
+use testkit::TestInfra;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
 #[tokio::test]
 async fn synthetic_camera_records_then_graphql_observes_segments() {
-    // -- shared infra -------------------------------------------------------
-    let pool = Pool::connect_in_memory_for_tests().await.unwrap();
-    let repos = Repositories::from_pool(pool.clone());
-    let storage: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
-    let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(64));
+    // -- shared infra (testkit in-memory bundle) ----------------------------
+    let infra = TestInfra::new().await.unwrap();
+    let repos = infra.repos.clone();
+    let storage = infra.storage.clone();
+    let bus = infra.bus.clone();
 
     // -- register a camera --------------------------------------------------
     let camera_id = CameraId::new();
-    repos
-        .cameras
-        .create(&Camera {
-            id: camera_id,
-            name: "Front door".into(),
-            url: "synthetic://test".into(),
-            transport: "tcp".into(),
-            state: CameraState::Healthy,
-            state_detail: None,
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
-        })
+    infra
+        .insert_camera_row(&testkit::camera_row(camera_id, "Front door"))
         .await
         .unwrap();
 
@@ -62,10 +50,7 @@ async fn synthetic_camera_records_then_graphql_observes_segments() {
         repos.recordings.clone(),
         bus.clone(),
     );
-    let ingest = SyntheticCameraIngest::new(camera_id)
-        .with_frame_interval(Duration::from_millis(2))
-        .with_keyframe_every(10)
-        .with_total_frames(80);
+    let ingest = testkit::synthetic_ingest(camera_id);
     let (params, stream) = ingest.start().await.unwrap();
     let cancel = CancellationToken::new();
     let recording_id = recorder.run(params, stream, cancel).await.unwrap();
@@ -160,9 +145,9 @@ async fn synthetic_camera_records_then_graphql_observes_segments() {
 async fn face_enrollment_via_graphql_is_matchable_without_restart() {
     use falcon_cv::FaceMatcher as _;
 
-    let pool = Pool::connect_in_memory_for_tests().await.unwrap();
-    let repos = Repositories::from_pool(pool);
-    let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(16));
+    let infra = TestInfra::with_capacity(16).await.unwrap();
+    let repos = infra.repos.clone();
+    let bus = infra.bus.clone();
     // The same matcher handle lives in the context (so mutations refresh it)
     // and is asserted against directly below.
     let matcher = Arc::new(falcon_cv::CosineFaceMatcher::new(repos.faces.clone(), 0.9));
@@ -249,25 +234,15 @@ async fn supervised_camera_feeds_scheduler_and_persists_detections() {
     use falcon_stream::{BackoffConfig, CameraSupervisor, KeyframeBroadcaster, SupervisorConfig};
     use futures::StreamExt as _;
 
-    let pool = Pool::connect_in_memory_for_tests().await.unwrap();
-    let repos = Repositories::from_pool(pool.clone());
-    let storage: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
-    let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(256));
+    let infra = TestInfra::with_capacity(256).await.unwrap();
+    let repos = infra.repos.clone();
+    let storage = infra.storage.clone();
+    let bus = infra.bus.clone();
 
     // Register the camera the supervisor updates state on.
     let camera_id = CameraId::new();
-    repos
-        .cameras
-        .create(&Camera {
-            id: camera_id,
-            name: "Analysis cam".into(),
-            url: "synthetic://test".into(),
-            transport: "tcp".into(),
-            state: CameraState::Healthy,
-            state_detail: None,
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
-        })
+    infra
+        .insert_camera_row(&testkit::camera_row(camera_id, "Analysis cam"))
         .await
         .unwrap();
 
@@ -405,9 +380,9 @@ async fn detection_subscription_id_matches_row_and_acknowledges() {
     use falcon_db::DetectionFilter;
     use futures::StreamExt as _;
 
-    let pool = Pool::connect_in_memory_for_tests().await.unwrap();
-    let repos = Repositories::from_pool(pool.clone());
-    let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(64));
+    let infra = TestInfra::new().await.unwrap();
+    let repos = infra.repos.clone();
+    let bus = infra.bus.clone();
 
     let gctx = GraphQLContext {
         repositories: repos.clone(),

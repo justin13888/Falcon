@@ -192,8 +192,7 @@ becomes `pub` in `lib.rs` without a doc owning it.
 
 ## Current deviations
 
-- **V3** — `testkit` is an empty crate despite being the designated home
-  of shared fixtures ([operations/testing.md](operations/testing.md) V1).
+None.
 
 (These are the system-level rollups; the authoritative, itemized deviation
 registers live in the component docs and are indexed in

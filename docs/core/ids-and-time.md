@@ -119,8 +119,4 @@ with the production clock (`falcon-core/src/clock.rs:59-66`).
 
 ## Current deviations
 
-- **V1** — The module doc-comment points tests at `testkit::TestClock`
-  (`falcon-core/src/clock.rs:4`), but `testkit` is an empty crate with no
-  such type (`testkit/src/lib.rs:1-4`); today's tests use `MockClock` or
-  tokio paused time instead. Discharged with
-  [operations/testing](../operations/testing.md) V1 (populate `testkit`).
+None.

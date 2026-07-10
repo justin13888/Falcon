@@ -2,3 +2,41 @@
 //!
 //! Anything in here is `pub` and intended for use from `tests/` directories
 //! and `#[cfg(test)]` modules. Production code MUST NOT depend on `testkit`.
+//!
+//! Fixture families (see `docs/operations/testing.md`):
+//!
+//! - [`clock`] — [`TestClock`], a manual-advance [`falcon_core::Clock`].
+//! - [`config`] — [`ConfigBuilder`] presets for wiring / server tests.
+//! - [`camera`] — [`Camera`](falcon_db::Camera) rows + synthetic H.264 Annex-B
+//!   frame fixtures.
+//! - [`infra`] — [`TestInfra`], the in-memory repositories + storage + bus
+//!   bundle.
+//! - [`jwt`] — RSA keypair, JWKS document, signed-token builder, and a
+//!   `wiremock`-backed OIDC issuer for auth tests.
+
+// A dev-only fixture crate: panicking / unwrapping in fixtures is intentional
+// (a failed fixture is a test-setup bug that should fail loudly), so the
+// workspace lint wall's cautions don't apply here.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+pub mod camera;
+pub mod clock;
+pub mod config;
+pub mod infra;
+pub mod jwt;
+
+pub use camera::{
+    access_units, camera_row, idr_access_unit, media_frame, non_idr_access_unit, pps, sps,
+    stream_parameters, synthetic_ingest,
+};
+pub use clock::TestClock;
+pub use config::{ConfigBuilder, synthetic_camera_config};
+pub use infra::{InfraError, TestInfra};
+pub use jwt::{
+    JWKS_E, JWKS_N, KID, MockIssuer, RSA_PRIVATE_KEY_PEM, TokenBuilder, jwks, signed_token,
+};

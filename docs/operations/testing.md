@@ -111,16 +111,6 @@ true }`); production code must not depend on it
 
 ## Current deviations
 
-- **V1** — `testkit` is an empty crate: `src/lib.rs` is a 4-line doc
-  comment (`testkit/src/lib.rs:1-4`) despite a fully-populated dependency
-  manifest (`testkit/Cargo.toml:13-30`), and **no crate consumes it** —
-  the workspace declares the path dep (`Cargo.toml:112`) but no member
-  lists it in dev-dependencies. Target: populate per the fixture table
-  ([architecture](../architecture.md) V3).
-- **V2** — `falcon-core/src/clock.rs:4` documents "Tests use
-  `testkit::TestClock`", which does not exist; nothing in the workspace
-  provides a deterministic `Clock` beyond `MockClock`. Discharged by V1's
-  `TestClock`.
 - **V3** — `falcon-server` has no tests at all (no `tests/` directory, no
   inline tests), yet declares dev-dependencies `reqwest`, `wiremock`,
   `tempfile`, `assert_matches` (`falcon-server/Cargo.toml`

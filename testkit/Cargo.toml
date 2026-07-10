@@ -16,18 +16,27 @@ falcon-storage = { workspace = true, features = ["mocks"] }
 falcon-db = { workspace = true, features = ["mocks"] }
 falcon-stream = { workspace = true, features = ["mocks"] }
 falcon-cv = { workspace = true, features = ["mocks"] }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["sync"] }
 tokio-stream = { workspace = true }
 async-trait = { workspace = true }
 bytes = { workspace = true }
 chrono = { workspace = true }
 uuid = { workspace = true }
+url = { workspace = true }
 parking_lot = { workspace = true }
 tracing = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+jsonwebtoken = { workspace = true }
+wiremock = { workspace = true }
 mockall = { workspace = true }
 tempfile = { workspace = true }
 sqlx = { workspace = true }
 opendal = { workspace = true }
+
+[dev-dependencies]
+# testkit's own fixture round-trip tests need a full Tokio runtime.
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [lints]
 workspace = true
