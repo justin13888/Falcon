@@ -1,14 +1,14 @@
 # Database schema
 
 **Owns:** `falcon-db/migrations/*.sql`, `falcon-db/src/types.rs`
-**Related:** [repositories.md](repositories.md) (how rows are read/written), [../storage/interface.md](../storage/interface.md) (the `storage_key` namespace), [../stream/hls.md](../stream/hls.md) (consumer of `init_storage_key`, V1), [../core/event-bus.md](../core/event-bus.md) (the `CameraState` enum).
+**Related:** [repositories.md](repositories.md) (how rows are read/written), [../storage/interface.md](../storage/interface.md) (the `storage_key` namespace), [../stream/hls.md](../stream/hls.md) (consumer of `init_storage_key`), [../core/event-bus.md](../core/event-bus.md) (the `CameraState` enum).
 
 ## Purpose
 
 SQLite is Falcon's metadata plane: cameras and their lifecycle, recording
 sessions, segment rows (the index into object storage), CV events, face
-identities, and the audit trail. This document pins the schema — three
-shipped migrations plus one prescribed — and the Rust row types and codecs
+identities, and the audit trail. This document pins the schema — four
+shipped migrations — and the Rust row types and codecs
 in `types.rs` that mirror it.
 
 ## Design
@@ -164,18 +164,21 @@ CREATE INDEX idx_audit_time     ON audit_log(occurred_at DESC);
 CREATE INDEX idx_audit_resource ON audit_log(resource, occurred_at DESC);
 ```
 
-### Migration 0004 — recording init key (target, not yet shipped)
+### Migration 0004 — recording init key
+
+`0004_recording_init_key.sql`, reproduced:
 
 ```sql
 ALTER TABLE recordings ADD COLUMN init_storage_key TEXT;
 ```
 
 The recorder writes each recording's `init.m4s` once, immediately after
-`recordings.start` (`falcon-stream/src/recorder.rs:115-118`), and sets
-`init_storage_key` on the row. HLS then reads the init-segment key straight
-from the recording instead of reconstructing it from a media segment's key
-(see V1 and [../stream/hls.md](../stream/hls.md)). Nullable because
-pre-0004 rows and recordings that died before the init upload have no key.
+`recordings.start`, and sets `init_storage_key` on the row via
+`RecordingRepo::set_init_key` (`falcon-stream/src/recorder.rs`). HLS then
+reads the init-segment key straight from the recording instead of
+reconstructing it from a media segment's key
+(see [../stream/hls.md](../stream/hls.md)). Nullable because pre-0004 rows
+and recordings that died before the init upload have no key.
 
 ### FK / cascade map
 
@@ -259,11 +262,4 @@ pipeline), not by the column or the codec (D7).
 
 ## Current deviations
 
-- **V1** — Migration `0004` does not exist: `recordings` has no
-  `init_storage_key` column, and `Recording` (`falcon-db/src/types.rs:56-63`)
-  has no corresponding field. The HLS assembler instead derives the init
-  key by string-splitting a media segment's key on `"/seg-"`
-  (`falcon-stream/src/hls.rs:230-243`), coupling it to the key layout.
-  Discharged by adding the migration + field and having the recorder set it
-  after the init upload (`falcon-stream/src/recorder.rs:115-118`); see
-  [../stream/hls.md](../stream/hls.md).
+None.

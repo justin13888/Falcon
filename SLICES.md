@@ -128,7 +128,7 @@ independent unless *Depends on* says otherwise.
 - **Verify:** Test with two cameras (1-day vs 30-day retention) and aged segments: only the 1-day camera's segments are deleted.
 
 ### S15: Migration 0004 — init segment key on the recording row
-- [ ] **Docs:** db/schema.md V1; stream/hls.md V1
+- [x] **Docs:** db/schema.md V1; stream/hls.md V1
 - **Files:** `falcon-db/migrations/0004_recording_init_key.sql` (new), `falcon-db/src/types.rs`, `falcon-db/src/repositories/recording.rs`, `falcon-stream/src/recorder.rs`, `falcon-stream/src/hls.rs`
 - **Change:** `ALTER TABLE recordings ADD COLUMN init_storage_key TEXT` (nullable — pre-0004 rows lack it). Recorder stores the init key when it uploads the init segment. HLS resolves the init segment from the recording row; the `rsplit_once("/seg-")` derivation remains only as a fallback for legacy rows (or is dropped once data is migrated — doc pins the fallback window).
 - **Depends on:** —

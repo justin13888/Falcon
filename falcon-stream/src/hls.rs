@@ -26,8 +26,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use bytes::Bytes;
 use dashmap::DashMap;
-use falcon_core::{CameraId, SegmentWrittenEvent};
-use falcon_db::SegmentRepo;
+use falcon_core::{CameraId, RecordingId, SegmentWrittenEvent};
+use falcon_db::{RecordingRepo, SegmentRepo};
 use falcon_storage::{Storage, StorageKey};
 use tracing::{debug, error, instrument, warn};
 
@@ -41,6 +41,7 @@ pub struct HlsAssembler {
     window_size: usize,
     storage: Arc<dyn Storage>,
     segments_repo: Arc<dyn SegmentRepo>,
+    recordings_repo: Arc<dyn RecordingRepo>,
     state: Arc<ArcSwap<WindowState>>,
 }
 
@@ -75,6 +76,7 @@ impl HlsAssembler {
         camera_id: CameraId,
         storage: Arc<dyn Storage>,
         segments_repo: Arc<dyn SegmentRepo>,
+        recordings_repo: Arc<dyn RecordingRepo>,
         target_duration_seconds: u32,
         window_size: usize,
     ) -> Self {
@@ -84,6 +86,7 @@ impl HlsAssembler {
             window_size,
             storage,
             segments_repo,
+            recordings_repo,
             state: Arc::new(ArcSwap::from_pointee(WindowState {
                 recording_id_str: None,
                 entries: Vec::new(),
@@ -226,27 +229,51 @@ impl HlsAssembler {
             .map(|s| s.storage_key))
     }
 
-    /// Build the storage key for the current recording's init.m4s.
-    fn current_init_key(&self) -> Option<String> {
-        let state = self.state.load();
-        state.recording_id_str.as_ref().and_then(|rid| {
-            state.entries.first().map(|e| {
-                // Storage key prefix: cameras/<camera_id>/segments/recording-<rid>/seg-...
-                // The recorder writes init.m4s under .../recording-<rid>/init.m4s.
-                let prefix = e
-                    .storage_key
-                    .rsplit_once("/seg-")
-                    .map(|(p, _)| p.to_string())
-                    .unwrap_or_else(|| {
-                        format!("cameras/{}/segments/recording-{rid}", self.camera_id)
-                    });
-                format!("{prefix}/init.m4s")
-            })
-        })
+    /// Resolve the storage key for the current recording's init.m4s.
+    ///
+    /// Primary path (migration 0004): read `init_storage_key` straight from
+    /// the current recording row. The window only needs to know *which*
+    /// recording is current — not how the recorder spells its keys. The
+    /// `rsplit_once("/seg-")` string surgery on the oldest window entry
+    /// survives only as a fallback for legacy pre-0004 rows whose
+    /// `init_storage_key` is NULL.
+    async fn current_init_key(&self) -> Result<Option<String>, StreamError> {
+        let (recording_id_str, oldest_key) = {
+            let state = self.state.load();
+            (
+                state.recording_id_str.clone(),
+                state.entries.first().map(|e| e.storage_key.clone()),
+            )
+        };
+        let Some(rid_str) = recording_id_str else {
+            return Ok(None);
+        };
+
+        // Primary: the recording row carries the init key (migration 0004).
+        if let Ok(rid) = rid_str.parse::<RecordingId>() {
+            if let Some(rec) = self.recordings_repo.get(rid).await? {
+                if let Some(key) = rec.init_storage_key {
+                    return Ok(Some(key));
+                }
+            }
+        }
+
+        // Fallback for legacy rows: derive from the oldest window entry's key.
+        Ok(oldest_key.map(|key| {
+            // Storage key prefix: cameras/<camera_id>/segments/recording-<rid>/seg-...
+            // The recorder writes init.m4s under .../recording-<rid>/init.m4s.
+            let prefix = key
+                .rsplit_once("/seg-")
+                .map(|(p, _)| p.to_string())
+                .unwrap_or_else(|| {
+                    format!("cameras/{}/segments/recording-{rid_str}", self.camera_id)
+                });
+            format!("{prefix}/init.m4s")
+        }))
     }
 
     pub async fn init_bytes(&self) -> Result<Option<Bytes>, StreamError> {
-        let Some(key_str) = self.current_init_key() else {
+        let Some(key_str) = self.current_init_key().await? else {
             return Ok(None);
         };
         let key = StorageKey::new(key_str).map_err(StreamError::Storage)?;
@@ -443,8 +470,8 @@ mod tests {
         let cams = SqlxCameraRepo::new(pool.clone());
         let camera_id = CameraId::new();
         insert_camera(&cams, camera_id).await;
-        let recs = SqlxRecordingRepo::new(pool.clone());
-        let rec: Recording = recs.start(camera_id, Utc::now()).await.unwrap();
+        let recordings: Arc<dyn RecordingRepo> = Arc::new(SqlxRecordingRepo::new(pool.clone()));
+        let rec: Recording = recordings.start(camera_id, Utc::now()).await.unwrap();
 
         let segments: Arc<dyn SegmentRepo> = Arc::new(SqlxSegmentRepo::new(pool.clone()));
         let storage: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
@@ -467,21 +494,24 @@ mod tests {
             let seg = make_segment(camera_id, rec.id, seq, key_str);
             segments.insert(&seg).await.unwrap();
         }
-        // Also write the init segment.
+        // Also write the init segment and record its key on the recording
+        // row (migration 0004), so init resolution reads it from the row.
         let init_key = format!("cameras/{camera_id}/segments/recording-{}/init.m4s", rec.id);
         storage
             .put(
-                &StorageKey::new(init_key).unwrap(),
+                &StorageKey::new(init_key.clone()).unwrap(),
                 Bytes::from_static(b"init-bytes"),
                 ContentType::new("video/mp4"),
             )
             .await
             .unwrap();
+        recordings.set_init_key(rec.id, &init_key).await.unwrap();
 
         let assembler = Arc::new(HlsAssembler::new(
             camera_id,
             storage.clone(),
             segments,
+            recordings,
             2,
             4,
         ));
@@ -570,6 +600,107 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
         let body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
         assert_eq!(&body[..], b"init-bytes");
+    }
+
+    #[tokio::test]
+    async fn init_resolves_from_recording_row_not_key_surgery() {
+        // The recording row's init_storage_key points at a location the
+        // "/seg-" derivation would never produce; init must serve THOSE bytes,
+        // proving the key comes from the row (migration 0004), not surgery.
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let cams = SqlxCameraRepo::new(pool.clone());
+        let camera_id = CameraId::new();
+        insert_camera(&cams, camera_id).await;
+        let recordings: Arc<dyn RecordingRepo> = Arc::new(SqlxRecordingRepo::new(pool.clone()));
+        let rec = recordings.start(camera_id, Utc::now()).await.unwrap();
+        let segments: Arc<dyn SegmentRepo> = Arc::new(SqlxSegmentRepo::new(pool.clone()));
+        let storage: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
+
+        // One media segment whose key follows the usual layout.
+        let seg_key = format!(
+            "cameras/{camera_id}/segments/recording-{}/seg-00000000.m4s",
+            rec.id
+        );
+        storage
+            .put(
+                &StorageKey::new(seg_key.clone()).unwrap(),
+                Bytes::from_static(b"seg-0"),
+                ContentType::new("video/iso.segment"),
+            )
+            .await
+            .unwrap();
+        segments
+            .insert(&make_segment(camera_id, rec.id, 0, seg_key))
+            .await
+            .unwrap();
+
+        // Init lives at a DISTINCT, non-derivable key recorded on the row.
+        let row_init_key = format!("cameras/{camera_id}/inits/{}.m4s", rec.id);
+        storage
+            .put(
+                &StorageKey::new(row_init_key.clone()).unwrap(),
+                Bytes::from_static(b"row-init"),
+                ContentType::new("video/mp4"),
+            )
+            .await
+            .unwrap();
+        recordings
+            .set_init_key(rec.id, &row_init_key)
+            .await
+            .unwrap();
+
+        let assembler = HlsAssembler::new(camera_id, storage, segments, recordings, 2, 4);
+        assembler.bootstrap().await.unwrap();
+        let bytes = assembler.init_bytes().await.unwrap().unwrap();
+        assert_eq!(&bytes[..], b"row-init");
+    }
+
+    #[tokio::test]
+    async fn init_falls_back_to_key_surgery_for_legacy_null_row() {
+        // A pre-0004 recording has init_storage_key = NULL; the assembler must
+        // still resolve init.m4s by deriving it from the oldest window entry.
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let cams = SqlxCameraRepo::new(pool.clone());
+        let camera_id = CameraId::new();
+        insert_camera(&cams, camera_id).await;
+        let recordings: Arc<dyn RecordingRepo> = Arc::new(SqlxRecordingRepo::new(pool.clone()));
+        // start() leaves init_storage_key NULL — the legacy shape.
+        let rec = recordings.start(camera_id, Utc::now()).await.unwrap();
+        assert_eq!(rec.init_storage_key, None);
+        let segments: Arc<dyn SegmentRepo> = Arc::new(SqlxSegmentRepo::new(pool.clone()));
+        let storage: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
+
+        let seg_key = format!(
+            "cameras/{camera_id}/segments/recording-{}/seg-00000000.m4s",
+            rec.id
+        );
+        storage
+            .put(
+                &StorageKey::new(seg_key.clone()).unwrap(),
+                Bytes::from_static(b"seg-0"),
+                ContentType::new("video/iso.segment"),
+            )
+            .await
+            .unwrap();
+        segments
+            .insert(&make_segment(camera_id, rec.id, 0, seg_key))
+            .await
+            .unwrap();
+        // Init at the derived location .../recording-<rid>/init.m4s.
+        let derived_init = format!("cameras/{camera_id}/segments/recording-{}/init.m4s", rec.id);
+        storage
+            .put(
+                &StorageKey::new(derived_init).unwrap(),
+                Bytes::from_static(b"legacy-init"),
+                ContentType::new("video/mp4"),
+            )
+            .await
+            .unwrap();
+
+        let assembler = HlsAssembler::new(camera_id, storage, segments, recordings, 2, 4);
+        assembler.bootstrap().await.unwrap();
+        let bytes = assembler.init_bytes().await.unwrap().unwrap();
+        assert_eq!(&bytes[..], b"legacy-init");
     }
 
     #[tokio::test]

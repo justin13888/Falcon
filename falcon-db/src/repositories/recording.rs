@@ -25,6 +25,9 @@ pub trait RecordingRepo: Send + Sync + 'static {
         ended_at: DateTime<Utc>,
         status: RecordingStatus,
     ) -> Result<(), DbError>;
+    /// Record the storage key of this recording's init segment (migration
+    /// 0004). Called by the recorder after the init upload succeeds.
+    async fn set_init_key(&self, id: RecordingId, init_storage_key: &str) -> Result<(), DbError>;
     async fn get(&self, id: RecordingId) -> Result<Option<Recording>, DbError>;
     async fn list_for_camera(
         &self,
@@ -71,6 +74,7 @@ impl RecordingRepo for SqlxRecordingRepo {
             started_at,
             ended_at: None,
             status: RecordingStatus::Active,
+            init_storage_key: None,
         })
     }
 
@@ -97,9 +101,26 @@ impl RecordingRepo for SqlxRecordingRepo {
     }
 
     #[instrument(skip(self), fields(recording_id = %id))]
+    async fn set_init_key(&self, id: RecordingId, init_storage_key: &str) -> Result<(), DbError> {
+        let res = sqlx::query("UPDATE recordings SET init_storage_key = ? WHERE id = ?")
+            .bind(init_storage_key)
+            .bind(id.to_string())
+            .execute(self.pool.inner())
+            .await?;
+        if res.rows_affected() == 0 {
+            return Err(DbError::NotFound {
+                entity: "recording",
+                id: id.to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    #[instrument(skip(self), fields(recording_id = %id))]
     async fn get(&self, id: RecordingId) -> Result<Option<Recording>, DbError> {
         let row = sqlx::query(
-            "SELECT id, camera_id, started_at, ended_at, status FROM recordings WHERE id = ?",
+            "SELECT id, camera_id, started_at, ended_at, status, init_storage_key \
+             FROM recordings WHERE id = ?",
         )
         .bind(id.to_string())
         .fetch_optional(self.pool.inner())
@@ -115,7 +136,7 @@ impl RecordingRepo for SqlxRecordingRepo {
         offset: u32,
     ) -> Result<Vec<Recording>, DbError> {
         let rows = sqlx::query(
-            "SELECT id, camera_id, started_at, ended_at, status FROM recordings
+            "SELECT id, camera_id, started_at, ended_at, status, init_storage_key FROM recordings
              WHERE camera_id = ? ORDER BY started_at DESC LIMIT ? OFFSET ?",
         )
         .bind(camera_id.to_string())
@@ -129,7 +150,7 @@ impl RecordingRepo for SqlxRecordingRepo {
     #[instrument(skip(self))]
     async fn list_active(&self) -> Result<Vec<Recording>, DbError> {
         let rows = sqlx::query(
-            "SELECT id, camera_id, started_at, ended_at, status FROM recordings
+            "SELECT id, camera_id, started_at, ended_at, status, init_storage_key FROM recordings
              WHERE status = 'active'",
         )
         .fetch_all(self.pool.inner())
@@ -160,6 +181,7 @@ fn row_to_recording(row: sqlx::sqlite::SqliteRow) -> Result<Recording, DbError> 
         started_at: row.try_get("started_at")?,
         ended_at: row.try_get("ended_at")?,
         status,
+        init_storage_key: row.try_get("init_storage_key")?,
     })
 }
 
@@ -207,6 +229,41 @@ mod tests {
         let got = recs.get(r.id).await.unwrap().unwrap();
         assert_eq!(got.status, RecordingStatus::Completed);
         assert!(got.ended_at.is_some());
+    }
+
+    #[tokio::test]
+    async fn init_key_starts_null_and_round_trips() {
+        // Exercises migration 0004 applied on top of 0001-0003: the
+        // `init_storage_key` column exists, defaults to NULL on a fresh row,
+        // and the setter persists a value read back by `get`.
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let cams = SqlxCameraRepo::new(pool.clone());
+        let cid = make_camera(&cams).await;
+        let recs = SqlxRecordingRepo::new(pool);
+        let r = recs.start(cid, Utc::now()).await.unwrap();
+        assert_eq!(r.init_storage_key, None);
+        assert_eq!(
+            recs.get(r.id).await.unwrap().unwrap().init_storage_key,
+            None
+        );
+
+        let key = format!("cameras/{cid}/segments/recording-{}/init.m4s", r.id);
+        recs.set_init_key(r.id, &key).await.unwrap();
+        assert_eq!(
+            recs.get(r.id).await.unwrap().unwrap().init_storage_key,
+            Some(key)
+        );
+    }
+
+    #[tokio::test]
+    async fn set_init_key_missing_recording_is_not_found() {
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let recs = SqlxRecordingRepo::new(pool);
+        let err = recs
+            .set_init_key(RecordingId::new(), "cameras/x/init.m4s")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, DbError::NotFound { .. }));
     }
 
     #[tokio::test]

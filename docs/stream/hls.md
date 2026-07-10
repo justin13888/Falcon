@@ -90,15 +90,17 @@ the most recent 1024 segments** (`hls.rs:218-227`), so a viewer paused
 further behind than that (~34 min at 2 s segments) gets 404, not a
 DB-wide scan (D3). `StorageError::NotFound` maps to 404.
 
-### Init segment resolution (target)
+### Init segment resolution
 
 The init segment's key comes **from the recording row**: migration 0004
 adds `recordings.init_storage_key`, written by the recorder when it
 uploads `…/recording-{rid}/init.m4s`, and the assembler resolves
-`init.m4s` by looking up the current recording
+`init.m4s` by looking up the current recording via `RecordingRepo::get`
 ([../db/schema.md](../db/schema.md)). The window only needs to know
 *which* recording is current — which it already tracks — not how the
-recorder spells its storage keys.
+recorder spells its storage keys. The old `rsplit_once("/seg-")`
+derivation on the oldest window entry survives only as a fallback for
+legacy pre-0004 rows whose `init_storage_key` is `NULL`.
 
 ## Decisions
 
@@ -140,14 +142,6 @@ recorder spells its storage keys.
 
 ## Current deviations
 
-- **V1** — Init key is derived by string surgery, not read from the
-  recording row: `current_init_key` takes the **oldest** window entry's
-  storage key, `rsplit_once("/seg-")`, and appends `init.m4s`, with a
-  hardcoded `cameras/{camera_id}/segments/recording-{rid}` fallback
-  (`falcon-stream/src/hls.rs:230-246`). Fragile: it couples the assembler
-  to the recorder's key spelling, and after a restart the oldest entry
-  may belong to the *previous* recording while `recording_id_str` already
-  points at the new one. Discharged by the migration-0004 design above.
 - **V2** — Master playlist advertises hardcoded
   `BANDWIDTH=2000000,CODECS="avc1.42e01f"` (`hls.rs:159-165`) regardless
   of the camera's actual stream; target derives both from

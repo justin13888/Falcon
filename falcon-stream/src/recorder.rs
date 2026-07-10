@@ -190,11 +190,15 @@ impl Recorder {
             prefix = self.config.key_prefix,
             rid = recording_id
         );
-        let key = StorageKey::new(key_str).map_err(StreamError::Storage)?;
+        let key = StorageKey::new(key_str.clone()).map_err(StreamError::Storage)?;
         self.storage
             .put(&key, body, ContentType::new(self.muxer.content_type()))
             .await?;
         debug!(%key, "uploaded init segment");
+        // Record the init key on the recording row so HLS resolves it from
+        // the row instead of reconstructing it from a media segment key
+        // (db/schema.md migration 0004, stream/hls.md init resolution).
+        self.recordings.set_init_key(recording_id, &key_str).await?;
         Ok(())
     }
 

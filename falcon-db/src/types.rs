@@ -57,6 +57,10 @@ pub struct Recording {
     pub started_at: DateTime<Utc>,
     pub ended_at: Option<DateTime<Utc>>,
     pub status: RecordingStatus,
+    /// Storage key of this recording's `init.m4s`, set by the recorder after
+    /// the init upload (migration 0004). `None` for pre-0004 rows and
+    /// recordings that died before uploading the init segment.
+    pub init_storage_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

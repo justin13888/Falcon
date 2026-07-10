@@ -108,6 +108,7 @@ pub(crate) async fn run_server(
             cam_cfg.id,
             storage.clone(),
             repos.segments.clone(),
+            repos.recordings.clone(),
             cam_cfg.segment_duration_seconds.ceil() as u32,
             12,
         ));
