@@ -105,7 +105,7 @@ MotionDecision::{Record, Skip}` plus a stable `name()`. Implementations:
 keyframes) is future work beyond this design generation, explicitly not
 pinned here.
 
-### fMP4 muxing — `SegmentMuxer` and `Mp4SegmentMuxer` (target)
+### fMP4 muxing — `SegmentMuxer` and `Mp4SegmentMuxer`
 
 The trait (`falcon-stream/src/muxer.rs:23-46`): `init_segment(&params)`,
 `build_segment(&params, &frames, duration)`, `content_type()`, `name()`.
@@ -123,7 +123,11 @@ process** (D3):
   declares the track fragmented. Timescale is **90000** ticks/s.
 - **Media segment** = optional `styp` + `moof` + `mdat`.
   - `mfhd.sequence_number` = recorder segment `sequence + 1` (mfhd is
-    1-based; the recorder's sequence starts at 0).
+    1-based; the recorder's sequence starts at 0). The `SegmentMuxer` trait
+    does not pass the recorder's sequence to `build_segment`, so the muxer
+    keeps an internal fragment counter that `init_segment` resets to 0 at the
+    start of each recording and `build_segment` post-increments — recovering
+    `recorder_seq + 1`, reset per recording (`muxer.rs`).
   - `tfdt.baseMediaDecodeTime` = first frame's `dts` in 90 kHz ticks,
     relative to the recording's first frame — derived from PTS/DTS the
     ingest already provides, never from wall clock.
@@ -135,10 +139,9 @@ process** (D3):
     length-prefixed NAL.
 - `content_type()` = `"video/mp4"`, `name()` = `"fmp4"`.
 
-`ConcatSegmentMuxer` (`muxer.rs:52-102`) is demoted to a **test fixture**:
-init = VPS+SPS+PPS concatenated, media = payload concatenation. It must
-declare an honest content type (`application/octet-stream`), not
-`video/iso.segment` (V1).
+`ConcatSegmentMuxer` is demoted to a **test fixture**: init = VPS+SPS+PPS
+concatenated, media = payload concatenation. It declares an honest content
+type (`application/octet-stream`) and is never wired into production.
 
 ## Decisions
 
@@ -158,8 +161,7 @@ declare an honest content type (`application/octet-stream`), not
   (avcC + moof bookkeeping) — no decode/encode is needed. In-process
   muxing means no external binary in the image, no per-camera subprocess
   supervision, and no pipe-buffering failure modes. Rejected alternative:
-  shelling out to `ffmpeg` (the old plan still described in
-  `muxer.rs:9-12` — superseded by this document, V1).
+  shelling out to `ffmpeg`.
 - **D4 — Cut before the keyframe, re-seed with it.** Every non-hard-cut
   segment begins with a keyframe, which is what makes
   `#EXT-X-INDEPENDENT-SEGMENTS` in [hls.md](hls.md) honest and lets
@@ -185,10 +187,4 @@ declare an honest content type (`application/octet-stream`), not
 
 ## Current deviations
 
-- **V1** — No fMP4 muxer exists. `ConcatSegmentMuxer` — byte
-  concatenation, not a valid container (`muxer.rs:48-53`) — is wired into
-  production (`falcon-server/src/wiring.rs:125`) and falsely claims
-  content type `video/iso.segment` (`muxer.rs:95-97`), which the recorder
-  persists into every segment row. The module doc still promises an
-  ffmpeg-backed muxer (`muxer.rs:9-12`), contradicting D3. This is
-  architecture V2's recording half.
+None.

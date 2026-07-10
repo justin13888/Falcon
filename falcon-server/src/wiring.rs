@@ -23,10 +23,9 @@ use falcon_storage::{
     build_key_vault,
 };
 use falcon_stream::{
-    AlwaysRecord, CameraIngest, CameraRetention, CameraSupervisor, ConcatSegmentMuxer,
-    HlsAssembler, HlsRegistry, KeyframeBroadcaster, MotionGate, PayloadDeltaGate, Recorder,
-    RecorderConfig, RetentionConfig, RetentionSweeper, RetinaCameraIngest, SupervisorConfig,
-    SyntheticCameraIngest,
+    AlwaysRecord, CameraIngest, CameraRetention, CameraSupervisor, HlsAssembler, HlsRegistry,
+    KeyframeBroadcaster, MotionGate, Mp4SegmentMuxer, PayloadDeltaGate, Recorder, RecorderConfig,
+    RetentionConfig, RetentionSweeper, RetinaCameraIngest, SupervisorConfig, SyntheticCameraIngest,
 };
 use futures::StreamExt as _;
 use tower_http::trace::TraceLayer;
@@ -253,7 +252,7 @@ pub(crate) async fn run_server(
         // (http/https dev/test configs) -> `SyntheticCameraIngest`.
         let ingest = build_camera_ingest(cam_cfg);
 
-        let muxer = Arc::new(ConcatSegmentMuxer);
+        let muxer = Arc::new(Mp4SegmentMuxer::new());
         let motion = select_motion_gate(cam_cfg.motion_gating);
         let recorder = Arc::new(Recorder::new(
             RecorderConfig {

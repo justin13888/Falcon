@@ -50,18 +50,34 @@ ceil(cameras.*.segment_duration_seconds)` and **window size 12**
 
 ### Playlists (pinned formats)
 
-Master (`hls.rs:159-165`) — a single hardcoded variant:
+Master (`hls.rs` `master_playlist`) — a single variant whose `CODECS` and
+`BANDWIDTH` are **derived from the camera's actual stream**, not hardcoded:
 
 ```
 #EXTM3U
 #EXT-X-VERSION:6
-#EXT-X-STREAM-INF:BANDWIDTH=2000000,CODECS="avc1.42e01f"
+#EXT-X-STREAM-INF:BANDWIDTH=<estimate>,CODECS="avc1.PPCCLL"
 playlist.m3u8
 ```
 
-Target: `BANDWIDTH`/`CODECS` derived from the camera's
-`StreamParameters` — the codec string from the SPS
-profile_idc/constraint-flags/level_idc — not hardcoded (V2).
+The derivation reads the fMP4 **init segment** the recorder produced
+(`init_bytes`), since that is the authoritative carrier of the stream's
+decoder config and keeps the assembler a pure consumer of what is actually
+served ([recording.md](recording.md)):
+
+- **`CODECS`** = `avc1.PPCCLL`, where `PP`/`CC`/`LL` are the
+  `AVCProfileIndication` / `profile_compatibility` / `AVCLevelIndication`
+  bytes of the init segment's `avcC` (equivalently the SPS
+  profile_idc / constraint-flags / level_idc). A profile 66 / compat 0xc0 /
+  level 31 stream yields `avc1.42c01f`.
+- **`BANDWIDTH`** = a resolution-based estimate: `width × height × 2`
+  (a lumped ~2 bits-per-pixel factor), floored at 500 kbit/s, using the
+  `avc1` sample-entry resolution.
+
+If no init segment is available yet (or a legacy non-fMP4 recording can't be
+parsed), a conservative fallback variant (`avc1.42001f`, 2 Mbit/s) is
+advertised. `codec_info_from_init` / `codec_info_from_params` /
+`avc_codec_string` (`falcon-stream/src/muxer.rs`) implement the rules.
 
 Media (`hls.rs:168-188`), in exact order:
 
@@ -110,8 +126,8 @@ legacy pre-0004 rows whose `init_storage_key` is `NULL`.
   home/SMB scale. The crate doc-comment still advertises "(Phase 5)
   Low-Latency HLS" (`falcon-stream/src/lib.rs:1-3`) — this document
   supersedes that claim. Rejected: implementing LL-HLS now (needs a
-  partial-emitting muxer and HTTP blocking semantics; pointless before
-  [recording.md](recording.md) V1 lands).
+  partial-emitting muxer and HTTP blocking semantics on top of the fMP4
+  muxer in [recording.md](recording.md)).
 - **D2 — Event-driven window over polling.** The window advances on
   `SegmentWritten` events (architecture D4) with the DB only for
   bootstrap and fallback; playlist rendering is a lock-free in-memory
@@ -142,12 +158,4 @@ legacy pre-0004 rows whose `init_storage_key` is `NULL`.
 
 ## Current deviations
 
-- **V2** — Master playlist advertises hardcoded
-  `BANDWIDTH=2000000,CODECS="avc1.42e01f"` (`hls.rs:159-165`) regardless
-  of the camera's actual stream; target derives both from
-  `StreamParameters` (SPS profile/level).
-- **V3** — Served segment bytes are not fMP4 today (concat muxer,
-  [recording.md](recording.md) V1), so the pinned playlist is
-  syntactically correct but unplayable end-to-end; the
-  `video/iso.segment` route content type (`hls.rs:388`) currently
-  mislabels concatenated Annex-B bytes.
+None.

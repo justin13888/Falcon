@@ -23,7 +23,10 @@ pub use hls::{HlsAssembler, HlsRegistry, WindowEntry};
 pub use ingest::{CameraIngest, FrameStream, RetinaCameraIngest, SyntheticCameraIngest};
 pub use keyframe::{KeyframeBroadcaster, KeyframeNotice, KeyframeStream};
 pub use motion::{AlwaysRecord, MotionDecision, MotionGate, PayloadDeltaGate};
-pub use muxer::{ConcatSegmentMuxer, SegmentMuxer};
+pub use muxer::{
+    ConcatSegmentMuxer, Mp4SegmentMuxer, SegmentMuxer, StreamCodecInfo, avc_codec_string,
+    codec_info_from_init, codec_info_from_params,
+};
 pub use pipeline::tee_keyframes;
 pub use recorder::{Recorder, RecorderConfig};
 pub use retention::{CameraRetention, RetentionConfig, RetentionSweeper};

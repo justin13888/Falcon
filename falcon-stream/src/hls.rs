@@ -33,6 +33,14 @@ use tracing::{debug, error, instrument, warn};
 
 use crate::error::StreamError;
 
+/// Codec advertised in the master playlist when no init segment is available
+/// yet or it cannot be parsed. H.264 baseline, level 3.1 — the safe common
+/// denominator most players accept.
+const FALLBACK_CODEC: &str = "avc1.42001f";
+/// Bandwidth advertised alongside [`FALLBACK_CODEC`] when the real resolution
+/// is unknown.
+const FALLBACK_BANDWIDTH: u64 = 2_000_000;
+
 /// Per-camera HLS state. Cheap to clone (`Arc`-wrapped internals).
 #[derive(Clone)]
 pub struct HlsAssembler {
@@ -157,14 +165,29 @@ impl HlsAssembler {
         self.state.load().entries.clone()
     }
 
-    /// Render the master playlist. We only advertise a single variant for
-    /// now; clients pick it by default.
-    pub fn master_playlist(&self) -> String {
-        "#EXTM3U\n\
-         #EXT-X-VERSION:6\n\
-         #EXT-X-STREAM-INF:BANDWIDTH=2000000,CODECS=\"avc1.42e01f\"\n\
-         playlist.m3u8\n"
-            .to_string()
+    /// Render the master playlist: a single variant whose `CODECS` and
+    /// `BANDWIDTH` are derived from the camera's actual stream rather than
+    /// hardcoded (stream/hls.md Design). The codec string and resolution come
+    /// from the fMP4 init segment the recorder produced (its `avcC` carries
+    /// the SPS profile/compat/level; the `avc1` sample entry carries the
+    /// resolution), so the master playlist stays a pure consumer of what is
+    /// actually being served. If no init segment is available yet, or it is
+    /// not parseable (e.g. a legacy non-fMP4 recording), a conservative
+    /// fallback variant is advertised.
+    pub async fn master_playlist(&self) -> String {
+        let (codec, bandwidth) = match self.init_bytes().await {
+            Ok(Some(init)) => match crate::muxer::codec_info_from_init(&init) {
+                Some(info) => (info.codec.clone(), info.bandwidth()),
+                None => (FALLBACK_CODEC.to_string(), FALLBACK_BANDWIDTH),
+            },
+            _ => (FALLBACK_CODEC.to_string(), FALLBACK_BANDWIDTH),
+        };
+        format!(
+            "#EXTM3U\n\
+             #EXT-X-VERSION:6\n\
+             #EXT-X-STREAM-INF:BANDWIDTH={bandwidth},CODECS=\"{codec}\"\n\
+             playlist.m3u8\n"
+        )
     }
 
     /// Render the media playlist for the current window.
@@ -342,7 +365,7 @@ async fn master_handler(
     Path(camera_id): Path<CameraId>,
 ) -> Result<Response, StatusCode> {
     let assembler = registry.get(camera_id).ok_or(StatusCode::NOT_FOUND)?;
-    let body = assembler.master_playlist();
+    let body = assembler.master_playlist().await;
     debug!(%camera_id, "serving master.m3u8");
     Ok((
         StatusCode::OK,

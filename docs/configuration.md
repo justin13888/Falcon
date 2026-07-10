@@ -43,8 +43,6 @@ load error, and any omitted key falls back to its default.
 
 **Every key is consumed by exactly one component or does not exist.** A key
 the wiring never reads is a bug in either the config or the wiring (see V1).
-Keys whose consumer is a designed-but-unshipped component (the RTSP ingest
-path) are not dead — they are pending [architecture](architecture.md) V2.
 
 ### Duration format
 

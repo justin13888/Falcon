@@ -167,7 +167,7 @@ independent unless *Depends on* says otherwise.
 - **Verify:** Against the compose `mediamtx` + an ffmpeg test pattern publisher: camera goes Healthy, segments accumulate, keyframes flagged; kill the stream → supervisor backoff/reconnect observed.
 
 ### S20: Real fMP4 muxer (`Mp4SegmentMuxer`)
-- [ ] **Docs:** stream/recording.md V1; stream/hls.md V2, V3; architecture.md V2
+- [x] **Docs:** stream/recording.md V1; stream/hls.md V2, V3; architecture.md V2
 - **Files:** `falcon-stream/src/muxer.rs` (or new `muxer/fmp4.rs`), `falcon-stream/src/hls.rs`, `falcon-server/src/wiring.rs`
 - **Change:** Implement `Mp4SegmentMuxer` per stream/recording.md Design: init = `ftyp`+`moov` with `avcC` from SPS/PPS; media segments = `moof`+`mdat` with Annex-B→AVCC length-prefix repackaging, sequence number and `baseMediaDecodeTime` from segment sequence/PTS; no transcoding. Wire it as the production muxer; demote `ConcatSegmentMuxer` to a test fixture whose `content_type()` stops claiming `video/iso.segment`. HLS master playlist derives `CODECS` (and resolution-based `BANDWIDTH` estimate) from `StreamParameters`/SPS instead of hardcoding `avc1.42e01f`/2000000.
 - **Depends on:** S19 (real SPS/PPS to mux; can be developed against captured fixtures first)

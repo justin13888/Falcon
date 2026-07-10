@@ -192,10 +192,6 @@ becomes `pub` in `lib.rs` without a doc owning it.
 
 ## Current deviations
 
-- **V2** — The recording path produces non-playable output: ingest is
-  synthetic-only (no RTSP) and the muxer is a byte-concatenation
-  placeholder, not fMP4 ([stream/ingest.md](stream/ingest.md) V1,
-  [stream/recording.md](stream/recording.md) V1).
 - **V3** — `testkit` is an empty crate despite being the designated home
   of shared fixtures ([operations/testing.md](operations/testing.md) V1).
 
