@@ -327,18 +327,18 @@ GitHub issues, not slices:
 - **Verify:** Local full run (4 cams × 30 fps × 60 s) emits schema-valid JSON; reduced run green in the workflow.
 
 ### S40: MQTT publisher
-- [ ] **Docs:** new `server/mqtt.md`, configuration.md (`[mqtt]`), core/observability.md (publisher metrics), docs/README.md index
-- **Files:** `falcon-server/src/mqtt.rs` (new), `falcon-server/src/wiring.rs`, `falcon-core/src/config.rs`, `Cargo.toml` (rumqttc)
-- **Change:** Optional `[mqtt]` section (broker URL, credentials via env-indirection, topic prefix). A supervised task subscribes to the event bus and publishes detections, face matches, camera state, and system health; availability (LWT) topic; reconnect inside the task (like the camera supervisor, broker flaps are expected operation).
+- [x] **Docs:** new `server/mqtt.md`, configuration.md (`[mqtt]`), docs/README.md index, operations/deployment.md (mosquitto profile)
+- **Files:** `falcon-server/src/mqtt.rs` (new), `falcon-server/src/wiring.rs`, `falcon-core/src/config.rs`, `Cargo.toml` (rumqttc), `deploy/compose.yaml`
+- **Change:** Optional `[mqtt]` section (broker host:port, credentials via env-indirection, topic prefix). A supervised task subscribes to the event bus and publishes detections, face matches, camera state, and system health at QoS 1; availability (LWT) topic; reconnect inside the task (like the camera supervisor, broker flaps are expected operation).
 - **Depends on:** S30
-- **Verify:** Integration test against an in-process `rumqttd` broker (dev-dependency — real protocol, no mocks); smoke variant with mqtt enabled.
+- **Verify:** Golden unit tests over the pure `map_event` topic/payload contract; smoke variant boots with `mqtt.broker` pointing at a dead port and asserts health/shutdown are unaffected (the risky path is broker unavailability); manual end-to-end against the compose `mqtt` profile's mosquitto. The originally planned in-process `rumqttd` dev-dep was rejected as heavy re-testing of rumqttc's own protocol conformance (server/mqtt.md D4).
 
 ### S41: Home Assistant MQTT discovery
-- [ ] **Docs:** server/mqtt.md (HA section)
+- [x] **Docs:** server/mqtt.md (HA section)
 - **Files:** `falcon-server/src/mqtt.rs`
-- **Change:** Retained HA discovery payloads: `binary_sensor` per camera motion/person, camera-state `sensor`, `camera` entity pointing at the HLS URL via `public_origin`. Golden-file-tested JSON.
+- **Change:** Retained HA discovery payloads on every connect: `binary_sensor` motion + person per camera (ON edges + HA `off_delay: 30`), camera-state `sensor` (`value_json.state` template), one HA device per camera, availability-gated. The planned MQTT `camera` entity was cut: MQTT discovery cannot carry a stream URL, so live view is a documented one-line HA generic-camera config pointing at the HLS master playlist (server/mqtt.md).
 - **Depends on:** S40
-- **Verify:** Golden-file tests for discovery JSON; manual HA-container verification recorded in the doc.
+- **Verify:** Golden tests for discovery JSON and ON-edge state messages; manual HA verification path documented against the compose mosquitto.
 
 ---
 

@@ -7,6 +7,10 @@
 #     out-of-band via the device flow — see dex.yaml)
 #   - prometheus: scrapes falcon's /metrics
 #   - otel-collector: receives OTLP traces from falcon and forwards them
+#   - mosquitto (profile `mqtt`): broker for manually verifying the MQTT
+#     publisher + Home Assistant discovery (docs/server/mqtt.md); enable
+#     with `docker compose --profile mqtt up` and add an `[mqtt]` section
+#     with broker = "mosquitto:1883" to the config
 
 services:
   falcon:
@@ -53,6 +57,21 @@ services:
       - "9090:9090"
     volumes:
       - ./prometheus.yaml:/etc/prometheus/prometheus.yml:ro
+
+  mosquitto:
+    image: eclipse-mosquitto:2
+    container_name: mosquitto
+    profiles: ["mqtt"]
+    ports:
+      - "1883:1883"
+    # Dev-only open listener; production brokers are operator-provided
+    # (docs/server/mqtt.md A1).
+    entrypoint:
+      [
+        "sh",
+        "-c",
+        "printf 'listener 1883\\nallow_anonymous true\\n' > /tmp/mosquitto.conf && exec mosquitto -c /tmp/mosquitto.conf",
+      ]
 
   otel-collector:
     image: otel/opentelemetry-collector-contrib:latest

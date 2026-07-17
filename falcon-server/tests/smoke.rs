@@ -208,6 +208,10 @@ async fn split_metrics_bind_moves_scrape_target_off_main_bind() {
         .bind(&bind)
         .metrics_bind(&ops_bind)
         .enable_ui(false)
+        // MQTT resilience ([server/mqtt]): an unreachable broker (nothing
+        // listens on port 1) must not affect boot, health, or shutdown — the
+        // publisher retries inside its task.
+        .mqtt_broker("127.0.0.1:1")
         .public_origin(url::Url::parse(&format!("http://{bind}")).unwrap())
         .database_url(format!("sqlite://{}?mode=rwc", db_path.display()))
         .write_toml(&cfg_path);

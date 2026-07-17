@@ -76,8 +76,9 @@ heart of it — the implementation-selection matrix.
 Long-running tasks are started with `spawn_supervised` /
 `spawn_supervised_unit` (the signal handler, each camera supervisor, each
 HLS bus-listener, the retention sweeper, the CV scheduler, the
-face-matcher refresh task, and — when configured — the ops listener and
-the disk monitor) so any task exit trips process-wide shutdown
+face-matcher refresh task, the `db-pool-metrics` sampler, and — when
+configured — the ops listener, the disk monitor, and the MQTT publisher
+([server/mqtt](mqtt.md))) so any task exit trips process-wide shutdown
 ([architecture](../architecture.md) D5,
 [core/shutdown](../core/shutdown.md)).
 

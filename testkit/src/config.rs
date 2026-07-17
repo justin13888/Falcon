@@ -83,6 +83,17 @@ impl ConfigBuilder {
         self
     }
 
+    /// Enable the MQTT publisher against `broker` (`host:port`), defaults for
+    /// everything else (`[mqtt]`, docs/server/mqtt.md).
+    #[must_use]
+    pub fn mqtt_broker(mut self, broker: impl Into<String>) -> Self {
+        self.config.mqtt = Some(falcon_core::MqttConfig {
+            broker: broker.into(),
+            ..falcon_core::MqttConfig::default()
+        });
+        self
+    }
+
     /// Set the database URL. The in-memory preset uses `sqlite::memory:`; an
     /// out-of-process boot test wants a shared temp file (e.g.
     /// `sqlite://<dir>/falcon.db?mode=rwc`) so every pooled connection sees the

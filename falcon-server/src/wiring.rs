@@ -762,6 +762,31 @@ pub(crate) async fn run_server(
         .layer(cors_layer(&config.server.cors_allow_origins))
         .layer(TraceLayer::new_for_http());
 
+    // MQTT publisher ([server/mqtt]): optional, enabled by the `[mqtt]`
+    // section. Broker credentials resolve env-indirectly like every other
+    // secret; broker flaps are handled inside the task (reconnect + backoff),
+    // so only cancellation ends it.
+    let mqtt_handle = if let Some(mqtt_cfg) = config.mqtt.clone() {
+        let password = mqtt_cfg
+            .password_env
+            .as_deref()
+            .and_then(|var| std::env::var(var).ok());
+        let cameras: Vec<(falcon_core::CameraId, String)> = config
+            .cameras
+            .values()
+            .map(|cam| (cam.id, cam.name.clone()))
+            .collect();
+        let bus = event_bus.clone();
+        let cancel = shutdown.child_token();
+        Some(spawn_supervised_unit(
+            "mqtt-publisher",
+            shutdown.clone(),
+            crate::mqtt::run_publisher(mqtt_cfg, password, cameras, bus, cancel),
+        ))
+    } else {
+        None
+    };
+
     // Ops listener: `/metrics` + `/health/*` on their own bind, supervised like
     // every other long-running task so its death trips process-wide shutdown.
     let ops_handle = if let Some(ops_bind) = config.observability.metrics_bind.clone() {
@@ -821,6 +846,9 @@ pub(crate) async fn run_server(
     }
     if let Some(disk_handle) = disk_handle {
         handles.push(disk_handle);
+    }
+    if let Some(mqtt_handle) = mqtt_handle {
+        handles.push(mqtt_handle);
     }
     handles.push(pool_metrics_handle);
     let pending = await_with_timeout(handles, std::time::Duration::from_secs(30)).await;

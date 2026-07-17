@@ -89,6 +89,9 @@ hex = "0.4"
 # `unsafe_code = "forbid"` workspace-wide rules out raw libc).
 rustix = { version = "1", features = ["fs"] }
 
+# MQTT (optional integration surface: Home Assistant / automation)
+rumqttc = "0.24"
+
 # Config / CLI
 figment = { version = "0.10", features = ["toml", "env"] }
 toml = "0.8"

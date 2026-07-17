@@ -128,6 +128,10 @@ A dev/integration stack, not a production reference (D2):
   receivers, `debug` exporter (verbosity detailed), traces and metrics
   pipelines. Falcon only exports traces over OTLP (metrics go out via the
   Prometheus endpoint), so the metrics pipeline is headroom, not load.
+- **mosquitto** (compose profile `mqtt`, port 1883, anonymous — dev only):
+  broker for manually verifying the MQTT publisher and Home Assistant
+  discovery ([../server/mqtt.md](../server/mqtt.md) D4). Start with
+  `docker compose --profile mqtt up`.
 
 ### Continuous integration (`.github/workflows/ci.yml`)
 

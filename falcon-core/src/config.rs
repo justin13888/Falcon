@@ -41,6 +41,10 @@ pub struct FalconConfig {
     pub face: FaceConfig,
     #[validate(nested)]
     pub auth: AuthConfig,
+    /// Optional MQTT publisher (Home Assistant / automation integration).
+    /// Absent section = MQTT disabled.
+    #[validate(nested)]
+    pub mqtt: Option<MqttConfig>,
     /// Per-camera configuration. The key is a stable human label; the
     /// embedded `id` is the UUID that appears in the database.
     pub cameras: BTreeMap<String, CameraConfig>,
@@ -463,6 +467,58 @@ impl Default for AuthConfig {
             clock_skew: Duration::from_secs(30),
         }
     }
+}
+
+/// `[mqtt]` — the optional MQTT publisher ([server/mqtt](../../docs/server/mqtt.md)).
+/// Presence of the section enables it.
+#[derive(Debug, Clone, Serialize, Deserialize, Validate)]
+#[serde(deny_unknown_fields, default)]
+#[validate(schema(function = "validate_mqtt_config"))]
+pub struct MqttConfig {
+    /// Broker address as `host:port` (plain TCP).
+    #[validate(length(min = 3))]
+    pub broker: String,
+    /// MQTT client identifier.
+    #[validate(length(min = 1))]
+    pub client_id: String,
+    /// Topic prefix for everything Falcon publishes.
+    #[validate(length(min = 1))]
+    pub topic_prefix: String,
+    /// Optional credentials; the password is read from the env var named by
+    /// `password_env` (secrets never sit in TOML, D5).
+    pub username: Option<String>,
+    pub password_env: Option<String>,
+    /// Publish Home Assistant MQTT-discovery configs on connect.
+    pub ha_discovery: bool,
+    /// Home Assistant discovery topic prefix.
+    #[validate(length(min = 1))]
+    pub ha_discovery_prefix: String,
+}
+
+impl Default for MqttConfig {
+    fn default() -> Self {
+        Self {
+            broker: "localhost:1883".to_string(),
+            client_id: "falcon".to_string(),
+            topic_prefix: "falcon".to_string(),
+            username: None,
+            password_env: None,
+            ha_discovery: true,
+            ha_discovery_prefix: "homeassistant".to_string(),
+        }
+    }
+}
+
+fn validate_mqtt_config(mqtt: &MqttConfig) -> Result<(), ValidationError> {
+    if mqtt.username.is_some() && mqtt.password_env.is_none() {
+        return Err(ValidationError::new(
+            "mqtt.username requires mqtt.password_env",
+        ));
+    }
+    if !mqtt.broker.contains(':') {
+        return Err(ValidationError::new("mqtt.broker must be host:port"));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Validate)]

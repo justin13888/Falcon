@@ -3,6 +3,7 @@
 #![allow(clippy::print_stdout)] // CLI subcommands need to print to stdout.
 
 mod cli;
+mod mqtt;
 mod signal;
 mod ui;
 mod wiring;

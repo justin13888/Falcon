@@ -162,6 +162,18 @@ names the `auth.enabled = false` + `dev-noauth` escape hatch. The example
 config ships `enabled = false`
 (`deploy/falcon.example.toml:48`).
 
+### `[mqtt]` (optional — absent section = MQTT disabled)
+
+| Key | Default | Validation | Meaning |
+|---|---|---|---|
+| `broker` | `"localhost:1883"` | contains `:`, length ≥ 3 | broker `host:port` (plain TCP) |
+| `client_id` | `"falcon"` | length ≥ 1 | MQTT client identifier |
+| `topic_prefix` | `"falcon"` | length ≥ 1 | prefix for every published topic ([server/mqtt](server/mqtt.md)) |
+| `username` | unset | requires `password_env` | broker credentials |
+| `password_env` | unset | — | env var holding the broker password |
+| `ha_discovery` | `true` | — | publish Home Assistant discovery configs on connect |
+| `ha_discovery_prefix` | `"homeassistant"` | length ≥ 1 | HA discovery topic prefix |
+
 ### `[cameras.<label>]` (`falcon-core/src/config.rs:390-435`)
 
 `cameras` is a `BTreeMap<String, CameraConfig>`: the key is a stable human
