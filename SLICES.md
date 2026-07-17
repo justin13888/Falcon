@@ -313,7 +313,7 @@ GitHub issues, not slices:
 - **Verify:** Integration test: `/ui` 200 with UI enabled, 404 when disabled; manual compose walkthrough with a `synthetic://` camera.
 
 ### S38: `falcon-bench` — criterion micro-benches
-- [ ] **Docs:** new `operations/benchmarks.md` (owns `falcon-bench/*` + workflow), docs/README.md index
+- [x] **Docs:** new `operations/benchmarks.md` (owns `falcon-bench/*` + workflow), docs/README.md index
 - **Files:** `falcon-bench/` (new crate), root `Cargo.toml`
 - **Change:** Micro-benches over the hot paths, reusing testkit fixtures: fMP4 muxer repackaging throughput, XChaCha20 seal/open at 1–8 MB segment sizes, HLS playlist render + window ingest, event-bus fan-out. Baselines recorded per-machine under `falcon-bench/baselines/`.
 - **Depends on:** S35 (dep churn settled first)

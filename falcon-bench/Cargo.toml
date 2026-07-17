@@ -1,0 +1,45 @@
+[package]
+name = "falcon-bench"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+# Keep `cargo bench` off the libtest harness so criterion CLI flags
+# (`--quick`, filters) reach the real bench targets.
+bench = false
+
+[dependencies]
+
+[dev-dependencies]
+criterion = { workspace = true }
+tokio = { workspace = true, features = ["rt", "macros"] }
+bytes = { workspace = true }
+async-trait = { workspace = true }
+futures = { workspace = true }
+falcon-core = { workspace = true }
+falcon-storage = { workspace = true }
+falcon-stream = { workspace = true }
+testkit = { workspace = true }
+
+[[bench]]
+name = "muxer"
+harness = false
+
+[[bench]]
+name = "encryption"
+harness = false
+
+[[bench]]
+name = "hls"
+harness = false
+
+[[bench]]
+name = "event_bus"
+harness = false
+
+[lints]
+workspace = true

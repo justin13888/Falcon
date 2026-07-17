@@ -8,6 +8,7 @@ members = [
     "falcon-api",
     "falcon-server",
     "testkit",
+    "falcon-bench",
 ]
 resolver = "3"
 
@@ -96,6 +97,7 @@ clap = { version = "4", features = ["derive", "env"] }
 
 # Test utilities
 mockall = "0.13"
+criterion = "0.7"
 proptest = "1"
 tempfile = "3"
 wiremock = "0.6"
