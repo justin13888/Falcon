@@ -320,7 +320,7 @@ GitHub issues, not slices:
 - **Verify:** `cargo bench -p falcon-bench` runs; first baseline JSON committed.
 
 ### S39: `falcon-bench` — e2e harness + bench workflow
-- [ ] **Docs:** operations/benchmarks.md (scenario + report-schema pinning)
+- [x] **Docs:** operations/benchmarks.md (scenario + report-schema pinning)
 - **Files:** `falcon-bench/src/main.rs`, `.github/workflows/bench.yml` (new)
 - **Change:** clap binary that drives the compiled **release falcon binary as a child process** (true RSS/boot path): temp config with N `synthetic://` cameras, fs storage, dev-noauth, metrics_bind. Scenarios: record-throughput (scraped recorder/storage metrics), graphql-search p50/p95/p99 over seeded rows, boot-to-ready (cold/warm) + SIGTERM drain time, resources (peak RSS via `/proc` VmHWM, CPU via utime/stime). JSON report (pinned schema) + human table. Workflow: `workflow_dispatch` + nightly, quick micro-benches + reduced e2e, artifact upload, informational only — real numbers come from on-device runs. CV scenario model-gated like existing CV tests.
 - **Depends on:** S31, S38

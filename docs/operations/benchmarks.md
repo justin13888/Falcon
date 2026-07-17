@@ -98,6 +98,4 @@ on-device runs of the same commands.
 
 ## Current deviations
 
-- **V1** — The e2e harness binary and `.github/workflows/bench.yml` are
-  not implemented yet; they land with SLICES.md **S39**. Layer 1 and the
-  baselines exist.
+None.

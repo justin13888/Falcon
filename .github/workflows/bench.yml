@@ -1,0 +1,40 @@
+# Falcon benchmarks: informational only, never gating — shared runners are
+# too noisy for thresholds (docs/operations/benchmarks.md D4). Authoritative
+# numbers come from on-device runs of the same commands, recorded under
+# falcon-bench/baselines/.
+name: bench
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 4 * * *" # nightly
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Install nasm (openh264 source build)
+        run: sudo apt-get update && sudo apt-get install -y nasm
+      - uses: Swatinem/rust-cache@v2
+      - name: Micro-benchmarks (quick mode)
+        run: cargo bench -p falcon-bench -- --quick | tee micro-bench.txt
+      - name: Build subject binary
+        run: cargo build --release -p falcon-server --features dev-noauth
+      - name: E2E harness (reduced)
+        run: |
+          cargo run -p falcon-bench --release -- \
+            --cameras 2 --fps 30 --duration 30 --queries 50 \
+            | tee e2e-report.json
+      - name: Upload reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-reports
+          path: |
+            micro-bench.txt
+            e2e-report.json
