@@ -74,9 +74,9 @@ paths) — never as an escape hatch from a decision we should have made.
 Failure is loud and early: startup validation aborts, absent models warn
 prominently, supervised task death takes the process down
 (architecture D5). Documented support surfaces are also kept deliberately
-narrow — e.g. exactly two supported reverse proxies (nginx and Traefik;
-runbook tracked as SLICES.md S36) — because every documented option is a
-combination that must stay tested.
+narrow — e.g. exactly two supported reverse proxies
+([operations/reverse-proxy](operations/reverse-proxy.md) D1) — because
+every documented option is a combination that must stay tested.
 
 ### T5 — The error ladder
 

@@ -299,7 +299,7 @@ GitHub issues, not slices:
 - **Verify:** `cargo test --workspace`; `grep -r anyhow` clean outside `Cargo.lock`; CI green on push.
 
 ### S36: Operator runbooks — reverse proxy, backup/restore, failure model
-- [ ] **Docs:** new `operations/reverse-proxy.md`, new `operations/backup-restore.md`, docs/README.md index
+- [x] **Docs:** new `operations/reverse-proxy.md`, new `operations/backup-restore.md`, docs/README.md index
 - **Files:** docs only
 - **Change:** Reverse-proxy runbook: exactly two supported proxies — nginx and Traefik — with literal tested configs (TLS termination, `/graphql` WS upgrade, unbuffered live playlists, segment caching, no proxy CORS), `public_origin` rule, network policy for unauthenticated surfaces + the S32 ops bind; Caddy documented as rejected. Backup/restore runbook: SQLite via `VACUUM INTO`, segment store, `FALCON_MASTER_KEY` (loss = footage loss; AAD binding), config; restore order; two-plane consistency; failure-model table (Falcon-handles vs admin-handles: RAID/ECC/TLS/power-loss — no-fsync assumption tracked as #5).
 - **Depends on:** S32, S33 (so the documented behavior exists)
