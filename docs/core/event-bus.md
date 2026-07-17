@@ -108,6 +108,7 @@ Pinned component names (one signal per component instance):
 | `cv:keyframes:{id}` | keyframe broadcaster subscriber ([stream/keyframes](../stream/keyframes.md)) | tee lag dropped keyframes; recovers after 100 consecutive clean deliveries |
 | `cv:camera:{id}` | `DetectionScheduler` ([cv/pipeline](../cv/pipeline.md)) | `detection.decode_failure_threshold` consecutive keyframe-decode failures; recovers on first success |
 | `cv:persistence` | `DeferredWriteQueue` ([cv/pipeline](../cv/pipeline.md)) | deferred detection/face rows dropped (overflow/expiry); recovers when the queue drains to empty |
+| `storage:disk` | retention sweeper eviction ([stream/retention](../stream/retention.md)) | emergency eviction active below the disk watermark; recovers above watermark + hysteresis |
 
 New degradable components register their name in this table in the same
 commit that introduces them (the SLICES.md Phase 6 slices each add one).

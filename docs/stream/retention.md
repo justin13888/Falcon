@@ -94,6 +94,36 @@ collection non-urgent, and the readiness `storage` check already covers
 backend unavailability. The readiness sentinel (`_falcon/…`) lives
 outside `cameras/` and is never visited.
 
+### Emergency disk-pressure eviction (`evict_if_pressured`)
+
+When `storage.disk_evict_enabled` (default on) and a filesystem backend
+exists, the sweeper's run loop gains a 60 s pressure ticker
+(`EVICTION_CHECK_INTERVAL`, matching the disk monitor's cadence) reading
+the `DiskPressure` view of the `DiskMonitor`
+([../storage/interface.md](../storage/interface.md)):
+
+- **Trigger:** minimum free bytes across roots below
+  `storage.disk_min_free_bytes` — the *same* line that degrades
+  readiness, so one number governs both signals. Unknown pressure (no
+  successful sample) never evicts.
+- **Action:** the `storage:disk` health component degrades
+  (edge-triggered, detail naming both config keys), the
+  `falcon_storage_eviction_active` gauge goes to 1, and the loop deletes
+  the **oldest ended** segments — `SegmentRepo::list_oldest_ended`, which
+  excludes active recordings by construction — in batches of 50 through
+  the same storage-first `delete_one` as retention, counting
+  `falcon_storage_evicted_segments_total{camera}` and re-sampling
+  pressure between batches.
+- **Stop:** at `watermark + storage.disk_evict_hysteresis_bytes`
+  (recover + gauge 0), when candidates run out (`error!` — the disk is
+  full of non-evictable data), when pressure becomes unmeasurable, or at
+  a hard per-pass cap of 500 (`EVICTION_PASS_CAP`; still-degraded state
+  continues next tick).
+
+Disabled (`storage.disk_evict_enabled = false`): below-watermark pressure
+degrades readiness only, as before; the composition root logs the choice
+at boot naming the flag.
+
 ## Decisions
 
 - **D1 — Storage-first deletion; the DB row is the retry marker.**
@@ -122,6 +152,17 @@ outside `cameras/` and is never visited.
 - **D3 — Expiry keyed on `started_at` wall-clock cutoff.** Retention is a
   user-facing "keep N days" promise, so it uses wall time (architecture
   A4), computed fresh each pass.
+- **D5 — Eviction deliberately overrides `retention_days` (user-approved
+  default-on).** An NVR that stops recording because the disk filled is
+  worse than one that trims its oldest footage: the recording path stays
+  alive at the cost of the oldest data, and the override is loud
+  (`storage:disk` degradation → `systemHealth`/MQTT, eviction gauge,
+  per-camera counter, `warn!`/`error!` naming the keys) so a
+  retention-promise breach is never silent. Active recordings are
+  excluded structurally (SQL join), not by policy. Rejected: readiness-
+  degradation-only (recording dies at ENOSPC anyway, just later and
+  uncontrolled) and evicting within retention windows only (defeats the
+  purpose exactly when it matters).
 
 ## Assumptions
 

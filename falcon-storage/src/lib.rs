@@ -12,7 +12,7 @@ pub mod redundant;
 pub mod storage;
 
 pub use backend::OpendalStorage;
-pub use disk::DiskMonitor;
+pub use disk::{DiskMonitor, DiskPressure};
 pub use encrypted::EncryptedStorage;
 pub use encryption::{ChaCha20Encryption, SegmentEncryption};
 pub use error::{BackendError, EncryptionError, MediaCondition, StorageError};

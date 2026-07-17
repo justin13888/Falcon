@@ -422,7 +422,7 @@ edge-triggered `HealthSignal` (S43) with components `camera:{id}`,
 - **Verify:** Memory-storage matrix: old orphan deleted, rowed/fresh/live-recording objects kept, cap honored.
 
 ### S52: Emergency eviction under disk pressure
-- [ ] **Docs:** stream/retention.md, storage/interface.md, configuration.md, core/observability.md
+- [x] **Docs:** stream/retention.md, storage/interface.md, configuration.md, core/observability.md
 - **Files:** `falcon-storage/src/disk.rs`, `falcon-db/src/repositories/segment.rs`, `falcon-stream/src/retention.rs`, `falcon-core/src/config.rs`, `falcon-server/src/wiring.rs`
 - **Change:** When free bytes drop below `storage.disk_min_free_bytes`, the retention sweeper evicts oldest ended segments (active recordings excluded by SQL) until watermark + `storage.disk_evict_hysteresis_bytes` (512 MiB), ignoring `retention_days` (documented decision); `storage:disk` degrade + `falcon_storage_eviction_active` gauge + per-camera eviction counter. `storage.disk_evict_enabled` default true.
 - **Depends on:** S43

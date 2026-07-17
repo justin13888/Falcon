@@ -250,6 +250,17 @@ pub struct StorageConfig {
     pub orphan_sweep_interval: Duration,
     /// Maximum orphaned objects deleted per sweep pass.
     pub orphan_max_delete_per_sweep: u32,
+    /// Emergency disk-pressure eviction: when free space on a filesystem
+    /// root falls below `disk_min_free_bytes`, evict the oldest ended
+    /// segments — ignoring `retention_days` — until free space clears the
+    /// watermark plus `disk_evict_hysteresis_bytes`. Loud: degrades the
+    /// `storage:disk` health component and counts every evicted segment.
+    /// An NVR that stops recording is worse than one trimming its oldest
+    /// footage; disable to fail readiness-only instead.
+    pub disk_evict_enabled: bool,
+    /// Hysteresis margin above the watermark at which eviction stops.
+    /// Default 512 MiB.
+    pub disk_evict_hysteresis_bytes: u64,
 }
 
 impl Default for StorageConfig {
@@ -268,6 +279,8 @@ impl Default for StorageConfig {
             orphan_grace: Duration::from_secs(3600),
             orphan_sweep_interval: Duration::from_secs(21_600),
             orphan_max_delete_per_sweep: 100,
+            disk_evict_enabled: true,
+            disk_evict_hysteresis_bytes: 536_870_912,
         }
     }
 }

@@ -31,7 +31,7 @@ pub use muxer::{
 pub use orphan::{OrphanConfig, OrphanSweeper};
 pub use pipeline::tee_keyframes;
 pub use recorder::{Recorder, RecorderConfig};
-pub use retention::{CameraRetention, RetentionConfig, RetentionSweeper};
+pub use retention::{CameraRetention, EvictionConfig, RetentionConfig, RetentionSweeper};
 pub use supervisor::{BackoffConfig, CameraSupervisor, SupervisorConfig};
 
 #[cfg(any(test, feature = "mocks"))]

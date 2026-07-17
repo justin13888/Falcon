@@ -604,10 +604,33 @@ pub(crate) async fn run_server(
         camera_handles.push(handle);
     }
 
+    // Disk monitor over every filesystem backend root ([storage/interface]):
+    // publishes the disk gauges, feeds the readiness `disk` check against
+    // `storage.disk_min_free_bytes`, and (as `DiskPressure`) drives the
+    // retention sweeper's emergency eviction. Only built when a filesystem
+    // backend exists — S3/memory have no local medium to watch.
+    let fs_roots: Vec<std::path::PathBuf> = std::iter::once(&config.storage.primary)
+        .chain(config.storage.fallbacks.iter())
+        .chain(config.storage.replicas.iter())
+        .filter_map(|backend| match backend {
+            StorageBackendConfig::Filesystem { root } => Some(root.clone()),
+            _ => None,
+        })
+        .collect();
+    let disk_monitor = (!fs_roots.is_empty()).then(|| {
+        Arc::new(DiskMonitor::new(
+            fs_roots,
+            config.storage.disk_min_free_bytes,
+        ))
+    });
+
     // Retention sweeper: one supervised task iterating every configured
     // camera each tick, honoring that camera's own `retention_days`
     // (0 = keep forever). Disabled outright when every camera opts out
-    // ([stream/retention](../../docs/stream/retention.md) Design).
+    // ([stream/retention](../../docs/stream/retention.md) Design). When
+    // `storage.disk_evict_enabled` and a disk monitor exists, the same task
+    // also runs the emergency disk-pressure eviction loop (oldest-first,
+    // ignoring retention_days, `storage:disk` health component).
     let retention_cameras: Vec<CameraRetention> = config
         .cameras
         .values()
@@ -616,11 +639,30 @@ pub(crate) async fn run_server(
             retention_days: c.retention_days,
         })
         .collect();
-    let sweeper = RetentionSweeper::new(
+    let mut sweeper = RetentionSweeper::new(
         RetentionConfig::new(retention_cameras, std::time::Duration::from_secs(3600)),
         storage.clone(),
         repos.segments.clone(),
     );
+    match (&disk_monitor, config.storage.disk_evict_enabled) {
+        (Some(monitor), true) => {
+            sweeper = sweeper.with_eviction(
+                monitor.clone() as Arc<dyn falcon_storage::DiskPressure>,
+                falcon_stream::EvictionConfig {
+                    watermark_bytes: config.storage.disk_min_free_bytes,
+                    hysteresis_bytes: config.storage.disk_evict_hysteresis_bytes,
+                },
+                falcon_core::HealthSignal::new("storage:disk", event_bus.clone()),
+            );
+        }
+        (Some(_), false) => {
+            info!(
+                "disk-pressure eviction disabled (storage.disk_evict_enabled = false); \
+                 below-watermark pressure degrades readiness only"
+            );
+        }
+        (None, _) => {}
+    }
     let sweep_cancel = shutdown.child_token();
     let sweep_handle = spawn_supervised("retention-sweeper", shutdown.clone(), async move {
         sweeper.run(sweep_cancel).await
@@ -742,24 +784,7 @@ pub(crate) async fn run_server(
             }
         });
 
-    // Disk monitor over every filesystem backend root ([storage/interface]):
-    // publishes the disk gauges and feeds the readiness `disk` check against
-    // `storage.disk_min_free_bytes`. Only built when a filesystem backend
-    // exists — S3/memory have no local medium to watch.
-    let fs_roots: Vec<std::path::PathBuf> = std::iter::once(&config.storage.primary)
-        .chain(config.storage.fallbacks.iter())
-        .chain(config.storage.replicas.iter())
-        .filter_map(|backend| match backend {
-            StorageBackendConfig::Filesystem { root } => Some(root.clone()),
-            _ => None,
-        })
-        .collect();
-    let disk_monitor = (!fs_roots.is_empty()).then(|| {
-        Arc::new(DiskMonitor::new(
-            fs_roots,
-            config.storage.disk_min_free_bytes,
-        ))
-    });
+    // The sampling task for the disk monitor built above.
     let disk_handle = disk_monitor.clone().map(|monitor| {
         let cancel = shutdown.child_token();
         spawn_supervised_unit("disk-monitor", shutdown.clone(), async move {

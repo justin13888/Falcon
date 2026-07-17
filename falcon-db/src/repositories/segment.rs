@@ -29,6 +29,10 @@ pub trait SegmentRepo: Send + Sync + 'static {
     /// orphan sweep to decide whether a stored object is still referenced
     /// ([stream/retention](../../../docs/stream/retention.md)).
     async fn get_by_storage_key(&self, key: &str) -> Result<Option<Segment>, DbError>;
+    /// Oldest segments belonging to *ended* recordings (active recordings
+    /// excluded by the join), oldest first. The emergency disk-pressure
+    /// eviction's feed ([stream/retention](../../../docs/stream/retention.md)).
+    async fn list_oldest_ended(&self, limit: u32) -> Result<Vec<Segment>, DbError>;
     async fn list_for_recording(
         &self,
         recording_id: RecordingId,
@@ -146,6 +150,23 @@ impl SegmentRepo for SqlxSegmentRepo {
         .fetch_optional(self.pool.inner())
         .await?;
         row.map(row_to_segment).transpose()
+    }
+
+    #[instrument(skip(self), fields(limit))]
+    async fn list_oldest_ended(&self, limit: u32) -> Result<Vec<Segment>, DbError> {
+        let rows = sqlx::query(
+            "SELECT s.id, s.recording_id, s.camera_id, s.sequence, s.started_at,
+                    s.duration_seconds, s.size_bytes, s.storage_key, s.content_type,
+                    s.is_keyframe_aligned
+             FROM segments s
+             JOIN recordings r ON r.id = s.recording_id
+             WHERE r.status != 'active'
+             ORDER BY s.started_at ASC LIMIT ?",
+        )
+        .bind(limit)
+        .fetch_all(self.pool.inner())
+        .await?;
+        rows.into_iter().map(row_to_segment).collect()
     }
 
     #[instrument(skip(self), fields(recording_id = %recording_id, limit, offset))]

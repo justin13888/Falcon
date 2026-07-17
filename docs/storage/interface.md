@@ -159,6 +159,16 @@ any root is below `storage.disk_min_free_bytes`
 ([../configuration.md](../configuration.md), default 1 GiB) or could not be
 sampled.
 
+The monitor never blocks or fails a write itself; below-watermark response
+lives elsewhere and has two layers sharing the same watermark: readiness
+degradation (the alert), and — via the `DiskPressure` trait
+(`min_free_bytes()` = minimum across roots from the latest sample, `None`
+unless *every* root sampled successfully; `resample()` = fresh sample) —
+the retention sweeper's emergency oldest-first eviction
+([../stream/retention.md](../stream/retention.md)), which actively frees
+space so recording survives. `DiskPressure` is trait-shaped so eviction
+tests drive a fake.
+
 ## Decisions
 
 - **D1 — Validate keys at construction, not per-backend.** `StorageKey` is

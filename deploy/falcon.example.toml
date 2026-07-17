@@ -37,6 +37,12 @@ disk_min_free_bytes = 1073741824
 # orphan_grace = "1h"
 # orphan_sweep_interval = "6h"
 # orphan_max_delete_per_sweep = 100
+# Emergency eviction (docs/stream/retention.md D5): below the
+# disk_min_free_bytes watermark, oldest ended segments are evicted -
+# overriding retention_days - until free space clears the watermark plus
+# the hysteresis margin. Loud (storage:disk health component). Defaults:
+# disk_evict_enabled = true
+# disk_evict_hysteresis_bytes = 536870912
 
 [storage.encryption]
 enabled = true

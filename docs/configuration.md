@@ -93,6 +93,8 @@ Duration-typed keys: `storage.fallback_budget`, `detection.interval`,
 | `orphan_grace` | `1h` | objects younger than this are never considered orphans — protects in-flight writes |
 | `orphan_sweep_interval` | `6h` | interval between passes after the initial post-boot pass |
 | `orphan_max_delete_per_sweep` | `100` | per-pass deletion cap |
+| `disk_evict_enabled` | `true` | emergency eviction: below `disk_min_free_bytes`, evict oldest ended segments — overriding `retention_days` — until free space clears watermark + hysteresis; loud via the `storage:disk` health component ([stream/retention](stream/retention.md) D5). `false` = readiness degradation only |
+| `disk_evict_hysteresis_bytes` | `536870912` (512 MiB) | margin above the watermark at which eviction stops |
 
 Backend tables are internally tagged with `kind`
 (`falcon-core/src/config.rs:177-197`); `kind()` returns the same strings

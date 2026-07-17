@@ -118,6 +118,41 @@ fn sample_root(root: &Path) -> RootState {
     }
 }
 
+/// Read-side view of disk pressure for the emergency-eviction loop
+/// ([stream/retention](../../docs/stream/retention.md) eviction): the
+/// current worst-case free space across roots, plus the ability to take a
+/// fresh sample after deleting data. Trait-shaped so eviction is testable
+/// with a fake.
+pub trait DiskPressure: Send + Sync + 'static {
+    /// Minimum available bytes across all roots from the latest sample.
+    /// `None` when no root has a successful sample — callers must treat
+    /// unknown pressure as "do nothing", never as "evict".
+    fn min_free_bytes(&self) -> Option<u64>;
+
+    /// Take a fresh sample (one `statvfs` per root — cheap, but a dying
+    /// disk may stall; eviction calls this between small delete batches).
+    fn resample(&self);
+}
+
+impl DiskPressure for DiskMonitor {
+    fn min_free_bytes(&self) -> Option<u64> {
+        let state = self.state.lock().ok()?;
+        state
+            .iter()
+            .map(|s| match s {
+                RootState::Available(bytes) => Some(*bytes),
+                RootState::Failed(_) => None,
+            })
+            .collect::<Option<Vec<u64>>>()?
+            .into_iter()
+            .min()
+    }
+
+    fn resample(&self) {
+        self.sample();
+    }
+}
+
 /// Walk up from `path` to the first component that exists, falling back to
 /// `/`. Never fails: `/` always exists.
 fn nearest_existing_ancestor(path: &Path) -> PathBuf {

@@ -1,17 +1,30 @@
-//! Retention sweeper: deletes segments older than the per-camera window.
+//! Retention sweeper: deletes segments older than the per-camera window,
+//! plus the emergency disk-pressure eviction loop (oldest-first, ignoring
+//! `retention_days`) that keeps recording alive when the disk runs out.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use chrono::{Duration as ChronoDuration, Utc};
-use falcon_core::CameraId;
+use falcon_core::{CameraId, HealthSignal};
 use falcon_db::{Segment, SegmentRepo};
-use falcon_storage::{Storage, StorageKey};
-use metrics::counter;
+use falcon_storage::{DiskPressure, Storage, StorageKey};
+use metrics::{counter, gauge};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, instrument, warn};
 
 use crate::error::StreamError;
+
+/// How often disk pressure is checked when eviction is installed — matches
+/// the disk monitor's sampling cadence.
+const EVICTION_CHECK_INTERVAL: Duration = Duration::from_secs(60);
+/// Segments fetched per eviction batch (pressure is re-sampled between
+/// batches so eviction stops as soon as the target is reached).
+const EVICTION_BATCH: u32 = 50;
+/// Hard per-pass eviction cap — bounds one pass's storage/DB load even
+/// under extreme pressure; the next tick continues.
+const EVICTION_PASS_CAP: usize = 500;
 
 /// One camera's retention window.
 #[derive(Debug, Clone, Copy)]
@@ -54,10 +67,33 @@ impl RetentionConfig {
     }
 }
 
+/// Tunables for emergency disk-pressure eviction
+/// ([stream/retention](../../docs/stream/retention.md) eviction).
+#[derive(Debug, Clone)]
+pub struct EvictionConfig {
+    /// Eviction starts below this free-bytes watermark
+    /// (`storage.disk_min_free_bytes` — the same line that degrades
+    /// readiness).
+    pub watermark_bytes: u64,
+    /// Eviction stops (and the health component recovers) at
+    /// `watermark + hysteresis` (`storage.disk_evict_hysteresis_bytes`).
+    pub hysteresis_bytes: u64,
+}
+
+struct EvictionState {
+    pressure: Arc<dyn DiskPressure>,
+    config: EvictionConfig,
+    /// Edge-triggered `storage:disk` component (core/event-bus.md).
+    health: HealthSignal,
+    /// Mirrors the `falcon_storage_eviction_active` gauge.
+    active: AtomicBool,
+}
+
 pub struct RetentionSweeper {
     config: RetentionConfig,
     storage: Arc<dyn Storage>,
     segments: Arc<dyn SegmentRepo>,
+    eviction: Option<EvictionState>,
 }
 
 impl std::fmt::Debug for RetentionSweeper {
@@ -80,13 +116,35 @@ impl RetentionSweeper {
             config,
             storage,
             segments,
+            eviction: None,
         }
+    }
+
+    /// Install emergency disk-pressure eviction: when `pressure` reports
+    /// free bytes below the watermark, the sweeper evicts the oldest ended
+    /// segments — regardless of `retention_days` — until free space clears
+    /// `watermark + hysteresis` ([stream/retention] eviction, D5).
+    #[must_use]
+    pub fn with_eviction(
+        mut self,
+        pressure: Arc<dyn DiskPressure>,
+        config: EvictionConfig,
+        health: HealthSignal,
+    ) -> Self {
+        self.eviction = Some(EvictionState {
+            pressure,
+            config,
+            health,
+            active: AtomicBool::new(false),
+        });
+        self
     }
 
     /// Run the sweeper until `cancel` fires.
     #[instrument(skip_all)]
     pub async fn run(&self, cancel: CancellationToken) -> Result<(), StreamError> {
-        if !self.config.enabled() {
+        let retention_enabled = self.config.enabled();
+        if !retention_enabled && self.eviction.is_none() {
             info!("retention disabled (every camera keeps segments forever)");
             cancel.cancelled().await;
             return Ok(());
@@ -94,10 +152,14 @@ impl RetentionSweeper {
         info!(
             cameras = self.config.cameras.len(),
             interval_secs = self.config.sweep_interval.as_secs(),
+            retention_enabled,
+            eviction = self.eviction.is_some(),
             "retention sweeper started"
         );
         let mut ticker = tokio::time::interval(self.config.sweep_interval);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut pressure_ticker = tokio::time::interval(EVICTION_CHECK_INTERVAL);
+        pressure_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tokio::select! {
                 biased;
@@ -105,13 +167,113 @@ impl RetentionSweeper {
                     debug!("retention sweeper cancelled");
                     return Ok(());
                 }
-                _ = ticker.tick() => {
+                _ = ticker.tick(), if retention_enabled => {
                     if let Err(e) = self.sweep_once().await {
                         error!(error = %e, "retention sweep failed");
                     }
                 }
+                _ = pressure_ticker.tick(), if self.eviction.is_some() => {
+                    if let Err(e) = self.evict_if_pressured().await {
+                        error!(error = %e, "disk-pressure eviction pass failed");
+                    }
+                }
             }
         }
+    }
+
+    /// One disk-pressure check + (when below the watermark) eviction pass.
+    /// Public for tests.
+    ///
+    /// Oldest ended segments go first, `retention_days` is deliberately
+    /// ignored (D5), and active recordings are excluded by the repo query.
+    /// Pressure is re-sampled between small batches so eviction stops as
+    /// soon as free space clears `watermark + hysteresis`. Unknown pressure
+    /// (no successful sample) never evicts.
+    #[instrument(skip(self))]
+    pub async fn evict_if_pressured(&self) -> Result<usize, StreamError> {
+        let Some(ev) = &self.eviction else {
+            return Ok(0);
+        };
+        let Some(free) = ev.pressure.min_free_bytes() else {
+            return Ok(0);
+        };
+        if free >= ev.config.watermark_bytes {
+            if ev.active.swap(false, Ordering::Relaxed) {
+                gauge!("falcon_storage_eviction_active").set(0.0);
+                ev.health.recover(format!(
+                    "free space recovered above the watermark ({free} bytes free)"
+                ));
+            }
+            return Ok(0);
+        }
+
+        if !ev.active.swap(true, Ordering::Relaxed) {
+            gauge!("falcon_storage_eviction_active").set(1.0);
+        }
+        ev.health.degrade(format!(
+            "emergency eviction active: {free} bytes free, below the \
+             {} watermark (storage.disk_min_free_bytes); evicting oldest \
+             footage regardless of retention_days \
+             (storage.disk_evict_enabled)",
+            ev.config.watermark_bytes
+        ));
+        warn!(
+            free_bytes = free,
+            watermark = ev.config.watermark_bytes,
+            "disk below watermark; evicting oldest ended segments"
+        );
+
+        let target = ev
+            .config
+            .watermark_bytes
+            .saturating_add(ev.config.hysteresis_bytes);
+        let mut evicted = 0usize;
+        while evicted < EVICTION_PASS_CAP {
+            let batch = self.segments.list_oldest_ended(EVICTION_BATCH).await?;
+            if batch.is_empty() {
+                error!(
+                    "disk below watermark but no evictable segments remain \
+                     (only active recordings or non-segment data left)"
+                );
+                break;
+            }
+            for seg in batch {
+                if evicted >= EVICTION_PASS_CAP {
+                    break;
+                }
+                if let Err(e) = self.delete_one(&seg).await {
+                    warn!(error = %e, storage_key = %seg.storage_key,
+                        "failed to evict segment; will retry");
+                    continue;
+                }
+                counter!("falcon_storage_evicted_segments_total",
+                    "camera" => seg.camera_id.to_string())
+                .increment(1);
+                evicted += 1;
+            }
+            ev.pressure.resample();
+            match ev.pressure.min_free_bytes() {
+                Some(free) if free >= target => {
+                    ev.active.store(false, Ordering::Relaxed);
+                    gauge!("falcon_storage_eviction_active").set(0.0);
+                    ev.health.recover(format!(
+                        "eviction freed space to {free} bytes \
+                         (target {target}); {evicted} segments evicted"
+                    ));
+                    info!(evicted, free_bytes = free, "eviction target reached");
+                    return Ok(evicted);
+                }
+                Some(_) => {}
+                // Lost the ability to measure: stop deleting immediately.
+                None => break,
+            }
+        }
+        warn!(
+            evicted,
+            cap = EVICTION_PASS_CAP,
+            "eviction pass ended while still below target; continuing next tick"
+        );
+        Ok(evicted)
     }
 
     /// Run one sweep pass. Public for tests + manual `falcon retention sweep`.
@@ -342,6 +504,188 @@ mod tests {
         assert!(segs.get(forever_seg.id).await.unwrap().is_some());
         let forever_key = StorageKey::new(forever_seg.storage_key.clone()).unwrap();
         assert!(storage.head(&forever_key).await.unwrap().is_some());
+    }
+
+    /// Fake pressure source: reports `initial` until the first `resample`,
+    /// then `after_resample` — deterministic eviction-loop driving.
+    struct FakePressure {
+        free: std::sync::atomic::AtomicU64,
+        after_resample: u64,
+    }
+
+    impl FakePressure {
+        fn new(initial: u64, after_resample: u64) -> Arc<Self> {
+            Arc::new(Self {
+                free: std::sync::atomic::AtomicU64::new(initial),
+                after_resample,
+            })
+        }
+    }
+
+    impl falcon_storage::DiskPressure for FakePressure {
+        fn min_free_bytes(&self) -> Option<u64> {
+            Some(self.free.load(std::sync::atomic::Ordering::Relaxed))
+        }
+        fn resample(&self) {
+            self.free
+                .store(self.after_resample, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    struct EvictionFixture {
+        sweeper: RetentionSweeper,
+        segments: Arc<dyn SegmentRepo>,
+        old_segments: Vec<Segment>,
+        active_segments: Vec<Segment>,
+        health_sub: falcon_core::EventStream,
+    }
+
+    /// Seed 4 old segments in a *completed* recording and 2 fresh ones in an
+    /// *active* recording, wire eviction with the given pressure numbers.
+    async fn eviction_fixture(
+        pressure: Arc<FakePressure>,
+        watermark: u64,
+        hysteresis: u64,
+    ) -> EvictionFixture {
+        use falcon_core::{BroadcastEventBus, EventBus, HealthSignal};
+
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let cam_repo = SqlxCameraRepo::new(pool.clone());
+        let cam_id = CameraId::new();
+        insert_camera(&cam_repo, cam_id).await;
+        let rec_repo = SqlxRecordingRepo::new(pool.clone());
+        let ended_rid = rec_repo
+            .start(cam_id, Utc::now() - ChronoDuration::days(2))
+            .await
+            .unwrap()
+            .id;
+        rec_repo
+            .end(ended_rid, Utc::now() - ChronoDuration::days(1), {
+                use falcon_db::RecordingStatus;
+                RecordingStatus::Completed
+            })
+            .await
+            .unwrap();
+        let active_rid = rec_repo.start(cam_id, Utc::now()).await.unwrap().id;
+
+        let segs: Arc<dyn SegmentRepo> = Arc::new(SqlxSegmentRepo::new(pool.clone()));
+        let storage: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
+        let mut old_segments = Vec::new();
+        for i in 0..4 {
+            old_segments.push(
+                seed_segment(segs.as_ref(), storage.as_ref(), cam_id, ended_rid, i, 30).await,
+            );
+        }
+        let mut active_segments = Vec::new();
+        for i in 0..2 {
+            active_segments.push(
+                seed_segment(segs.as_ref(), storage.as_ref(), cam_id, active_rid, 10 + i, 0)
+                    .await,
+            );
+        }
+
+        let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(64));
+        let health_sub = bus.subscribe();
+        let sweeper = RetentionSweeper::new(
+            RetentionConfig {
+                cameras: vec![CameraRetention {
+                    camera_id: cam_id,
+                    retention_days: 0, // keep forever — eviction must ignore this
+                }],
+                sweep_interval: Duration::from_secs(3600),
+                max_per_sweep: 100,
+            },
+            storage,
+            segs.clone(),
+        )
+        .with_eviction(
+            pressure as Arc<dyn falcon_storage::DiskPressure>,
+            EvictionConfig {
+                watermark_bytes: watermark,
+                hysteresis_bytes: hysteresis,
+            },
+            HealthSignal::new("storage:disk", bus),
+        );
+        EvictionFixture {
+            sweeper,
+            segments: segs,
+            old_segments,
+            active_segments,
+            health_sub,
+        }
+    }
+
+    async fn health_statuses(
+        sub: &mut falcon_core::EventStream,
+    ) -> Vec<falcon_core::HealthStatus> {
+        use futures::StreamExt as _;
+        let mut out = Vec::new();
+        while let Ok(Some(evt)) = tokio::time::timeout(Duration::from_millis(20), sub.next()).await
+        {
+            if let falcon_core::EventPayload::SystemHealth(h) = evt.payload {
+                assert_eq!(h.component, "storage:disk");
+                out.push(h.status);
+            }
+        }
+        out
+    }
+
+    /// S52: below the watermark, the oldest *ended* segments are evicted —
+    /// ignoring retention_days — active-recording segments survive, and
+    /// clearing watermark + hysteresis recovers the `storage:disk`
+    /// component.
+    #[tokio::test]
+    async fn eviction_frees_oldest_ended_and_recovers() {
+        // Start at 500 free (watermark 1000); after evicting, resample
+        // reports 2000 ≥ target 1500 → stop + recover.
+        let mut f = eviction_fixture(FakePressure::new(500, 2000), 1000, 500).await;
+        let evicted = f.sweeper.evict_if_pressured().await.unwrap();
+        assert_eq!(evicted, 4, "all ended segments evicted in one batch");
+        for seg in &f.old_segments {
+            assert!(f.segments.get(seg.id).await.unwrap().is_none());
+        }
+        for seg in &f.active_segments {
+            assert!(
+                f.segments.get(seg.id).await.unwrap().is_some(),
+                "active-recording segments must never be evicted"
+            );
+        }
+        use falcon_core::HealthStatus;
+        assert_eq!(
+            health_statuses(&mut f.health_sub).await,
+            vec![HealthStatus::Degraded, HealthStatus::Up]
+        );
+    }
+
+    /// S52: candidates exhausted while still below target — eviction stops
+    /// (loudly), stays degraded, and never touches active recordings.
+    #[tokio::test]
+    async fn eviction_stops_when_candidates_run_out() {
+        // Even after resample, free (900) stays below target (1500).
+        let mut f = eviction_fixture(FakePressure::new(500, 900), 1000, 500).await;
+        let evicted = f.sweeper.evict_if_pressured().await.unwrap();
+        assert_eq!(evicted, 4);
+        for seg in &f.active_segments {
+            assert!(f.segments.get(seg.id).await.unwrap().is_some());
+        }
+        use falcon_core::HealthStatus;
+        // Degraded only — no recovery while still below the watermark.
+        assert_eq!(
+            health_statuses(&mut f.health_sub).await,
+            vec![HealthStatus::Degraded]
+        );
+    }
+
+    /// S52: above the watermark nothing is deleted.
+    #[tokio::test]
+    async fn no_eviction_above_watermark() {
+        let mut f = eviction_fixture(FakePressure::new(5_000, 5_000), 1000, 500).await;
+        let evicted = f.sweeper.evict_if_pressured().await.unwrap();
+        assert_eq!(evicted, 0);
+        for seg in f.old_segments.iter().chain(&f.active_segments) {
+            assert!(f.segments.get(seg.id).await.unwrap().is_some());
+        }
+        assert!(health_statuses(&mut f.health_sub).await.is_empty());
     }
 
     #[tokio::test]
