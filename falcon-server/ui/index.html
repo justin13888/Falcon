@@ -1,0 +1,40 @@
+<!doctype html>
+<!-- Falcon ops UI (docs/server/ops-ui.md): status, live view, diagnostics.
+     Framework-free; the only vendored asset is a pinned hls.js build. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Falcon ops</title>
+  <link rel="stylesheet" href="/ui/style.css">
+</head>
+<body>
+  <header>
+    <h1>Falcon <span class="dim">ops</span></h1>
+    <div id="readiness" class="checks" title="/health/ready"></div>
+    <details id="auth-box">
+      <summary id="auth-state">auth</summary>
+      <label for="token">Bearer token
+        <input id="token" type="password" placeholder="paste access token"
+               autocomplete="off" spellcheck="false">
+      </label>
+      <p class="dim">Stored in sessionStorage only. Leave empty on
+        dev-noauth servers.</p>
+    </details>
+  </header>
+
+  <main>
+    <section>
+      <h2>Cameras</h2>
+      <div id="cameras" class="grid"><p class="dim">loading…</p></div>
+    </section>
+    <section>
+      <h2>Detections <span id="live-dot" class="dim">(connecting…)</span></h2>
+      <ul id="events"></ul>
+    </section>
+  </main>
+
+  <script src="/ui/hls.min.js"></script>
+  <script src="/ui/app.js"></script>
+</body>
+</html>

@@ -53,6 +53,7 @@ the ops port. Both listeners render through the same
 | `GET /playground` | main | `playground` | none | HTML; route exists only when `enable_playground`; points at `/graphql` for both queries and subscriptions |
 | `GET /metrics` | ops when `metrics_bind` set, else main | `metrics_handler` / `render_metrics` | none | `Content-Type: text/plain; version=0.0.4`; route exists only where a metrics handle is passed — never on both binds |
 | `GET /streams/…` | main | merged HLS router | none | owned by [stream/hls](../stream/hls.md); merged in `falcon-server/src/wiring.rs` |
+| `GET /ui`, `GET /ui/*` | main | merged ops-UI router | none (page content; its GraphQL calls authenticate normally) | owned by [../server/ops-ui.md](../server/ops-ui.md); merged only when `server.enable_ui` |
 
 Ungated routes return 404, not 403, when disabled (D3) — including
 `/metrics` on the main bind when the split ops bind is configured.

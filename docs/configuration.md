@@ -65,6 +65,7 @@ Duration-typed keys: `storage.fallback_budget`, `detection.interval`,
 | `public_origin` | unset | valid URL | origin used to materialize absolute URLs (HLS `liveStream`); falls back to `http://{bind}` (`falcon-server/src/wiring.rs:222`) |
 | `cors_allow_origins` | `[]` | valid URLs | CORS origins; empty = same-origin only |
 | `enable_playground` | `true` | — | expose GraphQL Playground at `/playground` |
+| `enable_ui` | `true` | — | expose the ops UI at `/ui` ([server/ops-ui](server/ops-ui.md)); disabled ⇒ routes not mounted (404) |
 
 ### `[observability]` (`falcon-core/src/config.rs:115-141`)
 

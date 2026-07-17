@@ -54,8 +54,9 @@ heart of it — the implementation-selection matrix.
     `disk-monitor` task (on `spawn_blocking` — a dying disk is when
     `statvfs` may stall). Its handle feeds the readiness `disk` check.
 13. GraphQL context/schema, token verifier, release-safety guard,
-    `ApiState`, router = API merged with the HLS router
-    (`wiring.rs`).
+    `ApiState`, router = API merged with the HLS router, plus the ops-UI
+    router when `server.enable_ui`
+    ([server/ops-ui](ops-ui.md); `wiring.rs`).
 14. Ops listener, only when `observability.metrics_bind` is set: bind it,
     serve `ops_router(OpsState { metrics, readiness })` from a supervised
     task with the same graceful-shutdown token. The metrics handle then goes

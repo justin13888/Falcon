@@ -185,8 +185,8 @@ becomes `pub` in `lib.rs` without a doc owning it.
   updates.
 - **D8 — Client surface: minimal first-party ops UI; everything else is a
   GraphQL client.** The binary serves one small operations UI (status,
-  live view, diagnostics — `server/ops-ui.md`, arriving with slice S37)
-  for setup and troubleshooting. Daily-driver experiences are
+  live view, diagnostics — [server/ops-ui.md](server/ops-ui.md)) for
+  setup and troubleshooting. Daily-driver experiences are
   external consumers of the public surfaces: Home Assistant (via MQTT
   discovery + HLS, slices S40/S41) and any custom UI against GraphQL
   ([api/graphql.md](api/graphql.md) D5). There are no first-party native

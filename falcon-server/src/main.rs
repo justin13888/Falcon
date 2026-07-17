@@ -4,6 +4,7 @@
 
 mod cli;
 mod signal;
+mod ui;
 mod wiring;
 
 use base64::Engine as _;

@@ -707,8 +707,12 @@ pub(crate) async fn run_server(
     // Middleware: an exact-origin CORS allowlist from `server.cors_allow_origins`
     // (empty ⇒ no CORS headers) and request tracing on every route
     // ([server/wiring] HTTP-middleware row, [api/http] CORS policy).
-    let router: Router = api_router(api_state)
-        .merge(hls_registry.router())
+    let mut router: Router = api_router(api_state).merge(hls_registry.router());
+    // Ops UI mounted only when enabled — absent routes 404 (api/http.md D3).
+    if config.server.enable_ui {
+        router = router.merge(crate::ui::ui_router());
+    }
+    let router = router
         .layer(axum::middleware::from_fn(track_http_metrics))
         .layer(cors_layer(&config.server.cors_allow_origins))
         .layer(TraceLayer::new_for_http());

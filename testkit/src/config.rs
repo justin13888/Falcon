@@ -68,6 +68,13 @@ impl ConfigBuilder {
         self
     }
 
+    /// Toggle the ops UI at `/ui` (`server.enable_ui`, default on).
+    #[must_use]
+    pub fn enable_ui(mut self, enabled: bool) -> Self {
+        self.config.server.enable_ui = enabled;
+        self
+    }
+
     /// Set the database URL. The in-memory preset uses `sqlite::memory:`; an
     /// out-of-process boot test wants a shared temp file (e.g.
     /// `sqlite://<dir>/falcon.db?mode=rwc`) so every pooled connection sees the

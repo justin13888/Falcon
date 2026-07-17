@@ -306,7 +306,7 @@ GitHub issues, not slices:
 - **Verify:** Docs-only; proxy configs validated by hand against the compose stack.
 
 ### S37: Minimal ops UI
-- [ ] **Docs:** new `server/ops-ui.md` (owns the UI files), api/http.md (route table row), configuration.md (`server.enable_ui`), docs/README.md index
+- [x] **Docs:** new `server/ops-ui.md` (owns the UI files), api/http.md (route table row), configuration.md (`server.enable_ui`), docs/README.md index
 - **Files:** `falcon-server/src/ui.rs` (new), `falcon-server/ui/{index.html,app.js,style.css,hls.min.js}` (new), `falcon-server/src/wiring.rs`, `falcon-core/src/config.rs`
 - **Change:** Framework-free vanilla-JS page embedded via `include_bytes!` (vendored, SHA-pinned hls.js — LAN/air-gapped friendly), served at `GET /ui` behind `server.enable_ui` (default true). Camera grid (state, last-segment age) + live HLS players, readiness panel, detection-event feed (GraphQL query + WS subscription). Auth v1: works under dev-noauth; under real auth a paste-bearer-token field (sessionStorage → `connection_init`); in-browser PKCE is #4.
 - **Depends on:** S30 (architecture D8), S31 (synthetic demo camera)

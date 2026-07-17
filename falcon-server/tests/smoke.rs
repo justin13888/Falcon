@@ -93,6 +93,29 @@ async fn server_boots_serves_health_live_and_shuts_down() {
         panic!("server never became live on {url}");
     }
 
+    // Ops UI is on by default (`server.enable_ui`): `/ui` serves the embedded
+    // page and its assets ([server/ops-ui]).
+    let ui = client
+        .get(format!("http://{bind}/ui"))
+        .send()
+        .await
+        .expect("ui request");
+    assert_eq!(ui.status(), reqwest::StatusCode::OK);
+    assert!(
+        ui.headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|ct| ct.starts_with("text/html")),
+        "ui content type"
+    );
+    assert!(ui.text().await.unwrap().contains("Falcon"), "ui body");
+    let ui_js = client
+        .get(format!("http://{bind}/ui/hls.min.js"))
+        .send()
+        .await
+        .expect("ui asset request");
+    assert_eq!(ui_js.status(), reqwest::StatusCode::OK);
+
     // Graceful shutdown: SIGTERM should trip the signal handler and unwind the
     // server cleanly (exit success), not require a SIGKILL.
     sigterm(child.id());
@@ -131,6 +154,7 @@ async fn split_metrics_bind_moves_scrape_target_off_main_bind() {
         .with_auth(issuer_url, "falcon")
         .bind(&bind)
         .metrics_bind(&ops_bind)
+        .enable_ui(false)
         .public_origin(url::Url::parse(&format!("http://{bind}")).unwrap())
         .database_url(format!("sqlite://{}?mode=rwc", db_path.display()))
         .write_toml(&cfg_path);
@@ -196,6 +220,15 @@ async fn split_metrics_bind_moves_scrape_target_off_main_bind() {
             "{family} missing from /metrics exposition"
         );
     }
+
+    // `server.enable_ui = false` ⇒ the ops UI is not mounted at all (404, not
+    // 403 — api/http.md D3).
+    let ui = client
+        .get(format!("http://{bind}/ui"))
+        .send()
+        .await
+        .expect("ui request");
+    assert_eq!(ui.status(), reqwest::StatusCode::NOT_FOUND);
 
     // Readiness answers identically on both listeners.
     for base in [&bind, &ops_bind] {

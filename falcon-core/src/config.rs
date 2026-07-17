@@ -129,6 +129,9 @@ pub struct ServerConfig {
     pub cors_allow_origins: Vec<Url>,
     /// Whether to expose the GraphQL Playground at `/playground`.
     pub enable_playground: bool,
+    /// Whether to expose the ops UI at `/ui` (status, live view,
+    /// diagnostics — docs/server/ops-ui.md). Disabled ⇒ 404.
+    pub enable_ui: bool,
 }
 
 impl Default for ServerConfig {
@@ -138,6 +141,7 @@ impl Default for ServerConfig {
             public_origin: None,
             cors_allow_origins: Vec::new(),
             enable_playground: true,
+            enable_ui: true,
         }
     }
 }
