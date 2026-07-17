@@ -108,12 +108,13 @@ impl Recorder {
     ) -> Result<RecordingId, StreamError> {
         use futures::StreamExt as _;
 
+        let mut params = params;
         let started_at = Utc::now();
         let recording: Recording = self
             .recordings
             .start(self.config.camera_id, started_at)
             .await?;
-        let recording_id = recording.id;
+        let mut recording_id = recording.id;
         info!(%recording_id, "recorder started");
 
         let init_segment = self.muxer.init_segment(&params).await?;
@@ -142,6 +143,26 @@ impl Recorder {
                     }
                     Some(Ok(frame)) => {
                         if !is_video(&frame) { continue; }
+                        // Mid-stream codec-configuration change (new in-band
+                        // SPS/PPS that byte-differ from the current ones):
+                        // roll over to a fresh recording so the one-init-per-
+                        // recording model stays true and playback keeps
+                        // working ([stream/recording] parameter rollover).
+                        if frame.is_keyframe
+                            && let Some((sps, pps)) =
+                                crate::ingest::extract_inband_parameter_sets(&frame.payload)
+                            && !params.codec_config_eq(&sps, &pps)
+                        {
+                            self.rollover_recording(
+                                &mut recording_id,
+                                &mut sequence,
+                                &mut params,
+                                &mut buffer,
+                                sps,
+                                pps,
+                            )
+                            .await?;
+                        }
                         if matches!(self.motion.decide(&frame).await?, MotionDecision::Skip) {
                             counter!("falcon_recorder_frames_skipped_total",
                                 "camera" => self.config.camera_id.to_string()).increment(1);
@@ -178,6 +199,62 @@ impl Recorder {
             warn!(error = %e, "failed to mark recording finished");
         }
         recording_result.map(|()| recording_id)
+    }
+
+    /// Finalize the current recording and start a fresh one with the new
+    /// codec configuration ([stream/recording] parameter rollover): drain +
+    /// emit the buffered segment, end the recording `Completed`, adopt the
+    /// in-band SPS/PPS (clearing width/height so the muxer re-derives them
+    /// from the new SPS), start a new recording, rebuild + upload its init
+    /// segment, and restart the segment sequence. The RTSP session is never
+    /// touched — only the recording rolls.
+    #[allow(clippy::too_many_arguments)]
+    async fn rollover_recording(
+        &self,
+        recording_id: &mut RecordingId,
+        sequence: &mut u64,
+        params: &mut StreamParameters,
+        buffer: &mut SegmentBuffer<'_>,
+        sps: Vec<Bytes>,
+        pps: Vec<Bytes>,
+    ) -> Result<(), StreamError> {
+        if let Some(cut) = buffer.drain()
+            && !cut.frames.is_empty()
+        {
+            self.emit_segment(*recording_id, *sequence, params, cut)
+                .await?;
+        }
+        self.recordings
+            .end(*recording_id, Utc::now(), RecordingStatus::Completed)
+            .await?;
+
+        params.sps = sps;
+        params.pps = pps;
+        params.width = None;
+        params.height = None;
+
+        let recording = self
+            .recordings
+            .start(self.config.camera_id, Utc::now())
+            .await?;
+        let previous = *recording_id;
+        *recording_id = recording.id;
+        *sequence = 0;
+        // `init_segment` also resets the muxer's fragment numbering.
+        let init_segment = self.muxer.init_segment(params).await?;
+        if !init_segment.is_empty() {
+            self.upload_init_segment(*recording_id, init_segment)
+                .await?;
+        }
+        counter!("falcon_recorder_param_rollovers_total",
+            "camera" => self.config.camera_id.to_string())
+        .increment(1);
+        info!(
+            previous_recording = %previous,
+            new_recording = %recording_id,
+            "stream parameters changed mid-stream; rolled over to a new recording"
+        );
+        Ok(())
     }
 
     async fn upload_init_segment(
@@ -482,6 +559,126 @@ mod tests {
                 .await
                 .unwrap();
             assert!(!got.is_empty());
+        }
+    }
+
+    /// S47: a mid-stream SPS change rolls over to a fresh recording — two
+    /// recording rows, each with its own init segment key, segment sequences
+    /// restarting at 0, and every segment's bytes present in storage. An
+    /// identical SPS/PPS re-send on the second keyframe must NOT roll over.
+    #[tokio::test]
+    async fn sps_change_rolls_over_to_new_recording() {
+        use falcon_db::RecordingRepo as _;
+
+        use crate::muxer::Mp4SegmentMuxer;
+
+        fn nal_header(unit_type: u8) -> u8 {
+            0x60 | (unit_type & 0x1f)
+        }
+        fn annexb(nals: &[&[u8]]) -> Bytes {
+            let mut out = Vec::new();
+            for nal in nals {
+                out.extend_from_slice(&[0x00, 0x00, 0x00, 0x01]);
+                out.extend_from_slice(nal);
+            }
+            Bytes::from(out)
+        }
+        fn frame(payload: Bytes, is_keyframe: bool, pts_ms: u64) -> MediaFrame {
+            MediaFrame {
+                payload,
+                kind: FrameKind::Video(VideoCodec::H264),
+                pts: Duration::from_millis(pts_ms),
+                dts: Duration::from_millis(pts_ms),
+                is_keyframe,
+                received_at: Utc::now(),
+            }
+        }
+
+        let camera_id = CameraId::new();
+        let (pool, storage) = setup(camera_id).await;
+        let sps_a: &[u8] = &[nal_header(7), 0x42, 0x00, 0x1f];
+        let sps_b: &[u8] = &[nal_header(7), 0x64, 0x00, 0x28];
+        let pps: &[u8] = &[nal_header(8), 0xce, 0x3c, 0x80];
+        let idr: &[u8] = &[nal_header(5), 0x88, 0x84, 0x00];
+        let slice: &[u8] = &[nal_header(1), 0x9a, 0x00];
+
+        // Keyframes every 100ms; the SPS flips from A to B at t=300ms; the
+        // t=100ms keyframe re-sends config A identically (no rollover).
+        let frames = vec![
+            frame(annexb(&[sps_a, pps, idr]), true, 0),
+            frame(annexb(&[slice]), false, 50),
+            frame(annexb(&[sps_a, pps, idr]), true, 100),
+            frame(annexb(&[slice]), false, 150),
+            frame(annexb(&[sps_b, pps, idr]), true, 300),
+            frame(annexb(&[slice]), false, 350),
+            frame(annexb(&[sps_b, pps, idr]), true, 400),
+            frame(annexb(&[slice]), false, 450),
+        ];
+        let stream: FrameStream =
+            Box::pin(futures::stream::iter(frames.into_iter().map(Ok)));
+
+        let params = StreamParameters {
+            video_codec: Some(VideoCodec::H264),
+            sps: vec![annexb(&[sps_a])],
+            pps: vec![annexb(&[pps])],
+            ..StreamParameters::default()
+        };
+
+        let cfg = RecorderConfig {
+            target_segment_duration: Duration::from_millis(80),
+            max_segment_duration: Duration::from_millis(500),
+            ..RecorderConfig::defaults_for_camera(camera_id)
+        };
+        let segments: Arc<dyn SegmentRepo> = Arc::new(SqlxSegmentRepo::new(pool.clone()));
+        let recordings: Arc<dyn RecordingRepo> = Arc::new(SqlxRecordingRepo::new(pool.clone()));
+        let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(64));
+        let recorder = Recorder::new(
+            cfg,
+            storage.clone(),
+            Arc::new(Mp4SegmentMuxer::new()),
+            Arc::new(AlwaysRecord),
+            segments.clone(),
+            recordings.clone(),
+            bus,
+        );
+
+        let last_rid = recorder
+            .run(params, stream, CancellationToken::new())
+            .await
+            .unwrap();
+
+        let all = recordings
+            .list_for_camera(camera_id, u32::MAX, 0)
+            .await
+            .unwrap();
+        assert_eq!(all.len(), 2, "exactly one rollover: two recordings");
+        let first = all.iter().find(|r| r.id != last_rid).unwrap();
+        let second = all.iter().find(|r| r.id == last_rid).unwrap();
+
+        // Each recording owns a distinct init segment.
+        let init_a = first.init_storage_key.clone().expect("first init key");
+        let init_b = second.init_storage_key.clone().expect("second init key");
+        assert_ne!(init_a, init_b);
+        for key in [&init_a, &init_b] {
+            let got = storage
+                .get(&StorageKey::new(key.clone()).unwrap())
+                .await
+                .unwrap();
+            assert!(!got.is_empty(), "init {key} must have bytes");
+        }
+
+        // Both recordings hold segments; sequences restart at 0.
+        for rid in [first.id, second.id] {
+            let segs = segments.list_for_recording(rid, u32::MAX, 0).await.unwrap();
+            assert!(!segs.is_empty(), "recording {rid} must have segments");
+            assert_eq!(segs.iter().map(|s| s.sequence).min(), Some(0));
+            for s in &segs {
+                let got = storage
+                    .get(&StorageKey::new(s.storage_key.clone()).unwrap())
+                    .await
+                    .unwrap();
+                assert!(!got.is_empty());
+            }
         }
     }
 

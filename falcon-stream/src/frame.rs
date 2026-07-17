@@ -58,7 +58,7 @@ pub enum AudioCodec {
 
 /// Optional metadata extracted from an RTSP session at setup time. The
 /// muxer needs the SPS/PPS or VPS to build the fMP4 init segment.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct StreamParameters {
     pub video_codec: Option<VideoCodec>,
     /// SPS NAL units in Annex-B form (each prefixed with `0x00000001`).
@@ -73,4 +73,15 @@ pub struct StreamParameters {
     /// Source framerate. We don't act on this -- segments are cut on
     /// keyframe boundaries -- but it's nice for the GraphQL `Camera.info`.
     pub framerate: Option<f32>,
+}
+
+impl StreamParameters {
+    /// Byte-exact comparison of the codec configuration against in-band
+    /// parameter sets. Cameras that re-send identical SPS/PPS on every IDR
+    /// compare equal — only a *changed* configuration differs
+    /// ([recording](../../docs/stream/recording.md) parameter rollover).
+    #[must_use]
+    pub fn codec_config_eq(&self, sps: &[Bytes], pps: &[Bytes]) -> bool {
+        self.sps == sps && self.pps == pps
+    }
 }

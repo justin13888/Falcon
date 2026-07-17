@@ -26,8 +26,15 @@ recording row:
    `{key_prefix}/recording-{rid}/init.m4s` (`recorder.rs:115-118, 179-195`).
 3. **Frame loop** — a `tokio::select!` with `biased;` polling
    cancellation *first* so shutdown wins over a busy stream
-   (`recorder.rs:123-155`). Per frame:
-   - non-video frames are ignored (`recorder.rs:140, 267-269`);
+   (`recorder.rs`). Per frame:
+   - non-video frames are ignored;
+   - **parameter rollover check** (keyframes only): in-band SPS/PPS are
+     extracted (`extract_inband_parameter_sets`,
+     [ingest.md](ingest.md)) and byte-compared against the current
+     `StreamParameters` (`codec_config_eq`). A camera re-sending
+     *identical* sets on every IDR never triggers; a *changed*
+     configuration (resolution/profile switch) triggers
+     `rollover_recording` — see below;
    - the motion gate is consulted; `Skip` drops the frame and increments
      `falcon_recorder_frames_skipped_total` (`recorder.rs:141-144`);
    - recorded frames increment `falcon_recorder_frames_recorded_total` and are
@@ -38,6 +45,33 @@ recording row:
    segment; flush failure only warns (`recorder.rs:158-167`).
 5. `RecordingRepo::end(rid, now, status)` with `Completed` on clean
    exit/cancellation, `Failed` on stream error (`recorder.rs:169-175`).
+
+### Parameter rollover (`rollover_recording`)
+
+A mid-stream codec-configuration change previously produced unplayable
+segments: the init segment is built once per recording, and
+`build_segment` ignores `params`, so frames encoded under new SPS/PPS
+were wrapped in an init that described the old ones. The recorder now
+**rolls over to a fresh recording** at the changed keyframe, keeping the
+one-init-per-recording model (migration 0004) true:
+
+1. drain + emit the buffered segment into the current recording;
+2. `RecordingRepo::end(rid, now, Completed)`;
+3. adopt the in-band SPS/PPS into `params`, clearing `width`/`height` so
+   the muxer re-derives them from the new SPS (`track_dimensions`);
+4. `RecordingRepo::start` a new recording, rebuild + upload its init
+   segment (`init_segment` also resets the muxer's fragment numbering),
+   restart `sequence` at 0;
+5. count `falcon_recorder_param_rollovers_total{camera}` and `info!` both
+   recording ids.
+
+The RTSP session is never touched — only the recording rolls. HLS follows
+automatically via its recording-switch handling
+([hls.md](hls.md)); live players may glitch at the switch because no
+`EXT-X-DISCONTINUITY` is emitted (hls.md deviation). A camera whose SDP
+carried no parameter sets rolls over once on the first in-band keyframe —
+that first, init-less recording is finalized immediately in favor of one
+with a correct init segment.
 
 ### Cut policy (pinned)
 
@@ -170,6 +204,15 @@ type (`application/octet-stream`) and is never wired into production.
   `Result`, and an error propagates out of the frame loop (`recorder.rs:141`)
   ending the recording as `Failed`; the supervisor restarts. A gate must
   not silently fail open or closed.
+- **D7 — Parameter change rolls the recording, not the muxer state.** The
+  alternative — re-emitting an init segment *inside* one recording — would
+  break the migration-0004 model (one `init_storage_key` per recording
+  row) and every consumer that resolves init from the recording
+  ([hls.md](hls.md), GraphQL). Rolling over reuses the existing,
+  already-correct reconnect path end-to-end: recording rows, init
+  resolution, HLS switching. Byte-exact comparison (never
+  presence-triggered) makes the common camera behavior of re-sending
+  identical SPS/PPS on every IDR a no-op.
 - **D6 — No transcoding, no hardware video codecs — a permanent non-goal,
   not a phase.** Falcon records exactly the bitstream the camera produced
   (D3 covers the in-process remux). Transcoding is the single largest

@@ -387,7 +387,7 @@ edge-triggered `HealthSignal` (S43) with components `camera:{id}`,
 - **Verify:** Gate unit tests; stream test where 29 bad AUs skip and the 30th consecutive tears down.
 
 ### S47: Mid-stream SPS/PPS change rolls over to a fresh recording
-- [ ] **Docs:** stream/recording.md, stream/ingest.md, stream/hls.md, core/observability.md
+- [x] **Docs:** stream/recording.md, stream/ingest.md, stream/hls.md, core/observability.md
 - **Files:** `falcon-stream/src/frame.rs`, `falcon-stream/src/ingest.rs`, `falcon-stream/src/recorder.rs`
 - **Change:** Recorder detects in-band parameter-set changes on keyframes (byte-compare; identical resends never trigger) and rolls to a new recording with a fresh init segment (0004 model: one init per recording), without touching the RTSP session. `falcon_recorder_param_rollovers_total{camera}`. HLS follows via the existing recording-switch path; no `EXT-X-DISCONTINUITY` (noted deviation).
 - **Depends on:** —

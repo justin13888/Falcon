@@ -574,6 +574,39 @@ fn avc_to_annex_b(avc: &[u8]) -> Result<Bytes, StreamError> {
     Ok(out.freeze())
 }
 
+/// Collect in-band SPS (NAL 7) and PPS (NAL 8) units from an Annex-B access
+/// unit, each re-framed with a 4-byte start code (the `StreamParameters`
+/// form, so they compare byte-exact against SDP-derived sets). Returns
+/// `None` unless at least one of *each* is present — only a complete codec
+/// configuration can be compared meaningfully
+/// ([recording](../../docs/stream/recording.md) parameter rollover).
+pub(crate) fn extract_inband_parameter_sets(annex_b: &[u8]) -> Option<(Vec<Bytes>, Vec<Bytes>)> {
+    let mut sps = Vec::new();
+    let mut pps = Vec::new();
+    for nal in AnnexBNals::new(annex_b) {
+        // `AnnexBNals` leaves the leading zero of a following 4-byte start
+        // code attached to the previous NAL. A valid SPS/PPS never ends in
+        // 0x00 (the RBSP stop bit makes the final byte non-zero), so trailing
+        // zeros are framing residue — trim them or byte-comparison against
+        // SDP-derived sets would spuriously differ.
+        let nal = trim_trailing_zeros(nal);
+        let Some(&hdr) = nal.first() else { continue };
+        match NalHeader::new(hdr).ok().map(|h| h.nal_unit_type()) {
+            Some(UnitType::SeqParameterSet) => sps.push(annex_b_framed(nal)),
+            Some(UnitType::PicParameterSet) => pps.push(annex_b_framed(nal)),
+            _ => {}
+        }
+    }
+    (!sps.is_empty() && !pps.is_empty()).then_some((sps, pps))
+}
+
+/// Strip trailing `0x00` bytes (4-byte start-code residue; see
+/// [`extract_inband_parameter_sets`]).
+fn trim_trailing_zeros(nal: &[u8]) -> &[u8] {
+    let end = nal.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1);
+    nal.get(..end).unwrap_or(nal)
+}
+
 /// True if an Annex-B access unit contains an IDR slice (H.264 NAL type 5),
 /// i.e. is a keyframe. The NAL type is read from each NAL header via
 /// `h264-reader` rather than guessed from RTP markers (D3).
@@ -890,6 +923,52 @@ mod tests {
         // End-to-end through the real ingest (reads process env, which is unset).
         let ingest = RetinaCameraIngest::new(CameraId::new(), &camera_config("rtsp://cam/anon"));
         assert!(ingest.resolve_credentials().expect("ok").is_none());
+    }
+
+    /// S47: in-band SPS+PPS extract in `StreamParameters` (Annex-B framed)
+    /// form; partial sets (missing either kind) return `None`.
+    #[test]
+    fn extracts_complete_inband_parameter_sets() {
+        let sps_nal = [nal_header(7), 0x42, 0x00, 0x1f];
+        let pps_nal = [nal_header(8), 0xce, 0x3c, 0x80];
+        let idr_nal = [nal_header(5), 0x88, 0x84];
+        let au = annexb(&[&sps_nal, &pps_nal, &idr_nal]);
+
+        let (sps, pps) = extract_inband_parameter_sets(&au).expect("complete config");
+        assert_eq!(sps.len(), 1);
+        assert_eq!(pps.len(), 1);
+        assert_eq!(&sps[0][..], &annexb(&[&sps_nal])[..]);
+        assert_eq!(&pps[0][..], &annexb(&[&pps_nal])[..]);
+
+        // IDR-only access unit: no parameter sets to compare.
+        let plain = annexb(&[&idr_nal]);
+        assert!(extract_inband_parameter_sets(&plain).is_none());
+        // SPS without PPS is incomplete.
+        let partial = annexb(&[&sps_nal, &idr_nal]);
+        assert!(extract_inband_parameter_sets(&partial).is_none());
+    }
+
+    /// S47: identical re-sends compare equal (no rollover); a byte-level
+    /// change differs.
+    #[test]
+    fn codec_config_eq_is_byte_exact() {
+        let sps_nal = [nal_header(7), 0x42, 0x00, 0x1f];
+        let pps_nal = [nal_header(8), 0xce, 0x3c, 0x80];
+        let au = annexb(&[&sps_nal, &pps_nal, &[nal_header(5), 0x88]]);
+        let (sps, pps) = extract_inband_parameter_sets(&au).unwrap();
+
+        let params = StreamParameters {
+            video_codec: Some(VideoCodec::H264),
+            sps: sps.clone(),
+            pps: pps.clone(),
+            ..StreamParameters::default()
+        };
+        assert!(params.codec_config_eq(&sps, &pps), "identical resend");
+
+        let changed_sps_nal = [nal_header(7), 0x64, 0x00, 0x28]; // different profile
+        let au2 = annexb(&[&changed_sps_nal, &pps_nal, &[nal_header(5), 0x88]]);
+        let (sps2, pps2) = extract_inband_parameter_sets(&au2).unwrap();
+        assert!(!params.codec_config_eq(&sps2, &pps2), "changed SPS differs");
     }
 
     /// S46: the gate skips below the budget, tears down at it, and any valid

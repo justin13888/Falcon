@@ -104,6 +104,14 @@ at root `Cargo.toml:77`).
   tuning keys; the supervisor treats it like any other error (backoff +
   reconnect). Dropping the timed-out `next()` future is safe — retina's
   stream is poll-based and re-pollable.
+- **In-band parameter extraction.** `extract_inband_parameter_sets`
+  (crate-internal) collects SPS/PPS NALs from an Annex-B access unit in
+  the same framed form `StreamParameters` carries, trimming 4-byte
+  start-code residue so byte comparison against SDP-derived sets is
+  exact; the recorder uses it to detect mid-stream configuration changes
+  ([recording.md](recording.md) parameter rollover). Returns `None`
+  unless both kinds are present — partial sets aren't a comparable
+  configuration.
 - **Invalid-frame gate.** A malformed access unit (`avc_to_annex_b`
   failure: bad NAL length, trailing bytes) is **skipped**, not fatal:
   each skip counts `falcon_ingest_invalid_frames_total{camera}` and

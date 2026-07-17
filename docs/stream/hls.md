@@ -171,4 +171,9 @@ legacy pre-0004 rows whose `init_storage_key` is `NULL`.
 
 ## Current deviations
 
-None.
+- **No `#EXT-X-DISCONTINUITY` on recording switches.** A recording switch
+  (reconnect, or a mid-stream parameter rollover —
+  [recording.md](recording.md)) changes the init segment without an
+  explicit discontinuity tag; live players may glitch at a resolution or
+  profile switch, though recorded correctness is unaffected. Explicit
+  discontinuity emission remains future work (A2).
