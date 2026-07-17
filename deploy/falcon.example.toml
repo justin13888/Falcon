@@ -5,6 +5,7 @@
 bind = "0.0.0.0:3000"
 public_origin = "http://localhost:3000"
 enable_playground = true
+enable_ui = true # ops UI at /ui (docs/server/ops-ui.md)
 
 [observability]
 log_filter = "info,falcon=debug"
@@ -12,6 +13,8 @@ log_json = false
 service_name = "falcon"
 trace_sample_ratio = 1.0
 # otlp_endpoint = "http://otel-collector:4317"
+# Serve /metrics (+ /health/*) from a second, firewall-separable listener:
+# metrics_bind = "127.0.0.1:9464"
 
 [database]
 url = "sqlite:///app/data/falcon.sqlite?mode=rwc"
@@ -24,6 +27,9 @@ root = "/app/data/segments"
 
 [storage]
 fallback_budget = "10s"
+# Readiness degrades (503) below this free space on any filesystem root;
+# recording continues best-effort (docs/api/http.md D5).
+disk_min_free_bytes = 1073741824
 
 [storage.encryption]
 enabled = true
@@ -49,10 +55,17 @@ enabled = false   # Set to true and configure issuer/audience to require OIDC.
 # issuer  = "http://dex:5556/dex"
 # audience = "falcon"
 
+# MQTT publisher for Home Assistant / automation (docs/server/mqtt.md).
+# Absent section = disabled. Compose ships a dev broker: `--profile mqtt`.
+# [mqtt]
+# broker = "mosquitto:1883"
+# topic_prefix = "falcon"
+# ha_discovery = true
+
 # [cameras.front_door]
 # id = "0192f7b8-7c80-7000-8000-000000000001"
 # name = "Front door"
-# url = "rtsp://mediamtx:8554/cam"
+# url = "rtsp://mediamtx:8554/cam"   # or synthetic://test?fps=30 for dev
 # transport = "tcp"
 # segment_duration_seconds = 2.0
 # retention_days = 30

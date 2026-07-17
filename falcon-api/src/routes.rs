@@ -207,6 +207,15 @@ pub struct OpsState {
     pub readiness: Option<ReadinessProbe>,
 }
 
+impl std::fmt::Debug for OpsState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OpsState")
+            .field("metrics", &self.metrics.is_some())
+            .field("readiness", &self.readiness.is_some())
+            .finish()
+    }
+}
+
 /// Router for the split ops bind (`observability.metrics_bind`): `/metrics`,
 /// `/health/live`, `/health/ready` and nothing else. Unauthenticated by
 /// design — the operator scopes the ops port via network policy
