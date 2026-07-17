@@ -120,14 +120,16 @@ legacy pre-0004 rows whose `init_storage_key` is `NULL`.
 
 ## Decisions
 
-- **D1 — LL-HLS is a non-goal for this design generation.** Plain HLS
-  version 6, no partial segments, no `#EXT-X-PART`/preload hints, no
-  blocking playlist reload; ~2×segment-duration latency is accepted at
-  home/SMB scale. The crate doc-comment still advertises "(Phase 5)
-  Low-Latency HLS" (`falcon-stream/src/lib.rs:1-3`) — this document
-  supersedes that claim. Rejected: implementing LL-HLS now (needs a
-  partial-emitting muxer and HTTP blocking semantics on top of the fMP4
-  muxer in [recording.md](recording.md)).
+- **D1 — Plain HLS first; LL-HLS is the planned latency path.** Plain HLS
+  version 6 shipped first — no partial segments, no
+  `#EXT-X-PART`/preload hints, no blocking playlist reload —
+  accepting ~2×segment-duration latency until the low-latency extension
+  lands. LL-HLS (partial segments + `EXT-X-SERVER-CONTROL` + blocking
+  playlist reload on this same assembler, targeting < 2 s glass-to-glass)
+  is tracked as [#2](https://github.com/justin13888/Falcon/issues/2); it
+  needs a partial-emitting muxer ([recording.md](recording.md)) and HTTP
+  long-poll semantics in the playlist handler, which is why it is staged
+  rather than concurrent.
 - **D2 — Event-driven window over polling.** The window advances on
   `SegmentWritten` events (architecture D4) with the DB only for
   bootstrap and fallback; playlist rendering is a lock-free in-memory
@@ -141,6 +143,17 @@ legacy pre-0004 rows whose `init_storage_key` is `NULL`.
   `segments/{sequence}.m4s`, decoupled from storage keys; only the server
   resolves sequence → storage key. Storage layout can change without
   breaking players mid-session.
+- **D5 — HTTP-delivered HLS is the only live transport; WebRTC and LL-DASH
+  rejected.** Live streaming stays on plain HTTP objects so the reverse
+  proxy, TLS, caching, and network-policy story is identical to every other
+  Falcon surface, and every target client (Safari, hls.js, Home Assistant)
+  plays it natively. Rejected: WebRTC/WHEP (sub-second latency, but an
+  ICE/STUN/DTLS-SRTP stack with per-viewer stateful sessions contradicts
+  the single-binary minimal-dependency philosophy and breaks the
+  TLS-terminates-upstream model, [api/http](../api/http.md) A1); LL-DASH
+  (a second manifest format with weaker home-ecosystem client support than
+  LL-HLS on the same assembler). Latency work goes to LL-HLS
+  ([#2](https://github.com/justin13888/Falcon/issues/2), D1).
 
 ## Assumptions
 

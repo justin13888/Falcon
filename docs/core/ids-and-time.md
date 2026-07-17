@@ -108,6 +108,15 @@ with the production clock (`falcon-core/src/clock.rs:59-66`).
   instants for local elapsed-time measurement (`std::time::Instant`) are
   allowed without the trait because they never need mocking across a
   boundary.
+- **D5 — `chrono` is the workspace time library.** `DateTime<Utc>` flows
+  through every timestamp — rows, events, GraphQL scalars — and both
+  `sqlx` and `async-graphql` integrate `chrono` natively (their cargo
+  features are enabled at the workspace root), so no conversion layer
+  exists anywhere. Rejected: `jiff` (a sound library, but migrating
+  touches every timestamp in the workspace and adds hand-written
+  sqlx/GraphQL conversions for zero observed correctness gain — Falcon
+  stores and compares UTC instants only, no civil-time arithmetic;
+  revisit only if a timezone-correctness bug actually bites).
 
 ## Assumptions
 

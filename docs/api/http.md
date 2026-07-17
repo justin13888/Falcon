@@ -147,6 +147,16 @@ into a field error; auth guards attach string `code` extensions instead
   yielding 404. A surveillance server should not advertise the existence
   of disabled surfaces. Rejected: always-mounted handlers returning
   403/503.
+- **D4 — axum, kept deliberately.** The public contract is GraphQL
+  ([graphql.md](graphql.md) D5), which is self-describing via SDL and
+  introspection, so a framework whose differentiator is OpenAPI generation
+  buys nothing here — the non-GraphQL routes are a handful of
+  protocol-mandated endpoints (health, metrics, HLS). axum's tower
+  ecosystem (`tower-http` CORS/trace layers, `async-graphql-axum`) is
+  exactly the middleware Falcon composes. Rejected: Salvo (its OpenAPI
+  guarantees are moot for a GraphQL API; migration would be churn with
+  zero feature gain) and actix-web (its own runtime conventions vs plain
+  tokio/tower).
 
 ## Assumptions
 

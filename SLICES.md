@@ -242,6 +242,106 @@ independent unless *Depends on* says otherwise.
 
 ---
 
+## Phase 5 — Productionization
+
+Phase 5 differs from Phases 1–4 in one mechanical way: it builds *new*
+capability rather than discharging recorded deviations, and each slice
+lands its doc change and code change **in the same PR** (docs/README.md
+governance), so no `V<n>` entries are created or discharged. The **Docs:**
+line lists the owning documents updated by the slice. Very large items are
+GitHub issues, not slices:
+[#1 ONVIF Profile S](https://github.com/justin13888/Falcon/issues/1),
+[#2 LL-HLS](https://github.com/justin13888/Falcon/issues/2),
+[#3 H.265 passthrough](https://github.com/justin13888/Falcon/issues/3),
+[#4 ops-UI PKCE login](https://github.com/justin13888/Falcon/issues/4),
+[#5 fsync/WAL durability](https://github.com/justin13888/Falcon/issues/5).
+
+### S30: Doc-only foundation — philosophy, kept-decisions, layout freeze, issues
+- [ ] **Docs:** new `philosophy.md`; architecture.md D7, D8; api/http.md D4; api/graphql.md D5; stream/hls.md D1 (amended), D5; stream/recording.md D6; core/ids-and-time.md D5; storage/encryption.md D8; storage/interface.md D6; cv/detection.md D6; docs/README.md index + reading order
+- **Files:** `docs/*` (above), `falcon-stream/src/lib.rs` + `falcon-stream/src/hls.rs` (stale LL-HLS comments), this file
+- **Change:** Codify the design tenets (`philosophy.md` T1–T5) and pin every standing technology choice as a decision with its rejected alternatives: axum (not Salvo), SQLite, no-transcode/no-hardware-codecs (permanent), chrono (not jiff), zeroize (not secrecy), ort, GraphQL-only API, LL-HLS as the latency path (not WebRTC/LL-DASH), ONVIF Profile S as the camera boundary (no brand APIs, no firmware), minimal ops UI as the only first-party client. Freeze the storage key scheme as layout v1. File issues #1–#5.
+- **Depends on:** —
+- **Verify:** Docs-only + comments; ownership index updated; every new D-number cited by philosophy.md resolves.
+
+### S31: Explicit `synthetic://` scheme; reject unknown camera URL schemes
+- [ ] **Docs:** configuration.md (`cameras.*.url` scheme table), server/wiring.md (ingest matrix row), stream/ingest.md (synthetic URL params)
+- **Files:** `falcon-core/src/config.rs`, `falcon-server/src/wiring.rs`, `testkit/src/config.rs`
+- **Change:** `validate_camera_config` accepts only `rtsp://` and `synthetic://` (the `http`/`https` acceptance and its false "best-effort MJPEG" doc comment are deleted — no HTTP ingest exists). `synthetic://name?fps=30&keyframe_every=30` parameters are parsed in wiring and replace the hardcoded synthetic cadence. `select_ingest_kind` becomes a three-way dispatch with a defensive `WiringError::UnsupportedCameraScheme`. testkit emits `synthetic://` URLs.
+- **Depends on:** S30
+- **Verify:** figment `Jail` tests: `https://` camera rejected with the pinned message; `synthetic://…?fps=12` round-trips into ingest cadence; wiring dispatch unit tests; smoke test green.
+
+### S32: Split ops bind — `observability.metrics_bind`
+- [ ] **Docs:** configuration.md (new key), api/http.md (route table gains a bind column; `OpsState`), server/wiring.md (second listener)
+- **Files:** `falcon-core/src/config.rs`, `falcon-api/src/routes.rs`, `falcon-server/src/wiring.rs`
+- **Change:** Optional `observability.metrics_bind` (default unset = today's single-bind behavior). When set, wiring binds a second listener serving `ops_router` (`/metrics`, `/health/live`, `/health/ready`) via `spawn_supervised_unit` under the same root token; the main bind keeps `/health/*` (orchestrator probes) but no longer mounts `/metrics`. Enables per-service firewall policy without path filtering.
+- **Depends on:** S30
+- **Verify:** Smoke-test variant with `metrics_bind = 127.0.0.1:0`: `/metrics` 404 on main bind, 200 on ops bind; readiness identical on both.
+
+### S33: Failure hardening — disk watermark, boot quick_check, media-condition classification
+- [ ] **Docs:** api/http.md (readiness `disk` check + readiness-is-an-alert-channel D), db/repositories.md (unconditional boot `quick_check` D), storage/interface.md (`MediaCondition`), core/observability.md (disk gauges), configuration.md (`storage.disk_min_free_bytes`)
+- **Files:** `falcon-storage/src/disk.rs` (new), `falcon-storage/src/error.rs`, `falcon-db/src/pool.rs`, `falcon-api/src/routes.rs`, `falcon-server/src/wiring.rs`, `falcon-core/src/config.rs`
+- **Change:** statvfs sampler (via `rustix`) per filesystem backend root feeding `falcon_storage_disk_available_bytes{root}` / `falcon_storage_disk_used_ratio{root}` gauges; readiness gains a `disk` check failing below `storage.disk_min_free_bytes` (default 1 GiB) while recording continues best-effort. `PRAGMA quick_check` runs unconditionally after connect/migrate; failure aborts startup pointing at the backup runbook. `io::ErrorKind::{StorageFull,ReadOnlyFilesystem}` (+ opendal kinds) classify into a `MediaCondition` surfaced in put-failure metrics labels and readiness detail. Memory-corruption stance is documented (panic=abort + orchestrator restart + Poly1305-authenticated reads + quick_check), no code.
+- **Depends on:** S32
+- **Verify:** ErrorKind-mapping unit tests; corrupted-DB boot test (bit-flip a temp DB → startup fails); watermark→503 integration test with a tempfile root and an absurd threshold; gauges present in `/metrics`.
+
+### S34: Metrics completeness — gauges, HTTP, pool
+- [ ] **Docs:** core/observability.md (catalog), api/http.md (middleware)
+- **Files:** `falcon-stream/src/hls.rs`, `falcon-core/src/event_bus.rs`, `falcon-api/src/routes.rs`, `falcon-db/src/pool.rs`, `falcon-server/src/wiring.rs`
+- **Change:** `falcon_hls_window_segments{camera_id}` gauge; `falcon_event_bus_lagged_events_total` counter + `falcon_event_bus_receivers` gauge; `falcon_http_requests_total{route,status}` + `falcon_http_request_seconds{route}` via a `MatchedPath`-labeled axum middleware (bounded cardinality); `falcon_db_pool_connections{state}` gauge. Per-GraphQL-operation metrics explicitly rejected (unbounded cardinality) in the catalog.
+- **Depends on:** S32
+- **Verify:** Smoke test scrapes `/metrics` and asserts each pinned name appears.
+
+### S35: Crate hygiene — drop anyhow, first CI workflow
+- [ ] **Docs:** core/errors.md (C1 tightened: no `anyhow` anywhere), api/http.md (`ApiError::Internal` type), philosophy.md T5 already pins the ladder
+- **Files:** `falcon-db/src/error.rs` + `repositories/*.rs`, `falcon-api/src/error.rs`, `falcon-cv/Cargo.toml`, `.github/workflows/ci.yml` (new)
+- **Change:** `DbError`/`ApiError` opaque sources become `Box<dyn std::error::Error + Send + Sync>`; `falcon-cv`'s unused `anyhow` dep dropped; `cargo machete` findings cleared. First CI workflow: fmt + clippy + test on stable.
+- **Depends on:** —
+- **Verify:** `cargo test --workspace`; `grep -r anyhow` clean outside `Cargo.lock`; CI green on push.
+
+### S36: Operator runbooks — reverse proxy, backup/restore, failure model
+- [ ] **Docs:** new `operations/reverse-proxy.md`, new `operations/backup-restore.md`, docs/README.md index
+- **Files:** docs only
+- **Change:** Reverse-proxy runbook: exactly two supported proxies — nginx and Traefik — with literal tested configs (TLS termination, `/graphql` WS upgrade, unbuffered live playlists, segment caching, no proxy CORS), `public_origin` rule, network policy for unauthenticated surfaces + the S32 ops bind; Caddy documented as rejected. Backup/restore runbook: SQLite via `VACUUM INTO`, segment store, `FALCON_MASTER_KEY` (loss = footage loss; AAD binding), config; restore order; two-plane consistency; failure-model table (Falcon-handles vs admin-handles: RAID/ECC/TLS/power-loss — no-fsync assumption tracked as #5).
+- **Depends on:** S32, S33 (so the documented behavior exists)
+- **Verify:** Docs-only; proxy configs validated by hand against the compose stack.
+
+### S37: Minimal ops UI
+- [ ] **Docs:** new `server/ops-ui.md` (owns the UI files), api/http.md (route table row), configuration.md (`server.enable_ui`), docs/README.md index
+- **Files:** `falcon-server/src/ui.rs` (new), `falcon-server/ui/{index.html,app.js,style.css,hls.min.js}` (new), `falcon-server/src/wiring.rs`, `falcon-core/src/config.rs`
+- **Change:** Framework-free vanilla-JS page embedded via `include_bytes!` (vendored, SHA-pinned hls.js — LAN/air-gapped friendly), served at `GET /ui` behind `server.enable_ui` (default true). Camera grid (state, last-segment age) + live HLS players, readiness panel, detection-event feed (GraphQL query + WS subscription). Auth v1: works under dev-noauth; under real auth a paste-bearer-token field (sessionStorage → `connection_init`); in-browser PKCE is #4.
+- **Depends on:** S30 (architecture D8), S31 (synthetic demo camera)
+- **Verify:** Integration test: `/ui` 200 with UI enabled, 404 when disabled; manual compose walkthrough with a `synthetic://` camera.
+
+### S38: `falcon-bench` — criterion micro-benches
+- [ ] **Docs:** new `operations/benchmarks.md` (owns `falcon-bench/*` + workflow), docs/README.md index
+- **Files:** `falcon-bench/` (new crate), root `Cargo.toml`
+- **Change:** Micro-benches over the hot paths, reusing testkit fixtures: fMP4 muxer repackaging throughput, XChaCha20 seal/open at 1–8 MB segment sizes, HLS playlist render + window ingest, event-bus fan-out. Baselines recorded per-machine under `falcon-bench/baselines/`.
+- **Depends on:** S35 (dep churn settled first)
+- **Verify:** `cargo bench -p falcon-bench` runs; first baseline JSON committed.
+
+### S39: `falcon-bench` — e2e harness + bench workflow
+- [ ] **Docs:** operations/benchmarks.md (scenario + report-schema pinning)
+- **Files:** `falcon-bench/src/main.rs`, `.github/workflows/bench.yml` (new)
+- **Change:** clap binary that drives the compiled **release falcon binary as a child process** (true RSS/boot path): temp config with N `synthetic://` cameras, fs storage, dev-noauth, metrics_bind. Scenarios: record-throughput (scraped recorder/storage metrics), graphql-search p50/p95/p99 over seeded rows, boot-to-ready (cold/warm) + SIGTERM drain time, resources (peak RSS via `/proc` VmHWM, CPU via utime/stime). JSON report (pinned schema) + human table. Workflow: `workflow_dispatch` + nightly, quick micro-benches + reduced e2e, artifact upload, informational only — real numbers come from on-device runs. CV scenario model-gated like existing CV tests.
+- **Depends on:** S31, S38
+- **Verify:** Local full run (4 cams × 30 fps × 60 s) emits schema-valid JSON; reduced run green in the workflow.
+
+### S40: MQTT publisher
+- [ ] **Docs:** new `server/mqtt.md`, configuration.md (`[mqtt]`), core/observability.md (publisher metrics), docs/README.md index
+- **Files:** `falcon-server/src/mqtt.rs` (new), `falcon-server/src/wiring.rs`, `falcon-core/src/config.rs`, `Cargo.toml` (rumqttc)
+- **Change:** Optional `[mqtt]` section (broker URL, credentials via env-indirection, topic prefix). A supervised task subscribes to the event bus and publishes detections, face matches, camera state, and system health; availability (LWT) topic; reconnect inside the task (like the camera supervisor, broker flaps are expected operation).
+- **Depends on:** S30
+- **Verify:** Integration test against an in-process `rumqttd` broker (dev-dependency — real protocol, no mocks); smoke variant with mqtt enabled.
+
+### S41: Home Assistant MQTT discovery
+- [ ] **Docs:** server/mqtt.md (HA section)
+- **Files:** `falcon-server/src/mqtt.rs`
+- **Change:** Retained HA discovery payloads: `binary_sensor` per camera motion/person, camera-state `sensor`, `camera` entity pointing at the HLS URL via `public_origin`. Golden-file-tested JSON.
+- **Depends on:** S40
+- **Verify:** Golden-file tests for discovery JSON; manual HA-container verification recorded in the doc.
+
+---
+
 ## Coverage table
 
 Every deviation in every doc, mapped to exactly one slice.

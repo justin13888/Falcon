@@ -144,6 +144,18 @@ cameras/{camera_id}/segments/recording-{recording_id}/seg-{sequence:08}.m4s
   cross-component contract (recorder writes it, HLS reverse-engineers it,
   the DB uniques on it, encryption authenticates it), so it is pinned once
   here and referenced everywhere else.
+- **D6 — The key naming scheme above is frozen as layout v1.** It is an
+  on-disk format: keys are baked into `segments.storage_key` rows, are the
+  AEAD associated data ([encryption.md](encryption.md) D3 — an object
+  cannot even be *renamed* to a new scheme without re-encryption), and
+  live in operator backups. Any future layout change therefore ships as a
+  new versioned prefix (`v2/…`) written by new code plus a migration tool
+  that re-encrypts and re-keys old objects — never an in-place rename.
+  The 8-digit `{sequence}` field is sufficient by construction: at the
+  minimum 1 s segment duration a single recording would need ~3.2 years of
+  unbroken connection to overflow, while recordings are bounded by
+  reconnects (one recording per connection attempt,
+  [../stream/recording.md](../stream/recording.md) A2).
 
 ## Assumptions
 

@@ -174,6 +174,25 @@ becomes `pub` in `lib.rs` without a doc owning it.
   retry loop, because camera flaps are expected operation, not bugs.
 - **D6 — `falcon-core` has no I/O dependencies.** Keeps compile times sane
   and prevents dependency cycles; it is the vocabulary crate.
+- **D7 — ONVIF Profile S is the camera-integration boundary.** Cameras are
+  integrated through open protocols only: RTSP URLs today, plus ONVIF
+  Profile S (WS-Discovery, GetStreamUri/profiles, PTZ, pull-point events)
+  tracked as [#1](https://github.com/justin13888/Falcon/issues/1). Falcon
+  never speaks vendor cloud APIs and never manages camera firmware —
+  brand-specific integrations are an unbounded, untestable support matrix,
+  and firmware management is a security liability that belongs to vendor
+  tools. Rejected: per-brand "optimized" API clients, automatic firmware
+  updates.
+- **D8 — Client surface: minimal first-party ops UI; everything else is a
+  GraphQL client.** The binary serves one small operations UI (status,
+  live view, diagnostics — `server/ops-ui.md`, arriving with slice S37)
+  for setup and troubleshooting. Daily-driver experiences are
+  external consumers of the public surfaces: Home Assistant (via MQTT
+  discovery + HLS, slices S40/S41) and any custom UI against GraphQL
+  ([api/graphql.md](api/graphql.md) D5). There are no first-party native
+  apps and no full-featured first-party NVR frontend. Rejected: a bundled
+  SPA frontend (a second product to maintain; the ecosystem integrates
+  better than we can reimplement it).
 
 ## Assumptions
 

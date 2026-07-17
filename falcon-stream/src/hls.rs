@@ -11,10 +11,9 @@
 //! - `GET /streams/{camera_id}/init.m4s` — fMP4 initialization segment
 //! - `GET /streams/{camera_id}/segments/{seq}.m4s` — individual segments
 //!
-//! Low-latency HLS partial segments are NOT implemented in this iteration;
-//! the playlist `EXT-X-VERSION` is 6 and the `EXT-X-TARGETDURATION`
-//! reflects the configured segment length. Adding LL-HLS partials is a
-//! straightforward extension once a real muxer is wired in.
+//! Low-latency HLS partial segments are NOT implemented yet (tracked as
+//! issue #2 — see stream/hls.md D1); the playlist `EXT-X-VERSION` is 6 and
+//! the `EXT-X-TARGETDURATION` reflects the configured segment length.
 
 use std::sync::Arc;
 

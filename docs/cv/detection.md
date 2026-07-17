@@ -139,6 +139,14 @@ and fails with `CvError` (never panics) on a bad model.
   (`config.rs:317`) default to 0.45; the detector filter cuts postprocessing
   cost, the scheduler filter is the configurable policy gate
   ([pipeline.md](pipeline.md)).
+- **D6 — ONNX Runtime (`ort`) as the inference engine.** ONNX is the
+  framework-agnostic interchange format, so users drop in any standard
+  export (YOLO, RetinaFace, ArcFace and successors) without Falcon caring
+  what trained it; `ort` gives CPU-first inference with an optional CUDA
+  execution provider behind one cargo feature and no code changes (A2).
+  Rejected: `tract`/`candle` (pure Rust, but narrower operator coverage and
+  no GPU story matching `ort`); libtorch/TensorFlow bindings (heavyweight
+  C++ runtimes, framework lock-in for models Falcon doesn't train).
 
 ## Assumptions
 

@@ -170,6 +170,19 @@ type (`application/octet-stream`) and is never wired into production.
   `Result`, and an error propagates out of the frame loop (`recorder.rs:141`)
   ending the recording as `Failed`; the supervisor restarts. A gate must
   not silently fail open or closed.
+- **D6 — No transcoding, no hardware video codecs — a permanent non-goal,
+  not a phase.** Falcon records exactly the bitstream the camera produced
+  (D3 covers the in-process remux). Transcoding is the single largest
+  source of 24/7 fragility in NVR software — GPU driver matrices
+  (NVENC/Quick Sync/VAAPI), codec licensing, quality loss, unbounded CPU —
+  and it is unnecessary: multi-bitrate is the camera substream's job, and
+  every target client decodes H.264 natively. Consequences: hardware
+  encode/decode integration is out of scope permanently (the only GPU use
+  is optional CUDA for ONNX inference, [../cv/detection.md](../cv/detection.md)
+  D6/A2), and codec support grows by *passthrough* only — H.265 remux is
+  tracked as [#3](https://github.com/justin13888/Falcon/issues/3).
+  Rejected: transcode-to-proxy-stream pipelines (Frigate-style ffmpeg
+  fan-out) and GPU-accelerated re-encode.
 
 ## Assumptions
 

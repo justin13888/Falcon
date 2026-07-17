@@ -50,7 +50,8 @@ Conventions:
 ## Reading order
 
 Start with [architecture.md](architecture.md) for the system-level picture,
-then [configuration.md](configuration.md) for the config surface everything
+then [philosophy.md](philosophy.md) for the design tenets behind it, then
+[configuration.md](configuration.md) for the config surface everything
 else refers to. After that, documents are self-contained.
 
 ## Ownership index
@@ -61,6 +62,7 @@ Owns line. This table is the authoritative map.
 | Document | Owns |
 |---|---|
 | [architecture.md](architecture.md) | `falcon-core/src/lib.rs`, `falcon-storage/src/lib.rs`, `falcon-db/src/lib.rs`, `falcon-stream/src/lib.rs`, `falcon-cv/src/lib.rs`, `falcon-api/src/lib.rs` (crate layering + public surfaces) |
+| [philosophy.md](philosophy.md) | workspace design tenets + dependency policy (conventions, no source files) |
 | [configuration.md](configuration.md) | `falcon-core/src/config.rs`, `deploy/falcon.example.toml` |
 | [core/ids-and-time.md](core/ids-and-time.md) | `falcon-core/src/ids.rs`, `falcon-core/src/clock.rs` |
 | [core/event-bus.md](core/event-bus.md) | `falcon-core/src/event_bus.rs` |

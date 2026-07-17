@@ -1,6 +1,6 @@
 //! Falcon video streaming: RTSP / synthetic ingest, per-camera supervised
 //! pipeline, fMP4 recorder, retention sweeper, and an HLS server. (Standard
-//! HLS; Low-Latency HLS is a non-goal — see stream/hls.md D1.)
+//! HLS today; LL-HLS is the planned latency path — see stream/hls.md D1.)
 
 pub mod error;
 pub mod frame;

@@ -134,6 +134,14 @@ Composition order in the server is encryption **inside** redundancy
 - **D7 — Env vault is base64, file vault is raw.** Env vars are copy-pasted
   text (base64 survives shells); key files come from `dd`/KMS export (raw
   bytes avoid a decode step and accidental trailing-newline bugs).
+- **D8 — `zeroize` directly, not the `secrecy` crate.** `SecretKey` already
+  provides the two guarantees that matter — zeroize-on-drop (D6) and a
+  redacted `Debug` — as ~30 lines over the `zeroize` primitive. `secrecy`
+  wraps the same primitive in a generic `SecretBox<T>` with an
+  `expose_secret()` ceremony; for a codebase with exactly one secret type
+  consumed in exactly one place (subkey derivation), that adds a dependency
+  and an indirection without adding a guarantee. Revisit if secret types
+  multiply.
 
 ## Assumptions
 

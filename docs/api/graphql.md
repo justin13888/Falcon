@@ -178,6 +178,14 @@ surfaces as a GraphQL field error.
   no DB reads; each holds one bus subscription and filters in-process,
   including the per-camera filter args. Cheap fan-out, and lag isolation
   is delegated to the bus's bounded broadcast semantics.
+- **D5 — GraphQL is the sole public API.** One self-describing contract
+  (SDL + introspection) covers queries, mutations, and real-time
+  subscriptions over a single endpoint; clients from web UIs to Home
+  Assistant integrations script against the same schema. The only non-GraphQL
+  HTTP surfaces are the protocol-mandated ones: health, metrics, and HLS
+  ([http.md](http.md)). Rejected: a parallel REST+OpenAPI surface (two
+  contracts to version and document for zero capability gain) and
+  gRPC (no browser story without a proxy).
 
 ## Assumptions
 
