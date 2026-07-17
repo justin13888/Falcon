@@ -41,6 +41,22 @@ impl Pool {
             .connect_with(opts)
             .await
             .map_err(DbError::Connect)?;
+
+        // Boot-time integrity check, unconditional ([db/repositories] D):
+        // the metadata database stays small (segment bytes live in object
+        // storage; writes arrive at ~0.5 Hz per camera), so `quick_check`
+        // costs milliseconds — and booting on a corrupt database would turn
+        // every later query into an undiagnosable failure. `quick_check(1)`
+        // reports the first problem only; a clean database yields one `ok`
+        // row.
+        let (integrity,): (String,) = sqlx::query_as("PRAGMA quick_check(1)")
+            .fetch_one(&pool)
+            .await
+            .map_err(DbError::Connect)?;
+        if integrity != "ok" {
+            return Err(DbError::IntegrityCheck { detail: integrity });
+        }
+
         info!(
             "connected to sqlite pool ({} max conns)",
             config.max_connections
@@ -99,5 +115,42 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(row.0, 0);
+    }
+
+    /// Boot-time `quick_check` must refuse a corrupt database file with the
+    /// dedicated `IntegrityCheck` error pointing at the backup runbook.
+    #[tokio::test]
+    async fn corrupted_database_fails_boot_integrity_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("falcon.db");
+        let cfg = DatabaseConfig {
+            url: format!("sqlite://{}?mode=rwc", path.display()),
+            max_connections: 1,
+            auto_migrate: true,
+        };
+
+        // Create a healthy, migrated database, then close every connection so
+        // the WAL is checkpointed into the main file.
+        {
+            let pool = Pool::connect(&cfg).await.unwrap();
+            pool.migrate().await.unwrap();
+            pool.inner().close().await;
+        }
+
+        // Flip bytes in the middle of the second page — past the header, so
+        // the file still opens but its checksums/structure no longer verify.
+        let mut bytes = std::fs::read(&path).unwrap();
+        assert!(bytes.len() > 4200, "migrated db spans multiple pages");
+        for b in bytes.get_mut(4100..4200).unwrap() {
+            *b ^= 0xFF;
+        }
+        std::fs::write(&path, &bytes).unwrap();
+
+        let err = Pool::connect(&cfg).await.unwrap_err();
+        assert!(
+            matches!(err, DbError::IntegrityCheck { .. }),
+            "expected IntegrityCheck, got: {err}"
+        );
+        assert!(err.to_string().contains("backup-restore"), "{err}");
     }
 }

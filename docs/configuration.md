@@ -86,6 +86,7 @@ Duration-typed keys: `storage.fallback_budget`, `detection.interval`,
 | `replicas` | `[]` | async replicas; failures logged, never block recording |
 | `fallback_budget` | `10s` | wall-clock budget for the primary→fallback chain |
 | `encryption` | disabled | at-rest encryption, below |
+| `disk_min_free_bytes` | `1073741824` (1 GiB) | readiness watermark for filesystem roots: below this free space, `/health/ready` degrades (503) while recording continues best-effort ([storage/interface](storage/interface.md), [api/http](api/http.md) D5). Ignored with no filesystem backend |
 
 Backend tables are internally tagged with `kind`
 (`falcon-core/src/config.rs:177-197`); `kind()` returns the same strings

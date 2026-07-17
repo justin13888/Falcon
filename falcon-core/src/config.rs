@@ -198,6 +198,11 @@ pub struct StorageConfig {
     /// At-rest encryption settings. Disabled by default; recommended for prod.
     #[validate(nested)]
     pub encryption: EncryptionConfig,
+    /// Readiness watermark for filesystem backends: `/health/ready` degrades
+    /// (503) when any filesystem root has fewer free bytes than this, while
+    /// recording continues best-effort. Ignored when no filesystem backend is
+    /// configured. Default 1 GiB.
+    pub disk_min_free_bytes: u64,
 }
 
 impl Default for StorageConfig {
@@ -210,6 +215,7 @@ impl Default for StorageConfig {
             replicas: Vec::new(),
             fallback_budget: Duration::from_secs(10),
             encryption: EncryptionConfig::default(),
+            disk_min_free_bytes: 1_073_741_824,
         }
     }
 }

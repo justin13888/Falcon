@@ -9,6 +9,13 @@ pub enum DbError {
     #[error("migration failed: {0}")]
     Migrate(#[source] sqlx::migrate::MigrateError),
 
+    #[error(
+        "sqlite integrity check failed: {detail}. The database file is corrupt; \
+         restore it from a backup (docs/operations/backup-restore.md) — the \
+         segment bytes in object storage are unaffected."
+    )]
+    IntegrityCheck { detail: String },
+
     #[error("not found: {entity} {id}")]
     NotFound { entity: &'static str, id: String },
 

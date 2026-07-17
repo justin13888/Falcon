@@ -47,25 +47,32 @@ heart of it — the implementation-selection matrix.
     supervised face-matcher refresh task on a 60s interval
     (`FACE_MATCHER_REFRESH_INTERVAL`, the safety net for out-of-band enrollment
     DB edits) is always started.
-12. GraphQL context/schema, token verifier, release-safety guard,
+12. Disk monitor, only when a filesystem backend is configured: a
+    `DiskMonitor` over every filesystem root
+    ([storage/interface](../storage/interface.md)), sampled at construction
+    and then every 60 s (`DISK_SAMPLE_INTERVAL`) by a supervised
+    `disk-monitor` task (on `spawn_blocking` — a dying disk is when
+    `statvfs` may stall). Its handle feeds the readiness `disk` check.
+13. GraphQL context/schema, token verifier, release-safety guard,
     `ApiState`, router = API merged with the HLS router
     (`wiring.rs`).
-13. Ops listener, only when `observability.metrics_bind` is set: bind it,
+14. Ops listener, only when `observability.metrics_bind` is set: bind it,
     serve `ops_router(OpsState { metrics, readiness })` from a supervised
     task with the same graceful-shutdown token. The metrics handle then goes
     **only** to the ops router — `ApiState.metrics = None`, so `/metrics`
     is absent (404) from the main bind
     ([api/http](../api/http.md) route table).
-14. Bind `server.bind` and serve with graceful shutdown on the root token.
-15. Drain: join supervised tasks with a bounded timeout
+15. Bind `server.bind` and serve with graceful shutdown on the root token.
+16. Drain: join supervised tasks with a bounded timeout
     (`await_with_timeout`, 30s, [core/shutdown](../core/shutdown.md)), then
     drop the observability guard (`wiring.rs`).
 
 Long-running tasks are started with `spawn_supervised` /
 `spawn_supervised_unit` (the signal handler, each camera supervisor, each
 HLS bus-listener, the retention sweeper, the CV scheduler, the
-face-matcher refresh task, and the ops listener when configured) so any
-task exit trips process-wide shutdown ([architecture](../architecture.md) D5,
+face-matcher refresh task, and — when configured — the ops listener and
+the disk monitor) so any task exit trips process-wide shutdown
+([architecture](../architecture.md) D5,
 [core/shutdown](../core/shutdown.md)).
 
 ### Storage stack (`build_storage`, `wiring.rs:288-332`)
@@ -127,6 +134,7 @@ deviation):
 | Retention per-sweep cap | 200 segments (shared across cameras) | `RetentionConfig::new` |
 | Scheduler `max_faces_per_frame` | 8 | `wiring.rs:194` |
 | Face-matcher refresh interval | 60 s | `FACE_MATCHER_REFRESH_INTERVAL`, `wiring.rs` |
+| Disk sample interval | 60 s | `DISK_SAMPLE_INTERVAL`, `wiring.rs` |
 
 The recorder's `target_segment_duration` comes from
 `cameras.*.segment_duration_seconds`; everything else uses

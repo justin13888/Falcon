@@ -1,0 +1,174 @@
+//! Disk-space monitoring for filesystem storage roots.
+//!
+//! A [`DiskMonitor`] samples `statvfs` for every configured filesystem
+//! backend root, publishes the `falcon_storage_disk_available_bytes` /
+//! `falcon_storage_disk_used_ratio` gauges, and answers the readiness
+//! `disk` check against the `storage.disk_min_free_bytes` watermark
+//! ([storage/interface](../../docs/storage/interface.md),
+//! [api/http](../../docs/api/http.md) readiness). Falling below the
+//! watermark degrades readiness — the alert channel — while recording
+//! continues best-effort; the monitor never blocks or fails a write.
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use metrics::gauge;
+use tracing::warn;
+
+/// One root's most recent sample: available bytes, or why sampling failed.
+#[derive(Debug, Clone)]
+enum RootState {
+    Available(u64),
+    Failed(String),
+}
+
+/// Samples free space under each filesystem storage root and holds the latest
+/// result for the readiness probe. Constructed by the composition root only
+/// when at least one filesystem backend is configured; S3/memory backends have
+/// no local medium to watch.
+#[derive(Debug)]
+pub struct DiskMonitor {
+    roots: Vec<PathBuf>,
+    min_free_bytes: u64,
+    state: Mutex<Vec<RootState>>,
+}
+
+impl DiskMonitor {
+    /// Build a monitor over `roots` with the readiness watermark
+    /// `min_free_bytes`, taking an initial sample so the very first readiness
+    /// probe already sees real numbers.
+    #[must_use]
+    pub fn new(roots: Vec<PathBuf>, min_free_bytes: u64) -> Self {
+        let monitor = Self {
+            state: Mutex::new(vec![RootState::Failed("not sampled yet".into()); roots.len()]),
+            roots,
+            min_free_bytes,
+        };
+        monitor.sample();
+        monitor
+    }
+
+    /// Sample every root once, updating the gauges and the stored state.
+    /// Cheap (one `statvfs` per root); scheduled every 60 s by the supervised
+    /// `disk-monitor` task in the composition root.
+    pub fn sample(&self) {
+        let samples: Vec<RootState> = self.roots.iter().map(|root| sample_root(root)).collect();
+        if let Ok(mut state) = self.state.lock() {
+            *state = samples;
+        }
+    }
+
+    /// Readiness check: `Err(detail)` when any root is below the watermark or
+    /// could not be sampled at all.
+    pub fn check(&self) -> Result<(), String> {
+        let state = self
+            .state
+            .lock()
+            .map_err(|_| "disk monitor state poisoned".to_string())?;
+        for (root, sample) in self.roots.iter().zip(state.iter()) {
+            match sample {
+                RootState::Available(bytes) if *bytes < self.min_free_bytes => {
+                    return Err(format!(
+                        "{} has {bytes} bytes free, below the {} watermark \
+                         (storage.disk_min_free_bytes)",
+                        root.display(),
+                        self.min_free_bytes
+                    ));
+                }
+                RootState::Failed(detail) => {
+                    return Err(format!("statvfs {} failed: {detail}", root.display()));
+                }
+                RootState::Available(_) => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+/// `statvfs` one root, publishing its gauges. The root may not exist yet (the
+/// filesystem backend creates directories lazily on first write), so the
+/// nearest existing ancestor is sampled instead — it lives on the same
+/// filesystem the root will be created on.
+fn sample_root(root: &Path) -> RootState {
+    let probe = nearest_existing_ancestor(root);
+    match rustix::fs::statvfs(&probe) {
+        Ok(vfs) => {
+            let available = vfs.f_bavail.saturating_mul(vfs.f_frsize);
+            let total = vfs.f_blocks.saturating_mul(vfs.f_frsize);
+            #[allow(clippy::cast_precision_loss)]
+            let used_ratio = if total == 0 {
+                0.0
+            } else {
+                1.0 - (available as f64 / total as f64)
+            };
+            let label = root.display().to_string();
+            #[allow(clippy::cast_precision_loss)]
+            gauge!("falcon_storage_disk_available_bytes", "root" => label.clone())
+                .set(available as f64);
+            gauge!("falcon_storage_disk_used_ratio", "root" => label).set(used_ratio);
+            RootState::Available(available)
+        }
+        Err(e) => {
+            warn!(root = %root.display(), probe = %probe.display(), error = %e, "statvfs failed");
+            RootState::Failed(e.to_string())
+        }
+    }
+}
+
+/// Walk up from `path` to the first component that exists, falling back to
+/// `/`. Never fails: `/` always exists.
+fn nearest_existing_ancestor(path: &Path) -> PathBuf {
+    let mut current = path;
+    loop {
+        if current.exists() {
+            return current.to_path_buf();
+        }
+        match current.parent() {
+            Some(parent) if parent.as_os_str().is_empty() => return PathBuf::from("."),
+            Some(parent) => current = parent,
+            None => return PathBuf::from("/"),
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zero_watermark_is_always_ready() {
+        let dir = tempfile::tempdir().unwrap();
+        let monitor = DiskMonitor::new(vec![dir.path().to_path_buf()], 0);
+        assert!(monitor.check().is_ok());
+    }
+
+    #[test]
+    fn absurd_watermark_degrades_readiness() {
+        let dir = tempfile::tempdir().unwrap();
+        let monitor = DiskMonitor::new(vec![dir.path().to_path_buf()], u64::MAX);
+        let detail = monitor.check().unwrap_err();
+        assert!(
+            detail.contains("disk_min_free_bytes"),
+            "detail names the config key: {detail}"
+        );
+    }
+
+    #[test]
+    fn missing_root_samples_nearest_existing_ancestor() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("not/created/yet");
+        let monitor = DiskMonitor::new(vec![missing], 0);
+        // The root does not exist, but its ancestor tempdir does — the sample
+        // must succeed against the same filesystem.
+        assert!(monitor.check().is_ok());
+    }
+
+    #[test]
+    fn relative_missing_path_falls_back_to_cwd() {
+        assert_eq!(
+            nearest_existing_ancestor(Path::new("no-such-dir-xyz/sub")),
+            PathBuf::from(".")
+        );
+    }
+}

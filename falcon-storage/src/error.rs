@@ -66,3 +66,116 @@ pub enum BackendError {
     #[error("key vault error: {0}")]
     KeyVault(String),
 }
+
+/// A storage-medium condition worth distinguishing operationally: the disk is
+/// full (ENOSPC) or the filesystem was remounted read-only (EROFS) — the two
+/// degradation modes a failing/full local disk presents. Classified from the
+/// error source chain by [`BackendError::media_condition`]; surfaced as the
+/// `falcon_storage_media_condition_total` counter and in readiness detail
+/// ([storage/interface](../../docs/storage/interface.md)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaCondition {
+    Full,
+    ReadOnly,
+}
+
+impl MediaCondition {
+    /// Stable label value for metrics and logs.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::ReadOnly => "read_only",
+        }
+    }
+}
+
+impl BackendError {
+    /// Classify this error as a [`MediaCondition`], walking the source chain
+    /// so `io::Error`s wrapped by opendal are recognized too. Matches both the
+    /// typed `io::ErrorKind`s and the raw errnos (ENOSPC = 28, EROFS = 30) as
+    /// a belt-and-braces fallback.
+    #[must_use]
+    pub fn media_condition(&self) -> Option<MediaCondition> {
+        let mut current: Option<&(dyn std::error::Error + 'static)> = Some(self);
+        while let Some(err) = current {
+            if let Some(io) = err.downcast_ref::<std::io::Error>() {
+                match io.kind() {
+                    std::io::ErrorKind::StorageFull => return Some(MediaCondition::Full),
+                    std::io::ErrorKind::ReadOnlyFilesystem => {
+                        return Some(MediaCondition::ReadOnly);
+                    }
+                    _ => {}
+                }
+                match io.raw_os_error() {
+                    Some(28) => return Some(MediaCondition::Full),
+                    Some(30) => return Some(MediaCondition::ReadOnly),
+                    _ => {}
+                }
+            }
+            current = err.source();
+        }
+        None
+    }
+}
+
+impl StorageError {
+    /// Classify a backend failure as a [`MediaCondition`]; `None` for
+    /// non-backend errors (not-found, key validation, encryption, …).
+    #[must_use]
+    pub fn media_condition(&self) -> Option<MediaCondition> {
+        match self {
+            Self::Backend { source, .. } => source.media_condition(),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn backend_io(raw_os: i32) -> BackendError {
+        BackendError::Io(std::io::Error::from_raw_os_error(raw_os))
+    }
+
+    #[test]
+    fn enospc_classifies_as_full() {
+        assert_eq!(
+            backend_io(28).media_condition(),
+            Some(MediaCondition::Full)
+        );
+    }
+
+    #[test]
+    fn erofs_classifies_as_read_only() {
+        assert_eq!(
+            backend_io(30).media_condition(),
+            Some(MediaCondition::ReadOnly)
+        );
+    }
+
+    #[test]
+    fn unrelated_errors_do_not_classify() {
+        // EACCES: a permissions problem, not a media condition.
+        assert_eq!(backend_io(13).media_condition(), None);
+        assert_eq!(
+            BackendError::KeyVault("nope".into()).media_condition(),
+            None
+        );
+    }
+
+    #[test]
+    fn classification_walks_the_storage_error_wrapper() {
+        let err = StorageError::Backend {
+            backend: "fs".into(),
+            source: backend_io(28),
+        };
+        assert_eq!(err.media_condition(), Some(MediaCondition::Full));
+        assert_eq!(
+            StorageError::NotFound { key: "k".into() }.media_condition(),
+            None
+        );
+    }
+}

@@ -83,13 +83,16 @@ reads `Authorization`, requires the `Bearer ` prefix
 
 `/health/live` answers process liveness only. `/health/ready` performs
 real dependency checks through the composition-root-provided
-`ReadinessProbe` closure (`readiness_probe(repos, storage)`,
+`ReadinessProbe` closure (`readiness_probe(repos, storage, disk)`,
 `falcon-api/src/routes.rs`): a lightweight database query through the pool
-(the `database` check) and a storage `head` on the sentinel key
+(the `database` check), a storage `head` on the sentinel key
 `_falcon/readiness-probe` (the `storage` check — a missing object still
-proves the backend reachable; only an error is a failure). The probe
-returns a `ReadinessReport` mapping each check name to `Ok` or
-`Failed(detail)`.
+proves the backend reachable; only an error is a failure), and — when the
+composition root wires a `DiskMonitor`
+([../storage/interface.md](../storage/interface.md)) — the free-space
+watermark (the `disk` check, failing below
+`storage.disk_min_free_bytes`). The probe returns a `ReadinessReport`
+mapping each check name to `Ok` or `Failed(detail)`.
 
 The handler renders it as JSON: all healthy → **200**
 `{"status":"ready","checks":{"database":"ok","storage":"ok"}}`; any check
@@ -172,6 +175,15 @@ into a field error; auth guards attach string `code` extensions instead
   guarantees are moot for a GraphQL API; migration would be churn with
   zero feature gain) and actix-web (its own runtime conventions vs plain
   tokio/tower).
+- **D5 — Readiness is the alert channel, not a kill switch.** A failing
+  `disk` (or `storage`) check degrades `/health/ready` to 503 so monitors
+  and orchestrators see the condition, while recording continues
+  best-effort — a surveillance server must keep capturing whatever it still
+  can rather than stop because a watermark tripped. Consequence for
+  operators: do **not** configure the orchestrator to kill the process on
+  readiness failure alone; liveness (`/health/live`) is the restart signal.
+  Rejected: failing writes proactively below the watermark (turns a
+  warning threshold into an outage).
 
 ## Assumptions
 

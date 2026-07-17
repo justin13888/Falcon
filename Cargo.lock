@@ -1488,6 +1488,7 @@ dependencies = [
  "parking_lot",
  "proptest",
  "rand 0.8.5",
+ "rustix",
  "serde",
  "sha2",
  "tempfile",

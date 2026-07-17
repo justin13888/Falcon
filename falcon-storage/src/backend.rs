@@ -130,6 +130,29 @@ impl OpendalStorage {
             source: BackendError::OpenDal(err),
         }
     }
+
+    /// `map_err` for the write path, additionally classifying ENOSPC/EROFS
+    /// into `falcon_storage_media_condition_total{backend, condition}` with a
+    /// loud log line. Every storage composition (encrypted, redundant, bare)
+    /// bottoms out in this backend's `put`, so classification lives in exactly
+    /// one place ([storage/interface](../../docs/storage/interface.md)).
+    fn map_put_err(&self, err: opendal::Error) -> StorageError {
+        let mapped = self.map_err(err);
+        if let Some(condition) = mapped.media_condition() {
+            tracing::warn!(
+                backend = %self.name,
+                condition = condition.as_str(),
+                "storage medium condition on write"
+            );
+            metrics::counter!(
+                "falcon_storage_media_condition_total",
+                "backend" => self.name.clone(),
+                "condition" => condition.as_str()
+            )
+            .increment(1);
+        }
+        mapped
+    }
 }
 
 impl std::fmt::Debug for OpendalStorage {
@@ -158,9 +181,9 @@ impl Storage for OpendalStorage {
             .writer_with(key.as_str())
             .content_type(content_type.as_str())
             .await
-            .map_err(|e| self.map_err(e))?;
-        writer.write(body).await.map_err(|e| self.map_err(e))?;
-        writer.close().await.map_err(|e| self.map_err(e))?;
+            .map_err(|e| self.map_put_err(e))?;
+        writer.write(body).await.map_err(|e| self.map_put_err(e))?;
+        writer.close().await.map_err(|e| self.map_put_err(e))?;
         Ok(())
     }
 

@@ -15,7 +15,7 @@ use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use falcon_core::MetricsHandle;
 use falcon_db::Repositories;
-use falcon_storage::{Storage, StorageKey};
+use falcon_storage::{DiskMonitor, Storage, StorageKey};
 use tower_http::cors::CorsLayer;
 use tracing::warn;
 use url::Url;
@@ -67,14 +67,23 @@ pub type ReadinessProbe =
     Arc<dyn Fn() -> Pin<Box<dyn Future<Output = ReadinessReport> + Send>> + Send + Sync>;
 
 /// Build the readiness probe from the runtime dependency handles. The probe
-/// runs a lightweight database query through the pool (`database` check) and a
-/// storage `head` on a sentinel key (`storage` check). A missing sentinel
-/// object still proves the backend is reachable — only an error is a failure.
+/// runs a lightweight database query through the pool (`database` check), a
+/// storage `head` on a sentinel key (`storage` check — a missing sentinel
+/// object still proves the backend is reachable; only an error is a failure),
+/// and, when a [`DiskMonitor`] is wired, its free-space watermark (`disk`
+/// check). Readiness is the alert channel, not a kill switch: a failing
+/// `disk` check degrades `/health/ready` while recording continues
+/// best-effort ([api/http] D5).
 #[must_use]
-pub fn readiness_probe(repos: Repositories, storage: Arc<dyn Storage>) -> ReadinessProbe {
+pub fn readiness_probe(
+    repos: Repositories,
+    storage: Arc<dyn Storage>,
+    disk: Option<Arc<DiskMonitor>>,
+) -> ReadinessProbe {
     Arc::new(move || {
         let repos = repos.clone();
         let storage = storage.clone();
+        let disk = disk.clone();
         Box::pin(async move {
             let mut checks = BTreeMap::new();
 
@@ -92,6 +101,14 @@ pub fn readiness_probe(repos: Repositories, storage: Arc<dyn Storage>) -> Readin
                 Err(e) => CheckStatus::Failed(e.to_string()),
             };
             checks.insert("storage".to_string(), storage_status);
+
+            if let Some(monitor) = disk.as_ref() {
+                let disk_status = match monitor.check() {
+                    Ok(()) => CheckStatus::Ok,
+                    Err(detail) => CheckStatus::Failed(detail),
+                };
+                checks.insert("disk".to_string(), disk_status);
+            }
 
             ReadinessReport { checks }
         })

@@ -73,8 +73,11 @@ implementation names, `label` is a COCO class, `result` is the enum below.
 
 | Metric | Type | Labels | Emitted from |
 |---|---|---|---|
-| `falcon_storage_put_total` | counter | `backend`, `result` ∈ {`ok`, `err`, `fallback_ok`, `replica_ok`, `replica_err`} | `falcon-storage/src/redundant.rs:113`, `:121`, `:148`, `:162`, `:284`, `:290` |
-| `falcon_storage_put_seconds` | histogram | `backend` | `falcon-storage/src/redundant.rs:115`, `:150`, `:286` |
+| `falcon_storage_put_total` | counter | `backend`, `result` ∈ {`ok`, `err`, `fallback_ok`, `replica_ok`, `replica_err`} | `falcon-storage/src/redundant.rs` |
+| `falcon_storage_put_seconds` | histogram | `backend` | `falcon-storage/src/redundant.rs` |
+| `falcon_storage_media_condition_total` | counter | `backend`, `condition` ∈ {`full`, `read_only`} | `falcon-storage/src/backend.rs` (`map_put_err` — ENOSPC/EROFS classified on the write path, [storage/interface](../storage/interface.md)) |
+| `falcon_storage_disk_available_bytes` | gauge | `root` | `falcon-storage/src/disk.rs` (`sample_root`) |
+| `falcon_storage_disk_used_ratio` | gauge | `root` | `falcon-storage/src/disk.rs` (`sample_root`) |
 | `falcon_recorder_frames_recorded_total` | counter | `camera` | `falcon-stream/src/recorder.rs:146` |
 | `falcon_recorder_frames_skipped_total` | counter | `camera` | `falcon-stream/src/recorder.rs:142` |
 | `falcon_recorder_segment_upload_seconds` | histogram | `muxer` | `falcon-stream/src/recorder.rs:222` |
@@ -92,14 +95,18 @@ Notes on `result` semantics for `falcon_storage_put_total`: `err` is used
 for both a failed primary attempt and a failed synchronous fallback attempt
 (distinguished by the `backend` label); `fallback_ok` marks a success on a
 fallback; `replica_ok`/`replica_err` come from the async replica fan-out.
-Known measurement bug: `falcon_storage_put_seconds` on the fallback path
-records elapsed time since the start of the *whole* put (including the
-failed primary attempt), not the fallback's own latency — that bug and its
-fix are owned by [storage/redundancy](../storage/redundancy.md), referenced
-here only so catalog readers don't trust fallback latencies.
+Every `falcon_storage_put_seconds` sample measures a single backend
+attempt's own latency (a fresh `Instant` per attempt,
+[storage/redundancy](../storage/redundancy.md)).
 
-No `gauge!` is emitted anywhere in the workspace today, and `falcon-api`
-and `falcon-db` emit no metrics.
+Media conditions get their own counter
+(`falcon_storage_media_condition_total`) rather than an `error_kind` label
+on `falcon_storage_put_total`: adding a label to only the failure series of
+an existing metric family would give the family inconsistent label sets — a
+Prometheus anti-pattern.
+
+The disk gauges are the workspace's first `gauge!`s; `falcon-api` and
+`falcon-db` still emit no metrics.
 
 ## Decisions
 

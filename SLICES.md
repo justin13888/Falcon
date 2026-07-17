@@ -278,7 +278,7 @@ GitHub issues, not slices:
 - **Verify:** Smoke-test variant with `metrics_bind = 127.0.0.1:0`: `/metrics` 404 on main bind, 200 on ops bind; readiness identical on both.
 
 ### S33: Failure hardening — disk watermark, boot quick_check, media-condition classification
-- [ ] **Docs:** api/http.md (readiness `disk` check + readiness-is-an-alert-channel D), db/repositories.md (unconditional boot `quick_check` D), storage/interface.md (`MediaCondition`), core/observability.md (disk gauges), configuration.md (`storage.disk_min_free_bytes`)
+- [x] **Docs:** api/http.md (readiness `disk` check + readiness-is-an-alert-channel D), db/repositories.md (unconditional boot `quick_check` D), storage/interface.md (`MediaCondition`), core/observability.md (disk gauges), configuration.md (`storage.disk_min_free_bytes`)
 - **Files:** `falcon-storage/src/disk.rs` (new), `falcon-storage/src/error.rs`, `falcon-db/src/pool.rs`, `falcon-api/src/routes.rs`, `falcon-server/src/wiring.rs`, `falcon-core/src/config.rs`
 - **Change:** statvfs sampler (via `rustix`) per filesystem backend root feeding `falcon_storage_disk_available_bytes{root}` / `falcon_storage_disk_used_ratio{root}` gauges; readiness gains a `disk` check failing below `storage.disk_min_free_bytes` (default 1 GiB) while recording continues best-effort. `PRAGMA quick_check` runs unconditionally after connect/migrate; failure aborts startup pointing at the backup runbook. `io::ErrorKind::{StorageFull,ReadOnlyFilesystem}` (+ opendal kinds) classify into a `MediaCondition` surfaced in put-failure metrics labels and readiness detail. Memory-corruption stance is documented (panic=abort + orchestrator restart + Poly1305-authenticated reads + quick_check), no code.
 - **Depends on:** S32

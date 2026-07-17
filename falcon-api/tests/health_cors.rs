@@ -11,7 +11,7 @@ use falcon_api::{
     ApiState, GraphQLContext, ReadinessProbe, api_router, build_schema, cors_layer, readiness_probe,
 };
 use falcon_db::Repositories;
-use falcon_storage::{MockStorage, OpendalStorage, Storage, StorageError};
+use falcon_storage::{DiskMonitor, MockStorage, OpendalStorage, Storage, StorageError};
 use falcon_stream::HlsRegistry;
 use testkit::TestInfra;
 use url::Url;
@@ -59,7 +59,7 @@ async fn serve(router: Router) -> String {
 async fn ready_returns_200_with_live_deps() {
     let storage: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
     let (state, repos) = make_state(None).await;
-    let probe = readiness_probe(repos, storage);
+    let probe = readiness_probe(repos, storage, None);
     let state = ApiState {
         readiness: Some(probe),
         ..state
@@ -72,6 +72,34 @@ async fn ready_returns_200_with_live_deps() {
     assert_eq!(body["status"], "ready");
     assert_eq!(body["checks"]["database"], "ok");
     assert_eq!(body["checks"]["storage"], "ok");
+}
+
+/// The `disk` readiness check degrades `/health/ready` when a filesystem root
+/// falls below the `storage.disk_min_free_bytes` watermark ([api/http] D5:
+/// readiness is the alert channel; recording continues best-effort).
+#[tokio::test]
+async fn ready_returns_503_below_disk_watermark() {
+    let storage: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
+    let (state, repos) = make_state(None).await;
+    // A watermark no real filesystem can satisfy forces the disk check to fail
+    // while database and storage stay healthy.
+    let tmp = tempfile::tempdir().unwrap();
+    let monitor = Arc::new(DiskMonitor::new(vec![tmp.path().to_path_buf()], u64::MAX));
+    let probe = readiness_probe(repos, storage, Some(monitor));
+    let state = ApiState {
+        readiness: Some(probe),
+        ..state
+    };
+    let base = serve(api_router(state)).await;
+
+    let resp = reqwest::get(format!("{base}/health/ready")).await.unwrap();
+    assert_eq!(resp.status().as_u16(), 503);
+    let body: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(body["status"], "degraded");
+    assert_eq!(body["checks"]["database"], "ok");
+    assert_eq!(body["checks"]["storage"], "ok");
+    let disk = body["checks"]["disk"].as_str().unwrap();
+    assert!(disk.contains("disk_min_free_bytes"), "{disk}");
 }
 
 #[tokio::test]
@@ -87,7 +115,7 @@ async fn ready_returns_503_when_storage_unavailable() {
     });
     let storage: Arc<dyn Storage> = Arc::new(mock);
     let (state, repos) = make_state(None).await;
-    let probe = readiness_probe(repos, storage);
+    let probe = readiness_probe(repos, storage, None);
     let state = ApiState {
         readiness: Some(probe),
         ..state

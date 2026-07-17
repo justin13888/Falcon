@@ -69,7 +69,7 @@ Owns line. This table is the authoritative map.
 | [core/observability.md](core/observability.md) | `falcon-core/src/observability.rs` + the workspace metrics catalog |
 | [core/shutdown.md](core/shutdown.md) | `falcon-core/src/shutdown.rs` |
 | [core/errors.md](core/errors.md) | `falcon-core/src/error.rs` + workspace error-taxonomy conventions |
-| [storage/interface.md](storage/interface.md) | `falcon-storage/src/storage.rs`, `falcon-storage/src/error.rs` |
+| [storage/interface.md](storage/interface.md) | `falcon-storage/src/storage.rs`, `falcon-storage/src/error.rs`, `falcon-storage/src/disk.rs` |
 | [storage/backends.md](storage/backends.md) | `falcon-storage/src/backend.rs` |
 | [storage/redundancy.md](storage/redundancy.md) | `falcon-storage/src/redundant.rs` |
 | [storage/encryption.md](storage/encryption.md) | `falcon-storage/src/encryption.rs`, `falcon-storage/src/key_vault.rs`, `falcon-storage/src/encrypted.rs` |

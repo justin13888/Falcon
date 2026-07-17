@@ -10,8 +10,8 @@ use falcon_api::{
 };
 use falcon_core::{
     BroadcastEventBus, CameraConfig, DetectionConfig, EventBus, FaceConfig, FalconConfig,
-    GracefulShutdown, MetricsHandle, ObservabilityGuard, ServerConfig, WallClock,
-    await_with_timeout, spawn_supervised, spawn_supervised_unit,
+    GracefulShutdown, MetricsHandle, ObservabilityGuard, ServerConfig, StorageBackendConfig,
+    WallClock, await_with_timeout, spawn_supervised, spawn_supervised_unit,
 };
 use falcon_cv::{
     ArcFaceConfig, CosineFaceMatcher, CvError, DetectionScheduler, FaceDetector, FaceEmbedder,
@@ -21,8 +21,8 @@ use falcon_cv::{
 };
 use falcon_db::{DbError, Pool, Repositories};
 use falcon_storage::{
-    ChaCha20Encryption, EncryptedStorage, OpendalStorage, RedundantStorage, Storage, StorageError,
-    build_key_vault,
+    ChaCha20Encryption, DiskMonitor, EncryptedStorage, OpendalStorage, RedundantStorage, Storage,
+    StorageError, build_key_vault,
 };
 use falcon_stream::{
     AlwaysRecord, CameraIngest, CameraRetention, CameraSupervisor, HlsAssembler, HlsRegistry,
@@ -99,6 +99,12 @@ const MOTION_GATE_DELTA_BYTES: u32 = 512;
 /// mutation-triggered refresh keeps the common enroll/delete path fresh within
 /// milliseconds; this bound caps staleness for everything else.
 const FACE_MATCHER_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Interval between disk free-space samples for the `disk-monitor` task
+/// ([storage/interface] disk monitoring). Frequent enough to catch a filling
+/// disk well before the retention sweep cadence matters; cheap (one statvfs
+/// per filesystem root).
+const DISK_SAMPLE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Select a camera's motion gate from its `cameras.*.motion_gating` flag
 /// ([stream/recording](../../docs/stream/recording.md) Design,
@@ -591,12 +597,47 @@ pub(crate) async fn run_server(
             }
         });
 
+    // Disk monitor over every filesystem backend root ([storage/interface]):
+    // publishes the disk gauges and feeds the readiness `disk` check against
+    // `storage.disk_min_free_bytes`. Only built when a filesystem backend
+    // exists — S3/memory have no local medium to watch.
+    let fs_roots: Vec<std::path::PathBuf> = std::iter::once(&config.storage.primary)
+        .chain(config.storage.fallbacks.iter())
+        .chain(config.storage.replicas.iter())
+        .filter_map(|backend| match backend {
+            StorageBackendConfig::Filesystem { root } => Some(root.clone()),
+            _ => None,
+        })
+        .collect();
+    let disk_monitor = (!fs_roots.is_empty())
+        .then(|| Arc::new(DiskMonitor::new(fs_roots, config.storage.disk_min_free_bytes)));
+    let disk_handle = disk_monitor.clone().map(|monitor| {
+        let cancel = shutdown.child_token();
+        spawn_supervised_unit("disk-monitor", shutdown.clone(), async move {
+            let mut interval = tokio::time::interval(DISK_SAMPLE_INTERVAL);
+            // Skip the immediate first tick: construction already sampled.
+            interval.tick().await;
+            loop {
+                tokio::select! {
+                    () = cancel.cancelled() => break,
+                    _ = interval.tick() => {
+                        // statvfs is a blocking syscall, and a dying disk is
+                        // exactly when it may stall — keep it off the async
+                        // workers.
+                        let monitor = monitor.clone();
+                        let _ = tokio::task::spawn_blocking(move || monitor.sample()).await;
+                    }
+                }
+            }
+        })
+    });
+
     // GraphQL + HLS + health + metrics router.
     let public_origin = resolve_public_origin(&config.server)?;
     // Readiness probe over the live dependency handles (pool via the
-    // repositories, object storage). Built before `repos` is moved into the
-    // GraphQL context ([api/http] readiness Design).
-    let readiness = readiness_probe(repos.clone(), storage.clone());
+    // repositories, object storage, disk watermark). Built before `repos` is
+    // moved into the GraphQL context ([api/http] readiness Design).
+    let readiness = readiness_probe(repos.clone(), storage.clone(), disk_monitor);
     let gctx = falcon_api::GraphQLContext {
         repositories: repos,
         event_bus: event_bus.clone(),
@@ -699,6 +740,9 @@ pub(crate) async fn run_server(
     handles.push(refresh_handle);
     if let Some(ops_handle) = ops_handle {
         handles.push(ops_handle);
+    }
+    if let Some(disk_handle) = disk_handle {
+        handles.push(disk_handle);
     }
     let pending = await_with_timeout(handles, std::time::Duration::from_secs(30)).await;
     if pending > 0 {

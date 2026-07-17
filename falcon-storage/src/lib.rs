@@ -3,6 +3,7 @@
 //! fallbacks plus best-effort async replicas, and AEAD segment encryption.
 
 pub mod backend;
+pub mod disk;
 pub mod encrypted;
 pub mod encryption;
 pub mod error;
@@ -11,9 +12,10 @@ pub mod redundant;
 pub mod storage;
 
 pub use backend::OpendalStorage;
+pub use disk::DiskMonitor;
 pub use encrypted::EncryptedStorage;
 pub use encryption::{ChaCha20Encryption, SegmentEncryption};
-pub use error::{BackendError, EncryptionError, StorageError};
+pub use error::{BackendError, EncryptionError, MediaCondition, StorageError};
 pub use key_vault::{EnvKeyVault, FileKeyVault, KeyVault, SecretKey, build as build_key_vault};
 pub use redundant::RedundantStorage;
 pub use storage::{ContentType, ObjectMetadata, Storage, StorageKey};

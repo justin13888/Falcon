@@ -28,6 +28,14 @@ composition root as one value.
 | `max_connections` | `DatabaseConfig::max_connections`, default **16** (`falcon-core/src/config.rs:283`) |
 | `acquire_timeout` | 10 s (`pool.rs:40`) |
 
+`Pool::connect` finishes with an **unconditional boot-time integrity
+check**: `PRAGMA quick_check(1)` must return the single row `ok`, else
+connect fails with `DbError::IntegrityCheck { detail }` and startup aborts
+(D — below). There is deliberately no config flag: the metadata database
+stays small (segment bytes live in object storage; writes arrive at
+~0.5 Hz per camera, [../architecture.md](../architecture.md) D3), so the
+check costs milliseconds, and an escape hatch would be an unnecessary knob.
+
 `Pool::migrate` runs migrations **embedded at compile time** via
 `sqlx::migrate!("./migrations")` (`pool.rs:53-60`) — the binary carries its
 schema; no migration files ship alongside it.
@@ -44,6 +52,7 @@ by stripping query params (`pool.rs:82-86`).
 |---|---|
 | `Connect(sqlx::Error)` | Pool open failed. |
 | `Migrate(MigrateError)` | Migration run failed. |
+| `IntegrityCheck { detail }` | Boot-time `quick_check` found corruption; the message points at the backup-restore runbook and notes that object-storage bytes are unaffected. |
 | `NotFound { entity, id }` | A mutation matched zero rows. |
 | `Conflict { entity, key }` | Unique-constraint violation. |
 | `InvalidRow { entity, source }` | Row decoded from SQLite is malformed (bad UUID, unknown enum string, bad embedding blob, bad JSON). |
@@ -189,6 +198,14 @@ the same struct from mocks.
   the hot insert path infallible on range.
 - **D7 — `updated_at` is server-side.** Stamped by the repo at execution
   time, so it means "row last touched" and cannot drift with caller clocks.
+- **D8 — Unconditional `quick_check` at connect.** Booting on a corrupt
+  SQLite file turns every later query into an undiagnosable failure;
+  failing at connect with a message that names the backup-restore runbook
+  is strictly better. Unconditional because the check is milliseconds at
+  this database's size (see Design) and a disable flag would be a knob
+  without a justified divergence ([../philosophy.md](../philosophy.md) T4).
+  `quick_check` over `integrity_check`: skips index-order verification for
+  speed; boot needs "is this file sane", not a full audit.
 
 ## Assumptions
 

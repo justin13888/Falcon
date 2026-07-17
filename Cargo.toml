@@ -90,6 +90,9 @@ rand_chacha = "0.3"
 zeroize = { version = "1", features = ["derive"] }
 base64 = "0.22"
 hex = "0.4"
+# statvfs for the disk-space monitor: safe syscall wrapper (no unsafe glue,
+# `unsafe_code = "forbid"` workspace-wide rules out raw libc).
+rustix = { version = "1", features = ["fs"] }
 
 # Config / CLI
 figment = { version = "0.10", features = ["toml", "env"] }

@@ -1,6 +1,6 @@
 # Storage interface
 
-**Owns:** `falcon-storage/src/storage.rs`, `falcon-storage/src/error.rs`
+**Owns:** `falcon-storage/src/storage.rs`, `falcon-storage/src/error.rs`, `falcon-storage/src/disk.rs`
 **Related:** [backends.md](backends.md), [redundancy.md](redundancy.md), [encryption.md](encryption.md), [../db/schema.md](../db/schema.md) (the `segments.storage_key` column joins to this namespace), [../stream/recording.md](../stream/recording.md) (the producer of keys), [../stream/hls.md](../stream/hls.md) and [../stream/retention.md](../stream/retention.md) (consumers).
 
 ## Purpose
@@ -122,6 +122,42 @@ cameras/{camera_id}/segments/recording-{recording_id}/seg-{sequence:08}.m4s
 
 `BackendError` (`error.rs:60-68`): `Io(std::io::Error)`,
 `OpenDal(opendal::Error)`, `KeyVault(String)`.
+
+### Media conditions (ENOSPC / EROFS)
+
+`MediaCondition::{Full, ReadOnly}` (`error.rs`) names the two degradation
+modes a full or failing local disk presents. `BackendError::media_condition`
+(and the `StorageError` delegator) classifies by walking the error source
+chain for an `io::Error` whose kind is `StorageFull`/`ReadOnlyFilesystem`
+(raw errnos 28/30 as fallback) — so `io::Error`s wrapped by opendal are
+recognized too. The write path classifies in exactly one place —
+`OpendalStorage::map_put_err` ([backends.md](backends.md)); every storage
+composition bottoms out there — emitting
+`falcon_storage_media_condition_total{backend, condition ∈ {full,
+read_only}}` plus a `warn!`. Stable label values come from
+`MediaCondition::as_str`. Behavior on such an error is unchanged (the
+supervisor's retry/backoff applies); the counter and readiness (below) are
+the operator signal.
+
+### Disk monitoring (`disk.rs`)
+
+`DiskMonitor` samples `statvfs` (via `rustix` — safe syscall wrapper; the
+workspace forbids `unsafe`) for every configured **filesystem** backend
+root; S3/memory backends have no local medium to watch. Construction takes
+an initial sample; the composition root re-samples every 60 s from the
+supervised `disk-monitor` task, on `spawn_blocking` because a dying disk is
+exactly when `statvfs` may stall ([../server/wiring.md](../server/wiring.md)).
+A root that does not exist yet (backends create directories lazily) is
+sampled at its nearest existing ancestor — the same filesystem it will be
+created on.
+
+Each sample publishes `falcon_storage_disk_available_bytes{root}` and
+`falcon_storage_disk_used_ratio{root}`
+([../core/observability.md](../core/observability.md)). `check()` answers
+the readiness `disk` check ([../api/http.md](../api/http.md)): `Err` when
+any root is below `storage.disk_min_free_bytes`
+([../configuration.md](../configuration.md), default 1 GiB) or could not be
+sampled.
 
 ## Decisions
 
