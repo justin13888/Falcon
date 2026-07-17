@@ -257,14 +257,14 @@ GitHub issues, not slices:
 [#5 fsync/WAL durability](https://github.com/justin13888/Falcon/issues/5).
 
 ### S30: Doc-only foundation — philosophy, kept-decisions, layout freeze, issues
-- [ ] **Docs:** new `philosophy.md`; architecture.md D7, D8; api/http.md D4; api/graphql.md D5; stream/hls.md D1 (amended), D5; stream/recording.md D6; core/ids-and-time.md D5; storage/encryption.md D8; storage/interface.md D6; cv/detection.md D6; docs/README.md index + reading order
+- [x] **Docs:** new `philosophy.md`; architecture.md D7, D8; api/http.md D4; api/graphql.md D5; stream/hls.md D1 (amended), D5; stream/recording.md D6; core/ids-and-time.md D5; storage/encryption.md D8; storage/interface.md D6; cv/detection.md D6; docs/README.md index + reading order
 - **Files:** `docs/*` (above), `falcon-stream/src/lib.rs` + `falcon-stream/src/hls.rs` (stale LL-HLS comments), this file
 - **Change:** Codify the design tenets (`philosophy.md` T1–T5) and pin every standing technology choice as a decision with its rejected alternatives: axum (not Salvo), SQLite, no-transcode/no-hardware-codecs (permanent), chrono (not jiff), zeroize (not secrecy), ort, GraphQL-only API, LL-HLS as the latency path (not WebRTC/LL-DASH), ONVIF Profile S as the camera boundary (no brand APIs, no firmware), minimal ops UI as the only first-party client. Freeze the storage key scheme as layout v1. File issues #1–#5.
 - **Depends on:** —
 - **Verify:** Docs-only + comments; ownership index updated; every new D-number cited by philosophy.md resolves.
 
 ### S31: Explicit `synthetic://` scheme; reject unknown camera URL schemes
-- [ ] **Docs:** configuration.md (`cameras.*.url` scheme table), server/wiring.md (ingest matrix row), stream/ingest.md (synthetic URL params)
+- [x] **Docs:** configuration.md (`cameras.*.url` scheme table), server/wiring.md (ingest matrix row), stream/ingest.md (synthetic URL params)
 - **Files:** `falcon-core/src/config.rs`, `falcon-server/src/wiring.rs`, `testkit/src/config.rs`
 - **Change:** `validate_camera_config` accepts only `rtsp://` and `synthetic://` (the `http`/`https` acceptance and its false "best-effort MJPEG" doc comment are deleted — no HTTP ingest exists). `synthetic://name?fps=30&keyframe_every=30` parameters are parsed in wiring and replace the hardcoded synthetic cadence. `select_ingest_kind` becomes a three-way dispatch with a defensive `WiringError::UnsupportedCameraScheme`. testkit emits `synthetic://` URLs.
 - **Depends on:** S30

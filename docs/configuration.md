@@ -169,7 +169,7 @@ label, the embedded `id` is the UUID used in the database
 |---|---|---|---|
 | `id` | required | UUID | the `CameraId` |
 | `name` | required | length ≥ 1 | display name |
-| `url` | required | scheme ∈ {rtsp, http, https} | frame source; HTTP is best-effort MJPEG |
+| `url` | required | scheme ∈ {rtsp, synthetic} | frame source: `rtsp://` = production RTSP ingest; `synthetic://` = built-in test-pattern ingest (dev/test/bench) |
 | `username` | unset | requires `password_env` | camera credentials |
 | `password_env` | unset | — | env var holding the password |
 | `transport` | `tcp` | `tcp` \| `udp` | preferred RTP transport (`falcon-core/src/config.rs:437-443`) |
@@ -180,13 +180,28 @@ label, the embedded `id` is the UUID used in the database
 | `face_enabled` | required | — | run face recognition on this camera |
 
 Cross-field rules live in `validate_camera_config`
-(`falcon-core/src/config.rs:422-435`). Per-camera validation errors carry the
+(`falcon-core/src/config.rs`). Per-camera validation errors carry the
 offending camera key in an owned error message under the static `cameras`
 field — no `Box::leak` of a fabricated `&'static str`. `url`, `username`,
 `password_env`, and `transport` are consumed by `RetinaCameraIngest` on the
 `rtsp://` ingest path ([stream/ingest](stream/ingest.md)): the URL and
 transport drive the retina session, and the password is read at `start` from
 the env var named by `password_env`.
+
+Rejected schemes fail load with the pinned message
+`camera.url scheme must be rtsp or synthetic`. There is deliberately no
+`http`/`https` acceptance: no HTTP/MJPEG ingest exists, and accepting the
+scheme used to silently select the synthetic test-pattern ingest — a
+surveillance camera that "records" a test card is worse than a startup
+error.
+
+**`synthetic://` query parameters** (validated at load, in the
+`deny_unknown_fields` spirit — unknown or out-of-range parameters are load
+errors): `fps` ∈ [1, 240] overrides the frame interval to `1/fps`;
+`keyframe_every` ∈ [1, 3600] overrides the keyframe cadence. Without
+parameters the cadence is one keyframe per target segment duration
+([server/wiring](server/wiring.md) pinned constants). Example:
+`synthetic://cam/stream?fps=30&keyframe_every=30`.
 
 ## Decisions
 
@@ -204,10 +219,8 @@ the env var named by `password_env`.
   real key without another dependency (`falcon-core/src/config.rs:446-448`).
   Compound durations are rejected on purpose: one format, one parse.
 - **D4 — `BTreeMap` for `cameras`.** Deterministic iteration order makes
-  wiring, logs, and tests reproducible. This matters today because the
-  retention sweeper takes "the first camera's" `retention_days`
-  (`falcon-server/src/wiring.rs:170-175`) — with a `HashMap` that would be
-  nondeterministic across restarts.
+  wiring, logs, and tests reproducible: camera chains start, log, and shut
+  down in a stable order across restarts.
 - **D5 — Secrets are env-indirect.** TOML never holds a secret: S3 secrets
   via `secret_key_env`, camera passwords via `password_env`, master key via
   the `env` key vault. Config files can be committed and shipped in images.

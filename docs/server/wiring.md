@@ -94,7 +94,7 @@ deviation):
 
 | Integration point | Config condition | Production impl | Fallback impl | Today |
 |---|---|---|---|---|
-| Camera ingest | `cameras.*.url` scheme `rtsp` | `RetinaCameraIngest` | `SyntheticCameraIngest` (non-rtsp/test configs) | as designed: `build_camera_ingest` dispatches on URL scheme — `rtsp://` selects `RetinaCameraIngest`, any other scheme the synthetic ingest |
+| Camera ingest | `cameras.*.url` scheme | `RetinaCameraIngest` (`rtsp://`) | `SyntheticCameraIngest` (`synthetic://` only — explicit, never a fallback) | as designed: `build_camera_ingest` three-way dispatch — `rtsp://` ⇒ retina, `synthetic://` ⇒ synthetic with URL-tuned cadence, anything else ⇒ `WiringError::UnsupportedCameraScheme` (defensive; config validation already rejects it, [configuration](../configuration.md)) |
 | Segment muxer | always | `Mp4SegmentMuxer` (fMP4) | — | as designed: `Mp4SegmentMuxer::new()` per camera (`wiring.rs:410`); `ConcatSegmentMuxer` is a test fixture only |
 | Keyframe tee | always | `tee_keyframes` wrapping each camera's frame stream, feeding the `KeyframeBroadcaster` | — | as designed: the shared broadcaster (`wiring.rs:88`) is handed to each `CameraSupervisor` via `with_keyframe_broadcaster`, which wraps the stream inside the supervised chain so the CV scheduler is fed |
 | Motion gate | `cameras.*.motion_gating` | `PayloadDeltaGate` when `true` | `AlwaysRecord` when `false` | as designed: `select_motion_gate(cam_cfg.motion_gating)` |
@@ -116,7 +116,7 @@ deviation):
 | Keyframe broadcaster capacity | 128 | `wiring.rs:88` |
 | HLS window size | 12 segments | `wiring.rs:96` ([stream/hls](../stream/hls.md)) |
 | HLS target duration | `ceil(cameras.*.segment_duration_seconds)` as u32 | `wiring.rs:95` |
-| Synthetic ingest cadence | keyframe every 30 frames, frame interval `segment_duration/30` | `wiring.rs:120-122` |
+| Synthetic ingest cadence | default: keyframe every 30 frames, frame interval `segment_duration/30` (one keyframe per segment); overridden by `synthetic://…?fps=` (frame interval `1/fps`) and `?keyframe_every=` (`synthetic_cadence`) | `wiring.rs` |
 | Retention sweep interval | 3 600 s | `wiring.rs` |
 | Retention per-sweep cap | 200 segments (shared across cameras) | `RetentionConfig::new` |
 | Scheduler `max_faces_per_frame` | 8 | `wiring.rs:194` |

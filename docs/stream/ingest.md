@@ -103,9 +103,13 @@ H.265 and audio demux are out of scope for the first implementation
 
 ### `SyntheticCameraIngest` — dev/test tooling
 
-An in-memory generator, **not a production ingest**: it exists for tests
-and `dev-noauth` runs (`ingest.rs:44-46`). Exact behavior
-(`ingest.rs:60-156`):
+An in-memory generator, **not a production ingest**: it exists for tests,
+`dev-noauth` runs, and benchmarks. It is selected only by an explicit
+`synthetic://` camera URL ([../server/wiring.md](../server/wiring.md)
+matrix — never as a fallback for an unknown scheme), and its cadence is
+tuned by the URL's `fps`/`keyframe_every` query parameters, validated at
+config load ([../configuration.md](../configuration.md)
+`[cameras.<label>]`). Exact behavior (`ingest.rs`):
 
 | Knob | Default |
 |---|---|

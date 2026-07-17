@@ -454,8 +454,11 @@ pub struct CameraConfig {
     pub id: CameraId,
     #[validate(length(min = 1))]
     pub name: String,
-    /// Where to pull frames from. `rtsp://` or `http://` URLs are accepted;
-    /// HTTP support is best-effort and primarily intended for MJPEG sources.
+    /// Where to pull frames from. `rtsp://` selects the production RTSP
+    /// ingest; `synthetic://` selects the built-in test-pattern generator
+    /// (dev/test/bench), whose cadence is tunable via
+    /// `?fps=<1..=240>&keyframe_every=<1..=3600>` query parameters. No other
+    /// scheme exists.
     pub url: Url,
     /// Optional basic/digest credentials. The password is read from the env
     /// var named here so secrets never sit in the TOML.
@@ -485,11 +488,40 @@ fn validate_camera_config(camera: &CameraConfig) -> Result<(), ValidationError> 
             "camera.username requires camera.password_env",
         ));
     }
-    if camera.url.scheme() != "rtsp"
-        && camera.url.scheme() != "http"
-        && camera.url.scheme() != "https"
-    {
-        return Err(ValidationError::new("camera.url must be rtsp/http/https"));
+    match camera.url.scheme() {
+        "rtsp" => Ok(()),
+        "synthetic" => validate_synthetic_url(&camera.url),
+        _ => Err(ValidationError::new(
+            "camera.url scheme must be rtsp or synthetic",
+        )),
+    }
+}
+
+/// Load-time validation of a `synthetic://` camera URL's query parameters, in
+/// the same spirit as `deny_unknown_fields`: only `fps` (1..=240) and
+/// `keyframe_every` (1..=3600) exist, and a typo'd or out-of-range parameter
+/// is a startup error, not a silently applied default. The composition root
+/// re-parses the (now known-valid) parameters when building the ingest.
+fn validate_synthetic_url(url: &Url) -> Result<(), ValidationError> {
+    for (key, value) in url.query_pairs() {
+        let valid = match key.as_ref() {
+            "fps" => value
+                .parse::<u32>()
+                .is_ok_and(|v| (1..=240).contains(&v)),
+            "keyframe_every" => value
+                .parse::<u32>()
+                .is_ok_and(|v| (1..=3600).contains(&v)),
+            _ => {
+                return Err(ValidationError::new(
+                    "synthetic camera URL accepts only fps and keyframe_every parameters",
+                ));
+            }
+        };
+        if !valid {
+            return Err(ValidationError::new(
+                "synthetic camera URL parameter out of range (fps 1..=240, keyframe_every 1..=3600)",
+            ));
+        }
     }
     Ok(())
 }
@@ -726,6 +758,93 @@ mod tests {
             assert!(matches!(err, ConfigError::Validation(_)));
             Ok(())
         });
+    }
+
+    /// `http`/`https` were dropped from the accepted camera schemes: no HTTP
+    /// ingest exists, and pre-S31 such URLs silently recorded a synthetic test
+    /// pattern (configuration.md `[cameras.<label>]`).
+    #[test]
+    fn rejects_http_camera_url() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [auth]
+                    enabled = false
+
+                    [cameras.bad]
+                    id = "0192f7b8-7c80-7000-8000-000000000003"
+                    name = "x"
+                    url = "https://cam.example/mjpeg"
+                    segment_duration_seconds = 2.0
+                    retention_days = 1
+                    motion_gating = false
+                    detection_enabled = false
+                    face_enabled = false
+                "#,
+            )?;
+            let err = FalconConfig::load(Some(Path::new("config.toml"))).unwrap_err();
+            assert!(matches!(err, ConfigError::Validation(_)));
+            assert!(
+                err.to_string()
+                    .contains("camera.url scheme must be rtsp or synthetic"),
+                "{err}"
+            );
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn synthetic_camera_url_round_trips_with_parameters() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [auth]
+                    enabled = false
+
+                    [cameras.bench]
+                    id = "0192f7b8-7c80-7000-8000-000000000004"
+                    name = "bench"
+                    url = "synthetic://cam/stream?fps=12&keyframe_every=24"
+                    segment_duration_seconds = 2.0
+                    retention_days = 1
+                    motion_gating = false
+                    detection_enabled = false
+                    face_enabled = false
+                "#,
+            )?;
+            let cfg = FalconConfig::load(Some(Path::new("config.toml"))).unwrap();
+            let cam = &cfg.cameras["bench"];
+            assert_eq!(cam.url.scheme(), "synthetic");
+            assert_eq!(cam.url.query(), Some("fps=12&keyframe_every=24"));
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn rejects_unknown_or_out_of_range_synthetic_parameters() {
+        for url in [
+            "synthetic://cam?fps=0",
+            "synthetic://cam?fps=1000",
+            "synthetic://cam?keyframe_every=abc",
+            "synthetic://cam?color=blue",
+        ] {
+            let camera = CameraConfig {
+                id: CameraId::new(),
+                name: "x".into(),
+                url: Url::parse(url).unwrap(),
+                username: None,
+                password_env: None,
+                transport: RtspTransport::Tcp,
+                segment_duration_seconds: 2.0,
+                retention_days: 1,
+                motion_gating: false,
+                detection_enabled: false,
+                face_enabled: false,
+            };
+            assert!(camera.validate().is_err(), "{url} must be rejected");
+        }
     }
 
     #[test]

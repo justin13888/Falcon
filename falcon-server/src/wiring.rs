@@ -47,6 +47,11 @@ pub(crate) enum WiringError {
     Database(#[from] DbError),
     #[error("{0}")]
     PublicOrigin(String),
+    #[error(
+        "unsupported camera URL scheme `{0}` reached wiring; config validation accepts only \
+         rtsp:// and synthetic:// (configuration.md `[cameras.<label>]`)"
+    )]
+    UnsupportedCameraScheme(String),
 }
 
 /// Resolve the externally reachable origin used to materialize absolute URLs
@@ -115,32 +120,58 @@ fn select_motion_gate(motion_gating: bool) -> Arc<dyn MotionGate> {
 enum IngestKind {
     /// Production RTSP ingest (`rtsp://`).
     Retina,
-    /// Synthetic dev/test ingest (any non-`rtsp` scheme).
+    /// Synthetic test-pattern ingest, selected only by an explicit
+    /// `synthetic://` URL (dev/test/bench configs).
     Synthetic,
 }
 
-fn select_ingest_kind(url: &Url) -> IngestKind {
-    if url.scheme() == "rtsp" {
-        IngestKind::Retina
-    } else {
-        IngestKind::Synthetic
+fn select_ingest_kind(url: &Url) -> Result<IngestKind, WiringError> {
+    match url.scheme() {
+        "rtsp" => Ok(IngestKind::Retina),
+        "synthetic" => Ok(IngestKind::Synthetic),
+        other => Err(WiringError::UnsupportedCameraScheme(other.to_owned())),
     }
 }
 
-/// Build the camera's ingest per the selection matrix. `rtsp://` cameras get the
-/// production `RetinaCameraIngest`; every other scheme (http/https dev/test
-/// configs) gets the `SyntheticCameraIngest` with the pinned cadence.
-fn build_camera_ingest(cam_cfg: &CameraConfig) -> Arc<dyn CameraIngest> {
-    match select_ingest_kind(&cam_cfg.url) {
-        IngestKind::Retina => Arc::new(RetinaCameraIngest::new(cam_cfg.id, cam_cfg)),
-        IngestKind::Synthetic => Arc::new(
-            SyntheticCameraIngest::new(cam_cfg.id)
-                .with_keyframe_every(30)
-                .with_frame_interval(std::time::Duration::from_millis(
-                    (cam_cfg.segment_duration_seconds * 1000.0 / 30.0) as u64,
-                )),
-        ),
+/// Cadence of a `synthetic://` camera. Without parameters: keyframe every 30
+/// frames at a frame interval of `segment_duration / 30`, i.e. exactly one
+/// keyframe (and one segment cut) per target segment duration. `?fps=`
+/// overrides the frame interval to `1/fps`; `?keyframe_every=` overrides the
+/// keyframe cadence. Both were range-checked at config load
+/// (configuration.md `[cameras.<label>]`), so unparsable values here keep the
+/// defaults defensively.
+fn synthetic_cadence(cam_cfg: &CameraConfig) -> (u32, std::time::Duration) {
+    let mut keyframe_every = 30u32;
+    let mut frame_interval =
+        std::time::Duration::from_secs_f64(f64::from(cam_cfg.segment_duration_seconds) / 30.0);
+    for (key, value) in cam_cfg.url.query_pairs() {
+        match (key.as_ref(), value.parse::<u32>()) {
+            ("fps", Ok(fps)) if fps > 0 => {
+                frame_interval = std::time::Duration::from_secs_f64(1.0 / f64::from(fps));
+            }
+            ("keyframe_every", Ok(n)) if n > 0 => keyframe_every = n,
+            _ => {}
+        }
     }
+    (keyframe_every, frame_interval)
+}
+
+/// Build the camera's ingest per the selection matrix. `rtsp://` cameras get
+/// the production `RetinaCameraIngest`; `synthetic://` cameras get the
+/// `SyntheticCameraIngest` with [`synthetic_cadence`]; anything else is a
+/// defensive error (unreachable past config validation).
+fn build_camera_ingest(cam_cfg: &CameraConfig) -> Result<Arc<dyn CameraIngest>, WiringError> {
+    Ok(match select_ingest_kind(&cam_cfg.url)? {
+        IngestKind::Retina => Arc::new(RetinaCameraIngest::new(cam_cfg.id, cam_cfg)),
+        IngestKind::Synthetic => {
+            let (keyframe_every, frame_interval) = synthetic_cadence(cam_cfg);
+            Arc::new(
+                SyntheticCameraIngest::new(cam_cfg.id)
+                    .with_keyframe_every(keyframe_every)
+                    .with_frame_interval(frame_interval),
+            )
+        }
+    })
 }
 
 /// Resolve the object detector per the [server/wiring] implementation-selection
@@ -403,9 +434,9 @@ pub(crate) async fn run_server(
         camera_handles.push(bus_handle);
 
         // Ingest source selected by URL scheme ([server/wiring] matrix):
-        // `rtsp://` -> production `RetinaCameraIngest`; any other scheme
-        // (http/https dev/test configs) -> `SyntheticCameraIngest`.
-        let ingest = build_camera_ingest(cam_cfg);
+        // `rtsp://` -> production `RetinaCameraIngest`;
+        // `synthetic://` -> `SyntheticCameraIngest` with URL-tuned cadence.
+        let ingest = build_camera_ingest(cam_cfg)?;
 
         let muxer = Arc::new(Mp4SegmentMuxer::new());
         let motion = select_motion_gate(cam_cfg.motion_gating);
@@ -798,16 +829,49 @@ mod tests {
         // `cameras.*.url` with an `rtsp://` scheme selects the production ingest
         // ([server/wiring] matrix, Camera ingest row).
         let url = Url::parse("rtsp://cam.example/stream").unwrap();
-        assert_eq!(select_ingest_kind(&url), IngestKind::Retina);
+        assert_eq!(select_ingest_kind(&url).unwrap(), IngestKind::Retina);
     }
 
     #[test]
-    fn non_rtsp_schemes_select_synthetic_ingest() {
-        // http/https dev/test configs fall back to the synthetic generator.
+    fn synthetic_scheme_selects_synthetic_ingest() {
+        // Only the explicit `synthetic://` scheme selects the test-pattern
+        // generator ([server/wiring] matrix, Camera ingest row).
+        let url = Url::parse("synthetic://cam/stream").unwrap();
+        assert_eq!(select_ingest_kind(&url).unwrap(), IngestKind::Synthetic);
+    }
+
+    #[test]
+    fn unknown_schemes_are_wiring_errors() {
+        // No silent fallback: a scheme config validation would reject must be
+        // a defensive error here too, never a synthetic ingest.
         for u in ["http://cam.example/mjpeg", "https://cam.example/mjpeg"] {
             let url = Url::parse(u).unwrap();
-            assert_eq!(select_ingest_kind(&url), IngestKind::Synthetic, "{u}");
+            assert!(
+                matches!(
+                    select_ingest_kind(&url),
+                    Err(WiringError::UnsupportedCameraScheme(_))
+                ),
+                "{u}"
+            );
         }
+    }
+
+    #[test]
+    fn synthetic_cadence_defaults_are_one_keyframe_per_segment() {
+        let cam = testkit::synthetic_camera_config(falcon_core::CameraId::new());
+        let (keyframe_every, interval) = synthetic_cadence(&cam);
+        assert_eq!(keyframe_every, 30);
+        // 2 s segments / 30 frames ≈ 66.7 ms per frame.
+        assert_eq!(interval, std::time::Duration::from_secs_f64(2.0 / 30.0));
+    }
+
+    #[test]
+    fn synthetic_cadence_reads_url_parameters() {
+        let mut cam = testkit::synthetic_camera_config(falcon_core::CameraId::new());
+        cam.url = Url::parse("synthetic://cam/stream?fps=10&keyframe_every=5").unwrap();
+        let (keyframe_every, interval) = synthetic_cadence(&cam);
+        assert_eq!(keyframe_every, 5);
+        assert_eq!(interval, std::time::Duration::from_secs_f64(0.1));
     }
 
     #[test]

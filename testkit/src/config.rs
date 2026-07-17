@@ -124,17 +124,16 @@ impl ConfigBuilder {
     }
 }
 
-/// A single synthetic [`CameraConfig`] (RTSP-shaped URL, no credentials,
+/// A single synthetic [`CameraConfig`] (`synthetic://` URL, no credentials,
 /// motion gating off, detection + face on) suitable for wiring tests.
 #[must_use]
 pub fn synthetic_camera_config(id: CameraId) -> CameraConfig {
     CameraConfig {
         id,
         name: format!("synthetic-{id}"),
-        // `rtsp://` keeps camera-config validation happy; wiring selects the
-        // synthetic ingest for test configs regardless of scheme.
-        url: Url::parse("rtsp://synthetic.test/stream")
-            .unwrap_or_else(|_| Url::parse("rtsp://localhost/").expect("static url")),
+        // The explicit `synthetic://` scheme selects the test-pattern ingest
+        // in wiring (server/wiring.md matrix); cadence stays at the defaults.
+        url: Url::parse("synthetic://test-pattern/stream").expect("static url"),
         username: None,
         password_env: None,
         transport: RtspTransport::Tcp,
