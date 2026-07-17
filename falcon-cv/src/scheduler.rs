@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 use falcon_core::{
     CameraId, Clock, DetectionEvent, Event, EventBus, EventId, EventPayload, FaceMatchEvent,
+    HealthSignal,
 };
 use falcon_db::{DetectionEventRow, DetectionRepo, FaceMatchRow, FaceRepo};
 use futures::{Stream, StreamExt as _};
@@ -52,6 +53,11 @@ pub struct SchedulerConfig {
     pub face_enabled: bool,
     /// Max face matches to emit per frame.
     pub max_faces_per_frame: usize,
+    /// Consecutive keyframe-decode failures per camera before the
+    /// `cv:camera:{id}` health component degrades
+    /// (`detection.decode_failure_threshold`); first success recovers.
+    /// `0` disables the signal (failures still count in metrics).
+    pub decode_failure_threshold: u32,
 }
 
 impl Default for SchedulerConfig {
@@ -62,6 +68,7 @@ impl Default for SchedulerConfig {
             min_confidence: 0.45,
             face_enabled: true,
             max_faces_per_frame: 8,
+            decode_failure_threshold: 10,
         }
     }
 }
@@ -91,6 +98,17 @@ pub struct DetectionScheduler {
     /// `sample_interval` throttle. Uses the `Clock` — not a raw `Instant` —
     /// so the throttle is deterministically testable.
     last_processed: Mutex<HashMap<CameraId, DateTime<Utc>>>,
+    /// Per-camera consecutive decode-failure tracking backing the
+    /// `cv:camera:{id}` health component (core/event-bus.md): a camera whose
+    /// every keyframe fails to decode (codec mismatch, wrong model of
+    /// corruption) degrades at `decode_failure_threshold`; the first
+    /// successful decode recovers it.
+    decode_health: Mutex<HashMap<CameraId, DecodeHealth>>,
+}
+
+struct DecodeHealth {
+    consecutive_failures: u32,
+    signal: Arc<HealthSignal>,
 }
 
 impl std::fmt::Debug for DetectionScheduler {
@@ -130,6 +148,50 @@ impl DetectionScheduler {
             clock,
             last_emit: Mutex::new(HashMap::new()),
             last_processed: Mutex::new(HashMap::new()),
+            decode_health: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Record a keyframe-decode failure for `camera_id`; at
+    /// `decode_failure_threshold` consecutive failures the camera's
+    /// `cv:camera:{id}` component degrades (edge-triggered, so a stuck
+    /// camera produces one event, not one per keyframe).
+    fn note_decode_failure(&self, camera_id: CameraId) {
+        counter!("falcon_cv_decode_failures_total",
+            "camera" => camera_id.to_string())
+        .increment(1);
+        let threshold = self.config.decode_failure_threshold;
+        if threshold == 0 {
+            return;
+        }
+        let mut guard = self.decode_health.lock();
+        let entry = guard.entry(camera_id).or_insert_with(|| DecodeHealth {
+            consecutive_failures: 0,
+            signal: Arc::new(HealthSignal::new(
+                format!("cv:camera:{camera_id}"),
+                self.event_bus.clone(),
+            )),
+        });
+        entry.consecutive_failures = entry.consecutive_failures.saturating_add(1);
+        if entry.consecutive_failures >= threshold {
+            entry.signal.degrade(format!(
+                "{} consecutive keyframe decode failures — check camera codec / \
+                 stream health (detection.decode_failure_threshold = {threshold})",
+                entry.consecutive_failures
+            ));
+        }
+    }
+
+    /// Record a successful decode: reset the consecutive counter and recover
+    /// the component if it was degraded.
+    fn note_decode_success(&self, camera_id: CameraId) {
+        let mut guard = self.decode_health.lock();
+        if let Some(entry) = guard.get_mut(&camera_id) {
+            let failures = entry.consecutive_failures;
+            entry.consecutive_failures = 0;
+            entry
+                .signal
+                .recover(format!("keyframe decoded after {failures} failures"));
         }
     }
 
@@ -198,7 +260,16 @@ impl DetectionScheduler {
             return Ok(());
         }
         let started = std::time::Instant::now();
-        let image = self.decoder.decode(&kf.payload).await?;
+        let image = match self.decoder.decode(&kf.payload).await {
+            Ok(image) => {
+                self.note_decode_success(kf.camera_id);
+                image
+            }
+            Err(e) => {
+                self.note_decode_failure(kf.camera_id);
+                return Err(e);
+            }
+        };
         let detect_started = std::time::Instant::now();
         let detections = self.detector.detect(image.clone()).await?;
         histogram!("falcon_cv_detect_seconds", "detector" => self.detector.name())
@@ -396,6 +467,7 @@ mod tests {
                 min_confidence: 0.5,
                 face_enabled: face_detector.is_some(),
                 max_faces_per_frame: 4,
+                decode_failure_threshold: 10,
             },
             Arc::new(ConstantDecoder::default()),
             detector,
@@ -536,6 +608,7 @@ mod tests {
                 event_debounce: Duration::from_millis(0),
                 min_confidence: 0.5,
                 max_faces_per_frame: 4,
+                decode_failure_threshold: 10,
             },
             Arc::new(ConstantDecoder::default()),
             detector,
@@ -579,6 +652,90 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(matches.len(), 1);
+    }
+
+    /// Decoder failing the first `fail_first` calls, succeeding afterwards.
+    struct FlakyDecoder {
+        fail_first: usize,
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl KeyframeDecoder for FlakyDecoder {
+        async fn decode(&self, _payload: &[u8]) -> Result<DynamicImage, CvError> {
+            let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if n < self.fail_first {
+                Err(CvError::NalDecode("synthetic decode failure".into()))
+            } else {
+                Ok(DynamicImage::new_rgb8(4, 4))
+            }
+        }
+        fn name(&self) -> &'static str {
+            "flaky"
+        }
+    }
+
+    /// S48: crossing `decode_failure_threshold` consecutive decode failures
+    /// publishes exactly one `cv:camera:{id}` Degraded event, and the first
+    /// successful decode afterwards publishes exactly one Up.
+    #[tokio::test]
+    async fn consecutive_decode_failures_degrade_then_recover() {
+        use falcon_core::event_bus::{HealthStatus, SystemHealthEvent};
+
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(64));
+        let mut sub = bus.subscribe();
+        let scheduler = DetectionScheduler::new(
+            SchedulerConfig {
+                sample_interval: Duration::ZERO,
+                event_debounce: Duration::ZERO,
+                min_confidence: 0.5,
+                face_enabled: false,
+                max_faces_per_frame: 4,
+                decode_failure_threshold: 3,
+            },
+            Arc::new(FlakyDecoder {
+                fail_first: 5,
+                calls: std::sync::atomic::AtomicUsize::new(0),
+            }),
+            Arc::new(StubObjectDetector::new(vec![])),
+            None,
+            None,
+            None,
+            Arc::new(SqlxDetectionRepo::new(pool.clone())),
+            Arc::new(SqlxFaceRepo::new(pool)),
+            bus.clone(),
+            WallClock::shared(),
+        );
+
+        let camera_id = CameraId::new();
+        // 5 failures (threshold 3 → one Degraded at #3, none at #4/#5), then
+        // 2 successes (one Up at the first).
+        let keyframes = stream::iter((0..7).map(move |_| SchedulerKeyframe {
+            camera_id,
+            payload: bytes::Bytes::from_static(b"k"),
+        }));
+        scheduler
+            .run(keyframes, CancellationToken::new())
+            .await
+            .unwrap();
+
+        let mut statuses = Vec::new();
+        while let Ok(Some(evt)) = tokio::time::timeout(
+            Duration::from_millis(20),
+            tokio_stream::StreamExt::next(&mut sub),
+        )
+        .await
+        {
+            if let EventPayload::SystemHealth(SystemHealthEvent {
+                component, status, ..
+            }) = evt.payload
+            {
+                assert_eq!(component, format!("cv:camera:{camera_id}"));
+                statuses.push(status);
+            }
+        }
+        assert_eq!(statuses, vec![HealthStatus::Degraded, HealthStatus::Up]);
     }
 
     /// Deterministic hand-rolled clock: each `now()` call advances virtual
@@ -651,6 +808,7 @@ mod tests {
                 min_confidence: 0.5,
                 face_enabled: false,
                 max_faces_per_frame: 4,
+                decode_failure_threshold: 10,
             },
             Arc::new(ConstantDecoder::default()),
             detector,

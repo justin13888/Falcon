@@ -94,6 +94,7 @@ implementation names, `label` is a COCO class, `result` is the enum below.
 | `falcon_cv_keyframe_total_seconds` | histogram | — | `falcon-cv/src/scheduler.rs:168` |
 | `falcon_cv_keyframes_processed_total` | counter | — | `falcon-cv/src/scheduler.rs:169` |
 | `falcon_cv_keyframe_errors_total` | counter | — | `falcon-cv/src/scheduler.rs:146` |
+| `falcon_cv_decode_failures_total` | counter | `camera` | `falcon-cv/src/scheduler.rs` (`note_decode_failure` — consecutive failures degrade `cv:camera:{id}`, [cv/pipeline](../cv/pipeline.md)) |
 | `falcon_hls_window_segments` | gauge | `camera` | `falcon-stream/src/hls.rs` (`bootstrap`, `ingest_event`) |
 | `falcon_event_bus_receivers` | gauge | — | `falcon-core/src/event_bus.rs` (`publish`, `subscribe`) |
 | `falcon_event_bus_lagged_events_total` | counter | — | `falcon-core/src/event_bus.rs` (`subscribe` stream, incremented by the `lost` count) |

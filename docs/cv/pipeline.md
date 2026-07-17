@@ -97,6 +97,7 @@ Details:
 | `face_enabled` | `true` | `face.enabled` | `scheduler.rs:54`, `config.rs:344` |
 | `max_faces_per_frame` | 8 | — (no config key) | `scheduler.rs:55`, `wiring.rs:194` |
 | `sample_interval` | 500 ms | `detection.interval` | `scheduler.rs`, `config.rs:314` |
+| `decode_failure_threshold` | 10 | `detection.decode_failure_threshold` | `scheduler.rs` |
 
 ### Run loop and cancellation
 
@@ -105,6 +106,18 @@ Details:
 returns `Ok(())`. A failed keyframe is logged, counted
 (`falcon_cv_keyframe_errors_total`, `scheduler.rs:146`), and the loop
 continues — one bad keyframe never kills the scheduler.
+
+**Decode-failure degradation.** Per-frame error isolation alone would let
+a camera whose *every* keyframe fails to decode (codec mismatch, chronic
+corruption) stay invisibly broken — analysis silently produces nothing
+while the camera looks Healthy. Each decode failure counts
+`falcon_cv_decode_failures_total{camera}` and bumps a per-camera
+consecutive counter; at `detection.decode_failure_threshold` (default 10)
+the `cv:camera:{id}` health component degrades (edge-triggered
+`HealthSignal`, [../core/event-bus.md](../core/event-bus.md) — one event
+per episode, admin-visible via `systemHealth` and MQTT, with the config
+key named in the detail). The first successful decode resets the counter
+and recovers the component. `0` disables the signal; failures still count.
 
 ### Decoders
 
@@ -128,6 +141,7 @@ continues — one bad keyframe never kills the scheduler.
 |---|---|---|---|
 | `falcon_cv_keyframes_processed_total` | counter | — | keyframe fully handled (`scheduler.rs:169`) |
 | `falcon_cv_keyframe_errors_total` | counter | — | keyframe handling failed (`scheduler.rs:146`) |
+| `falcon_cv_decode_failures_total` | counter | `camera` | every keyframe-decode failure (`note_decode_failure`; drives `cv:camera:{id}` degradation) |
 | `falcon_cv_keyframe_total_seconds` | histogram | — | decode + detect + faces wall time (`scheduler.rs:168`) |
 | `falcon_cv_detect_seconds` | histogram | `detector` | object-detect inference only (`scheduler.rs:160`) |
 | `falcon_cv_detection_events_total` | counter | `label` | per emitted (post-debounce) event (`scheduler.rs:218`) |

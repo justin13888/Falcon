@@ -148,6 +148,7 @@ load with an error naming the keys.
 | `model_sha256` | unset | — | lowercase-hex SHA-256, verified at startup |
 | `confidence_threshold` | `0.45` | `[0.0, 1.0]` | minimum confidence to publish |
 | `event_debounce` | `10s` | — | per (camera, label) debounce |
+| `decode_failure_threshold` | `10` | — | consecutive keyframe-decode failures per camera before `cv:camera:{id}` degrades ([cv/pipeline](cv/pipeline.md)); `0` disables the signal (failures still counted) |
 
 ### `[face]` (`falcon-core/src/config.rs:323-353`)
 

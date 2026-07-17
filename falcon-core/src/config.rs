@@ -445,6 +445,10 @@ pub struct DetectionConfig {
     /// doesn't flood subscribers.
     #[serde(with = "humantime_serde_compat")]
     pub event_debounce: Duration,
+    /// Consecutive keyframe-decode failures per camera before the
+    /// `cv:camera:{id}` health component degrades (first success recovers).
+    /// `0` disables the degradation signal (failures are still counted).
+    pub decode_failure_threshold: u32,
 }
 
 impl Default for DetectionConfig {
@@ -456,6 +460,7 @@ impl Default for DetectionConfig {
             model_sha256: None,
             confidence_threshold: 0.45,
             event_debounce: Duration::from_secs(10),
+            decode_failure_threshold: 10,
         }
     }
 }

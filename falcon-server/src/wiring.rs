@@ -645,6 +645,7 @@ pub(crate) async fn run_server(
                 min_confidence: config.detection.confidence_threshold,
                 face_enabled: config.face.enabled,
                 max_faces_per_frame: 8,
+                decode_failure_threshold: config.detection.decode_failure_threshold,
             },
             Arc::new(OpenH264Decoder::new()),
             detector,

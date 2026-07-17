@@ -394,7 +394,7 @@ edge-triggered `HealthSignal` (S43) with components `camera:{id}`,
 - **Verify:** Extractor/eq units incl. identical-resend no-op; recorder test yields two recordings with distinct init keys and restarted sequences.
 
 ### S48: CV decode-failure degradation per camera
-- [ ] **Docs:** cv/pipeline.md, configuration.md, core/observability.md
+- [x] **Docs:** cv/pipeline.md, configuration.md, core/observability.md
 - **Files:** `falcon-core/src/config.rs`, `falcon-cv/src/scheduler.rs`, `falcon-server/src/wiring.rs`
 - **Change:** Consecutive keyframe-decode failures per camera (`falcon_cv_decode_failures_total{camera}`) degrade `cv:camera:{id}` at `detection.decode_failure_threshold` (default 10); first success recovers.
 - **Depends on:** S43

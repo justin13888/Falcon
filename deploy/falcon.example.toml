@@ -51,6 +51,7 @@ enabled = true
 interval = "500ms"
 confidence_threshold = 0.45
 model_path = "/app/models/yolov8n.onnx"
+# decode_failure_threshold = 10  # consecutive decode failures before cv:camera:{id} degrades
 
 [face]
 enabled = true
