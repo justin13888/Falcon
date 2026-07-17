@@ -3,15 +3,19 @@
 This comparison evaluates Falcon against Frigate, Blue Iris, and Shinobi using
 Falcon's repository and the alternatives' official documentation. Competitor
 capabilities change quickly; external claims were checked on 2026-07-16.
+Falcon-side capabilities were re-verified against the repository on
+2026-07-17.
 
 ## Executive view
 
 Falcon's current differentiators are a compact Rust/GraphQL architecture,
-encrypted and redundantly addressable object storage, OIDC, and strong
-observability. Its largest product gaps are the absence of an operator UI,
-dynamic runtime camera management, ONVIF/PTZ and notification integrations,
-historical playback/export, hardware video acceleration, packaged AI models,
-and benchmark-backed hardware sizing.
+encrypted and redundantly addressable object storage, OIDC, strong
+observability, and MQTT/Home Assistant event integration. Its largest
+product gaps are the lack of a full operator dashboard (the minimal `/ui`
+ops page covers status and live view only), dynamic runtime camera
+management, ONVIF/PTZ, historical playback/export, hardware video
+acceleration, packaged AI models, and a published hardware-sizing guide
+(a benchmark harness with baselines now exists).
 
 Frigate is the strongest AI-first local alternative: it combines tracking,
 zones, review workflows, rich local enrichments, many accelerators, and deep
@@ -27,14 +31,14 @@ detector plugins, but has a heavier multi-service runtime.
 |---|---|---|---|---|
 | Primary positioning | Headless, API-first surveillance server | Local AI NVR designed around Home Assistant | Commercial Windows VMS/NVR | Web-based, extensible NVR/VMS |
 | License/model | AGPL-3.0 source | Open-source core; optional Frigate+ services/models | Proprietary paid license; up to 128 cameras | Open-source/community plus subscription/commercial offerings |
-| Operator UI | GraphQL Playground only | Full responsive live, review, explore, export, and settings UI | Native Windows console, UI3 web app, and mobile apps | Full browser dashboard and administrative UI |
-| Camera ingest | RTSP H.264; HTTP(S) currently synthetic fallback | FFmpeg/go2rtc camera inputs and restreaming | Network/USB/analog/Desktop sources; broad codec/device support | FFmpeg-based monitors and broad stream inputs |
+| Operator UI | Minimal `/ui` ops page (camera status + live HLS); GraphQL Playground | Full responsive live, review, explore, export, and settings UI | Native Windows console, UI3 web app, and mobile apps | Full browser dashboard and administrative UI |
+| Camera ingest | RTSP H.264 (`rtsp://`/`synthetic://` only; other schemes rejected at config load) | FFmpeg/go2rtc camera inputs and restreaming | Network/USB/analog/Desktop sources; broad codec/device support | FFmpeg-based monitors and broad stream inputs |
 | Recording | H.264 fMP4 segments, continuous or approximate motion gate | Continuous/event-aware recording, retention, review and exports | Continuous/periodic/motion/audio triggered; multiple file formats | Continuous, event, motion and timelapse workflows |
 | Live delivery | Plain HLS | MSE/WebRTC/go2rtc and RTSP restream, including two-way-talk paths | Native console, web and mobile remote live view | Browser streams, embeds and API stream access |
 | Historical UX/export | Metadata API; no complete timeline/export UI | Review/History/Explore and normal or timelapse exports | Mature clips/alerts/timeline playback and export | Videos, alarms, timelapse and file APIs/UI |
 | Camera control | No ONVIF/PTZ/discovery | Camera-specific integrations and go2rtc; HA ecosystem | PTZ, IR, listen/talk and broad device management | ONVIF and custom GET/PUT/POST PTZ through UI/API |
-| API/integration | GraphQL queries/mutations/subscriptions | HTTP API, MQTT, Home Assistant integration | Built-in web server/API and alert actions | REST API and WebSocket; dashboard itself uses the API |
-| Notifications/actions | No outbound integration | MQTT, Home Assistant and native web-push workflows | Rich action sets including email, push, sound and programs/scripts | Event filters, alarms, MQTT/SMTP/FTP/ONVIF triggers, multi-camera actions |
+| API/integration | GraphQL queries/mutations/subscriptions; MQTT publishing with Home Assistant discovery | HTTP API, MQTT, Home Assistant integration | Built-in web server/API and alert actions | REST API and WebSocket; dashboard itself uses the API |
+| Notifications/actions | MQTT events (detections, faces, camera state, health) with HA discovery; no email/push/webhooks | MQTT, Home Assistant and native web-push workflows | Rich action sets including email, push, sound and programs/scripts | Event filters, alarms, MQTT/SMTP/FTP/ONVIF triggers, multi-camera actions |
 | Authentication | External OIDC/JWT; user/admin roles | Local users/auth plus HA deployment patterns | Built-in users and permission-based viewing | Users, groups and API/session keys |
 | Storage | Filesystem or S3-compatible; fallbacks, replicas, optional AEAD | Local recording storage and retention | Local Windows volumes/folders | Local/server storage with database-backed management |
 | Deployment scale | Single host, units to low tens assumed | Single local host; detector capacity scales by accelerator | Single Windows host, advertised up to 128 cameras | Dedicated host through large server deployments; cluster/plugin modes exist |
@@ -85,7 +89,7 @@ operational quality and hardware support can vary by plugin. See
 | Video decode acceleration | None | Strongly recommended; Intel/AMD/NVIDIA/Rockchip and platform presets | GPU integration; current product recommends optional NVIDIA | FFmpeg/NVIDIA deployment options; workload-specific |
 | AI on CPU | ORT CPU default; performance not benchmarked | CPU detector exists but is not recommended; OpenVINO CPU is preferable | Built-in AI runs on capable hardware; exact sizing is workload-dependent | CPU possible at small scale, but official object-detection sizing says GPU mandatory |
 | AI accelerators | Optional CUDA source feature only | Hailo, Coral, OpenVINO Intel GPU/NPU, NVIDIA ONNX/TensorRT, ROCm, Apple Silicon, RKNN, MemryX, Synaptics and community Jetson paths | Optional NVIDIA; built-in AI and external-server options | NVIDIA and Coral/plugin-dependent paths |
-| Storage guidance | Retention config but no capacity formula or benchmarks | Camera/bitrate/retention dependent; project supplies planning guidance | 7200+ RPM disks and/or SSD recommended | Detailed estimates by count, resolution and continuous/event retention |
+| Storage guidance | Retention config and disk free-space watermark; bench harness exists but no capacity formula | Camera/bitrate/retention dependent; project supplies planning guidance | 7200+ RPM disks and/or SSD recommended | Detailed estimates by count, resolution and continuous/event retention |
 | Container GPU readiness | Not supplied | Purpose-built images/device mappings documented | Not a container-first product | NVIDIA Dockerfile/install path documented |
 | High availability | None | Primarily single-host; external ecosystem may supervise it | Single Windows server; multiple installations manageable from clients | Cluster/plugin and central-management options, with added complexity |
 
@@ -106,8 +110,9 @@ Sources: [Frigate installation](https://docs.frigate.video/frigate/installation/
   compatible ONNX Runtime/CUDA libraries, NVIDIA driver/container pass-through,
   and model provisioning; none is pinned or automated by this repository.
 - Storage: capacity is approximately aggregate camera bitrate multiplied by
-  retention time, plus metadata and encryption overhead, but Falcon provides no
-  validated calculator or benchmark. Operators must size it themselves.
+  retention time, plus metadata and encryption overhead. The `falcon-bench`
+  harness produces repeatable throughput/resource measurements, but Falcon
+  publishes no validated sizing calculator; operators must size it themselves.
 - Scale: design documentation assumes one host and units to low tens of cameras;
   there is no evidence-backed maximum camera count.
 
@@ -140,8 +145,9 @@ Sources: [Frigate installation](https://docs.frigate.video/frigate/installation/
    tracking, zones, LPR, semantic search, and GenAI. Blue Iris packages AI into
    the commercial product. Shinobi provides a broad plugin ecosystem.
 5. **Capacity confidence.** Competitors publish at least minimum requirements or
-   concrete sizing examples. Falcon provides neither benchmarks nor a sizing
-   guide, making purchase and deployment decisions risky.
+   concrete sizing examples. Falcon now has a benchmark harness and baselines
+   but still no published sizing guide, keeping purchase and deployment
+   decisions risky.
 
 ## Recommended market priorities
 
@@ -149,12 +155,12 @@ These are recommendations, not existing Falcon roadmap commitments.
 
 | Priority | Capability | Rationale |
 |---|---|---|
-| 1 | Reconcile camera config, DB, and runtime lifecycle | Fixes a correctness gap and makes existing camera mutations truthful. |
-| 2 | Deliver historical playback/export and a minimal operator UI | Converts the server from an integration substrate into a usable NVR. |
+| 1 | Extend boot-time camera reconciliation into full runtime lifecycle management | Boot reconciliation shipped; live create/stop/reconfigure would make existing camera mutations truthful. |
+| 2 | Deliver historical playback/export and grow the `/ui` ops page into an operator dashboard | Converts the server from an integration substrate into a usable NVR. |
 | 3 | Correlate detections/faces to segments and add zones/tracking | Makes AI events actionable and closes the largest data-model gap. |
 | 4 | Package models and production GPU deployment | Prevents silent inert AI and makes CUDA a supportable feature rather than a build option. |
 | 5 | Add hardware decode and publish repeatable sizing benchmarks | Improves density and allows buyers to select CPU/RAM/GPU/storage confidently. |
-| 6 | Add ONVIF/PTZ and outbound MQTT/webhook notifications | Covers expected NVR integrations without requiring every consumer to build GraphQL clients. |
+| 6 | Add ONVIF/PTZ and outbound webhook notifications | MQTT/HA integration shipped; ONVIF and webhooks cover the remaining expected NVR integrations without requiring every consumer to build GraphQL clients. |
 | 7 | Expand AI selectively | LPR is a more direct surveillance need than GenAI; semantic search can follow after event/clip UX is sound. |
 
 Falcon should not attempt to match every alternative immediately. Its most

@@ -60,6 +60,12 @@ partial, planned, and absent capabilities. The companion
 [market analysis](market-analysis.md) compares Falcon's AI and hosting profile
 with Frigate, Blue Iris, and Shinobi.
 
+These two are dated snapshots that own no source files, so the
+change-the-owning-doc rule never forces them to update. When a SLICES.md
+slice lands that changes a capability they describe, re-verify the affected
+rows in the same PR (or as part of the slice's doc commit) and refresh the
+review date.
+
 ## Ownership index
 
 Every source file in the workspace appears in **exactly one** document's
