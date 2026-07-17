@@ -90,6 +90,32 @@ with **2048** (`falcon-server/src/wiring.rs:56`).
 There is no error type on this surface: publish cannot fail and subscribe
 cannot fail, so the bus API is entirely infallible.
 
+### `HealthSignal` — edge-triggered degradation reporting
+
+`HealthSignal` (`falcon-core/src/event_bus.rs`) is the workspace-wide
+convention for reporting a component's degrade/recover lifecycle. It holds
+`{component, bus, degraded: AtomicBool}`; `degrade(detail)` publishes
+`SystemHealth { Degraded }` only on the healthy→degraded transition and
+`recover(detail)` publishes `SystemHealth { Up }` only if currently
+degraded — so a failure loop calling `degrade` every iteration produces
+exactly one event pair per episode, never a repeat storm.
+
+Pinned component names (one signal per component instance):
+
+| Component | Emitted by | Degrades when |
+|---|---|---|
+| `camera:{id}` | `CameraSupervisor` ([stream/supervision](../stream/supervision.md)) | `unhealthy_after_failures` consecutive ingest failures; recovers on reconnect |
+
+New degradable components register their name in this table in the same
+commit that introduces them (the SLICES.md Phase 6 slices each add one).
+
+Every `SystemHealth` event is triply visible: the emitting site records a
+`falcon_*` metric and a structured log naming the tuning config key, and
+the server's `health-recorder` task ([server/wiring](../server/wiring.md))
+persists the event as a `system_events` row (severity mapping `Up`→`Info`,
+`Degraded`→`Warn`, `Down`→`Error`), which the GraphQL `systemHealth`
+query/subscription and the MQTT `health/{component}` topic surface.
+
 ## Decisions
 
 - **D1 — Broadcast with bounded, lossy delivery.** Recording must never

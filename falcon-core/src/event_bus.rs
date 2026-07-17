@@ -11,6 +11,7 @@
 
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -209,6 +210,79 @@ impl EventBus for BroadcastEventBus {
     }
 }
 
+/// Edge-triggered health reporter for one named component.
+///
+/// Long-running tasks that can degrade and recover (camera supervisors, the
+/// CV pipeline, storage eviction) hold one `HealthSignal` per component and
+/// call [`degrade`](Self::degrade) / [`recover`](Self::recover) freely: a
+/// `SystemHealth` event is published only on the state *transition*, never
+/// repeated, so a failure loop firing every iteration produces exactly one
+/// `Degraded` event and its eventual recovery exactly one `Up`.
+///
+/// The pinned component-name convention lives in
+/// [core/event-bus](../../docs/core/event-bus.md).
+pub struct HealthSignal {
+    component: String,
+    bus: Arc<dyn EventBus>,
+    degraded: AtomicBool,
+}
+
+impl std::fmt::Debug for HealthSignal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HealthSignal")
+            .field("component", &self.component)
+            .field("degraded", &self.degraded.load(Ordering::Relaxed))
+            .finish_non_exhaustive()
+    }
+}
+
+impl HealthSignal {
+    #[must_use]
+    pub fn new(component: impl Into<String>, bus: Arc<dyn EventBus>) -> Self {
+        Self {
+            component: component.into(),
+            bus,
+            degraded: AtomicBool::new(false),
+        }
+    }
+
+    #[must_use]
+    pub fn component(&self) -> &str {
+        &self.component
+    }
+
+    #[must_use]
+    pub fn is_degraded(&self) -> bool {
+        self.degraded.load(Ordering::Relaxed)
+    }
+
+    /// Mark the component degraded. Publishes `SystemHealth { Degraded }`
+    /// only on the healthy→degraded edge.
+    pub fn degrade(&self, detail: impl Into<String>) {
+        if !self.degraded.swap(true, Ordering::Relaxed) {
+            self.bus
+                .publish(Event::new(EventPayload::SystemHealth(SystemHealthEvent {
+                    component: self.component.clone(),
+                    status: HealthStatus::Degraded,
+                    detail: Some(detail.into()),
+                })));
+        }
+    }
+
+    /// Mark the component healthy again. Publishes `SystemHealth { Up }`
+    /// only if the component was previously degraded.
+    pub fn recover(&self, detail: impl Into<String>) {
+        if self.degraded.swap(false, Ordering::Relaxed) {
+            self.bus
+                .publish(Event::new(EventPayload::SystemHealth(SystemHealthEvent {
+                    component: self.component.clone(),
+                    status: HealthStatus::Up,
+                    detail: Some(detail.into()),
+                })));
+        }
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -274,6 +348,60 @@ mod tests {
                 .iter()
                 .any(|p| matches!(p, EventPayload::Lagged { .. }))
         );
+    }
+
+    /// Drain every event currently buffered for `sub`, returning payloads.
+    async fn drain(sub: &mut EventStream) -> Vec<EventPayload> {
+        let mut payloads = Vec::new();
+        while let Ok(Some(evt)) = timeout(Duration::from_millis(50), sub.next()).await {
+            payloads.push(evt.payload);
+        }
+        payloads
+    }
+
+    #[tokio::test]
+    async fn health_signal_is_edge_triggered() {
+        let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(16));
+        let mut sub = bus.subscribe();
+        let signal = HealthSignal::new("cv:persistence", bus.clone());
+
+        // Repeated degrades publish exactly one event.
+        signal.degrade("queue overflow");
+        signal.degrade("queue overflow again");
+        // Recover without a prior degrade publishes nothing further...
+        signal.recover("drained");
+        // ...but recovering twice is also a single event.
+        signal.recover("drained again");
+        // A second degrade after recovery is a fresh edge.
+        signal.degrade("overflow round two");
+
+        let statuses: Vec<_> = drain(&mut sub)
+            .await
+            .into_iter()
+            .filter_map(|p| match p {
+                EventPayload::SystemHealth(h) => Some((h.component, h.status)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            statuses,
+            vec![
+                ("cv:persistence".to_string(), HealthStatus::Degraded),
+                ("cv:persistence".to_string(), HealthStatus::Up),
+                ("cv:persistence".to_string(), HealthStatus::Degraded),
+            ]
+        );
+        assert!(signal.is_degraded());
+    }
+
+    #[tokio::test]
+    async fn health_signal_recover_without_degrade_is_silent() {
+        let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(16));
+        let mut sub = bus.subscribe();
+        let signal = HealthSignal::new("storage:disk", bus.clone());
+        signal.recover("noop");
+        assert!(drain(&mut sub).await.is_empty());
+        assert!(!signal.is_degraded());
     }
 
     #[test]

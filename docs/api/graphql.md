@@ -63,7 +63,7 @@ resolved `limit`/`offset` as `LIMIT ? OFFSET ?`.
 | `detectionEvents` | `filter: DetectionFilterInput`, limit, offset | user | `[DetectionEventOut!]!` | default 50/0, clamped to 500; absent filter = match-all |
 | `faceIdentities` | limit, offset | user | `[FaceIdentity!]!` | default 50/0, clamped to 500 |
 | `liveStream` | `cameraId: ID!` | user | `LiveStream!` | URLs `{public_origin}/streams/{cameraId}/master.m3u8` and `…/playlist.m3u8` (`schema.rs:147-157`); no existence check on the camera |
-| `systemHealth` | limit, offset | user | `[SystemHealth!]!` | default 50/0, clamped to 500 |
+| `systemHealth` | limit, offset | user | `[SystemHealth!]!` | default 50/0, clamped to 500; reads `system_events`, populated by the server's `health-recorder` task from `SystemHealth` bus events ([server/wiring](../server/wiring.md)) |
 | `auditLog` | limit, offset | **admin** | `[AuditEntry!]!` | default 50/0, clamped to 500 |
 
 ### Mutation

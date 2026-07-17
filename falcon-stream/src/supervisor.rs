@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use falcon_core::event_bus::{
-    CameraState, CameraStateChangedEvent, EventBus, EventPayload, HealthStatus, SystemHealthEvent,
+    CameraState, CameraStateChangedEvent, EventBus, EventPayload, HealthSignal,
 };
 use falcon_core::{CameraId, Clock, Event};
 use falcon_db::CameraRepo;
@@ -119,6 +119,13 @@ impl CameraSupervisor {
     pub async fn run(&self, cancel: CancellationToken) -> Result<(), StreamError> {
         let mut consecutive_failures: u32 = 0;
         let mut delay = self.config.backoff.initial;
+        // Edge-triggered `camera:{id}` health component (core/event-bus.md):
+        // one Degraded on crossing `unhealthy_after_failures`, one Up on the
+        // reconnect that follows — never a repeat per retry iteration.
+        let health = HealthSignal::new(
+            format!("camera:{}", self.config.camera_id),
+            self.event_bus.clone(),
+        );
 
         loop {
             if cancel.is_cancelled() {
@@ -131,6 +138,9 @@ impl CameraSupervisor {
             match self.ingest.start().await {
                 Ok((params, stream)) => {
                     self.mark_state(CameraState::Healthy, None).await;
+                    health.recover(format!(
+                        "reconnected after {consecutive_failures} consecutive failures"
+                    ));
                     consecutive_failures = 0;
                     delay = self.config.backoff.initial;
                     // Install the keyframe tee inside the supervised chain:
@@ -176,14 +186,7 @@ impl CameraSupervisor {
                     Some(format!("{consecutive_failures} consecutive failures")),
                 )
                 .await;
-                self.event_bus
-                    .publish(Event::new(EventPayload::SystemHealth(SystemHealthEvent {
-                        component: format!("camera:{}", self.config.camera_id),
-                        status: HealthStatus::Degraded,
-                        detail: Some(format!(
-                            "{consecutive_failures} consecutive ingest failures"
-                        )),
-                    })));
+                health.degrade(format!("{consecutive_failures} consecutive ingest failures"));
             } else if consecutive_failures > 0 {
                 self.mark_state(CameraState::Degraded, None).await;
             }
@@ -334,6 +337,88 @@ mod tests {
         supervisor.run(cancel).await.unwrap();
         let final_state = cams.get(camera_id).await.unwrap().unwrap();
         assert_eq!(final_state.state, CameraState::Disabled);
+    }
+
+    /// S43: crossing `unhealthy_after_failures` publishes exactly one
+    /// `SystemHealth{Degraded}` for `camera:{id}`, and the reconnect that
+    /// follows publishes exactly one `SystemHealth{Up}` — the edge-triggered
+    /// `HealthSignal` contract (core/event-bus.md).
+    #[tokio::test]
+    async fn supervisor_emits_degraded_then_recovery_health_events() {
+        use futures::StreamExt as _;
+        use tokio::time::timeout;
+
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let camera_id = CameraId::new();
+        let cam_repo = SqlxCameraRepo::new(pool.clone());
+        insert_camera(&cam_repo, camera_id).await;
+
+        let storage = Arc::new(OpendalStorage::memory().unwrap());
+        let segments = Arc::new(SqlxSegmentRepo::new(pool.clone()));
+        let recordings = Arc::new(SqlxRecordingRepo::new(pool.clone()));
+        let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(64));
+        let mut sub = bus.subscribe();
+        let recorder = Arc::new(Recorder::new(
+            RecorderConfig {
+                target_segment_duration: Duration::from_millis(40),
+                max_segment_duration: Duration::from_millis(200),
+                ..RecorderConfig::defaults_for_camera(camera_id)
+            },
+            storage,
+            Arc::new(ConcatSegmentMuxer),
+            Arc::new(AlwaysRecord),
+            segments,
+            recordings,
+            bus.clone(),
+        ));
+        // Fail exactly `unhealthy_after_failures` starts, then stream fine.
+        let ingest: Arc<dyn CameraIngest> = Arc::new(FlakyIngest {
+            camera_id,
+            attempts: AtomicU32::new(0),
+            fail_until: 2,
+            inner: SyntheticCameraIngest::new(camera_id)
+                .with_frame_interval(Duration::from_millis(2))
+                .with_keyframe_every(5)
+                .with_total_frames(30),
+        });
+        let cams: Arc<dyn CameraRepo> = Arc::new(cam_repo);
+        let supervisor = CameraSupervisor::new(
+            SupervisorConfig {
+                camera_id,
+                backoff: BackoffConfig {
+                    initial: Duration::from_millis(10),
+                    max: Duration::from_millis(20),
+                    multiplier: 1.0,
+                },
+                unhealthy_after_failures: 2,
+            },
+            ingest,
+            recorder,
+            cams,
+            bus,
+            WallClock::shared(),
+        );
+        let cancel = CancellationToken::new();
+        let cancel_clone = cancel.clone();
+        let run = tokio::spawn(async move { supervisor.run(cancel_clone).await });
+
+        // Watch the bus for the Degraded → Up pair.
+        let component = format!("camera:{camera_id}");
+        let mut health = Vec::new();
+        while health.len() < 2 {
+            let Ok(Some(evt)) = timeout(Duration::from_secs(2), sub.next()).await else {
+                break;
+            };
+            if let falcon_core::EventPayload::SystemHealth(h) = evt.payload {
+                assert_eq!(h.component, component);
+                health.push(h.status);
+            }
+        }
+        cancel.cancel();
+        run.await.unwrap().unwrap();
+
+        use falcon_core::event_bus::HealthStatus;
+        assert_eq!(health, vec![HealthStatus::Degraded, HealthStatus::Up]);
     }
 
     /// S21: the supervised chain installs `tee_keyframes` between ingest and

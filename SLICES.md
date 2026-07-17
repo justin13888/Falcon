@@ -359,7 +359,7 @@ edge-triggered `HealthSignal` (S43) with components `camera:{id}`,
 - **Verify:** `falcon config validate` passes on the example; compose boots and a dex token authenticates GraphQL.
 
 ### S43: HealthSignal and system-event persistence
-- [ ] **Docs:** core/event-bus.md, server/wiring.md, stream/supervision.md, api/graphql.md
+- [x] **Docs:** core/event-bus.md, server/wiring.md, stream/supervision.md, api/graphql.md
 - **Files:** `falcon-core/src/event_bus.rs`, `falcon-server/src/wiring.rs`, `falcon-stream/src/supervisor.rs`
 - **Change:** Edge-triggered `HealthSignal` (degrade/recover, no repeats); supervised `health-recorder` task persists bus `SystemHealth` events to `system_events` (populating the GraphQL `systemHealth` query for the first time); camera supervisor emits recovery (`Up`) after reconnect.
 - **Depends on:** —

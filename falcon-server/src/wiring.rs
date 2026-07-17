@@ -19,7 +19,9 @@ use falcon_cv::{
     OrtRetinaFaceDetector, OrtYoloDetector, RetinaFaceConfig, SchedulerConfig, SchedulerKeyframe,
     StubFaceDetector, StubFaceEmbedder, StubObjectDetector, YoloConfig,
 };
-use falcon_db::{DbError, Pool, Repositories};
+use falcon_db::{
+    DbError, Pool, Repositories, SystemEventRepo, SystemEventRow, SystemEventSeverity,
+};
 use falcon_storage::{
     ChaCha20Encryption, DiskMonitor, EncryptedStorage, OpendalStorage, RedundantStorage, Storage,
     StorageError, build_key_vault,
@@ -368,6 +370,17 @@ pub(crate) async fn run_server(
 
     // Event bus.
     let event_bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(2_048));
+
+    // Health recorder: persists every `SystemHealth` bus event into
+    // `system_events`, which is what the GraphQL `systemHealth` query reads —
+    // without this task the query would only ever see rows written by hand
+    // ([core/event-bus] degradation-signaling convention, [api/graphql]).
+    let health_sub = event_bus.subscribe();
+    let health_repo = repos.system_events.clone();
+    let health_cancel = shutdown.child_token();
+    let health_handle = spawn_supervised_unit("health-recorder", shutdown.clone(), async move {
+        record_health_events(health_sub, health_repo, health_cancel).await;
+    });
 
     // HLS registry and per-camera assemblers (bootstrapped from DB).
     let hls_registry = HlsRegistry::new();
@@ -851,6 +864,7 @@ pub(crate) async fn run_server(
         handles.push(mqtt_handle);
     }
     handles.push(pool_metrics_handle);
+    handles.push(health_handle);
     let pending = await_with_timeout(handles, std::time::Duration::from_secs(30)).await;
     if pending > 0 {
         warn!(
@@ -860,6 +874,57 @@ pub(crate) async fn run_server(
     }
     drop(guard);
     Ok(())
+}
+
+/// Persist every `SystemHealth` event from `sub` as a `system_events` row.
+///
+/// Severity mapping is pinned: `Up` → `Info`, `Degraded` → `Warn`, `Down` →
+/// `Error`. Persistence is best-effort — a failed insert is logged and the
+/// loop continues, because health reporting must not die over bookkeeping
+/// (the live bus/MQTT/subscription paths are unaffected either way).
+async fn record_health_events(
+    sub: falcon_core::EventStream,
+    repo: Arc<dyn SystemEventRepo>,
+    cancel: tokio_util::sync::CancellationToken,
+) {
+    tokio::pin!(sub);
+    loop {
+        tokio::select! {
+            () = cancel.cancelled() => break,
+            evt = sub.next() => match evt {
+                Some(evt) => {
+                    let falcon_core::EventPayload::SystemHealth(h) = &evt.payload else {
+                        continue;
+                    };
+                    let severity = match h.status {
+                        falcon_core::HealthStatus::Up => SystemEventSeverity::Info,
+                        falcon_core::HealthStatus::Degraded => SystemEventSeverity::Warn,
+                        falcon_core::HealthStatus::Down => SystemEventSeverity::Error,
+                    };
+                    let row = SystemEventRow {
+                        id: evt.id,
+                        occurred_at: evt.at,
+                        component: h.component.clone(),
+                        severity,
+                        message: h.detail.clone().unwrap_or_else(|| {
+                            match h.status {
+                                falcon_core::HealthStatus::Up => "up",
+                                falcon_core::HealthStatus::Degraded => "degraded",
+                                falcon_core::HealthStatus::Down => "down",
+                            }
+                            .to_string()
+                        }),
+                        details: None,
+                    };
+                    if let Err(e) = repo.record(&row).await {
+                        warn!(error = %e, component = %h.component,
+                            "failed to persist system health event");
+                    }
+                }
+                None => break,
+            },
+        }
+    }
 }
 
 type SecretResolver = Box<dyn Fn(&str) -> Option<String>>;
@@ -903,6 +968,52 @@ async fn build_storage(config: &FalconConfig) -> Result<Arc<dyn Storage>, Wiring
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// S43: a `SystemHealth` bus event lands as a `system_events` row with
+    /// the pinned severity mapping, making the GraphQL `systemHealth` query
+    /// observe live degradations ([core/event-bus] convention).
+    #[tokio::test]
+    async fn health_recorder_persists_system_health_events() {
+        use falcon_core::{Event, EventPayload, HealthStatus, SystemHealthEvent};
+
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let repos = Repositories::from_pool(pool);
+        let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(16));
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let task = tokio::spawn(record_health_events(
+            bus.subscribe(),
+            repos.system_events.clone(),
+            cancel.clone(),
+        ));
+
+        bus.publish(Event::new(EventPayload::SystemHealth(SystemHealthEvent {
+            component: "cv:persistence".into(),
+            status: HealthStatus::Degraded,
+            detail: Some("deferred queue overflow".into()),
+        })));
+        // Non-health events must be ignored, not error the loop.
+        bus.publish(Event::new(EventPayload::Lagged { lost: 3 }));
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let rows = loop {
+            let rows = repos
+                .system_events
+                .list(None, Some("cv:persistence".into()), 10, 0)
+                .await
+                .unwrap();
+            if !rows.is_empty() || std::time::Instant::now() > deadline {
+                break rows;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        };
+        cancel.cancel();
+        task.await.unwrap();
+
+        assert_eq!(rows.len(), 1, "expected exactly one persisted health row");
+        let row = rows.first().unwrap();
+        assert_eq!(row.severity, SystemEventSeverity::Warn);
+        assert_eq!(row.message, "deferred queue overflow");
+    }
 
     /// Mirrors the wiring pattern: a long-running task that exits early (a
     /// dead retention sweeper / CV scheduler) must trip the shared root token

@@ -22,7 +22,14 @@ heart of it — the implementation-selection matrix.
 3. SQLite pool; migrations when `database.auto_migrate` (`wiring.rs:46-49`).
 4. `Repositories::from_pool` (`wiring.rs:50`).
 5. Storage stack (`build_storage`, below) (`wiring.rs:53`).
-6. Event bus: `BroadcastEventBus::new(2_048)` (`wiring.rs:56`).
+6. Event bus: `BroadcastEventBus::new(2_048)`; then the supervised
+   `health-recorder` task (`record_health_events`), which persists every
+   `SystemHealth` bus event as a `system_events` row (severity `Up`→`Info`,
+   `Degraded`→`Warn`, `Down`→`Error`) so the GraphQL `systemHealth` query
+   observes live degradations; a failed insert is logged and skipped —
+   health reporting never dies over bookkeeping
+   ([core/event-bus](../core/event-bus.md) degradation-signaling
+   convention).
 7. HLS registry (`wiring.rs:59`).
 8. CV implementation selection per the matrix (`wiring.rs:65-84`) and the
    shared `WallClock` (`wiring.rs:85`).
@@ -76,7 +83,8 @@ heart of it — the implementation-selection matrix.
 Long-running tasks are started with `spawn_supervised` /
 `spawn_supervised_unit` (the signal handler, each camera supervisor, each
 HLS bus-listener, the retention sweeper, the CV scheduler, the
-face-matcher refresh task, the `db-pool-metrics` sampler, and — when
+face-matcher refresh task, the `db-pool-metrics` sampler, the
+`health-recorder`, and — when
 configured — the ops listener, the disk monitor, and the MQTT publisher
 ([server/mqtt](mqtt.md))) so any task exit trips process-wide shutdown
 ([architecture](../architecture.md) D5,

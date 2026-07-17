@@ -38,7 +38,10 @@ at `max` (`supervisor.rs:203-207`).
 1. If already cancelled → mark `Disabled` (detail `"shutdown"`), return
    `Ok` (`supervisor.rs:106-110`).
 2. Mark `Connecting`; call `ingest.start()` (`supervisor.rs:112-113`).
-3. On success: mark `Healthy`, reset `consecutive_failures = 0` and
+3. On success: mark `Healthy`, call `HealthSignal::recover` (publishes
+   `SystemHealth{Up}` only if a `Degraded` was previously emitted — the
+   edge-triggered contract, [../core/event-bus.md](../core/event-bus.md)),
+   reset `consecutive_failures = 0` and
    `delay = initial`. When a `KeyframeBroadcaster` was installed via
    `with_keyframe_broadcaster`, wrap the stream with `tee_keyframes` here
    ([keyframes.md](keyframes.md)) so keyframes fan out to the CV pipeline;
@@ -50,12 +53,12 @@ at `max` (`supervisor.rs:203-207`).
    - `Err(other)` → `consecutive_failures += 1`.
 4. On `start` failure: `consecutive_failures += 1`
    (`supervisor.rs:133-136`).
-5. Health verdict (`supervisor.rs:140-156`): if
+5. Health verdict (`supervisor.rs`): if
    `consecutive_failures >= unhealthy_after_failures` → mark `Unhealthy`
-   (detail `"{n} consecutive failures"`) **and** publish
-   `EventPayload::SystemHealth` with `component =
-   "camera:{camera_id}"`, `status: Degraded`; else if `> 0` → mark
-   `Degraded`.
+   (detail `"{n} consecutive failures"`) **and** call
+   `HealthSignal::degrade` on the `camera:{camera_id}` component (one
+   `SystemHealth{Degraded}` per episode, not per retry — the
+   edge-triggered contract); else if `> 0` → mark `Degraded`.
 6. Increment **`falcon_camera_restarts_total`** (label `camera`) — on
    every iteration, including clean stream ends (`supervisor.rs:158-160`).
 7. Backoff: `select!` between `cancel.cancelled()` (→ `Disabled`, return)
