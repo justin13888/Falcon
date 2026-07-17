@@ -302,10 +302,12 @@ impl CameraIngest for RetinaCameraIngest {
 
         let camera_id = self.camera_id;
         let read_timeout = self.ingest_cfg.read_timeout;
+        let max_invalid = self.ingest_cfg.max_consecutive_invalid_frames;
         let frames = async_stream::stream! {
             futures::pin_mut!(demuxed);
             // pts/dts are normalized to the first frame's timestamp.
             let mut first_secs: Option<f64> = None;
+            let mut invalid_gate = InvalidFrameGate::new(max_invalid);
             loop {
                 // Bound the silence between frames: a camera that keeps the
                 // TCP session open but stops sending (half-open connection,
@@ -324,13 +326,37 @@ impl CameraIngest for RetinaCameraIngest {
                 };
                 match item {
                     Ok(CodecItem::VideoFrame(vf)) if vf.stream_id() == video_i => {
+                        // A malformed access unit is skipped, not fatal: one
+                        // corrupt frame costs one frame, while a session
+                        // teardown costs a reconnect and a recording
+                        // rollover. Only `max_consecutive_invalid_frames` in
+                        // a row (a dead stream, not a glitch) tears down.
                         let payload = match avc_to_annex_b(vf.data()) {
                             Ok(p) => p,
                             Err(e) => {
-                                yield Err(e);
-                                return;
+                                counter!("falcon_ingest_invalid_frames_total",
+                                    "camera" => camera_id.to_string())
+                                .increment(1);
+                                match invalid_gate.on_invalid() {
+                                    InvalidFrameVerdict::Skip => {
+                                        warn!(camera_id = %camera_id, error = %e,
+                                            consecutive = invalid_gate.consecutive,
+                                            "skipping malformed access unit");
+                                        continue;
+                                    }
+                                    InvalidFrameVerdict::Teardown => {
+                                        warn!(camera_id = %camera_id, error = %e,
+                                            consecutive = invalid_gate.consecutive,
+                                            "too many consecutive malformed access units; \
+                                             tearing down session \
+                                             (ingest.max_consecutive_invalid_frames)");
+                                        yield Err(e);
+                                        return;
+                                    }
+                                }
                             }
                         };
+                        invalid_gate.on_valid();
                         let is_keyframe = access_unit_is_keyframe(&payload);
                         let secs = vf.timestamp().elapsed_secs();
                         let rel = match first_secs {
@@ -389,6 +415,49 @@ fn stream_parameters_from_video(vp: &VideoParameters) -> StreamParameters {
         width: Some(width),
         height: Some(height),
         framerate,
+    }
+}
+
+/// Verdict of [`InvalidFrameGate::on_invalid`].
+#[derive(Debug, PartialEq, Eq)]
+enum InvalidFrameVerdict {
+    /// Drop the frame and keep the session alive.
+    Skip,
+    /// Consecutive-failure budget exhausted: tear the session down so the
+    /// supervisor reconnects with backoff.
+    Teardown,
+}
+
+/// Bounded tolerance for malformed access units ([stream/ingest] Design).
+///
+/// A single corrupt frame (RTP loss, camera glitch) is not worth a full
+/// session teardown + reconnect; a stream that is *only* corrupt frames is
+/// dead and must restart. The gate skips invalid frames until `max`
+/// consecutive failures, and any valid frame resets the run.
+struct InvalidFrameGate {
+    max: u32,
+    consecutive: u32,
+}
+
+impl InvalidFrameGate {
+    fn new(max: u32) -> Self {
+        Self {
+            max,
+            consecutive: 0,
+        }
+    }
+
+    fn on_invalid(&mut self) -> InvalidFrameVerdict {
+        self.consecutive = self.consecutive.saturating_add(1);
+        if self.consecutive >= self.max {
+            InvalidFrameVerdict::Teardown
+        } else {
+            InvalidFrameVerdict::Skip
+        }
+    }
+
+    fn on_valid(&mut self) {
+        self.consecutive = 0;
     }
 }
 
@@ -821,6 +890,35 @@ mod tests {
         // End-to-end through the real ingest (reads process env, which is unset).
         let ingest = RetinaCameraIngest::new(CameraId::new(), &camera_config("rtsp://cam/anon"));
         assert!(ingest.resolve_credentials().expect("ok").is_none());
+    }
+
+    /// S46: the gate skips below the budget, tears down at it, and any valid
+    /// frame resets the consecutive run.
+    #[test]
+    fn invalid_frame_gate_skips_then_tears_down() {
+        let mut gate = InvalidFrameGate::new(3);
+        assert_eq!(gate.on_invalid(), InvalidFrameVerdict::Skip);
+        assert_eq!(gate.on_invalid(), InvalidFrameVerdict::Skip);
+        assert_eq!(gate.on_invalid(), InvalidFrameVerdict::Teardown);
+    }
+
+    #[test]
+    fn invalid_frame_gate_resets_on_valid_frame() {
+        let mut gate = InvalidFrameGate::new(2);
+        assert_eq!(gate.on_invalid(), InvalidFrameVerdict::Skip);
+        gate.on_valid();
+        // The run restarts: another single failure is still a skip.
+        assert_eq!(gate.on_invalid(), InvalidFrameVerdict::Skip);
+        assert_eq!(gate.on_invalid(), InvalidFrameVerdict::Teardown);
+    }
+
+    #[test]
+    fn invalid_frame_gate_budget_one_tears_down_immediately() {
+        // The config floor (max_consecutive_invalid_frames >= 1) means the
+        // strictest setting restores pre-gate behavior: first corrupt frame
+        // tears down.
+        let mut gate = InvalidFrameGate::new(1);
+        assert_eq!(gate.on_invalid(), InvalidFrameVerdict::Teardown);
     }
 
     #[test]

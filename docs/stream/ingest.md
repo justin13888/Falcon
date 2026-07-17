@@ -104,6 +104,18 @@ at root `Cargo.toml:77`).
   tuning keys; the supervisor treats it like any other error (backoff +
   reconnect). Dropping the timed-out `next()` future is safe — retina's
   stream is poll-based and re-pollable.
+- **Invalid-frame gate.** A malformed access unit (`avc_to_annex_b`
+  failure: bad NAL length, trailing bytes) is **skipped**, not fatal:
+  each skip counts `falcon_ingest_invalid_frames_total{camera}` and
+  `warn!`s with the consecutive count. Only
+  `ingest.max_consecutive_invalid_frames` failures *in a row* (default
+  30 — a dead stream, not a glitch) tear the session down by yielding the
+  `InvalidFrame` error, handing the supervisor an ordinary
+  reconnect-with-backoff. Any valid frame resets the run
+  (`InvalidFrameGate`). Session/demux errors remain immediately fatal —
+  the gate covers payload corruption only, so the recorder's contract
+  (any yielded `Err` ends the recording) is unchanged: skippable errors
+  never reach it.
 - **Errors.** Classification prefers structure over prose
   (`map_stream_error`): the error's `source()` chain is walked for an
   `std::io::Error` first (→ `Disconnected`, with the io `ErrorKind` in
@@ -180,6 +192,15 @@ All of `falcon-stream` shares one error enum
   the ingest never loops. Backoff, health states, and restart metrics are
   the supervisor's ([supervision.md](supervision.md)), so every ingest
   implementation gets them for free.
+- **D6 — Skip corrupt frames, bounded.** One corrupt access unit costs
+  one frame if skipped, but a reconnect + recording rollover if fatal —
+  so isolated corruption (RTP loss on UDP, camera encoder glitches) is
+  absorbed. The bound exists because a stream yielding *only* garbage is
+  indistinguishable from a broken session and must restart; consecutive
+  (not cumulative) counting means a camera with occasional glitches never
+  accumulates toward teardown. Rejected: unconditional skip (a
+  permanently corrupt stream would record nothing forever while looking
+  Healthy).
 - **D5 — One error enum for the crate.** `StreamError` spans ingest,
   muxing, storage, and DB rather than per-module enums; the supervisor
   only distinguishes `Shutdown` from everything else, so finer granularity

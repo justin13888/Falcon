@@ -380,7 +380,7 @@ edge-triggered `HealthSignal` (S43) with components `camera:{id}`,
 - **Verify:** Classifier unit tests; connect timeout against a never-responding listener; read-timeout unit on the factored poll helper.
 
 ### S46: Tolerate isolated corrupt access units
-- [ ] **Docs:** stream/ingest.md, core/observability.md
+- [x] **Docs:** stream/ingest.md, core/observability.md
 - **Files:** `falcon-stream/src/ingest.rs`
 - **Change:** Malformed AVC access units are skipped (`falcon_ingest_invalid_frames_total{camera}`) instead of ending the session; teardown only after `ingest.max_consecutive_invalid_frames` (default 30) consecutive failures; valid frames reset the gate.
 - **Depends on:** S45 (config section)
