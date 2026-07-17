@@ -23,6 +23,13 @@ pub enum StreamError {
     #[error("camera disconnected: {0}")]
     Disconnected(String),
 
+    #[error("rtsp {phase} timed out after {after:?}")]
+    Timeout {
+        /// Which step timed out: `describe`, `setup`, `play`, or `read`.
+        phase: &'static str,
+        after: std::time::Duration,
+    },
+
     #[error("invalid frame: {0}")]
     InvalidFrame(&'static str),
 

@@ -122,6 +122,22 @@ or the contents of the key file — must be present and non-empty.
 | `max_connections` | `16` | `[1, 256]` |
 | `auto_migrate` | `true` | — |
 
+### `[ingest]` (`falcon-core/src/config.rs`)
+
+Global RTSP ingest tuning ([stream/ingest](stream/ingest.md)). These bound
+how long a camera session can sit in an undetectable-failure state.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `connect_timeout` | `10s` | budget for *each* RTSP setup phase (DESCRIBE, SETUP, PLAY); on expiry the attempt fails with `StreamError::Timeout` and the supervisor retries with backoff |
+| `read_timeout` | `30s` | maximum silence between demuxed frames before the session is declared dead and torn down for reconnect |
+| `max_consecutive_invalid_frames` | `30` | consecutive malformed access units tolerated (skipped + counted) before the session is torn down ([stream/ingest](stream/ingest.md) invalid-frame gate) |
+
+**Rule:** both timeouts must be non-zero and
+`max_consecutive_invalid_frames >= 1` — zero is a footgun (instant
+timeout / zero tolerance), not a disable switch; validation rejects it at
+load with an error naming the keys.
+
 ### `[detection]` (`falcon-core/src/config.rs:289-321`)
 
 | Key | Default | Validation | Meaning |

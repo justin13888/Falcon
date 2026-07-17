@@ -179,9 +179,14 @@ fn synthetic_cadence(cam_cfg: &CameraConfig) -> (u32, std::time::Duration) {
 /// the production `RetinaCameraIngest`; `synthetic://` cameras get the
 /// `SyntheticCameraIngest` with [`synthetic_cadence`]; anything else is a
 /// defensive error (unreachable past config validation).
-fn build_camera_ingest(cam_cfg: &CameraConfig) -> Result<Arc<dyn CameraIngest>, WiringError> {
+fn build_camera_ingest(
+    cam_cfg: &CameraConfig,
+    ingest_cfg: &falcon_core::IngestConfig,
+) -> Result<Arc<dyn CameraIngest>, WiringError> {
     Ok(match select_ingest_kind(&cam_cfg.url)? {
-        IngestKind::Retina => Arc::new(RetinaCameraIngest::new(cam_cfg.id, cam_cfg)),
+        IngestKind::Retina => Arc::new(
+            RetinaCameraIngest::new(cam_cfg.id, cam_cfg).with_ingest_config(ingest_cfg.clone()),
+        ),
         IngestKind::Synthetic => {
             let (keyframe_every, frame_interval) = synthetic_cadence(cam_cfg);
             Arc::new(
@@ -531,7 +536,7 @@ pub(crate) async fn run_server(
         // Ingest source selected by URL scheme ([server/wiring] matrix):
         // `rtsp://` -> production `RetinaCameraIngest`;
         // `synthetic://` -> `SyntheticCameraIngest` with URL-tuned cadence.
-        let ingest = build_camera_ingest(cam_cfg)?;
+        let ingest = build_camera_ingest(cam_cfg, &config.ingest)?;
 
         let muxer = Arc::new(Mp4SegmentMuxer::new());
         let motion = select_motion_gate(cam_cfg.motion_gating);

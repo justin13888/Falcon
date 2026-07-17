@@ -93,10 +93,26 @@ at root `Cargo.toml:77`).
   `is_keyframe` is decided from the NAL unit types in the access unit via
   `h264-reader` (contains an IDR slice, NAL type 5), not from RTP marker
   heuristics.
-- **Errors.** retina session/demux errors map to `StreamError::Rtsp`;
-  clean teardown by the camera ends the stream (`None`), TCP resets and
-  timeouts yield `Err(StreamError::Disconnected)` then end. The supervisor
-  treats both as "reconnect with backoff".
+- **Timeouts.** Each RTSP setup phase (DESCRIBE, SETUP, PLAY) runs under
+  its own `ingest.connect_timeout` budget, and the demux loop bounds the
+  silence between frames with `ingest.read_timeout`
+  ([../configuration.md](../configuration.md) `[ingest]`) — a camera that
+  holds the TCP session open but never answers (or stops sending) fails
+  the attempt instead of hanging it. Expiry yields
+  `StreamError::Timeout { phase, after }`, counts
+  `falcon_ingest_timeouts_total{camera, phase}`, and `warn!`s naming the
+  tuning keys; the supervisor treats it like any other error (backoff +
+  reconnect). Dropping the timed-out `next()` future is safe — retina's
+  stream is poll-based and re-pollable.
+- **Errors.** Classification prefers structure over prose
+  (`map_stream_error`): the error's `source()` chain is walked for an
+  `std::io::Error` first (→ `Disconnected`, with the io `ErrorKind` in
+  the message); only when no io source exists does it fall back to
+  substring-matching the rendered message
+  (`message_indicates_disconnect`). Everything else maps to
+  `StreamError::Rtsp`; clean teardown by the camera ends the stream
+  (`None`). The supervisor treats all of these as "reconnect with
+  backoff" — the split is diagnostic only.
 
 H.265 and audio demux are out of scope for the first implementation
 (D3); the frame contract already carries what they need.
@@ -138,6 +154,7 @@ All of `falcon-stream` shares one error enum
 | `Database(DbError)` | `#[from]` — see [../db/repositories.md](../db/repositories.md) |
 | `Io(std::io::Error)` | `#[from]` |
 | `Disconnected(String)` | camera dropped mid-stream (supervisor retries) |
+| `Timeout { phase, after }` | an `[ingest]` timeout expired (`describe`/`setup`/`play`/`read`); supervisor retries with backoff |
 | `InvalidFrame(&'static str)` | malformed access unit |
 | `Rtsp(String)` | retina RTSP session error |
 | `Shutdown` | cooperative shutdown; supervisor exits cleanly on it |

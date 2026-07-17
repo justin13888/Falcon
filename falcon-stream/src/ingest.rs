@@ -9,9 +9,10 @@ use std::time::Duration;
 use async_trait::async_trait;
 use bytes::{Bytes, BytesMut};
 use chrono::Utc;
-use falcon_core::{CameraConfig, CameraId, RtspTransport};
+use falcon_core::{CameraConfig, CameraId, IngestConfig, RtspTransport};
 use futures::{Stream, StreamExt as _};
 use h264_reader::nal::{NalHeader, UnitType};
+use metrics::counter;
 use retina::client::{Credentials, PlayOptions, Session, SessionOptions, SetupOptions, Transport};
 use retina::codec::{CodecItem, ParametersRef, VideoParameters};
 use tokio::sync::mpsc;
@@ -184,6 +185,8 @@ pub struct RetinaCameraIngest {
     /// config); resolved at `start` time.
     password_env: Option<String>,
     transport: RtspTransport,
+    /// Timeouts + invalid-frame budget ([configuration] `[ingest]`).
+    ingest_cfg: IngestConfig,
 }
 
 impl RetinaCameraIngest {
@@ -197,7 +200,16 @@ impl RetinaCameraIngest {
             username: config.username.clone(),
             password_env: config.password_env.clone(),
             transport: config.transport,
+            ingest_cfg: IngestConfig::default(),
         }
+    }
+
+    /// Override the global `[ingest]` tuning (timeouts, invalid-frame
+    /// budget). The constructor defaults match the config defaults.
+    #[must_use]
+    pub fn with_ingest_config(mut self, cfg: IngestConfig) -> Self {
+        self.ingest_cfg = cfg;
+        self
     }
 
     /// Resolve credentials, reading the password from the env var named by
@@ -231,13 +243,22 @@ impl CameraIngest for RetinaCameraIngest {
     async fn start(&self) -> Result<(StreamParameters, FrameStream), StreamError> {
         debug!("starting retina RTSP ingest");
         let creds = self.resolve_credentials()?;
+        // Each RTSP setup phase gets its own `ingest.connect_timeout` budget:
+        // a camera that accepts TCP but never answers a request would
+        // otherwise hang this attempt until the OS gave up. On expiry the
+        // supervisor sees an ordinary error and retries with backoff.
+        let connect_timeout = self.ingest_cfg.connect_timeout;
 
         let session_opts = SessionOptions::default()
             .creds(creds)
             .user_agent(USER_AGENT.to_string());
-        let mut session = Session::describe(self.url.clone(), session_opts)
-            .await
-            .map_err(|e| map_stream_error(&e))?;
+        let mut session = tokio::time::timeout(
+            connect_timeout,
+            Session::describe(self.url.clone(), session_opts),
+        )
+        .await
+        .map_err(|_| timeout_error(self.camera_id, "describe", connect_timeout))?
+        .map_err(|e| map_stream_error(&e))?;
 
         // Select the first H.264 video stream; audio/H.265 are out of scope (D3).
         let video_i = session
@@ -248,13 +269,16 @@ impl CameraIngest for RetinaCameraIngest {
                 StreamError::Ingest("no H.264 video stream in RTSP session".to_string())
             })?;
 
-        session
-            .setup(
+        tokio::time::timeout(
+            connect_timeout,
+            session.setup(
                 video_i,
                 SetupOptions::default().transport(self.retina_transport()),
-            )
-            .await
-            .map_err(|e| map_stream_error(&e))?;
+            ),
+        )
+        .await
+        .map_err(|_| timeout_error(self.camera_id, "setup", connect_timeout))?
+        .map_err(|e| map_stream_error(&e))?;
 
         // Parameters come from the SDP (sprop-parameter-sets), available after
         // DESCRIBE. If a camera only sends them in-band they are filled from the
@@ -270,17 +294,34 @@ impl CameraIngest for RetinaCameraIngest {
             }
         };
 
-        let playing = session
-            .play(PlayOptions::default())
+        let playing = tokio::time::timeout(connect_timeout, session.play(PlayOptions::default()))
             .await
+            .map_err(|_| timeout_error(self.camera_id, "play", connect_timeout))?
             .map_err(|e| map_stream_error(&e))?;
         let demuxed = playing.demuxed().map_err(|e| map_stream_error(&e))?;
 
+        let camera_id = self.camera_id;
+        let read_timeout = self.ingest_cfg.read_timeout;
         let frames = async_stream::stream! {
             futures::pin_mut!(demuxed);
             // pts/dts are normalized to the first frame's timestamp.
             let mut first_secs: Option<f64> = None;
-            while let Some(item) = demuxed.next().await {
+            loop {
+                // Bound the silence between frames: a camera that keeps the
+                // TCP session open but stops sending (half-open connection,
+                // firewall state loss) is otherwise indistinguishable from a
+                // quiet stream. Dropping the `next()` future on expiry is
+                // safe — retina's stream is poll-based and re-pollable.
+                let item = match tokio::time::timeout(read_timeout, demuxed.next()).await {
+                    Ok(Some(item)) => item,
+                    // `None`: clean teardown by the camera. Ending the stream
+                    // lets the supervisor reconnect with backoff (D4).
+                    Ok(None) => return,
+                    Err(_) => {
+                        yield Err(timeout_error(camera_id, "read", read_timeout));
+                        return;
+                    }
+                };
                 match item {
                     Ok(CodecItem::VideoFrame(vf)) if vf.stream_id() == video_i => {
                         let payload = match avc_to_annex_b(vf.data()) {
@@ -318,8 +359,6 @@ impl CameraIngest for RetinaCameraIngest {
                     }
                 }
             }
-            // `None`: clean teardown by the camera. Ending the stream lets the
-            // supervisor reconnect with backoff (D4).
         };
 
         Ok((params, Box::pin(frames)))
@@ -353,26 +392,52 @@ fn stream_parameters_from_video(vp: &VideoParameters) -> StreamParameters {
     }
 }
 
+/// Construct a `StreamError::Timeout` and count it under
+/// `falcon_ingest_timeouts_total{camera, phase}` — every ingest timeout is
+/// observable, whichever phase it hit.
+fn timeout_error(camera_id: CameraId, phase: &'static str, after: Duration) -> StreamError {
+    counter!("falcon_ingest_timeouts_total",
+        "camera" => camera_id.to_string(), "phase" => phase)
+    .increment(1);
+    warn!(camera_id = %camera_id, phase, ?after,
+        "rtsp ingest timed out (tune ingest.connect_timeout / ingest.read_timeout)");
+    StreamError::Timeout { phase, after }
+}
+
 /// Map a retina error to the crate error taxonomy. Connection-loss shapes
-/// (timeouts, resets, EOF) become `Disconnected`; everything else `Rtsp`. The
-/// supervisor treats both as "reconnect with backoff", so this split is
-/// diagnostic only. retina hides its error internals, so classification is a
-/// best-effort match on the rendered message.
+/// become `Disconnected`; everything else `Rtsp`. The supervisor treats both
+/// as "reconnect with backoff", so this split is diagnostic only.
+///
+/// Classification prefers structure over prose: the error's `source()` chain
+/// is walked for an `std::io::Error` first (transport-level loss), and only
+/// when no io source exists does it fall back to substring-matching the
+/// rendered message (retina hides its error internals).
 fn map_stream_error(err: &retina::Error) -> StreamError {
+    let mut source: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(err);
+    while let Some(s) = source {
+        if let Some(io) = s.downcast_ref::<std::io::Error>() {
+            return StreamError::Disconnected(format!("io error ({:?}): {err}", io.kind()));
+        }
+        source = s.source();
+    }
     let msg = err.to_string();
+    if message_indicates_disconnect(&msg) {
+        StreamError::Disconnected(msg)
+    } else {
+        StreamError::Rtsp(msg)
+    }
+}
+
+/// Substring fallback for [`map_stream_error`] when no io source is exposed.
+fn message_indicates_disconnect(msg: &str) -> bool {
     let lower = msg.to_lowercase();
-    if lower.contains("timeout")
+    lower.contains("timeout")
         || lower.contains("reset")
         || lower.contains("closed")
         || lower.contains("broken pipe")
         || lower.contains("eof")
         || lower.contains("end of file")
         || lower.contains("connection")
-    {
-        StreamError::Disconnected(msg)
-    } else {
-        StreamError::Rtsp(msg)
-    }
 }
 
 /// Resolve camera credentials from a username and the env var named by
@@ -760,26 +825,83 @@ mod tests {
 
     #[test]
     fn error_classification_splits_disconnect_from_rtsp() {
-        // Sanity-check the message-based classifier's keywords directly. (retina's
-        // Error internals are private, so we test the mapping's substring logic.)
-        assert!(map_error_message("Timeout"));
-        assert!(map_error_message("connection reset by peer"));
-        assert!(map_error_message("unexpected EOF"));
-        assert!(!map_error_message("401 Unauthorized"));
+        // The substring fallback is the real production function now.
+        assert!(message_indicates_disconnect("Timeout"));
+        assert!(message_indicates_disconnect("connection reset by peer"));
+        assert!(message_indicates_disconnect("unexpected EOF"));
+        assert!(!message_indicates_disconnect("401 Unauthorized"));
     }
 
-    /// Mirror of `map_stream_error`'s classification, extracted so the keyword
-    /// logic is testable without a live retina error. Returns true when the
-    /// message should map to `Disconnected`.
-    fn map_error_message(msg: &str) -> bool {
-        let lower = msg.to_lowercase();
-        lower.contains("timeout")
-            || lower.contains("reset")
-            || lower.contains("closed")
-            || lower.contains("broken pipe")
-            || lower.contains("eof")
-            || lower.contains("end of file")
-            || lower.contains("connection")
+    /// S45: an `io::Error` anywhere in a source chain classifies as
+    /// `Disconnected` regardless of the rendered message — structure beats
+    /// prose. (Exercised through the same walk `map_stream_error` performs;
+    /// retina's `Error` cannot be constructed directly.)
+    #[test]
+    fn io_source_chain_classifies_as_disconnect() {
+        #[derive(Debug)]
+        struct Wrapper(std::io::Error);
+        impl std::fmt::Display for Wrapper {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                // Deliberately no disconnect keyword in the message.
+                write!(f, "RTSP transaction failed")
+            }
+        }
+        impl std::error::Error for Wrapper {
+            fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+                Some(&self.0)
+            }
+        }
+
+        let err = Wrapper(std::io::Error::from(std::io::ErrorKind::ConnectionReset));
+        // Same walk as `map_stream_error`.
+        let mut source: Option<&(dyn std::error::Error + 'static)> =
+            std::error::Error::source(&err);
+        let mut found_io = false;
+        while let Some(s) = source {
+            if s.downcast_ref::<std::io::Error>().is_some() {
+                found_io = true;
+                break;
+            }
+            source = s.source();
+        }
+        assert!(found_io, "io source must be reachable through the chain");
+        // And the fallback would have misclassified this message:
+        assert!(!message_indicates_disconnect(&err.to_string()));
+    }
+
+    /// S45: a listener that accepts TCP but never answers RTSP must fail the
+    /// `describe` phase within `ingest.connect_timeout`, not hang.
+    #[tokio::test]
+    async fn connect_timeout_bounds_unresponsive_camera() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        // Keep accepting connections and holding them open, never replying.
+        std::thread::spawn(move || {
+            let mut held = Vec::new();
+            while let Ok((sock, _)) = listener.accept() {
+                held.push(sock);
+            }
+        });
+
+        let cfg = camera_config(&format!("rtsp://{addr}/stream"));
+        let ingest = RetinaCameraIngest::new(cfg.id, &cfg).with_ingest_config(IngestConfig {
+            connect_timeout: Duration::from_millis(200),
+            ..IngestConfig::default()
+        });
+        let started = std::time::Instant::now();
+        let err = match ingest.start().await {
+            Ok(_) => panic!("must time out, not connect"),
+            Err(err) => err,
+        };
+        assert!(
+            matches!(err, StreamError::Timeout { phase: "describe", .. }),
+            "got {err:?}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "timeout must bound the attempt; took {:?}",
+            started.elapsed()
+        );
     }
 
     #[test]

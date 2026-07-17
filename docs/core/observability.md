@@ -84,6 +84,7 @@ implementation names, `label` is a COCO class, `result` is the enum below.
 | `falcon_recorder_segments_total` | counter | `camera` | `falcon-stream/src/recorder.rs:253` |
 | `falcon_camera_restarts_total` | counter | `camera` | `falcon-stream/src/supervisor.rs:158` |
 | `falcon_keyframes_lagged_total` | counter | `camera` (absent on unlabelled broadcasters) | `falcon-stream/src/keyframe.rs` (`subscribe` lag adapter, incremented by the lost count; sustained lag also degrades `cv:keyframes:{id}`, [stream/keyframes](../stream/keyframes.md)) |
+| `falcon_ingest_timeouts_total` | counter | `camera`, `phase` ∈ {`describe`, `setup`, `play`, `read`} | `falcon-stream/src/ingest.rs` (`timeout_error` — `[ingest]` timeout expiries, [stream/ingest](../stream/ingest.md)) |
 | `falcon_retention_deleted_total` | counter | — | `falcon-stream/src/retention.rs:115` |
 | `falcon_cv_detect_seconds` | histogram | `detector` | `falcon-cv/src/scheduler.rs:160` |
 | `falcon_cv_detection_events_total` | counter | `label` | `falcon-cv/src/scheduler.rs:218` |

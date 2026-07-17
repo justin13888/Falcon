@@ -373,7 +373,7 @@ edge-triggered `HealthSignal` (S43) with components `camera:{id}`,
 - **Verify:** Lag on a capacity-4 broadcaster fires metric+degrade then recovers; lag on one camera does not degrade another.
 
 ### S45: Explicit RTSP timeouts and sturdier error classification
-- [ ] **Docs:** configuration.md, stream/ingest.md, core/observability.md
+- [x] **Docs:** configuration.md, stream/ingest.md, core/observability.md
 - **Files:** `falcon-core/src/config.rs` (`[ingest]`), `falcon-stream/src/error.rs`, `falcon-stream/src/ingest.rs`, `falcon-server/src/wiring.rs`
 - **Change:** `ingest.connect_timeout` (per RTSP setup phase) and `ingest.read_timeout` (max inter-frame gap) with `StreamError::Timeout` + `falcon_ingest_timeouts_total`; error classification walks the `source()` chain for `io::Error` before substring fallback.
 - **Depends on:** —

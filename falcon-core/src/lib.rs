@@ -18,8 +18,8 @@ pub mod shutdown;
 pub use clock::{Clock, WallClock};
 pub use config::{
     AuthConfig, CameraConfig, DatabaseConfig, DetectionConfig, EncryptionConfig, FaceConfig,
-    FalconConfig, KeyVaultConfig, MqttConfig, ObservabilityConfig, RtspTransport, ServerConfig,
-    StorageBackendConfig, StorageConfig,
+    FalconConfig, IngestConfig, KeyVaultConfig, MqttConfig, ObservabilityConfig, RtspTransport,
+    ServerConfig, StorageBackendConfig, StorageConfig,
 };
 pub use error::{ConfigError, ObservabilityError};
 pub use event_bus::{

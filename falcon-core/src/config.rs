@@ -36,6 +36,8 @@ pub struct FalconConfig {
     #[validate(nested)]
     pub database: DatabaseConfig,
     #[validate(nested)]
+    pub ingest: IngestConfig,
+    #[validate(nested)]
     pub detection: DetectionConfig,
     #[validate(nested)]
     pub face: FaceConfig,
@@ -82,6 +84,25 @@ impl FalconConfig {
         // reachable key vault (non-empty env var / key file). `?` converts the
         // returned `ValidationErrors` into `ConfigError::Validation`.
         cfg.storage.encryption.check()?;
+        // Load-time ingest rule: the timeouts bound failure detection, so
+        // zero would mean "every attempt instantly times out" (a footgun,
+        // not a disable switch) and a zero invalid-frame budget would tear
+        // down on the first corrupt frame with no tolerance at all.
+        if cfg.ingest.connect_timeout.is_zero()
+            || cfg.ingest.read_timeout.is_zero()
+            || cfg.ingest.max_consecutive_invalid_frames == 0
+        {
+            let mut wrapped = ValidationErrors::new();
+            wrapped.add(
+                "ingest",
+                ValidationError::new("ingest_bounds").with_message(
+                    "ingest.connect_timeout and ingest.read_timeout must be non-zero \
+                     durations and ingest.max_consecutive_invalid_frames must be >= 1"
+                        .into(),
+                ),
+            );
+            return Err(ConfigError::Validation(wrapped));
+        }
         // Load-time auth rule: `auth.enabled = true` cannot start without an
         // issuer and audience — otherwise the failure surfaces much later in
         // `OidcVerifier::from_config`. Fail here with a message naming the exact
@@ -368,6 +389,39 @@ impl Default for DatabaseConfig {
             url: "sqlite://data/falcon.sqlite?mode=rwc".to_string(),
             max_connections: 16,
             auto_migrate: true,
+        }
+    }
+}
+
+/// Global RTSP ingest tuning ([stream/ingest](../../docs/stream/ingest.md)).
+///
+/// These bound how long a camera session may sit in an undetectable-failure
+/// state: without them, a half-open TCP connection or a camera that stops
+/// sending frames would hang the session until the OS gave up.
+#[derive(Debug, Clone, Serialize, Deserialize, Validate)]
+#[serde(deny_unknown_fields, default)]
+pub struct IngestConfig {
+    /// Budget for *each* RTSP setup phase (DESCRIBE, SETUP, PLAY). On
+    /// expiry the attempt fails with `StreamError::Timeout` and the camera
+    /// supervisor retries with backoff.
+    #[serde(with = "humantime_serde_compat")]
+    pub connect_timeout: Duration,
+    /// Maximum silence between demuxed frames before the session is
+    /// declared dead and torn down for supervisor-driven reconnect.
+    #[serde(with = "humantime_serde_compat")]
+    pub read_timeout: Duration,
+    /// Consecutive malformed access units tolerated (each skipped and
+    /// counted) before the session is torn down
+    /// ([stream/ingest](../../docs/stream/ingest.md) invalid-frame gate).
+    pub max_consecutive_invalid_frames: u32,
+}
+
+impl Default for IngestConfig {
+    fn default() -> Self {
+        Self {
+            connect_timeout: Duration::from_secs(10),
+            read_timeout: Duration::from_secs(30),
+            max_consecutive_invalid_frames: 30,
         }
     }
 }

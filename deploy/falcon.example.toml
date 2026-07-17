@@ -37,6 +37,15 @@ enabled = true
 source = "env"
 var = "FALCON_MASTER_KEY"
 
+# RTSP ingest tuning (docs/stream/ingest.md). Defaults shown; each RTSP
+# setup phase gets connect_timeout, read_timeout bounds inter-frame silence,
+# and up to max_consecutive_invalid_frames corrupt frames are skipped before
+# the session restarts.
+# [ingest]
+# connect_timeout = "10s"
+# read_timeout = "30s"
+# max_consecutive_invalid_frames = 30
+
 [detection]
 enabled = true
 interval = "500ms"
