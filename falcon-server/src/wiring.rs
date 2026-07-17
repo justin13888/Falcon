@@ -626,6 +626,31 @@ pub(crate) async fn run_server(
         sweeper.run(sweep_cancel).await
     });
 
+    // Orphan reconciliation ([stream/retention]): collects storage objects
+    // under `cameras/` that no DB row references (crash-mid-put garbage).
+    // One pass shortly after boot, then every `storage.orphan_sweep_interval`.
+    let orphan_handle = if config.storage.orphan_sweep_enabled {
+        let orphan_sweeper = falcon_stream::OrphanSweeper::new(
+            falcon_stream::OrphanConfig {
+                grace: config.storage.orphan_grace,
+                sweep_interval: config.storage.orphan_sweep_interval,
+                max_delete_per_sweep: config.storage.orphan_max_delete_per_sweep,
+            },
+            storage.clone(),
+            repos.segments.clone(),
+            repos.recordings.clone(),
+        );
+        let orphan_cancel = shutdown.child_token();
+        Some(spawn_supervised(
+            "orphan-sweeper",
+            shutdown.clone(),
+            async move { orphan_sweeper.run(orphan_cancel).await },
+        ))
+    } else {
+        info!("orphan sweep disabled (storage.orphan_sweep_enabled = false)");
+        None
+    };
+
     // CV scheduler — consumes keyframes from the broadcaster and drives object
     // detection and/or the face pipeline. Spawned when *either* object
     // detection or face recognition is enabled ([server/wiring] matrix): only
@@ -892,6 +917,9 @@ pub(crate) async fn run_server(
     // aborted — the container runtime's SIGKILL is the hard deadline.
     let mut handles = camera_handles;
     handles.push(sweep_handle);
+    if let Some(orphan_handle) = orphan_handle {
+        handles.push(orphan_handle);
+    }
     if let Some(cv_handle) = cv_handle {
         handles.push(cv_handle);
     }

@@ -236,6 +236,20 @@ pub struct StorageConfig {
     /// completed write survives power loss. Default `true`; `false` opts out
     /// for flash-wear-sensitive installs. Memory/S3 backends ignore it.
     pub fsync_on_write: bool,
+    /// Orphan reconciliation sweep: delete stored objects under `cameras/`
+    /// that no DB row references (crash-mid-put garbage). One pass shortly
+    /// after boot, then every `orphan_sweep_interval`.
+    pub orphan_sweep_enabled: bool,
+    /// Objects younger than this are never considered orphans — it must
+    /// comfortably exceed the put→row-insert window (milliseconds), so an
+    /// in-flight write is never collected.
+    #[serde(with = "humantime_serde_compat")]
+    pub orphan_grace: Duration,
+    /// How often the orphan sweep runs after the initial post-boot pass.
+    #[serde(with = "humantime_serde_compat")]
+    pub orphan_sweep_interval: Duration,
+    /// Maximum orphaned objects deleted per sweep pass.
+    pub orphan_max_delete_per_sweep: u32,
 }
 
 impl Default for StorageConfig {
@@ -250,6 +264,10 @@ impl Default for StorageConfig {
             encryption: EncryptionConfig::default(),
             disk_min_free_bytes: 1_073_741_824,
             fsync_on_write: true,
+            orphan_sweep_enabled: true,
+            orphan_grace: Duration::from_secs(3600),
+            orphan_sweep_interval: Duration::from_secs(21_600),
+            orphan_max_delete_per_sweep: 100,
         }
     }
 }

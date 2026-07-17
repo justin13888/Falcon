@@ -117,6 +117,7 @@ error is a database error with `is_unique_violation()` it becomes
 | `insert` | Duplicate `storage_key` or `(recording_id, sequence)` → `Conflict("segment")` keyed by the storage key (`segment.rs:85`); u64 saturation on write. |
 | `delete`, `delete_by_storage_key` | Idempotent. |
 | `get` | `Option<Segment>`. |
+| `get_by_storage_key` | `Option<Segment>` by the unique `storage_key` — the orphan sweep's reference check ([stream/retention](../stream/retention.md)). |
 | `list_for_recording` | `ORDER BY sequence ASC` (`segment.rs:125`). |
 | `list_for_camera_in_window` | `started_at ∈ [from, to)`, `ORDER BY started_at ASC LIMIT ?` (`segment.rs:140-149`). |
 | `list_expired` | `started_at < cutoff`, oldest first, `LIMIT ?` — the retention sweeper's feed (`segment.rs:156-171`). |

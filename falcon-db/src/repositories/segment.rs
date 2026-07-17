@@ -25,6 +25,10 @@ pub trait SegmentRepo: Send + Sync + 'static {
     async fn delete(&self, id: SegmentId) -> Result<(), DbError>;
     async fn delete_by_storage_key(&self, key: &str) -> Result<(), DbError>;
     async fn get(&self, id: SegmentId) -> Result<Option<Segment>, DbError>;
+    /// Look a segment up by its storage key (unique per object). Used by the
+    /// orphan sweep to decide whether a stored object is still referenced
+    /// ([stream/retention](../../../docs/stream/retention.md)).
+    async fn get_by_storage_key(&self, key: &str) -> Result<Option<Segment>, DbError>;
     async fn list_for_recording(
         &self,
         recording_id: RecordingId,
@@ -126,6 +130,19 @@ impl SegmentRepo for SqlxSegmentRepo {
              FROM segments WHERE id = ?",
         )
         .bind(id.to_string())
+        .fetch_optional(self.pool.inner())
+        .await?;
+        row.map(row_to_segment).transpose()
+    }
+
+    #[instrument(skip(self), fields(key))]
+    async fn get_by_storage_key(&self, key: &str) -> Result<Option<Segment>, DbError> {
+        let row = sqlx::query(
+            "SELECT id, recording_id, camera_id, sequence, started_at, duration_seconds,
+                    size_bytes, storage_key, content_type, is_keyframe_aligned
+             FROM segments WHERE storage_key = ?",
+        )
+        .bind(key)
         .fetch_optional(self.pool.inner())
         .await?;
         row.map(row_to_segment).transpose()

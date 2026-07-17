@@ -415,7 +415,7 @@ edge-triggered `HealthSignal` (S43) with components `camera:{id}`,
 - **Verify:** Durable fs round-trip; non-fs backends ignore the flag.
 
 ### S51: Orphaned-object reconciliation sweep
-- [ ] **Docs:** stream/retention.md (Owns gains `orphan.rs`), docs/README.md index, db/repositories.md, configuration.md, core/observability.md
+- [x] **Docs:** stream/retention.md (Owns gains `orphan.rs`), docs/README.md index, db/repositories.md, configuration.md, core/observability.md
 - **Files:** `falcon-stream/src/orphan.rs` (new), `falcon-db/src/repositories/segment.rs`, `falcon-core/src/config.rs`, `falcon-server/src/wiring.rs`
 - **Change:** Supervised sweep (post-boot + `storage.orphan_sweep_interval` 6h) lists `cameras/` on the primary backend and deletes objects older than `storage.orphan_grace` (1h) with no DB row (segments by storage key, inits by recording), bounded per sweep. Collects crash-mid-put garbage.
 - **Depends on:** —

@@ -31,6 +31,12 @@ fallback_budget = "10s"
 # recording continues best-effort (docs/api/http.md D5).
 disk_min_free_bytes = 1073741824
 # fsync_on_write = true  # fsync fs segment writes; set false for flash-wear-sensitive installs
+# Orphan reconciliation (docs/stream/retention.md): crash-mid-put objects
+# with no DB row are collected after a grace window. Defaults shown.
+# orphan_sweep_enabled = true
+# orphan_grace = "1h"
+# orphan_sweep_interval = "6h"
+# orphan_max_delete_per_sweep = 100
 
 [storage.encryption]
 enabled = true

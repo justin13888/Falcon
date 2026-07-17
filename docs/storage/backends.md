@@ -78,9 +78,13 @@ most `limit`. opendal does not document a cross-service entry ordering (the
 fs lister yields directory-iteration order), so the design does not rely on
 native order. Target algorithm:
 
-1. Open the lister with explicit metadata:
+1. Open the lister with `recursive(true)` — S3-style prefix semantics on
+   every service: all objects *under* the prefix are yielded however deep
+   (the fs lister is otherwise immediate-children only; the orphan sweep's
+   `cameras/` walk relies on this) — and explicit metadata:
    `metakey(ContentLength | LastModified | ContentType)` — listing alone
-   does not always populate sizes (`backend.rs:219-228`).
+   does not always populate sizes, and the fs lister populates no
+   `last_modified` at all (age-sensitive callers fall back to `head`).
 2. Drain the lister **completely**, keeping entries that: are not
    "directories" (paths ending `/`, `backend.rs:239-241`), are `> after`
    when `after` is set (`backend.rs:234-237`), and parse as a valid
@@ -88,8 +92,9 @@ native order. Target algorithm:
 3. Sort the survivors ascending by key, then truncate to `limit`.
 
 Draining before truncating is what makes cross-page ordering correct; the
-cost is bounded because callers always list narrow prefixes (a single
-recording directory).
+cost is bounded because callers list either narrow prefixes (a single
+recording directory) or, for the orphan sweep's `cameras/` walk, page with
+an explicit `after` cursor.
 
 ## Decisions
 

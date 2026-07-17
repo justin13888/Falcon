@@ -1,6 +1,6 @@
 # Retention sweeper
 
-**Owns:** `falcon-stream/src/retention.rs`
+**Owns:** `falcon-stream/src/retention.rs`, `falcon-stream/src/orphan.rs`
 **Related:** [../db/repositories.md](../db/repositories.md) (`SegmentRepo::list_expired`, non-atomicity), [../storage/interface.md](../storage/interface.md) (`delete`), [../configuration.md](../configuration.md) (`cameras.*.retention_days`), [../server/wiring.md](../server/wiring.md), [../core/shutdown.md](../core/shutdown.md)
 
 ## Purpose
@@ -60,6 +60,40 @@ cameras, honoring each camera's own window against a shared per-pass
 Backlogs drain at ≤ 200 segments/hour total per sweeper at the pinned
 wiring interval; that is accepted for the target camera scale (A2).
 
+### Orphan reconciliation — `OrphanSweeper` (`orphan.rs`)
+
+The converse of D1's tolerance: the recorder's bytes-before-row order
+means a crash between `storage.put` and `SegmentRepo::insert` leaves an
+object no row references — garbage, never corruption, but previously
+immortal. A supervised `orphan-sweeper` task (gated on
+`storage.orphan_sweep_enabled`, default on) runs one pass ~60 s after
+boot, then every `storage.orphan_sweep_interval` (default 6 h):
+
+1. Page through `storage.list("cameras/", …)` — the primary backend is
+   the source of truth ([../storage/redundancy.md](../storage/redundancy.md):
+   `list` reads primary; `delete` fans out to every backend, so a
+   collected orphan cannot resurrect from a replica). Pages of 1000.
+2. **Age gate:** objects younger than `storage.orphan_grace` (default
+   1 h) are never touched — the grace strictly dominates the
+   put→row-insert window (milliseconds), so an in-flight write is never
+   collected. Listings that carry no `last_modified` fall back to a
+   `head` stat; still-unknown age ⇒ skip, never delete.
+3. **Reference check:** `…/init.m4s` keys resolve through their
+   `recording-{rid}` path component to the recording row (migration
+   0004); every other key through
+   `SegmentRepo::get_by_storage_key`. Unparseable keys are treated as
+   referenced — the sweep deletes only what it positively identifies.
+4. Orphans are deleted (counted via **`falcon_orphans_deleted_total`**,
+   `info!` with key + age) up to
+   `storage.orphan_max_delete_per_sweep` (default 100) per pass;
+   remainder waits for the next pass.
+
+Pass-level failures count **`falcon_orphan_sweep_failures_total`** and
+retry next interval — no health component: the grace window makes orphan
+collection non-urgent, and the readiness `storage` check already covers
+backend unavailability. The readiness sentinel (`_falcon/…`) lives
+outside `cameras/` and is never visited.
+
 ## Decisions
 
 - **D1 — Storage-first deletion; the DB row is the retry marker.**
@@ -69,10 +103,17 @@ wiring interval; that is accepted for the target camera scale (A2).
   deletion is retried until it sticks and **the sweeper never orphans
   bytes** (a row deleted first would make its bytes invisible and
   immortal). The inverse tolerance — recorder crash orphaning bytes with
-  no row — is accepted system-wide (architecture, two-plane persistence).
+  no row — is bounded by the orphan sweep above rather than accepted
+  forever.
   Rejected: DB-first (leaks storage), transactional coupling (no
   transaction spans SQLite and object storage — see
   [../db/repositories.md](../db/repositories.md)).
+- **D4 — Orphan age from object mtime, existence from the DB.** The
+  orphan sweep is the one place object timestamps are load-bearing
+  (contrast [../storage/backends.md](../storage/backends.md) D6): an
+  mtime only *delays* collection past the grace window, and the delete
+  decision itself rests on row existence, so a wrong mtime can defer but
+  never misdelete. Unknown age ⇒ skip.
 - **D2 — Fixed-cap batches with skipped ticks.** `max_per_sweep = 200`
   bounds each pass's storage/DB load, and `MissedTickBehavior::Skip`
   guarantees sweeps never pile up behind a slow storage backend. Rejected:

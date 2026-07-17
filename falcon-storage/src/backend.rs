@@ -311,10 +311,15 @@ impl Storage for OpendalStorage {
         limit: usize,
     ) -> Result<Vec<ObjectMetadata>, StorageError> {
         // Listing alone doesn't always populate content_length; request it
-        // explicitly via `metakey`.
+        // explicitly via `metakey`. `recursive(true)` gives S3-style prefix
+        // semantics on every service: all objects *under* the prefix are
+        // yielded, however deep (the fs lister is otherwise
+        // immediate-children only) — the orphan sweep walks `cameras/`
+        // ([stream/retention]) and relies on this.
         let entries = self
             .op
             .lister_with(&prefix)
+            .recursive(true)
             .metakey(
                 opendal::Metakey::ContentLength
                     | opendal::Metakey::LastModified

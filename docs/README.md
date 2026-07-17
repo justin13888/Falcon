@@ -91,7 +91,7 @@ Owns line. This table is the authoritative map.
 | [stream/recording.md](stream/recording.md) | `falcon-stream/src/recorder.rs`, `falcon-stream/src/motion.rs`, `falcon-stream/src/muxer.rs` |
 | [stream/keyframes.md](stream/keyframes.md) | `falcon-stream/src/keyframe.rs`, `falcon-stream/src/pipeline.rs` |
 | [stream/hls.md](stream/hls.md) | `falcon-stream/src/hls.rs` |
-| [stream/retention.md](stream/retention.md) | `falcon-stream/src/retention.rs` |
+| [stream/retention.md](stream/retention.md) | `falcon-stream/src/retention.rs`, `falcon-stream/src/orphan.rs` |
 | [stream/supervision.md](stream/supervision.md) | `falcon-stream/src/supervisor.rs` |
 | [cv/pipeline.md](cv/pipeline.md) | `falcon-cv/src/scheduler.rs`, `falcon-cv/src/decoder.rs`, `falcon-cv/src/deferred.rs`, `falcon-cv/src/error.rs` |
 | [cv/detection.md](cv/detection.md) | `falcon-cv/src/detector.rs`, `falcon-cv/src/ort_yolo.rs`, `falcon-cv/src/coco.rs`, `falcon-cv/src/image_ops.rs` |
