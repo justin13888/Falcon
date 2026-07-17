@@ -271,7 +271,7 @@ GitHub issues, not slices:
 - **Verify:** figment `Jail` tests: `https://` camera rejected with the pinned message; `synthetic://…?fps=12` round-trips into ingest cadence; wiring dispatch unit tests; smoke test green.
 
 ### S32: Split ops bind — `observability.metrics_bind`
-- [ ] **Docs:** configuration.md (new key), api/http.md (route table gains a bind column; `OpsState`), server/wiring.md (second listener)
+- [x] **Docs:** configuration.md (new key), api/http.md (route table gains a bind column; `OpsState`), server/wiring.md (second listener)
 - **Files:** `falcon-core/src/config.rs`, `falcon-api/src/routes.rs`, `falcon-server/src/wiring.rs`
 - **Change:** Optional `observability.metrics_bind` (default unset = today's single-bind behavior). When set, wiring binds a second listener serving `ops_router` (`/metrics`, `/health/live`, `/health/ready`) via `spawn_supervised_unit` under the same root token; the main bind keeps `/health/*` (orchestrator probes) but no longer mounts `/metrics`. Enables per-service firewall policy without path filtering.
 - **Depends on:** S30

@@ -13,6 +13,7 @@ pub use auth::{NoAuthVerifier, OidcVerifier, TokenVerifier, User};
 pub use context::{GraphQLContext, require_role, require_user};
 pub use error::ApiError;
 pub use routes::{
-    ApiState, CheckStatus, ReadinessProbe, ReadinessReport, api_router, cors_layer, readiness_probe,
+    ApiState, CheckStatus, OpsState, ReadinessProbe, ReadinessReport, api_router, cors_layer,
+    ops_router, readiness_probe,
 };
 pub use schema::{FalconSchema, Mutation, Query, SubscriptionRoot, build as build_schema};

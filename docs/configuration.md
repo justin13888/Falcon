@@ -75,6 +75,7 @@ Duration-typed keys: `storage.fallback_budget`, `detection.interval`,
 | `otlp_endpoint` | unset | valid URL | OTLP gRPC endpoint; unset = no trace export |
 | `service_name` | `"falcon"` | length ≥ 1 | `service.name` resource attribute |
 | `trace_sample_ratio` | `1.0` | `[0.0, 1.0]` | span sample fraction |
+| `metrics_bind` | unset | length ≥ 3 | optional second `host:port` for the ops surface (`/metrics` + `/health/*`). When set, `/metrics` is served **only** there, so the unauthenticated scrape target can sit behind its own firewall policy ([api/http](api/http.md) route table). Unset = single listener on `server.bind` |
 
 ### `[storage]` (`falcon-core/src/config.rs:145-175`)
 

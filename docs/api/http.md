@@ -21,26 +21,41 @@ The router state (`falcon-api/src/routes.rs:20-27`):
 |---|---|---|
 | `schema` | `FalconSchema` | the built GraphQL schema |
 | `verifier` | `Arc<dyn TokenVerifier>` | bearer-token verifier ([api/auth](auth.md)) |
-| `metrics` | `Option<MetricsHandle>` | Prometheus render handle; `None` ⇒ no `/metrics` route |
+| `metrics` | `Option<MetricsHandle>` | Prometheus render handle; `None` ⇒ no `/metrics` route. The composition root passes `None` whenever `observability.metrics_bind` is set, so the scrape target exists only on the ops listener |
 | `enable_playground` | `bool` | from `server.enable_playground` (default `true`) |
 | `dev_noauth` | `bool` | runtime no-auth switch (= `!auth.enabled`, `falcon-server/src/wiring.rs`) |
 | `readiness` | `Option<ReadinessProbe>` | composition-root-provided dependency probe for `/health/ready`; `None` ⇒ readiness collapses to liveness (tests/embeddings with nothing to probe) |
 
+### `OpsState` and the split ops listener
+
+`OpsState { metrics: Option<MetricsHandle>, readiness: Option<ReadinessProbe> }`
+(`falcon-api/src/routes.rs`) is the state of `ops_router` — the router the
+composition root serves from `observability.metrics_bind` when that key is
+set ([../configuration.md](../configuration.md),
+[../server/wiring.md](../server/wiring.md)). It carries no schema and no
+verifier: the ops surface is `/metrics`, `/health/live`, `/health/ready`
+and nothing else, unauthenticated by design (A2) and scoped by firewalling
+the ops port. Both listeners render through the same
+`render_ready`/`render_metrics` helpers, so responses are byte-identical.
+
 ### Route table
 
-`api_router(state)` (`falcon-api/src/routes.rs:47-59`) mounts:
+`api_router(state)` (`falcon-api/src/routes.rs`) mounts the **main** bind
+(`server.bind`); `ops_router(state)` mounts the **ops** bind
+(`observability.metrics_bind`, when set):
 
-| Method + path | Handler | Auth | Response |
-|---|---|---|---|
-| `POST /graphql` | `graphql_handler` (`routes.rs:61-88`) | bearer, pre-execution | GraphQL JSON |
-| `GET /graphql` | `graphql_ws_handler` | bearer pre-upgrade **or** `connection_init` payload (see [api/auth](auth.md)) | WS upgrade, subprotocols `graphql-transport-ws`, `graphql-ws` |
-| `GET /health/live` | `health_live` (`routes.rs:143-145`) | none | `200 ok` |
-| `GET /health/ready` | `health_ready` | none | dependency checks: `200 {"status":"ready",…}` healthy, `503 {"status":"degraded",…}` on any failure |
-| `GET /playground` | `playground` (`routes.rs:137-141`) | none | HTML; route exists only when `enable_playground` (`routes.rs:52-54`); points at `/graphql` for both queries and subscriptions |
-| `GET /metrics` | `metrics_handler` (`routes.rs:153-163`) | none | `Content-Type: text/plain; version=0.0.4` (`routes.rs:159`); route exists only when `metrics.is_some()` (`routes.rs:55-57`) |
-| `GET /streams/…` | merged HLS router | none | owned by [stream/hls](../stream/hls.md); merged in `falcon-server/src/wiring.rs:260` |
+| Method + path | Bind | Handler | Auth | Response |
+|---|---|---|---|---|
+| `POST /graphql` | main | `graphql_handler` | bearer, pre-execution | GraphQL JSON |
+| `GET /graphql` | main | `graphql_ws_handler` | bearer pre-upgrade **or** `connection_init` payload (see [api/auth](auth.md)) | WS upgrade, subprotocols `graphql-transport-ws`, `graphql-ws` |
+| `GET /health/live` | main **and** ops | `health_live` | none | `200 ok` (always on the main bind: orchestrator probes target the app port) |
+| `GET /health/ready` | main **and** ops | `health_ready` / `render_ready` | none | dependency checks: `200 {"status":"ready",…}` healthy, `503 {"status":"degraded",…}` on any failure |
+| `GET /playground` | main | `playground` | none | HTML; route exists only when `enable_playground`; points at `/graphql` for both queries and subscriptions |
+| `GET /metrics` | ops when `metrics_bind` set, else main | `metrics_handler` / `render_metrics` | none | `Content-Type: text/plain; version=0.0.4`; route exists only where a metrics handle is passed — never on both binds |
+| `GET /streams/…` | main | merged HLS router | none | owned by [stream/hls](../stream/hls.md); merged in `falcon-server/src/wiring.rs` |
 
-Ungated routes return 404, not 403, when disabled (D3).
+Ungated routes return 404, not 403, when disabled (D3) — including
+`/metrics` on the main bind when the split ops bind is configured.
 
 ### Request authentication flow
 

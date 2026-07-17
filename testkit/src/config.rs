@@ -60,6 +60,14 @@ impl ConfigBuilder {
         self
     }
 
+    /// Serve `/metrics` + `/health/*` from a second listener on `bind`
+    /// (`observability.metrics_bind`) instead of the main server bind.
+    #[must_use]
+    pub fn metrics_bind(mut self, bind: impl Into<String>) -> Self {
+        self.config.observability.metrics_bind = Some(bind.into());
+        self
+    }
+
     /// Set the database URL. The in-memory preset uses `sqlite::memory:`; an
     /// out-of-process boot test wants a shared temp file (e.g.
     /// `sqlite://<dir>/falcon.db?mode=rwc`) so every pooled connection sees the

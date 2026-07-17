@@ -5,8 +5,8 @@ use std::sync::Arc;
 use axum::Router;
 use eyre::Context as _;
 use falcon_api::{
-    ApiState, NoAuthVerifier, OidcVerifier, TokenVerifier, api_router, build_schema, cors_layer,
-    readiness_probe,
+    ApiState, NoAuthVerifier, OidcVerifier, OpsState, TokenVerifier, api_router, build_schema,
+    cors_layer, ops_router, readiness_probe,
 };
 use falcon_core::{
     BroadcastEventBus, CameraConfig, DetectionConfig, EventBus, FaceConfig, FalconConfig,
@@ -622,13 +622,18 @@ pub(crate) async fn run_server(
         );
     }
     let dev_noauth = !config.auth.enabled;
+    // With a split ops bind (`observability.metrics_bind`), `/metrics` exists
+    // only on the ops listener: the main `ApiState` gets no metrics handle, so
+    // `api_router` never mounts the route ([api/http] route table).
+    let metrics = MetricsHandle::new(guard.metrics_handle());
+    let split_ops = config.observability.metrics_bind.is_some();
     let api_state = ApiState {
         schema,
         verifier,
-        metrics: Some(MetricsHandle::new(guard.metrics_handle())),
+        metrics: if split_ops { None } else { Some(metrics.clone()) },
         enable_playground: config.server.enable_playground,
         dev_noauth,
-        readiness: Some(readiness),
+        readiness: Some(readiness.clone()),
     };
     // Middleware: an exact-origin CORS allowlist from `server.cors_allow_origins`
     // (empty ⇒ no CORS headers) and request tracing on every route
@@ -638,13 +643,45 @@ pub(crate) async fn run_server(
         .layer(cors_layer(&config.server.cors_allow_origins))
         .layer(TraceLayer::new_for_http());
 
+    // Ops listener: `/metrics` + `/health/*` on their own bind, supervised like
+    // every other long-running task so its death trips process-wide shutdown.
+    let ops_handle = if let Some(ops_bind) = config.observability.metrics_bind.clone() {
+        let ops_router = ops_router(OpsState {
+            metrics: Some(metrics),
+            readiness: Some(readiness),
+        })
+        .layer(TraceLayer::new_for_http());
+        let ops_listener = tokio::net::TcpListener::bind(&ops_bind)
+            .await
+            .with_context(|| format!("bind {ops_bind} (observability.metrics_bind)"))?;
+        info!(bind = %ops_bind, "starting ops server (/metrics, /health)");
+        let ops_shutdown = shutdown.clone();
+        Some(spawn_supervised_unit(
+            "ops-http",
+            shutdown.clone(),
+            async move {
+                if let Err(e) = axum::serve(ops_listener, ops_router)
+                    .with_graceful_shutdown(async move { ops_shutdown.wait().await })
+                    .await
+                {
+                    warn!(error = %e, "ops server exited with error");
+                }
+            },
+        ))
+    } else {
+        None
+    };
+
     info!(bind = %config.server.bind, "starting axum server");
     let listener = tokio::net::TcpListener::bind(&config.server.bind)
         .await
         .with_context(|| format!("bind {}", config.server.bind))?;
     axum::serve(listener, router)
-        .with_graceful_shutdown(async move {
-            shutdown.wait().await;
+        .with_graceful_shutdown({
+            let shutdown = shutdown.clone();
+            async move {
+                shutdown.wait().await;
+            }
         })
         .await?;
 
@@ -660,6 +697,9 @@ pub(crate) async fn run_server(
         handles.push(cv_handle);
     }
     handles.push(refresh_handle);
+    if let Some(ops_handle) = ops_handle {
+        handles.push(ops_handle);
+    }
     let pending = await_with_timeout(handles, std::time::Duration::from_secs(30)).await;
     if pending > 0 {
         warn!(

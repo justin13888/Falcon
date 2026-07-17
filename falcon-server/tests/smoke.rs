@@ -113,3 +113,104 @@ async fn server_boots_serves_health_live_and_shuts_down() {
         "server should exit cleanly on SIGTERM, got {status}"
     );
 }
+
+/// With `observability.metrics_bind` set, `/metrics` exists **only** on the
+/// ops listener (404 on the main bind) while `/health/ready` answers on both
+/// ([api/http] route table, [server/wiring] ops listener).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn split_metrics_bind_moves_scrape_target_off_main_bind() {
+    let issuer = MockIssuer::start().await;
+    let bind = format!("127.0.0.1:{}", free_port());
+    let ops_bind = format!("127.0.0.1:{}", free_port());
+
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let db_path = tmp.path().join("falcon.db");
+    let cfg_path = tmp.path().join("falcon.toml");
+    let issuer_url = url::Url::parse(&issuer.issuer_url()).expect("issuer url");
+    ConfigBuilder::in_memory()
+        .with_auth(issuer_url, "falcon")
+        .bind(&bind)
+        .metrics_bind(&ops_bind)
+        .public_origin(url::Url::parse(&format!("http://{bind}")).unwrap())
+        .database_url(format!("sqlite://{}?mode=rwc", db_path.display()))
+        .write_toml(&cfg_path);
+
+    let exe = env!("CARGO_BIN_EXE_falcon");
+    let mut child = Command::new(exe)
+        .args(["--config", cfg_path.to_str().unwrap(), "serve"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn falcon binary");
+
+    // Wait for liveness on the main bind.
+    let client = reqwest::Client::new();
+    let live_url = format!("http://{bind}/health/live");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Ok(Some(status)) = child.try_wait() {
+            panic!("server exited during boot with status {status}");
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("server never became live on {live_url}");
+        }
+        if let Ok(resp) = client.get(&live_url).send().await
+            && resp.status() == reqwest::StatusCode::OK
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    // `/metrics`: 404 on the main bind, 200 with the Prometheus content type on
+    // the ops bind.
+    let main_metrics = client
+        .get(format!("http://{bind}/metrics"))
+        .send()
+        .await
+        .expect("main-bind metrics request");
+    assert_eq!(main_metrics.status(), reqwest::StatusCode::NOT_FOUND);
+    let ops_metrics = client
+        .get(format!("http://{ops_bind}/metrics"))
+        .send()
+        .await
+        .expect("ops-bind metrics request");
+    assert_eq!(ops_metrics.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        ops_metrics
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("text/plain; version=0.0.4")
+    );
+
+    // Readiness answers identically on both listeners.
+    for base in [&bind, &ops_bind] {
+        let ready = client
+            .get(format!("http://{base}/health/ready"))
+            .send()
+            .await
+            .expect("readiness request");
+        assert_eq!(ready.status(), reqwest::StatusCode::OK, "ready on {base}");
+    }
+
+    sigterm(child.id());
+    let shutdown_deadline = Instant::now() + Duration::from_secs(15);
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("wait on child") {
+            break status;
+        }
+        if Instant::now() >= shutdown_deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("server did not exit within 15s of SIGTERM");
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    assert!(
+        status.success(),
+        "server should exit cleanly on SIGTERM, got {status}"
+    );
+}

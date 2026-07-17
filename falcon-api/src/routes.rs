@@ -136,6 +136,12 @@ impl ApiState {
 
 /// Mount the API routes onto the given Router. Returns a new router; the
 /// caller chains other surfaces (HLS, etc.) onto it.
+///
+/// `/health/*` is always mounted here (orchestrator probes target the app
+/// port); `/metrics` only when `state.metrics` is present. With a split ops
+/// bind (`observability.metrics_bind`), the composition root passes
+/// `metrics: None` so the scrape target exists only on the ops listener
+/// ([api/http] route table).
 pub fn api_router(state: ApiState) -> Router {
     let mut r = Router::new()
         .route("/graphql", post(graphql_handler).get(graphql_ws_handler))
@@ -148,6 +154,32 @@ pub fn api_router(state: ApiState) -> Router {
         r = r.route("/metrics", get(metrics_handler));
     }
     r.with_state(state)
+}
+
+/// State for the operational listener: metrics render handle and readiness
+/// probe only — no schema, no verifier, nothing to authenticate.
+#[derive(Clone)]
+pub struct OpsState {
+    pub metrics: Option<MetricsHandle>,
+    pub readiness: Option<ReadinessProbe>,
+}
+
+/// Router for the split ops bind (`observability.metrics_bind`): `/metrics`,
+/// `/health/live`, `/health/ready` and nothing else. Unauthenticated by
+/// design — the operator scopes the ops port via network policy
+/// ([api/http] A2).
+pub fn ops_router(state: OpsState) -> Router {
+    Router::new()
+        .route("/health/live", get(health_live))
+        .route(
+            "/health/ready",
+            get(|State(s): State<OpsState>| async move { render_ready(s.readiness.as_ref()).await }),
+        )
+        .route(
+            "/metrics",
+            get(|State(s): State<OpsState>| async move { render_metrics(s.metrics.as_ref()) }),
+        )
+        .with_state(state)
 }
 
 async fn graphql_handler(
@@ -298,8 +330,13 @@ async fn health_live() -> impl IntoResponse {
 }
 
 async fn health_ready(State(state): State<ApiState>) -> Response {
-    let Some(probe) = state.readiness.as_ref() else {
-        // No probe wired: readiness collapses to liveness.
+    render_ready(state.readiness.as_ref()).await
+}
+
+/// Shared readiness rendering for both listeners (main + ops). No probe wired
+/// ⇒ readiness collapses to liveness.
+async fn render_ready(readiness: Option<&ReadinessProbe>) -> Response {
+    let Some(probe) = readiness else {
         return (
             StatusCode::OK,
             axum::Json(serde_json::json!({ "status": "ready", "checks": {} })),
@@ -334,7 +371,12 @@ async fn health_ready(State(state): State<ApiState>) -> Response {
 }
 
 async fn metrics_handler(State(state): State<ApiState>) -> impl IntoResponse {
-    let Some(handle) = state.metrics.as_ref() else {
+    render_metrics(state.metrics.as_ref())
+}
+
+/// Shared metrics rendering for both listeners (main + ops).
+fn render_metrics(metrics: Option<&MetricsHandle>) -> Response {
+    let Some(handle) = metrics else {
         return (StatusCode::NOT_FOUND, "metrics not enabled".to_string()).into_response();
     };
     (

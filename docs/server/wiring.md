@@ -49,17 +49,23 @@ heart of it — the implementation-selection matrix.
     DB edits) is always started.
 12. GraphQL context/schema, token verifier, release-safety guard,
     `ApiState`, router = API merged with the HLS router
-    (`wiring.rs:222-260`).
-13. Bind `server.bind` and serve with graceful shutdown on the root token
-    (`wiring.rs:262-270`).
-14. Drain: join supervised tasks with a bounded timeout
+    (`wiring.rs`).
+13. Ops listener, only when `observability.metrics_bind` is set: bind it,
+    serve `ops_router(OpsState { metrics, readiness })` from a supervised
+    task with the same graceful-shutdown token. The metrics handle then goes
+    **only** to the ops router — `ApiState.metrics = None`, so `/metrics`
+    is absent (404) from the main bind
+    ([api/http](../api/http.md) route table).
+14. Bind `server.bind` and serve with graceful shutdown on the root token.
+15. Drain: join supervised tasks with a bounded timeout
     (`await_with_timeout`, 30s, [core/shutdown](../core/shutdown.md)), then
     drop the observability guard (`wiring.rs`).
 
 Long-running tasks are started with `spawn_supervised` /
 `spawn_supervised_unit` (the signal handler, each camera supervisor, each
-HLS bus-listener, the retention sweeper, the CV scheduler, and the
-face-matcher refresh task) so any task exit trips process-wide shutdown ([architecture](../architecture.md) D5,
+HLS bus-listener, the retention sweeper, the CV scheduler, the
+face-matcher refresh task, and the ops listener when configured) so any
+task exit trips process-wide shutdown ([architecture](../architecture.md) D5,
 [core/shutdown](../core/shutdown.md)).
 
 ### Storage stack (`build_storage`, `wiring.rs:288-332`)

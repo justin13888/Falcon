@@ -158,6 +158,13 @@ pub struct ObservabilityConfig {
     /// Sample fraction in `[0.0, 1.0]` for span export. 1.0 = always.
     #[validate(range(min = 0.0, max = 1.0))]
     pub trace_sample_ratio: f64,
+    /// Optional second bind address (`host:port`) for the operational surface:
+    /// `/metrics` plus the `/health/*` probes. When set, `/metrics` is served
+    /// **only** here — moving the unauthenticated scrape target off the public
+    /// bind so firewall policy can differ per surface. When unset (default),
+    /// everything is served from `server.bind` as a single listener.
+    #[validate(length(min = 3))]
+    pub metrics_bind: Option<String>,
 }
 
 impl Default for ObservabilityConfig {
@@ -168,6 +175,7 @@ impl Default for ObservabilityConfig {
             otlp_endpoint: None,
             service_name: "falcon".to_string(),
             trace_sample_ratio: 1.0,
+            metrics_bind: None,
         }
     }
 }
