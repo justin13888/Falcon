@@ -54,6 +54,12 @@ then [philosophy.md](philosophy.md) for the design tenets behind it, then
 [configuration.md](configuration.md) for the config surface everything
 else refers to. After that, documents are self-contained.
 
+For a cross-cutting view of the product, see the
+[feature inventory](feature-inventory.md), which distinguishes implemented,
+partial, planned, and absent capabilities. The companion
+[market analysis](market-analysis.md) compares Falcon's AI and hosting profile
+with Frigate, Blue Iris, and Shinobi.
+
 ## Ownership index
 
 Every source file in the workspace appears in **exactly one** document's
