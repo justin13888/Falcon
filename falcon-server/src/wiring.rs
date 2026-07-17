@@ -113,6 +113,12 @@ const DISK_SAMPLE_INTERVAL: std::time::Duration = std::time::Duration::from_secs
 /// cadence matches the other samplers.
 const DB_POOL_SAMPLE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// Per-camera keyframe ring capacity ([stream/keyframes] Design): at one
+/// keyframe every ~2s this is minutes of backlog before a lagging CV
+/// consumer starts losing that camera's keyframes (counted + degraded via
+/// `cv:keyframes:{id}` — never silent).
+const KEYFRAME_RING_CAPACITY: usize = 128;
+
 /// Select a camera's motion gate from its `cameras.*.motion_gating` flag
 /// ([stream/recording](../../docs/stream/recording.md) Design,
 /// [server/wiring](../../docs/server/wiring.md) matrix): `true` selects the
@@ -434,7 +440,12 @@ pub(crate) async fn run_server(
     let clock = WallClock::shared();
 
     // Spawn per-camera supervisors + HLS assemblers + tee to keyframe bus.
-    let keyframe_bus = Arc::new(KeyframeBroadcaster::new(128));
+    // One broadcaster per teed camera (capacity `KEYFRAME_RING_CAPACITY`):
+    // lag is counted under that camera's label and degrades that camera's
+    // `cv:keyframes:{id}` health component, so one slow/busy camera can
+    // neither hide nor pollute another's loss accounting
+    // ([stream/keyframes] Design, [core/event-bus] component table).
+    let mut teed_broadcasters: Vec<Arc<KeyframeBroadcaster>> = Vec::new();
     let mut camera_handles = Vec::new();
     for (label, cam_cfg) in &config.cameras {
         // Reconcile the configured camera into the database before anything
@@ -558,16 +569,25 @@ pub(crate) async fn run_server(
         );
         // Per-camera keyframe-tee gate ([configuration]
         // `cameras.*.detection_enabled` / `cameras.*.face_enabled`,
-        // [server/wiring] keyframe-tee row): tee this camera's keyframes to the
-        // shared CV broadcaster when object detection is globally enabled *and*
-        // this camera opts in, OR face recognition is globally enabled *and*
-        // this camera opts in. A camera opted out of both still records
+        // [server/wiring] keyframe-tee row): tee this camera's keyframes to
+        // its own CV broadcaster when object detection is globally enabled
+        // *and* this camera opts in, OR face recognition is globally enabled
+        // *and* this camera opts in. A camera opted out of both still records
         // normally; its keyframes are simply never fed to the analysis
         // pipeline.
         let tee = (object_detector.is_some() && cam_cfg.detection_enabled)
             || (config.face.enabled && cam_cfg.face_enabled);
         let supervisor = if tee {
-            supervisor.with_keyframe_broadcaster(keyframe_bus.clone())
+            let broadcaster = Arc::new(
+                KeyframeBroadcaster::for_camera(cam_cfg.id, KEYFRAME_RING_CAPACITY).with_health(
+                    falcon_core::HealthSignal::new(
+                        format!("cv:keyframes:{}", cam_cfg.id),
+                        event_bus.clone(),
+                    ),
+                ),
+            );
+            teed_broadcasters.push(broadcaster.clone());
+            supervisor.with_keyframe_broadcaster(broadcaster)
         } else {
             supervisor
         };
@@ -632,13 +652,18 @@ pub(crate) async fn run_server(
             clock,
         ));
         let scheduler_for_task = scheduler.clone();
-        let kf_bus_clone = keyframe_bus.clone();
+        // Merge every teed camera's subscription. The chained `pending()`
+        // keeps the merged stream alive even when no camera is teed (or all
+        // broadcasters close), so the supervised scheduler task never exits
+        // early and trips process shutdown.
+        let subscriptions: Vec<_> = teed_broadcasters.iter().map(|b| b.subscribe()).collect();
         let cv_cancel = shutdown.child_token();
         Some(spawn_supervised(
             "detection-scheduler",
             shutdown.clone(),
             async move {
-                let stream = kf_bus_clone.subscribe();
+                let stream =
+                    futures::stream::select_all(subscriptions).chain(futures::stream::pending());
                 let mapped = stream.map(|notice| SchedulerKeyframe {
                     camera_id: notice.camera_id,
                     payload: notice.payload,

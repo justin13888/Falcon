@@ -28,23 +28,45 @@ The broadcast payload (`falcon-stream/src/keyframe.rs:25-36`):
 
 ### `KeyframeBroadcaster`
 
-A thin wrapper over `tokio::sync::broadcast`
-(`keyframe.rs:38-77`). `new(capacity)` sets the ring size; `Default` uses
-**capacity 64** (`keyframe.rs:73-77`); the server wiring constructs one
-shared broadcaster with **capacity 128**
-(`falcon-server/src/wiring.rs:88`). Semantics:
+A thin wrapper over `tokio::sync::broadcast` (`keyframe.rs`).
+`new(capacity)` sets the ring size; `Default` uses **capacity 64**;
+`for_camera(camera_id, capacity)` labels the broadcaster with its camera,
+and `with_health(HealthSignal)` attaches the `cv:keyframes:{id}` health
+component ([../core/event-bus.md](../core/event-bus.md) component table).
+The server wiring constructs **one broadcaster per teed camera** with
+capacity 128 (`KEYFRAME_RING_CAPACITY`,
+`falcon-server/src/wiring.rs`). Semantics:
 
 - `publish` with zero subscribers is a **no-op** — the send result is
-  discarded (`keyframe.rs:60-63`); expected during startup.
+  discarded; expected during startup.
 - `subscribe()` returns a `KeyframeStream`
-  (`Pin<Box<dyn Stream<Item = KeyframeNotice> + Send>>`,
-  `keyframe.rs:51`) built from a `BroadcastStream` with
-  `filter_map(Result::ok)` (`keyframe.rs:66-70`): when a subscriber lags
-  past the ring capacity, the `Lagged` error is **silently filtered out**
-  and the subscriber resumes from the oldest retained notice. Dropped
-  keyframes leave no trace in the stream (D1). Contrast the domain event
-  bus, which injects an explicit `Lagged { lost }` marker event
-  ([../core/event-bus.md](../core/event-bus.md)).
+  (`Pin<Box<dyn Stream<Item = KeyframeNotice> + Send>>`) built from a
+  `BroadcastStream` with a stateful lag adapter: when a subscriber lags
+  past the ring capacity, the oldest notices are dropped and the
+  subscriber resumes from the oldest retained one — but the drop is
+  **counted, logged, and health-signalled**, never silent:
+  - `falcon_keyframes_lagged_total{camera}` is incremented by the lost
+    count (unlabelled broadcasters count without the label);
+  - a `warn!` names the lost count and ring capacity;
+  - with a health component attached, the first lag in an episode
+    degrades `cv:keyframes:{id}`, and delivery that stays clean for
+    `RECOVER_AFTER_CLEAN_DELIVERIES` (**100**) consecutive keyframes
+    recovers it.
+  The *stream* still carries no gap marker (contrast the domain event
+  bus's explicit `Lagged { lost }` event,
+  [../core/event-bus.md](../core/event-bus.md)) — subscribers tolerate
+  gaps by design (A3); observability rides the metric/health side-channel
+  instead.
+
+### Backpressure policy (tee → CV)
+
+The tee-to-CV hop is a **bounded per-camera ring, drop-oldest**: the
+recording path is never blocked or slowed by a lagging CV consumer, excess
+keyframes beyond the ring capacity are lost latest-wins, and the loss is
+observable per camera (metric + `cv:keyframes:{id}` degradation). One
+broadcaster per camera means a slow consumer of one camera cannot cause —
+or mask — loss on another. This row appears in the workspace backpressure
+map ([../architecture.md](../architecture.md)).
 
 ### `tee_keyframes`
 
@@ -60,27 +82,35 @@ pub fn tee_keyframes(camera_id, params: Arc<StreamParameters>,
 item unchanged — **all** frames, including errors, pass through to the
 caller. The tee never filters, reorders, or blocks the recording path.
 
-**Composition:** for every camera the supervisor installs the tee
+**Composition:** for every teed camera the supervisor installs the tee
 between ingest and recorder — `ingest.start()` → `tee_keyframes(...)` →
-`Recorder::run` — with the per-process broadcaster shared across cameras
-and subscribed once by the CV scheduler. The broadcaster is handed to each
-`CameraSupervisor` via `with_keyframe_broadcaster`
-(`falcon-stream/src/supervisor.rs`), and the wrap happens inside the
-supervised run loop on every reconnect. See
+`Recorder::run` — with that camera's own broadcaster; the CV scheduler
+consumes a `select_all` merge of every teed camera's subscription (kept
+alive by a chained `pending()` stream when no camera is teed). The
+broadcaster is handed to each `CameraSupervisor` via
+`with_keyframe_broadcaster` (`falcon-stream/src/supervisor.rs`), and the
+wrap happens inside the supervised run loop on every reconnect. See
 [../server/wiring.md](../server/wiring.md) and
 [supervision.md](supervision.md).
 
 ## Decisions
 
 - **D1 — Lossy by design: analysis must never block or slow recording.**
-  A bounded broadcast ring where lagging subscribers silently drop
+  A bounded broadcast ring where lagging subscribers drop the oldest
   keyframes is the whole point — the recorder's throughput is independent
   of how slow CV inference is, and a stale keyframe is worthless to
-  analysis anyway. Dropped keyframes are acceptable; that is why lag is
-  filtered rather than surfaced (unlike the event bus's `Lagged` marker,
-  where consumers need to know they missed domain events). Rejected: an
-  unbounded channel (memory risk from raw video bytes) and backpressure
-  onto the tee (would stall recording).
+  analysis anyway. Dropped keyframes are acceptable *and observable*: the
+  stream itself carries no gap marker (subscribers tolerate gaps, A3),
+  but every drop is counted per camera and sustained loss degrades
+  `cv:keyframes:{id}` — loss policy and loss visibility are separate
+  concerns. Rejected: an unbounded channel (memory risk from raw video
+  bytes) and backpressure onto the tee (would stall recording).
+- **D1b — One broadcaster per camera.** Lag attribution needs the camera
+  label at the point the `Lagged` error surfaces, which a shared ring
+  cannot provide (the error carries only a count). Per-camera rings also
+  isolate loss: one camera's slow consumer can't evict another camera's
+  keyframes. Cost: one `select_all` merge in the CV task instead of one
+  `subscribe()`.
 - **D2 — Tee wraps the stream; the broadcaster stays passive.** The
   broadcaster knows nothing about frames or streams; `tee_keyframes` is
   the only coupling point. Keeps the broadcaster reusable for future
@@ -97,8 +127,9 @@ supervised run loop on every reconnect. See
 - **A1** — `is_keyframe` is set truthfully by the ingest
   ([ingest.md](ingest.md) D3); the tee does not re-inspect NAL types.
 - **A2** — Keyframe rate is low (order 0.5–1 Hz per camera at 2 s GOPs),
-  so a capacity-128 ring shared across a small camera fleet
-  (architecture A1) absorbs realistic CV stalls.
+  so a capacity-128 ring per camera (architecture A1) absorbs realistic
+  CV stalls; sustained overflow indicates a real throughput deficit and
+  is surfaced as `cv:keyframes:{id}` degradation rather than absorbed.
 - **A3** — Subscribers tolerate gaps: every notice is self-contained
   (D3), so processing may resume at any notice after a drop.
 

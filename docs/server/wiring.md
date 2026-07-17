@@ -33,7 +33,7 @@ heart of it — the implementation-selection matrix.
 7. HLS registry (`wiring.rs:59`).
 8. CV implementation selection per the matrix (`wiring.rs:65-84`) and the
    shared `WallClock` (`wiring.rs:85`).
-9. `KeyframeBroadcaster::new(128)`, then per configured camera: **database
+9. Per configured camera: **database
    reconciliation first** — the camera's row is created (state
    `connecting`) or, if present, its name/url/transport refreshed from
    config, *before* anything else runs, because `recordings`/`segments`
@@ -42,15 +42,19 @@ heart of it — the implementation-selection matrix.
    columns are untouched on update). Then: HLS assembler (bootstrap +
    register), a `SegmentWritten` bus-listener task feeding it, ingest +
    muxer + motion gate + `Recorder`, all owned by a `CameraSupervisor`
-   spawned on a child token. The
-   shared broadcaster is handed to a supervisor via
-   `with_keyframe_broadcaster` — which installs `tee_keyframes` inside the
-   supervised chain ([stream/keyframes](../stream/keyframes.md)) — **when
-   `(detection.enabled && cameras.*.detection_enabled) || (face.enabled &&
-   cameras.*.face_enabled)`**; a camera opted out of both object detection and
-   face recognition records normally but is never teed to the CV pipeline.
+   spawned on a child token. A teed camera gets **its own**
+   `KeyframeBroadcaster::for_camera(id, KEYFRAME_RING_CAPACITY = 128)`
+   carrying a `cv:keyframes:{id}` `HealthSignal`, handed to the supervisor
+   via `with_keyframe_broadcaster` — which installs `tee_keyframes` inside
+   the supervised chain ([stream/keyframes](../stream/keyframes.md)) —
+   **when `(detection.enabled && cameras.*.detection_enabled) ||
+   (face.enabled && cameras.*.face_enabled)`**; a camera opted out of both
+   object detection and face recognition records normally but is never teed
+   to the CV pipeline.
 10. Retention sweeper, hourly interval (`wiring.rs:169-186`).
-11. `DetectionScheduler` consuming the keyframe bus
+11. `DetectionScheduler` consuming the `select_all` merge of every teed
+    camera's keyframe subscription, kept alive by a chained `pending()`
+    stream so the supervised task never exits early when no camera is teed
     (`max_faces_per_frame: 8`) — spawned **when `detection.enabled ||
     face.enabled`**; only with both off is the scheduler never started and no
     camera teed. When detection is off but faces are on, the scheduler's object
@@ -124,7 +128,7 @@ deviation):
 |---|---|---|---|---|
 | Camera ingest | `cameras.*.url` scheme | `RetinaCameraIngest` (`rtsp://`) | `SyntheticCameraIngest` (`synthetic://` only — explicit, never a fallback) | as designed: `build_camera_ingest` three-way dispatch — `rtsp://` ⇒ retina, `synthetic://` ⇒ synthetic with URL-tuned cadence, anything else ⇒ `WiringError::UnsupportedCameraScheme` (defensive; config validation already rejects it, [configuration](../configuration.md)) |
 | Segment muxer | always | `Mp4SegmentMuxer` (fMP4) | — | as designed: `Mp4SegmentMuxer::new()` per camera (`wiring.rs:410`); `ConcatSegmentMuxer` is a test fixture only |
-| Keyframe tee | always | `tee_keyframes` wrapping each camera's frame stream, feeding the `KeyframeBroadcaster` | — | as designed: the shared broadcaster (`wiring.rs:88`) is handed to each `CameraSupervisor` via `with_keyframe_broadcaster`, which wraps the stream inside the supervised chain so the CV scheduler is fed |
+| Keyframe tee | always | `tee_keyframes` wrapping each camera's frame stream, feeding that camera's `KeyframeBroadcaster` | — | as designed: each teed camera's own broadcaster (`for_camera` + `cv:keyframes:{id}` health, `wiring.rs`) is handed to its `CameraSupervisor` via `with_keyframe_broadcaster`; the CV scheduler consumes a `select_all` merge of all teed subscriptions |
 | Motion gate | `cameras.*.motion_gating` | `PayloadDeltaGate` when `true` | `AlwaysRecord` when `false` | as designed: `select_motion_gate(cam_cfg.motion_gating)` |
 | Keyframe decoder | always | `OpenH264Decoder` | — | as designed: `OpenH264Decoder` (`wiring.rs:329`) |
 | Object detector | `detection.enabled` **and** `ModelStore::ensure(detection.model_path, detection.model_sha256)` succeeds ([cv/models](../cv/models.md)) | `OrtYoloDetector` | `StubObjectDetector` + startup `WARN` naming the missing model | as designed: `select_object_detector` runs `ModelStore::ensure` — file present ⇒ `OrtYoloDetector`, `ModelNotFound` ⇒ stub + loud `warn!`, `IntegrityFailed` ⇒ startup aborts; `detection.enabled = false` skips detector selection (the scheduler still spawns if `face.enabled`); a camera is teed to the CV broadcaster when `(detection.enabled && cameras.*.detection_enabled) || (face.enabled && cameras.*.face_enabled)` |

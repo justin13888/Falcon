@@ -366,7 +366,7 @@ edge-triggered `HealthSignal` (S43) with components `camera:{id}`,
 - **Verify:** Edge-trigger unit tests; flaky-ingest supervisor test sees Degraded then Up; bus event lands as a `system_events` row.
 
 ### S44: Per-camera keyframe broadcasters with lag signal
-- [ ] **Docs:** stream/keyframes.md, server/wiring.md, core/observability.md
+- [x] **Docs:** stream/keyframes.md, server/wiring.md, core/observability.md
 - **Files:** `falcon-stream/src/keyframe.rs`, `falcon-server/src/wiring.rs`
 - **Change:** One broadcaster per camera (replaces the shared instance); `subscribe()` counts `Lagged` drops as `falcon_keyframes_lagged_total{camera}` and degrades `cv:keyframes:{id}`, recovering after sustained clean delivery. CV consumes a `select_all` merge.
 - **Depends on:** S43
