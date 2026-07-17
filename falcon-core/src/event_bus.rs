@@ -187,13 +187,21 @@ impl EventBus for BroadcastEventBus {
         // SendError just means there are no subscribers; that's expected
         // (e.g., during startup or in unit tests).
         let _ = self.sender.send(event);
+        #[allow(clippy::cast_precision_loss)]
+        metrics::gauge!("falcon_event_bus_receivers").set(self.sender.receiver_count() as f64);
     }
 
     fn subscribe(&self) -> EventStream {
         let rx = self.sender.subscribe();
+        #[allow(clippy::cast_precision_loss)]
+        metrics::gauge!("falcon_event_bus_receivers").set(self.sender.receiver_count() as f64);
         let stream = BroadcastStream::new(rx).filter_map(|res| match res {
             Ok(event) => Some(event),
             Err(tokio_stream::wrappers::errors::BroadcastStreamRecvError::Lagged(n)) => {
+                // A lag is silent data loss for this subscriber; count every
+                // lost event so operators can size the bus capacity
+                // ([core/observability] catalog).
+                metrics::counter!("falcon_event_bus_lagged_events_total").increment(n);
                 Some(Event::new(EventPayload::Lagged { lost: n }))
             }
         });

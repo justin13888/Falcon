@@ -285,9 +285,9 @@ GitHub issues, not slices:
 - **Verify:** ErrorKind-mapping unit tests; corrupted-DB boot test (bit-flip a temp DB → startup fails); watermark→503 integration test with a tempfile root and an absurd threshold; gauges present in `/metrics`.
 
 ### S34: Metrics completeness — gauges, HTTP, pool
-- [ ] **Docs:** core/observability.md (catalog), api/http.md (middleware)
+- [x] **Docs:** core/observability.md (catalog), api/http.md (middleware)
 - **Files:** `falcon-stream/src/hls.rs`, `falcon-core/src/event_bus.rs`, `falcon-api/src/routes.rs`, `falcon-db/src/pool.rs`, `falcon-server/src/wiring.rs`
-- **Change:** `falcon_hls_window_segments{camera_id}` gauge; `falcon_event_bus_lagged_events_total` counter + `falcon_event_bus_receivers` gauge; `falcon_http_requests_total{route,status}` + `falcon_http_request_seconds{route}` via a `MatchedPath`-labeled axum middleware (bounded cardinality); `falcon_db_pool_connections{state}` gauge. Per-GraphQL-operation metrics explicitly rejected (unbounded cardinality) in the catalog.
+- **Change:** `falcon_hls_window_segments{camera}` gauge; `falcon_event_bus_lagged_events_total` counter + `falcon_event_bus_receivers` gauge; `falcon_http_requests_total{route,status}` + `falcon_http_request_seconds{route}` via a `MatchedPath`-labeled axum middleware (bounded cardinality); `falcon_db_pool_connections{state}` gauge. Per-GraphQL-operation metrics explicitly rejected (unbounded cardinality) in the catalog.
 - **Depends on:** S32
 - **Verify:** Smoke test scrapes `/metrics` and asserts each pinned name appears.
 

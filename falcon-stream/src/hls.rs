@@ -127,6 +127,9 @@ impl HlsAssembler {
                 storage_key: seg.storage_key,
             });
         }
+        #[allow(clippy::cast_precision_loss)]
+        metrics::gauge!("falcon_hls_window_segments", "camera" => self.camera_id.to_string())
+            .set(entries.len() as f64);
         self.state.store(Arc::new(WindowState {
             recording_id_str,
             entries,
@@ -152,6 +155,9 @@ impl HlsAssembler {
         }
         // Sort by sequence to be tolerant of out-of-order events.
         new_entries.sort_by_key(|e| e.sequence);
+        #[allow(clippy::cast_precision_loss)]
+        metrics::gauge!("falcon_hls_window_segments", "camera" => self.camera_id.to_string())
+            .set(new_entries.len() as f64);
         self.state.store(Arc::new(WindowState {
             recording_id_str: Some(event.recording_id.to_string()),
             entries: new_entries,

@@ -90,6 +90,12 @@ implementation names, `label` is a COCO class, `result` is the enum below.
 | `falcon_cv_keyframe_total_seconds` | histogram | — | `falcon-cv/src/scheduler.rs:168` |
 | `falcon_cv_keyframes_processed_total` | counter | — | `falcon-cv/src/scheduler.rs:169` |
 | `falcon_cv_keyframe_errors_total` | counter | — | `falcon-cv/src/scheduler.rs:146` |
+| `falcon_hls_window_segments` | gauge | `camera` | `falcon-stream/src/hls.rs` (`bootstrap`, `ingest_event`) |
+| `falcon_event_bus_receivers` | gauge | — | `falcon-core/src/event_bus.rs` (`publish`, `subscribe`) |
+| `falcon_event_bus_lagged_events_total` | counter | — | `falcon-core/src/event_bus.rs` (`subscribe` stream, incremented by the `lost` count) |
+| `falcon_http_requests_total` | counter | `route` (axum `MatchedPath` template, `unmatched` fallback), `status` | `falcon-api/src/routes.rs` (`track_http_metrics`, main bind only) |
+| `falcon_http_request_seconds` | histogram | `route` | `falcon-api/src/routes.rs` (`track_http_metrics`) |
+| `falcon_db_pool_connections` | gauge | `state` ∈ {`idle`, `active`} | `falcon-db/src/pool.rs` (`sample_metrics`, driven by the `db-pool-metrics` task every 60 s) |
 
 Notes on `result` semantics for `falcon_storage_put_total`: `err` is used
 for both a failed primary attempt and a failed synchronous fallback attempt
@@ -105,8 +111,12 @@ on `falcon_storage_put_total`: adding a label to only the failure series of
 an existing metric family would give the family inconsistent label sets — a
 Prometheus anti-pattern.
 
-The disk gauges are the workspace's first `gauge!`s; `falcon-api` and
-`falcon-db` still emit no metrics.
+HTTP metrics label the **route template** (`MatchedPath`), never the raw
+URI — raw URIs are unbounded cardinality. For the same reason,
+**per-GraphQL-operation metrics are explicitly rejected**: operation names
+are client-controlled input, and the `/graphql` row of
+`falcon_http_request_seconds` already covers the endpoint's latency.
+Deeper GraphQL introspection belongs to tracing, not metrics.
 
 ## Decisions
 

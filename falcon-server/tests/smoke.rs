@@ -185,6 +185,17 @@ async fn split_metrics_bind_moves_scrape_target_off_main_bind() {
             .and_then(|v| v.to_str().ok()),
         Some("text/plain; version=0.0.4")
     );
+    // The pinned always-on metric families render: the HTTP middleware saw the
+    // /health/live poll above, and the db-pool sampler ticks immediately at
+    // boot ([core/observability] catalog). Camera-dependent gauges (HLS
+    // window, bus receivers) can't appear in a zero-camera config.
+    let exposition = ops_metrics.text().await.expect("metrics body");
+    for family in ["falcon_http_requests_total", "falcon_db_pool_connections"] {
+        assert!(
+            exposition.contains(family),
+            "{family} missing from /metrics exposition"
+        );
+    }
 
     // Readiness answers identically on both listeners.
     for base in [&bind, &ops_bind] {

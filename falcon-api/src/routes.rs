@@ -9,8 +9,9 @@ use std::sync::Arc;
 use async_graphql::http::{GraphQLPlaygroundConfig, playground_source};
 use async_graphql_axum::{GraphQLProtocol, GraphQLRequest, GraphQLResponse, GraphQLWebSocket};
 use axum::Router;
-use axum::extract::{State, WebSocketUpgrade};
+use axum::extract::{MatchedPath, Request, State, WebSocketUpgrade};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::middleware::Next;
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use falcon_core::MetricsHandle;
@@ -133,6 +134,31 @@ pub fn cors_layer(origins: &[Url]) -> CorsLayer {
         .allow_origin(allow)
         .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
         .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE])
+}
+
+/// Per-request HTTP metrics: `falcon_http_requests_total{route, status}` and
+/// `falcon_http_request_seconds{route}` ([core/observability] catalog).
+/// Routes are labeled by axum's `MatchedPath` template (e.g.
+/// `/streams/{camera_id}/playlist.m3u8`), never the raw URI, so label
+/// cardinality stays bounded; requests that matched no route are lumped under
+/// `unmatched`. Installed by the composition root on the main router only —
+/// the ops listener is internal scrape traffic not worth instrumenting.
+pub async fn track_http_metrics(req: Request, next: Next) -> Response {
+    let route = req.extensions().get::<MatchedPath>().map_or_else(
+        || "unmatched".to_string(),
+        |path| path.as_str().to_string(),
+    );
+    let started = std::time::Instant::now();
+    let response = next.run(req).await;
+    metrics::counter!(
+        "falcon_http_requests_total",
+        "route" => route.clone(),
+        "status" => response.status().as_u16().to_string()
+    )
+    .increment(1);
+    metrics::histogram!("falcon_http_request_seconds", "route" => route)
+        .record(started.elapsed().as_secs_f64());
+    response
 }
 
 impl std::fmt::Debug for ApiState {

@@ -6,7 +6,7 @@ use axum::Router;
 use eyre::Context as _;
 use falcon_api::{
     ApiState, NoAuthVerifier, OidcVerifier, OpsState, TokenVerifier, api_router, build_schema,
-    cors_layer, ops_router, readiness_probe,
+    cors_layer, ops_router, readiness_probe, track_http_metrics,
 };
 use falcon_core::{
     BroadcastEventBus, CameraConfig, DetectionConfig, EventBus, FaceConfig, FalconConfig,
@@ -105,6 +105,11 @@ const FACE_MATCHER_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::
 /// disk well before the retention sweep cadence matters; cheap (one statvfs
 /// per filesystem root).
 const DISK_SAMPLE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Interval between `falcon_db_pool_connections` gauge samples for the
+/// `db-pool-metrics` task ([core/observability] catalog). Two atomic reads;
+/// cadence matches the other samplers.
+const DB_POOL_SAMPLE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Select a camera's motion gate from its `cameras.*.motion_gating` flag
 /// ([stream/recording](../../docs/stream/recording.md) Design,
@@ -342,6 +347,21 @@ pub(crate) async fn run_server(
         pool.migrate().await.map_err(WiringError::Database)?;
     }
     let repos = Repositories::from_pool(pool.clone());
+
+    // Pool gauge sampler ([core/observability] catalog,
+    // `falcon_db_pool_connections{state}`).
+    let pool_for_metrics = pool.clone();
+    let pool_metrics_cancel = shutdown.child_token();
+    let pool_metrics_handle =
+        spawn_supervised_unit("db-pool-metrics", shutdown.clone(), async move {
+            let mut interval = tokio::time::interval(DB_POOL_SAMPLE_INTERVAL);
+            loop {
+                tokio::select! {
+                    () = pool_metrics_cancel.cancelled() => break,
+                    _ = interval.tick() => pool_for_metrics.sample_metrics(),
+                }
+            }
+        });
 
     // Storage backends.
     let storage = build_storage(&config).await?;
@@ -681,6 +701,7 @@ pub(crate) async fn run_server(
     // ([server/wiring] HTTP-middleware row, [api/http] CORS policy).
     let router: Router = api_router(api_state)
         .merge(hls_registry.router())
+        .layer(axum::middleware::from_fn(track_http_metrics))
         .layer(cors_layer(&config.server.cors_allow_origins))
         .layer(TraceLayer::new_for_http());
 
@@ -744,6 +765,7 @@ pub(crate) async fn run_server(
     if let Some(disk_handle) = disk_handle {
         handles.push(disk_handle);
     }
+    handles.push(pool_metrics_handle);
     let pending = await_with_timeout(handles, std::time::Duration::from_secs(30)).await;
     if pending > 0 {
         warn!(

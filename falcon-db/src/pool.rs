@@ -81,6 +81,20 @@ impl Pool {
         &self.pool
     }
 
+    /// Publish the pool gauges `falcon_db_pool_connections{state ∈ {idle,
+    /// active}}` from the pool's current counters
+    /// ([core/observability] catalog). Called periodically by the composition
+    /// root's `db-pool-metrics` task; cheap (two atomic reads).
+    pub fn sample_metrics(&self) {
+        let size = u64::from(self.pool.size());
+        let idle = u64::try_from(self.pool.num_idle()).unwrap_or(0);
+        let active = size.saturating_sub(idle);
+        #[allow(clippy::cast_precision_loss)]
+        metrics::gauge!("falcon_db_pool_connections", "state" => "idle").set(idle as f64);
+        #[allow(clippy::cast_precision_loss)]
+        metrics::gauge!("falcon_db_pool_connections", "state" => "active").set(active as f64);
+    }
+
     /// Convenience for tests: build a pool against `sqlite::memory:` with
     /// migrations applied.
     pub async fn connect_in_memory_for_tests() -> Result<Self, DbError> {

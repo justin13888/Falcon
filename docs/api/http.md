@@ -105,6 +105,15 @@ The composition root builds the probe from the runtime `Repositories`
 and `Arc<dyn Storage>` handles before they are moved into the GraphQL
 context (`falcon-server/src/wiring.rs`).
 
+### HTTP metrics middleware
+
+`track_http_metrics` (`falcon-api/src/routes.rs`) is an
+`axum::middleware::from_fn` layer installed by the composition root on the
+**main** router only, emitting `falcon_http_requests_total{route, status}`
+and `falcon_http_request_seconds{route}` with the `MatchedPath` route
+template as the label (bounded cardinality; `unmatched` fallback) — catalog
+and rationale in [core/observability](../core/observability.md).
+
 ### CORS policy
 
 The policy is owned here — the builder `cors_layer(origins)`
