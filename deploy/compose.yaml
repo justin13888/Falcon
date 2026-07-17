@@ -26,12 +26,20 @@ services:
       # FALCON_OBSERVABILITY__LOG_FILTER to override observability.log_filter.
       FALCON_CONFIG: "/etc/falcon/config.toml"
       FALCON_MASTER_KEY: "${FALCON_MASTER_KEY:?run `falcon generate-key` and set this}"
+      # The example config's auth placeholders are overridden to the bundled
+      # dex; obtain tokens out-of-band via the device flow (see dex.yaml).
+      FALCON_AUTH__ISSUER: "http://dex:5556/dex"
+      FALCON_AUTH__AUDIENCE: "falcon-web"
     volumes:
       - falcon-data:/app/data
       - ./falcon.example.toml:/etc/falcon/config.toml:ro
     depends_on:
       - mediamtx
       - otel-collector
+      - dex
+    # OIDC discovery runs eagerly at boot; if dex isn't listening yet the
+    # first boot fails and compose retries until it is.
+    restart: unless-stopped
 
   mediamtx:
     image: bluenviron/mediamtx:latest

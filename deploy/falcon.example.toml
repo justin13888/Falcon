@@ -50,10 +50,18 @@ detector_confidence = 0.7
 detector_model_path = "/app/models/retinaface.onnx"
 embedder_model_path = "/app/models/arcface.onnx"
 
+# Falcon is a pure OIDC resource server (docs/api/auth.md): it verifies
+# bearer JWTs from YOUR identity provider. Replace the placeholders below.
+# The compose stack overrides these via FALCON_AUTH__ISSUER/__AUDIENCE to
+# point at its bundled dex.
+#
+# Dev-only escape hatch: `enabled = false` skips JWT verification entirely,
+# but only boots on binaries built with `--features dev-noauth` — the
+# release image is NOT, and refuses to start with auth disabled.
 [auth]
-enabled = false   # Set to true and configure issuer/audience to require OIDC.
-# issuer  = "http://dex:5556/dex"
-# audience = "falcon"
+enabled = true
+issuer = "https://auth.example.com/realms/falcon"
+audience = "falcon"
 
 # MQTT publisher for Home Assistant / automation (docs/server/mqtt.md).
 # Absent section = disabled. Compose ships a dev broker: `--profile mqtt`.

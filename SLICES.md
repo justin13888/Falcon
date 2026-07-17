@@ -352,7 +352,7 @@ edge-triggered `HealthSignal` (S43) with components `camera:{id}`,
 `cv:camera:{id}`, `cv:keyframes:{id}`, `cv:persistence`, `storage:disk`.
 
 ### S42: Production-shaped auth-on example config
-- [ ] **Docs:** configuration.md, operations/deployment.md
+- [x] **Docs:** configuration.md, operations/deployment.md
 - **Files:** `deploy/falcon.example.toml`, `deploy/compose.yaml`, test parsing the example through `FalconConfig`
 - **Change:** Example config enables auth (placeholder issuer/audience, dev-noauth escape hatch commented); compose overrides via `FALCON_AUTH__ISSUER`/`FALCON_AUTH__AUDIENCE` pointing at the bundled dex + `depends_on`. Fixes the currently-unbootable compose stack (release image + auth-off config).
 - **Depends on:** —

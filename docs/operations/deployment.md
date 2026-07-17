@@ -102,7 +102,7 @@ A dev/integration stack, not a production reference (D2):
 
 | Service | Image | Ports | Purpose |
 |---|---|---|---|
-| `falcon` | built from `deploy/Dockerfile` | 3000 | the server; config bind-mounted from `deploy/falcon.example.toml` to `/etc/falcon/config.toml` (ro), data on the `falcon-data` volume |
+| `falcon` | built from `deploy/Dockerfile` | 3000 | the server; config bind-mounted from `deploy/falcon.example.toml` to `/etc/falcon/config.toml` (ro), data on the `falcon-data` volume; auth pointed at dex via `FALCON_AUTH__ISSUER`/`FALCON_AUTH__AUDIENCE` env overrides (the release image has no `dev-noauth`, so auth must be on); `restart: unless-stopped` because OIDC discovery runs eagerly at boot and may race dex's startup |
 | `mediamtx` | `bluenviron/mediamtx:latest` | 8554 (RTSP), 1935 (RTMP), 8888 (HLS) | RTSP source to point cameras/ffmpeg at |
 | `dex` | `dexidp/dex:v2.40.0` | 5556 | OIDC provider |
 | `prometheus` | `prom/prometheus:latest` | 9090 | scrapes falcon `/metrics` |

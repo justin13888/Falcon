@@ -1,6 +1,6 @@
 # Testing
 
-**Owns:** `testkit/src/lib.rs`, `falcon-api/tests/*.rs`, `falcon-stream/src/test_helpers.rs` + workspace testing conventions
+**Owns:** `testkit/src/lib.rs`, `falcon-api/tests/*.rs`, `falcon-server/tests/*.rs`, `falcon-stream/src/test_helpers.rs` + workspace testing conventions
 **Related:** [architecture](../architecture.md), [operations/deployment](deployment.md), [core/ids-and-time](../core/ids-and-time.md), [db/repositories](../db/repositories.md), [storage/backends](../storage/backends.md), [api/graphql](../api/graphql.md), [api/auth](../api/auth.md)
 
 ## Purpose
@@ -80,6 +80,11 @@ clean exit. Reaching a binary crate's wiring this way — out of process
 over its HTTP surface — needs no `pub`/lib-target changes to
 `falcon-server`. Auth is on because the default (`dev-noauth`-less) build
 refuses to start with auth disabled; `/health/live` is unauthenticated.
+
+`example_config.rs` is a drift guard: it runs the binary's
+`config-validate` against `deploy/falcon.example.toml` (the file the
+compose stack mounts verbatim), so a key that drifts from `FalconConfig`
+fails CI instead of an operator's boot.
 
 ### `testkit`: the shared fixture crate
 

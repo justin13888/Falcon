@@ -159,8 +159,12 @@ or the contents of the key file — must be present and non-empty.
 enforces this at load time with an error naming the missing keys — a
 from-defaults start fails with a message that says exactly what to set and
 names the `auth.enabled = false` + `dev-noauth` escape hatch. The example
-config ships `enabled = false`
-(`deploy/falcon.example.toml:48`).
+config ships production-shaped `enabled = true` with placeholder
+issuer/audience; the compose stack overrides both via
+`FALCON_AUTH__ISSUER`/`FALCON_AUTH__AUDIENCE` to point at its bundled dex
+(`deploy/falcon.example.toml`, `deploy/compose.yaml`). A drift-guard test
+runs the example through `falcon config-validate`
+(`falcon-server/tests/example_config.rs`).
 
 ### `[mqtt]` (optional — absent section = MQTT disabled)
 

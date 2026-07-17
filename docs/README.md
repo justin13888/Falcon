@@ -105,7 +105,7 @@ Owns line. This table is the authoritative map.
 | [server/mqtt.md](server/mqtt.md) | `falcon-server/src/mqtt.rs` |
 | [server/runtime.md](server/runtime.md) | `falcon-server/src/main.rs`, `falcon-server/src/cli.rs`, `falcon-server/src/signal.rs` |
 | [operations/deployment.md](operations/deployment.md) | `deploy/Dockerfile`, `deploy/compose.yaml`, `deploy/dex.yaml`, `deploy/prometheus.yaml`, `deploy/otel-collector.yaml`, root `Cargo.toml` (profiles/lints/deps), `rust-toolchain.toml`, `.cargo/config.toml`, `.github/workflows/ci.yml` |
-| [operations/testing.md](operations/testing.md) | `testkit/src/lib.rs`, `falcon-api/tests/*.rs`, `falcon-stream/src/test_helpers.rs` + workspace testing conventions |
+| [operations/testing.md](operations/testing.md) | `testkit/src/lib.rs`, `falcon-api/tests/*.rs`, `falcon-server/tests/*.rs`, `falcon-stream/src/test_helpers.rs` + workspace testing conventions |
 | [operations/reverse-proxy.md](operations/reverse-proxy.md) | operator guidance: reverse-proxy configurations (no source files) |
 | [operations/benchmarks.md](operations/benchmarks.md) | `falcon-bench/*`, `.github/workflows/bench.yml` |
 | [operations/backup-restore.md](operations/backup-restore.md) | operator guidance: backup/restore + failure model (no source files) |
