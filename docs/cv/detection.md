@@ -29,7 +29,7 @@ makes its outputs comparable across exports.
 | Method | Contract |
 |---|---|
 | `async detect(image) -> Result<Vec<Detection>, CvError>` | inference on one RGB frame; results already filtered by the impl's own confidence threshold |
-| `labels() -> &[&'static str]` | stable list of every label the impl can emit (drives the GraphQL `availableLabels` query) |
+| `labels() -> &[&'static str]` | stable list of every label the impl can emit (logging/introspection) |
 | `name() -> &'static str` | stable metrics label (`falcon_cv_detect_seconds{detector=…}`) |
 
 A `MockObjectDetector` is generated under the `mocks` feature

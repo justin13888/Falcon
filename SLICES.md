@@ -222,9 +222,9 @@ independent unless *Depends on* says otherwise.
 ### S27: Pin the toolchain to stable
 - [x] **Docs:** operations/deployment.md V1
 - **Files:** `rust-toolchain.toml`
-- **Change:** `channel = "1.85"` (stable, matching `rust-version` and the Dockerfile) instead of undated `nightly`.
+- **Change:** `channel = "1.90"` (stable, matching `rust-version` and the Dockerfile) instead of undated `nightly`. (Originally landed as 1.85; superseded by the 1.90 pin documented in operations/deployment.md D3.)
 - **Depends on:** — (run `cargo build --workspace` first to confirm nothing needs nightly)
-- **Verify:** Clean `cargo build --workspace && cargo test --workspace` on stable 1.85; Docker image builds.
+- **Verify:** Clean `cargo build --workspace && cargo test --workspace` on the pinned stable; Docker image builds.
 
 ### S28: Deploy hygiene — dex, RUST_LOG, migrations COPY
 - [x] **Docs:** operations/deployment.md V2, V3, V4; core/observability.md V2
@@ -339,6 +339,94 @@ GitHub issues, not slices:
 - **Change:** Retained HA discovery payloads on every connect: `binary_sensor` motion + person per camera (ON edges + HA `off_delay: 30`), camera-state `sensor` (`value_json.state` template), one HA device per camera, availability-gated. The planned MQTT `camera` entity was cut: MQTT discovery cannot carry a stream URL, so live view is a documented one-line HA generic-camera config pointing at the HLS master playlist (server/mqtt.md).
 - **Depends on:** S40
 - **Verify:** Golden tests for discovery JSON and ON-edge state messages; manual HA verification path documented against the compose mosquitto.
+
+---
+
+## Phase 6 — Streaming robustness hardening
+
+Additive hardening from the 2026-07-17 audit. No `V` deviation entries —
+each slice extends the owning docs' Design sections in the same commit
+(the S29 precedent). The closing doc commit pins the per-stage
+backpressure/degradation map in architecture.md. Shared convention:
+edge-triggered `HealthSignal` (S43) with components `camera:{id}`,
+`cv:camera:{id}`, `cv:keyframes:{id}`, `cv:persistence`, `storage:disk`.
+
+### S42: Production-shaped auth-on example config
+- [ ] **Docs:** configuration.md, operations/deployment.md
+- **Files:** `deploy/falcon.example.toml`, `deploy/compose.yaml`, test parsing the example through `FalconConfig`
+- **Change:** Example config enables auth (placeholder issuer/audience, dev-noauth escape hatch commented); compose overrides via `FALCON_AUTH__ISSUER`/`FALCON_AUTH__AUDIENCE` pointing at the bundled dex + `depends_on`. Fixes the currently-unbootable compose stack (release image + auth-off config).
+- **Depends on:** —
+- **Verify:** `falcon config validate` passes on the example; compose boots and a dex token authenticates GraphQL.
+
+### S43: HealthSignal and system-event persistence
+- [ ] **Docs:** core/event-bus.md, server/wiring.md, stream/supervision.md, api/graphql.md
+- **Files:** `falcon-core/src/event_bus.rs`, `falcon-server/src/wiring.rs`, `falcon-stream/src/supervisor.rs`
+- **Change:** Edge-triggered `HealthSignal` (degrade/recover, no repeats); supervised `health-recorder` task persists bus `SystemHealth` events to `system_events` (populating the GraphQL `systemHealth` query for the first time); camera supervisor emits recovery (`Up`) after reconnect.
+- **Depends on:** —
+- **Verify:** Edge-trigger unit tests; flaky-ingest supervisor test sees Degraded then Up; bus event lands as a `system_events` row.
+
+### S44: Per-camera keyframe broadcasters with lag signal
+- [ ] **Docs:** stream/keyframes.md, server/wiring.md, core/observability.md
+- **Files:** `falcon-stream/src/keyframe.rs`, `falcon-server/src/wiring.rs`
+- **Change:** One broadcaster per camera (replaces the shared instance); `subscribe()` counts `Lagged` drops as `falcon_keyframes_lagged_total{camera}` and degrades `cv:keyframes:{id}`, recovering after sustained clean delivery. CV consumes a `select_all` merge.
+- **Depends on:** S43
+- **Verify:** Lag on a capacity-4 broadcaster fires metric+degrade then recovers; lag on one camera does not degrade another.
+
+### S45: Explicit RTSP timeouts and sturdier error classification
+- [ ] **Docs:** configuration.md, stream/ingest.md, core/observability.md
+- **Files:** `falcon-core/src/config.rs` (`[ingest]`), `falcon-stream/src/error.rs`, `falcon-stream/src/ingest.rs`, `falcon-server/src/wiring.rs`
+- **Change:** `ingest.connect_timeout` (per RTSP setup phase) and `ingest.read_timeout` (max inter-frame gap) with `StreamError::Timeout` + `falcon_ingest_timeouts_total`; error classification walks the `source()` chain for `io::Error` before substring fallback.
+- **Depends on:** —
+- **Verify:** Classifier unit tests; connect timeout against a never-responding listener; read-timeout unit on the factored poll helper.
+
+### S46: Tolerate isolated corrupt access units
+- [ ] **Docs:** stream/ingest.md, core/observability.md
+- **Files:** `falcon-stream/src/ingest.rs`
+- **Change:** Malformed AVC access units are skipped (`falcon_ingest_invalid_frames_total{camera}`) instead of ending the session; teardown only after `ingest.max_consecutive_invalid_frames` (default 30) consecutive failures; valid frames reset the gate.
+- **Depends on:** S45 (config section)
+- **Verify:** Gate unit tests; stream test where 29 bad AUs skip and the 30th consecutive tears down.
+
+### S47: Mid-stream SPS/PPS change rolls over to a fresh recording
+- [ ] **Docs:** stream/recording.md, stream/ingest.md, stream/hls.md, core/observability.md
+- **Files:** `falcon-stream/src/frame.rs`, `falcon-stream/src/ingest.rs`, `falcon-stream/src/recorder.rs`
+- **Change:** Recorder detects in-band parameter-set changes on keyframes (byte-compare; identical resends never trigger) and rolls to a new recording with a fresh init segment (0004 model: one init per recording), without touching the RTSP session. `falcon_recorder_param_rollovers_total{camera}`. HLS follows via the existing recording-switch path; no `EXT-X-DISCONTINUITY` (noted deviation).
+- **Depends on:** —
+- **Verify:** Extractor/eq units incl. identical-resend no-op; recorder test yields two recordings with distinct init keys and restarted sequences.
+
+### S48: CV decode-failure degradation per camera
+- [ ] **Docs:** cv/pipeline.md, configuration.md, core/observability.md
+- **Files:** `falcon-core/src/config.rs`, `falcon-cv/src/scheduler.rs`, `falcon-server/src/wiring.rs`
+- **Change:** Consecutive keyframe-decode failures per camera (`falcon_cv_decode_failures_total{camera}`) degrade `cv:camera:{id}` at `detection.decode_failure_threshold` (default 10); first success recovers.
+- **Depends on:** S43
+- **Verify:** Failing-decoder scheduler test: exactly one Degraded at threshold, Up on success.
+
+### S49: Bounded deferred-write queue for detection/face rows
+- [ ] **Docs:** cv/pipeline.md (Owns gains `deferred.rs`), docs/README.md index, configuration.md, core/observability.md
+- **Files:** `falcon-cv/src/deferred.rs` (new), `falcon-cv/src/scheduler.rs`, `falcon-core/src/config.rs`
+- **Change:** DB insert failures enqueue rows into a bounded FIFO (`detection.write_retry_capacity` 512, `write_retry_max_age` 5m, 5s flush); live events still publish immediately (timeliness over consistency — `acknowledgeDetection` may transiently miss). Overflow/expiry drops are loud (`falcon_cv_deferred_dropped_total{kind,reason}`, `cv:persistence` degrade); drain-to-empty recovers. Depth gauge.
+- **Depends on:** S43
+- **Verify:** Mock-repo fail-then-succeed lands rows with Degraded/Up; overflow drops oldest; clock-driven expiry.
+
+### S50: fsync-on-close for filesystem segments
+- [ ] **Docs:** storage/backends.md, configuration.md, core/observability.md
+- **Files:** `falcon-storage/src/backend.rs`, `falcon-core/src/config.rs`, `falcon-server/src/wiring.rs`, `deploy/falcon.example.toml`
+- **Change:** `storage.fsync_on_write` (default true) makes the fs backend `sync_all` file + parent dir after close (opendal exposes no fsync capability); `falcon_storage_fsync_seconds` histogram; closes the no-fsync durability window tracked in operations/backup-restore.md.
+- **Depends on:** —
+- **Verify:** Durable fs round-trip; non-fs backends ignore the flag.
+
+### S51: Orphaned-object reconciliation sweep
+- [ ] **Docs:** stream/retention.md (Owns gains `orphan.rs`), docs/README.md index, db/repositories.md, configuration.md, core/observability.md
+- **Files:** `falcon-stream/src/orphan.rs` (new), `falcon-db/src/repositories/segment.rs`, `falcon-core/src/config.rs`, `falcon-server/src/wiring.rs`
+- **Change:** Supervised sweep (post-boot + `storage.orphan_sweep_interval` 6h) lists `cameras/` on the primary backend and deletes objects older than `storage.orphan_grace` (1h) with no DB row (segments by storage key, inits by recording), bounded per sweep. Collects crash-mid-put garbage.
+- **Depends on:** —
+- **Verify:** Memory-storage matrix: old orphan deleted, rowed/fresh/live-recording objects kept, cap honored.
+
+### S52: Emergency eviction under disk pressure
+- [ ] **Docs:** stream/retention.md, storage/interface.md, configuration.md, core/observability.md
+- **Files:** `falcon-storage/src/disk.rs`, `falcon-db/src/repositories/segment.rs`, `falcon-stream/src/retention.rs`, `falcon-core/src/config.rs`, `falcon-server/src/wiring.rs`
+- **Change:** When free bytes drop below `storage.disk_min_free_bytes`, the retention sweeper evicts oldest ended segments (active recordings excluded by SQL) until watermark + `storage.disk_evict_hysteresis_bytes` (512 MiB), ignoring `retention_days` (documented decision); `storage:disk` degrade + `falcon_storage_eviction_active` gauge + per-camera eviction counter. `storage.disk_evict_enabled` default true.
+- **Depends on:** S43
+- **Verify:** Fake-pressure test: oldest-first, skips active, stops at hysteresis, Degraded/Up pair; disabled flag → no deletions.
 
 ---
 

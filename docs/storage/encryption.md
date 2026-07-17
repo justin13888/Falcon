@@ -157,8 +157,4 @@ Composition order in the server is encryption **inside** redundancy
 
 ## Current deviations
 
-- None in the owned files. The config-side gap that
-  `EncryptionConfig::check` is never invoked during validation is owned by
-  [../configuration.md](../configuration.md) — referenced here only because
-  it means a misconfigured vault surfaces at first `seal` rather than at
-  startup.
+- None.

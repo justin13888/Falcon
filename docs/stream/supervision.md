@@ -65,8 +65,8 @@ at `max` (`supervisor.rs:203-207`).
 
 ### State machine
 
-States are `falcon_core`'s `CameraState`, mirrored 1:1 to
-`CameraDbState` and persisted via `CameraRepo::set_state` on **every**
+States are `falcon_core`'s `CameraState`, persisted as pinned strings via
+`CameraRepo::set_state` on **every**
 transition, alongside a `CameraStateChanged` event
 (`mark_state`, `supervisor.rs:175-200`). A `set_state` DB failure is
 logged and swallowed — supervision never dies because bookkeeping did.
