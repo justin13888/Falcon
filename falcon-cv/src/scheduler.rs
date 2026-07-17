@@ -29,9 +29,14 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, instrument, warn};
 
 use crate::decoder::KeyframeDecoder;
+use crate::deferred::{DeferredWrite, DeferredWriteQueue};
 use crate::detector::{Detection, ObjectDetector};
 use crate::error::CvError;
 use crate::face::{FaceDetector, FaceEmbedder, FaceMatcher};
+
+/// How often the deferred-write queue retries failed rows
+/// ([cv/pipeline](../../docs/cv/pipeline.md) deferred writes).
+const DEFERRED_FLUSH_INTERVAL: Duration = Duration::from_secs(5);
 
 /// Configuration for the scheduler.
 #[derive(Debug, Clone)]
@@ -104,6 +109,11 @@ pub struct DetectionScheduler {
     /// corruption) degrades at `decode_failure_threshold`; the first
     /// successful decode recovers it.
     decode_health: Mutex<HashMap<CameraId, DecodeHealth>>,
+    /// When present, detection/face rows whose insert fails are queued here
+    /// for bounded best-effort retry instead of being lost
+    /// (cv/pipeline.md deferred writes). Without a queue, insert failures
+    /// propagate as before (logged + counted, row lost).
+    deferred: Option<Arc<DeferredWriteQueue>>,
 }
 
 struct DecodeHealth {
@@ -149,7 +159,15 @@ impl DetectionScheduler {
             last_emit: Mutex::new(HashMap::new()),
             last_processed: Mutex::new(HashMap::new()),
             decode_health: Mutex::new(HashMap::new()),
+            deferred: None,
         }
+    }
+
+    /// Install the deferred-write queue ([cv/pipeline] deferred writes).
+    #[must_use]
+    pub fn with_deferred_queue(mut self, queue: Arc<DeferredWriteQueue>) -> Self {
+        self.deferred = Some(queue);
+        self
     }
 
     /// Record a keyframe-decode failure for `camera_id`; at
@@ -205,6 +223,8 @@ impl DetectionScheduler {
             detector = self.detector.name(),
             "detection scheduler started"
         );
+        let mut flush_tick = tokio::time::interval(DEFERRED_FLUSH_INTERVAL);
+        flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tokio::select! {
                 biased;
@@ -222,6 +242,11 @@ impl DetectionScheduler {
                             warn!(camera_id = %kf.camera_id, error = %e, "keyframe handling failed");
                             counter!("falcon_cv_keyframe_errors_total").increment(1);
                         }
+                    }
+                },
+                _ = flush_tick.tick(), if self.deferred.is_some() => {
+                    if let Some(queue) = &self.deferred {
+                        queue.flush(&self.detections_repo, &self.faces_repo).await;
                     }
                 }
             }
@@ -320,10 +345,22 @@ impl DetectionScheduler {
                 bbox: det.bbox.as_array(),
                 acknowledged_at: None,
             };
-            self.detections_repo.insert(&row).await?;
+            if let Err(e) = self.detections_repo.insert(&row).await {
+                match &self.deferred {
+                    Some(queue) => {
+                        warn!(error = %e, row_id = %row.id,
+                            "detection insert failed; deferring row for retry");
+                        queue.enqueue(DeferredWrite::Detection(row.clone()));
+                    }
+                    None => return Err(e.into()),
+                }
+            }
             // Publish the envelope with the persisted row's identity so a
             // subscriber's Event.id matches the DB row (correlation /
-            // acknowledgeDetection). See api/graphql.md.
+            // acknowledgeDetection). See api/graphql.md. The event publishes
+            // even when the row was deferred: alert timeliness beats
+            // row/event consistency — `acknowledgeDetection` may transiently
+            // 404 until the deferred row flushes (cv/pipeline.md Decision).
             self.event_bus.publish(Event::with_identity(
                 row.id,
                 row.occurred_at,
@@ -376,8 +413,18 @@ impl DetectionScheduler {
                 bbox: face.bbox.as_array(),
                 acknowledged_at: None,
             };
-            self.faces_repo.record_match(&row).await?;
-            // Publish with the persisted row's identity (see api/graphql.md).
+            if let Err(e) = self.faces_repo.record_match(&row).await {
+                match &self.deferred {
+                    Some(queue) => {
+                        warn!(error = %e, row_id = %row.id,
+                            "face match insert failed; deferring row for retry");
+                        queue.enqueue(DeferredWrite::FaceMatch(row.clone()));
+                    }
+                    None => return Err(e.into()),
+                }
+            }
+            // Publish with the persisted row's identity (see api/graphql.md);
+            // deferred rows still publish immediately (see emit_detections).
             self.event_bus.publish(Event::with_identity(
                 row.id,
                 row.occurred_at,

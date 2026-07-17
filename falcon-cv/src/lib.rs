@@ -4,6 +4,7 @@
 
 pub mod coco;
 pub mod decoder;
+pub mod deferred;
 pub mod detector;
 pub mod error;
 pub mod face;
@@ -17,6 +18,7 @@ pub mod scheduler;
 
 pub use coco::{COCO_CLASSES, LabelCategory, categorize, label_for_class};
 pub use decoder::{KeyframeDecoder, OpenH264Decoder};
+pub use deferred::{DeferredWrite, DeferredWriteQueue};
 pub use detector::{BoundingBox, Detection, ObjectDetector, StubObjectDetector};
 pub use error::CvError;
 pub use face::{

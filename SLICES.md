@@ -401,7 +401,7 @@ edge-triggered `HealthSignal` (S43) with components `camera:{id}`,
 - **Verify:** Failing-decoder scheduler test: exactly one Degraded at threshold, Up on success.
 
 ### S49: Bounded deferred-write queue for detection/face rows
-- [ ] **Docs:** cv/pipeline.md (Owns gains `deferred.rs`), docs/README.md index, configuration.md, core/observability.md
+- [x] **Docs:** cv/pipeline.md (Owns gains `deferred.rs`), docs/README.md index, configuration.md, core/observability.md
 - **Files:** `falcon-cv/src/deferred.rs` (new), `falcon-cv/src/scheduler.rs`, `falcon-core/src/config.rs`
 - **Change:** DB insert failures enqueue rows into a bounded FIFO (`detection.write_retry_capacity` 512, `write_retry_max_age` 5m, 5s flush); live events still publish immediately (timeliness over consistency — `acknowledgeDetection` may transiently miss). Overflow/expiry drops are loud (`falcon_cv_deferred_dropped_total{kind,reason}`, `cv:persistence` degrade); drain-to-empty recovers. Depth gauge.
 - **Depends on:** S43

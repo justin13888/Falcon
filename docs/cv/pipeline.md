@@ -1,6 +1,6 @@
 # CV pipeline (detection scheduler)
 
-**Owns:** `falcon-cv/src/scheduler.rs`, `falcon-cv/src/decoder.rs`, `falcon-cv/src/error.rs`
+**Owns:** `falcon-cv/src/scheduler.rs`, `falcon-cv/src/decoder.rs`, `falcon-cv/src/deferred.rs`, `falcon-cv/src/error.rs`
 **Related:** [detection.md](detection.md), [face.md](face.md), [models.md](models.md), [../stream/keyframes.md](../stream/keyframes.md), [../core/event-bus.md](../core/event-bus.md), [../server/wiring.md](../server/wiring.md), [../configuration.md](../configuration.md), [../db/repositories.md](../db/repositories.md)
 
 ## Purpose
@@ -107,6 +107,27 @@ returns `Ok(())`. A failed keyframe is logged, counted
 (`falcon_cv_keyframe_errors_total`, `scheduler.rs:146`), and the loop
 continues — one bad keyframe never kills the scheduler.
 
+**Deferred writes (`DeferredWriteQueue`, `deferred.rs`).** A DB outage
+used to drop detection/face rows silently. Insert failures now enqueue
+the row into a bounded FIFO (`detection.write_retry_capacity`, default
+512 entries shared across kinds; `detection.write_retry_max_age`, default
+5 m) that the run loop flushes every 5 s (`DEFERRED_FLUSH_INTERVAL`),
+FIFO, stopping at the first failure — the interval is the backoff. The
+bounds are hard and loud: overflow drops the *oldest* entry (freshest
+data wins) and expiry drops at flush, each with an `error!` naming the
+row and the tuning keys, `falcon_cv_deferred_dropped_total{kind,reason}`,
+and a `cv:persistence` degradation; draining to empty recovers. Queue
+depth rides the `falcon_cv_deferred_depth` gauge.
+
+**Decision — deferred rows still publish their live event immediately.**
+Alert timeliness beats row/event consistency: an admin should see the
+detection now, not after the DB recovers. Consequence:
+`acknowledgeDetection` on a deferred event may transiently return
+NOT_FOUND until the row flushes (documented in
+[../api/graphql.md](../api/graphql.md)). Rejected: holding the event with
+the row (alerts delayed or lost during exactly the outages where they
+matter most).
+
 **Decode-failure degradation.** Per-frame error isolation alone would let
 a camera whose *every* keyframe fails to decode (codec mismatch, chronic
 corruption) stay invisibly broken — analysis silently produces nothing
@@ -142,6 +163,8 @@ and recovers the component. `0` disables the signal; failures still count.
 | `falcon_cv_keyframes_processed_total` | counter | — | keyframe fully handled (`scheduler.rs:169`) |
 | `falcon_cv_keyframe_errors_total` | counter | — | keyframe handling failed (`scheduler.rs:146`) |
 | `falcon_cv_decode_failures_total` | counter | `camera` | every keyframe-decode failure (`note_decode_failure`; drives `cv:camera:{id}` degradation) |
+| `falcon_cv_deferred_dropped_total` | counter | `kind` ∈ {`detection`, `face_match`}, `reason` ∈ {`overflow`, `expired`} | deferred row dropped — data lost (`deferred.rs`) |
+| `falcon_cv_deferred_depth` | gauge | — | current deferred-write queue depth (`deferred.rs`) |
 | `falcon_cv_keyframe_total_seconds` | histogram | — | decode + detect + faces wall time (`scheduler.rs:168`) |
 | `falcon_cv_detect_seconds` | histogram | `detector` | object-detect inference only (`scheduler.rs:160`) |
 | `falcon_cv_detection_events_total` | counter | `label` | per emitted (post-debounce) event (`scheduler.rs:218`) |

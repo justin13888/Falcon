@@ -449,6 +449,14 @@ pub struct DetectionConfig {
     /// `cv:camera:{id}` health component degrades (first success recovers).
     /// `0` disables the degradation signal (failures are still counted).
     pub decode_failure_threshold: u32,
+    /// Capacity of the deferred-write queue holding detection/face rows
+    /// whose DB insert failed (shared across kinds). Overflow drops the
+    /// oldest entry loudly and degrades `cv:persistence`.
+    pub write_retry_capacity: u32,
+    /// Deferred rows older than this are dropped (loudly) instead of
+    /// retried forever.
+    #[serde(with = "humantime_serde_compat")]
+    pub write_retry_max_age: Duration,
 }
 
 impl Default for DetectionConfig {
@@ -461,6 +469,8 @@ impl Default for DetectionConfig {
             confidence_threshold: 0.45,
             event_debounce: Duration::from_secs(10),
             decode_failure_threshold: 10,
+            write_retry_capacity: 512,
+            write_retry_max_age: Duration::from_secs(300),
         }
     }
 }

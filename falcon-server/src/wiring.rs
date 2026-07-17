@@ -638,6 +638,16 @@ pub(crate) async fn run_server(
         let detector = object_detector.unwrap_or_else(|| {
             Arc::new(StubObjectDetector::new(vec![])) as Arc<dyn ObjectDetector>
         });
+        // Deferred-write queue: detection/face rows whose insert fails
+        // during a DB outage are retried best-effort within bounds; drops
+        // are loud and degrade `cv:persistence` ([cv/pipeline] deferred
+        // writes, [core/event-bus] component table).
+        let deferred_queue = Arc::new(falcon_cv::DeferredWriteQueue::new(
+            config.detection.write_retry_capacity as usize,
+            config.detection.write_retry_max_age,
+            clock.clone(),
+            falcon_core::HealthSignal::new("cv:persistence", event_bus.clone()),
+        ));
         let scheduler = Arc::new(DetectionScheduler::new(
             SchedulerConfig {
                 sample_interval: config.detection.interval,
@@ -656,7 +666,8 @@ pub(crate) async fn run_server(
             repos.faces.clone(),
             event_bus.clone(),
             clock,
-        ));
+        )
+        .with_deferred_queue(deferred_queue));
         let scheduler_for_task = scheduler.clone();
         // Merge every teed camera's subscription. The chained `pending()`
         // keeps the merged stream alive even when no camera is teed (or all

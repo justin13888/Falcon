@@ -75,7 +75,7 @@ resolved `limit`/`offset` as `LIMIT ? OFFSET ?`.
 | `removeCamera` | `id: ID!` | admin | `camera.delete` | returns `true` (`schema.rs:241-249`) |
 | `enrollFace` | `input: EnrollFaceInput!` | admin | `face.enroll` | `identityId` absent → creates a new identity; present-but-unknown → `NOT_FOUND` (`schema.rs:260-281`) |
 | `deleteFaceIdentity` | `id: ID!` | admin | `face.delete` | (`schema.rs:307-322`) |
-| `acknowledgeDetection` | `eventId: ID!` | user | — | sets `acknowledged_at = now` (`schema.rs:324-337`); no audit entry |
+| `acknowledgeDetection` | `eventId: ID!` | user | — | sets `acknowledged_at = now` (`schema.rs:324-337`); no audit entry; may transiently return `NOT_FOUND` for an event whose row is deferred during a DB outage ([cv/pipeline](../cv/pipeline.md) deferred writes) |
 
 Audit recording (`record_audit`, `schema.rs:340-359`) writes an
 `AuditLogEntry` with actor `user:{sub}` (`schema.rs:350`). A failed insert
