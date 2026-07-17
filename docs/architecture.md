@@ -103,6 +103,33 @@ are the HLS assembler and GraphQL subscriptions. The bus is fire-and-forget:
 publishing with zero subscribers is a no-op. Details in
 [core/event-bus.md](core/event-bus.md).
 
+### Backpressure and degradation map (pinned)
+
+Every hop in the two dataflows has an explicit bound, overflow policy, and
+loss signal — no stage's backpressure behavior is emergent. The
+degradation-signaling convention (edge-triggered `HealthSignal`,
+component-name table, triple visibility) is pinned in
+[core/event-bus.md](core/event-bus.md).
+
+| Stage | Bound | Overflow policy | Loss/degradation signal |
+|---|---|---|---|
+| RTSP socket → ingest | TCP window (retina internal); `ingest.read_timeout` bounds silence, `ingest.connect_timeout` bounds setup ([stream/ingest.md](stream/ingest.md)) | TCP backpressure to the camera (interleaved) / RTP drops upstream (UDP) | `falcon_ingest_timeouts_total`, `falcon_ingest_invalid_frames_total`; supervisor backoff + `camera:{id}` |
+| ingest → recorder | none (pull-driven, no queue): a slow segment `put` stops frame polling, bounded by `storage.fallback_budget` ([storage/redundancy.md](storage/redundancy.md)) | blocking backpressure into the socket layer above | `falcon_recorder_segment_upload_seconds`, `falcon_storage_put_*` |
+| recorder `SegmentBuffer` | one segment of frames; `max_segment_duration` (8 s) forces a cut ([stream/recording.md](stream/recording.md)) | hard cut without a keyframe (`warn!`) | non-keyframe-aligned segment flagged in its row |
+| keyframe tee → CV | 128-notice ring **per camera**, drop-oldest ([stream/keyframes.md](stream/keyframes.md)) | lossy latest-wins; recording never blocked | `falcon_keyframes_lagged_total{camera}` + `cv:keyframes:{id}` |
+| CV scheduler | pre-decode `detection.interval` sampling + one keyframe in flight ([cv/pipeline.md](cv/pipeline.md)) | excess keyframes shed upstream (tee ring) | `falcon_cv_decode_failures_total` + `cv:camera:{id}` on chronic decode failure |
+| CV → DB rows | deferred-write queue: 512 entries / 5 m max age ([cv/pipeline.md](cv/pipeline.md)) | drop-oldest / drop-expired, loudly | `falcon_cv_deferred_dropped_total` + `cv:persistence` |
+| event bus fan-out | 2048-event ring per subscriber ([core/event-bus.md](core/event-bus.md)) | drop-oldest + in-stream `Lagged{lost}` marker | `falcon_event_bus_lagged_events_total` |
+| MQTT publisher | rumqttc request channel, capacity 64 ([server/mqtt.md](server/mqtt.md)) | publish awaits channel space inside the MQTT task only; broker flaps absorbed by in-task reconnect | connection errors logged; bus consumption continues |
+| disk (fs storage) | `storage.disk_min_free_bytes` watermark ([stream/retention.md](stream/retention.md)) | emergency oldest-first eviction to watermark + hysteresis (default on) | readiness `disk` degradation + `storage:disk` + eviction gauge/counter |
+
+The design intent across every row: **recording never waits for analysis
+or delivery** (loss is pushed toward the lossy, observable side channels),
+and **any non-recoverable deficit is admin-visible** through the same
+three mechanisms — a `falcon_*` metric, a structured log naming the tuning
+key, and a persisted `SystemHealth` transition surfaced by GraphQL
+`systemHealth` and MQTT.
+
 ### Process model and failure philosophy
 
 Falcon is a **single process** supervising a fixed set of long-running

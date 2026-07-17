@@ -112,6 +112,8 @@ Pinned component names (one signal per component instance):
 
 New degradable components register their name in this table in the same
 commit that introduces them (the SLICES.md Phase 6 slices each add one).
+The per-stage backpressure map these components guard is pinned in
+[../architecture.md](../architecture.md).
 
 Every `SystemHealth` event is triply visible: the emitting site records a
 `falcon_*` metric and a structured log naming the tuning config key, and
