@@ -103,14 +103,16 @@ never resurrects deleted footage.
 
 ## Assumptions
 
-- **A1 — No fsync guarantees; the power-loss window is accepted and
-  tracked.** Neither the filesystem storage backend nor SQLite
+- **A1 — Segment fsync is on by default; the SQLite tail window remains.**
+  Filesystem segment writes fsync file + parent directory on close
+  (`storage.fsync_on_write`, default `true`,
+  [../storage/backends.md](../storage/backends.md)), so a completed
+  segment survives power loss; opting out (`false`) restores the
+  page-cache window for flash-wear-sensitive installs. SQLite
   (`synchronous = NORMAL` in WAL,
-  [../db/repositories.md](../db/repositories.md) D1) fsyncs on every
-  write: a sudden power loss can lose the last unflushed segment(s) and
-  the tail of the WAL. Both planes recover *consistent* (crash-safe by
-  design), just possibly missing the final seconds. Making this window
-  configurable is tracked as
+  [../db/repositories.md](../db/repositories.md) D1) can still lose the
+  tail of the WAL — rows recover *consistent*, possibly missing the final
+  seconds. This resolves the configurable-fsync ask tracked as
   [#5](https://github.com/justin13888/Falcon/issues/5).
 - **A2** — Backups are taken from the deployment's persistent volume
   ([deployment.md](deployment.md) A1); the memory storage backend is

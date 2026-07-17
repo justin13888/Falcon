@@ -30,6 +30,7 @@ fallback_budget = "10s"
 # Readiness degrades (503) below this free space on any filesystem root;
 # recording continues best-effort (docs/api/http.md D5).
 disk_min_free_bytes = 1073741824
+# fsync_on_write = true  # fsync fs segment writes; set false for flash-wear-sensitive installs
 
 [storage.encryption]
 enabled = true

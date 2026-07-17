@@ -29,12 +29,27 @@ over instances of this type.
 ### `from_config` and secret resolution
 
 `from_config(cfg: &StorageBackendConfig, secret_key_resolver: &dyn Fn(&str)
--> Option<String>)` (`backend.rs:96-122`) maps the three config variants to
-the three constructors. For S3, the config carries only an **env-var name**
+-> Option<String>, fsync_on_write: bool)` (`backend.rs`) maps the three
+config variants to the constructors; `fsync_on_write` (from
+`storage.fsync_on_write`) selects `filesystem_durable` over `filesystem`
+and is ignored by memory/S3 (S3 durability is the service's contract,
+memory has no medium). For S3, the config carries only an **env-var name**
 (`secret_key_env`); the secret itself is produced by the caller-supplied
-resolver closure (`backend.rs:111`), so this crate never decides where
+resolver closure, so this crate never decides where
 secrets come from and the secret never appears in serialized config
 (`falcon-core/src/config.rs:183-194`).
+
+### Durable filesystem writes (`filesystem_durable`)
+
+`filesystem(root)` keeps today's no-sync behavior (tests, opt-out);
+`filesystem_durable(root)` records the root and, after `writer.close()`
+succeeds, `put` runs a `spawn_blocking` durability step: `sync_all` on the
+written file, then on its parent directory — without the directory sync a
+power loss can leave a fully-synced file with no dirent. Duration rides
+`histogram!("falcon_storage_fsync_seconds", backend)`; fsync errors map
+through the same media-condition classifier as write errors (ENOSPC/EROFS
+counted + logged). Cost: one fsync pair per segment (~every 2 s per
+camera) — negligible against video write bandwidth.
 
 ### Method mapping
 
@@ -101,6 +116,14 @@ recording directory).
   from SQLite `started_at`, never from object mtimes, so an optimistic
   fallback here is harmless and avoids poisoning a whole listing over one
   bad stat.
+- **D7 — Post-close direct fsync, on by default.** opendal 0.50's fs
+  service exposes no fsync/sync-on-close capability, so durability is a
+  direct `sync_all` on the final path after `close` — an NVR's reason to
+  exist is footage that survives the power event that took the building
+  down, so the default is `true` and `storage.fsync_on_write = false` is
+  the explicit opt-out (flash-wear-sensitive installs). Rejected: a custom
+  non-opendal fs backend (duplicates a whole service for one syscall) and
+  fsync-off-by-default (silent data-loss window as the shipped posture).
 
 ## Assumptions
 
@@ -109,6 +132,10 @@ recording directory).
 - **A2** — Listed prefixes are narrow (one camera's recording directory),
   so draining a full prefix listing into memory is cheap.
 - **A3** — The memory backend is never used for production data.
+- **A4** — The opendal fs service writes the final path directly (no
+  `atomic_write_dir` is configured), so `sync_all` on `root.join(key)`
+  after `close` targets the bytes just written. An opendal upgrade that
+  changes this must revisit `fsync_object`.
 
 ## Current deviations
 

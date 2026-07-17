@@ -408,7 +408,7 @@ edge-triggered `HealthSignal` (S43) with components `camera:{id}`,
 - **Verify:** Mock-repo fail-then-succeed lands rows with Degraded/Up; overflow drops oldest; clock-driven expiry.
 
 ### S50: fsync-on-close for filesystem segments
-- [ ] **Docs:** storage/backends.md, configuration.md, core/observability.md
+- [x] **Docs:** storage/backends.md, configuration.md, core/observability.md
 - **Files:** `falcon-storage/src/backend.rs`, `falcon-core/src/config.rs`, `falcon-server/src/wiring.rs`, `deploy/falcon.example.toml`
 - **Change:** `storage.fsync_on_write` (default true) makes the fs backend `sync_all` file + parent dir after close (opendal exposes no fsync capability); `falcon_storage_fsync_seconds` histogram; closes the no-fsync durability window tracked in operations/backup-restore.md.
 - **Depends on:** —

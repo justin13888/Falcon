@@ -973,12 +973,14 @@ type SecretResolver = Box<dyn Fn(&str) -> Option<String>>;
 
 async fn build_storage(config: &FalconConfig) -> Result<Arc<dyn Storage>, WiringError> {
     let resolver: SecretResolver = Box::new(|name: &str| std::env::var(name).ok());
-    let primary = OpendalStorage::from_config(&config.storage.primary, resolver.as_ref())?;
+    let fsync = config.storage.fsync_on_write;
+    let primary = OpendalStorage::from_config(&config.storage.primary, resolver.as_ref(), fsync)?;
     let mut fallbacks: Vec<Arc<dyn Storage>> = Vec::new();
     for cfg in &config.storage.fallbacks {
         fallbacks.push(Arc::new(OpendalStorage::from_config(
             cfg,
             resolver.as_ref(),
+            fsync,
         )?));
     }
     let mut replicas: Vec<Arc<dyn Storage>> = Vec::new();
@@ -986,6 +988,7 @@ async fn build_storage(config: &FalconConfig) -> Result<Arc<dyn Storage>, Wiring
         replicas.push(Arc::new(OpendalStorage::from_config(
             cfg,
             resolver.as_ref(),
+            fsync,
         )?));
     }
     let base: Arc<dyn Storage> = if fallbacks.is_empty() && replicas.is_empty() {

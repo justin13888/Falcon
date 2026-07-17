@@ -232,6 +232,10 @@ pub struct StorageConfig {
     /// recording continues best-effort. Ignored when no filesystem backend is
     /// configured. Default 1 GiB.
     pub disk_min_free_bytes: u64,
+    /// Fsync filesystem segment writes (file + parent dir) after close so a
+    /// completed write survives power loss. Default `true`; `false` opts out
+    /// for flash-wear-sensitive installs. Memory/S3 backends ignore it.
+    pub fsync_on_write: bool,
 }
 
 impl Default for StorageConfig {
@@ -245,6 +249,7 @@ impl Default for StorageConfig {
             fallback_budget: Duration::from_secs(10),
             encryption: EncryptionConfig::default(),
             disk_min_free_bytes: 1_073_741_824,
+            fsync_on_write: true,
         }
     }
 }

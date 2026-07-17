@@ -1,6 +1,6 @@
 //! Concrete [`Storage`] implementations backed by `opendal`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -20,11 +20,20 @@ use crate::storage::{ContentType, ObjectMetadata, Storage, StorageKey};
 pub struct OpendalStorage {
     name: String,
     op: Operator,
+    /// Set on durable filesystem backends
+    /// ([`filesystem_durable`](Self::filesystem_durable)): after
+    /// `writer.close()`, `put` fsyncs the written file and its parent
+    /// directory rooted here. opendal 0.50's fs service exposes no fsync
+    /// capability, so durability is done directly on the final path (no
+    /// `atomic_write_dir` is configured — see storage/backends.md).
+    fsync_root: Option<PathBuf>,
 }
 
 impl OpendalStorage {
     /// Filesystem-backed storage rooted at `root`. The directory is
-    /// auto-created on first write.
+    /// auto-created on first write. Writes are NOT fsynced — see
+    /// [`filesystem_durable`](Self::filesystem_durable) for the production
+    /// (`storage.fsync_on_write`) variant.
     pub fn filesystem(root: impl AsRef<Path>) -> Result<Self, StorageError> {
         let root_str = root.as_ref().to_string_lossy().into_owned();
         let builder = Fs::default().root(&root_str);
@@ -38,7 +47,17 @@ impl OpendalStorage {
         Ok(Self {
             name: format!("fs:{root_str}"),
             op,
+            fsync_root: None,
         })
+    }
+
+    /// Filesystem-backed storage whose `put` fsyncs the file and its parent
+    /// directory after close, so a completed write survives power loss
+    /// (`storage.fsync_on_write`, storage/backends.md).
+    pub fn filesystem_durable(root: impl AsRef<Path>) -> Result<Self, StorageError> {
+        let mut this = Self::filesystem(root.as_ref())?;
+        this.fsync_root = Some(root.as_ref().to_path_buf());
+        Ok(this)
     }
 
     /// In-process memory storage. Intended for tests and the `dev-noauth`
@@ -54,6 +73,7 @@ impl OpendalStorage {
         Ok(Self {
             name: "memory".into(),
             op,
+            fsync_root: None,
         })
     }
 
@@ -87,17 +107,24 @@ impl OpendalStorage {
         Ok(Self {
             name: format!("s3:{bucket}"),
             op,
+            fsync_root: None,
         })
     }
 
     /// Build a backend from a [`StorageBackendConfig`]. The `secret_key`
     /// closure is invoked to resolve the S3 secret, so the caller controls
-    /// where it comes from (env var, key vault, etc.).
+    /// where it comes from (env var, key vault, etc.). `fsync_on_write`
+    /// selects the durable filesystem variant; memory/S3 ignore it (S3
+    /// durability is the service's contract, memory has no medium).
     pub fn from_config(
         cfg: &StorageBackendConfig,
         secret_key_resolver: &dyn Fn(&str) -> Option<String>,
+        fsync_on_write: bool,
     ) -> Result<Self, StorageError> {
         match cfg {
+            StorageBackendConfig::Filesystem { root } if fsync_on_write => {
+                Self::filesystem_durable(root)
+            }
             StorageBackendConfig::Filesystem { root } => Self::filesystem(root),
             StorageBackendConfig::Memory => Self::memory(),
             StorageBackendConfig::S3 {
@@ -155,6 +182,53 @@ impl OpendalStorage {
     }
 }
 
+impl OpendalStorage {
+    /// Durability step for filesystem writes (`fsync_root` set): `sync_all`
+    /// the written file, then its parent directory so the *dirent* is
+    /// persisted too — without the directory sync a power loss can leave a
+    /// fully-synced file unreachable. Runs on `spawn_blocking` (fsync on a
+    /// dying disk is exactly when blocking stalls happen). Errors flow
+    /// through the media-condition classifier like any other write error.
+    async fn fsync_object(&self, root: PathBuf, key: &StorageKey) -> Result<(), StorageError> {
+        let path = root.join(key.as_str());
+        let backend = self.name.clone();
+        let started = std::time::Instant::now();
+        let result = tokio::task::spawn_blocking(move || -> Result<(), std::io::Error> {
+            std::fs::File::open(&path)?.sync_all()?;
+            if let Some(parent) = path.parent() {
+                std::fs::File::open(parent)?.sync_all()?;
+            }
+            Ok(())
+        })
+        .await;
+        metrics::histogram!("falcon_storage_fsync_seconds", "backend" => backend)
+            .record(started.elapsed().as_secs_f64());
+        match result {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(io)) => {
+                let mapped = StorageError::Backend {
+                    backend: self.name.clone(),
+                    source: BackendError::Io(io),
+                };
+                if let Some(condition) = mapped.media_condition() {
+                    tracing::warn!(backend = %self.name, condition = condition.as_str(),
+                        "storage medium condition on fsync");
+                    metrics::counter!("falcon_storage_media_condition_total",
+                        "backend" => self.name.clone(), "condition" => condition.as_str())
+                    .increment(1);
+                }
+                Err(mapped)
+            }
+            Err(join) => Err(StorageError::Backend {
+                backend: self.name.clone(),
+                source: BackendError::Io(std::io::Error::other(format!(
+                    "fsync task failed: {join}"
+                ))),
+            }),
+        }
+    }
+}
+
 impl std::fmt::Debug for OpendalStorage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("OpendalStorage")
@@ -184,6 +258,9 @@ impl Storage for OpendalStorage {
             .map_err(|e| self.map_put_err(e))?;
         writer.write(body).await.map_err(|e| self.map_put_err(e))?;
         writer.close().await.map_err(|e| self.map_put_err(e))?;
+        if let Some(root) = &self.fsync_root {
+            self.fsync_object(root.clone(), key).await?;
+        }
         Ok(())
     }
 
@@ -403,5 +480,45 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let s = OpendalStorage::filesystem(tmp.path()).unwrap();
         paginated_walk_is_globally_sorted(&s).await;
+    }
+
+    /// S50: the durable variant behaves identically at the API level (put /
+    /// get / head / list / delete round-trip, nested keys included) while
+    /// fsyncing behind the scenes.
+    #[tokio::test]
+    async fn durable_filesystem_round_trip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = OpendalStorage::filesystem_durable(tmp.path()).unwrap();
+        round_trip(&s).await;
+        // Deeply nested key: parent-dir sync must handle fresh directories.
+        let key = StorageKey::new("cameras/cam-1/segments/recording-x/seg-00000001.m4s").unwrap();
+        s.put(&key, Bytes::from_static(b"seg"), ContentType::octet_stream())
+            .await
+            .unwrap();
+        assert_eq!(&s.get(&key).await.unwrap()[..], b"seg");
+    }
+
+    /// S50: `from_config` selects the durable fs variant only when asked, and
+    /// non-filesystem backends ignore the flag.
+    #[tokio::test]
+    async fn from_config_fsync_flag_selects_variant() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fs_cfg = falcon_core::StorageBackendConfig::Filesystem {
+            root: tmp.path().to_path_buf(),
+        };
+        let resolver = |_: &str| None;
+
+        let durable = OpendalStorage::from_config(&fs_cfg, &resolver, true).unwrap();
+        assert!(durable.fsync_root.is_some());
+        let plain = OpendalStorage::from_config(&fs_cfg, &resolver, false).unwrap();
+        assert!(plain.fsync_root.is_none());
+
+        let mem = OpendalStorage::from_config(
+            &falcon_core::StorageBackendConfig::Memory,
+            &resolver,
+            true,
+        )
+        .unwrap();
+        assert!(mem.fsync_root.is_none(), "memory ignores fsync_on_write");
     }
 }
