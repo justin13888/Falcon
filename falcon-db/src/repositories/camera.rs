@@ -152,12 +152,12 @@ fn row_to_camera(row: sqlx::sqlite::SqliteRow) -> Result<Camera, DbError> {
     let id_str: String = row.try_get("id")?;
     let id = Uuid::parse_str(&id_str).map_err(|e| DbError::InvalidRow {
         entity: "camera",
-        source: anyhow::anyhow!("invalid camera.id {id_str:?}: {e}"),
+        source: format!("invalid camera.id {id_str:?}: {e}").into(),
     })?;
     let state_str: String = row.try_get("state")?;
     let state = parse_camera_db_state(&state_str).ok_or_else(|| DbError::InvalidRow {
         entity: "camera",
-        source: anyhow::anyhow!("invalid camera.state {state_str:?}"),
+        source: format!("invalid camera.state {state_str:?}").into(),
     })?;
     Ok(Camera {
         id: CameraId::from_uuid(id),

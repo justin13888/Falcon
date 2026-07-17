@@ -9,13 +9,6 @@ pub enum CvError {
     #[error("model file {path} not found")]
     ModelNotFound { path: PathBuf },
 
-    #[error("failed to load model {path}: {source}")]
-    LoadModel {
-        path: PathBuf,
-        #[source]
-        source: anyhow::Error,
-    },
-
     #[error("model integrity check failed for {path}: expected {expected}, got {actual}")]
     IntegrityFailed {
         path: PathBuf,

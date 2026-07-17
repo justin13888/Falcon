@@ -1,6 +1,6 @@
 # Deployment and build
 
-**Owns:** `deploy/Dockerfile`, `deploy/compose.yaml`, `deploy/dex.yaml`, `deploy/prometheus.yaml`, `deploy/otel-collector.yaml`, root `Cargo.toml` (workspace deps/lints/profiles), `rust-toolchain.toml`, `.cargo/config.toml`
+**Owns:** `deploy/Dockerfile`, `deploy/compose.yaml`, `deploy/dex.yaml`, `deploy/prometheus.yaml`, `deploy/otel-collector.yaml`, root `Cargo.toml` (workspace deps/lints/profiles), `rust-toolchain.toml`, `.cargo/config.toml`, `.github/workflows/ci.yml`
 **Related:** [configuration](../configuration.md), [server/runtime](../server/runtime.md), [core/observability](../core/observability.md), [api/auth](../api/auth.md), [api/http](../api/http.md)
 
 ## Purpose
@@ -128,6 +128,16 @@ A dev/integration stack, not a production reference (D2):
   receivers, `debug` exporter (verbosity detailed), traces and metrics
   pipelines. Falcon only exports traces over OTLP (metrics go out via the
   Prometheus endpoint), so the metrics pipeline is headroom, not load.
+
+### Continuous integration (`.github/workflows/ci.yml`)
+
+One job on `ubuntu-latest` for pushes to `master` and pull requests:
+`cargo fmt --all --check`, `cargo clippy --workspace --all-targets`
+(**without** `-D warnings` — the workspace deliberately keeps hygiene lints
+at `warn`, root `Cargo.toml [workspace.lints]`; clippy's deny-by-default
+correctness lints still fail the build), then `cargo test --workspace`.
+The toolchain comes from `rust-toolchain.toml`; `nasm` is installed for the
+openh264 source build; `Swatinem/rust-cache` caches the target dir.
 
 ## Decisions
 

@@ -236,15 +236,15 @@ fn row_to_segment(row: sqlx::sqlite::SqliteRow) -> Result<Segment, DbError> {
     let cid_str: String = row.try_get("camera_id")?;
     let id = Uuid::parse_str(&id_str).map_err(|e| DbError::InvalidRow {
         entity: "segment",
-        source: anyhow::anyhow!("invalid segment.id {id_str:?}: {e}"),
+        source: format!("invalid segment.id {id_str:?}: {e}").into(),
     })?;
     let rid = Uuid::parse_str(&rid_str).map_err(|e| DbError::InvalidRow {
         entity: "segment",
-        source: anyhow::anyhow!("invalid segment.recording_id {rid_str:?}: {e}"),
+        source: format!("invalid segment.recording_id {rid_str:?}: {e}").into(),
     })?;
     let cid = Uuid::parse_str(&cid_str).map_err(|e| DbError::InvalidRow {
         entity: "segment",
-        source: anyhow::anyhow!("invalid segment.camera_id {cid_str:?}: {e}"),
+        source: format!("invalid segment.camera_id {cid_str:?}: {e}").into(),
     })?;
     let sequence: i64 = row.try_get("sequence")?;
     let size_bytes: i64 = row.try_get("size_bytes")?;

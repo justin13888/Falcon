@@ -46,7 +46,7 @@ impl SystemEventRepo for SqlxSystemEventRepo {
             .map(|v| {
                 serde_json::to_string(v).map_err(|e| DbError::InvalidRow {
                     entity: "system_event",
-                    source: anyhow::anyhow!("failed to serialize details: {e}"),
+                    source: format!("failed to serialize details: {e}").into(),
                 })
             })
             .transpose()?;
@@ -97,11 +97,11 @@ fn row_to_event(row: sqlx::sqlite::SqliteRow) -> Result<SystemEventRow, DbError>
     let sev_str: String = row.try_get("severity")?;
     let id = Uuid::parse_str(&id_str).map_err(|e| DbError::InvalidRow {
         entity: "system_event",
-        source: anyhow::anyhow!("invalid id {id_str:?}: {e}"),
+        source: format!("invalid id {id_str:?}: {e}").into(),
     })?;
     let severity = SystemEventSeverity::parse(&sev_str).ok_or_else(|| DbError::InvalidRow {
         entity: "system_event",
-        source: anyhow::anyhow!("invalid severity {sev_str:?}"),
+        source: format!("invalid severity {sev_str:?}").into(),
     })?;
     let details_str: Option<String> = row.try_get("details_json")?;
     let details = details_str
@@ -110,7 +110,7 @@ fn row_to_event(row: sqlx::sqlite::SqliteRow) -> Result<SystemEventRow, DbError>
         .transpose()
         .map_err(|e| DbError::InvalidRow {
             entity: "system_event",
-            source: anyhow::anyhow!("invalid details_json: {e}"),
+            source: format!("invalid details_json: {e}").into(),
         })?;
     Ok(SystemEventRow {
         id: EventId::from_uuid(id),

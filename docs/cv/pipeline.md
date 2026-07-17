@@ -140,7 +140,6 @@ Catalogued in [core/observability.md](../core/observability.md).
 | Variant | Raised by |
 |---|---|
 | `ModelNotFound { path }` | `ModelStore::ensure` ([models.md](models.md)) |
-| `LoadModel { path, source }` | reserved for model loading; currently unraised (ORT load errors surface as `Ort`) |
 | `IntegrityFailed { path, expected, actual }` | `ModelStore::ensure` on SHA-256 mismatch |
 | `Ort(ort::Error)` | ORT session build/run ([detection.md](detection.md), [face.md](face.md)) |
 | `Image(image::ImageError)` | reserved for image codec failures; currently unraised |

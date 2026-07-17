@@ -40,7 +40,10 @@ impl DiskMonitor {
     #[must_use]
     pub fn new(roots: Vec<PathBuf>, min_free_bytes: u64) -> Self {
         let monitor = Self {
-            state: Mutex::new(vec![RootState::Failed("not sampled yet".into()); roots.len()]),
+            state: Mutex::new(vec![
+                RootState::Failed("not sampled yet".into());
+                roots.len()
+            ]),
             roots,
             min_free_bytes,
         };

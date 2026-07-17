@@ -451,29 +451,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "axum-extra"
-version = "0.10.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9963ff19f40c6102c76756ef0a46004c0d58957d87259fc9208ff8441c12ab96"
-dependencies = [
- "axum 0.8.9",
- "axum-core 0.5.6",
- "bytes",
- "futures-util",
- "headers",
- "http",
- "http-body",
- "http-body-util",
- "mime",
- "pin-project-lite",
- "rustversion",
- "serde_core",
- "tower-layer",
- "tower-service",
- "tracing",
-]
-
-[[package]]
 name = "axum-macros"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1306,14 +1283,12 @@ dependencies = [
 name = "falcon-api"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "arc-swap",
  "assert_matches",
  "async-graphql",
  "async-graphql-axum",
  "async-trait",
  "axum 0.8.9",
- "axum-extra",
  "base64 0.22.1",
  "bytes",
  "chrono",
@@ -1323,7 +1298,6 @@ dependencies = [
  "falcon-storage",
  "falcon-stream",
  "futures",
- "futures-util",
  "http",
  "jsonwebtoken",
  "metrics",
@@ -1360,7 +1334,6 @@ dependencies = [
  "metrics",
  "metrics-exporter-prometheus",
  "mockall",
- "once_cell",
  "opentelemetry",
  "opentelemetry-otlp",
  "opentelemetry_sdk",
@@ -1384,13 +1357,11 @@ dependencies = [
 name = "falcon-cv"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "arc-swap",
  "assert_matches",
  "async-trait",
  "bytes",
  "chrono",
- "dashmap",
  "falcon-core",
  "falcon-db",
  "futures",
@@ -1417,7 +1388,6 @@ dependencies = [
 name = "falcon-db"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "assert_matches",
  "async-trait",
  "bytes",
@@ -1518,7 +1488,6 @@ dependencies = [
  "falcon-db",
  "falcon-storage",
  "futures",
- "futures-util",
  "h264-reader 0.7.0",
  "http",
  "metrics",
@@ -1965,30 +1934,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7382cf6263419f2d8df38c55d7da83da5c18aef87fc7a7fc1fb1e344edfe14c1"
 dependencies = [
  "hashbrown 0.15.4",
-]
-
-[[package]]
-name = "headers"
-version = "0.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b3314d5adb5d94bcdf56771f2e50dbbc80bb4bdf88967526706205ac9eff24eb"
-dependencies = [
- "base64 0.22.1",
- "bytes",
- "headers-core",
- "http",
- "httpdate",
- "mime",
- "sha1",
-]
-
-[[package]]
-name = "headers-core"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "54b4a22553d4242c49fddb9ba998a99962b5cc6f22cb5a3482bec22522403ce4"
-dependencies = [
- "http",
 ]
 
 [[package]]

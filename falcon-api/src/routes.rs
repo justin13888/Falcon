@@ -144,10 +144,10 @@ pub fn cors_layer(origins: &[Url]) -> CorsLayer {
 /// `unmatched`. Installed by the composition root on the main router only —
 /// the ops listener is internal scrape traffic not worth instrumenting.
 pub async fn track_http_metrics(req: Request, next: Next) -> Response {
-    let route = req.extensions().get::<MatchedPath>().map_or_else(
-        || "unmatched".to_string(),
-        |path| path.as_str().to_string(),
-    );
+    let route = req
+        .extensions()
+        .get::<MatchedPath>()
+        .map_or_else(|| "unmatched".to_string(), |path| path.as_str().to_string());
     let started = std::time::Instant::now();
     let response = next.run(req).await;
     metrics::counter!(
@@ -216,7 +216,9 @@ pub fn ops_router(state: OpsState) -> Router {
         .route("/health/live", get(health_live))
         .route(
             "/health/ready",
-            get(|State(s): State<OpsState>| async move { render_ready(s.readiness.as_ref()).await }),
+            get(
+                |State(s): State<OpsState>| async move { render_ready(s.readiness.as_ref()).await },
+            ),
         )
         .route(
             "/metrics",

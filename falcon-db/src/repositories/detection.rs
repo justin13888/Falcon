@@ -156,25 +156,25 @@ fn row_to_detection(row: sqlx::sqlite::SqliteRow) -> Result<DetectionEventRow, D
     let sid_str: Option<String> = row.try_get("segment_id")?;
     let id = Uuid::parse_str(&id_str).map_err(|e| DbError::InvalidRow {
         entity: "detection_event",
-        source: anyhow::anyhow!("invalid id {id_str:?}: {e}"),
+        source: format!("invalid id {id_str:?}: {e}").into(),
     })?;
     let cid = Uuid::parse_str(&cid_str).map_err(|e| DbError::InvalidRow {
         entity: "detection_event",
-        source: anyhow::anyhow!("invalid camera_id {cid_str:?}: {e}"),
+        source: format!("invalid camera_id {cid_str:?}: {e}").into(),
     })?;
     let rid = rid_str
         .map(|s| Uuid::parse_str(&s).map(RecordingId::from_uuid))
         .transpose()
         .map_err(|e| DbError::InvalidRow {
             entity: "detection_event",
-            source: anyhow::anyhow!("invalid recording_id: {e}"),
+            source: format!("invalid recording_id: {e}").into(),
         })?;
     let sid = sid_str
         .map(|s| Uuid::parse_str(&s).map(SegmentId::from_uuid))
         .transpose()
         .map_err(|e| DbError::InvalidRow {
             entity: "detection_event",
-            source: anyhow::anyhow!("invalid segment_id: {e}"),
+            source: format!("invalid segment_id: {e}").into(),
         })?;
     Ok(DetectionEventRow {
         id: EventId::from_uuid(id),

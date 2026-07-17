@@ -40,12 +40,15 @@ pending-task count ([core/shutdown](shutdown.md) D4).
 
 ### Workspace error-taxonomy conventions
 
-- **C1 — `thiserror` in every library crate.** Errors are enums with
-  `#[derive(thiserror::Error)]`, structured fields, and `#[source]`
-  chaining. No `anyhow`/`eyre` in library crates' public signatures; the
-  binary crate (`falcon-server`) aggregates with `eyre` at the top level
-  (e.g. `falcon-server/src/wiring.rs:38`), where errors terminate in a log
-  line and an exit code.
+- **C1 — `thiserror` in every library crate; `anyhow` nowhere.** Errors are
+  enums with `#[derive(thiserror::Error)]`, structured fields, and
+  `#[source]` chaining. Library crates never use `anyhow` or `eyre` — an
+  opaque source payload is `Box<dyn std::error::Error + Send + Sync>`
+  (`DbError::InvalidRow.source`, `ApiError::Internal`), which does the same
+  job dependency-free; construct one from a message with
+  `format!(…).into()`. The binary crate (`falcon-server`) aggregates with
+  `eyre` at the top level (e.g. `falcon-server/src/wiring.rs`), where
+  errors terminate in a log line and an exit code.
 - **C2 — One error enum per crate, named after the crate.** Cross-crate
   propagation uses `#[from]` on the downstream enum (e.g. `StreamError::
   Storage(#[from] StorageError)`, `falcon-stream/src/error.rs:14-18`).

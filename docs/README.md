@@ -90,7 +90,7 @@ Owns line. This table is the authoritative map.
 | [api/http.md](api/http.md) | `falcon-api/src/routes.rs`, `falcon-api/src/error.rs` |
 | [server/wiring.md](server/wiring.md) | `falcon-server/src/wiring.rs` |
 | [server/runtime.md](server/runtime.md) | `falcon-server/src/main.rs`, `falcon-server/src/cli.rs`, `falcon-server/src/signal.rs` |
-| [operations/deployment.md](operations/deployment.md) | `deploy/Dockerfile`, `deploy/compose.yaml`, `deploy/dex.yaml`, `deploy/prometheus.yaml`, `deploy/otel-collector.yaml`, root `Cargo.toml` (profiles/lints/deps), `rust-toolchain.toml`, `.cargo/config.toml` |
+| [operations/deployment.md](operations/deployment.md) | `deploy/Dockerfile`, `deploy/compose.yaml`, `deploy/dex.yaml`, `deploy/prometheus.yaml`, `deploy/otel-collector.yaml`, root `Cargo.toml` (profiles/lints/deps), `rust-toolchain.toml`, `.cargo/config.toml`, `.github/workflows/ci.yml` |
 | [operations/testing.md](operations/testing.md) | `testkit/src/lib.rs`, `falcon-api/tests/*.rs`, `falcon-stream/src/test_helpers.rs` + workspace testing conventions |
 
 ## Keeping the docs true

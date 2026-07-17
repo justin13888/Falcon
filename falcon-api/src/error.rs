@@ -22,7 +22,7 @@ pub enum ApiError {
     Conflict(String),
 
     #[error("internal: {0}")]
-    Internal(#[source] anyhow::Error),
+    Internal(#[source] Box<dyn std::error::Error + Send + Sync>),
 
     #[error("database: {0}")]
     Database(#[from] DbError),

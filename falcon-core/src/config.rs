@@ -519,12 +519,8 @@ fn validate_camera_config(camera: &CameraConfig) -> Result<(), ValidationError> 
 fn validate_synthetic_url(url: &Url) -> Result<(), ValidationError> {
     for (key, value) in url.query_pairs() {
         let valid = match key.as_ref() {
-            "fps" => value
-                .parse::<u32>()
-                .is_ok_and(|v| (1..=240).contains(&v)),
-            "keyframe_every" => value
-                .parse::<u32>()
-                .is_ok_and(|v| (1..=3600).contains(&v)),
+            "fps" => value.parse::<u32>().is_ok_and(|v| (1..=240).contains(&v)),
+            "keyframe_every" => value.parse::<u32>().is_ok_and(|v| (1..=3600).contains(&v)),
             _ => {
                 return Err(ValidationError::new(
                     "synthetic camera URL accepts only fps and keyframe_every parameters",

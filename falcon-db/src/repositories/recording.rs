@@ -165,15 +165,15 @@ fn row_to_recording(row: sqlx::sqlite::SqliteRow) -> Result<Recording, DbError> 
     let status_str: String = row.try_get("status")?;
     let id = Uuid::parse_str(&id_str).map_err(|e| DbError::InvalidRow {
         entity: "recording",
-        source: anyhow::anyhow!("invalid recording.id {id_str:?}: {e}"),
+        source: format!("invalid recording.id {id_str:?}: {e}").into(),
     })?;
     let camera_id = Uuid::parse_str(&camera_id_str).map_err(|e| DbError::InvalidRow {
         entity: "recording",
-        source: anyhow::anyhow!("invalid recording.camera_id {camera_id_str:?}: {e}"),
+        source: format!("invalid recording.camera_id {camera_id_str:?}: {e}").into(),
     })?;
     let status = RecordingStatus::parse(&status_str).ok_or_else(|| DbError::InvalidRow {
         entity: "recording",
-        source: anyhow::anyhow!("invalid recording.status {status_str:?}"),
+        source: format!("invalid recording.status {status_str:?}").into(),
     })?;
     Ok(Recording {
         id: RecordingId::from_uuid(id),

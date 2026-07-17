@@ -23,7 +23,6 @@ tracing = { workspace = true }
 metrics = { workspace = true }
 sqlx = { workspace = true }
 bytes = { workspace = true }
-anyhow = "1"
 mockall = { workspace = true, optional = true }
 
 [dev-dependencies]

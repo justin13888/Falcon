@@ -1,0 +1,32 @@
+# Falcon CI: fmt + clippy + tests on stable (the toolchain pinned by
+# rust-toolchain.toml). Owned by docs/operations/deployment.md.
+name: ci
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # rust-toolchain.toml pins the channel; rustup resolves it automatically.
+      - name: Install toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Install nasm (openh264 source build)
+        run: sudo apt-get update && sudo apt-get install -y nasm
+      - uses: Swatinem/rust-cache@v2
+      - name: rustfmt
+        run: cargo fmt --all --check
+      # No `-D warnings`: the workspace deliberately keeps hygiene lints at
+      # `warn` (root Cargo.toml [workspace.lints]); clippy's deny-by-default
+      # correctness lints still fail the build on real bugs.
+      - name: clippy
+        run: cargo clippy --workspace --all-targets
+      - name: test
+        run: cargo test --workspace

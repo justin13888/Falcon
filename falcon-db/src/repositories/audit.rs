@@ -46,7 +46,7 @@ impl AuditRepo for SqlxAuditRepo {
             .map(|v| {
                 serde_json::to_string(v).map_err(|e| DbError::InvalidRow {
                     entity: "audit_log",
-                    source: anyhow::anyhow!("failed to serialize details: {e}"),
+                    source: format!("failed to serialize details: {e}").into(),
                 })
             })
             .transpose()?;
@@ -98,7 +98,7 @@ fn row_to_entry(row: sqlx::sqlite::SqliteRow) -> Result<AuditLogEntry, DbError> 
     let id_str: String = row.try_get("id")?;
     let id = Uuid::parse_str(&id_str).map_err(|e| DbError::InvalidRow {
         entity: "audit_log",
-        source: anyhow::anyhow!("invalid id {id_str:?}: {e}"),
+        source: format!("invalid id {id_str:?}: {e}").into(),
     })?;
     let details_str: Option<String> = row.try_get("details_json")?;
     let details = details_str
@@ -107,7 +107,7 @@ fn row_to_entry(row: sqlx::sqlite::SqliteRow) -> Result<AuditLogEntry, DbError> 
         .transpose()
         .map_err(|e| DbError::InvalidRow {
             entity: "audit_log",
-            source: anyhow::anyhow!("invalid details_json: {e}"),
+            source: format!("invalid details_json: {e}").into(),
         })?;
     Ok(AuditLogEntry {
         id: EventId::from_uuid(id),

@@ -292,7 +292,7 @@ GitHub issues, not slices:
 - **Verify:** Smoke test scrapes `/metrics` and asserts each pinned name appears.
 
 ### S35: Crate hygiene — drop anyhow, first CI workflow
-- [ ] **Docs:** core/errors.md (C1 tightened: no `anyhow` anywhere), api/http.md (`ApiError::Internal` type), philosophy.md T5 already pins the ladder
+- [x] **Docs:** core/errors.md (C1 tightened: no `anyhow` anywhere), api/http.md (`ApiError::Internal` type), philosophy.md T5 already pins the ladder
 - **Files:** `falcon-db/src/error.rs` + `repositories/*.rs`, `falcon-api/src/error.rs`, `falcon-cv/Cargo.toml`, `.github/workflows/ci.yml` (new)
 - **Change:** `DbError`/`ApiError` opaque sources become `Box<dyn std::error::Error + Send + Sync>`; `falcon-cv`'s unused `anyhow` dep dropped; `cargo machete` findings cleared. First CI workflow: fmt + clippy + test on stable.
 - **Depends on:** —

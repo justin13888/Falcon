@@ -142,10 +142,7 @@ mod tests {
 
     #[test]
     fn enospc_classifies_as_full() {
-        assert_eq!(
-            backend_io(28).media_condition(),
-            Some(MediaCondition::Full)
-        );
+        assert_eq!(backend_io(28).media_condition(), Some(MediaCondition::Full));
     }
 
     #[test]

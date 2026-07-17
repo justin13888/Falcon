@@ -26,7 +26,7 @@ pub enum DbError {
     InvalidRow {
         entity: &'static str,
         #[source]
-        source: anyhow::Error,
+        source: Box<dyn std::error::Error + Send + Sync>,
     },
 
     #[error("sqlx error: {0}")]

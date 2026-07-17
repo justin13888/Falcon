@@ -629,8 +629,12 @@ pub(crate) async fn run_server(
             _ => None,
         })
         .collect();
-    let disk_monitor = (!fs_roots.is_empty())
-        .then(|| Arc::new(DiskMonitor::new(fs_roots, config.storage.disk_min_free_bytes)));
+    let disk_monitor = (!fs_roots.is_empty()).then(|| {
+        Arc::new(DiskMonitor::new(
+            fs_roots,
+            config.storage.disk_min_free_bytes,
+        ))
+    });
     let disk_handle = disk_monitor.clone().map(|monitor| {
         let cancel = shutdown.child_token();
         spawn_supervised_unit("disk-monitor", shutdown.clone(), async move {
@@ -691,7 +695,11 @@ pub(crate) async fn run_server(
     let api_state = ApiState {
         schema,
         verifier,
-        metrics: if split_ops { None } else { Some(metrics.clone()) },
+        metrics: if split_ops {
+            None
+        } else {
+            Some(metrics.clone())
+        },
         enable_playground: config.server.enable_playground,
         dev_noauth,
         readiness: Some(readiness.clone()),

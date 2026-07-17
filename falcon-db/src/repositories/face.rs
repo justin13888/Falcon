@@ -259,7 +259,7 @@ fn row_to_identity(row: sqlx::sqlite::SqliteRow) -> Result<FaceIdentity, DbError
     let id_str: String = row.try_get("id")?;
     let id = Uuid::parse_str(&id_str).map_err(|e| DbError::InvalidRow {
         entity: "face_identity",
-        source: anyhow::anyhow!("invalid id {id_str:?}: {e}"),
+        source: format!("invalid id {id_str:?}: {e}").into(),
     })?;
     Ok(FaceIdentity {
         id: FaceIdentityId::from_uuid(id),
@@ -276,15 +276,15 @@ fn row_to_enrollment(row: sqlx::sqlite::SqliteRow) -> Result<FaceEnrollment, DbE
     let blob: Vec<u8> = row.try_get("embedding")?;
     let id = Uuid::parse_str(&id_str).map_err(|e| DbError::InvalidRow {
         entity: "face_enrollment",
-        source: anyhow::anyhow!("invalid id {id_str:?}: {e}"),
+        source: format!("invalid id {id_str:?}: {e}").into(),
     })?;
     let iid = Uuid::parse_str(&iid_str).map_err(|e| DbError::InvalidRow {
         entity: "face_enrollment",
-        source: anyhow::anyhow!("invalid identity_id {iid_str:?}: {e}"),
+        source: format!("invalid identity_id {iid_str:?}: {e}").into(),
     })?;
     let embedding = decode_embedding(&blob).map_err(|e| DbError::InvalidRow {
         entity: "face_enrollment",
-        source: anyhow::anyhow!("invalid embedding blob: {e}"),
+        source: format!("invalid embedding blob: {e}").into(),
     })?;
     Ok(FaceEnrollment {
         id: FaceEnrollmentId::from_uuid(id),
@@ -302,19 +302,19 @@ fn row_to_match(row: sqlx::sqlite::SqliteRow) -> Result<FaceMatchRow, DbError> {
     let eid_str: String = row.try_get("enrollment_id")?;
     let id = Uuid::parse_str(&id_str).map_err(|e| DbError::InvalidRow {
         entity: "face_match",
-        source: anyhow::anyhow!("invalid id {id_str:?}: {e}"),
+        source: format!("invalid id {id_str:?}: {e}").into(),
     })?;
     let cid = Uuid::parse_str(&cid_str).map_err(|e| DbError::InvalidRow {
         entity: "face_match",
-        source: anyhow::anyhow!("invalid camera_id {cid_str:?}: {e}"),
+        source: format!("invalid camera_id {cid_str:?}: {e}").into(),
     })?;
     let iid = Uuid::parse_str(&iid_str).map_err(|e| DbError::InvalidRow {
         entity: "face_match",
-        source: anyhow::anyhow!("invalid identity_id {iid_str:?}: {e}"),
+        source: format!("invalid identity_id {iid_str:?}: {e}").into(),
     })?;
     let eid = Uuid::parse_str(&eid_str).map_err(|e| DbError::InvalidRow {
         entity: "face_match",
-        source: anyhow::anyhow!("invalid enrollment_id {eid_str:?}: {e}"),
+        source: format!("invalid enrollment_id {eid_str:?}: {e}").into(),
     })?;
     Ok(FaceMatchRow {
         id: EventId::from_uuid(id),

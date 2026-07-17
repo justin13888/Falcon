@@ -128,14 +128,14 @@ impl OidcVerifier {
         let issuer = cfg
             .issuer
             .as_ref()
-            .ok_or_else(|| ApiError::Internal(anyhow::anyhow!("auth.issuer not configured")))?
+            .ok_or_else(|| ApiError::Internal("auth.issuer not configured".into()))?
             .as_str()
             .trim_end_matches('/')
             .to_string();
         let audience = cfg
             .audience
             .clone()
-            .ok_or_else(|| ApiError::Internal(anyhow::anyhow!("auth.audience not configured")))?;
+            .ok_or_else(|| ApiError::Internal("auth.audience not configured".into()))?;
         let discovery_url = format!("{issuer}/.well-known/openid-configuration");
         let discovery: OidcDiscovery = reqwest_get_json(&discovery_url).await?;
         Ok(Self {
@@ -254,20 +254,19 @@ async fn reqwest_get_json<T: serde::de::DeserializeOwned>(url: &str) -> Result<T
     let resp = reqwest::Client::builder()
         .timeout(Duration::from_secs(5))
         .build()
-        .map_err(|e| ApiError::Internal(anyhow::anyhow!("build reqwest client: {e}")))?
+        .map_err(|e| ApiError::Internal(format!("build reqwest client: {e}").into()))?
         .get(url)
         .send()
         .await
-        .map_err(|e| ApiError::Internal(anyhow::anyhow!("GET {url}: {e}")))?;
+        .map_err(|e| ApiError::Internal(format!("GET {url}: {e}").into()))?;
     if !resp.status().is_success() {
-        return Err(ApiError::Internal(anyhow::anyhow!(
-            "GET {url} status {}",
-            resp.status()
-        )));
+        return Err(ApiError::Internal(
+            format!("GET {url} status {}", resp.status()).into(),
+        ));
     }
     resp.json::<T>()
         .await
-        .map_err(|e| ApiError::Internal(anyhow::anyhow!("decode {url}: {e}")))
+        .map_err(|e| ApiError::Internal(format!("decode {url}: {e}").into()))
 }
 
 /// Helper used by tests: build a [`User`] without going through OIDC.

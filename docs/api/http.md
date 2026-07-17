@@ -140,7 +140,7 @@ non-browser clients are unaffected.
 | `NotFound(String)` | 404 |
 | `BadRequest(String)` | 400 |
 | `Conflict(String)` | 409 |
-| `Internal(anyhow::Error)` | 500 |
+| `Internal(Box<dyn Error + Send + Sync>)` | 500 |
 | `Database(DbError)` | 500 |
 | `Storage(StorageError)` | 500 |
 | `Cv(CvError)` | 500 |
