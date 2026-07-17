@@ -424,6 +424,51 @@ pub(crate) async fn run_server(
     let keyframe_bus = Arc::new(KeyframeBroadcaster::new(128));
     let mut camera_handles = Vec::new();
     for (label, cam_cfg) in &config.cameras {
+        // Reconcile the configured camera into the database before anything
+        // else touches it: `recordings`/`segments` rows FK-reference
+        // `cameras`, and the supervisor's `set_state` must have a row to hit.
+        // Config is the source of truth for identity/name/url/transport;
+        // runtime state columns are left alone on update.
+        let transport = match cam_cfg.transport {
+            falcon_core::RtspTransport::Tcp => "tcp",
+            falcon_core::RtspTransport::Udp => "udp",
+        };
+        match repos
+            .cameras
+            .get(cam_cfg.id)
+            .await
+            .map_err(WiringError::Database)?
+        {
+            None => {
+                let now = clock.now();
+                repos
+                    .cameras
+                    .create(&falcon_db::Camera {
+                        id: cam_cfg.id,
+                        name: cam_cfg.name.clone(),
+                        url: cam_cfg.url.to_string(),
+                        transport: transport.to_string(),
+                        state: falcon_core::CameraState::Connecting,
+                        state_detail: None,
+                        created_at: now,
+                        updated_at: now,
+                    })
+                    .await
+                    .map_err(WiringError::Database)?;
+                info!(camera = %label, camera_id = %cam_cfg.id, "configured camera registered in database");
+            }
+            Some(mut row) => {
+                row.name = cam_cfg.name.clone();
+                row.url = cam_cfg.url.to_string();
+                row.transport = transport.to_string();
+                repos
+                    .cameras
+                    .update(&row)
+                    .await
+                    .map_err(WiringError::Database)?;
+            }
+        }
+
         let assembler = Arc::new(HlsAssembler::new(
             cam_cfg.id,
             storage.clone(),

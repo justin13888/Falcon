@@ -26,11 +26,16 @@ heart of it — the implementation-selection matrix.
 7. HLS registry (`wiring.rs:59`).
 8. CV implementation selection per the matrix (`wiring.rs:65-84`) and the
    shared `WallClock` (`wiring.rs:85`).
-9. `KeyframeBroadcaster::new(128)` (`wiring.rs:88`), then per configured
-   camera (`wiring.rs:90-166`): HLS assembler (bootstrap + register), a
-   `SegmentWritten` bus-listener task feeding it (`wiring.rs:104-113`),
-   ingest + muxer + motion gate + `Recorder`, all owned by a
-   `CameraSupervisor` spawned on a child token (`wiring.rs:146-165`). The
+9. `KeyframeBroadcaster::new(128)`, then per configured camera: **database
+   reconciliation first** — the camera's row is created (state
+   `connecting`) or, if present, its name/url/transport refreshed from
+   config, *before* anything else runs, because `recordings`/`segments`
+   rows FK-reference `cameras` and the supervisor's `set_state` must have
+   a row to hit (config is the identity source of truth; runtime state
+   columns are untouched on update). Then: HLS assembler (bootstrap +
+   register), a `SegmentWritten` bus-listener task feeding it, ingest +
+   muxer + motion gate + `Recorder`, all owned by a `CameraSupervisor`
+   spawned on a child token. The
    shared broadcaster is handed to a supervisor via
    `with_keyframe_broadcaster` — which installs `tee_keyframes` inside the
    supervised chain ([stream/keyframes](../stream/keyframes.md)) — **when

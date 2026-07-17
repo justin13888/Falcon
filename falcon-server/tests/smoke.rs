@@ -52,6 +52,7 @@ async fn server_boots_serves_health_live_and_shuts_down() {
     let issuer_url = url::Url::parse(&issuer.issuer_url()).expect("issuer url");
     ConfigBuilder::in_memory()
         .with_auth(issuer_url, "falcon")
+        .with_synthetic_camera("front")
         .bind(&bind)
         .public_origin(url::Url::parse(&format!("http://{bind}")).unwrap())
         .database_url(format!("sqlite://{}?mode=rwc", db_path.display()))
@@ -91,6 +92,58 @@ async fn server_boots_serves_health_live_and_shuts_down() {
         let _ = child.kill();
         let _ = child.wait();
         panic!("server never became live on {url}");
+    }
+
+    // Boot camera reconciliation ([server/wiring] startup order): the
+    // configured camera must exist as a DB row and recording must actually
+    // start — `recordings` FK-references `cameras`, and before the
+    // reconciliation fix every config-declared camera retry-looped on
+    // FOREIGN KEY failures without ever recording.
+    let token = testkit::signed_token(&issuer.issuer_url(), "falcon", "smoke", &["admin"]);
+    let gql = |query: String| {
+        let client = client.clone();
+        let bind = bind.clone();
+        let token = token.clone();
+        async move {
+            let resp: serde_json::Value = client
+                .post(format!("http://{bind}/graphql"))
+                .bearer_auth(&token)
+                .json(&serde_json::json!({ "query": query }))
+                .send()
+                .await
+                .expect("graphql request")
+                .json()
+                .await
+                .expect("graphql body");
+            assert!(resp["errors"].is_null(), "graphql errors: {resp}");
+            resp
+        }
+    };
+
+    let cameras = gql("{ cameras { id state } }".to_string()).await;
+    let camera_id = cameras["data"]["cameras"][0]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("configured camera missing from DB: {cameras}"))
+        .to_string();
+
+    let gql_deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let resp = gql(format!(
+            "{{ recordings(cameraId: \"{camera_id}\", limit: 1) {{ id status }} }}"
+        ))
+        .await;
+        if resp["data"]["recordings"]
+            .as_array()
+            .is_some_and(|r| !r.is_empty())
+        {
+            break; // the synthetic camera is genuinely recording
+        }
+        if Instant::now() >= gql_deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("no recording started for the configured camera: {resp}");
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
     }
 
     // Ops UI is on by default (`server.enable_ui`): `/ui` serves the embedded

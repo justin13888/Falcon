@@ -75,6 +75,14 @@ impl ConfigBuilder {
         self
     }
 
+    /// Use a real filesystem storage primary rooted at `root` instead of the
+    /// in-memory preset (out-of-process boot tests and the bench harness).
+    #[must_use]
+    pub fn storage_filesystem(mut self, root: impl Into<std::path::PathBuf>) -> Self {
+        self.config.storage.primary = StorageBackendConfig::Filesystem { root: root.into() };
+        self
+    }
+
     /// Set the database URL. The in-memory preset uses `sqlite::memory:`; an
     /// out-of-process boot test wants a shared temp file (e.g.
     /// `sqlite://<dir>/falcon.db?mode=rwc`) so every pooled connection sees the
