@@ -20,9 +20,11 @@ type inventory.
 `SchemaBuilder<Query, Mutation, SubscriptionRoot>`; the composition root
 attaches one `GraphQLContext` as schema data and finishes it
 (`falcon-server/src/wiring.rs:229-235`). `GraphQLContext`
-(`falcon-api/src/context.rs:19-26`) carries exactly four dependencies:
+(`falcon-api/src/context.rs:20-32`) carries exactly five dependencies:
 `repositories: Repositories`, `event_bus: Arc<dyn EventBus>`,
-`hls_registry: HlsRegistry`, and `public_origin: Url`.
+`hls_registry: HlsRegistry`, `public_origin: Url`, and
+`matcher: Arc<dyn FaceMatcher>` (the enroll/delete freshness contract —
+see [cv/face](../cv/face.md)).
 
 The authenticated `User` is per-request data injected by the HTTP layer
 (see [api/http](http.md)). Resolvers gate on it with two helpers
