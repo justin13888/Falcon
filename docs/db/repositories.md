@@ -109,6 +109,7 @@ error is a database error with `is_unique_violation()` it becomes
 | `get` | `Option<Recording>`. |
 | `list_for_camera` | `ORDER BY started_at DESC LIMIT ? OFFSET ?` (`recording.rs:117-124`). |
 | `list_active` | `WHERE status = 'active'`, no ordering guarantee (`recording.rs:130-138`). |
+| `set_init_key` | Sets `init_storage_key` ([schema.md](schema.md) migration 0004); 0 rows → `NotFound` (`recording.rs:104-117`). |
 
 **`SegmentRepo`** (`repositories/segment.rs:21-49`)
 
@@ -122,6 +123,7 @@ error is a database error with `is_unique_violation()` it becomes
 | `list_for_recording` | `ORDER BY sequence ASC` (`segment.rs:125`). |
 | `list_for_camera_in_window` | `started_at ∈ [from, to)`, `ORDER BY started_at ASC LIMIT ?` (`segment.rs:140-149`). |
 | `list_expired` | `started_at < cutoff`, oldest first, `LIMIT ?` — the retention sweeper's feed (`segment.rs:156-171`). |
+| `list_expired_for_camera` | `WHERE camera_id = ? AND started_at < ?`, oldest first, `LIMIT ?` — the per-camera retention feed (`segment.rs:232-250`, [stream/retention](../stream/retention.md)). |
 | `list_recent_for_camera` | `ORDER BY started_at DESC LIMIT ?` — the live HLS window (`segment.rs:174-189`). |
 
 **`DetectionRepo`** (`repositories/detection.rs:23-35`)
@@ -150,10 +152,12 @@ error is a database error with `is_unique_violation()` it becomes
 **`SystemEventRepo`** (`repositories/system_event.rs:16-24`): `record`
 (details serialized to `details_json`; serialization failure →
 `InvalidRow`, `system_event.rs:41-51`) and `list(since >=, component =,
-limit)` ordered `occurred_at DESC` (`system_event.rs:75-85`).
+limit, offset)` ordered `occurred_at DESC LIMIT ? OFFSET ?`
+(`system_event.rs:75-89`).
 
 **`AuditRepo`** (`repositories/audit.rs:16-24`): `record` and `list(since
->=, resource =, limit)` ordered `occurred_at DESC` (`audit.rs:76-87`).
+>=, resource =, limit, offset)` ordered `occurred_at DESC LIMIT ? OFFSET ?`
+(`audit.rs:76-91`).
 Append-only — no update or delete methods exist by design.
 
 ### The `Repositories` bundle
