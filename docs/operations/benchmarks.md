@@ -44,11 +44,40 @@ Scenarios (`falcon-bench run --scenario <name>`):
 | `record-throughput` | segments/s, frames recorded/skipped, upload latency over N cameras × T seconds | `/metrics` (`falcon_recorder_*`, `falcon_storage_put_seconds`) |
 | `graphql-search` | p50/p95/p99 of `recordings` / `detectionEvents` queries over seeded rows | timed reqwest calls |
 | `boot-to-ready` | spawn → `/health/ready` 200 (cold + warm DB); SIGTERM → exit (drain) | wall clock |
+| `cv` | keyframes processed/s, detection events, mean + p50/p95/p99 of whole-keyframe pipeline latency and per-detector inference latency, over N cameras × T seconds with detection enabled | `/metrics` (`falcon_cv_keyframes_processed_total`, `falcon_cv_detection_events_total`, `falcon_cv_keyframe_errors_total`, histograms `falcon_cv_keyframe_total_seconds` + `falcon_cv_detect_seconds`) |
 | `resources` | peak RSS (`/proc/<pid>/status` VmHWM), average CPU % (utime+stime deltas) | sampled during every scenario |
+
+The `cv` scenario is **model-gated** (A2): it drives the binary with
+`detection.enabled = true` and `detection.model_path` pointed at
+`$FALCON_BENCH_YOLO_MODEL` (via the `FALCON_*` env overlay — the harness also
+strips that var from the child's environment so figment's `deny_unknown_fields`
+never sees the harness-private name), and reports the `falcon_cv_*` counters the
+running process publishes. If `FALCON_BENCH_YOLO_MODEL` is unset or does not
+point at a file, the scenario is skipped (no server spawned) and reported as
+`{"skipped": true, "reason": …}`; the latency histograms report `null` when the
+window produced no observations. `all` always includes `cv`, which may resolve
+to that skip stub — the harness still exits 0.
 
 Output: a JSON report on stdout (schema pinned in the harness's `--help`
 and kept stable) plus a human-readable table on stderr. **No thresholds
 and no gating in v1** — numbers are recorded, not judged.
+
+### Report schema (`falcon-bench/v1`)
+
+The top-level document is `{ schema, recorded_at, config, results }`. Each
+requested scenario contributes one key under `results`: `boot_to_ready`,
+`record_throughput`, `graphql_search`, and `cv`. Every `cv` body carries a
+`skipped` boolean:
+
+- **Skipped** (`FALCON_BENCH_YOLO_MODEL` unset / not a file):
+  `{"skipped": true, "reason": "<why>"}` — no measurement fields.
+- **Ran** (`skipped: false`): `model_path`, `elapsed_seconds`,
+  `keyframes_processed`, `keyframes_per_second`, `keyframe_errors`,
+  `detection_events`, `mean_keyframe_seconds`, `mean_detect_seconds`,
+  `avg_cpu_percent`, `peak_rss_bytes`, plus `keyframe_seconds` and
+  `detect_seconds` — each either `{p50_seconds, p95_seconds, p99_seconds}`
+  (PromQL `histogram_quantile` interpolation over the exposed `_bucket` series,
+  aggregated across label sets) or `null` when the histogram is empty.
 
 ### Baselines
 
