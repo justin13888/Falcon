@@ -568,8 +568,6 @@ mod tests {
     /// identical SPS/PPS re-send on the second keyframe must NOT roll over.
     #[tokio::test]
     async fn sps_change_rolls_over_to_new_recording() {
-        use falcon_db::RecordingRepo as _;
-
         use crate::muxer::Mp4SegmentMuxer;
 
         fn nal_header(unit_type: u8) -> u8 {
