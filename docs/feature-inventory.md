@@ -38,7 +38,7 @@ The review covers the repository as of 2026-07-17.
 | Plain live HLS | **Implemented** | HLS v6 master/media playlists, init segment and `.m4s` routes, 12-segment live window, database bootstrap, event updates, and storage fallback (`falcon-stream/src/hls.rs`). |
 | Recording playback API | **Partial** | Metadata and raw HLS segment routes exist, but there is no user-facing historical playback timeline or export workflow. The HLS playlist is live-only ([HLS design](stream/hls.md)). |
 | LL-HLS | **Not implemented / non-goal** | Explicitly excluded from this design generation ([HLS decision D1](stream/hls.md)). |
-| HLS discontinuities | **Planned** | `#EXT-X-DISCONTINUITY` handling is reserved for future work ([HLS assumptions](stream/hls.md)). |
+| HLS discontinuities | **Implemented** | Recording switches emit `#EXT-X-DISCONTINUITY` + a per-recording `#EXT-X-MAP` (`init.m4s?rec=<id>`), with `#EXT-X-DISCONTINUITY-SEQUENCE` tracking boundaries that leave the live window ([HLS design](stream/hls.md)). |
 | H.265 video | **Planned** | Named as a stretch goal; the active ingest, mux, and CV decode path is H.264-only ([architecture assumption A2](architecture.md)). |
 | Audio recording and talkback | **Not implemented** | Recorder deliberately ignores non-video frames; no audio playback, intercom, or two-way-talk path exists ([recording assumption A4](stream/recording.md)). |
 | Per-camera retention | **Implemented** | Hourly sweeper, 0 days meaning keep forever, storage-first deletion, retry through retained DB rows, and a shared 200-segment pass cap (`falcon-stream/src/retention.rs`). |

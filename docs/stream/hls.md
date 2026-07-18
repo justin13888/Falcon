@@ -21,7 +21,7 @@ the segments table — it holds no coupling to the recorder.
 |---|---|---|---|
 | `GET /streams/{camera_id}/master.m3u8` | master playlist | `application/vnd.apple.mpegurl` | `no-cache` (`hls.rs:322-326`) |
 | `GET /streams/{camera_id}/playlist.m3u8` | media playlist | `application/vnd.apple.mpegurl` | `no-cache` (`hls.rs:340-344`) |
-| `GET /streams/{camera_id}/init.m4s` | init segment bytes | `video/mp4` | `max-age=86400` (`hls.rs:357-361`) |
+| `GET /streams/{camera_id}/init.m4s[?rec=<recording_id>]` | init segment bytes | `video/mp4` | `max-age=86400` (`hls.rs:357-361`) |
 | `GET /streams/{camera_id}/segments/{filename}` | segment bytes | `video/iso.segment` | `max-age=3600` (`hls.rs:386-390`) |
 
 axum 0.8 disallows a literal suffix after a path parameter, so the
@@ -39,14 +39,28 @@ Wiring constructs it with `target_duration_seconds =
 ceil(cameras.*.segment_duration_seconds)` and **window size 12**
 (`falcon-server/src/wiring.rs:91-97`).
 
+Each `WindowEntry` carries its own `recording_id`, `sequence`,
+`duration_seconds`, and `storage_key`. Because segment sequences **restart
+at 0 per recording** (recorder rollover, [recording.md](recording.md)), the
+window is sorted by `(recording_id, sequence)` — recording ids are UUIDv7
+and therefore time-sortable, so this is chronological order and keeps each
+recording's segments contiguous (sorting by sequence alone would interleave
+recordings after a switch). `WindowState` also carries a
+`discontinuity_sequence: u64`.
+
 - **Bootstrap** (`hls.rs:100-125`): `SegmentRepo::list_recent_for_camera`
-  fills the window (oldest first); the newest segment's `recording_id`
-  becomes "current". Idempotent.
-- **`ingest_event`** (`hls.rs:128-149`): ignores other cameras; appends
-  the entry, truncates from the front to `window_size`, then **sorts by
-  sequence** to tolerate out-of-order event delivery; the event's
-  `recording_id` becomes current. Fed by a per-camera task subscribed to
-  the event bus (`falcon-server/src/wiring.rs:103-113`).
+  fills the window, preserving each segment's `recording_id`; entries are
+  sorted `(recording_id, sequence)`; the newest segment's `recording_id`
+  becomes "current" and `discontinuity_sequence` starts at 0 (any recording
+  boundaries in the window have not yet slid out). Idempotent.
+- **`ingest_event`** (`hls.rs:128-149`): ignores other cameras; appends the
+  entry (carrying the event's `recording_id`), sorts by
+  `(recording_id, sequence)`, then truncates from the front to
+  `window_size`; the event's `recording_id` becomes current. Every
+  recording-switch boundary that slides out of the front (a dropped entry
+  whose `recording_id` differs from the entry that follows it) increments
+  `discontinuity_sequence`. Fed by a per-camera task subscribed to the event
+  bus (`falcon-server/src/wiring.rs:103-113`).
 
 ### Playlists (pinned formats)
 
@@ -79,7 +93,7 @@ parsed), a conservative fallback variant (`avc1.42001f`, 2 Mbit/s) is
 advertised. `codec_info_from_init` / `codec_info_from_params` /
 `avc_codec_string` (`falcon-stream/src/muxer.rs`) implement the rules.
 
-Media (`hls.rs:168-188`), in exact order:
+Media (`hls.rs` `media_playlist`), in exact order:
 
 ```
 #EXTM3U
@@ -87,11 +101,44 @@ Media (`hls.rs:168-188`), in exact order:
 #EXT-X-INDEPENDENT-SEGMENTS
 #EXT-X-TARGETDURATION:<target_duration_seconds, min 1>
 #EXT-X-MEDIA-SEQUENCE:<first window entry's sequence, else 0>
-#EXT-X-MAP:URI="init.m4s"
+#EXT-X-DISCONTINUITY-SEQUENCE:<discontinuity_sequence>
+#EXT-X-MAP:URI="init.m4s"            (first recording group)
+#EXTINF:<duration %.3f>,
+segments/<sequence>.m4s
+…
+#EXT-X-DISCONTINUITY                 (at every recording switch)
+#EXT-X-MAP:URI="init.m4s?rec=<id>"   (new group's init)
 #EXTINF:<duration %.3f>,
 segments/<sequence>.m4s
 …
 ```
+
+`#EXT-X-DISCONTINUITY-SEQUENCE` (RFC 8216) is placed **after**
+`EXT-X-MEDIA-SEQUENCE` and **before** the first `EXT-X-MAP`; it reports how
+many recording-switch discontinuities have already slid out of the window.
+
+**Discontinuity + per-recording init resolution.** Consecutive window
+entries whose `recording_id` differs are separated by a
+`#EXT-X-DISCONTINUITY` tag, and an `#EXT-X-MAP` is emitted before the first
+segment and again immediately after each discontinuity. Each MAP resolves
+the init segment of *its* recording — not one global `init.m4s`, which would
+be wrong for older-recording segments still in the window after a switch.
+The URI scheme:
+
+- The **current** (newest) recording's MAP is the plain `URI="init.m4s"`, so
+  bare `init.m4s` references in HA configs and players keep resolving to the
+  live recording (no `?rec=` needed).
+- **Older** recordings still in the window use `URI="init.m4s?rec=<id>"`.
+  The `init.m4s` handler resolves the `rec` param to a recording row via
+  `RecordingRepo::get`, reads its `init_storage_key` (unknown or unparseable
+  id → 404; legacy NULL key → the `/seg-` fallback path below, keyed off a
+  window entry of that recording); no `rec` param → the current recording.
+
+**Single-recording invariant.** When the window contains exactly one
+recording, the playlist is **byte-identical** to the pre-discontinuity
+format except for the added `#EXT-X-DISCONTINUITY-SEQUENCE:0` line: that lone
+recording is the current one, so its MAP is the plain `init.m4s` and no
+`#EXT-X-DISCONTINUITY` is emitted.
 
 No `#EXT-X-ENDLIST` — the playlist is live-only (D1).
 `INDEPENDENT-SEGMENTS` is honest because the recorder cuts on keyframes
@@ -110,13 +157,17 @@ DB-wide scan (D3). `StorageError::NotFound` maps to 404.
 
 The init segment's key comes **from the recording row**: migration 0004
 adds `recordings.init_storage_key`, written by the recorder when it
-uploads `…/recording-{rid}/init.m4s`, and the assembler resolves
-`init.m4s` by looking up the current recording via `RecordingRepo::get`
-([../db/schema.md](../db/schema.md)). The window only needs to know
-*which* recording is current — which it already tracks — not how the
-recorder spells its storage keys. The old `rsplit_once("/seg-")`
-derivation on the oldest window entry survives only as a fallback for
-legacy pre-0004 rows whose `init_storage_key` is `NULL`.
+uploads `…/recording-{rid}/init.m4s`, and the assembler resolves init by
+looking up a recording via `RecordingRepo::get`
+([../db/schema.md](../db/schema.md)) — `init_key_for(recording_id)`. The
+window only needs to know *which* recording — which it already tracks per
+entry — not how the recorder spells its storage keys. `init.m4s` (no param)
+resolves the current recording; `init.m4s?rec=<id>` resolves that specific
+recording (the per-recording MAP after a switch); an unknown/unparseable id
+→ 404. The old `rsplit_once("/seg-")` derivation survives only as a fallback
+for legacy pre-0004 rows whose `init_storage_key` is `NULL`, keyed off a
+window entry belonging to that recording (the oldest entry for the current
+recording).
 
 ## Decisions
 
@@ -161,9 +212,12 @@ legacy pre-0004 rows whose `init_storage_key` is `NULL`.
   within a recording; sorting the window by sequence yields playback
   order. (Across recorder restarts the sequence resets with a new
   recording and init segment — see A2.)
-- **A2** — Players re-fetch `init.m4s` when the media sequence
-  discontinuity from a new recording forces a fresh load; explicit
-  `#EXT-X-DISCONTINUITY` handling is future work tied to the fMP4 muxer.
+- **A2** — A recording switch inside the window is signalled explicitly:
+  the playlist emits `#EXT-X-DISCONTINUITY` at the boundary and a fresh
+  `#EXT-X-MAP` pointing at the new recording's init segment, so a compliant
+  player resets its decoder and reloads the correct init across a
+  resolution/profile change. `#EXT-X-DISCONTINUITY-SEQUENCE` keeps players
+  consistent once a boundary slides out of the live window (S53).
 - **A3** — Segments in the window exist in storage: the recorder uploads
   bytes before row and event ([recording.md](recording.md) D1). Retention
   never deletes segments young enough to be in a live window
@@ -171,9 +225,4 @@ legacy pre-0004 rows whose `init_storage_key` is `NULL`.
 
 ## Current deviations
 
-- **No `#EXT-X-DISCONTINUITY` on recording switches.** A recording switch
-  (reconnect, or a mid-stream parameter rollover —
-  [recording.md](recording.md)) changes the init segment without an
-  explicit discontinuity tag; live players may glitch at a resolution or
-  profile switch, though recorded correctness is unaffected. Explicit
-  discontinuity emission remains future work (A2).
+None.

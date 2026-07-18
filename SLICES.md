@@ -428,6 +428,13 @@ edge-triggered `HealthSignal` (S43) with components `camera:{id}`,
 - **Depends on:** S43
 - **Verify:** Fake-pressure test: oldest-first, skips active, stops at hysteresis, Degraded/Up pair; disabled flag → no deletions.
 
+### S53: EXT-X-DISCONTINUITY and per-recording init maps on recording switches
+- [x] **Docs:** stream/hls.md, stream/recording.md, feature-inventory.md
+- **Files:** `falcon-stream/src/hls.rs`
+- **Change:** Media playlist emits `#EXT-X-DISCONTINUITY` between consecutive window entries whose `recording_id` differs, with a fresh `#EXT-X-MAP` after each (current recording → plain `init.m4s`; older → `init.m4s?rec=<id>`, resolved via `RecordingRepo::get`, unknown/unparseable → 404, legacy NULL → `/seg-` fallback). `WindowEntry` carries `recording_id`; window sorted `(recording_id, sequence)` since sequences restart per recording. `#EXT-X-DISCONTINUITY-SEQUENCE` (RFC 8216, after MEDIA-SEQUENCE, before MAP) increments when a switch boundary leaves the front of the window. Single-recording playlist is byte-identical apart from the new `DISCONTINUITY-SEQUENCE:0` line. Discharges the last registered deviation in the docs tree (hls.md "no `#EXT-X-DISCONTINUITY`").
+- **Depends on:** S15, S20
+- **Verify:** `cargo test -p falcon-stream` — playlist across a switch (tag + re-emitted MAP + exact ordering), discontinuity-sequence increments only when the boundary is truncated away (else 0), single-recording byte-identity, init handler `?rec=`/current/unknown-404, DB bootstrap reconstructs the boundary.
+
 ---
 
 ## Coverage table

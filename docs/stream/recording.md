@@ -66,9 +66,10 @@ one-init-per-recording model (migration 0004) true:
    recording ids.
 
 The RTSP session is never touched — only the recording rolls. HLS follows
-automatically via its recording-switch handling
-([hls.md](hls.md)); live players may glitch at the switch because no
-`EXT-X-DISCONTINUITY` is emitted (hls.md deviation). A camera whose SDP
+automatically via its recording-switch handling ([hls.md](hls.md)): the
+media playlist emits `#EXT-X-DISCONTINUITY` and a fresh per-recording
+`#EXT-X-MAP` at the boundary, so compliant players reset cleanly across the
+resolution/profile change. A camera whose SDP
 carried no parameter sets rolls over once on the first in-band keyframe —
 that first, init-less recording is finalized immediately in favor of one
 with a correct init segment.
