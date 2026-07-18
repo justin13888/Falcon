@@ -42,7 +42,10 @@ the `auth.enabled ⇒ issuer + audience` rule below.
 
 Every struct in the tree is `#[serde(deny_unknown_fields, default)]`
 (`falcon-core/src/config.rs:28` and all sections): a misspelled key is a
-load error, and any omitted key falls back to its default.
+load error, and any omitted key falls back to its default. The one
+exception is `CameraConfig`, which is `deny_unknown_fields` **without**
+`default` — its fields are required per the camera table below, so an
+omitted camera key is a load error, not a fallback.
 
 **Every key is consumed by exactly one component or does not exist.** A key
 the wiring never reads is a bug in either the config or the wiring.
@@ -54,8 +57,10 @@ accept either a bare integer (**seconds**) or a string with exactly **one**
 suffix from `ms`, `s`, `m`, `h`, `d`. Compound strings like `"1h30m"` are
 rejected. Serialization round-trips to `"<n>s"` when the value is a whole
 number of seconds, otherwise `"<n>ms"` (`falcon-core/src/config.rs:453-460`).
-Duration-typed keys: `storage.fallback_budget`, `detection.interval`,
-`detection.event_debounce`, `auth.jwks_cache_ttl`, `auth.clock_skew`.
+Duration-typed keys: `storage.fallback_budget`, `storage.orphan_grace`,
+`storage.orphan_sweep_interval`, `ingest.connect_timeout`,
+`ingest.read_timeout`, `detection.interval`, `detection.event_debounce`,
+`detection.write_retry_max_age`, `auth.jwks_cache_ttl`, `auth.clock_skew`.
 
 ### `[server]` (`falcon-core/src/config.rs:88-111`)
 

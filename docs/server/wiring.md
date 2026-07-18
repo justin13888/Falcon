@@ -89,7 +89,8 @@ Long-running tasks are started with `spawn_supervised` /
 HLS bus-listener, the retention sweeper, the CV scheduler, the
 face-matcher refresh task, the `db-pool-metrics` sampler, the
 `health-recorder`, and — when
-configured — the ops listener, the disk monitor, and the MQTT publisher
+configured — the ops listener, the disk monitor, the `orphan-sweeper`
+([stream/retention](../stream/retention.md)), and the MQTT publisher
 ([server/mqtt](mqtt.md))) so any task exit trips process-wide shutdown
 ([architecture](../architecture.md) D5,
 [core/shutdown](../core/shutdown.md)).
