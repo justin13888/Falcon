@@ -497,9 +497,13 @@ mod tests {
         round_trip(&s).await;
         // Deeply nested key: parent-dir sync must handle fresh directories.
         let key = StorageKey::new("cameras/cam-1/segments/recording-x/seg-00000001.m4s").unwrap();
-        s.put(&key, Bytes::from_static(b"seg"), ContentType::octet_stream())
-            .await
-            .unwrap();
+        s.put(
+            &key,
+            Bytes::from_static(b"seg"),
+            ContentType::octet_stream(),
+        )
+        .await
+        .unwrap();
         assert_eq!(&s.get(&key).await.unwrap()[..], b"seg");
     }
 

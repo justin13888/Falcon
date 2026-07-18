@@ -614,8 +614,7 @@ mod tests {
             frame(annexb(&[sps_b, pps, idr]), true, 400),
             frame(annexb(&[slice]), false, 450),
         ];
-        let stream: FrameStream =
-            Box::pin(futures::stream::iter(frames.into_iter().map(Ok)));
+        let stream: FrameStream = Box::pin(futures::stream::iter(frames.into_iter().map(Ok)));
 
         let params = StreamParameters {
             video_codec: Some(VideoCodec::H264),

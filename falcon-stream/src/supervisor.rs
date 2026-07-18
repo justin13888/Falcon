@@ -186,7 +186,9 @@ impl CameraSupervisor {
                     Some(format!("{consecutive_failures} consecutive failures")),
                 )
                 .await;
-                health.degrade(format!("{consecutive_failures} consecutive ingest failures"));
+                health.degrade(format!(
+                    "{consecutive_failures} consecutive ingest failures"
+                ));
             } else if consecutive_failures > 0 {
                 self.mark_state(CameraState::Degraded, None).await;
             }

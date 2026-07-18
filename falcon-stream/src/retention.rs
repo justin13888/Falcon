@@ -579,8 +579,15 @@ mod tests {
         let mut active_segments = Vec::new();
         for i in 0..2 {
             active_segments.push(
-                seed_segment(segs.as_ref(), storage.as_ref(), cam_id, active_rid, 10 + i, 0)
-                    .await,
+                seed_segment(
+                    segs.as_ref(),
+                    storage.as_ref(),
+                    cam_id,
+                    active_rid,
+                    10 + i,
+                    0,
+                )
+                .await,
             );
         }
 
@@ -615,9 +622,7 @@ mod tests {
         }
     }
 
-    async fn health_statuses(
-        sub: &mut falcon_core::EventStream,
-    ) -> Vec<falcon_core::HealthStatus> {
+    async fn health_statuses(sub: &mut falcon_core::EventStream) -> Vec<falcon_core::HealthStatus> {
         use futures::StreamExt as _;
         let mut out = Vec::new();
         while let Ok(Some(evt)) = tokio::time::timeout(Duration::from_millis(20), sub.next()).await

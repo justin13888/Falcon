@@ -1071,7 +1071,13 @@ mod tests {
             Err(err) => err,
         };
         assert!(
-            matches!(err, StreamError::Timeout { phase: "describe", .. }),
+            matches!(
+                err,
+                StreamError::Timeout {
+                    phase: "describe",
+                    ..
+                }
+            ),
             "got {err:?}"
         );
         assert!(

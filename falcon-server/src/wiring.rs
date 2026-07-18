@@ -715,26 +715,28 @@ pub(crate) async fn run_server(
             clock.clone(),
             falcon_core::HealthSignal::new("cv:persistence", event_bus.clone()),
         ));
-        let scheduler = Arc::new(DetectionScheduler::new(
-            SchedulerConfig {
-                sample_interval: config.detection.interval,
-                event_debounce: config.detection.event_debounce,
-                min_confidence: config.detection.confidence_threshold,
-                face_enabled: config.face.enabled,
-                max_faces_per_frame: 8,
-                decode_failure_threshold: config.detection.decode_failure_threshold,
-            },
-            Arc::new(OpenH264Decoder::new()),
-            detector,
-            face_detector,
-            face_embedder,
-            scheduler_face_matcher,
-            repos.detections.clone(),
-            repos.faces.clone(),
-            event_bus.clone(),
-            clock,
-        )
-        .with_deferred_queue(deferred_queue));
+        let scheduler = Arc::new(
+            DetectionScheduler::new(
+                SchedulerConfig {
+                    sample_interval: config.detection.interval,
+                    event_debounce: config.detection.event_debounce,
+                    min_confidence: config.detection.confidence_threshold,
+                    face_enabled: config.face.enabled,
+                    max_faces_per_frame: 8,
+                    decode_failure_threshold: config.detection.decode_failure_threshold,
+                },
+                Arc::new(OpenH264Decoder::new()),
+                detector,
+                face_detector,
+                face_embedder,
+                scheduler_face_matcher,
+                repos.detections.clone(),
+                repos.faces.clone(),
+                event_bus.clone(),
+                clock,
+            )
+            .with_deferred_queue(deferred_queue),
+        );
         let scheduler_for_task = scheduler.clone();
         // Merge every teed camera's subscription. The chained `pending()`
         // keeps the merged stream alive even when no camera is teed (or all

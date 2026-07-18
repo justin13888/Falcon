@@ -113,20 +113,14 @@ impl DeferredWriteQueue {
     /// Retry queued writes FIFO, stopping at the first failure (the flush
     /// interval provides the backoff). Entries older than `max_age` are
     /// dropped first. Draining to empty recovers `cv:persistence`.
-    pub async fn flush(
-        &self,
-        detections: &Arc<dyn DetectionRepo>,
-        faces: &Arc<dyn FaceRepo>,
-    ) {
+    pub async fn flush(&self, detections: &Arc<dyn DetectionRepo>, faces: &Arc<dyn FaceRepo>) {
         // Phase 1: expire. FIFO order means expired entries sit at the front.
         let now = self.clock.now();
         loop {
             let expired = {
                 let mut guard = self.inner.lock();
                 match guard.front() {
-                    Some((enqueued_at, _))
-                        if age_of(*enqueued_at, now) > self.max_age =>
-                    {
+                    Some((enqueued_at, _)) if age_of(*enqueued_at, now) > self.max_age => {
                         let entry = guard.pop_front();
                         gauge!("falcon_cv_deferred_depth").set(guard.len() as f64);
                         entry
@@ -169,8 +163,7 @@ impl DeferredWriteQueue {
             debug!(flushed, "deferred writes flushed");
         }
         // Queue is empty: the episode (if any) is over.
-        self.health
-            .recover("deferred write queue drained to empty");
+        self.health.recover("deferred write queue drained to empty");
     }
 
     #[must_use]
@@ -269,8 +262,7 @@ mod tests {
 
     async fn health_statuses(sub: &mut falcon_core::EventStream) -> Vec<HealthStatus> {
         let mut statuses = Vec::new();
-        while let Ok(Some(evt)) =
-            tokio::time::timeout(Duration::from_millis(20), sub.next()).await
+        while let Ok(Some(evt)) = tokio::time::timeout(Duration::from_millis(20), sub.next()).await
         {
             if let EventPayload::SystemHealth(SystemHealthEvent { status, .. }) = evt.payload {
                 statuses.push(status);

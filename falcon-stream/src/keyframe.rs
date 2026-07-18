@@ -271,8 +271,10 @@ mod tests {
         let mut health_sub = bus.subscribe();
         let cam_a = CameraId::new();
         let cam_b = CameraId::new();
-        let bcaster_a = KeyframeBroadcaster::for_camera(cam_a, 4)
-            .with_health(HealthSignal::new(format!("cv:keyframes:{cam_a}"), bus.clone()));
+        let bcaster_a = KeyframeBroadcaster::for_camera(cam_a, 4).with_health(HealthSignal::new(
+            format!("cv:keyframes:{cam_a}"),
+            bus.clone(),
+        ));
         let bcaster_b = KeyframeBroadcaster::for_camera(cam_b, 4)
             .with_health(HealthSignal::new(format!("cv:keyframes:{cam_b}"), bus));
 

@@ -144,8 +144,7 @@ impl OrphanSweeper {
                         .await?
                         .and_then(|m| m.last_modified),
                 };
-                let old_enough =
-                    modified.is_some_and(|m| now.signed_duration_since(m) > grace);
+                let old_enough = modified.is_some_and(|m| now.signed_duration_since(m) > grace);
                 if !old_enough {
                     continue;
                 }
@@ -259,10 +258,18 @@ mod tests {
     #[tokio::test]
     async fn sweep_deletes_only_unreferenced_objects() {
         let f = fixture(100).await;
-        let rid = f.recordings.start(f.camera_id, Utc::now()).await.unwrap().id;
+        let rid = f
+            .recordings
+            .start(f.camera_id, Utc::now())
+            .await
+            .unwrap()
+            .id;
 
         // Referenced segment: row exists.
-        let rowed_key = format!("cameras/{}/segments/recording-{rid}/seg-00000000.m4s", f.camera_id);
+        let rowed_key = format!(
+            "cameras/{}/segments/recording-{rid}/seg-00000000.m4s",
+            f.camera_id
+        );
         put(f.storage.as_ref(), &rowed_key).await;
         f.segments
             .insert(&Segment {
@@ -293,7 +300,10 @@ mod tests {
 
         // Init referencing a recording id that has no row.
         let ghost = RecordingId::new();
-        let dead_init = format!("cameras/{}/segments/recording-{ghost}/init.m4s", f.camera_id);
+        let dead_init = format!(
+            "cameras/{}/segments/recording-{ghost}/init.m4s",
+            f.camera_id
+        );
         put(f.storage.as_ref(), &dead_init).await;
 
         let deleted = f.sweeper.sweep_once().await.unwrap();
@@ -362,7 +372,12 @@ mod tests {
         let f = fixture(100).await;
         put(f.storage.as_ref(), "_falcon/readiness-probe").await;
 
-        let rid = f.recordings.start(f.camera_id, Utc::now()).await.unwrap().id;
+        let rid = f
+            .recordings
+            .start(f.camera_id, Utc::now())
+            .await
+            .unwrap()
+            .id;
         f.recordings
             .end(rid, Utc::now(), RecordingStatus::Completed)
             .await
@@ -388,4 +403,3 @@ mod tests {
         );
     }
 }
-
