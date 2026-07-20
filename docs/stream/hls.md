@@ -20,9 +20,10 @@ the segments table — it holds no coupling to the recorder.
 | Route | Handler returns | Content-Type | Cache-Control |
 |---|---|---|---|
 | `GET /streams/{camera_id}/master.m3u8` | master playlist | `application/vnd.apple.mpegurl` | `no-cache` (`hls.rs:322-326`) |
-| `GET /streams/{camera_id}/playlist.m3u8` | media playlist | `application/vnd.apple.mpegurl` | `no-cache` (`hls.rs:340-344`) |
+| `GET /streams/{camera_id}/playlist.m3u8` | live media playlist | `application/vnd.apple.mpegurl` | `no-cache` (`hls.rs:340-344`) |
+| `GET /streams/{camera_id}/vod.m3u8?start=<RFC3339>&end=<RFC3339>` | time-range VOD playlist | `application/vnd.apple.mpegurl` | `max-age=60` |
 | `GET /streams/{camera_id}/init.m4s[?rec=<recording_id>]` | init segment bytes | `video/mp4` | `max-age=86400` (`hls.rs:357-361`) |
-| `GET /streams/{camera_id}/segments/{filename}` | segment bytes | `video/iso.segment` | `max-age=3600` (`hls.rs:386-390`) |
+| `GET /streams/{camera_id}/segments/{filename}[?rec=<recording_id>]` | segment bytes | `video/iso.segment` | `max-age=3600` (`hls.rs:386-390`) |
 
 axum 0.8 disallows a literal suffix after a path parameter, so the
 segment route captures `{filename}` and the handler parses the
@@ -79,19 +80,53 @@ The derivation reads the fMP4 **init segment** the recorder produced
 decoder config and keeps the assembler a pure consumer of what is actually
 served ([recording.md](recording.md)):
 
-- **`CODECS`** = `avc1.PPCCLL`, where `PP`/`CC`/`LL` are the
-  `AVCProfileIndication` / `profile_compatibility` / `AVCLevelIndication`
-  bytes of the init segment's `avcC` (equivalently the SPS
-  profile_idc / constraint-flags / level_idc). A profile 66 / compat 0xc0 /
-  level 31 stream yields `avc1.42c01f`.
+- **`CODECS`**, H.264 (`avc1` sample entry) = `avc1.PPCCLL`, where
+  `PP`/`CC`/`LL` are the `AVCProfileIndication` / `profile_compatibility` /
+  `AVCLevelIndication` bytes of the init segment's `avcC` (equivalently the
+  SPS profile_idc / constraint-flags / level_idc), lowercase hex. A
+  profile 66 / compat 0xc0 / level 31 stream yields `avc1.42c01f`.
+- **`CODECS`**, H.265 (`hvc1` sample entry) = an
+  `hvc1.` string built per ISO/IEC 14496-15 Annex E.3 from the init
+  segment's `hvcC` ([recording.md](recording.md) D10), dot-separated in
+  exactly this order:
+
+  1. `general_profile_space` as `''`/`'A'`/`'B'`/`'C'` for 0/1/2/3,
+     immediately followed by `general_profile_idc` in **decimal**;
+  2. `general_profile_compatibility_flags` as **lowercase hex with
+     leading zeros omitted**, written from the **bit-reversed** 32-bit
+     value (Annex E.3 reverses the bit order relative to the bitstream);
+  3. `'L'` when `general_tier_flag == 0`, `'H'` when 1, immediately
+     followed by `general_level_idc` in **decimal** (which is 30 × the
+     level number, so level 4.1 is `L123`);
+  4. the six `general_constraint_indicator_flags` bytes, each lowercase
+     hex, dot-separated, with **trailing zero bytes omitted entirely**
+     (the common case leaves exactly one byte).
+
+  Main profile, main tier, level 3.1, `progressive_source` set therefore
+  yields **`hvc1.1.6.L93.B0`**; Main 10, level 5.1 yields
+  `hvc2`-free `hvc1.2.4.L153.B0`. The codec string must name `hvc1` and
+  not `hev1` — the sample entry is `hvc1` and the two are not
+  interchangeable to players.
 - **`BANDWIDTH`** = a resolution-based estimate: `width × height × 2`
   (a lumped ~2 bits-per-pixel factor), floored at 500 kbit/s, using the
-  `avc1` sample-entry resolution.
+  sample-entry resolution. The factor is **not** halved for H.265 despite
+  its better efficiency: `BANDWIDTH` must be an upper bound per RFC 8216
+  §4.3.4.2, and cameras commonly run H.265 at H.264-like bitrates.
 
 If no init segment is available yet (or a legacy non-fMP4 recording can't be
-parsed), a conservative fallback variant (`avc1.42001f`, 2 Mbit/s) is
-advertised. `codec_info_from_init` / `codec_info_from_params` /
-`avc_codec_string` (`falcon-stream/src/muxer.rs`) implement the rules.
+parsed), a conservative fallback variant is advertised at 2 Mbit/s, whose
+codec string depends on what is known about the stream:
+`avc1.42001f` (H.264 baseline, level 3.1) when the codec is H.264 or
+unknown, and **`hvc1.1.6.L93.B0`** (HEVC Main, main tier, level 3.1) when
+`StreamParameters.video_codec` is `H265` but no parsable `hvcC` is
+available. Unknown never falls back to an HEVC string — advertising HEVC
+to a client that cannot decode it is worse than advertising H.264 to one
+that can.
+`codec_info_from_init` / `codec_info_from_params` / `avc_codec_string` /
+`hevc_codec_string` (`falcon-stream/src/muxer.rs`) implement the rules;
+`codec_info_from_init` dispatches on the sample entry's four-character
+code (`avc1` vs `hvc1`), so the assembler stays a pure consumer of the
+bytes actually served and never needs the camera config to know the codec.
 
 Media (`hls.rs` `media_playlist`), in exact order:
 
@@ -140,9 +175,98 @@ format except for the added `#EXT-X-DISCONTINUITY-SEQUENCE:0` line: that lone
 recording is the current one, so its MAP is the plain `init.m4s` and no
 `#EXT-X-DISCONTINUITY` is emitted.
 
-No `#EXT-X-ENDLIST` — the playlist is live-only (D1).
+No `#EXT-X-ENDLIST` on the **live** playlist — it is live-only (D1).
 `INDEPENDENT-SEGMENTS` is honest because the recorder cuts on keyframes
 ([recording.md](recording.md) D4).
+
+### Time-range VOD playlists (historical playback)
+
+The live path above is **unchanged** by everything in this section: it
+keeps its 12-entry in-memory window, its 1024-segment DB fallback, and its
+404 on deep seeks (D3). Historical playback is a **separate route with a
+separate query path**, because a playback timeline asks a different
+question — "give me this camera between these two instants" — and answering
+it from a rolling live window is not possible at any window size.
+
+`GET /streams/{camera_id}/vod.m3u8?start=<RFC3339>&end=<RFC3339>` renders a
+finite playlist over the segments whose `started_at` falls in
+`[start, end)`, ordered by `(recording_id, sequence)` exactly as the live
+window is (recording ids are UUIDv7 and therefore time-sortable). Both
+parameters are required and must parse as RFC 3339 with an explicit offset;
+`start >= end` is a 400.
+
+```
+#EXTM3U
+#EXT-X-VERSION:6
+#EXT-X-INDEPENDENT-SEGMENTS
+#EXT-X-PLAYLIST-TYPE:VOD
+#EXT-X-TARGETDURATION:<max EXTINF in the range, rounded up, min 1>
+#EXT-X-MEDIA-SEQUENCE:0
+#EXT-X-MAP:URI="init.m4s?rec=<first recording id>"
+#EXTINF:<duration %.3f>,
+segments/<sequence>.m4s?rec=<recording id>
+…
+#EXT-X-DISCONTINUITY                        (at every recording boundary)
+#EXT-X-MAP:URI="init.m4s?rec=<next id>"
+…
+#EXT-X-ENDLIST
+```
+
+Pinned differences from the live media playlist:
+
+- `#EXT-X-PLAYLIST-TYPE:VOD` and a terminating `#EXT-X-ENDLIST`. The
+  playlist is immutable and complete, so a player may seek freely within
+  it and will not reload it. Hence `max-age=60` rather than `no-cache` —
+  bounded because the newest end of a range can still be filling.
+- `#EXT-X-MEDIA-SEQUENCE:0` always. VOD playlists are self-contained;
+  media sequence carries no cross-reload meaning here.
+- **No `#EXT-X-DISCONTINUITY-SEQUENCE`.** Nothing has slid out — the
+  playlist contains every discontinuity it will ever have.
+- **Every** `#EXT-X-MAP` carries an explicit `?rec=<id>`, including the
+  first. The live playlist's bare `init.m4s` shorthand exists so that
+  hand-written HA/player configs resolve to the *current* recording; in a
+  VOD playlist "current" is meaningless and the shorthand would silently
+  bind historical segments to the live recording's init.
+- **Segment URIs carry `?rec=<id>`.** Sequences restart at 0 per recording
+  ([recording.md](recording.md)), so a bare `segments/<sequence>.m4s` is
+  ambiguous across a range spanning several recordings. The segment
+  handler gains an optional `rec` query parameter resolving
+  `(recording_id, sequence)` → storage key directly against `SegmentRepo`,
+  bypassing the live window and its 1024-segment cap entirely; without
+  `rec` the handler behaves exactly as today (D6).
+- Discontinuity and per-recording `#EXT-X-MAP` placement is **identical to
+  the live playlist**: a `#EXT-X-DISCONTINUITY` between consecutive
+  entries whose `recording_id` differs, and a fresh `#EXT-X-MAP` before
+  the first segment and again immediately after each discontinuity.
+
+**Maximum span.** A single VOD playlist may cover at most
+**6 hours** (`VOD_MAX_SPAN = 21600 s`). At a 2 s target segment duration
+that is ~10 800 entries and a playlist on the order of a megabyte — the
+practical ceiling before generation cost and client parse time become the
+bottleneck. A request whose `end − start` exceeds it is a **400** with the
+pinned message `vod range exceeds maximum span of 21600 seconds`, not a
+silent truncation: a player handed a quietly shortened range would render
+a timeline that lies about what exists. The timeline UI paginates by
+issuing consecutive in-bound ranges.
+
+**Retention gaps are gaps, not errors.** A range may legitimately span
+periods with no segments: retention deleted them ([retention.md](retention.md)),
+motion gating skipped them ([recording.md](recording.md)), or the camera
+was offline. These are indistinguishable from the assembler's side and are
+treated identically — the missing time is simply **absent from the
+playlist**, and the surrounding segments are separated by a
+`#EXT-X-DISCONTINUITY` whenever the gap crosses a recording boundary (which
+it almost always does, since an outage ends a recording). The response is
+**200 with a valid, possibly short playlist** — never a 404 and never an
+error. A range containing **zero** segments likewise returns 200 with a
+well-formed empty VOD playlist (headers plus `#EXT-X-ENDLIST`, no
+`#EXT-X-MAP`): "nothing was recorded then" is a true and useful answer,
+and a 404 would be indistinguishable from "unknown camera", which remains a
+genuine 404. Playlists do not carry the gap durations; wall-clock
+positioning of a gap on a timeline is the UI's job, driven by the
+segment-search GraphQL query ([../api/graphql.md](../api/graphql.md)),
+which owns exposing segment time ranges and gaps to the frontend and is
+**not** this document's business.
 
 ### Segment fetch and the DB fallback
 
@@ -205,6 +329,38 @@ recording).
   (a second manifest format with weaker home-ecosystem client support than
   LL-HLS on the same assembler). Latency work goes to LL-HLS
   ([#2](https://github.com/justin13888/Falcon/issues/2), D1).
+- **D6 — Historical playback is a separate VOD route, not a bigger live
+  window.** `vod.m3u8` is a distinct route with its own query path; the
+  live window (12) and its capped fallback (1024) are untouched, so D3's
+  bounded-memory property holds no matter how deep a timeline seeks. The
+  two playlists answer different questions and have opposite lifecycles —
+  one is mutable, unbounded in time, and never ends; the other is
+  immutable, bounded, and terminated by `#EXT-X-ENDLIST` — and conflating
+  them would have meant either an unbounded in-memory window or a
+  playlist whose type changes with its parameters. D3's "deep playback
+  belongs to the recordings API" still holds for the *live* endpoint;
+  `vod.m3u8` is the media-delivery half of that API, with
+  [../api/graphql.md](../api/graphql.md) owning the metadata half.
+  Rejected: raising `window_size` or the 1024 fallback cap (memory and
+  query cost grow with retention, and still no arbitrary time-range
+  addressing); a `?from=`/`?to=` parameter on `playlist.m3u8` (one route
+  emitting both live and VOD playlist types is a client-visible trap);
+  and per-session server-side playback state (contradicts the stateless
+  HTTP-objects model, D5).
+- **D7 — Codec strings are derived from the init segment's sample entry,
+  for every codec.** `codec_info_from_init` dispatches on the
+  four-character sample-entry code (`avc1` → `avc1.PPCCLL`, `hvc1` →
+  `hvc1.…`) rather than consulting camera configuration, so the advertised
+  `CODECS` cannot disagree with the bytes actually served — including
+  after a parameter rollover ([recording.md](recording.md) D7) that
+  changes profile or level mid-camera. The HEVC fallback string is used
+  **only** when the codec is known to be H.265 and the `hvcC` is
+  unparsable; an unknown codec always falls back to H.264, because a
+  client that cannot decode HEVC will refuse a stream advertised as
+  `hvc1` outright, whereas an H.264-advertised HEVC stream at worst fails
+  at the same point. Rejected: hardcoding `CODECS` per camera in config
+  (drifts silently), and omitting `CODECS` entirely (Safari and several
+  HLS clients require it to select a variant before fetching media).
 
 ## Assumptions
 
@@ -222,7 +378,28 @@ recording).
   bytes before row and event ([recording.md](recording.md) D1). Retention
   never deletes segments young enough to be in a live window
   ([retention.md](retention.md)).
+- **A4** — Retention may delete segments inside a requested VOD range at
+  any time, including between playlist generation and segment fetch. A
+  VOD playlist is therefore a snapshot, not a contract: a `404` on an
+  individual segment mid-playback is expected behavior for a range near
+  the retention horizon, and players tolerate it by skipping.
+- **A5** — `segments.started_at` is a reliable wall-clock ordering key for
+  time-range queries, and is indexed ([../db/schema.md](../db/schema.md)).
+  Ordering *within* the result stays `(recording_id, sequence)` — media
+  order — because `started_at` has only per-segment resolution while
+  sequence is exact.
 
 ## Current deviations
 
-None.
+- **V4** — HEVC codec strings are not derived. `codec_info_from_init`
+  parses `avc1`/`avcC` only; there is no `hvc1` sample-entry dispatch, no
+  `hevc_codec_string`, and no HEVC fallback constant. An H.265 stream
+  would be advertised with the `avc1.42001f` fallback and refused by
+  compliant players — moot today, since no H.265 init segment can be
+  produced ([recording.md](recording.md) V4).
+- **V5** — Time-range VOD playlists do not exist. There is no
+  `vod.m3u8` route, no `EXT-X-PLAYLIST-TYPE`/`EXT-X-ENDLIST` emission, no
+  time-range `SegmentRepo` query, and no `VOD_MAX_SPAN` constant. The
+  segment handler also has no `?rec=` parameter, so segments are
+  addressable only by sequence through the live window and its capped
+  fallback; historical seeks beyond 1024 segments 404 (D3).

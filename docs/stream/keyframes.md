@@ -7,7 +7,8 @@
 
 The recorder consumes every frame; the CV pipeline only wants keyframes.
 `KeyframeBroadcaster` fans keyframes out to any number of subscribers (CV
-scheduler, future webhooks) without touching the recording path, and
+scheduler, the `LumaDeltaGate` motion gate, future webhooks) without
+touching the recording path, and
 `tee_keyframes` is the adapter that feeds it from a live frame stream.
 This is the hand-off point between dataflow 1 and dataflow 2 in
 [../architecture.md](../architecture.md).
@@ -29,13 +30,22 @@ The broadcast payload (`falcon-stream/src/keyframe.rs:25-36`):
 ### `KeyframeBroadcaster`
 
 A thin wrapper over `tokio::sync::broadcast` (`keyframe.rs`).
-`new(capacity)` sets the ring size; `Default` uses **capacity 64**;
-`for_camera(camera_id, capacity)` labels the broadcaster with its camera,
-and `with_health(HealthSignal)` attaches the `cv:keyframes:{id}` health
-component ([../core/event-bus.md](../core/event-bus.md) component table).
-The server wiring constructs **one broadcaster per teed camera** with
-capacity 128 (`KEYFRAME_RING_CAPACITY`,
-`falcon-server/src/wiring.rs`). Semantics:
+`new(capacity)` sets the ring size; `for_camera(camera_id, capacity)`
+labels the broadcaster with its camera, and `with_health(HealthSignal)`
+attaches the `cv:keyframes:{id}` health component
+([../core/event-bus.md](../core/event-bus.md) component table). The server
+wiring constructs **one broadcaster per teed camera**.
+
+**This section is the canonical statement of both ring capacities.** Two
+numbers exist and both are intentional:
+
+| Figure | Value | Where |
+|---|---|---|
+| `Default` capacity | **64** | `falcon-stream/src/keyframe.rs` — the library default, used by tests and direct constructions |
+| Server wiring capacity | **128** | `KEYFRAME_RING_CAPACITY`, `falcon-server/src/wiring.rs` — the deployed value; A2 sizes stall tolerance against it |
+
+Other documents **cross-reference this table rather than restating the
+numbers**; a capacity change edits here and nowhere else. Semantics:
 
 - `publish` with zero subscribers is a **no-op** — the send result is
   discarded; expected during startup.
@@ -57,6 +67,47 @@ capacity 128 (`KEYFRAME_RING_CAPACITY`,
   [../core/event-bus.md](../core/event-bus.md)) — subscribers tolerate
   gaps by design (A3); observability rides the metric/health side-channel
   instead.
+
+### Two consumers: CV inference and the motion gate
+
+The broadcaster has **two** production consumers, not one. The CV
+scheduler is the original ([../cv/pipeline.md](../cv/pipeline.md)); the
+second is `LumaDeltaGate`, the production motion gate
+([recording.md](recording.md) D8), which decides segment cuts from
+decoded keyframe **luma** and reuses the decode CV already performs so
+motion gating costs no additional decode.
+
+The two consumers have **different rate requirements**, and this is the
+subtlety that governs the design:
+
+| Consumer | Needs | Why |
+|---|---|---|
+| CV inference (detector, face) | a *sample* of keyframes — `detection.interval`, default **500 ms** per camera | inference is the expensive stage; sampling is what bounds its cost, and a missed keyframe costs at most one detection |
+| `LumaDeltaGate` | **every** keyframe | the gate diffs consecutive decoded keyframes; a skipped keyframe is motion the recorder never sees, and a dropped cut cannot be recovered later |
+
+Both are served correctly by putting the **throttle downstream of the
+decode, not upstream of it**. The per-camera CV task consumes every
+notice its subscription delivers and decodes each one exactly once; the
+resulting `DynamicImage` is handed to the motion gate unconditionally,
+and only then does `detection.interval` decide whether that same image is
+also submitted for inference. The sampling throttle therefore gates
+*inference*, never decode and never the gate. One decode per keyframe,
+two consumers, no duplicated work and no skipped motion.
+
+This ordering is what makes [recording.md](recording.md) D8's "the gate
+never decodes its own keyframes" true without weakening the gate: if the
+throttle sat in front of the decode instead, the gate would inherit CV's
+sampling rate and silently miss motion between samples. At realistic GOPs
+(A2, 0.5–1 Hz keyframes) the 500 ms interval would rarely skip anything —
+which is exactly why the ordering must be pinned rather than left to
+chance, since a short-GOP camera would break it quietly.
+
+Both consumers remain subject to the loss policy below: keyframes dropped
+by ring overflow are not delivered to *either* consumer, so sustained
+`cv:keyframes:{id}` degradation now means degraded motion gating as well
+as degraded analysis. The gate's fallback on a gap is the same as its
+behavior at startup — it treats the next delivered keyframe as a fresh
+baseline rather than diffing across the gap.
 
 ### Backpressure policy (tee → CV)
 
@@ -132,7 +183,21 @@ wrap happens inside the supervised run loop on every reconnect. See
   is surfaced as `cv:keyframes:{id}` degradation rather than absorbed.
 - **A3** — Subscribers tolerate gaps: every notice is self-contained
   (D3), so processing may resume at any notice after a drop.
+- **A4** — The keyframe decode is performed once per notice and its output
+  is shared by both consumers; neither consumer decodes independently, so
+  adding the motion gate adds no decode cost
+  ([recording.md](recording.md) D8).
 
 ## Current deviations
 
-None.
+- **V3 — The motion gate is not a keyframe consumer yet.**
+  `LumaDeltaGate` does not exist ([recording.md](recording.md) V5), so the
+  CV scheduler is currently the tee's only consumer and the decode output
+  is not shared with anything.
+- **V4 — The sampling throttle is not yet downstream of the decode.** The
+  scheduler applies `detection.interval` on the keyframe stream, so a
+  keyframe skipped by the throttle is not decoded at all. That is
+  harmless while CV is the sole consumer, but it is the precise ordering
+  the motion gate requires, and it must be inverted in the same slice that
+  introduces `LumaDeltaGate` — otherwise the gate ships already missing
+  motion on short-GOP cameras.

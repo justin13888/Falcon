@@ -87,6 +87,37 @@ never resurrects deleted footage.
 | Power loss | **Admin + accepted window** | see A1 below |
 | TLS, network policy | **Admin** | reverse proxy + firewall ([reverse-proxy.md](reverse-proxy.md)) |
 
+### Reliability targets
+
+The failure model above says *who* handles each failure; these are the
+numbers that say *how well*. They are design targets with a stated
+measurement method, not an SLA, and every one of them is scoped narrowly
+on purpose.
+
+| Target | Value | Measured by |
+|---|---|---|
+| Crash-to-ready | **≤ 30 s** from process exit to `/health/ready` 200 | `falcon-bench --scenario crash-recovery` and `boot-to-ready` ([benchmarks.md](benchmarks.md)) |
+| Bounded footage loss per crash | **at most the one in-flight segment per camera** — ≤ `max_segment_duration` = **8 s** ([../stream/recording.md](../stream/recording.md)) | `crash-recovery` divergence assertion |
+| Recording availability | **≥ 99.9 %** of wall-clock time per camera per 30-day window, excluding planned restarts and camera-side outages | `falcon_recorder_*` segment continuity over the window; a gap is any interval > 2 × `max_segment_duration` with no segment row for a camera that was configured and reachable |
+
+What crash-to-ready **does** cover: process exit (panic/abort, SIGKILL,
+OOM kill, host reboot) through orchestrator restart, migrations, boot
+`PRAGMA quick_check` ([../db/repositories.md](../db/repositories.md) D8),
+storage probe, and camera supervisor start. What it **does not** cover:
+OIDC discovery against a down IdP (eager at boot, unbounded by a remote
+party), first-boot model loading for CV, and restore from backup — a
+restore is a human procedure, not a recovery-time target.
+
+What the 8 s loss bound **does** cover: frames buffered in the recorder's
+`SegmentBuffer` that had not yet been flushed and sealed. Once a segment
+is written it is fsynced by default (`storage.fsync_on_write`, A1). What
+it **does not** cover: the SQLite side of the same window — see A3, which
+is currently an open question, not a guarantee.
+
+The three targets compose to a single operator-facing statement: an
+unplanned crash costs less than ten seconds of footage per camera and the
+recorder is capturing again inside half a minute.
+
 ## Decisions
 
 - **D1 — `VACUUM INTO` is the one documented database backup method.**
@@ -99,7 +130,35 @@ never resurrects deleted footage.
   off-site shipping are jobs cron/systemd-timers/restic already do well;
   Falcon ships the safe primitive and this runbook
   ([../philosophy.md](../philosophy.md) T1). Rejected: an internal backup
-  task with its own retention logic.
+  task with its own retention logic. D3 now states *why* this is a
+  boundary rather than a missing feature.
+- **D3 — The backup boundary, in three parts.** Falcon owns exactly one
+  of them.
+  1. **Off-site footage is encrypted asynchronous S3 replicas.** Segment
+     bytes are already sealed at rest ([../storage/encryption.md](../storage/encryption.md)),
+     and the replica path ([../storage/redundancy.md](../storage/redundancy.md))
+     ships them off the box without blocking the recording hot path. This
+     is Falcon's footage-durability story and it is in-tree.
+  2. **SQLite and config backup is an operator runbook** — `VACUUM INTO`
+     (D1) plus whatever cron/systemd-timer/restic the site already runs.
+     These are small, infrequently-changing, and already well served.
+  3. **Filesystem snapshots and volume backups belong to the operating
+     system, not to this application.** LVM/ZFS snapshots, storage-array
+     snapshots, and hypervisor volume backups are OS and platform
+     features, and Falcon deliberately does not reimplement, schedule, or
+     orchestrate them.
+
+  The rationale for (3) is the rationale for D2 stated properly: **an
+  application that backs itself up is trusting the same process, the same
+  disk, and the same failure domain it is meant to survive.** A backup
+  task inside the server dies with the panic it was supposed to insure
+  against, writes through the filesystem that just went read-only, and
+  competes for the I/O budget of the recorder it is protecting. Backup
+  must live outside the blast radius of the thing being backed up, and the
+  layer that satisfies that is the OS. Rejected: a snapshot integration
+  that shells out to `lvcreate`/`zfs snapshot` (privilege escalation for
+  the container, per-platform branching, and Falcon impersonating a backup
+  product it has no business being).
 
 ## Assumptions
 
@@ -117,7 +176,50 @@ never resurrects deleted footage.
 - **A2** — Backups are taken from the deployment's persistent volume
   ([deployment.md](deployment.md) A1); the memory storage backend is
   dev-only and has nothing to back up.
+- **A3 — `synchronous=NORMAL` is not yet reconciled with the loss bound;
+  this is an open item, not a guarantee.** The pool sets
+  `synchronous = NORMAL` in WAL mode
+  ([../db/repositories.md](../db/repositories.md) D1). Under that pragma
+  SQLite does **not** fsync the WAL on every commit; it syncs at
+  checkpoints. The consequence is precise and must not be glossed: a
+  *process* crash loses nothing committed (the WAL is in the page cache
+  and the OS still owns it), but a **power loss or host-level hard reset
+  can lose the tail of the WAL — recently committed transactions that the
+  application was told had succeeded.** The reliability table above
+  promises footage loss bounded by one segment; that promise is currently
+  checked only against process crash. Against power loss it is
+  **unverified**, because a segment whose bytes were fsynced to disk can
+  still lose its `segments` row, producing bytes-without-row (invisible
+  footage) rather than the symmetric case. Two acceptable resolutions,
+  both open:
+  1. **Measure it** — fault-injection or VM-level forced reset showing the
+     actual loss window under NORMAL on the target filesystem, and restate
+     the bound to whatever that measurement supports.
+  2. **Move the segment-row write path to `synchronous = FULL`**, paying
+     an fsync per segment commit (one per camera per ≤ 8 s — plausibly
+     affordable, and measurable via `falcon-bench`) and keeping NORMAL for
+     everything else.
+
+  Until one of those lands, the honest statement is: the 8 s bound holds
+  for process crashes, and power-loss durability of the metadata plane is
+  not established. Do not cite the bound as a power-loss guarantee. This
+  supersedes the softer framing in A1, which describes the same window as
+  merely "possibly missing the final seconds".
 
 ## Current deviations
 
-None.
+- **V1 — The reliability targets are stated but not continuously
+  verified.** Crash-to-ready ≤ 30 s and the ≤ 8 s loss bound rest on the
+  `crash-recovery` benchmark scenario, which does not exist yet
+  ([benchmarks.md](benchmarks.md) V1). No committed baseline demonstrates
+  either number on real hardware.
+- **V2 — The availability target has no measurement tooling.** Nothing
+  computes per-camera recording-gap coverage over a 30-day window from
+  `falcon_recorder_*`; the ≥ 99.9 % figure is a design target with a
+  defined method and no implementation (no recording query, no dashboard,
+  no alert rule).
+- **V3 — `synchronous=NORMAL` vs. the loss bound is unresolved (A3).**
+  Neither the measurement nor the `synchronous = FULL` segment-row write
+  path exists. This is the one deviation on this page that can turn a
+  documented guarantee into a false one, and it should be closed before
+  the loss bound is quoted anywhere operator-facing.

@@ -1,13 +1,14 @@
 # GraphQL schema
 
 **Owns:** `falcon-api/src/schema.rs`, `falcon-api/src/types.rs`, `falcon-api/src/scalars.rs`, `falcon-api/src/context.rs`
-**Related:** [api/http](http.md), [api/auth](auth.md), [core/event-bus](../core/event-bus.md), [db/repositories](../db/repositories.md), [stream/hls](../stream/hls.md), [server/wiring](../server/wiring.md), [cv/pipeline](../cv/pipeline.md)
+**Related:** [api/http](http.md), [api/auth](auth.md), [core/event-bus](../core/event-bus.md), [db/repositories](../db/repositories.md), [stream/hls](../stream/hls.md), [stream/recording](../stream/recording.md), [server/wiring](../server/wiring.md), [cv/pipeline](../cv/pipeline.md), [cv/audio](../cv/audio.md)
 
 ## Purpose
 
 The GraphQL schema is Falcon's single client-facing API: queries over
-cameras, recordings, segments, detections, faces, health, and audit;
-mutations for camera and face-identity management; and realtime
+cameras, recordings, segments, detections, [audio](../cv/audio.md) events,
+faces, playback timelines, health, and audit; mutations for camera,
+face-identity, and PTZ control; and realtime
 subscriptions fed by the [event bus](../core/event-bus.md). This document
 pins every field, its auth requirement, its pagination behaviour, and the
 type inventory.
@@ -48,9 +49,13 @@ an error) and `offset: Int` (default **0**). It is enforced uniformly by two
 shared helpers in the schema — `clamp_limit(limit)` (absent → 50, above cap
 → 500) and `resolve_offset(offset)` (absent → 0) — applied by every list
 resolver before the repo call. `cameras`, `recordings`, `segments`,
-`detectionEvents`, `faceIdentities`, `systemHealth`, and `auditLog` all take
+`detectionEvents`, `audioEvents`, `faceIdentities`, `playbackTimeline`,
+`systemHealth`, and `auditLog` all take
 `limit`/`offset` and clamp through these helpers; the repo layer takes the
-resolved `limit`/`offset` as `LIMIT ? OFFSET ?`.
+resolved `limit`/`offset` as `LIMIT ? OFFSET ?`. **No field introduces a
+second pagination shape** — `playbackTimeline` returns a composite object
+rather than a bare list, but its `limit`/`offset` still page the underlying
+segment rows through the same two helpers (see below).
 
 ### Query
 
@@ -63,10 +68,63 @@ resolved `limit`/`offset` as `LIMIT ? OFFSET ?`.
 | `recording` | `id: ID!` | user | `Recording?` | (`schema.rs:85-95`) |
 | `segments` | `recordingId: ID!`, limit, offset | user | `[Segment!]!` | default 50/0, clamped to 500 |
 | `detectionEvents` | `filter: DetectionFilterInput`, limit, offset | user | `[DetectionEventOut!]!` | default 50/0, clamped to 500; absent filter = match-all |
+| `audioEvents` | `filter: AudioFilterInput`, limit, offset | user | `[AudioEventOut!]!` | default 50/0, clamped to 500; absent filter = match-all; reads `audio_events` ([db/schema](../db/schema.md) migration 0005, [cv/audio](../cv/audio.md)) |
 | `faceIdentities` | limit, offset | user | `[FaceIdentity!]!` | default 50/0, clamped to 500 |
 | `liveStream` | `cameraId: ID!` | user | `LiveStream!` | URLs `{public_origin}/streams/{cameraId}/master.m3u8` and `…/playlist.m3u8` (`schema.rs:147-157`); no existence check on the camera |
+| `playbackTimeline` | `cameraId: ID!`, `from: DateTime!`, `to: DateTime!`, limit, offset | user | `PlaybackTimeline!` | default 50/0, clamped to 500 over the window's segment rows; historical playback, below |
+| `ptzPresets` | `cameraId: ID!` | user | `[PtzPreset!]!` | presets read from the camera over ONVIF; not paginated (the device returns a fixed small set) |
 | `systemHealth` | limit, offset | user | `[SystemHealth!]!` | default 50/0, clamped to 500; reads `system_events`, populated by the server's `health-recorder` task from `SystemHealth` bus events ([server/wiring](../server/wiring.md)) |
 | `auditLog` | limit, offset | **admin** | `[AuditEntry!]!` | default 50/0, clamped to 500 |
+
+### Historical playback: `playbackTimeline`
+
+`playbackTimeline(cameraId, from, to, limit, offset)` is the one query a
+playback UI needs to draw a scrub bar. It answers: *what footage exists for
+this camera between these two instants, where are the recording boundaries,
+and where are the holes?*
+
+Resolution, pinned:
+
+1. `parse_camera_id(cameraId)`; `from >= to` is
+   `ApiError::BadRequest("invalid range: from must be before to")`.
+2. Segment rows are read via
+   `SegmentRepo::list_for_camera_in_window(camera_id, from, to, …)`
+   ([db/repositories](../db/repositories.md)) — `started_at ∈ [from, to)`,
+   `ORDER BY started_at ASC` — paged with the shared `clamp_limit` /
+   `resolve_offset` helpers. Ascending order, unlike every event list,
+   because a timeline is read left-to-right.
+3. The returned page is grouped by `recording_id` into `PlaybackRecording`
+   entries, each carrying that recording's row (`startedAt`, `endedAt`,
+   `status`) and its segments in `sequence` order.
+4. **Gaps** are computed over the returned page only: between consecutive
+   segments, wherever
+   `next.startedAt − (prev.startedAt + prev.durationSeconds) > gapToleranceSeconds`
+   (**1.0 s**, absorbing muxer rounding), one `PlaybackGap` is emitted.
+   Leading and trailing gaps are emitted too when the first segment starts
+   after `from` or the last ends before `to`. A gap is not typed by cause:
+   retention deletion ([stream/retention](../stream/retention.md)), a camera
+   outage, and a never-recorded window are indistinguishable in the metadata
+   plane and the query does not pretend otherwise (D6).
+
+Returned shape:
+
+| Type | Fields |
+|---|---|
+| `PlaybackTimeline` | `cameraId: ID!`, `from: DateTime!`, `to: DateTime!` (echoed verbatim), `recordings: [PlaybackRecording!]!`, `gaps: [PlaybackGap!]!`, `segmentCount: Int!` (rows in this page), `hasMore: Boolean!` (a full page was returned — the client pages by advancing `offset`), `vodPlaylistUrl: String!` |
+| `PlaybackRecording` | `recordingId: ID!`, `startedAt: DateTime!`, `endedAt: DateTime?`, `status: Status!`, `segments: [PlaybackSegment!]!` |
+| `PlaybackSegment` | `segmentId: ID!`, `sequence: Int!`, `startedAt: DateTime!`, `durationSeconds: Float!`, `sizeBytes: Int!`, `isKeyframeAligned: Boolean!` |
+| `PlaybackGap` | `from: DateTime!`, `to: DateTime!`, `durationSeconds: Float!` |
+
+`vodPlaylistUrl` points at the time-range VOD playlist for the *requested*
+window (not the returned page), built by the same string concatenation on
+`public_origin` that `liveStream` uses (A3) — this schema does string
+assembly and nothing else. **The playlist route's path and query grammar are
+owned by [stream/hls](../stream/hls.md)**, which is where the VOD playlist
+generator is designed; this query pins only that the field exists, is
+absolute, and describes the `[from, to)` window the caller asked for.
+Recording boundaries within the window become discontinuities in that
+playlist, which is why `PlaybackRecording` exposes them explicitly rather
+than flattening every segment into one list.
 
 ### Mutation
 
@@ -78,11 +136,78 @@ resolved `limit`/`offset` as `LIMIT ? OFFSET ?`.
 | `enrollFace` | `input: EnrollFaceInput!` | admin | `face.enroll` | `identityId` absent → creates a new identity; present-but-unknown → `NOT_FOUND` (`schema.rs:260-281`) |
 | `deleteFaceIdentity` | `id: ID!` | admin | `face.delete` | (`schema.rs:307-322`) |
 | `acknowledgeDetection` | `eventId: ID!` | user | — | sets `acknowledged_at = now` (`schema.rs:324-337`); no audit entry; may transiently return `NOT_FOUND` for an event whose row is deferred during a DB outage ([cv/pipeline](../cv/pipeline.md) deferred writes) |
+| `acknowledgeAudioEvent` | `eventId: ID!` | user | — | the `audio_events` twin of `acknowledgeDetection`: sets `acknowledged_at = now`, no audit entry, same deferred-write `NOT_FOUND` caveat |
+| `ptzContinuousMove` | `input: PtzContinuousMoveInput!` | **admin** | `ptz.move` | starts motion; see PTZ below |
+| `ptzStop` | `input: PtzStopInput!` | **admin** | `ptz.stop` | halts pan/tilt and/or zoom |
+| `ptzAbsoluteMove` | `input: PtzAbsoluteMoveInput!` | **admin** | `ptz.move` | moves to a position in the normalized space |
+| `ptzRelativeMove` | `input: PtzRelativeMoveInput!` | **admin** | `ptz.move` | moves by a translation from the current position |
+| `ptzGotoPreset` | `cameraId: ID!`, `presetToken: String!` | **admin** | `ptz.preset` | recalls a preset enumerated by `ptzPresets` |
 
 Audit recording (`record_audit`, `schema.rs:340-359`) writes an
 `AuditLogEntry` with actor `user:{sub}` (`schema.rs:350`). A failed insert
 is logged at `warn` and the mutation still succeeds
 (`schema.rs:356-358`) — see D2.
+
+**Client IP in audit entries.** Every admin mutation's audit entry carries
+the request's client IP in `details_json` as `"client_ip"`, taken from the
+`ClientIp` request extension the HTTP layer resolves through the
+trusted-proxy allowlist ([api/http](http.md)). The IP is recorded as the
+resolved string, or omitted when no client IP could be established (a
+subscription-borne mutation, a unit test, an empty allowlist behind a
+proxy). This does **not** change D2: the audit log stays warn-only and is
+still a forensics aid, not a compliance ledger — the IP makes the aid
+usable when correlating an admin action with the auth-failure log
+([api/auth](auth.md)), nothing more.
+
+### PTZ
+
+PTZ is the GraphQL contract an ONVIF Profile S backend will satisfy
+([architecture](../architecture.md) D7). The schema is written against
+ONVIF's coordinate model so the backend is a translation layer, not an
+adapter with its own semantics:
+
+- **Velocity and position space is normalized.** `pan` and `tilt` are
+  `Float` in `[-1.0, 1.0]`, `zoom` is `Float` in `[-1.0, 1.0]` for velocity
+  and `[0.0, 1.0]` for absolute position. Out-of-range values are
+  `ApiError::BadRequest("ptz: <field> out of range")`, not clamped —
+  silently reinterpreting a camera-control command is worse than refusing
+  it.
+- **Every mutation returns `Boolean!`** (`true` on the device accepting the
+  command). PTZ commands are fire-and-forget against the device; the schema
+  does not model motion completion.
+- **Every mutation is admin-gated** via `require_role(ctx, "admin")`.
+  Moving a camera changes what the system can see, so it sits with camera
+  configuration, not with viewing.
+- An unknown `cameraId`, a camera with no ONVIF endpoint configured, or a
+  device that reports no PTZ service is `NOT_FOUND`; a device that rejects
+  the command surfaces as `ApiError::Internal` (500-class field error).
+
+Inputs:
+
+| Input | Fields |
+|---|---|
+| `PtzContinuousMoveInput` | `cameraId: ID!`, `pan: Float`, `tilt: Float`, `zoom: Float`, `timeoutSeconds: Float` (device-enforced deadman; absent = the device default) |
+| `PtzStopInput` | `cameraId: ID!`, `panTilt: Boolean` (default `true`), `zoom: Boolean` (default `true`) |
+| `PtzAbsoluteMoveInput` | `cameraId: ID!`, `pan: Float`, `tilt: Float`, `zoom: Float`, `speed: Float` |
+| `PtzRelativeMoveInput` | `cameraId: ID!`, `pan: Float`, `tilt: Float`, `zoom: Float`, `speed: Float` |
+
+`PtzPreset { token: String!, name: String? }` — `token` is the device's
+opaque preset handle, passed back verbatim to `ptzGotoPreset`; Falcon
+stores no preset state of its own.
+
+### Zone and camera administration
+
+Per-camera motion zones are being designed in
+[stream/recording](../stream/recording.md). **In v1 zones are
+configuration-managed only**: they are declared in the config file, loaded
+at startup, and are not readable or writable through GraphQL. Zone-editing
+mutations arrive together with the web frontend, which is the first client
+that can plausibly draw a polygon; designing them before there is a drawing
+surface would pin an input shape to a UI that does not exist. This boundary
+is recorded here deliberately so that "no zone mutations" reads as a
+decision (D8) rather than an oversight. Camera administration through
+GraphQL remains what the mutation table lists: `addCamera`, `updateCamera`,
+`removeCamera`, plus the PTZ surface above.
 
 ### Subscription
 
@@ -94,6 +219,7 @@ bus's synthetic `Lagged` marker — are silently dropped.
 | Field | Args | Payload matched | Per-camera filter |
 |---|---|---|---|
 | `detectionEvents` | `cameraId: ID` | `EventPayload::DetectionEvent` | yes (`schema.rs:382-387`) |
+| `audioEvents` | `cameraId: ID` | `EventPayload::AudioEvent` | yes — same convention: absent arg = all cameras, present = equality on the payload's `camera_id` |
 | `faceMatches` | `cameraId: ID` | `EventPayload::FaceMatchEvent` | yes (`schema.rs:402-407`) |
 | `cameraStateChanged` | — | `EventPayload::CameraStateChanged` | no (`schema.rs:417-420`) |
 | `segmentsWritten` | `cameraId: ID` | `EventPayload::SegmentWritten` | yes (`schema.rs:435-440`) |
@@ -111,7 +237,10 @@ envelope — `Event { id: EventId, at: DateTime<Utc>, payload }`
 with the persisted row's id and `occurred_at` via `Event::with_identity`
 (`falcon-core/src/event_bus.rs`) — the CV scheduler does so for detection
 and face-match events, each *after* inserting the row
-(`falcon-cv/src/scheduler.rs`, owned by [cv/pipeline](../cv/pipeline.md)).
+(`falcon-cv/src/scheduler.rs`, owned by [cv/pipeline](../cv/pipeline.md)),
+and the audio analyzer does the same for `AudioEvent`
+([cv/audio](../cv/audio.md)), so a subscription `AudioEventOut.id` is the
+id `acknowledgeAudioEvent` accepts.
 Events with no persisted row (camera-state, system-health) keep
 `Event::new`'s minted id and creation time; their resolvers still read
 `evt.at` rather than fabricating a second timestamp at mapping time.
@@ -124,6 +253,9 @@ Events with no persisted row (camera-state, system-health) keep
 | `Recording` | `types.rs:97-104` | `falcon_db::Recording` (`types.rs:106-116`) |
 | `Segment` | `types.rs:118-129` | `falcon_db::Segment` (`types.rs:131-145`) |
 | `DetectionEventOut` | `types.rs:147-158` | `From<DetectionEventRow>` (`types.rs:160-174`) **and** `from_event(id, occurred_at, payload)` off the bus envelope (`types.rs:176-193`) |
+| `AudioEventOut` | target | `From<AudioEventRow>` **and** `from_event(id, occurred_at, payload)` off the bus envelope — fields `id`, `cameraId`, `recordingId?`, `segmentId?`, `occurredAt`, `label`, `confidence`, `acknowledgedAt?` (the row's columns 1:1, [db/schema](../db/schema.md)); the envelope-built form has `acknowledgedAt = null` |
+| `PlaybackTimeline`, `PlaybackRecording`, `PlaybackSegment`, `PlaybackGap` | target | assembled by the `playbackTimeline` resolver from `Segment`/`Recording` rows |
+| `PtzPreset` | target | ONVIF preset list, passed through |
 | `FaceIdentity` | `types.rs:192-199` | `falcon_db::FaceIdentity` (`types.rs:201-211`) |
 | `FaceMatch` | `types.rs:213-223` | `from_event(id, occurred_at, payload)` off the bus envelope (`types.rs:225-241`); `from_row_with_name` (`types.rs:243-256`) |
 | `SystemHealth` | `types.rs:272-278` | `from_event(recorded_at, payload)` off the envelope (`types.rs:280-288`) / `from_row` (`types.rs:290-302`, severity→status: Info→Up, Warn→Degraded, Error→Down) |
@@ -142,7 +274,10 @@ Inputs: `AddCameraInput { name, url, transport? }` (`types.rs:390-395`),
 `UpdateCameraInput { id, name?, url? }` (`types.rs:397-402`),
 `DetectionFilterInput { cameraId?, label?, since?, until?,
 onlyUnacknowledged? }` (`types.rs:404-411`), `EnrollFaceInput
-{ identityId?, name, embedding: [Float!]! }` (`types.rs:413-418`).
+{ identityId?, name, embedding: [Float!]! }` (`types.rs:413-418`),
+`AudioFilterInput { cameraId?, label?, since?, until?, onlyUnacknowledged? }`
+(field-for-field the same shape as `DetectionFilterInput`, mapped onto
+`AudioFilter` in the repo layer), and the four `Ptz*Input` types above.
 
 ### Scalars: opaque `ID` ↔ typed UUIDs
 
@@ -188,6 +323,37 @@ surfaces as a GraphQL field error.
   ([http.md](http.md)). Rejected: a parallel REST+OpenAPI surface (two
   contracts to version and document for zero capability gain) and
   gRPC (no browser story without a proxy).
+- **D6 — Playback gaps are untyped absences.** `PlaybackGap` says *when*
+  footage is missing, never *why*. Retention deletion, a camera outage, and
+  a window that was never recorded all leave the same evidence in the
+  metadata plane — no segment rows — and the schema does not manufacture a
+  cause it cannot know. Operators correlate with `systemHealth` and
+  `auditLog`. Rejected: a `reason` enum on the gap (would be a guess
+  rendered as fact in a surveillance timeline).
+- **D7 — Playback is one composite query, not a segment list plus client
+  assembly.** Grouping into recordings and deriving gaps happens
+  server-side because both need the recording rows and the duration
+  arithmetic that the client would otherwise reimplement per frontend. The
+  pagination policy (D1) is preserved unchanged underneath: `limit`/`offset`
+  page the segment rows, `hasMore` tells the client to advance. Rejected: a
+  Relay connection over segments (breaks the uniform policy for one field),
+  and a client-side timeline built from `segments` (duplicated logic, and
+  the gap tolerance would drift per client).
+- **D8 — Zones are configuration-managed in v1; zone mutations ship with
+  the web frontend.** GraphQL exposes no zone read or write surface until
+  there is a client that can draw one; the config file is the sole zone
+  source ([stream/recording](../stream/recording.md)). Rationale: an input
+  shape for polygons pinned before the drawing UI exists would be a guess
+  frozen into a public contract. Rejected: shipping speculative
+  `setCameraZones` now.
+- **D9 — PTZ is admin-gated, normalized, and stateless in Falcon.** The
+  mutation surface mirrors ONVIF Profile S coordinates so the backend
+  translates rather than reinterprets, presets stay device-side as opaque
+  tokens, and out-of-range inputs are refused rather than clamped. Camera
+  motion is a physical change to coverage, so it requires `"admin"` like
+  camera configuration does. Rejected: storing presets in Falcon's database
+  (a second source of truth that drifts from the device), and modelling
+  move completion (ONVIF gives no reliable completion signal for Profile S).
 
 ## Assumptions
 
@@ -197,8 +363,29 @@ surfaces as a GraphQL field error.
   (dropped `Lagged` markers, V. [core/event-bus](../core/event-bus.md)).
   Clients that need completeness re-query `detectionEvents` after a gap.
 - **A3** — `public_origin` is a browsable absolute URL; `liveStream` does
-  string concatenation on it, nothing more (`schema.rs:151-156`).
+  string concatenation on it, nothing more (`schema.rs:151-156`); the same
+  holds for `playbackTimeline.vodPlaylistUrl`.
+- **A4** — A playback client requests windows whose segment count fits a
+  handful of pages; `playbackTimeline` is not a bulk-export interface and
+  applies the same 500-row cap as every other list field.
+- **A5** — Cameras that expose PTZ do so over ONVIF Profile S; devices with
+  vendor-proprietary PTZ-only control are out of scope
+  ([architecture](../architecture.md) D7).
 
 ## Current deviations
 
-None.
+- **V6 — No audio surface.** The `audioEvents` query, the `audioEvents`
+  subscription, `acknowledgeAudioEvent`, `AudioEventOut`, and
+  `AudioFilterInput` do not exist; there is no `EventPayload::AudioEvent`
+  on the bus and no `audio_events` table ([db/schema](../db/schema.md) V3).
+  Discharged with the audio-analysis slice ([cv/audio](../cv/audio.md)).
+- **V7 — No historical playback query.** `playbackTimeline` and its four
+  result types are unimplemented; clients today can only page `recordings`
+  and `segments` and assemble a timeline themselves. Depends on the VOD
+  playlist route ([stream/hls](../stream/hls.md)).
+- **V8 — No PTZ surface.** `ptzPresets` and the five PTZ mutations are
+  unimplemented, and Falcon ships no ONVIF client at all — cameras are
+  RTSP URLs only ([feature-inventory](../feature-inventory.md)).
+- **V9 — Audit entries carry no client IP.** `record_audit` writes actor
+  and action but no `client_ip` in `details_json`, because the HTTP layer
+  does not yet resolve a client IP ([api/http](http.md) V4).

@@ -25,7 +25,7 @@ Eight crates, one binary:
 | `falcon-storage` | `Storage` trait, fs/S3/memory backends, redundancy, encryption | core |
 | `falcon-db` | SQLite pool, migrations, per-aggregate repositories | core |
 | `falcon-stream` | Camera ingest, recorder, muxing, HLS, retention, supervision | core, storage, db |
-| `falcon-cv` | Detection scheduler, YOLO/ArcFace ONNX, face matching | core, db |
+| `falcon-cv` | Detection scheduler, keyframe decode backends, YOLO/ArcFace ONNX, face matching, audio classification | core, db |
 | `falcon-api` | GraphQL schema, OIDC auth, axum routes | core, storage, db, stream, cv |
 | `falcon-server` | Composition root: CLI, wiring, signals | all of the above |
 | `testkit` | Shared test fixtures | all of the above (dev only) |
@@ -78,30 +78,44 @@ subscriptions are pure consumers of those events.
 
 ```
 KeyframeBroadcaster ──(KeyframeNotice)──▶ DetectionScheduler
-                                              │ sample-throttle, decode keyframe
+                                              │ decode (NVDEC ▸ CPU fallback)
+                                              ├──▶ MotionGate (luma/SSIM, zones) ──▶ recorder
+                                              │ then sample-throttle inference
                                               ▼
                                     ObjectDetector (YOLOv8) ──▶ DetectionEvent rows + bus events
                                               │
                                     FaceDetector ▶ FaceEmbedder ▶ FaceMatcher
                                               │
                                     FaceMatch rows + bus events
+
+camera audio ──▶ PCM ──▶ AudioClassifier ──▶ AudioEvent rows + bus events
+                                              │ (optional, off by default)
+                                              └──▶ forces the motion gate open
 ```
 
 The analysis path is **strictly decoupled** from recording: it subscribes
 to the keyframe bus (a lossy broadcast — if analysis lags, keyframes are
 dropped, recording is never blocked) and writes only to its own tables and
-the event bus.
+the event bus. Two edges cross back toward recording and are deliberately
+one-way and non-blocking, so no analysis failure can stall or stop a
+recording: the motion gate's record/skip verdict
+([stream/recording.md](stream/recording.md)) and the audio classifier's
+force-open override ([cv/audio.md](cv/audio.md)). Each keyframe is decoded
+**once** and the image handed to both consumers; the `detection.interval`
+sampling throttle sits after the decode and gates inference only, because
+the motion gate must see every keyframe while inference need not.
 
 ### The event bus
 
-A process-internal broadcast bus (`falcon-core`, capacity 2048 in the
-server wiring) carries the domain event taxonomy: `DetectionEvent`,
-`FaceMatchEvent`, `SegmentWritten`, `CameraStateChanged`, `SystemHealth`,
-plus a synthetic `Lagged { lost }` marker injected when a subscriber falls
-behind. Producers are the recorder, supervisor, and CV scheduler; consumers
-are the HLS assembler and GraphQL subscriptions. The bus is fire-and-forget:
-publishing with zero subscribers is a no-op. Details in
-[core/event-bus.md](core/event-bus.md).
+A process-internal broadcast bus (`falcon-core`) carries the domain event
+taxonomy: `DetectionEvent`, `FaceMatchEvent`, `AudioEvent`,
+`SegmentWritten`, `CameraStateChanged`, `SystemHealth`, plus a synthetic
+`Lagged { lost }` marker injected when a subscriber falls behind. Producers
+are the recorder, supervisor, and CV scheduler; consumers are the HLS
+assembler and GraphQL subscriptions. The bus is fire-and-forget: publishing
+with zero subscribers is a no-op. [core/event-bus.md](core/event-bus.md) is
+the canonical statement of both the `Default` capacity and the capacity used
+in server wiring; this document cross-references rather than restating them.
 
 ### Backpressure and degradation map (pinned)
 
@@ -116,10 +130,10 @@ component-name table, triple visibility) is pinned in
 | RTSP socket → ingest | TCP window (retina internal); `ingest.read_timeout` bounds silence, `ingest.connect_timeout` bounds setup ([stream/ingest.md](stream/ingest.md)) | TCP backpressure to the camera (interleaved) / RTP drops upstream (UDP) | `falcon_ingest_timeouts_total`, `falcon_ingest_invalid_frames_total`; supervisor backoff + `camera:{id}` |
 | ingest → recorder | none (pull-driven, no queue): a slow segment `put` stops frame polling, bounded by `storage.fallback_budget` ([storage/redundancy.md](storage/redundancy.md)) | blocking backpressure into the socket layer above | `falcon_recorder_segment_upload_seconds`, `falcon_storage_put_*` |
 | recorder `SegmentBuffer` | one segment of frames; `max_segment_duration` (8 s) forces a cut ([stream/recording.md](stream/recording.md)) | hard cut without a keyframe (`warn!`) | non-keyframe-aligned segment flagged in its row |
-| keyframe tee → CV | 128-notice ring **per camera**, drop-oldest ([stream/keyframes.md](stream/keyframes.md)) | lossy latest-wins; recording never blocked | `falcon_keyframes_lagged_total{camera}` + `cv:keyframes:{id}` |
-| CV scheduler | pre-decode `detection.interval` sampling + one keyframe in flight ([cv/pipeline.md](cv/pipeline.md)) | excess keyframes shed upstream (tee ring) | `falcon_cv_decode_failures_total` + `cv:camera:{id}` on chronic decode failure |
+| keyframe tee → CV and motion gate | per-camera drop-oldest ring, capacity pinned in [stream/keyframes.md](stream/keyframes.md) | lossy latest-wins; recording never blocked | `falcon_keyframes_lagged_total{camera}` + `cv:keyframes:{id}` |
+| CV scheduler | one decode per keyframe, then `detection.interval` sampling gates *inference* only, one keyframe in flight ([cv/pipeline.md](cv/pipeline.md)) | excess keyframes shed upstream (tee ring) | `falcon_cv_decode_failures_total` + `cv:camera:{id}` on chronic decode failure |
 | CV → DB rows | deferred-write queue: 512 entries / 5 m max age ([cv/pipeline.md](cv/pipeline.md)) | drop-oldest / drop-expired, loudly | `falcon_cv_deferred_dropped_total` + `cv:persistence` |
-| event bus fan-out | 2048-event ring per subscriber ([core/event-bus.md](core/event-bus.md)) | drop-oldest + in-stream `Lagged{lost}` marker | `falcon_event_bus_lagged_events_total` |
+| event bus fan-out | per-subscriber ring, capacity pinned in [core/event-bus.md](core/event-bus.md) | drop-oldest + in-stream `Lagged{lost}` marker | `falcon_event_bus_lagged_events_total` |
 | MQTT publisher | rumqttc request channel, capacity 64 ([server/mqtt.md](server/mqtt.md)) | publish awaits channel space inside the MQTT task only; broker flaps absorbed by in-task reconnect | connection errors logged; bus consumption continues |
 | disk (fs storage) | `storage.disk_min_free_bytes` watermark ([stream/retention.md](stream/retention.md)) | emergency oldest-first eviction to watermark + hysteresis (default on) | readiness `disk` degradation + `storage:disk` + eviction gauge/counter |
 
@@ -142,7 +156,14 @@ shutdown** (panics are backstopped by `panic = "abort"` in the release
 profile). There is no in-process restart of arbitrary
 tasks (camera reconnects are handled *inside* the camera supervisor, which
 is the one component designed to loop). The process is the unit of
-recovery; the container orchestrator restarts it. See
+recovery; the container orchestrator restarts it, driven by a liveness
+healthcheck ([operations/deployment.md](operations/deployment.md)). That
+healthcheck probes **liveness and never readiness** — readiness is an alert
+channel, not a kill switch ([api/http.md](api/http.md)), and a full disk
+must not restart-loop the server at the moment an operator needs it up to
+triage. The numeric targets this recovery model is held to — crash-to-ready
+and the bounded loss window — are pinned in
+[operations/backup-restore.md](operations/backup-restore.md). See
 [core/shutdown.md](core/shutdown.md).
 
 Persistence is two-plane and intentionally loosely coupled: SQLite holds
@@ -209,26 +230,63 @@ becomes `pub` in `lib.rs` without a doc owning it.
   brand-specific integrations are an unbounded, untestable support matrix,
   and firmware management is a security liability that belongs to vendor
   tools. Rejected: per-brand "optimized" API clients, automatic firmware
-  updates.
-- **D8 — Client surface: minimal first-party ops UI; everything else is a
-  GraphQL client.** The binary serves one small operations UI (status,
-  live view, diagnostics — [server/ops-ui.md](server/ops-ui.md)) for
-  setup and troubleshooting. Daily-driver experiences are
-  external consumers of the public surfaces: Home Assistant (via MQTT
-  discovery + HLS, slices S40/S41) and any custom UI against GraphQL
-  ([api/graphql.md](api/graphql.md) D5). There are no first-party native
-  apps and no full-featured first-party NVR frontend. Rejected: a bundled
-  SPA frontend (a second product to maintain; the ecosystem integrates
-  better than we can reimplement it).
+  updates. Two surfaces now depend on this boundary being implemented: the
+  PTZ mutations designed in [api/graphql.md](api/graphql.md), and the
+  `falcon camera-test` compatibility program
+  ([operations/camera-compatibility.md](operations/camera-compatibility.md)),
+  which uses ONVIF `GetDeviceInformation` to make community compatibility
+  reports verifiable rather than self-asserted.
+- **D9 — Notification delivery is not Falcon's job.** Falcon emits events
+  over MQTT and GraphQL subscriptions; Home Assistant and other automation
+  consumers turn them into email, push, and SMS. They already own the
+  user's notification preferences, quiet hours, and device registry, none of
+  which Falcon has any business modelling. Rejected: a built-in SMTP client
+  and mobile push integration (owning delivery retries, bounce handling, and
+  per-user notification state is precisely the adjacent-job growth
+  [philosophy.md](philosophy.md) T1 forbids); outbound webhooks as a
+  *notification* feature (see [server/mqtt.md](server/mqtt.md)). The honest
+  cost: an operator with no automation platform gets less out of Falcon than
+  a comparable all-in-one NVR gives them. That is accepted, not overlooked.
+- **D8 — Client surface: a first-party web frontend, and no native apps.**
+  *(Revised. This decision previously pinned a deliberately minimal ops UI
+  and rejected a bundled SPA outright; the SPA rejection is withdrawn. The
+  rest of the boundary stands unchanged.)* The binary serves and embeds one
+  first-party **web** NVR frontend — live grid, playback timeline with
+  export, camera administration, face management, motion-zone editing, PTZ
+  controls, browser PKCE login — described in
+  [server/ops-ui.md](server/ops-ui.md). The withdrawn rejection was argued
+  on "a second product to maintain," which is true and is the accepted
+  cost: an NVR whose only first-party surface is a diagnostics page pushes
+  every ordinary operator task — reviewing footage, adding a camera — onto
+  software we do not ship, and the ecosystem has not filled that gap.
+  What still holds, and is the durable half of this decision:
+  **GraphQL remains the only API** ([api/graphql.md](api/graphql.md) D5) —
+  the frontend is a client of the same public surface third parties use,
+  granted no private endpoint, so a third-party client can always reach
+  feature parity. **There are no first-party native mobile or desktop
+  apps**; the web frontend is the whole first-party client story, and
+  Home Assistant (MQTT discovery + HLS, S40/S41) remains a first-class
+  consumer rather than a fallback. Rejected: native apps (a per-platform
+  release, notification, and store-review burden with no capability the
+  browser lacks here); a backend-for-frontend tier serving the UI privileged
+  endpoints (it would make the first-party client structurally better than
+  every other one).
 
 ## Assumptions
 
 - **A1** — Deployment target is a single host (container or bare) with a
-  persistent volume; camera count is small (units to low tens), so
-  per-camera task chains and a single SQLite database are adequate.
-- **A2** — Cameras speak RTSP carrying H.264 (H.265 is a stretch goal;
-  the frame contract already carries VPS for it). Frames arrive as whole
-  Annex-B access units.
+  persistent volume. The camera-count target is **~50 per node with NVDEC
+  hardware decode, low tens on CPU-only decode**, so per-camera task chains
+  and a single SQLite database remain adequate. The bottleneck is decode for
+  analysis, not recording: recording is passthrough remuxing and nearly
+  free. Sizing formulas, the NVDEC session-limit caveat, and host
+  preparation are in [operations/host-setup.md](operations/host-setup.md);
+  the target is a design goal that has not yet been measured.
+- **A2** — Cameras speak RTSP carrying **H.264 or H.265**, both first-class
+  and both recorded by passthrough remuxing; frames arrive as whole Annex-B
+  access units. Cameras that carry audio deliver it over the same RTSP
+  session. Audio is optional in every sense — many cameras have no
+  microphone — so no component may assume its presence.
 - **A3** — The process may be killed at any time; every component must be
   crash-safe (idempotent writes, tolerate metadata/bytes divergence,
   migrations on boot).

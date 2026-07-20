@@ -147,6 +147,21 @@ and fails with `CvError` (never panics) on a bad model.
   Rejected: `tract`/`candle` (pure Rust, but narrower operator coverage and
   no GPU story matching `ort`); libtorch/TensorFlow bindings (heavyweight
   C++ runtimes, framework lock-in for models Falcon doesn't train).
+- **D7 — The default *weights* are an open question, and deliberately not
+  settled here.** D6 pins the runtime and A1 pins the head layout; neither
+  pins which trained model Falcon ships or recommends, and that gap is
+  intentional rather than an oversight. Falcon is AGPL-3.0, and the obvious
+  candidates carry licensing constraints that have not been checked against
+  redistribution: Ultralytics YOLOv8 is AGPL-3.0 with a separate commercial
+  path, and YOLO-NAS ships under its own restrictive terms. Apache-2.0
+  alternatives (YOLOX, RT-DETR, D-FINE) satisfy A1's head layout or need
+  only a new detector impl. Because D6 makes the engine model-agnostic and
+  [models.md](models.md) D3 keeps weights out of the repository entirely —
+  they are provisioned out-of-band and verified by SHA-256 — nothing in the
+  code depends on this resolving one way, and no license is accepted by
+  default. Resolve it before any packaged-model or model-download path is
+  built, which is the same gate [audio.md](audio.md) applies to its own
+  classifier weights.
 
 ## Assumptions
 

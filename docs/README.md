@@ -44,7 +44,7 @@ Conventions:
   path as the contract).
 - **Stable IDs.** Decisions, assumptions, and deviations are referenced
   globally as `<doc-path> <ID>`, e.g. `storage/encryption.md D3` or
-  `stream/hls.md V2`. PRs and SLICES.md use these IDs.
+  `stream/hls.md V5`. PRs and SLICES.md use these IDs.
 - Cross-references use relative links, e.g. `[event bus](core/event-bus.md)`.
 
 ## Reading order
@@ -60,7 +60,17 @@ partial, planned, and absent capabilities. The companion
 [market analysis](market-analysis.md) compares Falcon's AI and hosting profile
 with Frigate, Blue Iris, and Shinobi.
 
-These two are dated snapshots that own no source files, so the
+Operators preparing a deployment should also read
+[operations/host-setup.md](operations/host-setup.md) for sizing, filesystem
+choice, and disk layout before provisioning hardware, and
+[operations/backup-restore.md](operations/backup-restore.md) for the failure
+model and reliability targets. [cameras/tested.md](cameras/tested.md) is a
+community-maintained data table rather than a design document; entries reach
+it only through the verified workflow in
+[operations/camera-compatibility.md](operations/camera-compatibility.md).
+
+The feature inventory and market analysis are dated snapshots that own no
+source files, so the
 change-the-owning-doc rule never forces them to update. When a SLICES.md
 slice lands that changes a capability they describe, re-verify the affected
 rows in the same PR (or as part of the slice's doc commit) and refresh the
@@ -97,18 +107,22 @@ Owns line. This table is the authoritative map.
 | [cv/detection.md](cv/detection.md) | `falcon-cv/src/detector.rs`, `falcon-cv/src/ort_yolo.rs`, `falcon-cv/src/coco.rs`, `falcon-cv/src/image_ops.rs` |
 | [cv/face.md](cv/face.md) | `falcon-cv/src/face.rs`, `falcon-cv/src/ort_arcface.rs`, `falcon-cv/src/matcher.rs` |
 | [cv/models.md](cv/models.md) | `falcon-cv/src/model_store.rs` |
+| [cv/audio.md](cv/audio.md) | `falcon-cv/src/audio.rs`, `falcon-cv/src/ort_yamnet.rs`, `falcon-cv/src/pcm.rs` |
 | [api/graphql.md](api/graphql.md) | `falcon-api/src/schema.rs`, `falcon-api/src/types.rs`, `falcon-api/src/scalars.rs`, `falcon-api/src/context.rs` |
 | [api/auth.md](api/auth.md) | `falcon-api/src/auth.rs` |
 | [api/http.md](api/http.md) | `falcon-api/src/routes.rs`, `falcon-api/src/error.rs` |
 | [server/wiring.md](server/wiring.md) | `falcon-server/src/wiring.rs` |
-| [server/ops-ui.md](server/ops-ui.md) | `falcon-server/src/ui.rs`, `falcon-server/ui/*` |
+| [server/ops-ui.md](server/ops-ui.md) | `falcon-server/src/ui.rs`, `falcon-server/ui/**` (the Vite + Svelte + TypeScript frontend source tree, its vendored assets under `falcon-server/ui/vendor/`, and the embedded build output under `falcon-server/ui/dist/`) |
 | [server/mqtt.md](server/mqtt.md) | `falcon-server/src/mqtt.rs` |
 | [server/runtime.md](server/runtime.md) | `falcon-server/src/main.rs`, `falcon-server/src/cli.rs`, `falcon-server/src/signal.rs` |
 | [operations/deployment.md](operations/deployment.md) | `deploy/Dockerfile`, `deploy/compose.yaml`, `deploy/dex.yaml`, `deploy/prometheus.yaml`, `deploy/otel-collector.yaml`, root `Cargo.toml` (profiles/lints/deps), `rust-toolchain.toml`, `.cargo/config.toml`, `.github/workflows/ci.yml` |
 | [operations/testing.md](operations/testing.md) | `testkit/src/lib.rs`, `falcon-api/tests/*.rs`, `falcon-server/tests/*.rs`, `falcon-stream/src/test_helpers.rs` + workspace testing conventions |
 | [operations/reverse-proxy.md](operations/reverse-proxy.md) | operator guidance: reverse-proxy configurations (no source files) |
 | [operations/benchmarks.md](operations/benchmarks.md) | `falcon-bench/*`, `.github/workflows/bench.yml` |
-| [operations/backup-restore.md](operations/backup-restore.md) | operator guidance: backup/restore + failure model (no source files) |
+| [operations/backup-restore.md](operations/backup-restore.md) | operator guidance: backup/restore + failure model + reliability targets (no source files) |
+| [operations/host-setup.md](operations/host-setup.md) | operator guidance: host sizing, filesystem choice, disk layout, encryption posture (no source files) |
+| [operations/camera-compatibility.md](operations/camera-compatibility.md) | operator and community guidance: the tested-camera program, report format, anti-fraud rules (no source files) |
+| [cameras/tested.md](cameras/tested.md) | the tested-camera data table (no source files) |
 
 ## Keeping the docs true
 

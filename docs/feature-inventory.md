@@ -3,7 +3,7 @@
 This inventory separates what Falcon does today from documented targets and
 known gaps. That distinction matters because the design documents describe the
 target system, while source code determines whether a feature is operational.
-The review covers the repository as of 2026-07-17.
+The review covers the repository as of 2026-07-19.
 
 ## Status key
 
@@ -23,6 +23,10 @@ The review covers the repository as of 2026-07-17.
 | Layered configuration | **Implemented** | Defaults, optional TOML, then `FALCON_` environment overrides with `__` nesting; unknown keys and invalid cross-field combinations fail startup ([configuration](configuration.md)). |
 | Secret indirection | **Implemented** | Camera passwords, S3 secrets, and the default encryption key are sourced indirectly from environment variables rather than stored in TOML ([configuration](configuration.md)). |
 | Live reconfiguration | **Not implemented** | Configuration is immutable for the process lifetime. Camera pipelines are created from startup config only (`falcon-server/src/wiring.rs`). |
+| Runtime camera lifecycle | **Planned** | Live supervisor start, reconfigure, and teardown driven by camera mutations is now target design; today CRUD changes SQLite only and the pipeline follows on restart ([server/wiring](server/wiring.md), [stream/supervision](stream/supervision.md)). |
+| Hardware decode backend selection | **Planned** | A `[decode] backend` key (`auto`/`nvdec`/`cpu`) with a startup NVDEC probe, CPU fallback, and a WARN naming the fallback reason ([configuration](configuration.md), [cv/pipeline](cv/pipeline.md) D6). No `DecodeConfig` section exists today. |
+| Container liveness healthcheck | **Planned** | A `falcon healthcheck` subcommand that GETs the process's own `/health/live` for use as the image healthcheck ([server/runtime](server/runtime.md)). The current image ships no healthcheck. |
+| CUDA image variant | **Planned** | A separate GPU-enabled image tag building the `cuda` feature with the runtime libraries provisioned ([operations/deployment](operations/deployment.md)). The shipped image is CPU-only. |
 
 ## Camera ingest, recording, and playback
 
@@ -31,16 +35,20 @@ The review covers the repository as of 2026-07-17.
 | RTSP H.264 ingest | **Implemented** | In-process `retina` RTSP/RTP client, TCP or UDP transport, Basic/Digest camera credentials, SPS/PPS extraction, Annex-B access units, IDR recognition, and normalized timestamps (`falcon-stream/src/ingest.rs`; [ingest design](stream/ingest.md)). |
 | Camera reconnection and health state | **Implemented** | One supervisor per camera publishes and persists Connecting, Healthy, Degraded, Unhealthy, and Disabled states; exponential retry grows from 1 to 60 seconds and marks unhealthy after three failures (`falcon-stream/src/supervisor.rs`). |
 | Synthetic camera source | **Implemented** | Deterministic in-memory H.264-like source for development and testing, with configurable frame cadence, keyframe cadence, and finite runs (`falcon-stream/src/ingest.rs`). |
-| HTTP/MJPEG camera ingest | **Not implemented** | Configuration accepts only `rtsp://` and `synthetic://` URLs and rejects everything else at load, so unsupported schemes fail startup instead of silently selecting the synthetic source ([configuration](configuration.md)). |
+| HTTP/MJPEG camera ingest | **Not implemented by design** | A pinned non-goal ([ingest decision D7](stream/ingest.md)). Configuration accepts only `rtsp://` and `synthetic://` URLs and rejects everything else at load, so unsupported schemes fail startup instead of silently selecting the synthetic source ([configuration](configuration.md)). |
 | Continuous fMP4 recording | **Implemented** | Native, no-transcode H.264 fMP4 muxing with init segments and keyframe-aligned media fragments; bytes are made durable before the DB row and event are emitted (`falcon-stream/src/recorder.rs`, `falcon-stream/src/muxer.rs`). |
 | Keyframe-aware segment cutting | **Implemented** | Per-camera target duration, eight-second hard-cut ceiling, final flush, and PTS-based timing ([recording design](stream/recording.md)). |
-| Motion-gated recording | **Partial** | The selectable gate compares encoded payload lengths. A decoded, downscaled luma/SSIM-quality motion gate is explicitly future work (`falcon-stream/src/motion.rs`, `falcon-server/src/wiring.rs`). |
+| Motion-gated recording | **Partial** | The selectable gate compares encoded payload lengths (`PayloadDeltaGate`) (`falcon-stream/src/motion.rs`, `falcon-server/src/wiring.rs`). |
+| Motion gating v2 | **Planned** | Decoded-keyframe luma delta with SSIM refinement, replacing the `PayloadDeltaGate` stand-in, with per-camera thresholds and cooldown ([stream/recording](stream/recording.md), [configuration](configuration.md)). |
+| Polygon motion zones | **Planned** | Named per-camera polygons in normalized coordinates with per-zone sensitivity; empty list means the whole frame. A polygon rasterizing to an empty mask at the 320x180 analysis resolution is a load error ([configuration](configuration.md), [stream/recording](stream/recording.md)). |
 | Plain live HLS | **Implemented** | HLS v6 master/media playlists, init segment and `.m4s` routes, 12-segment live window, database bootstrap, event updates, and storage fallback (`falcon-stream/src/hls.rs`). |
 | Recording playback API | **Partial** | Metadata and raw HLS segment routes exist, but there is no user-facing historical playback timeline or export workflow. The HLS playlist is live-only ([HLS design](stream/hls.md)). |
-| LL-HLS | **Not implemented / non-goal** | Explicitly excluded from this design generation ([HLS decision D1](stream/hls.md)). |
+| Historical playback | **Planned** | Time-range VOD HLS playlists over stored recordings plus a `playbackTimeline` GraphQL query backing a scrubbable timeline ([HLS design](stream/hls.md), [schema](api/graphql.md)). |
+| LL-HLS | **Planned, not this generation** | Planned and tracked, but explicitly not this design generation; plain HLS is the pinned live-latency choice ([HLS decision D1](stream/hls.md), [philosophy T3](philosophy.md)). |
 | HLS discontinuities | **Implemented** | Recording switches emit `#EXT-X-DISCONTINUITY` + a per-recording `#EXT-X-MAP` (`init.m4s?rec=<id>`), with `#EXT-X-DISCONTINUITY-SEQUENCE` tracking boundaries that leave the live window ([HLS design](stream/hls.md)). |
-| H.265 video | **Planned** | Named as a stretch goal; the active ingest, mux, and CV decode path is H.264-only ([architecture assumption A2](architecture.md)). |
-| Audio recording and talkback | **Not implemented** | Recorder deliberately ignores non-video frames; no audio playback, intercom, or two-way-talk path exists ([recording assumption A4](stream/recording.md)). |
+| H.265 (HEVC) video | **Planned** | First-class planned scope, no longer a stretch goal: HEVC ingest (RFC 7798 depacketization, VPS/SPS/PPS, IRAP keyframes) and passthrough remux into an `hvc1`/`hvcC` track. The active ingest, mux, and CV decode path is H.264-only today ([stream/ingest](stream/ingest.md), [stream/recording](stream/recording.md), [cv/pipeline](cv/pipeline.md) V5). Passthrough only — the no-transcoding rule is not reopened. |
+| Audio recording | **Planned** | RTSP audio demux and an audio track alongside video in recordings ([stream/ingest](stream/ingest.md), [stream/recording](stream/recording.md)). The recorder ignores non-video frames today. |
+| Two-way talk / intercom | **Not implemented** | No talkback or audio-out path exists or is designed ([recording assumption A4](stream/recording.md)). |
 | Per-camera retention | **Implemented** | Hourly sweeper, 0 days meaning keep forever, storage-first deletion, retry through retained DB rows, and a shared 200-segment pass cap (`falcon-stream/src/retention.rs`). |
 
 ## AI and computer vision
@@ -59,10 +67,11 @@ The review covers the repository as of 2026-07-17.
 | Face enrollment and deletion | **Implemented** | Admin GraphQL mutations create identities/enrollments and refresh the matcher (`falcon-api/src/schema.rs`). |
 | Five-point face alignment | **Planned** | Landmarks exist, but the current pipeline crops/resizes the face; landmark-based alignment is explicitly future work ([face decision D4](cv/face.md)). |
 | Detection-to-recording correlation | **Not implemented** | Persisted detections currently do not identify the recording or segment that contains them ([CV pipeline](cv/pipeline.md)). |
-| Hardware video decoding | **Not implemented** | Decode is CPU OpenH264 only; no VAAPI, Quick Sync, NVDEC, VideoToolbox, or other hardware decoder path exists. |
+| Hardware video decoding | **Planned** | NVDEC-primary keyframe decode with CPU fallback, selected by `[decode] backend` and probed once at startup, for analysis only ([cv/pipeline](cv/pipeline.md) D6, [philosophy T3](philosophy.md)). Decode is CPU OpenH264 only today; VAAPI, Quick Sync, and VideoToolbox remain out of scope. |
 | CUDA inference | **Partial** | A Cargo `cuda` feature enables the ONNX Runtime CUDA provider, but the supplied Docker build does not enable it, provision models/runtime libraries, or expose a GPU (`falcon-cv/Cargo.toml`, `deploy/Dockerfile`, `deploy/compose.yaml`). |
 | Other AI accelerators | **Not implemented** | No Coral/EdgeTPU, Hailo, OpenVINO, ROCm, Apple Neural Engine, RKNN, or remote detector integration exists. |
-| Semantic search, generative descriptions, LPR, audio AI | **Not implemented** | No embedding search, GenAI description, license-plate/OCR, audio classification, or transcription pipeline exists. |
+| Sound-event classification | **Planned** | YAMNet-based classification of sharp sounds, alarms, glass break, and speech, with per-class debounce and audio-triggered recording that forces the motion gate open for a cooldown ([cv/audio](cv/audio.md)). The whole audio subsystem is optional and **off by default** (`audio.enabled = false`); no code path exists today. |
+| Semantic search, generative descriptions, LPR, transcription | **Not implemented** | No embedding search, GenAI description, license-plate/OCR, or speech-to-text pipeline exists or is designed. |
 | `availableLabels` GraphQL query | **Not implemented** | Detectors expose `labels()` for logging/introspection only; there is no GraphQL surface for the label vocabulary and no documentation claims one (`falcon-api/src/schema.rs`). |
 
 ## API, identity, and integrations
@@ -72,14 +81,21 @@ The review covers the repository as of 2026-07-17.
 | GraphQL query API | **Implemented** | Current user; cameras; recordings; segments; filtered detection events; face identities; live-stream URLs; system health; and admin audit log, with default 50/max 500 offset pagination (`falcon-api/src/schema.rs`; [schema](api/graphql.md)). |
 | GraphQL mutations | **Implemented** | Admin camera add/update/remove and face enroll/delete; authenticated detection acknowledgement; audit entries for administrative mutations. |
 | Real-time GraphQL subscriptions | **Implemented** | Detection, face match, camera-state, segment-written, and system-health streams over WebSocket. Delivery is best effort and lagging subscribers may lose events. |
-| Runtime camera management through GraphQL | **Partial** | Startup config is reconciled into camera rows at boot (config is the source of truth for identity/URL/transport), but camera CRUD mutations change SQLite only — they do not create, stop, or reconfigure the camera supervisor/HLS/CV chain until restart (`falcon-api/src/schema.rs`, `falcon-server/src/wiring.rs`). |
+| Real-time alerts for a web client | **Implemented** | A browser client receives live detection, face-match, camera-state, and health alerts over the `graphql-transport-ws` subscription protocol — no polling and no extra service ([schema](api/graphql.md), `falcon-api/src/schema.rs`). |
+| Home Assistant integration | **Implemented** | Retained HA discovery over MQTT registers motion/person binary sensors and camera-state sensors, and live view works today with a `generic` HA camera pointed at Falcon's HLS master playlist ([MQTT design](server/mqtt.md), [HLS design](stream/hls.md)). |
+| Runtime camera management through GraphQL | **Partial** | Startup config is reconciled into camera rows at boot (config is the source of truth for identity/URL/transport), but camera CRUD mutations change SQLite only — they do not create, stop, or reconfigure the camera supervisor/HLS/CV chain until restart (`falcon-api/src/schema.rs`, `falcon-server/src/wiring.rs`). Live start/reconfigure/teardown is target design. |
 | OIDC resource-server authentication | **Implemented** | Bearer JWT validation with discovery, JWKS cache, issuer/audience/time checks, RSA/EC keys, HTTP and GraphQL WebSocket authentication (`falcon-api/src/auth.rs`). |
 | Built-in login/user administration | **Not implemented by design** | Falcon expects an external identity provider and stores no user accounts ([auth decision D1](api/auth.md)). |
 | Authorization | **Implemented, coarse** | Authenticated-user and `admin` role checks; no per-camera or granular RBAC. |
 | Development no-auth mode | **Implemented with guard** | Synthetic admin is available only in builds compiled with `dev-noauth`; release-safety validation prevents accidental ordinary use. |
 | MQTT publishing and Home Assistant discovery | **Implemented, opt-in** | Optional `[mqtt]` section drives a supervised publisher (QoS 1, LWT availability, in-task reconnect) for detections, face matches, camera state, and system health, with retained Home Assistant discovery for motion/person binary sensors and camera-state sensors (`falcon-server/src/mqtt.rs`; [MQTT design](server/mqtt.md)). |
-| REST control API, ONVIF, webhooks | **Not implemented** | Beyond GraphQL/HLS/health/metrics/MQTT there is no ONVIF discovery/PTZ, outbound webhook, or general REST management surface. |
-| First-party web/mobile UI | **Partial** | A minimal ops UI at `/ui` (vanilla JS, vendored hls.js, paste-token auth) provides camera status and live HLS view when `server.enable_ui` is set; no full operator dashboard or mobile app exists (`falcon-server/src/ui.rs`; [ops UI](server/ops-ui.md)). |
+| Notification delivery (email, push, webhooks) | **Not implemented by design** | A pinned architectural boundary, not a shortfall: Falcon emits events (GraphQL subscriptions, MQTT) and Home Assistant or another automation consumer owns delivery ([MQTT design](server/mqtt.md), [philosophy T1](philosophy.md)). The honest tradeoff: a user with no Home Assistant gets less out of Falcon than a Frigate user does, and that is an accepted cost of not rebuilding a notification stack inside an NVR. |
+| REST control API, ONVIF | **Not implemented** | Beyond GraphQL/HLS/health/metrics/MQTT there is no ONVIF discovery, ONVIF PTZ backend, or general REST management surface. |
+| PTZ control | **Planned** | A GraphQL mutation surface for pan/tilt/zoom is designed; it is pending an ONVIF backend to drive ([schema](api/graphql.md), [operations/camera-compatibility](operations/camera-compatibility.md)). |
+| Trusted-proxy client IP | **Planned** | `X-Forwarded-For` resolution against `server.trusted_proxies` (default empty, so the header is never honored), feeding auth-failure logs and admin-mutation audit entries ([api/http](api/http.md) D7, [configuration](configuration.md)). No `X-Forwarded-*` header is read today. |
+| Auth-failure logging and metrics | **Planned** | Structured logging of credential rejections with client IP plus a `falcon_auth_failures_total` counter ([api/auth](api/auth.md), [core/observability](core/observability.md) V4). |
+| First-party web NVR frontend | **Planned** | A Vite + Svelte + TypeScript application embedded in the binary: live grid, playback timeline with export, camera administration, face management, zone editor, PTZ controls, and browser PKCE login (`auth.browser_client_id`) replacing paste-the-token ([ops UI](server/ops-ui.md)). **Native mobile and desktop apps remain out of scope**, and GraphQL remains the only API. |
+| Ops UI today | **Partial** | A minimal ops UI at `/ui` (vanilla JS, vendored hls.js, paste-token auth) provides camera status and live HLS view when `server.enable_ui` is set (`falcon-server/src/ui.rs`; [ops UI](server/ops-ui.md)). |
 
 ## Persistence, resilience, and security
 
@@ -102,7 +118,7 @@ The review covers the repository as of 2026-07-17.
 | Health endpoints | **Implemented** | Separate liveness and readiness; readiness actively probes SQLite, storage, and the disk free-space watermark and returns dependency details (`falcon-api/src/routes.rs`). |
 | Prometheus metrics | **Implemented** | Optional `/metrics` with storage, recorder, camera restart, retention, CV, and inference metrics ([observability](core/observability.md)). |
 | Structured logs and tracing | **Implemented** | Compact or JSON logs with configurable filtering and request spans. |
-| OTLP export | **Partial** | OTLP/gRPC configuration exists, but the documented initialization order occurs before the Tokio runtime while the batch exporter expects runtime context; deployment verification is needed (`falcon-server/src/main.rs`; [runtime assumptions](server/runtime.md)). |
+| OTLP export | **Partial** | OTLP/gRPC configuration exists, but the documented initialization order occurs before the Tokio runtime while the batch exporter expects runtime context; deployment verification is outstanding. Owned as [core/observability](core/observability.md) V3 (`falcon-server/src/main.rs`; [runtime assumptions](server/runtime.md)). |
 | Graceful shutdown and task supervision | **Implemented** | SIGINT/SIGTERM root cancellation, unexpected-task shutdown, and bounded 30-second drain (`falcon-core/src/shutdown.rs`, `falcon-server/src/wiring.rs`). |
 | Container image | **Implemented** | Multi-stage cargo-chef build and non-root distroless Debian 12 runtime (`deploy/Dockerfile`). |
 | Local development stack | **Implemented** | Compose includes Falcon, MediaMTX, Dex, Prometheus, OpenTelemetry Collector, and an optional mosquitto profile; documentation correctly labels it non-production (`deploy/compose.yaml`). |
@@ -110,27 +126,55 @@ The review covers the repository as of 2026-07-17.
 | Automated tests | **Implemented** | Unit/property tests, shared testkit, API/OIDC/pagination/end-to-end tests, ffprobe validation, optional real-model inference tests, and server smoke tests ([testing](operations/testing.md)). |
 | CI automation | **Implemented** | GitHub Actions CI (check/clippy/test) plus an informational nightly benchmark workflow (`.github/workflows/ci.yml`, `.github/workflows/bench.yml`; [deployment](operations/deployment.md)). No pre-commit configuration. |
 | Capacity planning | **Partial** | Criterion micro-benches and an end-to-end harness driving the release binary with baselines exist (`falcon-bench/`; [benchmarks](operations/benchmarks.md)), but no published CPU/RAM/GPU/disk sizing or camera-density table; architecture assumes units to low tens of cameras. |
+| Reliability targets | **Planned** | Numeric targets are pinned — crash-to-ready ≤ 30 s, and footage loss bounded to at most the one in-flight segment per camera — but the `crash-recovery` benchmark scenario that would assert them does not exist yet ([backup/restore](operations/backup-restore.md), [benchmarks](operations/benchmarks.md)). |
+| Camera compatibility program | **Planned** | A `falcon camera-test` subcommand emitting a structured JSON compatibility report, feeding a community tested-camera list ([server/runtime](server/runtime.md) V2, [operations/camera-compatibility](operations/camera-compatibility.md), [tested cameras](cameras/tested.md)). Neither the subcommand nor any populated row exists today. |
 
 ## Explicitly planned items
 
-The repository explicitly identifies only a small set of future features:
+The repository explicitly commits to the following future features. Each is
+**Planned** above — designed and owned by a document, but with no runtime
+path today:
 
-1. H.265 support as a stretch goal.
-2. Decoded luma/SSIM-grade motion gating.
-3. Five-point landmark face alignment.
-4. HLS discontinuity handling.
+1. H.265 (HEVC) ingest and passthrough remux.
+2. Hardware-accelerated keyframe decode (NVDEC primary, CPU fallback).
+3. Audio: RTSP demux, audio in recordings, and sound-event classification
+   with audio-triggered recording — optional and off by default.
+4. Motion gating v2 (decoded luma delta with SSIM refinement) and per-camera
+   polygon motion zones.
+5. Five-point landmark face alignment.
+6. The first-party web NVR frontend, including browser PKCE login.
+7. Historical playback: VOD HLS playlists and `playbackTimeline`.
+8. PTZ mutations, pending an ONVIF backend.
+9. Runtime camera lifecycle management.
+10. Trusted-proxy client IP resolution, auth-failure logging and metrics.
+11. Container healthcheck and a CUDA image variant.
+12. Reliability targets with a `crash-recovery` benchmark scenario.
+13. The camera compatibility program (`falcon camera-test` and the tested
+    camera list).
 
-Everything else marked **Not implemented** above is a gap or unspecified
-direction, not a committed roadmap item.
+Everything else marked **Not implemented** above is a gap, an unspecified
+direction, or a deliberate boundary — not a committed roadmap item. Native
+mobile and desktop applications and a second (REST) API are explicit
+non-goals, as is notification delivery.
 
 ## Documentation and implementation issues discovered
 
 - Camera CRUD mutations still change SQLite only; live pipeline
   creation/teardown requires a restart, so the API remains ahead of runtime
   camera management even though boot reconciliation now exists.
-- Streaming-robustness gaps identified by the 2026-07-17 audit (silent
-  keyframe-lag loss, detection loss during DB outages, mid-stream parameter
-  changes, missing fsync/orphan reconciliation, corrupt-frame session
-  teardown, watermark/eviction decoupling, missing RTSP timeouts, missing CV
-  decode degradation policy) are tracked as SLICES.md Phase 6 (S42–S52) and
-  will be struck from this list as those slices land.
+- The streaming-robustness gaps identified by the 2026-07-17 audit are
+  **closed**. SLICES.md Phase 6 (S42–S53) has landed in full: edge-triggered
+  health signals and per-camera keyframe broadcasters with a lag signal,
+  explicit RTSP connect/read timeouts, corrupt-access-unit tolerance,
+  mid-stream SPS/PPS rollover to a fresh recording, CV decode-failure
+  degradation, the bounded deferred-write queue, fsync-on-close for
+  filesystem segments, orphaned-object reconciliation, emergency eviction
+  under disk pressure, and HLS discontinuity handling. Each is recorded as
+  **Implemented** in the tables above.
+- Remaining forward work is no longer robustness repair but new capability:
+  H.265 and audio, the decode backend abstraction, motion gating v2 with
+  zones, the web NVR frontend with browser login, historical playback and
+  PTZ, and the packaging/compatibility work (healthcheck, CUDA image,
+  `camera-test`). These are carried by the post-Phase-6 slices — SLICES.md
+  Phases 7–9 — and each is registered as a deviation in the document that
+  owns it.

@@ -1,7 +1,7 @@
 # CV pipeline (detection scheduler)
 
 **Owns:** `falcon-cv/src/scheduler.rs`, `falcon-cv/src/decoder.rs`, `falcon-cv/src/deferred.rs`, `falcon-cv/src/error.rs`
-**Related:** [detection.md](detection.md), [face.md](face.md), [models.md](models.md), [../stream/keyframes.md](../stream/keyframes.md), [../core/event-bus.md](../core/event-bus.md), [../server/wiring.md](../server/wiring.md), [../configuration.md](../configuration.md), [../db/repositories.md](../db/repositories.md)
+**Related:** [detection.md](detection.md), [face.md](face.md), [models.md](models.md), [audio.md](audio.md), [../stream/keyframes.md](../stream/keyframes.md), [../core/event-bus.md](../core/event-bus.md), [../server/wiring.md](../server/wiring.md), [../configuration.md](../configuration.md), [../db/repositories.md](../db/repositories.md)
 
 ## Purpose
 
@@ -145,16 +145,103 @@ and recovers the component. `0` disables the signal; failures still count.
 `KeyframeDecoder` (`decoder.rs:15`): `async fn decode(&self, keyframe: &[u8])
 -> Result<DynamicImage, CvError>` plus `name()` for metrics.
 
-- **`OpenH264Decoder` (production).** Decodes H.264 Annex-B keyframe access
-  units to RGB in-process via the `openh264` crate, reporting failures as
-  `CvError::NalDecode`. `name()` = `"openh264"`. A fresh `openh264` decoder is
-  created per `decode` call so decoding is stateless and safe to share across
-  interleaved cameras (no decoder state leaks between cameras); the CPU-bound
-  decode runs on `spawn_blocking`. See D4 for the build/licensing trade-off.
-  H.265 remains out of scope until ingest carries it (architecture A2).
-- **`ConstantDecoder` (tests only).** Returns a fixed blank RGB image, default
-  640×480, `name()` = `"constant"`. Gated behind the `test`/`mocks` cfg so it
-  is compiled only for unit tests and never wired in production.
+The CV keyframe decode path is the **only** decoder in Falcon. The recording
+path is pure passthrough remux and never decodes
+([stream/recording.md](../stream/recording.md) D3), and HLS serves the same
+stored bytes ([stream/hls.md](../stream/hls.md)). Hardware acceleration
+therefore has exactly one consumer, and its entire benefit accrues here — see
+D6.
+
+#### Backend selection
+
+`decode.backend` selects the production decoder: `auto` (default), `nvdec`, or
+`cpu`. Selection happens **once at startup**, in the composition root
+([server/wiring.md](../server/wiring.md)), never per keyframe.
+
+| Value | Behaviour |
+|---|---|
+| `auto` | probe for a usable NVDEC device; on success use `NvdecDecoder`, otherwise fall back to the CPU backend and emit a `WARN` naming the probe failure reason |
+| `nvdec` | require NVDEC; a failed probe is a **startup abort**, not a fallback (the operator asked for it explicitly, T4 loud failures) |
+| `cpu` | use the CPU backend unconditionally; no probe is run |
+
+**The `auto` fallback is loud.** A single `WARN` line at startup names the
+selected backend, the rejected backend, and the concrete reason — no CUDA
+driver, no NVDEC-capable device, driver/runtime version mismatch, all decode
+sessions in use, or codec unsupported by this GPU generation. Silent
+degradation to CPU on a 50-camera deployment is a performance cliff that looks
+like an unexplained CPU regression; the operator must be told at boot and must
+be able to see it later from metrics alone (below).
+
+The probe is a real capability check, not a device-file existence check: it
+initializes a decoder context and tears it down. A device that exists but
+cannot allocate a decode session fails the probe and falls back.
+
+#### `NvdecDecoder` (production, GPU)
+
+Decodes Annex-B keyframe access units on the GPU and copies the surface back
+to host memory as RGB. `name()` = `"nvdec"`. Failures surface as
+`CvError::NalDecode`, identically to the CPU backend, so the decode-failure
+degradation path below is backend-agnostic.
+
+Pinned codec coverage, subject to GPU generation:
+
+| Codec | Bit depth | Covered |
+|---|---|---|
+| H.264 (AVC) | 8-bit | yes |
+| H.265 (HEVC) | 8-bit | yes |
+| H.265 (HEVC) | 10-bit (Main10) | yes, Pascal and newer |
+| H.264 | 10-bit | no — NVDEC does not decode High10 H.264; falls to the CPU backend |
+
+A codec the probed device cannot decode is treated the same as a failed probe
+for that camera's stream: the WARN names the codec and the decoder used
+instead. Decode concurrency is bounded by the GPU's NVDEC session limit;
+consumer cards cap decode sessions, so at high camera counts the scheduler's
+sampling throttle (`detection.interval`) is what keeps demand under that cap.
+
+#### `OpenH264Decoder` (production, CPU)
+
+Decodes H.264 Annex-B keyframe access units to RGB in-process via the
+`openh264` crate, reporting failures as `CvError::NalDecode`. `name()` =
+`"openh264"`. A fresh `openh264` decoder is created per `decode` call so
+decoding is stateless and safe to share across interleaved cameras (no decoder
+state leaks between cameras); the CPU-bound decode runs on `spawn_blocking`.
+See D4 for the build/licensing trade-off.
+
+**`openh264` is H.264-only.** CPU H.265 decode has no implementation pinned:
+see D7, which records it as an explicitly open question rather than a settled
+design.
+
+#### `ConstantDecoder` (tests only)
+
+Returns a fixed blank RGB image, default 640×480, `name()` = `"constant"`.
+Gated behind the `test`/`mocks` cfg so it is compiled only for unit tests and
+never wired in production.
+
+#### Observability of backend state
+
+Backend state is observable from metrics alone, without reading boot logs:
+
+- `falcon_cv_decode_backend_active{backend}` — gauge, `1` for the selected
+  backend and `0` for every other known backend value (`nvdec`, `openh264`),
+  set once at startup. An operator alerts on
+  `falcon_cv_decode_backend_active{backend="openh264"} == 1` where GPU decode
+  was expected.
+- `falcon_cv_decode_seconds{backend}` — histogram, per-keyframe decode wall
+  time, labelled by `KeyframeDecoder::name()`. The label is the backend name,
+  which is low cardinality (architecture A3).
+- Health component **`cv:decode`** — a process-wide `HealthSignal`
+  ([../core/event-bus.md](../core/event-bus.md)), degraded at startup when
+  `decode.backend = auto` probed NVDEC and fell back to CPU, with the probe
+  failure reason as the `detail`. It never recovers within a process, because
+  backend selection never re-runs; a restart after fixing the driver clears
+  it. This makes the fallback visible through `systemHealth`, the
+  `health/cv:decode` MQTT topic, and a `system_events` row — the same three
+  surfaces every other degradation uses.
+
+The existing per-camera decode-failure degradation (`cv:camera:{id}`,
+`detection.decode_failure_threshold`) is **unchanged** and orthogonal:
+`cv:decode` reports *which backend is running*, `cv:camera:{id}` reports *that
+one camera's keyframes will not decode*.
 
 ### Metrics
 
@@ -165,6 +252,8 @@ and recovers the component. `0` disables the signal; failures still count.
 | `falcon_cv_decode_failures_total` | counter | `camera` | every keyframe-decode failure (`note_decode_failure`; drives `cv:camera:{id}` degradation) |
 | `falcon_cv_deferred_dropped_total` | counter | `kind` ∈ {`detection`, `face_match`}, `reason` ∈ {`overflow`, `expired`} | deferred row dropped — data lost (`deferred.rs`) |
 | `falcon_cv_deferred_depth` | gauge | — | current deferred-write queue depth (`deferred.rs`) |
+| `falcon_cv_decode_backend_active` | gauge | `backend` ∈ {`nvdec`, `openh264`} | set once at startup: `1` for the selected backend, `0` for the others (`decoder.rs`) |
+| `falcon_cv_decode_seconds` | histogram | `backend` | per-keyframe decode wall time (`decoder.rs`) |
 | `falcon_cv_keyframe_total_seconds` | histogram | — | decode + detect + faces wall time (`scheduler.rs:168`) |
 | `falcon_cv_detect_seconds` | histogram | `detector` | object-detect inference only (`scheduler.rs:160`) |
 | `falcon_cv_detection_events_total` | counter | `label` | per emitted (post-debounce) event (`scheduler.rs:218`) |
@@ -227,6 +316,60 @@ Catalogued in [core/observability.md](../core/observability.md).
   results are already persisted by the time faces run; a face failure logs and
   moves on (`scheduler.rs:164`). Rejected: failing the keyframe (would count
   successful detections as errors).
+- **D6 — Hardware decode is a first-class backend: NVDEC primary, CPU
+  fallback, selected once at startup.** D4's closing "hardware decoders (out
+  of scope at this scale)" is **superseded** on two grounds it did not have.
+  First, H.265 is the common case on modern cameras, not an exotic one, and
+  `openh264` cannot decode it at all — so the codec question and the hardware
+  question are the same question. Second, the CV decode path is the *only*
+  decoder in the process (recording is passthrough remux, D3 of
+  [stream/recording.md](../stream/recording.md)), so a decode backend is a
+  single, well-bounded seam rather than a transcoding pipeline; this does not
+  reopen the transcoding rejection ([stream/recording.md](../stream/recording.md)
+  D6), which stands. The abstraction is deliberately thin: `KeyframeDecoder`
+  already exists, so a backend is one more impl plus a startup probe, and the
+  scheduler is untouched. The default is `auto` because the common deployment
+  has no GPU and must keep working; `nvdec` aborts on a failed probe because an
+  explicit request that silently does something else is exactly the failure T4
+  forbids. Rejected: per-keyframe backend selection (probes on the hot path,
+  and a backend that flaps is worse than one that is wrong loudly at boot);
+  making CPU the default and requiring opt-in GPU (leaves the majority of GPU
+  deployments accidentally on CPU); silent fallback with no signal (the
+  performance cliff this decision exists to make visible).
+- **D7 — OPEN QUESTION: CPU H.265 decode has no chosen implementation.** This
+  is unresolved and is recorded as unresolved rather than papered over.
+  `openh264` is H.264-only and there is no mature pure-Rust HEVC decoder, so a
+  CPU H.265 fallback almost certainly requires FFI to a C library. That
+  collides with T2 (minimal dependencies) and with the standing no-ffmpeg
+  rejections in [stream/ingest.md](../stream/ingest.md) D2,
+  [stream/recording.md](../stream/recording.md) D3, and D4 above. Note
+  precisely what those rejections rejected: an **ffmpeg subprocess** —
+  per-camera process supervision, pipe buffering, opaque failure modes, an
+  external binary in the image. An in-process FFI library is a materially
+  different tradeoff (failure domain stays inside `CvError`, no process
+  lifecycle) and must be argued on its own terms — build complexity, C attack
+  surface in a process that holds camera credentials, `unsafe` glue against the
+  workspace `unsafe_code = "forbid"`, and image weight — not by citing the
+  subprocess rejection as if it settled the matter. The three candidates:
+  1. **ffmpeg FFI** (`ffmpeg-next` or similar) — widest codec coverage, one
+     dependency covers every future codec; heaviest build and license surface
+     (LGPL/GPL configuration matters against AGPL-3.0 redistribution), largest
+     C attack surface.
+  2. **`libde265` FFI** — narrow, HEVC-only, far smaller than ffmpeg; less
+     maintained, and each future codec repeats the exercise.
+  3. **NVDEC-only for HEVC, no CPU fallback** — zero new dependencies; an
+     H.265 camera on a GPU-less host then gets *no* CV analysis, which must
+     degrade loudly (per-camera WARN plus `cv:camera:{id}` degradation) rather
+     than looking like a camera that simply never detects anything.
+
+  Whichever is chosen **must amend T2 in [philosophy.md](../philosophy.md)
+  openly, in the same PR**, adding it to the T2 case law with its rationale —
+  a new C dependency is exactly the kind of change the tenets exist to make
+  argued rather than incidental. Option 3 needs no amendment but needs the
+  degradation path specified. The decision is **deferred pending evaluation**
+  (build matrix, image size delta, licensing review); until it lands, the
+  design pinned here is the backend *interface* plus the NVDEC backend, and
+  H.265 on a CPU-only host is unsupported.
 
 ## Assumptions
 
@@ -242,7 +385,30 @@ Catalogued in [core/observability.md](../core/observability.md).
 - **A3** — Debounce and throttle state is process-local and resets on restart;
   a restart may re-emit an event inside a debounce window. Acceptable: events
   are notifications, not accounting.
+- **A4** — A host with an NVDEC-capable GPU has a working CUDA driver stack
+  visible to the server process (device nodes present, driver/runtime versions
+  compatible). Falcon probes and falls back; it does not install, diagnose, or
+  repair drivers ([operations/deployment.md](../operations/deployment.md)
+  owns passing the device through to the container).
+- **A5** — Backend selection is fixed for the process lifetime. A GPU that
+  becomes available (or fails) while the server runs does not change the
+  backend; the operator restarts. This keeps the hot path probe-free (D6).
 
 ## Current deviations
 
-None.
+- **V4 — No NVDEC backend.** `NvdecDecoder` does not exist; the only
+  production `KeyframeDecoder` impl is `OpenH264Decoder` (`decoder.rs`). All
+  keyframe decode is CPU today.
+- **V5 — No H.265 decode at all.** Neither backend decodes HEVC. An H.265
+  keyframe fails with `CvError::NalDecode` and, after
+  `detection.decode_failure_threshold` failures, degrades `cv:camera:{id}` —
+  which is at least loud, but the camera gets no CV analysis. Blocked on D7
+  for the CPU path; the GPU path is V4. Ingest must also carry H.265 access
+  units and IRAP keyframe detection before this path can be exercised
+  ([stream/ingest.md](../stream/ingest.md) D3, architecture A2).
+- **V6 — No backend selection, probe, or fallback WARN.** There is no
+  `decode.backend` config key, no startup NVDEC probe, no `auto`/`nvdec`/`cpu`
+  selection in the composition root, and no fallback warning.
+- **V7 — No decode-backend observability.** `falcon_cv_decode_backend_active`
+  and `falcon_cv_decode_seconds` are not emitted, and the `cv:decode` health
+  component does not exist.

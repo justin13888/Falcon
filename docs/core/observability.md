@@ -102,11 +102,18 @@ implementation names, `label` is a COCO class, `result` is the enum below.
 | `falcon_cv_decode_failures_total` | counter | `camera` | `falcon-cv/src/scheduler.rs` (`note_decode_failure` — consecutive failures degrade `cv:camera:{id}`, [cv/pipeline](../cv/pipeline.md)) |
 | `falcon_cv_deferred_dropped_total` | counter | `kind` ∈ {`detection`, `face_match`}, `reason` ∈ {`overflow`, `expired`} | `falcon-cv/src/deferred.rs` (deferred row dropped — data lost; degrades `cv:persistence`) |
 | `falcon_cv_deferred_depth` | gauge | — | `falcon-cv/src/deferred.rs` (queue depth, updated on every mutation) |
+| `falcon_cv_decode_backend_active` | gauge | `backend` ∈ {`nvdec`, `openh264`} | `falcon-cv/src/decoder.rs` (decode backend selection — set once at startup: `1` for the selected backend, `0` for every other known value, [cv/pipeline](../cv/pipeline.md) D6) |
+| `falcon_cv_decode_seconds` | histogram | `backend` | `falcon-cv/src/decoder.rs` (one keyframe decode call, [cv/pipeline](../cv/pipeline.md)) |
+| `falcon_cv_audio_classify_seconds` | histogram | `classifier` | `falcon-cv/src/audio.rs` (one `AudioClassifier::classify` call, [cv/audio](../cv/audio.md)) |
+| `falcon_cv_audio_events_total` | counter | `class` ∈ the four pinned classes | `falcon-cv/src/audio.rs` (per emitted post-debounce sound event, [cv/audio](../cv/audio.md)) |
+| `falcon_cv_audio_decode_failures_total` | counter | `camera` | `falcon-cv/src/audio.rs` (audio access unit failed to decode to PCM) |
+| `falcon_cv_audio_triggers_total` | counter | `camera` | `falcon-cv/src/audio.rs` (motion gate forced open by a sound event — audio-triggered recording activation) |
 | `falcon_hls_window_segments` | gauge | `camera` | `falcon-stream/src/hls.rs` (`bootstrap`, `ingest_event`) |
 | `falcon_event_bus_receivers` | gauge | — | `falcon-core/src/event_bus.rs` (`publish`, `subscribe`) |
 | `falcon_event_bus_lagged_events_total` | counter | — | `falcon-core/src/event_bus.rs` (`subscribe` stream, incremented by the `lost` count) |
 | `falcon_http_requests_total` | counter | `route` (axum `MatchedPath` template, `unmatched` fallback), `status` | `falcon-api/src/routes.rs` (`track_http_metrics`, main bind only) |
 | `falcon_http_request_seconds` | histogram | `route` | `falcon-api/src/routes.rs` (`track_http_metrics`) |
+| `falcon_auth_failures_total` | counter | `reason` ∈ {`malformed`, `missing_kid`, `unknown_kid`, `unsupported_key`, `bad_signature`, `expired`, `bad_audience`, `bad_issuer`, `missing_claim`, `jwks_unavailable`}, `transport` ∈ {`http`, `websocket`} | `falcon-api/src/auth.rs` (every rejected credential, [api/auth](../api/auth.md)) |
 | `falcon_db_pool_connections` | gauge | `state` ∈ {`idle`, `active`} | `falcon-db/src/pool.rs` (`sample_metrics`, driven by the `db-pool-metrics` task every 60 s) |
 
 Notes on `result` semantics for `falcon_storage_put_total`: `err` is used
@@ -169,4 +176,23 @@ Deeper GraphQL introspection belongs to tracing, not metrics.
 
 ## Current deviations
 
-None.
+- **V3 — A2 is not verified against the shipped initialization order.**
+  The design *requires* a tokio runtime under `init` when the OTLP batch
+  exporter is installed (A2 stands as written). Today's documented
+  initialization order calls `init` from the `serve` path **before** the
+  runtime exists, while `install_batch(TokioRuntime)` expects runtime
+  context — which is why OTLP export is carried as **Partial** in
+  [feature-inventory](../feature-inventory.md). Either `init` moves inside
+  the runtime or the exporter is installed lazily; until one of those lands
+  and an OTLP collector has actually received spans from a deployed
+  process, A2 is an unverified requirement rather than a satisfied one.
+  Deployment verification is outstanding.
+- **V4 — The `falcon_cv_decode_*`, `falcon_cv_audio_*`, and
+  `falcon_auth_failures_total` rows are catalogued but not emitted.** The
+  decode-backend rows depend on the decode backend abstraction
+  ([cv/pipeline](../cv/pipeline.md) V4/V6), the audio rows on the sound
+  event classification subsystem ([cv/audio](../cv/audio.md)), and the auth
+  row on instrumenting the credential rejection paths in
+  `falcon-api/src/auth.rs`. They are recorded here first because D4 makes
+  this table the gate: the emitting PR does not add a name, it satisfies
+  one already pinned.

@@ -33,7 +33,8 @@ external contract.
 
 ### Home Assistant discovery (`mqtt.ha_discovery`, default on)
 
-On **every** connect (so a restarted broker or HA regains them), the
+On **every** connect (so a restarted broker or HA regains them) **and on
+every runtime change to the camera set** (A3), the
 publisher emits retained discovery configs under
 `{mqtt.ha_discovery_prefix}` (default `homeassistant`), three entities per
 configured camera grouped under one HA device (`falcon_{camera_id}`), all
@@ -46,6 +47,17 @@ gated on the availability topic:
   detection's label is `person`, same `off_delay`.
 - `sensor` **Camera state** — reads the retained state topic via
   `value_template: {{ value_json.state }}`.
+- `binary_sensor` **Sound** (`device_class: sound`) — ON when an audio
+  classification crosses `audio.confidence_threshold`, same ON-edge +
+  `off_delay: 30` s contract as Motion (D3). Published to
+  `{prefix}/cameras/{camera_id}/sound/state` (`ON`, text, not retained),
+  sourced from `AudioEvent` ([../cv/audio.md](../cv/audio.md)); the
+  structured twin rides `{prefix}/cameras/{camera_id}/audio_event`
+  (`{id, at, camera_id, label, confidence}`, QoS 1, not retained).
+  **Both the discovery entry and the topics are emitted only when
+  `audio.enabled = true`** — the audio subsystem is disabled by default,
+  and a disabled subsystem must not leave a permanently-off entity in the
+  operator's HA device.
 
 **Live view does not ride MQTT** — MQTT discovery cannot carry a stream
 URL. The documented HA pairing is a generic camera per Falcon camera:
@@ -109,6 +121,30 @@ network-trusted, [../api/http.md](../api/http.md) A2.)
   verification runs against the compose stack's mosquitto
   ([../operations/deployment.md](../operations/deployment.md)).
 
+- **D5 — MQTT and GraphQL subscriptions are the only notification
+  transports Falcon will ever ship. Email, SMS, and mobile push are pinned
+  non-goals.** Falcon's job is to *emit events*, accurately and promptly,
+  over two transports: MQTT for automation consumers (D1) and GraphQL WS
+  subscriptions for interactive clients ([../api/graphql.md](../api/graphql.md)
+  D4/D5). Turning an event into a notification is a different job, and
+  Home Assistant and its peers already do it better — they own the user's
+  notification preferences, quiet hours, per-person presence, and device
+  registry, none of which Falcon has or should acquire. Shipping an SMTP
+  client would mean owning delivery retries, bounce and complaint
+  handling, and deliverability reputation; shipping mobile push would mean
+  owning FCM/APNs credentials, device-token registration and expiry, and a
+  first-party app to receive them ([ops-ui](ops-ui.md) D6 rules those
+  out). Both would drag in per-user notification state — recipients,
+  schedules, mute rules — into a product that deliberately has no user
+  table ([../api/auth.md](../api/auth.md)). That is textbook
+  adjacent-job growth, which [../philosophy.md](../philosophy.md) T1
+  forbids. Note this **closes as a boundary what
+  [../market-analysis.md](../market-analysis.md) currently scores as a
+  competitive gap**: the absence of email/SMS/push is not a missing
+  feature awaiting a slice, it is the shape of the product. Rejected:
+  built-in SMTP, an SMS gateway integration, native push, and — already,
+  per D1 — outbound webhooks.
+
 ## Assumptions
 
 - **A1** — The broker is operator-provided (mosquitto, EMQX, HA's add-on);
@@ -116,10 +152,28 @@ network-trusted, [../api/http.md](../api/http.md) A2.)
 - **A2** — Plain TCP to the broker on a trusted network segment, matching
   the reverse-proxy trust model; TLS-to-broker support is not implemented
   until someone needs an off-LAN broker.
-- **A3** — Camera entities in HA come from the config file's camera set at
-  boot; cameras added at runtime via GraphQL appear after a restart
-  (config is the identity source of truth, [wiring.md](wiring.md)).
+- **A3** — Discovery configs track the live camera set, not a boot-time
+  snapshot: they are re-emitted whenever a camera is added, updated, or
+  removed at runtime, not only on broker connect. A camera created through
+  GraphQL gets its HA device and three entities without a restart, and a
+  removed camera's configs are cleared — the camera lifecycle that starts
+  and tears down supervised task chains ([wiring.md](wiring.md)) is the
+  same signal that drives discovery.
 
 ## Current deviations
 
-None.
+- **V1 — No audio/sound publishing or discovery.** `map_event` handles no
+  `AudioEvent` variant, the `{prefix}/cameras/{camera_id}/sound/state` and
+  `.../audio_event` topics are never published, and the **Sound**
+  binary-sensor discovery entry is not emitted. Blocked on the audio
+  subsystem itself ([../cv/audio.md](../cv/audio.md)), which does not
+  exist; discharging this also means gating the discovery emission on
+  `audio.enabled`.
+- **V2 — Discovery is emitted only on broker connect.** The publisher
+  walks the camera set once per ConnAck and has no subscription to camera
+  lifecycle changes, so a camera added through GraphQL gets no HA device
+  or entities, and a removed camera's retained configs are never cleared —
+  either state persists until the process restarts and the next connect
+  re-walks the set. Blocked on the runtime camera lifecycle
+  ([wiring.md](wiring.md) V14): until adding a camera starts a supervised
+  chain, there is no runtime camera-set change for discovery to observe.

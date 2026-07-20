@@ -26,9 +26,32 @@ OIDC). Inside the process, each crate does one thing
 ([architecture](architecture.md) crate table) and components communicate
 through events wherever a consumer is optional (architecture D4).
 Falcon deliberately does **not** grow adjacent jobs — TLS termination,
-user databases, vendor cloud integrations, firmware management — that
-composable neighbors (reverse proxy, OIDC issuer, vendor tools) already
-do well.
+user databases, vendor cloud integrations, firmware management,
+notification delivery, host-level backup — that composable neighbors
+(reverse proxy, OIDC issuer, vendor tools, automation platforms, the
+operating system) already do well.
+
+Two of those boundaries are worth stating in full, because they are the
+ones most often proposed as features:
+
+- **Notification delivery belongs to the automation layer.** Falcon emits
+  events over MQTT and GraphQL subscriptions; Home Assistant and other
+  automation consumers turn them into email, push, and SMS. Those
+  consumers already own notification preferences, quiet hours, and device
+  registries — the state that makes delivery *useful*. Growing an SMTP
+  client would mean Falcon also owns delivery retries, bounce handling,
+  and per-user notification state, which is a second product wearing the
+  NVR's clothes. The accepted cost is that a deployment without an
+  automation platform gets events and not alerts
+  ([market-analysis](market-analysis.md)).
+- **Filesystem snapshots and volume backups belong to the operating
+  system.** An application that backs itself up is trusting the same
+  process, disk, and failure domain it is meant to survive; ZFS/Btrfs
+  snapshots, LVM, and volume-level backup tooling do not share that
+  domain. Falcon's contribution is what only Falcon can provide:
+  encrypted asynchronous replicas of segment objects
+  ([storage/redundancy](storage/redundancy.md)) and a documented restore
+  runbook ([operations/backup-restore](operations/backup-restore.md)).
 
 ### T2 — Minimal dependencies; every dependency earns its place
 
@@ -43,6 +66,22 @@ a codegen stack ([#1](https://github.com/justin13888/Falcon/issues/1)).
 Corollaries: `unsafe_code = "forbid"` workspace-wide (a dependency that
 demands unsafe glue is suspect), and no dependency is added for a single
 call site that std can serve.
+
+> **T2 is under active pressure and this is recorded, not hidden.**
+> H.265 is now a first-class codec, and there is **no mature pure-Rust
+> HEVC decoder**. A CPU H.265 decode fallback therefore likely requires
+> FFI to ffmpeg or libde265 — C code, build complexity, and `unsafe`
+> glue, which is precisely what this tenet's case law has so far
+> refused. [cv/pipeline](cv/pipeline.md) D7 records this as an
+> **explicitly open decision** with three candidates (ffmpeg FFI,
+> libde265 FFI, NVDEC-only HEVC with no CPU fallback) and does not
+> pre-decide among them. Neither does this document. The rule is the
+> commitment: **whichever way D7 resolves, T2 is amended openly in the
+> same PR** — if FFI is taken, this tenet states which crate, why the
+> domain qualified as hard, and what the `unsafe_code` exception is
+> scoped to; if the no-fallback option is taken, the tenet holds and the
+> capability gap is documented instead. What is not permitted is the
+> tenet quietly ceasing to describe the workspace.
 
 ### T3 — Right tool, pinned once
 
@@ -62,7 +101,17 @@ and commits. The standing choices:
 | GraphQL (async-graphql) | REST+OpenAPI | [api/graphql](api/graphql.md) |
 | `chrono` for time | `jiff` | [core/ids-and-time](core/ids-and-time.md) D5 |
 | `zeroize`-backed `SecretKey` | `secrecy` | [storage/encryption](storage/encryption.md) D8 |
-| LL-HLS (planned) for live latency | WebRTC, LL-DASH | [stream/hls](stream/hls.md) D1, D5 |
+| Plain HLS for live latency; LL-HLS planned and tracked, but explicitly not this design generation | WebRTC, LL-DASH | [stream/hls](stream/hls.md) D1, D5 |
+| NVDEC-primary decode backend with CPU fallback, for analysis only | CPU-only decode; any encoder | [cv/pipeline](cv/pipeline.md) D6 |
+
+**Hardware decode does not reopen the no-transcoding rule.** The decode
+backend abstraction (NVDEC primary, CPU fallback) is a standing tool
+choice, and it decodes keyframes *for analysis* — object detection, face
+recognition, and the luma motion gate. No decoded pixel is ever
+re-encoded, and no decoded output reaches storage or a player. The
+recording path remains pure remux ([stream/recording](stream/recording.md)
+D3, D6). Falcon has no encoder, in software or in hardware, and acquiring
+a decoder does not give it one.
 
 ### T4 — Opinionated defaults, loud failures; options only without a decisive winner
 

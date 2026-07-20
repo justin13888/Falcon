@@ -1,7 +1,7 @@
 # Configuration
 
 **Owns:** `falcon-core/src/config.rs`, `deploy/falcon.example.toml`
-**Related:** [architecture](architecture.md), [core/errors](core/errors.md), [storage/encryption](storage/encryption.md), [api/auth](api/auth.md), [server/wiring](server/wiring.md), [server/runtime](server/runtime.md)
+**Related:** [architecture](architecture.md), [core/errors](core/errors.md), [storage/encryption](storage/encryption.md), [api/auth](api/auth.md), [api/http](api/http.md), [server/wiring](server/wiring.md), [server/runtime](server/runtime.md), [cv/pipeline](cv/pipeline.md), [cv/audio](cv/audio.md), [stream/recording](stream/recording.md)
 
 ## Purpose
 
@@ -60,7 +60,8 @@ number of seconds, otherwise `"<n>ms"` (`falcon-core/src/config.rs:453-460`).
 Duration-typed keys: `storage.fallback_budget`, `storage.orphan_grace`,
 `storage.orphan_sweep_interval`, `ingest.connect_timeout`,
 `ingest.read_timeout`, `detection.interval`, `detection.event_debounce`,
-`detection.write_retry_max_age`, `auth.jwks_cache_ttl`, `auth.clock_skew`.
+`detection.write_retry_max_age`, `auth.jwks_cache_ttl`, `auth.clock_skew`,
+`audio.event_debounce`, `audio.trigger_cooldown`.
 
 ### `[server]` (`falcon-core/src/config.rs:88-111`)
 
@@ -71,6 +72,14 @@ Duration-typed keys: `storage.fallback_budget`, `storage.orphan_grace`,
 | `cors_allow_origins` | `[]` | valid URLs | CORS origins; empty = same-origin only |
 | `enable_playground` | `true` | — | expose GraphQL Playground at `/playground` |
 | `enable_ui` | `true` | — | expose the ops UI at `/ui` ([server/ops-ui](server/ops-ui.md)); disabled ⇒ routes not mounted (404) |
+| `trusted_proxies` | `[]` | valid CIDR strings | proxy addresses whose `X-Forwarded-For` is honored when resolving the client IP ([api/http](api/http.md)). IPv4 and IPv6; a bare address means `/32` or `/128`. An entry that fails to parse is a **startup** validation error, not a silently-dropped rule |
+
+The empty `trusted_proxies` default is deliberate: honoring
+`X-Forwarded-For` unconditionally lets any direct client forge its own
+address, so an empty list means the header is **never** honored and the
+peer address always wins. Trust is opt-in per deployment, listing exactly
+the proxies that actually front the process
+([operations/reverse-proxy](operations/reverse-proxy.md)).
 
 ### `[observability]` (`falcon-core/src/config.rs:115-141`)
 
@@ -150,6 +159,22 @@ how long a camera session can sit in an undetectable-failure state.
 timeout / zero tolerance), not a disable switch; validation rejects it at
 load with an error naming the keys.
 
+### `[decode]`
+
+Keyframe decode backend selection ([cv/pipeline](cv/pipeline.md) D6). Decode
+is for *analysis only* — detection, face recognition, and the luma motion
+gate; no decoded pixel is ever re-encoded.
+
+| Key | Default | Validation | Meaning |
+|---|---|---|---|
+| `backend` | `auto` | `auto` \| `nvdec` \| `cpu` | production `KeyframeDecoder` selection |
+
+`auto` probes for a usable NVDEC device once at startup: on success it uses
+the NVDEC backend, otherwise it falls back to the CPU backend and emits a
+`WARN` naming the concrete probe-failure reason. `nvdec` requires the probe
+to succeed; `cpu` runs no probe. Selection happens once at startup and never
+re-runs per keyframe.
+
 ### `[detection]` (`falcon-core/src/config.rs:289-321`)
 
 | Key | Default | Validation | Meaning |
@@ -176,6 +201,23 @@ load with an error naming the keys.
 | `match_threshold` | `0.55` | `[0.0, 1.0]` |
 | `detector_confidence` | `0.7` | `[0.0, 1.0]` |
 
+### `[audio]`
+
+Sound-event classification ([cv/audio](cv/audio.md)). The whole subsystem is
+**off by default** — with `enabled = false` nothing is demuxed, no model is
+loaded, and every other key in the section is inert.
+
+| Key | Default | Validation | Meaning |
+|---|---|---|---|
+| `enabled` | `false` | — | master switch for audio demux and classification |
+| `model_path` | `"models/yamnet.onnx"` | — | YAMNet ONNX path |
+| `model_sha256` | unset | — | lowercase-hex SHA-256, verified at startup |
+| `confidence_threshold` | `0.60` | `[0.0, 1.0]` | minimum mapped-class score to emit a sound event |
+| `event_debounce` | `30s` | — | per (camera, class) debounce |
+| `trigger_recording` | `true` | — | let a sound event open the motion gate; inert while `enabled = false` |
+| `trigger_classes` | `["sharp_sound", "alarm", "glass_break"]` | — | classes that may trigger recording |
+| `trigger_cooldown` | `30s` | — | how long a triggering event holds the motion gate open |
+
 ### `[auth]` (`falcon-core/src/config.rs:355-388`)
 
 | Key | Default | Meaning |
@@ -185,6 +227,7 @@ load with an error naming the keys.
 | `audience` | unset | expected `aud` claim |
 | `jwks_cache_ttl` | `600s` | JWKS document cache TTL |
 | `clock_skew` | `30s` | leeway for `iat`/`exp` validation |
+| `browser_client_id` | `"falcon-web"` | the public OIDC client id the first-party web frontend uses for its browser PKCE login flow ([api/auth](api/auth.md)); served to the frontend as static config, not a secret |
 
 **Rule: `enabled = true` requires `issuer` and `audience`.** Validation
 enforces this at load time with an error naming the missing keys — a
@@ -226,8 +269,21 @@ label, the embedded `id` is the UUID used in the database
 | `segment_duration_seconds` | required | `[1.0, 60.0]` | target segment length; rounded to keyframe boundaries |
 | `retention_days` | required | `[0, 3650]` | `0` = keep forever |
 | `motion_gating` | required | — | gate recording on motion; off = always record |
+| `motion_sensitivity` | `0.02` | f32, `(0.0, 1.0]` | fraction of a zone's pixels that must change before the zone fires ([stream/recording](stream/recording.md)) |
+| `motion_luma_threshold` | `12` | u8, `[1, 255]` | per-pixel luma delta (of 0..255) counted as changed; below it is sensor noise |
+| `motion_cooldown_seconds` | `10.0` | f64, `[0.0, 3600.0]` | how long motion must stay absent before the gate returns to idle |
+| `zones` | `[]` | array of tables | named polygon motion zones; empty = one implicit zone covering the whole frame at `motion_sensitivity` |
+| `zones[].name` | required | String, non-empty, unique within the camera | zone label used in logs and events |
+| `zones[].polygon` | required | array of `[f64; 2]`, ≥ 3 vertices, each coordinate in `[0.0, 1.0]` | normalized-coordinate polygon, resolution-independent |
+| `zones[].sensitivity` | inherits `motion_sensitivity` | f32, `(0.0, 1.0]` | per-zone override of the firing fraction |
 | `detection_enabled` | required | — | run object detection on this camera |
 | `face_enabled` | required | — | run face recognition on this camera |
+
+**Zone rasterization rule:** a polygon that rasterizes to an **empty mask**
+at the 320x180 analysis resolution is a **load error**, not a silently dead
+zone. A zone too small or too degenerate to ever contain a pixel would
+otherwise look configured and detect nothing — the same failure class as a
+camera "recording" a test card.
 
 Cross-field rules live in `validate_camera_config`
 (`falcon-core/src/config.rs`). Per-camera validation errors carry the
@@ -240,10 +296,10 @@ the env var named by `password_env`.
 
 Rejected schemes fail load with the pinned message
 `camera.url scheme must be rtsp or synthetic`. There is deliberately no
-`http`/`https` acceptance: no HTTP/MJPEG ingest exists, and accepting the
-scheme used to silently select the synthetic test-pattern ingest — a
-surveillance camera that "records" a test card is worse than a startup
-error.
+`http`/`https` acceptance: HTTP/MJPEG ingest is a pinned non-goal
+([stream/ingest](stream/ingest.md) D7), and accepting the scheme used to
+silently select the synthetic test-pattern ingest — a surveillance camera
+that "records" a test card is worse than a startup error.
 
 **`synthetic://` query parameters** (validated at load, in the
 `deny_unknown_fields` spirit — unknown or out-of-range parameters are load
@@ -288,4 +344,33 @@ parameters the cadence is one keyframe per target segment duration
 
 ## Current deviations
 
-None.
+- **V5 — Config keys documented above that the code does not yet read.**
+  The umbrella entry ("every key consumed or deleted") carrying the keys
+  this document specifies as target design ahead of the wiring that
+  consumes them. Each key is made live by the slice that owns the consuming
+  feature; strike a key from this list as its owning slice lands, and
+  delete the entry when the list is empty. The original itemization —
+  `cors_allow_origins`, `motion_gating`, `detection.interval`, the model
+  paths and hashes, the camera URL/credential/transport keys — was
+  discharged in full; the current list is the newly designed scope:
+  - `decode.backend` — no `DecodeConfig` section, no startup NVDEC probe,
+    and no `auto`/`nvdec`/`cpu` selection in the composition root
+    ([cv/pipeline](cv/pipeline.md) V4, V6).
+  - The whole `[audio]` section — `enabled`, `model_path`, `model_sha256`,
+    `confidence_threshold`, `event_debounce`, `trigger_recording`,
+    `trigger_classes`, `trigger_cooldown`. No `AudioConfig` struct exists,
+    no RTSP audio stream is SETUP, and no classifier consumes any of them
+    ([cv/audio](cv/audio.md), [stream/ingest](stream/ingest.md) V5).
+  - `server.trusted_proxies` — the key, the CIDR parsing and its startup
+    validation error, and the client-IP resolution that would consume it
+    do not exist; no `X-Forwarded-*` header is read at all
+    ([api/http](api/http.md) V4, [operations/reverse-proxy](operations/reverse-proxy.md) V2).
+  - `auth.browser_client_id` — no browser PKCE login flow and no static
+    frontend config endpoint serves it ([server/ops-ui](server/ops-ui.md),
+    [api/auth](api/auth.md)).
+  - `cameras.<label>.motion_sensitivity`, `motion_luma_threshold`,
+    `motion_cooldown_seconds`, and `zones` (with `zones[].name`,
+    `zones[].polygon`, `zones[].sensitivity`) — `CameraConfig` carries
+    none of these fields, the production gate is still the encoded-payload
+    stand-in, and no polygon rasterization or empty-mask load check exists
+    ([stream/recording](stream/recording.md) V6).

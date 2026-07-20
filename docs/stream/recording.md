@@ -1,7 +1,7 @@
 # Recorder, motion gating, and muxing
 
 **Owns:** `falcon-stream/src/recorder.rs`, `falcon-stream/src/motion.rs`, `falcon-stream/src/muxer.rs`
-**Related:** [ingest.md](ingest.md) (frame contract), [supervision.md](supervision.md) (drives `Recorder::run`), [hls.md](hls.md) (consumes segments), [../storage/interface.md](../storage/interface.md) (key scheme, `put`), [../db/repositories.md](../db/repositories.md) (`SegmentRepo`, `RecordingRepo`), [../core/event-bus.md](../core/event-bus.md) (`SegmentWritten`), [../server/wiring.md](../server/wiring.md)
+**Related:** [ingest.md](ingest.md) (frame contract), [supervision.md](supervision.md) (drives `Recorder::run`), [hls.md](hls.md) (consumes segments), [../storage/interface.md](../storage/interface.md) (key scheme, `put`), [../db/repositories.md](../db/repositories.md) (`SegmentRepo`, `RecordingRepo`), [../core/event-bus.md](../core/event-bus.md) (`SegmentWritten`), [keyframes.md](keyframes.md) + [../cv/pipeline.md](../cv/pipeline.md) (decoded keyframes the motion gate reuses), [../cv/audio.md](../cv/audio.md) (sound-event classification), [../configuration.md](../configuration.md) (`cameras.<label>.zones`, motion thresholds), [../server/wiring.md](../server/wiring.md)
 
 ## Purpose
 
@@ -27,9 +27,13 @@ recording row:
 3. **Frame loop** — a `tokio::select!` with `biased;` polling
    cancellation *first* so shutdown wins over a busy stream
    (`recorder.rs`). Per frame:
-   - non-video frames are ignored;
-   - **parameter rollover check** (keyframes only): in-band SPS/PPS are
-     extracted (`extract_inband_parameter_sets`,
+   - **audio frames** are appended to the segment's parallel audio buffer
+     and skip every step below — they are never gated, never counted as
+     recorded video frames, and never consulted for a cut ("Audio track");
+     frames of no recognized kind are ignored;
+   - **parameter rollover check** (video keyframes only): in-band SPS/PPS
+     — or VPS/SPS/PPS on H.265 — are extracted
+     (`extract_inband_parameter_sets`,
      [ingest.md](ingest.md)) and byte-compared against the current
      `StreamParameters` (`codec_config_eq`). A camera re-sending
      *identical* sets on every IDR never triggers; a *changed*
@@ -123,22 +127,152 @@ Metrics catalog entries: `falcon_recorder_frames_skipped_total`,
 ### Motion gating
 
 `MotionGate` (`falcon-stream/src/motion.rs:23-29`): `decide(&MediaFrame) ->
-MotionDecision::{Record, Skip}` plus a stable `name()`. Implementations:
+MotionDecision::{Record, Skip}` plus a stable `name()`. The trait shape is
+unchanged. Implementations:
 
 - `AlwaysRecord` (`motion.rs:32-43`) — the neutral gate, `name =
-  "always_record"`.
+  "always_record"`. Selected by `cameras.<label>.motion_gating = false`.
+  Continuous recording is a legitimate production configuration, not a
+  degraded mode.
+- `LumaDeltaGate` — **the production gate**, `name = "luma_delta"`.
+  Selected by `cameras.<label>.motion_gating = true`. Pinned below.
 - `PayloadDeltaGate::new(delta_bytes)` (`motion.rs:54-84`) — records a
   frame iff `|len − prev_len| >= delta_bytes`; `name = "payload_delta"`.
-  Explicitly a stand-in (`motion.rs:47-53`): it approximates "something
-  changed" only because keyframes/inter-frames differ in size.
+  **Retired to a dev/test stand-in.** It approximates "something changed"
+  only because keyframes and inter-frames differ in size, which is a
+  property of the encoder, not of the scene: a static view of a parking
+  lot and a view of a busy street produce the same verdict. It survives
+  only for tests and benchmarks that need a deterministic, decode-free
+  gate, and it is **never wired into production**. Selecting it requires
+  an explicit `synthetic://` camera or a test harness — no TOML value
+  reaches it.
 
-**Target for now:** the config key `cameras.*.motion_gating`
-(`falcon-core/src/config.rs:414-415`) must select the gate in wiring —
-`true` → `PayloadDeltaGate`, `false` → `AlwaysRecord`
-(`falcon-server/src/wiring.rs` `select_motion_gate`). The *real* gate
-(SSIM or luma delta on downscaled decoded
-keyframes) is future work beyond this design generation, explicitly not
-pinned here.
+#### `LumaDeltaGate` — downscaled luma delta with SSIM refinement
+
+The gate runs on **decoded keyframes**, and specifically on the keyframes
+the CV pipeline already decodes ([../cv/pipeline.md](../cv/pipeline.md),
+[keyframes.md](keyframes.md)): the gate subscribes to the same keyframe
+tee and reads the decoder's `DynamicImage` output rather than invoking
+`KeyframeDecoder` itself. **No additional decode cost is incurred** — this
+is the whole reason the design decodes keyframes rather than every frame,
+and it is why the gate's decision granularity is one keyframe, not one
+frame (D8). Between keyframes the gate holds its last verdict; because the
+recorder cuts on keyframe boundaries (D4), a verdict change always lands
+on a segment boundary and never splits a segment.
+
+Pipeline per decoded keyframe:
+
+1. **Downscale to luma.** Convert to 8-bit luma and box-filter down to a
+   fixed **320 × 180** working buffer (16:9; non-16:9 sources are scaled
+   to fit and letterboxed with pixels marked out-of-frame and excluded
+   from all counts). 320 × 180 = 57 600 samples is small enough that the
+   whole comparison is sub-millisecond and large enough that a person at
+   20 m still spans several pixels. The buffer size is fixed, not derived
+   from source resolution, so a 4 K camera and a 720p camera share one
+   threshold scale.
+2. **Per-pixel delta.** Against the previously *retained* working buffer,
+   count pixels whose absolute luma difference is
+   `>= motion_luma_threshold` (default **12** of 0..255 — above sensor
+   noise and gentle auto-exposure drift, below any real subject).
+3. **Zone masking.** A pixel contributes only if it lies inside at least
+   one zone mask (below). Pixels outside every zone are ignored entirely —
+   they are not counted as changed and not counted in the denominator.
+4. **Trigger test.** Per zone, `changed_fraction = changed_pixels_in_zone
+   / masked_pixels_in_zone`. A zone fires when `changed_fraction >=` that
+   zone's sensitivity (default **0.02**, i.e. 2 % of the zone's pixels).
+   The frame is a motion candidate if **any** zone fires.
+5. **SSIM refinement.** A raw luma delta fires on global illumination
+   steps — a light switching on, a cloud, an IR-cut filter flip — which
+   are exactly the false positives that fill a disk. Candidates are
+   confirmed by computing SSIM over **8 × 8 windows restricted to the
+   firing zones**; the candidate is confirmed only if
+   `mean_ssim < 0.90`. A uniform brightness shift preserves local
+   structure and scores near 1.0, so it is rejected; a person entering the
+   frame destroys local structure and scores far below. SSIM is computed
+   only on candidates, so the steady-state cost is step 2 alone.
+6. **Retain.** The working buffer is retained as the new baseline **on
+   every keyframe**, confirmed or not, so slow scene evolution (sun angle,
+   parked cars) is absorbed rather than accumulating into a spurious
+   trigger.
+
+**Cooldown and hysteresis.** Recording must not flap on and off across a
+subject who pauses. The gate is a two-state machine:
+
+- `Idle → Active` on a **confirmed** trigger. The transition is
+  retroactive to the current keyframe, so the segment containing the
+  triggering keyframe is recorded whole.
+- `Active → Idle` only after `motion_cooldown_seconds` (default **10.0**)
+  of *media time* — PTS delta, matching D2, never wall clock — has passed
+  with no confirmed trigger. Every confirmed trigger restarts the
+  cooldown.
+- While `Active`, the confirm threshold is halved (`0.5 ×` each zone's
+  sensitivity, and SSIM confirm at `< 0.95`), so sustained but weak motion
+  holds recording open. This asymmetry — hard to arm, easy to stay
+  armed — is the hysteresis.
+
+`MotionDecision::Record` is returned for every frame while `Active`,
+including inter-frames the gate never examined; `Skip` for every frame
+while `Idle`. Metric: `falcon_motion_state_transitions_total{camera,to}`,
+and `falcon_motion_changed_fraction{camera,zone}` as a gauge.
+
+#### Per-camera polygon zones
+
+A camera's motion zones are a **named list of polygons in normalized
+frame coordinates**, each with its own sensitivity. Coordinates are
+`[0.0, 1.0]` on both axes, origin top-left, so a zone is independent of
+the camera's resolution and survives a resolution change or a parameter
+rollover without editing.
+
+```toml
+[cameras.driveway]
+# … id, name, url, …
+motion_gating = true
+motion_sensitivity = 0.02          # camera default, used by unzoned frames
+motion_luma_threshold = 12
+motion_cooldown_seconds = 10.0
+
+[[cameras.driveway.zones]]
+name = "driveway"
+polygon = [[0.05, 0.55], [0.95, 0.55], [0.95, 0.98], [0.05, 0.98]]
+sensitivity = 0.015
+
+[[cameras.driveway.zones]]
+name = "front-door"
+polygon = [[0.40, 0.20], [0.62, 0.20], [0.62, 0.70], [0.40, 0.70]]
+sensitivity = 0.04                 # smaller region, less tolerant of noise
+```
+
+- **Semantics.** A pixel is evaluated iff it falls inside at least one
+  zone. Pixels outside **every** zone are ignored — that is the point of
+  zones: the sidewalk, the neighbour's window, and the tree that moves in
+  wind are excluded, not merely down-weighted. Overlapping zones are
+  legal; a pixel in two zones contributes to both zones' fractions
+  independently, and either firing is sufficient.
+- **Empty list = whole frame.** `zones` absent or `[]` means one implicit
+  zone covering the entire frame at `motion_sensitivity`. This is the
+  default and requires no configuration; zones are opt-in refinement.
+- **Rasterized once at config load, never per frame.** Each polygon is
+  rasterized to a 320 × 180 bitmask (even-odd fill) at config load, and
+  the per-zone masked-pixel count is precomputed as the fraction
+  denominator. The per-keyframe hot path does a bitmask test and an
+  integer increment — no point-in-polygon test ever runs per pixel per
+  frame. Masks are immutable for the process lifetime of a config
+  generation; a config reload rebuilds them.
+- **Validation** (at load, in the `deny_unknown_fields` spirit): `name`
+  non-empty and unique within the camera; `polygon` at least 3 vertices,
+  every coordinate in `[0.0, 1.0]`; `sensitivity` in `(0.0, 1.0]`. A
+  polygon whose rasterized mask is empty — degenerate or sub-pixel — is a
+  load error, not a silently dead zone, because a zone that can never fire
+  means a camera that never records.
+- **Zones are config-managed in v1.** They live in `falcon.toml` and
+  change with a restart. Interactive zone editing — drawing polygons over
+  a live frame and mutating them through GraphQL — arrives with the web
+  frontend, not before; the normalized-coordinate model is chosen so that
+  the eventual editor writes the same values a human hand-edits today.
+
+Wiring (`falcon-server/src/wiring.rs` `select_motion_gate`) maps
+`cameras.<label>.motion_gating`: `true` → `LumaDeltaGate` built from the
+camera's zone masks and thresholds, `false` → `AlwaysRecord`.
 
 ### fMP4 muxing — `SegmentMuxer` and `Mp4SegmentMuxer`
 
@@ -149,13 +283,39 @@ uploads.
 
 `Mp4SegmentMuxer` is the production implementation, producing valid
 ISO-BMFF from the Annex-B access units — **no transcoding, no external
-process** (D3):
+process** (D3). Every codec listed below is **remuxed, never converted**:
+the elementary stream bytes that leave the muxer are the bytes the camera
+produced. See D6 — that is a permanent property of this component, and
+nothing in the H.265 or audio design below relaxes it.
 
-- **Init segment** = `ftyp` + `moov`. The `moov` carries one video
-  `trak` whose `avc1` sample entry embeds an `avcC`
-  (AVCDecoderConfigurationRecord) built from `StreamParameters.sps`/`pps`
-  (start codes stripped); track width/height from the SPS. `mvex`/`trex`
-  declares the track fragmented. Timescale is **90000** ticks/s.
+- **Init segment** = `ftyp` + `moov`. The `moov` carries a video `trak`
+  and, when the camera supplies audio, a second audio `trak` (see "Audio
+  track" below). `mvex`/`trex` declares each track fragmented. Timescale
+  for the video track is **90000** ticks/s.
+  - **H.264 video track**: an `avc1` sample entry embedding an `avcC`
+    (AVCDecoderConfigurationRecord) built from
+    `StreamParameters.sps`/`pps` (start codes stripped); track
+    width/height from the SPS.
+  - **H.265 video track**: an `hvc1` sample entry embedding an `hvcC`
+    (HEVCDecoderConfigurationRecord, ISO/IEC 14496-15 §8.3.3.1) built
+    from `StreamParameters.vps`/`sps`/`pps` (start codes stripped); track
+    width/height from the SPS's `pic_width_in_luma_samples` /
+    `pic_height_in_luma_samples` less any conformance-window offsets.
+    The `hvcC` header fields — `general_profile_space`,
+    `general_tier_flag`, `general_profile_idc`,
+    `general_profile_compatibility_flags`,
+    `general_constraint_indicator_flags`, `general_level_idc`,
+    `chroma_format_idc`, `bit_depth_luma_minus8`,
+    `bit_depth_chroma_minus8` — are read from the SPS's
+    `profile_tier_level` structure, not guessed.
+    `lengthSizeMinusOne = 3` (4-byte NAL lengths, matching the H.264
+    path). The three parameter sets are emitted as **three arrays** in
+    `numOfArrays` order VPS (32), SPS (33), PPS (34), each with
+    `array_completeness = 1` since `hvc1` (not `hev1`) promises no
+    in-band parameter sets. Selection is deliberate: `hvc1` is what
+    Safari and hls.js require for fMP4 HLS.
+  - The sample-entry choice follows `StreamParameters.video_codec`;
+    `codec_info_from_init` in [hls.md](hls.md) reads it back out.
 - **Media segment** = optional `styp` + `moof` + `mdat`.
   - `mfhd.sequence_number` = recorder segment `sequence + 1` (mfhd is
     1-based; the recorder's sequence starts at 0). The `SegmentMuxer` trait
@@ -169,10 +329,55 @@ process** (D3):
   - `trun` per-sample: duration from successive DTS deltas (last sample
     reuses the previous delta), size, composition offset `pts − dts`,
     and sample flags marking keyframes as sync samples.
-  - `mdat`: each access unit repackaged **Annex-B → AVCC** — every
-    `0x00000001`-prefixed NAL becomes a 4-byte big-endian
-    length-prefixed NAL.
+  - `mdat`: each access unit repackaged **Annex-B → length-prefixed** —
+    every `0x00000001`-prefixed NAL becomes a 4-byte big-endian
+    length-prefixed NAL. This conversion is **codec-independent**: it
+    walks start codes and rewrites prefixes without interpreting NAL
+    payloads, so the identical routine serves H.264 (AVCC) and H.265
+    (HVCC). Only the *filtering* differs — on the H.265 path the
+    parameter-set NALs (types 32/33/34) and AUD (35) are dropped from
+    `mdat` because `hvc1` places them in the `hvcC` instead, mirroring how
+    the H.264 path drops SPS/PPS/AUD. No bit of the slice data is
+    touched on either codec.
 - `content_type()` = `"video/mp4"`, `name()` = `"fmp4"`.
+
+### Audio track
+
+When the camera supplies audio ([ingest.md](ingest.md) "Audio demux"), the
+init segment carries a **second `trak`** and each media segment carries a
+second `traf` in the same `moof`. Audio is **passthrough only** — the same
+prohibition D6 places on video applies unchanged to audio; Falcon never
+transcodes AAC to Opus, never re-samples, and never mixes.
+
+- **Sample entries.** `mp4a` with an `esds` (ObjectTypeIndication `0x40`,
+  AudioSpecificConfig copied verbatim from the SDP fmtp `config`) for
+  `AudioCodec::Aac`; `Opus` with a `dOps` box for `AudioCodec::Opus`;
+  `ulaw` / `alaw` for `AudioCodec::Pcm` (G.711 payload types 0 and 8).
+- **Timescale** is the audio stream's own sample rate — 48000 for Opus,
+  the AAC stream's rate for `mp4a`, 8000 for G.711 — **not** 90000. The
+  two tracks legitimately run on different timescales; `tfdt` values are
+  each expressed in their own track's units, both derived from the same
+  ingest PTS origin, so they stay aligned without a shared clock.
+- **Segment boundaries are cut by video, always.** The cut policy above is
+  unchanged: `SegmentBuffer` decides cuts on **video keyframes and video
+  PTS only**, and audio frames never influence `elapsed`, never trigger a
+  cut, and never satisfy the keyframe condition. Audio frames accumulate
+  in a parallel buffer and, at the cut, whichever audio frames fall in the
+  emitted segment's PTS span are carried in that segment's audio `traf`.
+  An audio frame straddling the boundary belongs to the segment
+  containing its `pts`. The consequence is accepted: audio track
+  boundaries are not sample-exact against video track boundaries, so a
+  segment's audio may lead or lag its video by up to one audio frame
+  (~21 ms for 1024-sample AAC at 48 kHz, ~20 ms for Opus). Players
+  resynchronize from `tfdt`; this is well inside lip-sync tolerance
+  (D9).
+- **A camera with no audio produces exactly today's output** — one video
+  `trak`, one `traf`, byte-identical to the audio-free format. The audio
+  track is not synthesized, not silent-padded, and not declared empty.
+- Audio *content* analysis — sound-event classification for alarms,
+  glass-break, and speech — is not the recorder's business. It consumes
+  the same audio frames on a separate tee and lives in
+  [audio events](../cv/audio.md).
 
 `ConcatSegmentMuxer` is demoted to a **test fixture**: init = VPS+SPS+PPS
 concatenated, media = payload concatenation. It declares an honest content
@@ -228,6 +433,52 @@ type (`application/octet-stream`) and is never wired into production.
   Rejected: transcode-to-proxy-stream pipelines (Frigate-style ffmpeg
   fan-out) and GPU-accelerated re-encode.
 
+  > **D6 is not reopened by anything in this document.** H.265 support is
+  > `hvcC` construction plus a start-code-to-length-prefix rewrite — byte
+  > shuffling over an unmodified elementary stream, exactly as D3
+  > describes for H.264. Audio support is `mp4a`/`Opus`/`ulaw` sample
+  > entries over unmodified coded audio frames. `LumaDeltaGate` *decodes*
+  > keyframes, and CV decodes keyframes, but decoding for analysis is not
+  > transcoding: no decoded pixel is ever re-encoded, and no decoded
+  > output reaches storage or a player. Falcon has no encoder, in software
+  > or in hardware, and will not acquire one.
+
+- **D8 — The motion gate rides the CV keyframe decode; it never decodes
+  its own.** `LumaDeltaGate` consumes the `DynamicImage` the CV pipeline
+  already produced from the keyframe tee, which makes motion gating
+  effectively free where CV is enabled and bounds its cost at one
+  downscale + one 57 600-sample diff where CV is not. The consequence is
+  accepted deliberately: motion decisions have **keyframe granularity**,
+  not frame granularity. That is not a limitation in practice — the
+  recorder cuts on keyframes anyway (D4), so a finer verdict could not
+  produce a finer segment. Rejected: decoding every frame (orders of
+  magnitude more CPU for a decision that cannot be acted on at that
+  resolution); motion vectors extracted from the compressed bitstream
+  (encoder-specific, absent or unreliable on many cameras, and a
+  bitstream parser far more fragile than a luma diff); and per-camera
+  background-subtraction models (MOG2-style — more tuning surface, worse
+  behavior on the IR-cut transitions this gate must survive).
+- **D9 — Video keyframes remain the sole cut authority; audio is
+  carried, not consulted.** Segment boundaries are decided by video PTS
+  and video keyframes only. Letting audio influence cuts would mean either
+  cutting on audio-frame boundaries (breaking `INDEPENDENT-SEGMENTS` and
+  D4) or seeking a common boundary (which does not generally exist, since
+  audio and video frame rates are unrelated). The accepted cost is
+  sub-frame audio/video boundary skew per segment, resolved by players
+  from `tfdt`. Rejected: resampling audio to align frame boundaries with
+  video (transcoding, forbidden by D6) and a separate audio-only segment
+  timeline (a second playlist, a second retention policy, and a
+  synchronization problem moved rather than solved).
+- **D10 — `hvc1`, not `hev1`, and parameter sets only in `hvcC`.** The
+  H.265 sample entry is `hvc1` with `array_completeness = 1` and VPS/SPS/PPS
+  stripped from `mdat`. `hev1` (in-band parameter sets permitted) is
+  broadly rejected by Safari for fMP4 HLS, and Falcon's recording model
+  already guarantees a stable configuration per recording — a *changed*
+  configuration rolls the recording (D7) rather than appearing in-band —
+  so the stricter box is the honest one. Rejected: `hev1` with in-band
+  sets (worse client support, and it would let a silent mid-stream
+  parameter change produce a segment that disagrees with its own init).
+
 ## Assumptions
 
 - **A1** — Ingest PTS is monotone within one `run`
@@ -239,9 +490,49 @@ type (`application/octet-stream`) and is never wired into production.
 - **A3** — Segment batches are small enough (~2 s of video) to buffer
   wholly in memory before muxing (`SegmentBuffer` pre-allocates 120
   frames, `recorder.rs:295`).
-- **A4** — Audio is out of scope for the recorder: non-video frames are
-  dropped (`recorder.rs:140`), even though `MediaFrame` can carry audio.
+- **A4** — **Audio is in scope for the recorder.** (This assumption
+  previously stated the opposite — that non-video frames are dropped —
+  and is reversed here; the drop at `recorder.rs:140` is now a deviation,
+  V7, not a design property.) A camera's audio is recorded alongside its
+  video as a second fMP4 track, passthrough only, and audio frames arrive
+  on the same `FrameStream` as video ([ingest.md](ingest.md) A6). The
+  recorder assumes audio is optional and possibly absent for the whole
+  lifetime of a camera, and that its presence changes nothing about
+  segment timing (D9).
+- **A5** — Audio frames arrive interleaved with video on one
+  `FrameStream`, and an audio frame's `pts` shares the video stream's
+  origin, so "the audio frames belonging to this segment" is decidable by
+  PTS comparison alone without a second clock or a correlation step.
+- **A6** — A decoded keyframe is available to the motion gate whenever
+  `motion_gating = true`, at a rate at least equal to the recorder's
+  keyframe rate. If CV sampling
+  ([../cv/pipeline.md](../cv/pipeline.md) `sample_interval`) drops
+  keyframes the gate would otherwise have seen, the gate still receives
+  every keyframe: the gate taps the keyframe tee, not the CV scheduler's
+  post-sampling output, and only reuses the decode when the scheduler
+  performed one.
 
 ## Current deviations
 
-None.
+- **V4** — H.265 remux is not implemented. `Mp4SegmentMuxer` builds
+  `avc1`/`avcC` unconditionally and has no `hvc1`/`hvcC` path; the
+  Annex-B→length-prefix conversion is not generalized to drop H.265
+  parameter-set NAL types. An H.265 stream cannot reach the muxer today
+  anyway ([ingest.md](ingest.md) V4), so the two are one slice's worth of
+  work in sequence. Tracked upstream as
+  [#3](https://github.com/justin13888/Falcon/issues/3).
+- **V5** — `LumaDeltaGate` does not exist. `motion_gating = true` selects
+  `PayloadDeltaGate`, which this document now designates a dev/test
+  stand-in; production motion gating is therefore payload-size
+  heuristics, not scene analysis. Until the gate lands, `motion_gating =
+  false` (continuous recording) is the honest production setting.
+- **V6** — Motion zones do not exist. `CameraConfig` has no `zones`,
+  `motion_sensitivity`, `motion_luma_threshold`, or
+  `motion_cooldown_seconds` field; no polygon rasterization, no mask, and
+  no per-zone thresholds are implemented, and the whole frame is
+  unconditionally the evaluated region.
+- **V7** — The audio track is not muxed. The frame loop drops every
+  non-video frame (`recorder.rs:140`) and `Mp4SegmentMuxer` emits exactly
+  one `trak`; there is no audio buffer, no second `traf`, and no
+  `mp4a`/`Opus`/`ulaw` sample entry. No audio frame is produced by any
+  ingest today either ([ingest.md](ingest.md) V5).

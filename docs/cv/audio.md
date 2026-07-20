@@ -1,0 +1,401 @@
+# Sound event classification
+
+**Owns:** `falcon-cv/src/audio.rs`, `falcon-cv/src/ort_yamnet.rs`, `falcon-cv/src/pcm.rs`
+**Related:** [pipeline.md](pipeline.md), [detection.md](detection.md), [models.md](models.md), [face.md](face.md), [../stream/ingest.md](../stream/ingest.md), [../stream/recording.md](../stream/recording.md), [../core/event-bus.md](../core/event-bus.md), [../db/schema.md](../db/schema.md), [../server/wiring.md](../server/wiring.md), [../configuration.md](../configuration.md)
+
+## Purpose
+
+Cameras that carry a microphone hear things the sensor cannot see: a window
+breaking behind a wall, a smoke alarm, a siren, a raised voice in a room whose
+pixels are not moving. This component classifies sound events from camera audio
+into a small taxonomy, emits them as database rows plus event-bus events
+alongside visual detections, and — critically — can force the recorder's motion
+gate open so a sound that matters starts recording even when the frame is
+visually static. It is optional, off by default, and structurally isolated from
+the recording path.
+
+## Design
+
+### Class taxonomy
+
+Falcon's own vocabulary is deliberately tiny — four classes, pinned, stable as
+an API contract (they appear in event rows and GraphQL filters):
+
+| Class | Meaning |
+|---|---|
+| `sharp_sound` | impulsive high-energy transient — bang, impact, gunshot-like |
+| `alarm` | alarm, siren, smoke detector, car alarm |
+| `glass_break` | breaking glass, shatter |
+| `speech` | human speech present (presence only — no transcription, no speaker ID) |
+
+`speech` is presence detection only. Falcon does not transcribe audio and does
+not identify speakers; see D6.
+
+### Types
+
+- **`AudioClass`** (`audio.rs`): the four-variant enum above. `as_str()` yields
+  the snake_case names, which are what persist and what publish.
+- **`SoundEvent`** (`audio.rs`): `class: AudioClass`, `confidence: f32`,
+  `offset: Duration` — the offset of the classified window's start within the
+  analyzed buffer. Mirrors the shape of `Detection`
+  ([detection.md](detection.md)).
+
+### The `AudioClassifier` trait (`audio.rs`)
+
+Mirrors `ObjectDetector` ([detection.md](detection.md)) and `FaceDetector`
+([face.md](face.md)) exactly in shape, so the same mock/stub/ORT layering
+applies:
+
+| Method | Contract |
+|---|---|
+| `async classify(&self, pcm: &[f32]) -> Result<Vec<SoundEvent>, CvError>` | inference over one mono 16 kHz f32 PCM buffer; results already filtered by the impl's own confidence threshold |
+| `classes(&self) -> &[AudioClass]` | stable list of every class the impl can emit |
+| `name(&self) -> &'static str` | stable metrics label (`falcon_cv_audio_classify_seconds{classifier=…}`) |
+
+A `MockAudioClassifier` is generated under the `mocks` feature, matching the
+other traits in this crate.
+
+### Audio framing (pinned)
+
+The classifier's input contract is fixed; every stage below exists to satisfy
+it.
+
+| Parameter | Value |
+|---|---|
+| Sample rate | **16 000 Hz** (YAMNet's required rate) |
+| Channels | **1** (mono) |
+| Sample format | `f32`, normalized to `[-1.0, 1.0]` |
+| Window length | **0.96 s** = 15 360 samples |
+| Hop | **0.48 s** = 7 680 samples (50 % overlap) |
+| Analysis buffer | **4.8 s** = 76 800 samples, i.e. 9 windows per inference call |
+
+Windows overlap by 50 % so a short transient straddling a window boundary is
+fully contained in at least one window — a glass break is ~200 ms and would
+otherwise be split. `classify` scores every window in the buffer and returns
+one `SoundEvent` per (class, window) pair that clears the threshold; the
+scheduler-side debounce below collapses the resulting bursts.
+
+### PCM extraction (`pcm.rs`)
+
+Ingest delivers **encoded** audio access units over RTSP alongside video —
+AAC-LC in practice, Opus on some newer cameras
+([stream/ingest.md](../stream/ingest.md)). Getting to PCM is therefore a
+**decode**, and it is the second decoder in the process after the keyframe
+decoder ([pipeline.md](pipeline.md)).
+
+Pipeline, in order:
+
+1. **Decode** AAC-LC / Opus access units to interleaved PCM.
+2. **Downmix** to mono by unweighted channel average (`sum / channels`). Camera
+   audio is near-universally mono already; stereo cameras are typically a
+   single capsule duplicated, so an average is correct and cheap.
+3. **Resample** to 16 kHz. Cameras commonly deliver 8 kHz, 16 kHz, or 48 kHz;
+   only 16 kHz passes through untouched. Resampling uses a windowed-sinc
+   (`rubato`, pure Rust) — nearest-sample decimation aliases badly and alarms
+   are narrowband tones, exactly the signal aliasing destroys.
+4. **Normalize** integer samples to `f32` in `[-1.0, 1.0]` by dividing by the
+   format's full scale. No AGC, no dynamic range compression: YAMNet was
+   trained on unprocessed AudioSet audio, and gain-riding would flatten the
+   loudness cue that distinguishes an impulsive `sharp_sound` from ambient
+   noise.
+5. **Accumulate** into the 4.8 s analysis buffer; a full buffer triggers one
+   `classify` call. A camera whose audio stalls mid-buffer never classifies a
+   partial buffer — it simply produces no events until audio resumes.
+
+**Dependency-minimalism tension (T2), stated plainly.** The decode in step 1
+needs a codec implementation Falcon does not have. `symphonia` decodes AAC-LC
+in pure Rust with no C linkage and is the intended choice — it keeps
+`unsafe_code = "forbid"` intact and adds no build-system surface, so it is a
+clean T2 case (a genuinely hard domain, per T3/D1). **Opus is the gap:**
+`symphonia`'s Opus support is not production-grade, and the mature options are
+FFI (`audiopus` / `libopus`). This is the same class of tension as
+[pipeline.md](pipeline.md) D7 and gets the same treatment: ship AAC-LC via
+`symphonia` first; if Opus support is needed, argue the FFI dependency on its
+own merits and amend T2 in [philosophy.md](../philosophy.md) in the same PR.
+A camera whose audio codec is unsupported logs one WARN at stream start and has
+audio analysis disabled for that camera — it never fails the camera, and it
+never touches recording (D3).
+
+### `OrtYamnetClassifier` — the production implementation
+
+Constructed via `OrtYamnetClassifier::load(&ModelHandle, YamnetConfig)`, taking
+a `&ModelHandle` rather than a path so integrity is verified before any session
+is built — the [models.md](models.md) contract, identical to
+`OrtYoloDetector::load` and `OrtArcFaceEmbedder::load`.
+
+`YamnetConfig` defaults:
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `sample_rate` | 16 000 | input rate the model requires |
+| `window_samples` | 15 360 | 0.96 s |
+| `hop_samples` | 7 680 | 0.48 s |
+| `confidence_threshold` | 0.60 | min mapped-class score to emit a `SoundEvent` |
+
+- **Input tensor:** `(1, 15360)` f32 raw waveform in `[-1, 1]`. No mel
+  spectrogram is computed in Falcon — the standard YAMNet ONNX export embeds
+  its own log-mel front end (64 mel bands, 25 ms frame, 10 ms hop), so
+  duplicating it here would double-transform the signal.
+- **Output tensor:** `(1, 521)` per-class scores over the AudioSet ontology.
+- **Concurrency:** `parking_lot::Mutex<Session>` shared via `Arc`, inference
+  inside `tokio::task::spawn_blocking`, one in-flight classification per
+  classifier — identical to [detection.md](detection.md) D1, and the same
+  rationale (audio inference is ~9 windows per 4.8 s per camera, nowhere near
+  needing a session pool). A panic in the blocking task surfaces as
+  `CvError::Scheduler`.
+- **Mapping (521 → 4):** each Falcon class owns a fixed set of AudioSet class
+  indices; the class score is the **maximum** over its member indices (not the
+  sum — AudioSet labels within a group are highly correlated, and summing
+  manufactures confidence). Indices outside every group are discarded. The
+  mapping table lives next to the code in `ort_yamnet.rs` as a pinned constant,
+  in the same spirit as `COCO_CLASSES` ([detection.md](detection.md)):
+  `alarm` ← AudioSet *Alarm*, *Siren*, *Civil defense siren*, *Smoke detector*,
+  *Fire alarm*, *Car alarm*; `glass_break` ← *Glass*, *Shatter*;
+  `sharp_sound` ← *Gunshot, gunfire*, *Explosion*, *Bang*, *Slam*, *Thump,
+  thud*, *Breaking*; `speech` ← *Speech*, *Male speech*, *Female speech*,
+  *Child speech*, *Conversation*, *Shout*, *Screaming*.
+
+`classes()` returns all four; `name()` is `"ort-yamnet"`.
+
+### `StubAudioClassifier`
+
+Returns a canned `Vec<SoundEvent>` ignoring the PCM; `classes()` returns all
+four, `name()` = `"stub"`. Same role as `StubObjectDetector`
+([detection.md](detection.md)): tests, plus the wiring fallback when
+`audio.enabled = true` but no model file resolves — in that fallback the server
+logs a loud startup warning that audio classification is inert. The selection
+logic (ModelStore check → `OrtYamnetClassifier`, else stub + warning) is owned
+by [server/wiring.md](../server/wiring.md); the contract on this side is that
+`OrtYamnetClassifier::load` accepts any verified `ModelHandle` and fails with
+`CvError` (never panics) on a bad model.
+
+### Per-camera flow
+
+```
+camera audio access units (AAC/Opus, from ingest)
+   │ 1. decode → downmix mono → resample 16 kHz → f32 normalize   (pcm.rs)
+   ▼
+4.8 s analysis buffer (76 800 samples)
+   │ 2. AudioClassifier::classify                       ── falcon_cv_audio_classify_seconds
+   ▼
+sound events (9 windows × 4 classes, thresholded)
+   │ 3. drop confidence < audio.confidence_threshold
+   │ 4. per-(camera, class) debounce (monotonic Instant) ── skip if within audio.event_debounce
+   ▼
+   5. persist the event row   THEN
+   6. EventBus::publish                                 ── falcon_cv_audio_events_total
+   │
+   ▼ (if audio.trigger_recording)
+   7. open the motion gate for audio.trigger_cooldown
+```
+
+**Threshold (step 3)** and **debounce (step 4)** mirror the visual pipeline's
+two-control design exactly ([pipeline.md](pipeline.md) D3). The debounce key is
+`(CameraId, AudioClass)` in a `parking_lot::Mutex<HashMap<_, Instant>>`,
+monotonic `Instant`, default `audio.event_debounce` = 30 s — longer than
+detection's 10 s because a siren is continuous for minutes and would otherwise
+emit on every window. **Persist-then-publish (steps 5–6)** follows
+[pipeline.md](pipeline.md) D2: the row is the durable record, the bus is lossy
+fan-out.
+
+There is no audio equivalent of the sampling throttle: audio is continuous and
+the buffer length already fixes the inference rate at one call per 4.8 s per
+camera.
+
+### Audio-triggered recording
+
+A classified sound event can start a recording that visual motion would not.
+When `audio.trigger_recording` is `true` and an emitted event's class is in
+`audio.trigger_classes` (default: `sharp_sound`, `alarm`, `glass_break` —
+**not** `speech`, which is far too common to gate recording on), the camera's
+motion gate is **forced open** for `audio.trigger_cooldown` (default 30 s) from
+the event instant. While forced open the gate records unconditionally; a
+further qualifying event re-arms the window from the new instant rather than
+extending it cumulatively. When the window expires the gate returns to its
+normal visual decision with no state carried over.
+
+The mechanism is a one-way, non-blocking signal *into* the gate — the audio
+path can open the gate and can do nothing else. It cannot close it, cannot
+block it, and cannot fail it. The gate's own interface for accepting this
+override, and its precedence against visual motion, are owned by
+[recording](../stream/recording.md) (motion gate v2); this document owns only
+*when* Falcon decides a sound is worth recording. The 30 s default is chosen so
+a glass break at t=0 captures the entry that follows it; it is deliberately
+longer than `audio.event_debounce`'s protection window is short.
+
+### Persistence and events
+
+Each emitted sound event both persists and publishes. What the event carries:
+
+| Field | Meaning |
+|---|---|
+| `camera_id: CameraId` | the camera whose audio produced it |
+| `class: AudioClass` | one of the four pinned classes |
+| `confidence: f32` | mapped-class score, `[0, 1]` |
+| `occurred_at` | wall-clock instant from the injected `Clock`, at the classified window's start |
+
+The **storage** shape (table, indices, FK posture) is owned by
+[schema](../db/schema.md) and the **API** shape (query, filter, subscription
+payload) by [api/graphql](../api/graphql.md); this document deliberately fixes
+only the payload's semantic content. The event-bus variant is registered in
+[event bus](../core/event-bus.md)'s payload taxonomy, whose serde form is
+external contract.
+
+Write failures follow the existing `DeferredWriteQueue` posture
+([pipeline.md](pipeline.md)): the row is enqueued for retry, the event
+publishes immediately regardless, and drops are loud.
+
+### Metrics
+
+Names follow [core/observability.md](../core/observability.md) conventions
+(`falcon_<component>_<what>[_total|_seconds]`, low-cardinality labels):
+
+| Metric | Type | Labels | Recorded at |
+|---|---|---|---|
+| `falcon_cv_audio_classify_seconds` | histogram | `classifier` | one `AudioClassifier::classify` call |
+| `falcon_cv_audio_events_total` | counter | `class` ∈ the four pinned classes | per emitted (post-debounce) event |
+| `falcon_cv_audio_decode_failures_total` | counter | `camera` | audio access unit failed to decode to PCM |
+| `falcon_cv_audio_triggers_total` | counter | `camera` | motion gate forced open by a sound event |
+
+All four must be added to the workspace catalog in
+[core/observability.md](../core/observability.md) — that table is
+authoritative, and a metric absent from it does not ship (observability D4).
+
+### Errors
+
+Audio reuses the existing `CvError` taxonomy ([pipeline.md](pipeline.md)) with
+no new variants: `ModelNotFound` / `IntegrityFailed` from `ModelStore::ensure`,
+`Ort` from session build/run, `Scheduler` for unexpected output shapes and
+blocking-task panics, `Database` for repo calls. PCM decode failures map to
+`CvError::NalDecode` — the variant's payload is `&'static str` and its meaning
+is already "a media access unit would not decode", which covers audio without
+inventing a parallel variant.
+
+## Decisions
+
+- **D1 — ONNX via `ort`, like every other model in this crate.** Audio takes
+  the standing inference choice ([detection.md](detection.md) D6, philosophy
+  T3) rather than opening a second runtime: one session-management pattern
+  (`Mutex<Session>` + `spawn_blocking`), one integrity gate (`ModelStore`), one
+  optional CUDA feature flag, one set of failure modes. A second inference
+  runtime for one model would be the exact relitigation T3 forbids. Rejected:
+  a dedicated audio DSP/ML crate (new runtime, new failure modes, no reuse of
+  the `ModelHandle` contract); hand-rolled DSP heuristics such as an energy
+  transient detector (cheap, but cannot tell a slammed door from a gunshot, and
+  a false-alarm-prone trigger that forces recording open is worse than no
+  trigger).
+- **D2 — Per-(camera, class) debounce, not global and not per-camera.**
+  Debouncing per camera alone would let a continuous siren suppress a
+  simultaneous glass break; debouncing globally would let one noisy camera mute
+  every other camera. The key is `(CameraId, AudioClass)` — the same shape as
+  the detection scheduler's `(CameraId, label)` key, deliberately, so operators
+  reason about one debounce model. Rejected: no debounce (a 4-minute alarm
+  emits ~500 events); a rate limiter (smooths but still emits, when the
+  intent is exactly one event per episode).
+- **D3 — Audio classification is structurally separate from the recording
+  path.** The classifier consumes a copy of the audio stream and its only
+  output into recording is the one-way "open the gate" signal. A classifier
+  panic, a model that fails to load, an unsupported codec, or a stalled
+  inference can never stop, delay, or fail a recording — recording is the
+  product, analysis is best-effort ([pipeline.md](pipeline.md) A2, architecture
+  A2). Concretely: the trigger is non-blocking and fire-and-forget, and a
+  classifier error is logged and counted, never propagated to the recorder.
+  Rejected: running classification inline in the recorder's frame loop (cheaper
+  plumbing, but couples 24/7 recording durability to a model's behaviour —
+  precisely the coupling [stream/recording.md](../stream/recording.md) D5's
+  fail-the-recording posture makes dangerous).
+- **D4 — Stub when unconfigured, warn loudly, never fail startup.** If
+  `audio.enabled = true` and the model path does not resolve, wiring installs
+  `StubAudioClassifier` and logs a prominent warning, exactly as detection does
+  with `StubObjectDetector`. Rejected: aborting startup (a missing *optional*
+  analysis model should never take down recording); silently disabling (the
+  operator enabled it and would never learn it was inert).
+- **D5 — YAMNet as the default model, mapped down to four classes.** YAMNet is
+  the best-supported general audio event classifier with a clean ONNX export
+  path, a documented 521-class AudioSet ontology, and a fixed, simple input
+  contract (16 kHz mono waveform, 0.96 s frames). Falcon exposes four classes
+  rather than 521 because an NVR's job is alerting, and 521 client-facing class
+  names is an unusable API and unbounded metric cardinality. Evaluated
+  alternatives: **PANNs** (higher AudioSet mAP, substantially larger models and
+  heavier compute for classes Falcon collapses anyway); **AST** (transformer,
+  strong accuracy, largest and slowest of the three, and Falcon runs this on
+  the same CPU already doing YOLO inference). Neither wins decisively at
+  home/SMB scale, so YAMNet ships as the pinned default (T4) and the trait
+  makes swapping it a new impl, not a config knob.
+- **D6 — Presence only: no transcription, no speaker identification.** The
+  `speech` class reports that speech is present and nothing about its content
+  or its speaker. Recording conversation content is a materially different
+  privacy and legal posture from recording that a sound occurred, and it is
+  adjacent scope Falcon does not grow (T1). Rejected: ASR integration; speaker
+  embedding/matching by analogy to [face.md](face.md).
+- **D7 — Off by default.** `audio.enabled` defaults to `false`. Most cameras
+  have no microphone; audio recording is legally restricted in many
+  jurisdictions in ways video is not; and the feature costs a model download,
+  a decode, and continuous inference per camera. An operator opts in
+  deliberately. This is the rare case where the T4 opinionated default is
+  "off": the right default depends on hardware and law, neither of which
+  Falcon can observe.
+
+## Assumptions
+
+- **A1** — Cameras that carry audio carry it over the same RTSP session as
+  video, as a separate track, in AAC-LC or Opus. Falcon does not open a second
+  connection, poll a vendor audio endpoint, or accept audio from any source
+  other than the camera's RTSP stream (T1: standard protocols in).
+- **A2** — Many cameras have **no microphone at all**, and many deployments
+  must not record audio for legal reasons. The subsystem is therefore optional
+  end to end: off by default (D7), per-camera capable of being absent without
+  error, and never a dependency of the recording or visual-analysis paths.
+- **A3** — Camera audio is unprocessed, near-field-to-mid-field, and often
+  noisy (wind, rain, traffic, encoder artefacts at low bitrates). Confidence
+  thresholds are tuned for **precision over recall** because a false
+  `glass_break` forces recording open and alerts a human; a missed one costs
+  a clip that visual motion very likely captured anyway.
+- **A4** — Audio and video timestamps within a camera's RTSP session are
+  mutually consistent to within a second — enough to correlate a sound event
+  with the footage around it. Falcon does not attempt sample-accurate A/V
+  synchronization; it never muxes audio into recordings, which remain
+  video-only passthrough ([stream/recording.md](../stream/recording.md)).
+- **A5** — Metric label cardinality stays bounded: `class` is the four pinned
+  classes and `camera` is the configured camera set (observability A3).
+
+## Current deviations
+
+**Nothing in this document is implemented.** The entire component is planned
+scope.
+
+- **V1 — No audio subsystem exists.** `falcon-cv/src/audio.rs`,
+  `falcon-cv/src/ort_yamnet.rs`, and `falcon-cv/src/pcm.rs` do not exist; there
+  is no `AudioClassifier` trait, no `AudioClass`, and no `SoundEvent`.
+- **V2 — Ingest does not surface audio.** RTSP audio tracks are not demuxed or
+  exposed to consumers ([stream/ingest.md](../stream/ingest.md)); there is no
+  audio frame stream for this component to consume. This is the hard
+  prerequisite for every other V# here.
+- **V3 — No PCM decode path.** No AAC-LC or Opus decoding, no mono downmix, no
+  resampling to 16 kHz; `symphonia` and `rubato` are not dependencies, and the
+  Opus question (FFI vs. pure Rust) is unresolved.
+- **V4 — No `OrtYamnetClassifier` and no YAMNet model provisioning.** No ONNX
+  session, no 521→4 AudioSet mapping constant, and no `audio.model_path` /
+  `audio.model_sha256` config keys flowing through `ModelStore::ensure`.
+- **V5 — No `StubAudioClassifier` and no wiring selection.** The composition
+  root has no audio branch, no stub fallback, and no startup warning.
+- **V6 — No audio event persistence or bus payload.** There is no audio event
+  table ([db/schema.md](../db/schema.md)), no `EventPayload` variant
+  ([core/event-bus.md](../core/event-bus.md)), no repository, and no GraphQL
+  surface.
+- **V7 — No audio-triggered recording.** The recorder's motion gate has no
+  override input, so a sound event cannot force recording; depends on the
+  motion gate v2 work in [stream/recording.md](../stream/recording.md).
+- **V8 — No audio metrics.** None of `falcon_cv_audio_classify_seconds`,
+  `falcon_cv_audio_events_total`, `falcon_cv_audio_decode_failures_total`, or
+  `falcon_cv_audio_triggers_total` are emitted or catalogued.
+- **V9 — Model licensing unverified (blocking).** YAMNet's weights and the
+  AudioSet ontology must be license-reviewed before any model is recommended,
+  linked, or redistributed: Falcon is **AGPL-3.0**, and the model provisioning
+  story must be clean for both the weights themselves and any derived mapping
+  table. YAMNet is published by Google under Apache-2.0 in its TensorFlow
+  distribution, but the ONNX export path, the specific converted artefact
+  operators are pointed at, and AudioSet's own terms are each a separate
+  question. Resolve before recommending a download URL in
+  [operations/deployment.md](../operations/deployment.md); the same review
+  applies to PANNs and AST if either displaces YAMNet (D5).

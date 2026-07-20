@@ -34,6 +34,7 @@ it), so its serde form is contract: internally tagged with `type`,
 |---|---|---|
 | `detection_event` | `DetectionEvent` | `camera_id: CameraId`, `recording_id: Option<RecordingId>`, `segment_id: Option<SegmentId>`, `label: String`, `confidence: f32`, `bbox: [f32; 4]` (x_min, y_min, x_max, y_max, original frame coords) (`falcon-core/src/event_bus.rs:69-78`) |
 | `face_match_event` | `FaceMatchEvent` | `camera_id: CameraId`, `identity_id: FaceIdentityId`, `enrollment_id: FaceEnrollmentId`, `identity_name: String`, `similarity: f32`, `bbox: [f32; 4]` (`falcon-core/src/event_bus.rs:80-88`) |
+| `audio_event` | `AudioEvent` | `camera_id: CameraId`, `recording_id: Option<RecordingId>`, `segment_id: Option<SegmentId>`, `class: AudioClass`, `confidence: f32` — a classified sound event ([cv/audio](../cv/audio.md)); published **after** the `audio_events` row insert, the same durable-effects-first ordering `detection_event` follows |
 | `segment_written` | `SegmentWritten(SegmentWrittenEvent)` | `camera_id: CameraId`, `recording_id: RecordingId`, `segment_id: SegmentId`, `sequence: u64`, `duration_seconds: f64`, `size_bytes: u64`, `storage_key: String` (`falcon-core/src/event_bus.rs:90-99`) |
 | `camera_state_changed` | `CameraStateChanged(CameraStateChangedEvent)` | `camera_id: CameraId`, `state: CameraState`, `detail: Option<String>` (`falcon-core/src/event_bus.rs:101-106`) |
 | `system_health` | `SystemHealth(SystemHealthEvent)` | `component: String`, `status: HealthStatus`, `detail: Option<String>` (`falcon-core/src/event_bus.rs:118-123`) |
@@ -81,11 +82,21 @@ abstraction (auto-mocked under `cfg(test)` / the `mocks` feature):
   the database".
 
 `BroadcastEventBus` wraps `tokio::sync::broadcast`; `capacity` is the
-per-subscriber backlog. `Default` uses **1024**
-(`falcon-core/src/event_bus.rs:171-175`); the server wiring constructs it
-with **2048** (`falcon-server/src/wiring.rs:56`).
-`BroadcastEventBus::shared(capacity)` returns `Arc<dyn EventBus>`
-(`falcon-core/src/event_bus.rs:164-168`).
+per-subscriber backlog. `BroadcastEventBus::shared(capacity)` returns
+`Arc<dyn EventBus>` (`falcon-core/src/event_bus.rs:164-168`).
+
+**This section is the canonical statement of both capacity figures.** Two
+numbers exist and both are intentional:
+
+| Figure | Value | Where |
+|---|---|---|
+| `Default` capacity | **1024** | `falcon-core/src/event_bus.rs:171-175` — the library default, sized for tests and embedders that construct the bus directly |
+| Server wiring capacity | **2048** | `falcon-server/src/wiring.rs:56` — the deployed value, doubled because the server runs the full producer set (recorder, supervisor, CV scheduler) against subscribers that may stall on network I/O |
+
+Other documents **cross-reference this table rather than restating the
+numbers**; a capacity change edits here and nowhere else. If a number
+appears literally in another doc, that is drift to be repaired, not a
+second source of truth.
 
 There is no error type on this surface: publish cannot fail and subscribe
 cannot fail, so the bus API is entirely infallible.
@@ -107,6 +118,7 @@ Pinned component names (one signal per component instance):
 | `camera:{id}` | `CameraSupervisor` ([stream/supervision](../stream/supervision.md)) | `unhealthy_after_failures` consecutive ingest failures; recovers on reconnect |
 | `cv:keyframes:{id}` | keyframe broadcaster subscriber ([stream/keyframes](../stream/keyframes.md)) | tee lag dropped keyframes; recovers after 100 consecutive clean deliveries |
 | `cv:camera:{id}` | `DetectionScheduler` ([cv/pipeline](../cv/pipeline.md)) | `detection.decode_failure_threshold` consecutive keyframe-decode failures; recovers on first success |
+| `cv:decode` | decode backend selection ([cv/pipeline](../cv/pipeline.md)) | the backend probe falls back from NVDEC to CPU. **Never recovers in-process**: the selection is made once at startup, so the degrade is a standing statement of reduced decode capacity, not a transient episode |
 | `cv:persistence` | `DeferredWriteQueue` ([cv/pipeline](../cv/pipeline.md)) | deferred detection/face rows dropped (overflow/expiry); recovers when the queue drains to empty |
 | `storage:disk` | retention sweeper eviction ([stream/retention](../stream/retention.md)) | emergency eviction active below the disk watermark; recovers above watermark + hysteresis |
 
@@ -156,4 +168,13 @@ query/subscription and the MQTT `health/{component}` topic surface.
 
 ## Current deviations
 
-None.
+- **V3 — `EventPayload::AudioEvent` does not exist.** The `audio_event`
+  variant, the `AudioClass` type it carries, and the `audio_events` row it
+  is published after all arrive with the sound event classification
+  subsystem ([cv/audio](../cv/audio.md)). Until then no producer emits it
+  and GraphQL subscriptions cannot surface it. Adding it is additive to the
+  serde contract (a new `type` tag), so D4 does not make it breaking.
+- **V4 — The `cv:decode` health component is not emitted.** It depends on
+  the decode backend abstraction and its startup NVDEC probe
+  ([cv/pipeline](../cv/pipeline.md) V4/V6); with a single CPU backend there
+  is no fallback edge to report.

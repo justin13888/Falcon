@@ -77,22 +77,105 @@ at root `Cargo.toml:77`).
   (`falcon-core/src/config.rs:400-403`) — the password never sits in TOML.
   A missing/unreadable env var is a `StreamError::Ingest` at `start` time.
 - **Session setup.** `start` runs DESCRIBE/SETUP/PLAY against the camera,
-  selecting the first H.264 video stream. RTP transport is TCP
-  (interleaved) or UDP per `cameras.*.transport`
+  selecting the first video stream whose SDP media format is `H264`
+  (`RTP/AVP` payload per RFC 6184) or `H265` (RFC 7798) — the two are
+  equally preferred, and the first video stream in SDP order wins. RTP
+  transport is TCP (interleaved) or UDP per `cameras.*.transport`
   (`RtspTransport::{Tcp, Udp}`, default `Tcp` —
-  `falcon-core/src/config.rs:437-443`).
-- **Parameter extraction.** SPS/PPS from the session's video parameters
-  are re-framed with `0x00000001` start codes into
+  `falcon-core/src/config.rs:437-443`). If the SDP also offers an audio
+  stream in a supported format, it is SETUP alongside the video stream on
+  the same session (see "Audio demux" below).
+- **Parameter extraction.** For H.264, SPS/PPS from the session's video
+  parameters are re-framed with `0x00000001` start codes into
   `StreamParameters.sps`/`pps`; width/height/framerate are parsed from the
   SPS via `h264-reader` (declared at `falcon-stream/Cargo.toml:36`,
   workspace pin `h264-reader = "0.7"` at root `Cargo.toml:78`) and fill
-  the optional fields.
+  the optional fields. For H.265, the `sprop-vps` / `sprop-sps` /
+  `sprop-pps` fmtp parameters (RFC 7798 §7.2) are base64-decoded and
+  re-framed the same way into `StreamParameters.vps`/`sps`/`pps`; width,
+  height, and framerate come from the SPS's
+  `pic_width_in_luma_samples` / `pic_height_in_luma_samples` (adjusted by
+  `conf_win_*_offset` when `conformance_window_flag` is set) and the VUI
+  `vui_time_scale / vui_num_units_in_tick`.
 - **Demux.** Each retina video frame is emitted as one `MediaFrame`:
   NALs repackaged to Annex-B, `pts`/`dts` normalized to `Duration`s
   relative to the first frame, `received_at = Utc::now()`.
-  `is_keyframe` is decided from the NAL unit types in the access unit via
-  `h264-reader` (contains an IDR slice, NAL type 5), not from RTP marker
-  heuristics.
+  `is_keyframe` for H.264 is decided from the NAL unit types in the
+  access unit via `h264-reader` (contains an IDR slice, NAL type 5), not
+  from RTP marker heuristics. For H.265 the same rule reads the 2-byte
+  NAL header's 6-bit `nal_unit_type` (bits 1..6 of the first byte) and
+  marks the access unit a keyframe when it contains an **IRAP** NAL —
+  type **16..=23** inclusive (`BLA_W_LP`..`RSV_IRAP_VCL23`, covering
+  `IDR_W_RADL` 19, `IDR_N_LP` 20, and `CRA_NUT` 21).
+
+### H.265 (HEVC) demux
+
+H.265 is a first-class codec on the ingest path, not a stretch goal: it is
+the default encode on most cameras shipping today. It is carried through
+the exact same `MediaFrame` contract as H.264 — whole Annex-B access units
+(D1) — so nothing downstream branches on codec except where the byte
+format genuinely differs (`hvcC` construction in
+[recording.md](recording.md), `hvc1.*` codec strings in [hls.md](hls.md)).
+
+- **RTP depacketization (RFC 7798).** Retina reassembles the three HEVC
+  payload structures before Falcon sees a frame (A1): **single NAL unit**
+  packets (payload type 0..47), **aggregation packets** (AP, type 48 —
+  one RTP payload carrying several NALs, each length-prefixed with a
+  2-byte size), and **fragmentation units** (FU, type 49 — one NAL split
+  across packets, reassembled from the FU header's `S`/`E` bits, with the
+  original `nal_unit_type` restored from the FU header's low 6 bits into
+  a rebuilt 2-byte NAL header). PACI packets (type 50) are not expected
+  from Profile S cameras and are skipped like any unrecognized NAL.
+- **Parameter sets.** H.265 carries **three** sets, not two:
+  VPS (`nal_unit_type` 32), SPS (33), PPS (34).
+  `StreamParameters.vps` exists for exactly this and is populated only on
+  the H.265 path (`frame.rs:61-76`). All three are required before the
+  muxer can build an init segment; a session offering only SPS/PPS waits
+  for the in-band VPS on the first IRAP.
+- **In-band parameter extraction.** `extract_inband_parameter_sets`
+  generalizes to collect VPS/SPS/PPS by H.265 NAL type, in the same
+  4-byte-start-code-trimmed framed form, so the recorder's byte-exact
+  rollover comparison ([recording.md](recording.md)) works identically
+  for both codecs. As on the H.264 path it returns `None` unless the
+  full set for the stream's codec is present — for H.265 that means all
+  of VPS, SPS, and PPS.
+
+H.265 support is **passthrough only**. Falcon never decodes-and-re-encodes
+an H.265 stream into H.264 for compatibility; see
+[recording.md](recording.md) D6.
+
+### Audio demux
+
+Audio is a first-class planned capability. `FrameKind::Audio(AudioCodec)`
+and the `AudioCodec` enum already exist in the frame contract
+(`frame.rs:27-57`) but no ingest populates them today. Audio frames flow
+through the **same `MediaFrame` contract** as video — one `MediaFrame` per
+coded audio frame, same `pts`/`dts`/`received_at` fields, on the same
+`FrameStream` — so consumers select on `kind` rather than on a second
+channel. `is_keyframe` is always `false` for audio: it has no meaning, and
+the recorder's cut policy must never key on an audio frame
+([recording.md](recording.md)).
+
+| Codec | RTP payload format | Payload carried in `MediaFrame.payload` |
+|---|---|---|
+| `AudioCodec::Aac` | RFC 3640 (`mpeg4-generic`, AAC-hbr mode) | one raw AAC access unit, AU-header section stripped, **no ADTS header** |
+| `AudioCodec::Opus` | RFC 7587 | one Opus packet as it appeared on the wire |
+| `AudioCodec::Pcm` | RFC 3551 payload types 0 (G.711 µ-law) and 8 (A-law) | one packet of 8-bit companded samples |
+
+- **AAC.** The fmtp `config` parameter carries the AudioSpecificConfig,
+  from which sample rate, channel count, and object type are read; it is
+  what the muxer needs for the `esds`/`mp4a` sample entry. RFC 3640
+  interleaving is not supported — `sizeLength=13;indexLength=3;indexDeltaLength=3`
+  (the AAC-hbr profile every Profile S camera emits) is the only accepted
+  mode; anything else means the audio stream is ignored and the video
+  stream proceeds normally.
+- **Opus.** Sample rate is always 48000 Hz per RFC 7587; channel count
+  from the fmtp `stereo` parameter.
+- **PCM.** G.711 at 8000 Hz, mono. Carried unmodified.
+- **Failure is never fatal to video.** An unsupported or malformed audio
+  stream is dropped at SETUP time with a single `warn!` naming the codec;
+  the session continues video-only. A camera with no audio is the normal
+  case, not an error.
 - **Timeouts.** Each RTSP setup phase (DESCRIBE, SETUP, PLAY) runs under
   its own `ingest.connect_timeout` budget, and the demux loop bounds the
   silence between frames with `ingest.read_timeout`
@@ -134,8 +217,8 @@ at root `Cargo.toml:77`).
   (`None`). The supervisor treats all of these as "reconnect with
   backoff" — the split is diagnostic only.
 
-H.265 and audio demux are out of scope for the first implementation
-(D3); the frame contract already carries what they need.
+H.265 and audio demux are described above as part of the target design;
+neither is implemented in `RetinaCameraIngest` today (V4, V5).
 
 ### `SyntheticCameraIngest` — dev/test tooling
 
@@ -195,7 +278,10 @@ All of `falcon-stream` shares one error enum
 - **D3 — Keyframe detection by NAL type.** `is_keyframe` is derived from
   the access unit's NAL types (IDR/IRAP) via `h264-reader`, because the
   recorder's cut policy and the CV pipeline both key on it; guessing from
-  frame size or RTP markers is unreliable. H.264 first; H.265 IRAP later.
+  frame size or RTP markers is unreliable. The rule is codec-symmetric:
+  H.264 IDR (NAL type 5) and H.265 IRAP (NAL types 16..=23) are detected
+  by the same mechanism, so `is_keyframe` means the same thing on both
+  codecs and no consumer branches on codec to interpret it.
 - **D4 — Reconnection lives in the supervisor.** `start` is one attempt;
   the ingest never loops. Backoff, health states, and restart metrics are
   the supervisor's ([supervision.md](supervision.md)), so every ingest
@@ -213,12 +299,33 @@ All of `falcon-stream` shares one error enum
   muxing, storage, and DB rather than per-module enums; the supervisor
   only distinguishes `Shutdown` from everything else, so finer granularity
   would be ceremony. Convention context: [../core/errors.md](../core/errors.md).
+- **D7 — HTTP/MJPEG ingest is a permanent non-goal.** Falcon ingests
+  `rtsp://` (production) and `synthetic://` (dev/test) and nothing else.
+  Two independent reasons, either sufficient. First, ONVIF Profile S is
+  the camera-integration boundary ([../architecture.md](../architecture.md)
+  D7), and Profile S delivers media over RTSP — a camera Falcon is
+  designed to support always exposes an RTSP URL, so an HTTP snapshot or
+  `multipart/x-mixed-replace` MJPEG endpoint is never the *only* way in.
+  Second, MJPEG is a sequence of independent JPEGs with no inter-frame
+  prediction and no ISO-BMFF-fragmentable elementary stream; recording it
+  as fMP4 or serving it over HLS would require transcoding to H.264,
+  which [recording.md](recording.md) D6 forbids permanently. Supporting
+  MJPEG therefore cannot be done without reopening a decision that is
+  closed. This documents existing behavior rather than changing it:
+  [../configuration.md](../configuration.md) already rejects `http://` and
+  `https://` camera URLs at config load with the pinned message
+  `camera.url scheme must be rtsp or synthetic`. Rejected: an
+  MJPEG-to-H.264 transcoding shim for legacy cameras, and a
+  snapshot-polling "pseudo-stream" ingest (no keyframe semantics, no PTS,
+  and it would make `is_keyframe` and the cut policy meaningless).
 
 ## Assumptions
 
 - **A1** — Cameras deliver whole access units per frame timestamp;
   fragmented NALs are reassembled by retina before Falcon sees them
-  (architecture A2).
+  (architecture A2). This covers both RFC 6184 (H.264 STAP-A/FU-A) and
+  RFC 7798 (H.265 AP/FU) packetization — Falcon never sees an RTP packet
+  boundary on either codec.
 - **A2** — `pts`/`dts` from an ingest are monotone non-decreasing within
   one `start`; the recorder's PTS-based segment timing depends on it
   ([recording.md](recording.md)).
@@ -227,7 +334,29 @@ All of `falcon-stream` shares one error enum
 - **A4** — `received_at` uses wall clock directly (`Utc::now()`), not the
   injected `Clock`; frame arrival times are not test-controlled
   (architecture A4 covers where determinism is required).
+- **A5** — Camera video is H.264 or H.265, and both are equally
+  supported; no ingest path, consumer, or config key assumes H.264. A
+  camera offering neither (MJPEG-only, MPEG-4 Part 2, proprietary) is out
+  of scope by D7 and fails at session setup rather than being adapted.
+- **A6** — Audio, when present, is one stream per camera in one of AAC,
+  Opus, or G.711 PCM, and is optional: every downstream component must
+  behave correctly for a camera that never yields an audio frame, because
+  that is the majority case.
+- **A7** — A camera's audio codec and parameters are fixed for the
+  lifetime of one `start`. Mid-stream audio reconfiguration is not
+  detected and not rolled over; only *video* parameter changes trigger the
+  recorder's rollover ([recording.md](recording.md)).
 
 ## Current deviations
 
-None.
+- **V4** — H.265 ingest is not implemented. `RetinaCameraIngest` selects
+  the first **H.264** stream, parses parameters with `h264-reader` only,
+  and `extract_inband_parameter_sets` recognizes H.264 SPS/PPS NAL types
+  only; `StreamParameters.vps` is never populated and no RFC 7798
+  depacketization path is exercised. An H.265-only camera fails at
+  session setup. The `VideoCodec::H265` enum variant and the `vps` field
+  exist and are inert.
+- **V5** — Audio demux is not implemented. No ingest emits a
+  `FrameKind::Audio` frame; SDP audio streams are not SETUP.
+  `AudioCodec::{Aac, Opus, Pcm}` exists and is unconstructed outside
+  tests.

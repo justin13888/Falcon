@@ -88,6 +88,111 @@ the binary at compile time (`sqlx::migrate!`,
 models are vendored under `/app/models` when CI produces them (commented
 `COPY`).
 
+### Container health checking
+
+The image declares an OCI `HEALTHCHECK` and the compose service repeats it
+so both `docker run` and orchestrators that read image metadata get the
+same signal:
+
+```dockerfile
+HEALTHCHECK --interval=15s --timeout=3s --start-period=30s --retries=3 \
+    CMD ["/usr/local/bin/falcon", "healthcheck"]
+```
+
+```yaml
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/falcon", "healthcheck"]
+      interval: 15s
+      timeout: 3s
+      start_period: 30s
+      retries: 3
+```
+
+Three properties are load-bearing.
+
+**It probes `/health/live`, never `/health/ready` (D5).** This is the
+correctness point of the whole section and it must not be "fixed" later.
+Readiness is an alert channel, not a kill switch
+([api/http](../api/http.md) D5): a full disk fails the `disk` check and
+degrades `/health/ready` to 503 *while recording continues best-effort*.
+A healthcheck pointed at readiness would therefore mark the container
+unhealthy and hand it to the restart policy exactly when a disk is
+filling — converting an operator-actionable warning into a crash loop, and
+destroying the running process the operator needs alive to triage. Disk
+pressure, a flapping S3 endpoint, and a slow database are all conditions
+where the correct action is *keep the server up and page a human*.
+Liveness answers the only question a restart can fix: is this process
+still able to serve HTTP at all.
+
+**It must work without a shell or curl.** The runtime stage is
+`gcr.io/distroless/cc-debian12` (D1) — no `/bin/sh`, no `curl`, no
+`wget`. The exec-form `CMD` above therefore invokes the one executable in
+the image, so the probe is a **`falcon healthcheck` subcommand**: it reads
+the same config the server does, derives the local probe URL from
+`server.bind`, issues `GET /health/live`, and exits `0` on 200 / non-zero
+otherwise. It builds no Tokio multi-thread runtime and initializes no
+observability ([server/runtime](../server/runtime.md) D2 class:
+short-lived verb). Rejected alternatives: adding a shell or busybox to the
+runtime stage (re-opens the attack surface D1 exists to close), and
+shipping a static `curl` binary (a second executable, a second CVE feed,
+for one HTTP GET the binary can already make).
+
+**The orchestrator owns recovery.** `HEALTHCHECK` only reports; the
+restart policy (`restart: unless-stopped`, A2) acts. Under Kubernetes the
+same probe is a `livenessProbe` `exec` and the readiness surface maps to a
+`readinessProbe` — where 503 removes the pod from the Service endpoints
+without restarting it, which is the exact semantics
+[api/http](../api/http.md) D5 asks for.
+
+### CUDA image variant
+
+The default image is **CPU-only and stays small** — no CUDA runtime, no
+GPU libraries. NVDEC hardware decode and CUDA ONNX Runtime execution need
+a second, larger variant published alongside it:
+
+| | default | CUDA variant |
+|---|---|---|
+| Runtime base | `gcr.io/distroless/cc-debian12` | `nvidia/cuda:12.x-runtime-ubuntu22.04` |
+| Tag | `falcon:X.Y.Z` | `falcon:X.Y.Z-cuda` |
+| Shell / package manager | none | present (the CUDA images are full distros) |
+| Decode | CPU (`decode.backend` resolves to the CPU backend) | NVDEC available; `decode.backend = "auto"` probes and selects it ([cv/pipeline](../cv/pipeline.md)) |
+| Inference | ONNX Runtime CPU EP | CUDA EP available |
+| Approx. size | ~100 MB | multiple GB |
+
+The builder stages are shared; only stage 4 differs, selected by a build
+target. Host requirements for the variant:
+
+- An NVIDIA driver on the **host** new enough for the image's CUDA
+  runtime (CUDA is forward-compatible with newer drivers, not older ones);
+  the container ships the runtime, never the kernel driver.
+- The **NVIDIA Container Toolkit** installed, so the runtime can inject
+  devices and driver libraries.
+- Device passthrough at run time — compose:
+
+  ```yaml
+      deploy:
+        resources:
+          reservations:
+            devices:
+              - driver: nvidia
+                count: 1
+                capabilities: [gpu, video]
+  ```
+
+  The `video` capability is required in addition to `gpu`: NVDEC lives
+  behind it, and omitting it yields a container that can run CUDA
+  inference but cannot open a decode session.
+- Kubernetes: the NVIDIA device plugin plus a `nvidia.com/gpu` resource
+  request.
+
+The variant is a strictly larger attack surface (full distro, root-capable
+base unless overridden) and is opt-in for exactly that reason: an
+installation that does not need hardware decode should not run it. Verify
+the selection after deploy via `falcon_cv_decode_backend_active{backend="nvdec"} == 1`
+([cv/pipeline](../cv/pipeline.md)) — silent CPU fallback under
+`decode.backend = "auto"` is the failure this metric exists to catch, and
+`decode.backend = "nvdec"` turns it into a startup abort.
+
 **Log filtering is config, not environment:** the filter comes solely from
 `observability.log_filter` (default `"info,falcon=debug"`); `RUST_LOG` is
 never read — `EnvFilter::try_new(config)` is used, not `from_env`
@@ -164,6 +269,39 @@ openh264 source build; `Swatinem/rust-cache` caches the target dir.
 - **D4 — Strict lint wall at the workspace root.** Every crate inherits
   `[workspace.lints]` via `[lints] workspace = true`; `unsafe_code` is
   forbidden outright, panicking constructs warn so they surface in review.
+- **D5 — The container healthcheck probes `/health/live`, and this is not
+  negotiable.** Readiness is an alert channel, not a kill switch
+  ([api/http](../api/http.md) D5). Wiring the healthcheck to
+  `/health/ready` would make a full disk, a briefly unreachable S3
+  endpoint, or a slow database restart the container — a restart that
+  fixes none of those conditions, loses the in-flight recording buffers,
+  and repeats forever while an operator is trying to triage. Availability
+  during degradation is the entire point of a surveillance recorder.
+  Rejected: `/health/ready` as the probe target (crash loop on degraded
+  dependencies), and no healthcheck at all (a wedged process that still
+  holds its listener is then invisible to the orchestrator).
+- **D6 — Liveness probe + orchestrator restart policy is the whole
+  recovery story; no in-container watchdog.** Rejected: a second
+  supervisor process inside the container monitoring the server. It
+  doubles the failure surface (the watchdog itself can hang, leak, or die
+  and take PID 1 semantics with it), it duplicates what the OCI runtime
+  and the orchestrator already implement correctly and are already
+  responsible for, and it buys no recovery capability the runtime lacks —
+  a wedged process is killed and restarted identically either way, and a
+  watchdog that lives in the same container shares the same cgroup,
+  namespace, and disk, so every failure that would wedge the server can
+  wedge its watchdog. This also keeps the image single-binary, which is
+  what makes the distroless runtime possible at all (D1).
+- **D7 — CPU-only default image, CUDA as a separate published variant.**
+  Most installations do not have a GPU, and a multi-gigabyte CUDA runtime
+  in the default image would tax every one of them for a feature they
+  cannot use. Publishing `falcon:X.Y.Z` (distroless, CPU) and
+  `falcon:X.Y.Z-cuda` (CUDA runtime, NVDEC + CUDA EP) from shared builder
+  stages keeps the common path small and makes GPU support an explicit
+  operator choice with explicit host prerequisites
+  ([host-setup](host-setup.md)). Rejected: one fat image with runtime
+  feature detection (pays the size cost universally), and a CUDA image as
+  the only image (breaks CPU-only deployments outright).
 
 ## Assumptions
 
@@ -175,7 +313,32 @@ openh264 source build; `Swatinem/rust-cache` caches the target dir.
 - **A3** — Secrets (`FALCON_MASTER_KEY`, S3 keys, camera passwords) enter
   via container environment, never baked into image or config file
   ([configuration](../configuration.md) D5).
+- **A4** — The host running the CUDA variant supplies the NVIDIA kernel
+  driver and the NVIDIA Container Toolkit; the image ships only the
+  userspace CUDA runtime. Driver/runtime version skew is an operator
+  concern and surfaces as a failed NVDEC probe, not as a silent
+  degradation ([cv/pipeline](../cv/pipeline.md) A4).
 
 ## Current deviations
 
-None.
+- **V5 — No `HEALTHCHECK` in the Dockerfile and no compose healthcheck.**
+  `deploy/Dockerfile` declares no `HEALTHCHECK` instruction and the
+  `falcon` service in `deploy/compose.yaml` has no `healthcheck` block, so
+  a wedged process that still holds its listener is invisible to the
+  runtime today. Both are designed above.
+- **V6 — (not a separate deviation) The `falcon healthcheck` subcommand
+  does not exist.** The distroless runtime has no shell and no curl, so
+  the healthcheck of V5 cannot be expressed until the binary can probe
+  itself. That gap is owned and registered by
+  [server/runtime](../server/runtime.md) **V3**, which owns `cli.rs`; this
+  entry exists only to name the blocking dependency and is discharged by the
+  same slice. V5 cannot land before it. This number is retained rather than
+  reused so the ID stays stable.
+- **V7 — No CUDA image variant.** `deploy/Dockerfile` builds exactly one
+  runtime stage (`gcr.io/distroless/cc-debian12`); there is no
+  CUDA-runtime stage, no `-cuda` tag, no build target selecting between
+  them, and CI publishes a single image. NVDEC and the CUDA execution
+  provider consequently have no supported container path today.
+- **V8 — Compose has no GPU device reservation.** The `falcon` service in
+  `deploy/compose.yaml` requests no devices, so even with the CUDA variant
+  built by hand the dev stack cannot reach a GPU.

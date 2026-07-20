@@ -1,15 +1,15 @@
 # Database schema
 
 **Owns:** `falcon-db/migrations/*.sql`, `falcon-db/src/types.rs`
-**Related:** [repositories.md](repositories.md) (how rows are read/written), [../storage/interface.md](../storage/interface.md) (the `storage_key` namespace), [../stream/hls.md](../stream/hls.md) (consumer of `init_storage_key`), [../core/event-bus.md](../core/event-bus.md) (the `CameraState` enum).
+**Related:** [repositories.md](repositories.md) (how rows are read/written), [../storage/interface.md](../storage/interface.md) (the `storage_key` namespace), [../stream/hls.md](../stream/hls.md) (consumer of `init_storage_key`), [../core/event-bus.md](../core/event-bus.md) (the `CameraState` enum), [../cv/audio.md](../cv/audio.md) (writer of `audio_events`).
 
 ## Purpose
 
 SQLite is Falcon's metadata plane: cameras and their lifecycle, recording
 sessions, segment rows (the index into object storage), CV events, face
-identities, and the audit trail. This document pins the schema — four
-shipped migrations — and the Rust row types and codecs
-in `types.rs` that mirror it.
+identities, and the audit trail. This document pins the schema — five
+migrations, of which 0001–0004 ship today and 0005 is the target audio-event
+table (V3) — and the Rust row types and codecs in `types.rs` that mirror it.
 
 ## Design
 
@@ -180,6 +180,58 @@ reconstructing it from a media segment's key
 (see [../stream/hls.md](../stream/hls.md)). Nullable because pre-0004 rows
 and recordings that died before the init upload have no key.
 
+### Migration 0005 — audio events
+
+`0005_audio_events.sql`. The audio-analysis subsystem
+([../cv/audio.md](../cv/audio.md)) classifies sound events per camera —
+sharp sounds, alarms, glass break, speech presence — and persists one row
+per accepted classification. The table is a deliberate structural twin of
+`detection_events`: same id/time/label/confidence/acknowledgement shape,
+same **no foreign keys at all** (D6), minus the bbox columns, which have no
+meaning for a sound event.
+
+```sql
+CREATE TABLE audio_events (
+    id              TEXT PRIMARY KEY,
+    camera_id       TEXT NOT NULL,
+    recording_id    TEXT,
+    segment_id      TEXT,
+    occurred_at     TEXT NOT NULL,
+    label           TEXT NOT NULL,
+    confidence      REAL NOT NULL,
+    acknowledged_at TEXT
+);
+CREATE INDEX idx_audio_camera_time ON audio_events(camera_id, occurred_at DESC);
+CREATE INDEX idx_audio_label_time  ON audio_events(label, occurred_at DESC);
+```
+
+Column contract, pinned:
+
+| Column | Type | Meaning |
+|---|---|---|
+| `id` | `TEXT` | UUIDv7 `EventId`, canonical hyphenated (D1) — the same id the bus envelope carries and the same id `acknowledgeAudioEvent` takes ([../api/graphql.md](../api/graphql.md)) |
+| `camera_id` | `TEXT NOT NULL` | source camera; plain TEXT, no FK |
+| `recording_id` | `TEXT` | recording in flight when the sound was classified, when one was; nullable |
+| `segment_id` | `TEXT` | segment whose audio window produced the classification, when attributable; nullable |
+| `occurred_at` | `TEXT NOT NULL` | ISO-8601 instant of the sound (D2), not of the write |
+| `label` | `TEXT NOT NULL` | class label; legal values are the audio classifier's vocabulary, enforced in Rust, not by `CHECK` (D5) |
+| `confidence` | `REAL NOT NULL` | classifier score in `[0.0, 1.0]` |
+| `acknowledged_at` | `TEXT` | operator acknowledgement instant; `NULL` = unacknowledged, exactly mirroring `detection_events.acknowledged_at` |
+
+Both indexes mirror `detection_events`: `(camera_id, occurred_at DESC)`
+serves the per-camera feed and `(label, occurred_at DESC)` serves
+"every glass-break event" queries, both relying on lexicographic =
+chronological order (D2).
+
+Row type `AudioEventRow` in `types.rs` mirrors the table 1:1 with typed IDs
+(`EventId`, `CameraId`, `Option<RecordingId>`, `Option<SegmentId>`), and an
+`AudioRepo` follows `DetectionRepo`'s contract exactly — `insert` (plain
+insert, fresh `EventId`, no conflict classification), `acknowledge`
+(0 rows → `NotFound`), and a filtered `list`/`count` pair over
+`AudioFilter { camera_id, label, since (>=), until (<), only_unacknowledged }`
+ordered `occurred_at DESC LIMIT ? OFFSET ?`
+([repositories.md](repositories.md)).
+
 ### FK / cascade map
 
 | Table | FK | On camera delete… |
@@ -188,14 +240,15 @@ and recordings that died before the init upload have no key.
 | `segments.recording_id` → `recordings` | `ON DELETE CASCADE` | …and their segment rows go (transitively) |
 | `segments.camera_id` | **no FK** (denormalized query column) | — |
 | `detection_events` | **no FKs at all** (`camera_id`, `recording_id`, `segment_id` are plain TEXT) | detection events **survive** |
+| `audio_events` | **no FKs at all** (same three columns, same reason) | audio events **survive** |
 | `face_enrollments.identity_id` → `face_identities` | `ON DELETE CASCADE` | (identity delete) enrollments go |
 | `face_matches.identity_id`, `.enrollment_id` | both `ON DELETE CASCADE` | (identity delete) match history goes |
 | `face_matches.camera_id` | **no FK** | face matches survive camera deletion |
 | `system_events`, `audit_log` | none | survive everything |
 
 Consequences, deliberate (D6): deleting a camera erases its recording and
-segment **rows** (the DB index) but leaves detection history, face matches,
-system events, and audit entries pointing at a now-dangling `camera_id` —
+segment **rows** (the DB index) but leaves detection history, audio events,
+face matches, system events, and audit entries pointing at a now-dangling `camera_id` —
 events are historical record, not owned children. The cascade also does
 **not** touch object storage: segment bytes become orphans until a
 storage-side sweep; the two planes are allowed to diverge
@@ -204,8 +257,8 @@ storage-side sweep; the two planes are allowed to diverge
 ### Row types and codecs (`types.rs`)
 
 Structs mirror tables 1:1 with typed IDs: `Camera`, `Recording`, `Segment`,
-`DetectionEventRow`, `FaceIdentity`, `FaceEnrollment`, `FaceMatchRow`,
-`SystemEventRow`, `AuditLogEntry`. String enums with `as_str`/`parse`
+`DetectionEventRow`, `AudioEventRow`, `FaceIdentity`, `FaceEnrollment`,
+`FaceMatchRow`, `SystemEventRow`, `AuditLogEntry`. String enums with `as_str`/`parse`
 pairs: `RecordingStatus` (`active|completed|failed`, `types.rs`),
 `SystemEventSeverity` (`info|warn|error`, `types.rs`). The `cameras.state`
 column stores the canonical `falcon_core::CameraState`
@@ -239,7 +292,8 @@ pipeline), not by the column or the codec (D7).
   for legal values (`types.rs`), and an unknown string read back is a loud
   `DbError::InvalidRow` instead of an un-insertable row during rollout.
 - **D6 — Deliberate loose coupling for event tables.** `detection_events`
-  has no FKs and `segments.camera_id` / `face_matches.camera_id` are
+  and `audio_events` have no FKs and `segments.camera_id` /
+  `face_matches.camera_id` are
   FK-free denormalized columns: events must survive entity deletion and
   event ingest must never fail because a camera was deleted mid-flight.
 - **D7 — Embedding BLOB is convention-typed.** The column accepts any
@@ -259,7 +313,15 @@ pipeline), not by the column or the codec (D7).
   at any time (crash between storage write and row insert, or between row
   delete and blob delete); consumers treat `storage_key` as a hint to be
   verified, not a guarantee.
+- **A4** — Audio-event `label` strings come from one classifier vocabulary
+  at a time; a vocabulary change is a data-compatibility event handled the
+  same way detection labels are — old rows keep their old strings and
+  nothing rewrites history.
 
 ## Current deviations
 
-None.
+- **V3 — `audio_events` does not exist.** Migration
+  `0005_audio_events.sql`, the `AudioEventRow` type, and the `AudioRepo`
+  contract above are target design; the shipped schema stops at 0004 and
+  `falcon-db` has no audio surface. Discharged with the audio-analysis
+  slice ([../cv/audio.md](../cv/audio.md)).

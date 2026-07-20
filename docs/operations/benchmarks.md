@@ -45,7 +45,68 @@ Scenarios (`falcon-bench run --scenario <name>`):
 | `graphql-search` | p50/p95/p99 of `recordings` / `detectionEvents` queries over seeded rows | timed reqwest calls |
 | `boot-to-ready` | spawn → `/health/ready` 200 (cold + warm DB); SIGTERM → exit (drain) | wall clock |
 | `cv` | keyframes processed/s, detection events, mean + p50/p95/p99 of whole-keyframe pipeline latency and per-detector inference latency, over N cameras × T seconds with detection enabled | `/metrics` (`falcon_cv_keyframes_processed_total`, `falcon_cv_detection_events_total`, `falcon_cv_keyframe_errors_total`, histograms `falcon_cv_keyframe_total_seconds` + `falcon_cv_detect_seconds`) |
+| `crash-recovery` | crash-to-ready time distribution, DB integrity, storage/DB divergence over N repeated SIGKILLs under recording load | wall clock + `PRAGMA quick_check` + row/object reconciliation |
 | `resources` | peak RSS (`/proc/<pid>/status` VmHWM), average CPU % (utime+stime deltas) | sampled during every scenario |
+
+#### `crash-recovery`
+
+Validates the reliability targets in
+[backup-restore.md](backup-restore.md): crash-to-ready ≤ 30 s and footage
+loss bounded by one in-flight segment per camera (≤ `max_segment_duration`
+= 8 s).
+
+Per iteration, `iterations` times (default `5`):
+
+1. Spawn the release binary against a **persistent** `--data-dir` reused
+   across iterations (the whole point is that state survives), N
+   `synthetic://cam?fps=F` cameras, filesystem storage, `dev-noauth`.
+2. Poll `/health/ready` until 200; record `ready_seconds` from spawn.
+3. Record for `steady_seconds` (default `20`) so several segments per
+   camera are written and one is in flight per camera at kill time.
+4. Snapshot the expected state: `segments` row count and the object count
+   under the storage root.
+5. **`SIGKILL`** the child (not SIGTERM — a graceful drain is what
+   `boot-to-ready` already measures; this scenario exists to skip it).
+6. Reconcile with the process down: run `PRAGMA quick_check(1)` against
+   the database file and assert the single `ok` row; count
+   rows-without-bytes and bytes-without-rows against the storage root.
+7. Loop back to step 1; the restart in the next iteration's step 2
+   supplies that iteration's `ready_seconds`.
+
+Assertions, all recorded rather than gating (D4) — a violated bound
+appears as a `false` in the report and a red line in the stderr table, and
+the harness still exits 0:
+
+| Assertion | Bound |
+|---|---|
+| `ready_seconds` after every kill | ≤ 30 s ([backup-restore.md](backup-restore.md)) |
+| `quick_check` | the single row `ok`, every iteration |
+| `rows_without_bytes` | ≤ N (one in-flight segment per camera) |
+| `bytes_without_rows` | ≤ N (same bound, other direction) |
+
+Both divergence directions are tolerated by design
+([backup-restore.md](backup-restore.md)) — the scenario bounds their
+*magnitude*, which is what the loss target actually claims.
+
+Config follows the existing per-scenario conventions
+(`falcon-bench run --scenario crash-recovery`): `--cameras` and `--fps`
+are shared flags; `--iterations` and `--steady-seconds` are
+crash-recovery-specific and carry the defaults above.
+
+**SIGKILL is not power loss.** The scenario kills a process; the kernel
+still owns and flushes the page cache, so every write the application
+completed reaches disk. It therefore exercises **none** of: lost disk
+writes, a torn or truncated WAL, reordered writes across an fsync
+boundary, or the `synchronous=NORMAL` tail-loss window that
+[backup-restore.md](backup-restore.md) A3 flags as unresolved. A passing
+`crash-recovery` run is evidence about process-crash recovery and nothing
+more, and **must not be cited as power-loss safety**. A truer test needs
+VM-level forced reset (`virsh destroy` / hypervisor power-off between
+iterations) or block-layer fault injection (`dm-flakey`, `dm-log-writes`
+replay) — recorded as future work (V2), not implemented, and the honest
+prerequisite for ever tightening A3 in
+[backup-restore.md](backup-restore.md) from an open question into a
+guarantee.
 
 The `cv` scenario is **model-gated** (A2): it drives the binary with
 `detection.enabled = true` and `detection.model_path` pointed at
@@ -66,8 +127,8 @@ and no gating in v1** — numbers are recorded, not judged.
 
 The top-level document is `{ schema, recorded_at, config, results }`. Each
 requested scenario contributes one key under `results`: `boot_to_ready`,
-`record_throughput`, `graphql_search`, and `cv`. Every `cv` body carries a
-`skipped` boolean:
+`record_throughput`, `graphql_search`, `cv`, and `crash_recovery`. Every
+`cv` body carries a `skipped` boolean:
 
 - **Skipped** (`FALCON_BENCH_YOLO_MODEL` unset / not a file):
   `{"skipped": true, "reason": "<why>"}` — no measurement fields.
@@ -78,6 +139,18 @@ requested scenario contributes one key under `results`: `boot_to_ready`,
   `detect_seconds` — each either `{p50_seconds, p95_seconds, p99_seconds}`
   (PromQL `histogram_quantile` interpolation over the exposed `_bucket` series,
   aggregated across label sets) or `null` when the histogram is empty.
+
+`crash_recovery` carries `iterations`, `cameras`, `steady_seconds`, the
+aggregate `max_ready_seconds` / `mean_ready_seconds` /
+`ready_seconds` `{p50_seconds, p95_seconds, p99_seconds}` (same quantile
+shape as `cv`, `null` when `iterations < 2`), `quick_check_failures`
+(count), `max_rows_without_bytes`, `max_bytes_without_rows`, plus
+`avg_cpu_percent` and `peak_rss_bytes` like every other scenario. Each
+assertion also contributes a boolean —
+`ready_within_budget`, `integrity_ok`, `divergence_within_bound` — and the
+per-iteration detail lands in an `iterations_detail` array of
+`{index, ready_seconds, quick_check, rows_without_bytes, bytes_without_rows}`.
+Booleans report; they do not gate (D4).
 
 ### Baselines
 
@@ -112,7 +185,18 @@ on-device runs of the same commands.
 - **D4 — CI benches are informational, never gating.** Threshold-gating on
   shared runners produces flaky reds that train people to ignore CI.
   Regression detection = comparing committed baselines from stable
-  hardware.
+  hardware. This holds for `crash-recovery` too: its bounds are recorded
+  as booleans in the report, and a violated bound does not fail the
+  process. Reviewing the numbers is a human step, deliberately.
+- **D5 — `crash-recovery` measures process-crash recovery and says so.**
+  The scenario is scoped to what SIGKILL can actually demonstrate and the
+  report is not permitted to imply more. Claiming power-loss safety from a
+  test that never loses a write would be worse than having no test —
+  it would retire an open durability question
+  ([backup-restore.md](backup-restore.md) A3) without answering it.
+  Rejected: naming the scenario `durability` or `power-loss`, and
+  asserting the loss bound as a crash-safety guarantee on the strength of
+  SIGKILL alone.
 
 ## Assumptions
 
@@ -124,7 +208,26 @@ on-device runs of the same commands.
   ([testing.md](testing.md)): the `cv` scenario runs only when
   `FALCON_BENCH_YOLO_MODEL` points at a real ONNX file, else it is
   skipped and reported as such.
+- **A3** — `crash-recovery` runs on a local filesystem data dir where the
+  harness can read the SQLite file and enumerate the object root directly
+  with the server down. It is not meaningful against the S3 backend or the
+  memory backend.
 
 ## Current deviations
 
-None.
+- **V1 — No `crash-recovery` scenario.** `falcon-bench` implements
+  `record-throughput`, `graphql-search`, `boot-to-ready`, `cv`, and
+  `resources` only; there is no SIGKILL loop, no post-kill `quick_check`,
+  no divergence reconciliation, no `--iterations`/`--steady-seconds`
+  flags, and no `crash_recovery` key in the `falcon-bench/v1` report. The
+  reliability targets in [backup-restore.md](backup-restore.md) are
+  consequently unmeasured.
+- **V2 — No power-loss testing of any kind.** VM-level forced reset and
+  block-layer fault injection (`dm-flakey`, `dm-log-writes`) are named as
+  the right tools and none is implemented or wired into any harness. This
+  is the missing evidence behind
+  [backup-restore.md](backup-restore.md) A3/V3.
+- **V3 — `crash-recovery` is not in the nightly CI pass.**
+  `.github/workflows/bench.yml` runs the micro-benches and a reduced e2e
+  pass; adding repeated kill/restart iterations there is only worth it
+  once V1 lands, and it stays informational (D4) when it does.

@@ -1,7 +1,7 @@
 # HTTP surface
 
 **Owns:** `falcon-api/src/routes.rs`, `falcon-api/src/error.rs`
-**Related:** [api/graphql](graphql.md), [api/auth](auth.md), [stream/hls](../stream/hls.md), [server/wiring](../server/wiring.md), [core/observability](../core/observability.md), [configuration](../configuration.md)
+**Related:** [api/graphql](graphql.md), [api/auth](auth.md), [stream/hls](../stream/hls.md), [server/wiring](../server/wiring.md), [core/observability](../core/observability.md), [configuration](../configuration.md), [operations/reverse-proxy](../operations/reverse-proxy.md)
 
 ## Purpose
 
@@ -79,6 +79,52 @@ reads `Authorization`, requires the `Bearer ` prefix
   (from either source) **rejects the handshake** with a `connection_error`
   rather than opening an anonymous connection. Under `dev_noauth` the
   synthetic `dev_admin()` is injected.
+
+### Client IP resolution and the trusted-proxy allowlist
+
+Falcon runs behind a reverse proxy (A1), so the TCP peer address is
+routinely the proxy's, not the client's. Auth-failure logs
+([api/auth](auth.md)) and admin-mutation audit entries
+([api/graphql](graphql.md)) are worthless if they all record the same
+loopback address — but honoring `X-Forwarded-For` unconditionally is worse
+than useless: **any client can set that header**, so an unconditional
+implementation lets an attacker write arbitrary IPs into the security log
+and forge the identity of every rate-limit and blocklist decision made
+downstream of it. That spoofing vector is why the allowlist below is
+mandatory and why it is **empty by default** — a Falcon that has not been
+told which proxy fronts it must not believe anything a client says about
+its own address.
+
+`client_ip(peer_addr, headers, trusted)` (`falcon-api/src/routes.rs`)
+resolves one `ClientIp` per request, injected as a request extension
+alongside the `User`:
+
+1. If `peer_addr` is **not** in the trusted set, the result is `peer_addr`.
+   `X-Forwarded-For` and `X-Real-IP` are ignored entirely — not parsed, not
+   logged as a hint.
+2. If `peer_addr` **is** trusted, `X-Forwarded-For` is parsed as a
+   comma-separated list, left (original client) to right (nearest proxy).
+   Walking **right to left**, entries that are themselves in the trusted set
+   are skipped; the first non-trusted entry is the client IP — the
+   **rightmost untrusted hop**. This is the leftmost address the chain's
+   own trusted proxies vouch for; everything further left was appended by
+   something Falcon does not trust and is discarded.
+3. If every entry is trusted, or the header is absent, malformed, or
+   contains no parseable address, the result falls back to `peer_addr`.
+   A malformed header is never a request error — client IP is telemetry,
+   not authorization input (D7).
+
+The trusted set is `server.trusted_proxies`: a list of CIDR strings
+(IPv4 or IPv6, a bare address meaning a `/32` or `/128`), default **`[]`**.
+Empty ⇒ step 1 always applies ⇒ `X-Forwarded-For` is never honored. An
+entry that fails to parse as a CIDR is a **startup** validation error, not
+a silently-dropped rule.
+
+`ClientIp` is consumed by the auth-failure log and counter
+([api/auth](auth.md)) and by the `client_ip` field of admin-mutation audit
+entries ([api/graphql](graphql.md)). It is deliberately **not** a metric
+label anywhere — client addresses are unbounded cardinality
+([core/observability](../core/observability.md) A3).
 
 ### Readiness
 
@@ -194,6 +240,39 @@ into a field error; auth guards attach string `code` extensions instead
   readiness failure alone; liveness (`/health/live`) is the restart signal.
   Rejected: failing writes proactively below the watermark (turns a
   warning threshold into an outage).
+- **D6 — Rate limiting and flood protection belong to the reverse proxy,
+  not to Falcon.** Falcon applies no request-rate limit, no connection cap,
+  and no body-size limit of its own, and this is a boundary rather than a
+  gap. Rationale, two parts. First, [philosophy](../philosophy.md) T1: a
+  component does one thing, and traffic shaping is a solved job that nginx
+  and Traefik already do well — reimplementing token buckets inside the
+  application would be a worse version of software the operator is already
+  running. Second and decisively, **the proxy sees traffic Falcon never
+  should**: L3/L4 floods, slowloris, TLS-handshake abuse, and volumetric L7
+  attacks are absorbed before a request ever reaches a tokio task, whereas
+  an in-process limiter can only respond after Falcon has spent the
+  accept, the TLS-terminated read, and a task to decide it is being
+  attacked. A limiter that runs downstream of the resource it protects
+  does not protect it. Worked nginx and Traefik configurations —
+  `limit_req`/`limit_conn` and the Traefik `rateLimit`/`inFlightReq`
+  middlewares — are owned by
+  [operations/reverse-proxy](../operations/reverse-proxy.md), which is the
+  normative deployment guidance this decision points operators to.
+  Consequence, stated plainly: **a Falcon exposed directly to the internet
+  with no proxy in front of it is an unsupported deployment.** Rejected:
+  `tower_governor` or a hand-rolled limiter layer (duplicates proxy
+  functionality, adds a tuning knob per route against
+  [philosophy](../philosophy.md) T4, and still cannot see the traffic that
+  matters).
+- **D7 — Client IP is telemetry, never an authorization input.** The
+  resolved `ClientIp` feeds logs and audit rows only; no code path grants,
+  denies, or rate-limits on it. This keeps the trusted-proxy allowlist's
+  failure mode bounded — a misconfigured allowlist produces wrong log
+  fields, never wrong access decisions — and it is why a malformed
+  `X-Forwarded-For` degrades to `peer_addr` instead of rejecting the
+  request. Authorization remains exactly one thing: a verified bearer JWT
+  ([api/auth](auth.md)). Rejected: IP allowlisting as a second auth factor
+  (belongs in the proxy or the firewall, per D6).
 
 ## Assumptions
 
@@ -203,9 +282,28 @@ into a field error; auth guards attach string `code` extensions instead
   authenticated, so the operator scopes them via network policy (the
   compose stack's Prometheus relies on unauthenticated `/metrics`,
   [operations/deployment](../operations/deployment.md)).
-- **A3** — Request bodies are small (GraphQL documents); no body-size or
-  rate limiting is applied at this layer.
+- **A3** — Request bodies are small (GraphQL documents), and no body-size
+  or rate limiting is applied at this layer **by design, not by omission**
+  — both belong to the reverse proxy (D6,
+  [operations/reverse-proxy](../operations/reverse-proxy.md)). What Falcon
+  assumes is that such a proxy is deployed: an unfronted Falcon has no
+  flood protection at all.
+- **A4** — Exactly one reverse-proxy hop appends to `X-Forwarded-For` per
+  trusted device, and the proxy is configured to append rather than replace
+  it; the rightmost-untrusted-hop rule is correct only for append-style
+  chains, which is what nginx `proxy_set_header X-Forwarded-For
+  $proxy_add_x_forwarded_for` and Traefik's default both produce.
 
 ## Current deviations
 
-None.
+- **V3 — No rate-limit guidance is enforced anywhere in-tree.** D6 is a
+  boundary the code satisfies trivially (Falcon limits nothing), but the
+  deployment side of it — the shipped compose stack and the documented
+  proxy configurations — must actually carry the limits for the boundary to
+  mean anything. Discharged by the
+  [operations/reverse-proxy](../operations/reverse-proxy.md) worked
+  examples.
+- **V4 — No client IP resolution.** `client_ip`, the `ClientIp` request
+  extension, and `server.trusted_proxies` do not exist; Falcon reads no
+  `X-Forwarded-*` header at all today, so nothing downstream (auth-failure
+  logs, audit entries) can record a client address.

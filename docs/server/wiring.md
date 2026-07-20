@@ -31,8 +31,27 @@ heart of it — the implementation-selection matrix.
    ([core/event-bus](../core/event-bus.md) degradation-signaling
    convention).
 7. HLS registry (`wiring.rs:59`).
+7a. **Decode backend probe and selection.** Before any CV or motion-gate
+   construction, resolve `decode.backend` (default `auto`): `nvdec`
+   attempts an NVDEC probe (open a decoder session against the driver and
+   decode a synthetic keyframe) and **aborts startup** on failure; `auto`
+   runs the same probe and falls back to `OpenH264Decoder` on failure with
+   a loud `WARN` naming the probe error and the throughput consequence;
+   `cpu` skips the probe. Either outcome publishes a `cv:decode`
+   `SystemHealth` component ([cv/pipeline](../cv/pipeline.md)) so the
+   selected backend is visible in `/health/ready` and the GraphQL
+   `systemHealth` query, not just in a boot log line an operator scrolled
+   past. The probe runs on `spawn_blocking` — driver initialization can
+   stall.
 8. CV implementation selection per the matrix (`wiring.rs:65-84`) and the
-   shared `WallClock` (`wiring.rs:85`).
+   shared `WallClock` (`wiring.rs:85`). This includes the
+   `AudioClassifier`, selected **only when `audio.enabled = true`**
+   (default `false`): a model that passes `ModelStore::ensure` gives
+   `OrtYamnetClassifier`, a missing model gives `StubAudioClassifier` plus
+   a startup `WARN`, and an integrity failure aborts. With
+   `audio.enabled = false` no classifier is selected and the audio
+   consumer task is **not spawned at all** — no idle task, no bus
+   subscription, no `audio_events` writes.
 9. Per configured camera: **database
    reconciliation first** — the camera's row is created (state
    `connecting`) or, if present, its name/url/transport refreshed from
@@ -90,10 +109,59 @@ HLS bus-listener, the retention sweeper, the CV scheduler, the
 face-matcher refresh task, the `db-pool-metrics` sampler, the
 `health-recorder`, and — when
 configured — the ops listener, the disk monitor, the `orphan-sweeper`
-([stream/retention](../stream/retention.md)), and the MQTT publisher
-([server/mqtt](mqtt.md))) so any task exit trips process-wide shutdown
+([stream/retention](../stream/retention.md)), the audio classification
+consumer ([cv/audio](../cv/audio.md), only when `audio.enabled`), and the
+MQTT publisher ([server/mqtt](mqtt.md))) so any task exit trips
+process-wide shutdown
 ([architecture](../architecture.md) D5,
 [core/shutdown](../core/shutdown.md)).
+
+### Runtime camera lifecycle
+
+Camera CRUD is not a database operation with a restart attached: a camera
+added through `addCamera` starts recording, a camera removed through
+`removeCamera` stops, and both happen while the process keeps running. An
+admin UI ([server/ops-ui](ops-ui.md)) that silently required a restart
+would be worse than no admin UI — the operator would believe the camera was
+live and it would not be.
+
+The composition root therefore keeps a **`CameraRegistry`**: the live map
+from `camera_id` to that camera's supervisor handle (its child
+`CancellationToken`, its `CameraSupervisor` join handle, its HLS assembler
+registration, its bus-listener task, and its `KeyframeBroadcaster` when
+teed). Boot populates it by running the existing per-camera step (step 9)
+for every configured camera; afterwards it is the single mutation point.
+It is handed to the GraphQL layer alongside the repositories, so the camera
+mutations act on it after their DB write commits
+([api/graphql](../api/graphql.md)).
+
+| Mutation | Effect after the DB write commits |
+|---|---|
+| `addCamera` | Build the chain exactly as step 9 does — ingest per URL scheme, muxer, motion gate, `Recorder`, HLS assembler bootstrap + register, `SegmentWritten` listener — on a **new child token** of the root, and insert the handle. If the camera qualifies for teeing (`(detection.enabled && detection_enabled) \|\| (face.enabled && face_enabled)`), its `KeyframeBroadcaster` is created and its subscription added to the scheduler's merged stream. |
+| `updateCamera` | **Teardown then rebuild**, not in-place mutation: cancel the camera's child token, await its chain with the same bounded timeout as shutdown, deregister its assembler, then build a fresh chain from the updated row. A URL, transport, segment-duration, or CV-opt-in change touches every stage of the chain; rebuilding is one code path shared with add, whereas selective reconfiguration would be a matrix of partial-restart cases each with its own way to be subtly wrong. The rebuild is a **recording boundary**, not a data loss: the closed recording ends and a new one opens ([stream/recording](../stream/recording.md)). |
+| `removeCamera` | Cancel the child token, await the chain, deregister the HLS assembler, drop the broadcaster and its scheduler subscription, and remove the handle. Segments already written are **not** deleted by the mutation; retention owns byte deletion ([stream/retention](../stream/retention.md)). |
+
+Pinned properties:
+
+- **The chain is cancelled, never detached.** Every rebuild and removal
+  goes through the child token and awaits the join, so a camera can never
+  have two concurrent chains writing segments under the same `camera_id`.
+- **Failure to start is a mutation error, not a process failure.** A
+  camera whose ingest cannot be constructed (unsupported scheme,
+  unresolvable host) returns a GraphQL error and leaves the registry
+  untouched; the D3 fail-fast-at-boot rule governs *boot*, and one bad
+  admin form submission must not take down a recording server. A camera
+  that starts and *then* fails is ordinary supervision
+  ([stream/supervision](../stream/supervision.md)) — it flaps and retries
+  like any other.
+- **Config is still the boot source of truth.** The reconciliation in step
+  9 continues to refresh config-declared cameras' name/url/transport on
+  startup. A camera created at runtime and absent from the config file
+  survives restarts because it is a `cameras` row; a camera whose config
+  entry and DB row disagree resolves to config at boot, unchanged.
+- **MQTT discovery follows.** A camera added or removed at runtime
+  re-emits (or clears) its Home Assistant discovery entries rather than
+  waiting for a restart ([server/mqtt](mqtt.md) A3).
 
 ### Storage stack (`build_storage`, `wiring.rs:288-332`)
 
@@ -130,8 +198,10 @@ deviation):
 | Camera ingest | `cameras.*.url` scheme | `RetinaCameraIngest` (`rtsp://`) | `SyntheticCameraIngest` (`synthetic://` only — explicit, never a fallback) | as designed: `build_camera_ingest` three-way dispatch — `rtsp://` ⇒ retina, `synthetic://` ⇒ synthetic with URL-tuned cadence, anything else ⇒ `WiringError::UnsupportedCameraScheme` (defensive; config validation already rejects it, [configuration](../configuration.md)) |
 | Segment muxer | always | `Mp4SegmentMuxer` (fMP4) | — | as designed: `Mp4SegmentMuxer::new()` per camera (`wiring.rs:410`); `ConcatSegmentMuxer` is a test fixture only |
 | Keyframe tee | always | `tee_keyframes` wrapping each camera's frame stream, feeding that camera's `KeyframeBroadcaster` | — | as designed: each teed camera's own broadcaster (`for_camera` + `cv:keyframes:{id}` health, `wiring.rs`) is handed to its `CameraSupervisor` via `with_keyframe_broadcaster`; the CV scheduler consumes a `select_all` merge of all teed subscriptions |
-| Motion gate | `cameras.*.motion_gating` | `PayloadDeltaGate` when `true` | `AlwaysRecord` when `false` | as designed: `select_motion_gate(cam_cfg.motion_gating)` |
-| Keyframe decoder | always | `OpenH264Decoder` | — | as designed: `OpenH264Decoder` (`wiring.rs:329`) |
+| Motion gate | `cameras.*.motion_gating` | `LumaDeltaGate` when `true` — decoded-keyframe luma delta + SSIM over the camera's configured polygon zones ([stream/recording](../stream/recording.md)) | `AlwaysRecord` when `false` | **V5**: `select_motion_gate(cam_cfg.motion_gating)` still selects `PayloadDeltaGate`; the luma/SSIM gate and its zone plumbing do not exist |
+| Decode backend | `decode.backend` = `auto` \| `nvdec` \| `cpu` | `NvdecDecoder` when NVDEC probes successfully | `OpenH264Decoder` (CPU) — under `auto`, selected after a failed probe with a loud startup `WARN`; under `nvdec`, a failed probe **aborts startup** rather than silently costing throughput; under `cpu`, no probe runs | **V16**: no `[decode]` section, no probe, no `cv:decode` health component; `OpenH264Decoder` is built unconditionally |
+| Audio classifier | `audio.enabled` **and** `ModelStore::ensure(audio.model_path, audio.model_sha256)` succeeds ([cv/models](../cv/models.md)) | `OrtYamnetClassifier` | `StubAudioClassifier` + startup `WARN` naming the missing model; **`audio.enabled = false` (the default) skips selection entirely and the audio task is never spawned** | **V4**: no audio subsystem, no `[audio]` config, no classifier selection |
+| Keyframe decoder | always | whatever the **Decode backend** row selected — one decoder handle shared by the CV scheduler and the motion gate | — | as designed as far as it goes: `OpenH264Decoder` (`wiring.rs:329`), with no backend choice above it (V16) |
 | Object detector | `detection.enabled` **and** `ModelStore::ensure(detection.model_path, detection.model_sha256)` succeeds ([cv/models](../cv/models.md)) | `OrtYoloDetector` | `StubObjectDetector` + startup `WARN` naming the missing model | as designed: `select_object_detector` runs `ModelStore::ensure` — file present ⇒ `OrtYoloDetector`, `ModelNotFound` ⇒ stub + loud `warn!`, `IntegrityFailed` ⇒ startup aborts; `detection.enabled = false` skips detector selection (the scheduler still spawns if `face.enabled`); a camera is teed to the CV broadcaster when `(detection.enabled && cameras.*.detection_enabled) || (face.enabled && cameras.*.face_enabled)` |
 | Face detector | `face.enabled` + model via `ModelStore` (sha-verified) | `OrtRetinaFaceDetector` | `StubFaceDetector` + `WARN` | as designed: `select_face_detector` runs `ModelStore::ensure(face.detector_model_path, face.detector_model_sha256)` — file present ⇒ `OrtRetinaFaceDetector` (score threshold from `face.detector_confidence`), `ModelNotFound` ⇒ `StubFaceDetector` + loud `warn!`, `IntegrityFailed` ⇒ startup aborts; skipped entirely when `face.enabled = false` |
 | Face embedder | `face.enabled` + model via `ModelStore` (sha-verified) | `OrtArcFaceEmbedder` | `StubFaceEmbedder` + `WARN` | as designed: `select_face_embedder` runs `ModelStore::ensure(face.embedder_model_path, face.embedder_model_sha256)` — file present ⇒ `OrtArcFaceEmbedder` (512-d, `[-1, 1]` inputs), `ModelNotFound` ⇒ `StubFaceEmbedder::zeros(512)` + `warn!`, `IntegrityFailed` ⇒ aborts |
@@ -189,12 +259,37 @@ The recorder's `target_segment_duration` comes from
 
 - **A1** — `FalconConfig` was loaded and validated before `run_server` is
   called ([server/runtime](runtime.md)); wiring re-validates nothing.
-- **A2** — Camera count is small (units to low tens): one supervisor
-  chain, one HLS assembler, and one bus-listener task per camera is
-  acceptable ([architecture](../architecture.md) A1).
+- **A2** — The scale target is **~50 cameras per node with NVDEC hardware
+  decode, and low tens on CPU-only decode**. One supervisor chain, one HLS
+  assembler, and one bus-listener task per camera remains acceptable at
+  that count — the per-camera task overhead is negligible next to decode
+  cost, which is what actually sets the ceiling and why the two figures
+  differ by the decode backend (matrix row *Decode backend*,
+  [cv/pipeline](../cv/pipeline.md)). CPU, RAM, GPU, disk-throughput, and
+  network sizing for a given camera count is
+  [host setup](../operations/host-setup.md).
 - **A3** — The process environment supplies secrets (S3 keys, master key)
   via env vars readable at wiring time (`wiring.rs:289`).
 
 ## Current deviations
 
-None.
+- **V14 — Camera CRUD is database-only; a restart is required.** There is
+  no `CameraRegistry`, no live add/rebuild/teardown path, and the camera
+  mutations write SQLite and return. A camera added through `addCamera` is
+  not ingested, not recorded, not assembled into HLS, and not teed to CV
+  until the process restarts; `updateCamera` does not reconfigure a
+  running chain; `removeCamera` leaves the chain running against a deleted
+  row. Per-camera chains are built once, at boot, from the configured
+  camera set.
+- **V15 — The production motion gate is `PayloadDeltaGate`.**
+  `select_motion_gate` has no `LumaDeltaGate` to select and no zone
+  configuration to hand it ([stream/recording](../stream/recording.md)).
+- **V16 — No decode backend selection.** There is no `[decode]` config
+  section, no NVDEC probe, no CPU-fallback `WARN`, and no `cv:decode`
+  health component; `OpenH264Decoder` is constructed unconditionally
+  (`wiring.rs:329`).
+- **V17 — No audio classifier selection and no audio task.** `[audio]`
+  config, `ModelStore` provisioning of the YAMNet model,
+  `OrtYamnetClassifier`/`StubAudioClassifier` selection, and the
+  supervised audio consumer all do not exist
+  ([cv/audio](../cv/audio.md)).
