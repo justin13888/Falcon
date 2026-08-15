@@ -27,9 +27,8 @@ use falcon_storage::{
     StorageError, build_key_vault,
 };
 use falcon_stream::{
-    AlwaysRecord, CameraIngest, CameraRetention, CameraSupervisor, HlsAssembler, HlsRegistry,
-    KeyframeBroadcaster, MotionGate, Mp4SegmentMuxer, PayloadDeltaGate, Recorder, RecorderConfig,
-    RetentionConfig, RetentionSweeper, RetinaCameraIngest, SupervisorConfig, SyntheticCameraIngest,
+    AlwaysRecord, CameraIngest, CameraRetention, HlsRegistry, MotionGate, PayloadDeltaGate,
+    RetentionConfig, RetentionSweeper, RetinaCameraIngest, SyntheticCameraIngest,
 };
 use futures::StreamExt as _;
 use tower_http::trace::TraceLayer;
@@ -54,6 +53,10 @@ pub(crate) enum WiringError {
          rtsp:// and synthetic:// (configuration.md `[cameras.<label>]`)"
     )]
     UnsupportedCameraScheme(String),
+    #[error("camera {0} already has a running chain")]
+    CameraAlreadyRunning(falcon_core::CameraId),
+    #[error("camera row carries an unparsable URL `{url}`: {reason}")]
+    InvalidCameraUrl { url: String, reason: String },
 }
 
 /// Resolve the externally reachable origin used to materialize absolute URLs
@@ -113,18 +116,19 @@ const DISK_SAMPLE_INTERVAL: std::time::Duration = std::time::Duration::from_secs
 /// cadence matches the other samplers.
 const DB_POOL_SAMPLE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// Per-camera keyframe ring capacity ([stream/keyframes] Design): at one
-/// keyframe every ~2s this is minutes of backlog before a lagging CV
-/// consumer starts losing that camera's keyframes (counted + degraded via
-/// `cv:keyframes:{id}` — never silent).
-const KEYFRAME_RING_CAPACITY: usize = 128;
+/// Capacity of the hand-off channel between the per-camera keyframe
+/// forwarders and the CV scheduler. Deliberately small: the real buffering is
+/// each camera's own broadcast ring ([stream/keyframes]), and a full channel
+/// backpressures the forwarder so lag lands on the *lagging camera's* ring —
+/// preserving per-camera loss accounting (`cv:keyframes:{id}`).
+const CV_KEYFRAME_QUEUE_CAPACITY: usize = 16;
 
 /// Select a camera's motion gate from its `cameras.*.motion_gating` flag
 /// ([stream/recording](../../docs/stream/recording.md) Design,
 /// [server/wiring](../../docs/server/wiring.md) matrix): `true` selects the
 /// `PayloadDeltaGate` stand-in, `false` the neutral `AlwaysRecord`. Pure so it
 /// is unit-testable without standing up the whole camera chain.
-fn select_motion_gate(motion_gating: bool) -> Arc<dyn MotionGate> {
+pub(crate) fn select_motion_gate(motion_gating: bool) -> Arc<dyn MotionGate> {
     if motion_gating {
         Arc::new(PayloadDeltaGate::new(MOTION_GATE_DELTA_BYTES))
     } else {
@@ -179,7 +183,7 @@ fn synthetic_cadence(cam_cfg: &CameraConfig) -> (u32, std::time::Duration) {
 /// the production `RetinaCameraIngest`; `synthetic://` cameras get the
 /// `SyntheticCameraIngest` with [`synthetic_cadence`]; anything else is a
 /// defensive error (unreachable past config validation).
-fn build_camera_ingest(
+pub(crate) fn build_camera_ingest(
     cam_cfg: &CameraConfig,
     ingest_cfg: &falcon_core::IngestConfig,
 ) -> Result<Arc<dyn CameraIngest>, WiringError> {
@@ -444,14 +448,46 @@ pub(crate) async fn run_server(
     };
     let clock = WallClock::shared();
 
-    // Spawn per-camera supervisors + HLS assemblers + tee to keyframe bus.
-    // One broadcaster per teed camera (capacity `KEYFRAME_RING_CAPACITY`):
-    // lag is counted under that camera's label and degrades that camera's
-    // `cv:keyframes:{id}` health component, so one slow/busy camera can
-    // neither hide nor pollute another's loss accounting
-    // ([stream/keyframes] Design, [core/event-bus] component table).
-    let mut teed_broadcasters: Vec<Arc<KeyframeBroadcaster>> = Vec::new();
-    let mut camera_handles = Vec::new();
+    // CV keyframe feed: one bounded channel from the per-camera forwarders
+    // into the scheduler, created up front so cameras added at runtime can
+    // join it ([server/wiring] runtime lifecycle). `None` when neither
+    // detection nor face recognition is enabled — no scheduler ever runs.
+    let detection_active = object_detector.is_some();
+    let cv_active = detection_active || config.face.enabled;
+    let (cv_tx, cv_rx) = if cv_active {
+        let (tx, rx) = tokio::sync::mpsc::channel::<SchedulerKeyframe>(CV_KEYFRAME_QUEUE_CAPACITY);
+        (Some(tx), Some(rx))
+    } else {
+        (None, None)
+    };
+
+    // Live camera set for MQTT HA discovery ([server/mqtt] A3): the registry
+    // publishes every runtime change; only created when `[mqtt]` is present.
+    let (camera_set_tx, camera_set_rx) = if config.mqtt.is_some() {
+        let (tx, rx) = tokio::sync::watch::channel(Vec::new());
+        (Some(tx), Some(rx))
+    } else {
+        (None, None)
+    };
+
+    // The runtime camera registry ([server/wiring] runtime lifecycle): boot
+    // populates it below; afterwards it is the single mutation point, driven
+    // by the GraphQL camera mutations through `RegistryCameraLifecycle`.
+    let camera_registry =
+        crate::camera_registry::CameraRegistry::new(crate::camera_registry::CameraRegistryDeps {
+            repos: repos.clone(),
+            storage: storage.clone(),
+            event_bus: event_bus.clone(),
+            hls_registry: hls_registry.clone(),
+            clock: clock.clone(),
+            ingest: config.ingest.clone(),
+            shutdown: shutdown.clone(),
+            cv_keyframes: cv_tx,
+            detection_active,
+            face_active: config.face.enabled,
+            camera_set: camera_set_tx,
+        });
+
     for (label, cam_cfg) in &config.cameras {
         // Reconcile the configured camera into the database before anything
         // else touches it: `recordings`/`segments` rows FK-reference
@@ -498,110 +534,48 @@ pub(crate) async fn run_server(
             }
         }
 
-        let assembler = Arc::new(HlsAssembler::new(
-            cam_cfg.id,
-            storage.clone(),
-            repos.segments.clone(),
-            repos.recordings.clone(),
-            cam_cfg.segment_duration_seconds.ceil() as u32,
-            12,
-        ));
-        if let Err(e) = assembler.bootstrap().await {
-            warn!(camera = %label, error = %e, "hls assembler bootstrap failed");
-        }
-        hls_registry.register(assembler.clone());
+        // The registry builds the whole chain — HLS assembler bootstrap +
+        // register, `SegmentWritten` listener, ingest per URL scheme, muxer,
+        // motion gate, `Recorder`, `CameraSupervisor` on a child token, and
+        // the per-camera keyframe broadcaster + CV feed when teed
+        // ([server/wiring] runtime lifecycle; one code path shared with the
+        // GraphQL `addCamera` / `updateCamera` mutations). Boot failures
+        // abort per D3 (fail fast at boot).
+        camera_registry.start(cam_cfg).await?;
+        info!(camera = %label, camera_id = %cam_cfg.id, "configured camera chain started");
+    }
 
-        // Subscribe to SegmentWritten events to keep the assembler current.
-        let bus_sub = event_bus.subscribe();
-        let asm = assembler.clone();
-        let bus_cancel = shutdown.child_token();
-        let bus_handle = spawn_supervised_unit("hls-bus-listener", shutdown.clone(), async move {
-            tokio::pin!(bus_sub);
-            loop {
-                tokio::select! {
-                    () = bus_cancel.cancelled() => break,
-                    evt = bus_sub.next() => match evt {
-                        Some(evt) => {
-                            if let falcon_core::EventPayload::SegmentWritten(s) = &evt.payload {
-                                asm.ingest_event(s);
-                            }
-                        }
-                        None => break,
-                    },
-                }
+    // Runtime-created cameras survive restarts: any `cameras` row absent from
+    // the config file was created through `addCamera` in an earlier run, so
+    // rebuild its chain from the row with the pinned runtime defaults
+    // ([server/wiring] runtime lifecycle — config remains the source of truth
+    // for config-declared cameras).
+    let config_ids: std::collections::HashSet<falcon_core::CameraId> =
+        config.cameras.values().map(|c| c.id).collect();
+    let mut db_camera_offset = 0u32;
+    loop {
+        let rows = repos
+            .cameras
+            .list(500, db_camera_offset)
+            .await
+            .map_err(WiringError::Database)?;
+        let page_len = rows.len();
+        for row in rows {
+            if config_ids.contains(&row.id) {
+                continue;
             }
-        });
-        camera_handles.push(bus_handle);
-
-        // Ingest source selected by URL scheme ([server/wiring] matrix):
-        // `rtsp://` -> production `RetinaCameraIngest`;
-        // `synthetic://` -> `SyntheticCameraIngest` with URL-tuned cadence.
-        let ingest = build_camera_ingest(cam_cfg, &config.ingest)?;
-
-        let muxer = Arc::new(Mp4SegmentMuxer::new());
-        let motion = select_motion_gate(cam_cfg.motion_gating);
-        let recorder = Arc::new(Recorder::new(
-            RecorderConfig {
-                target_segment_duration: std::time::Duration::from_secs_f32(
-                    cam_cfg.segment_duration_seconds,
-                ),
-                ..RecorderConfig::defaults_for_camera(cam_cfg.id)
-            },
-            storage.clone(),
-            muxer,
-            motion,
-            repos.segments.clone(),
-            repos.recordings.clone(),
-            event_bus.clone(),
-        ));
-
-        // The supervisor owns the ingest -> tee_keyframes -> recorder chain:
-        // it wraps each frame stream with the shared keyframe broadcaster
-        // between ingest and recorder, so keyframes fan out to the CV
-        // scheduler without touching the recording path
-        // ([stream/keyframes] Design, [stream/supervision] Design,
-        // [server/wiring] keyframe-tee matrix row).
-        let supervisor = CameraSupervisor::new(
-            SupervisorConfig {
-                camera_id: cam_cfg.id,
-                ..SupervisorConfig::default()
-            },
-            ingest,
-            recorder,
-            repos.cameras.clone(),
-            event_bus.clone(),
-            clock.clone(),
-        );
-        // Per-camera keyframe-tee gate ([configuration]
-        // `cameras.*.detection_enabled` / `cameras.*.face_enabled`,
-        // [server/wiring] keyframe-tee row): tee this camera's keyframes to
-        // its own CV broadcaster when object detection is globally enabled
-        // *and* this camera opts in, OR face recognition is globally enabled
-        // *and* this camera opts in. A camera opted out of both still records
-        // normally; its keyframes are simply never fed to the analysis
-        // pipeline.
-        let tee = (object_detector.is_some() && cam_cfg.detection_enabled)
-            || (config.face.enabled && cam_cfg.face_enabled);
-        let supervisor = if tee {
-            let broadcaster = Arc::new(
-                KeyframeBroadcaster::for_camera(cam_cfg.id, KEYFRAME_RING_CAPACITY).with_health(
-                    falcon_core::HealthSignal::new(
-                        format!("cv:keyframes:{}", cam_cfg.id),
-                        event_bus.clone(),
-                    ),
-                ),
+            let cfg = crate::camera_registry::camera_config_from_row(&row)?;
+            camera_registry.start(&cfg).await?;
+            info!(
+                camera_id = %row.id,
+                camera = %row.name,
+                "runtime-created camera restored from database"
             );
-            teed_broadcasters.push(broadcaster.clone());
-            supervisor.with_keyframe_broadcaster(broadcaster)
-        } else {
-            supervisor
-        };
-
-        let cam_cancel = shutdown.child_token();
-        let handle = spawn_supervised("camera-supervisor", shutdown.clone(), async move {
-            supervisor.run(cam_cancel).await
-        });
-        camera_handles.push(handle);
+        }
+        if page_len < 500 {
+            break;
+        }
+        db_camera_offset += 500;
     }
 
     // Disk monitor over every filesystem backend root ([storage/interface]):
@@ -693,15 +667,15 @@ pub(crate) async fn run_server(
         None
     };
 
-    // CV scheduler — consumes keyframes from the broadcaster and drives object
-    // detection and/or the face pipeline. Spawned when *either* object
-    // detection or face recognition is enabled ([server/wiring] matrix): only
-    // with both `detection.enabled = false` and `face.enabled = false` is no
-    // camera teed and the scheduler never started. When detection is off but
-    // faces are on, object detection is an inert `StubObjectDetector` so the
-    // same scheduler still runs the face stack on teed keyframes.
-    let cv_active = object_detector.is_some() || config.face.enabled;
-    let cv_handle = if cv_active {
+    // CV scheduler — consumes keyframes from the registry's forwarder channel
+    // and drives object detection and/or the face pipeline. Spawned when
+    // *either* object detection or face recognition is enabled
+    // ([server/wiring] matrix): only with both `detection.enabled = false`
+    // and `face.enabled = false` is no camera teed and the scheduler never
+    // started. When detection is off but faces are on, object detection is an
+    // inert `StubObjectDetector` so the same scheduler still runs the face
+    // stack on teed keyframes.
+    let cv_handle = if let Some(mut cv_rx) = cv_rx {
         let detector = object_detector.unwrap_or_else(|| {
             Arc::new(StubObjectDetector::new(vec![])) as Arc<dyn ObjectDetector>
         });
@@ -738,24 +712,19 @@ pub(crate) async fn run_server(
             .with_deferred_queue(deferred_queue),
         );
         let scheduler_for_task = scheduler.clone();
-        // Merge every teed camera's subscription. The chained `pending()`
-        // keeps the merged stream alive even when no camera is teed (or all
-        // broadcasters close), so the supervised scheduler task never exits
-        // early and trips process shutdown.
-        let subscriptions: Vec<_> = teed_broadcasters.iter().map(|b| b.subscribe()).collect();
+        // Consume the registry's keyframe channel. The registry holds the
+        // sender for the process lifetime, and the chained `pending()` keeps
+        // the stream alive even if every sender drops, so the supervised
+        // scheduler task never exits early and trips process shutdown.
         let cv_cancel = shutdown.child_token();
         Some(spawn_supervised(
             "detection-scheduler",
             shutdown.clone(),
             async move {
-                let stream =
-                    futures::stream::select_all(subscriptions).chain(futures::stream::pending());
-                let mapped = stream.map(|notice| SchedulerKeyframe {
-                    camera_id: notice.camera_id,
-                    payload: notice.payload,
-                });
-                tokio::pin!(mapped);
-                scheduler_for_task.run(&mut mapped, cv_cancel).await
+                let stream = futures::stream::poll_fn(move |cx| cv_rx.poll_recv(cx))
+                    .chain(futures::stream::pending());
+                tokio::pin!(stream);
+                scheduler_for_task.run(&mut stream, cv_cancel).await
             },
         ))
     } else {
@@ -820,6 +789,11 @@ pub(crate) async fn run_server(
         hls_registry: hls_registry.clone(),
         public_origin,
         matcher: face_matcher,
+        // The camera mutations drive the runtime registry after their DB
+        // writes commit ([server/wiring] runtime lifecycle).
+        camera_lifecycle: Arc::new(crate::camera_registry::RegistryCameraLifecycle::new(
+            camera_registry.clone(),
+        )),
     };
     let schema = build_schema().data(gctx).finish();
     let verifier: Arc<dyn TokenVerifier> = if config.auth.enabled {
@@ -888,25 +862,21 @@ pub(crate) async fn run_server(
     // section. Broker credentials resolve env-indirectly like every other
     // secret; broker flaps are handled inside the task (reconnect + backoff),
     // so only cancellation ends it.
-    let mqtt_handle = if let Some(mqtt_cfg) = config.mqtt.clone() {
-        let password = mqtt_cfg
-            .password_env
-            .as_deref()
-            .and_then(|var| std::env::var(var).ok());
-        let cameras: Vec<(falcon_core::CameraId, String)> = config
-            .cameras
-            .values()
-            .map(|cam| (cam.id, cam.name.clone()))
-            .collect();
-        let bus = event_bus.clone();
-        let cancel = shutdown.child_token();
-        Some(spawn_supervised_unit(
-            "mqtt-publisher",
-            shutdown.clone(),
-            crate::mqtt::run_publisher(mqtt_cfg, password, cameras, bus, cancel),
-        ))
-    } else {
-        None
+    let mqtt_handle = match (config.mqtt.clone(), camera_set_rx) {
+        (Some(mqtt_cfg), Some(cameras_rx)) => {
+            let password = mqtt_cfg
+                .password_env
+                .as_deref()
+                .and_then(|var| std::env::var(var).ok());
+            let bus = event_bus.clone();
+            let cancel = shutdown.child_token();
+            Some(spawn_supervised_unit(
+                "mqtt-publisher",
+                shutdown.clone(),
+                crate::mqtt::run_publisher(mqtt_cfg, password, cameras_rx, bus, cancel),
+            ))
+        }
+        _ => None,
     };
 
     // Ops listener: `/metrics` + `/health/*` on their own bind, supervised like
@@ -959,11 +929,12 @@ pub(crate) async fn run_server(
 
     // Drain the supervised long-running tasks with a bounded deadline
     // ([core/shutdown] `await_with_timeout`): after the root token has fired,
-    // wait up to 30s for the camera supervisors, HLS bus-listeners, retention
+    // wait up to 30s for the camera chains (drained out of the runtime
+    // registry — their child tokens are already cancelled), retention
     // sweeper, CV scheduler, and face-matcher refresh to unwind. Stragglers are
     // reported, not
     // aborted — the container runtime's SIGKILL is the hard deadline.
-    let mut handles = camera_handles;
+    let mut handles = camera_registry.drain_handles().await;
     handles.push(sweep_handle);
     if let Some(orphan_handle) = orphan_handle {
         handles.push(orphan_handle);

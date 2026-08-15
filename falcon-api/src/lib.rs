@@ -13,7 +13,10 @@ pub use auth::{
     AuthFailureReason, AuthRejection, AuthTransport, NoAuthVerifier, OidcVerifier, TokenVerifier,
     User, record_auth_failure,
 };
-pub use context::{GraphQLContext, require_role, require_user};
+pub use context::{
+    CameraLifecycle, CameraLifecycleError, GraphQLContext, NoopCameraLifecycle, require_role,
+    require_user,
+};
 pub use error::ApiError;
 pub use routes::{
     ApiState, CheckStatus, ClientIp, OpsState, ReadinessProbe, ReadinessReport, api_router,

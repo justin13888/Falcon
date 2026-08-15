@@ -586,8 +586,8 @@ operator uses directly.
 - **Verify:** `cargo test` — a VOD playlist across a recording switch carries the right discontinuities and init maps; a range over deleted footage returns a gap; a range exceeding the documented maximum span is rejected; live playlists are byte-identical to before.
 
 ### S70: Runtime camera lifecycle
-- [ ] **Docs:** server/wiring.md V14, server/mqtt.md V2
-- **Files:** `falcon-server/src/wiring.rs`, `falcon-api/src/schema.rs`, `falcon-server/src/mqtt.rs`
+- [x] **Docs:** server/wiring.md V14, server/mqtt.md V2
+- **Files:** `falcon-server/src/wiring.rs`, `falcon-server/src/camera_registry.rs`, `falcon-api/src/schema.rs`, `falcon-server/src/mqtt.rs`
 - **Change:** A camera added, updated, or removed through GraphQL starts, reconfigures, or tears down its supervised task chain live, instead of changing SQLite and waiting for a restart. MQTT re-emits Home Assistant discovery on camera-set changes and clears retained configs for removed cameras. An admin UI that silently requires a restart is worse than no admin UI, which is why this blocks the frontend's camera administration.
 - **Depends on:** —
 - **Verify:** Integration test — a camera added at runtime begins recording without a restart and appears in HA discovery; a removed camera stops cleanly, releases its resources, and has its retained configs cleared; a reconfigured camera picks up new settings without dropping neighbors.
@@ -768,7 +768,6 @@ Every deviation in every doc, mapped to exactly one slice.
 | api/auth.md | V5 no client IP in auth logs | S58 |
 | api/http.md | V3 rate-limit boundary unshipped | S59 |
 | api/http.md | V4 no client IP resolution | S58 |
-| server/wiring.md | V14 camera CRUD is DB-only | S70 |
 | server/wiring.md | V15 production gate is `PayloadDeltaGate` | S64 |
 | server/wiring.md | V16 no decode backend selection | S62 |
 | server/wiring.md | V17 no audio classifier selection | S68 |
@@ -783,7 +782,6 @@ Every deviation in every doc, mapped to exactly one slice.
 | server/ops-ui.md | V9 no audio event feed | S72 |
 | server/ops-ui.md | V10 no `cv:decode` readiness chip | S72 |
 | server/mqtt.md | V1 no audio publishing or discovery | S68 |
-| server/mqtt.md | V2 discovery emitted only on connect | S70 |
 | server/runtime.md | V2 no `camera-test` subcommand | S76 |
 | server/runtime.md | V3 no `healthcheck` subcommand | S54 |
 | operations/deployment.md | V5 no `HEALTHCHECK` or compose healthcheck | S54 |

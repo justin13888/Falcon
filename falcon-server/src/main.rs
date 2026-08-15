@@ -2,6 +2,7 @@
 
 #![allow(clippy::print_stdout)] // CLI subcommands need to print to stdout.
 
+mod camera_registry;
 mod cli;
 mod mqtt;
 mod signal;

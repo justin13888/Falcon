@@ -29,6 +29,7 @@ async fn make_state(readiness: Option<ReadinessProbe>) -> (ApiState, Repositorie
             infra.repos.faces.clone(),
             0.9,
         )),
+        camera_lifecycle: Arc::new(falcon_api::NoopCameraLifecycle),
     };
     let schema = build_schema()
         .data(gctx)

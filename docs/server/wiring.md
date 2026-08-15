@@ -1,6 +1,6 @@
 # Server wiring
 
-**Owns:** `falcon-server/src/wiring.rs`
+**Owns:** `falcon-server/src/wiring.rs`, `falcon-server/src/camera_registry.rs`
 **Related:** [server/runtime](runtime.md), [configuration](../configuration.md), [architecture](../architecture.md), [core/shutdown](../core/shutdown.md), [core/event-bus](../core/event-bus.md), [stream/hls](../stream/hls.md), [stream/supervision](../stream/supervision.md), [stream/retention](../stream/retention.md), [cv/pipeline](../cv/pipeline.md), [cv/models](../cv/models.md), [api/http](../api/http.md), [api/auth](../api/auth.md), [storage/redundancy](../storage/redundancy.md), [storage/encryption](../storage/encryption.md)
 
 ## Purpose
@@ -52,30 +52,43 @@ heart of it — the implementation-selection matrix.
    `audio.enabled = false` no classifier is selected and the audio
    consumer task is **not spawned at all** — no idle task, no bus
    subscription, no `audio_events` writes.
-9. Per configured camera: **database
+9. The **runtime camera registry** (`CameraRegistry`,
+   `falcon-server/src/camera_registry.rs` — the runtime lifecycle below) is
+   constructed, then populated. Per configured camera: **database
    reconciliation first** — the camera's row is created (state
    `connecting`) or, if present, its name/url/transport refreshed from
    config, *before* anything else runs, because `recordings`/`segments`
    rows FK-reference `cameras` and the supervisor's `set_state` must have
    a row to hit (config is the identity source of truth; runtime state
-   columns are untouched on update). Then: HLS assembler (bootstrap +
-   register), a `SegmentWritten` bus-listener task feeding it, ingest +
+   columns are untouched on update). Then `CameraRegistry::start` builds
+   the chain: HLS assembler (bootstrap + register), a `SegmentWritten`
+   bus-listener task feeding it, ingest +
    muxer + motion gate + `Recorder`, all owned by a `CameraSupervisor`
    spawned on a child token. A teed camera gets **its own**
    `KeyframeBroadcaster::for_camera(id, KEYFRAME_RING_CAPACITY = 128)`
    carrying a `cv:keyframes:{id}` `HealthSignal`, handed to the supervisor
    via `with_keyframe_broadcaster` — which installs `tee_keyframes` inside
    the supervised chain ([stream/keyframes](../stream/keyframes.md)) —
-   **when `(detection.enabled && cameras.*.detection_enabled) ||
+   plus a forwarder task pumping its subscription into the scheduler's
+   keyframe channel, **when `(detection.enabled &&
+   cameras.*.detection_enabled) ||
    (face.enabled && cameras.*.face_enabled)`**; a camera opted out of both
    object detection and face recognition records normally but is never teed
    to the CV pipeline.
-10. Retention sweeper, hourly interval (`wiring.rs:169-186`).
-11. `DetectionScheduler` consuming the `select_all` merge of every teed
-    camera's keyframe subscription, kept alive by a chained `pending()`
+9a. **Runtime-camera resurrection.** Every `cameras` row absent from the
+   config map — created through `addCamera` in an earlier run — gets a
+   chain too, built from the row with the pinned runtime defaults (D6), so
+   a camera added through the admin surface keeps recording across
+   restarts. Any start failure aborts boot (D3).
+10. Retention sweeper, hourly interval (`wiring.rs`). Its camera set is the
+    **config-declared** cameras; runtime-added cameras carry
+    `retention_days = 0` (D6), which the sweeper would skip anyway.
+11. `DetectionScheduler` consuming the registry's keyframe channel (a
+    bounded mpsc, `CV_KEYFRAME_QUEUE_CAPACITY = 16`, fed by the per-camera
+    forwarder tasks), kept alive by a chained `pending()`
     stream so the supervised task never exits early when no camera is teed
     (`max_faces_per_frame: 8`) — spawned **when `detection.enabled ||
-    face.enabled`**; only with both off is the scheduler never started and no
+    face.enabled`**; only with both off is the channel never created and no
     camera teed. When detection is off but faces are on, the scheduler's object
     detector is an inert `StubObjectDetector` so the same scheduler still drives
     the face stack over teed keyframes. The
@@ -104,8 +117,8 @@ heart of it — the implementation-selection matrix.
     drop the observability guard (`wiring.rs`).
 
 Long-running tasks are started with `spawn_supervised` /
-`spawn_supervised_unit` (the signal handler, each camera supervisor, each
-HLS bus-listener, the retention sweeper, the CV scheduler, the
+`spawn_supervised_unit` (the signal handler, the retention sweeper, the CV
+scheduler, the
 face-matcher refresh task, the `db-pool-metrics` sampler, the
 `health-recorder`, and — when
 configured — the ops listener, the disk monitor, the `orphan-sweeper`
@@ -114,7 +127,13 @@ consumer ([cv/audio](../cv/audio.md), only when `audio.enabled`), and the
 MQTT publisher ([server/mqtt](mqtt.md))) so any task exit trips
 process-wide shutdown
 ([architecture](../architecture.md) D5,
-[core/shutdown](../core/shutdown.md)).
+[core/shutdown](../core/shutdown.md)). **Camera-chain tasks** (each camera
+supervisor, HLS bus-listener, and CV keyframe forwarder) use the
+registry's `spawn_chain` variant with one deliberate deviation from that
+contract: an `Ok` exit after the chain's *own* token was cancelled is a
+deliberate removal or rebuild and trips nothing; every other exit —
+an error, or an `Ok` with the chain token intact — still trips
+process-wide shutdown (D5).
 
 ### Runtime camera lifecycle
 
@@ -125,15 +144,26 @@ admin UI ([server/ops-ui](ops-ui.md)) that silently required a restart
 would be worse than no admin UI — the operator would believe the camera was
 live and it would not be.
 
-The composition root therefore keeps a **`CameraRegistry`**: the live map
-from `camera_id` to that camera's supervisor handle (its child
-`CancellationToken`, its `CameraSupervisor` join handle, its HLS assembler
-registration, its bus-listener task, and its `KeyframeBroadcaster` when
-teed). Boot populates it by running the existing per-camera step (step 9)
-for every configured camera; afterwards it is the single mutation point.
-It is handed to the GraphQL layer alongside the repositories, so the camera
+The composition root therefore keeps a **`CameraRegistry`**
+(`falcon-server/src/camera_registry.rs`): the live map
+from `camera_id` to that camera's chain handle (its child
+`CancellationToken`, the join handles of its `CameraSupervisor`,
+bus-listener, and — when teed — CV-forwarder tasks, its HLS assembler
+registration, and its `KeyframeBroadcaster` when
+teed). Boot populates it by running the per-camera step (step 9)
+for every configured camera and step 9a for every runtime-created DB row;
+afterwards it is the single mutation point.
+It reaches the GraphQL layer as the **`CameraLifecycle`** trait handle in
+`GraphQLContext` (`falcon-api/src/context.rs`; the server-side impl is
+`RegistryCameraLifecycle`), so the camera
 mutations act on it after their DB write commits
-([api/graphql](../api/graphql.md)).
+([api/graphql](../api/graphql.md)). The CV side is dynamic by
+construction: the scheduler consumes one bounded mpsc channel owned by the
+registry, and each teed camera runs a forwarder task pumping its own
+broadcaster subscription into it — adding or removing a camera adds or
+removes a sender, never touches the scheduler. A full channel
+backpressures the forwarder so the loss lands on that camera's broadcast
+ring, preserving per-camera `cv:keyframes:{id}` lag accounting.
 
 | Mutation | Effect after the DB write commits |
 |---|---|
@@ -147,18 +177,26 @@ Pinned properties:
   goes through the child token and awaits the join, so a camera can never
   have two concurrent chains writing segments under the same `camera_id`.
 - **Failure to start is a mutation error, not a process failure.** A
-  camera whose ingest cannot be constructed (unsupported scheme,
-  unresolvable host) returns a GraphQL error and leaves the registry
-  untouched; the D3 fail-fast-at-boot rule governs *boot*, and one bad
+  camera whose ingest cannot be constructed (unsupported scheme) returns a
+  GraphQL error and leaves the registry
+  untouched — construction is fallible *before* anything registers or
+  spawns, and `addCamera` additionally compensates by deleting the
+  just-created row so no poison row survives for the next boot. The
+  mutations also refuse an unparsable or non-`rtsp`/`synthetic` URL up
+  front ([api/graphql](../api/graphql.md)), so the chain-start failure
+  path is defensive, not routine. The D3 fail-fast-at-boot rule governs
+  *boot*, and one bad
   admin form submission must not take down a recording server. A camera
-  that starts and *then* fails is ordinary supervision
+  that starts and *then* fails (unresolvable host, dead camera) is
+  ordinary supervision
   ([stream/supervision](../stream/supervision.md)) — it flaps and retries
   like any other.
 - **Config is still the boot source of truth.** The reconciliation in step
   9 continues to refresh config-declared cameras' name/url/transport on
   startup. A camera created at runtime and absent from the config file
-  survives restarts because it is a `cameras` row; a camera whose config
-  entry and DB row disagree resolves to config at boot, unchanged.
+  survives restarts because it is a `cameras` row — step 9a rebuilds its
+  chain from the row with the pinned runtime defaults (D6); a camera whose
+  config entry and DB row disagree resolves to config at boot, unchanged.
 - **MQTT discovery follows.** A camera added or removed at runtime
   re-emits (or clears) its Home Assistant discovery entries rather than
   waiting for a restart ([server/mqtt](mqtt.md) A3).
@@ -197,7 +235,7 @@ deviation):
 |---|---|---|---|---|
 | Camera ingest | `cameras.*.url` scheme | `RetinaCameraIngest` (`rtsp://`) | `SyntheticCameraIngest` (`synthetic://` only — explicit, never a fallback) | as designed: `build_camera_ingest` three-way dispatch — `rtsp://` ⇒ retina, `synthetic://` ⇒ synthetic with URL-tuned cadence, anything else ⇒ `WiringError::UnsupportedCameraScheme` (defensive; config validation already rejects it, [configuration](../configuration.md)) |
 | Segment muxer | always | `Mp4SegmentMuxer` (fMP4) | — | as designed: `Mp4SegmentMuxer::new()` per camera (`wiring.rs:410`); `ConcatSegmentMuxer` is a test fixture only |
-| Keyframe tee | always | `tee_keyframes` wrapping each camera's frame stream, feeding that camera's `KeyframeBroadcaster` | — | as designed: each teed camera's own broadcaster (`for_camera` + `cv:keyframes:{id}` health, `wiring.rs`) is handed to its `CameraSupervisor` via `with_keyframe_broadcaster`; the CV scheduler consumes a `select_all` merge of all teed subscriptions |
+| Keyframe tee | always | `tee_keyframes` wrapping each camera's frame stream, feeding that camera's `KeyframeBroadcaster` | — | as designed: each teed camera's own broadcaster (`for_camera` + `cv:keyframes:{id}` health, `camera_registry.rs`) is handed to its `CameraSupervisor` via `with_keyframe_broadcaster`; a per-camera forwarder task feeds the CV scheduler's bounded channel, so teed cameras join and leave at runtime |
 | Motion gate | `cameras.*.motion_gating` | `LumaDeltaGate` when `true` — decoded-keyframe luma delta + SSIM over the camera's configured polygon zones ([stream/recording](../stream/recording.md)) | `AlwaysRecord` when `false` | **V5**: `select_motion_gate(cam_cfg.motion_gating)` still selects `PayloadDeltaGate`; the luma/SSIM gate and its zone plumbing do not exist |
 | Decode backend | `decode.backend` = `auto` \| `nvdec` \| `cpu` | `NvdecDecoder` when NVDEC probes successfully | `OpenH264Decoder` (CPU) — under `auto`, selected after a failed probe with a loud startup `WARN`; under `nvdec`, a failed probe **aborts startup** rather than silently costing throughput; under `cpu`, no probe runs | **V16**: no `[decode]` section, no probe, no `cv:decode` health component; `OpenH264Decoder` is built unconditionally |
 | Audio classifier | `audio.enabled` **and** `ModelStore::ensure(audio.model_path, audio.model_sha256)` succeeds ([cv/models](../cv/models.md)) | `OrtYamnetClassifier` | `StubAudioClassifier` + startup `WARN` naming the missing model; **`audio.enabled = false` (the default) skips selection entirely and the audio task is never spawned** | **V4**: no audio subsystem, no `[audio]` config, no classifier selection |
@@ -215,10 +253,13 @@ deviation):
 
 | Constant | Value | Where |
 |---|---|---|
-| Event bus capacity | 2 048 | `wiring.rs:56` |
-| Keyframe broadcaster capacity | 128 | `wiring.rs:88` |
-| HLS window size | 12 segments | `wiring.rs:96` ([stream/hls](../stream/hls.md)) |
-| HLS target duration | `ceil(cameras.*.segment_duration_seconds)` as u32 | `wiring.rs:95` |
+| Event bus capacity | 2 048 | `wiring.rs` |
+| Keyframe broadcaster capacity | 128 | `KEYFRAME_RING_CAPACITY`, `camera_registry.rs` |
+| CV keyframe channel capacity | 16 | `CV_KEYFRAME_QUEUE_CAPACITY`, `wiring.rs` |
+| HLS window size | 12 segments | `HLS_WINDOW_SEGMENTS`, `camera_registry.rs` ([stream/hls](../stream/hls.md)) |
+| HLS target duration | `ceil(cameras.*.segment_duration_seconds)` as u32 | `camera_registry.rs` |
+| Runtime-camera defaults | segment 2 s, retention 0, gating off, CV opted in | `camera_config_from_row`, `camera_registry.rs` (D6) |
+| Chain drain timeout (remove/rebuild) | 30 s | `CHAIN_DRAIN_TIMEOUT`, `camera_registry.rs` |
 | Synthetic ingest cadence | default: keyframe every 30 frames, frame interval `segment_duration/30` (one keyframe per segment); overridden by `synthetic://…?fps=` (frame interval `1/fps`) and `?keyframe_every=` (`synthetic_cadence`) | `wiring.rs` |
 | Retention sweep interval | 3 600 s | `wiring.rs` |
 | Retention per-sweep cap | 200 segments (shared across cameras) | `RetentionConfig::new` |
@@ -228,7 +269,7 @@ deviation):
 
 The recorder's `target_segment_duration` comes from
 `cameras.*.segment_duration_seconds`; everything else uses
-`RecorderConfig::defaults_for_camera` (`wiring.rs:127-133`).
+`RecorderConfig::defaults_for_camera` (`camera_registry.rs`).
 
 ## Decisions
 
@@ -254,6 +295,35 @@ The recorder's `target_segment_duration` comes from
   one binary serves dev, test, and prod. The only cargo features are
   `dev-noauth` (safety gate) and `cuda` (link-time necessity)
   ([server/runtime](runtime.md)).
+- **D5 — Camera mutations reach the registry through a trait handle, not a
+  command channel.** `GraphQLContext` carries `Arc<dyn CameraLifecycle>`
+  (`falcon-api`), implemented by the server's `RegistryCameraLifecycle`
+  over the `CameraRegistry`. A trait call gives the mutation a synchronous
+  `Result` — "camera chain failed to start" surfaces as the mutation's own
+  field error — which a fire-and-forget command channel cannot without
+  reinventing request/response on top. Rejected: an mpsc command channel
+  (loses the error path), and putting the registry type itself in the
+  context (would drag `falcon-server` internals into `falcon-api`).
+- **D6 — Runtime cameras run on pinned defaults.** `addCamera` carries
+  only name/url/transport, so a DB-only camera runs with
+  `camera_config_from_row`'s pinned values: segment duration 2 s,
+  `retention_days = 0` (keep forever — an admin-created camera is never
+  silently deleted), motion gating off (always record), detection and face
+  opted in (still gated on the global `detection.enabled` /
+  `face.enabled`). Declaring the camera in the config file overrides all
+  of this at the next boot (config resolves conflicts, pinned above).
+  Rejected: widening `AddCameraInput` to the full config shape now — the
+  admin UI that would exercise it ships later
+  (`SLICES.md` S73), and a guessed input shape would freeze into a public
+  contract.
+- **D7 — The CV scheduler consumes one registry-owned channel, not a
+  rebuilt merge.** Rebuilding the scheduler's `select_all` merge on every
+  camera change would mean restarting the scheduler (dropping its
+  debounce/dedup state) or teaching it dynamic subscription management.
+  Per-camera forwarder tasks into one bounded mpsc keep the scheduler
+  oblivious to camera churn while the bounded hand-off preserves
+  per-camera lag accounting on the broadcast rings. Rejected: scheduler
+  restarts on camera change; an unbounded channel (hides backpressure).
 
 ## Assumptions
 
@@ -273,14 +343,6 @@ The recorder's `target_segment_duration` comes from
 
 ## Current deviations
 
-- **V14 — Camera CRUD is database-only; a restart is required.** There is
-  no `CameraRegistry`, no live add/rebuild/teardown path, and the camera
-  mutations write SQLite and return. A camera added through `addCamera` is
-  not ingested, not recorded, not assembled into HLS, and not teed to CV
-  until the process restarts; `updateCamera` does not reconfigure a
-  running chain; `removeCamera` leaves the chain running against a deleted
-  row. Per-camera chains are built once, at boot, from the configured
-  camera set.
 - **V15 — The production motion gate is `PayloadDeltaGate`.**
   `select_motion_gate` has no `LumaDeltaGate` to select and no zone
   configuration to hand it ([stream/recording](../stream/recording.md)).
