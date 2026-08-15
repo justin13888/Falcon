@@ -92,13 +92,60 @@ never resurrects deleted footage.
 The failure model above says *who* handles each failure; these are the
 numbers that say *how well*. They are design targets with a stated
 measurement method, not an SLA, and every one of them is scoped narrowly
-on purpose.
+on purpose. The two crash targets are measured by
+`falcon-bench --scenario crash-recovery` ([benchmarks.md](benchmarks.md));
+the committed baseline is
+`falcon-bench/baselines/2026-08-15-ryzen-7800x3d.md`.
 
-| Target | Value | Measured by |
+| Target | Value | Measured (baseline above: 5 × SIGKILL under load, 4 cams @ 30 fps, NVMe) |
 |---|---|---|
-| Crash-to-ready | **≤ 30 s** from process exit to `/health/ready` 200 | `falcon-bench --scenario crash-recovery` and `boot-to-ready` ([benchmarks.md](benchmarks.md)) |
-| Bounded footage loss per crash | **at most the one in-flight segment per camera** — ≤ `max_segment_duration` = **8 s** ([../stream/recording.md](../stream/recording.md)) | `crash-recovery` divergence assertion |
-| Recording availability | **≥ 99.9 %** of wall-clock time per camera per 30-day window, excluding planned restarts and camera-side outages | `falcon_recorder_*` segment continuity over the window; a gap is any interval > 2 × `max_segment_duration` with no segment row for a camera that was configured and reachable |
+| Crash-to-ready | **≤ 30 s** from process exit to `/health/ready` 200 | max **0.052 s**, mean 0.052 s over 5 post-kill restarts; `quick_check` ok 5/5 |
+| Bounded footage loss per crash | **at most the one in-flight segment per camera** — ≤ `max_segment_duration` = **8 s** ([../stream/recording.md](../stream/recording.md)) | rows-without-bytes and bytes-without-rows both **0** in every iteration (bound: ≤ 1 per camera); the in-flight segment buffer dies whole — bytes and row together — so the loss is exactly the unsealed tail |
+| Recording availability | **≥ 99.9 %** of wall-clock time per camera per 30-day window, excluding planned restarts and camera-side outages | the gap query below; no 30-day production window has been recorded against it yet |
+
+The measured column is evidence about **process crash only** (SIGKILL —
+the kernel still flushes every completed write). Power-loss durability of
+the metadata plane remains unverified: A3/V3 stand, and neither number
+above may be quoted as a power-loss guarantee.
+
+#### Measuring recording availability
+
+A **gap** is any interval > 2 × `max_segment_duration` (16 s at the
+default 8 s) between one segment's end
+(`started_at + duration_seconds`) and the next segment's start for the
+same camera. Availability over a window = 1 − (summed gap seconds ÷
+window seconds), per camera, after subtracting intervals where the
+camera was disabled or camera-side-unreachable (its `system_events`
+state-change rows) and planned restarts. Offline, against the live
+database or any `VACUUM INTO` snapshot:
+
+```sql
+WITH seg AS (
+  SELECT camera_id,
+         julianday(started_at) * 86400.0                    AS start_s,
+         duration_seconds
+  FROM segments
+  WHERE started_at >= datetime('now', '-30 days')
+), gaps AS (
+  SELECT camera_id,
+         start_s - LAG(start_s + duration_seconds)
+           OVER (PARTITION BY camera_id ORDER BY start_s)   AS gap
+  FROM seg
+)
+SELECT camera_id,
+       SUM(CASE WHEN gap > 16.0 THEN gap ELSE 0 END)        AS gap_seconds,
+       1.0 - SUM(CASE WHEN gap > 16.0 THEN gap ELSE 0 END)
+             / (30.0 * 86400.0)                             AS availability
+FROM gaps GROUP BY camera_id;
+```
+
+The window must not exceed the camera's `retention_days` (default 7) —
+the retention sweeper deletes older rows, and a swept row is not a gap.
+With retention shorter than 30 days, run the query per retention window
+and accumulate. Live, the same signal is
+`falcon_recorder_segments_total{camera=…}` going flat for more than
+2 × `max_segment_duration` while the camera is healthy — usable as an
+alert rule on any Prometheus setup scraping `/metrics`.
 
 What crash-to-ready **does** cover: process exit (panic/abort, SIGKILL,
 OOM kill, host reboot) through orchestrator restart, migrations, boot
@@ -208,16 +255,6 @@ recorder is capturing again inside half a minute.
 
 ## Current deviations
 
-- **V1 — The reliability targets are stated but not continuously
-  verified.** Crash-to-ready ≤ 30 s and the ≤ 8 s loss bound rest on the
-  `crash-recovery` benchmark scenario, which does not exist yet
-  ([benchmarks.md](benchmarks.md) V1). No committed baseline demonstrates
-  either number on real hardware.
-- **V2 — The availability target has no measurement tooling.** Nothing
-  computes per-camera recording-gap coverage over a 30-day window from
-  `falcon_recorder_*`; the ≥ 99.9 % figure is a design target with a
-  defined method and no implementation (no recording query, no dashboard,
-  no alert rule).
 - **V3 — `synchronous=NORMAL` vs. the loss bound is unresolved (A3).**
   Neither the measurement nor the `synchronous = FULL` segment-row write
   path exists. This is the one deviation on this page that can turn a
