@@ -517,9 +517,11 @@ type (`application/octet-stream`) and is never wired into production.
 - **V4** — H.265 remux is not implemented. `Mp4SegmentMuxer` builds
   `avc1`/`avcC` unconditionally and has no `hvc1`/`hvcC` path; the
   Annex-B→length-prefix conversion is not generalized to drop H.265
-  parameter-set NAL types. An H.265 stream cannot reach the muxer today
-  anyway ([ingest.md](ingest.md) V4), so the two are one slice's worth of
-  work in sequence. Tracked upstream as
+  parameter-set NAL types. H.265 *ingest* is implemented (S60), so an
+  H.265 camera now reaches this muxer and gets an `avcC` init segment
+  built from HEVC NALs — recordable but not playable; this deviation is
+  the remaining blocker for end-to-end H.265 and is discharged by S61.
+  Tracked upstream as
   [#3](https://github.com/justin13888/Falcon/issues/3).
 - **V5** — `LumaDeltaGate` does not exist. `motion_gating = true` selects
   `PayloadDeltaGate`, which this document now designates a dev/test

@@ -18,7 +18,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, instrument, warn};
 
 use crate::error::StreamError;
-use crate::frame::{FrameKind, MediaFrame, StreamParameters};
+use crate::frame::{FrameKind, MediaFrame, ParameterSets, StreamParameters};
 use crate::ingest::FrameStream;
 use crate::motion::{MotionDecision, MotionGate};
 use crate::muxer::SegmentMuxer;
@@ -144,22 +144,23 @@ impl Recorder {
                     Some(Ok(frame)) => {
                         if !is_video(&frame) { continue; }
                         // Mid-stream codec-configuration change (new in-band
-                        // SPS/PPS that byte-differ from the current ones):
-                        // roll over to a fresh recording so the one-init-per-
-                        // recording model stays true and playback keeps
-                        // working ([stream/recording] parameter rollover).
+                        // parameter sets — SPS/PPS, plus VPS on H.265 — that
+                        // byte-differ from the current ones): roll over to a
+                        // fresh recording so the one-init-per-recording model
+                        // stays true and playback keeps working
+                        // ([stream/recording] parameter rollover).
                         if frame.is_keyframe
-                            && let Some((sps, pps)) =
-                                crate::ingest::extract_inband_parameter_sets(&frame.payload)
-                            && !params.codec_config_eq(&sps, &pps)
+                            && let FrameKind::Video(codec) = frame.kind
+                            && let Some(sets) =
+                                crate::ingest::extract_inband_parameter_sets(codec, &frame.payload)
+                            && !params.codec_config_eq(&sets)
                         {
                             self.rollover_recording(
                                 &mut recording_id,
                                 &mut sequence,
                                 &mut params,
                                 &mut buffer,
-                                sps,
-                                pps,
+                                sets,
                             )
                             .await?;
                         }
@@ -204,19 +205,18 @@ impl Recorder {
     /// Finalize the current recording and start a fresh one with the new
     /// codec configuration ([stream/recording] parameter rollover): drain +
     /// emit the buffered segment, end the recording `Completed`, adopt the
-    /// in-band SPS/PPS (clearing width/height so the muxer re-derives them
-    /// from the new SPS), start a new recording, rebuild + upload its init
-    /// segment, and restart the segment sequence. The RTSP session is never
-    /// touched — only the recording rolls.
-    #[allow(clippy::too_many_arguments)]
+    /// in-band parameter sets (SPS/PPS, plus VPS on H.265; clearing
+    /// width/height so the muxer re-derives them from the new SPS), start a
+    /// new recording, rebuild + upload its init segment, and restart the
+    /// segment sequence. The RTSP session is never touched — only the
+    /// recording rolls.
     async fn rollover_recording(
         &self,
         recording_id: &mut RecordingId,
         sequence: &mut u64,
         params: &mut StreamParameters,
         buffer: &mut SegmentBuffer<'_>,
-        sps: Vec<Bytes>,
-        pps: Vec<Bytes>,
+        sets: ParameterSets,
     ) -> Result<(), StreamError> {
         if let Some(cut) = buffer.drain()
             && !cut.frames.is_empty()
@@ -228,8 +228,9 @@ impl Recorder {
             .end(*recording_id, Utc::now(), RecordingStatus::Completed)
             .await?;
 
-        params.sps = sps;
-        params.pps = pps;
+        params.vps = sets.vps;
+        params.sps = sets.sps;
+        params.pps = sets.pps;
         params.width = None;
         params.height = None;
 
@@ -677,6 +678,96 @@ mod tests {
                 assert!(!got.is_empty());
             }
         }
+    }
+
+    /// S60: the rollover comparison is codec-symmetric — on an H.265 stream a
+    /// mid-stream VPS change (SPS/PPS unchanged) rolls over to a fresh
+    /// recording, and identical VPS/SPS/PPS re-sends never do.
+    #[tokio::test]
+    async fn h265_vps_change_rolls_over_to_new_recording() {
+        fn frame(payload: Bytes, is_keyframe: bool, pts_ms: u64) -> MediaFrame {
+            MediaFrame {
+                payload,
+                kind: FrameKind::Video(VideoCodec::H265),
+                pts: Duration::from_millis(pts_ms),
+                dts: Duration::from_millis(pts_ms),
+                is_keyframe,
+                received_at: Utc::now(),
+            }
+        }
+        fn annexb(nals: &[&[u8]]) -> Bytes {
+            let mut out = Vec::new();
+            for nal in nals {
+                out.extend_from_slice(&[0x00, 0x00, 0x00, 0x01]);
+                out.extend_from_slice(nal);
+            }
+            Bytes::from(out)
+        }
+
+        let camera_id = CameraId::new();
+        let (pool, storage) = setup(camera_id).await;
+        let vps_a = crate::test_helpers::h265::VPS;
+        let mut vps_b = vps_a;
+        vps_b[23] ^= 0x10;
+        let sps = crate::test_helpers::h265::SPS;
+        let pps = crate::test_helpers::h265::PPS;
+        let idr = crate::test_helpers::h265::IDR_HEAD;
+        let trail: &[u8] = &[0x02, 0x01, 0x9a];
+
+        let frames = vec![
+            frame(annexb(&[&vps_a, &sps, &pps, &idr]), true, 0),
+            frame(annexb(&[trail]), false, 50),
+            // Identical re-send: must NOT roll over.
+            frame(annexb(&[&vps_a, &sps, &pps, &idr]), true, 100),
+            frame(annexb(&[trail]), false, 150),
+            // VPS flips a byte: rollover.
+            frame(annexb(&[&vps_b, &sps, &pps, &idr]), true, 300),
+            frame(annexb(&[trail]), false, 350),
+        ];
+        let stream: FrameStream = Box::pin(futures::stream::iter(frames.into_iter().map(Ok)));
+
+        let params = StreamParameters {
+            video_codec: Some(VideoCodec::H265),
+            vps: vec![annexb(&[&vps_a])],
+            sps: vec![annexb(&[&sps])],
+            pps: vec![annexb(&[&pps])],
+            ..StreamParameters::default()
+        };
+
+        let cfg = RecorderConfig {
+            target_segment_duration: Duration::from_millis(80),
+            max_segment_duration: Duration::from_millis(500),
+            ..RecorderConfig::defaults_for_camera(camera_id)
+        };
+        let segments: Arc<dyn SegmentRepo> = Arc::new(SqlxSegmentRepo::new(pool.clone()));
+        let recordings: Arc<dyn RecordingRepo> = Arc::new(SqlxRecordingRepo::new(pool.clone()));
+        let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(64));
+        let recorder = Recorder::new(
+            cfg,
+            storage,
+            // Codec-agnostic muxer: hvcC init-segment construction is S61.
+            Arc::new(ConcatSegmentMuxer),
+            Arc::new(AlwaysRecord),
+            segments.clone(),
+            recordings.clone(),
+            bus,
+        );
+
+        let last_rid = recorder
+            .run(params, stream, CancellationToken::new())
+            .await
+            .unwrap();
+
+        let all = recordings
+            .list_for_camera(camera_id, u32::MAX, 0)
+            .await
+            .unwrap();
+        assert_eq!(all.len(), 2, "exactly one rollover: two recordings");
+        for rid in all.iter().map(|r| r.id) {
+            let segs = segments.list_for_recording(rid, u32::MAX, 0).await.unwrap();
+            assert!(!segs.is_empty(), "recording {rid} must have segments");
+        }
+        assert!(all.iter().any(|r| r.id == last_rid));
     }
 
     #[tokio::test]
