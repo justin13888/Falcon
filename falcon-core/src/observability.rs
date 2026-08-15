@@ -10,6 +10,7 @@
 //! `.render()` inside an axum handler.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusHandle};
 use opentelemetry::KeyValue;
@@ -34,6 +35,10 @@ use crate::error::ObservabilityError;
 #[derive(Debug)]
 pub struct ObservabilityGuard {
     otlp_enabled: bool,
+    /// Latch consulted by both `shutdown` and `Drop`: whichever path runs
+    /// first flips it, so the OTLP exporter is shut down exactly once even
+    /// though `shutdown(self)` is immediately followed by `Drop`.
+    otlp_shut_down: AtomicBool,
     metrics: PrometheusHandle,
 }
 
@@ -45,9 +50,15 @@ impl ObservabilityGuard {
         self.metrics.clone()
     }
 
-    /// Best-effort flush of any queued spans. Idempotent.
+    /// Best-effort flush of any queued spans. Idempotent by construction:
+    /// the OTLP shutdown runs at most once across explicit `shutdown` and
+    /// the `Drop` that follows it.
     pub fn shutdown(self) {
-        if self.otlp_enabled {
+        self.shutdown_otlp_once();
+    }
+
+    fn shutdown_otlp_once(&self) {
+        if self.otlp_enabled && !self.otlp_shut_down.swap(true, Ordering::SeqCst) {
             opentelemetry::global::shutdown_tracer_provider();
         }
     }
@@ -55,9 +66,7 @@ impl ObservabilityGuard {
 
 impl Drop for ObservabilityGuard {
     fn drop(&mut self) {
-        if self.otlp_enabled {
-            opentelemetry::global::shutdown_tracer_provider();
-        }
+        self.shutdown_otlp_once();
     }
 }
 
@@ -85,6 +94,7 @@ pub fn init(config: &ObservabilityConfig) -> Result<ObservabilityGuard, Observab
 
     Ok(ObservabilityGuard {
         otlp_enabled,
+        otlp_shut_down: AtomicBool::new(false),
         metrics,
     })
 }
@@ -104,6 +114,7 @@ pub fn init_minimal(filter: &str) -> Result<ObservabilityGuard, ObservabilityErr
         .map_err(|e| ObservabilityError::Prometheus(e.to_string()))?;
     Ok(ObservabilityGuard {
         otlp_enabled: false,
+        otlp_shut_down: AtomicBool::new(false),
         metrics,
     })
 }
@@ -131,6 +142,19 @@ where
     }
 }
 
+/// Map `observability.trace_sample_ratio` to a sampler: `>= 1.0` samples
+/// everything, `<= 0.0` samples nothing, anything in between is
+/// trace-ID-ratio based.
+fn sampler_for(ratio: f64) -> Sampler {
+    if ratio >= 1.0 {
+        Sampler::AlwaysOn
+    } else if ratio <= 0.0 {
+        Sampler::AlwaysOff
+    } else {
+        Sampler::TraceIdRatioBased(ratio)
+    }
+}
+
 type BoxedLayer<S> = Box<dyn Layer<S> + Send + Sync + 'static>;
 
 fn build_otel_layer<S>(
@@ -143,13 +167,7 @@ where
         return Ok((None, false));
     };
 
-    let sampler = if config.trace_sample_ratio >= 1.0 {
-        Sampler::AlwaysOn
-    } else if config.trace_sample_ratio <= 0.0 {
-        Sampler::AlwaysOff
-    } else {
-        Sampler::TraceIdRatioBased(config.trace_sample_ratio)
-    };
+    let sampler = sampler_for(config.trace_sample_ratio);
 
     let resource = Resource::new(vec![KeyValue::new(
         "service.name",
@@ -188,5 +206,91 @@ impl MetricsHandle {
     #[must_use]
     pub fn render(&self) -> String {
         self.0.render()
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use figment::Jail;
+
+    use super::*;
+
+    // `init` / `init_minimal` install process-global state (subscriber +
+    // Prometheus recorder) and are exercised by the server boot smoke test;
+    // the tests here cover what is decidable without global installs.
+
+    #[test]
+    fn build_filter_accepts_valid_directives() {
+        let filter = build_filter("info,falcon=debug").unwrap();
+        // EnvFilter's Display reorders directives (per-target ones first);
+        // assert on the parsed set, not their order.
+        let rendered = filter.to_string();
+        assert!(rendered.contains("falcon=debug"), "got {rendered:?}");
+        assert!(rendered.contains("info"), "got {rendered:?}");
+    }
+
+    #[test]
+    fn build_filter_rejects_invalid_directives() {
+        let err = build_filter("falcon=notalevel").unwrap_err();
+        match err {
+            ObservabilityError::InvalidFilter { filter, .. } => {
+                assert_eq!(filter, "falcon=notalevel");
+            }
+            other => panic!("expected InvalidFilter, got {other:?}"),
+        }
+    }
+
+    /// D2 (core/observability.md): the filter comes from config only —
+    /// `RUST_LOG` must be inert because the filter is built with `try_new`,
+    /// never `from_default_env`.
+    #[test]
+    fn rust_log_env_is_inert() {
+        Jail::expect_with(|jail| {
+            jail.set_env("RUST_LOG", "trace");
+            let filter = build_filter("warn").unwrap();
+            assert_eq!(filter.to_string(), "warn");
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn sampler_ratio_at_or_above_one_is_always_on() {
+        assert!(matches!(sampler_for(1.0), Sampler::AlwaysOn));
+        assert!(matches!(sampler_for(7.5), Sampler::AlwaysOn));
+    }
+
+    #[test]
+    fn sampler_ratio_at_or_below_zero_is_always_off() {
+        assert!(matches!(sampler_for(0.0), Sampler::AlwaysOff));
+        assert!(matches!(sampler_for(-1.0), Sampler::AlwaysOff));
+    }
+
+    #[test]
+    fn sampler_ratio_in_between_is_trace_id_ratio_based() {
+        match sampler_for(0.25) {
+            Sampler::TraceIdRatioBased(r) => assert!((r - 0.25).abs() < f64::EPSILON),
+            other => panic!("expected TraceIdRatioBased, got {other:?}"),
+        }
+    }
+
+    /// The by-value `shutdown(self)` is immediately followed by `Drop`; the
+    /// latch must make the OTLP shutdown run at most once across both paths.
+    #[test]
+    fn guard_shutdown_latch_fires_once() {
+        // A non-installed recorder keeps this test free of global state.
+        let metrics = PrometheusBuilder::new().build_recorder().handle();
+        let guard = ObservabilityGuard {
+            otlp_enabled: true,
+            otlp_shut_down: AtomicBool::new(false),
+            metrics,
+        };
+        assert!(!guard.otlp_shut_down.load(Ordering::SeqCst));
+        guard.shutdown_otlp_once();
+        assert!(guard.otlp_shut_down.load(Ordering::SeqCst));
+        // A second call (what `Drop` performs after `shutdown`) must observe
+        // the latch and do nothing.
+        guard.shutdown_otlp_once();
+        assert!(guard.otlp_shut_down.load(Ordering::SeqCst));
     }
 }
