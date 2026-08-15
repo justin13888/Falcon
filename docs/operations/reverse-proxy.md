@@ -371,8 +371,3 @@ case of a misconfigured allowlist is wrong log fields — not wrong access.
   in-tree exercises or tests them, so the "boundary satisfied by the
   proxy" claim of [../api/http.md](../api/http.md) D6 is verified by
   review only.
-- **V2 — `server.trusted_proxies` does not exist yet.** The config key,
-  its CIDR parsing, and the startup validation described above are
-  designed in [../api/http.md](../api/http.md) V4 and unimplemented, so
-  step 2 of the forwarded-headers procedure cannot be performed today and
-  no client IP reaches any log regardless of proxy configuration.

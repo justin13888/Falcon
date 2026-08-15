@@ -36,6 +36,7 @@ metrics-exporter-prometheus = { workspace = true }
 figment = { workspace = true }
 validator = { workspace = true }
 url = { workspace = true }
+ipnet = { workspace = true }
 mockall = { workspace = true, optional = true }
 
 [dev-dependencies]

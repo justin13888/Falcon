@@ -6,7 +6,7 @@ use axum::Router;
 use eyre::Context as _;
 use falcon_api::{
     ApiState, NoAuthVerifier, OidcVerifier, OpsState, TokenVerifier, api_router, build_schema,
-    cors_layer, ops_router, readiness_probe, track_http_metrics,
+    cors_layer, ops_router, readiness_probe, resolve_client_ip, track_http_metrics,
 };
 use falcon_core::{
     BroadcastEventBus, CameraConfig, DetectionConfig, EventBus, FaceConfig, FalconConfig,
@@ -864,9 +864,24 @@ pub(crate) async fn run_server(
     if config.server.enable_ui {
         router = router.merge(crate::ui::ui_router());
     }
+    // Client-IP resolution through the trusted-proxy allowlist
+    // (`server.trusted_proxies`, [api/http]): every main-bind request gets a
+    // `ClientIp` extension resolved from the connection's peer address and —
+    // only for allowlisted peers — `X-Forwarded-For`. Load-time validation
+    // already proved the entries parse, so a failure here is a bug.
+    let trusted_proxies = Arc::new(
+        config
+            .server
+            .trusted_proxy_networks()
+            .map_err(|e| eyre::eyre!("server.trusted_proxies: {e}"))?,
+    );
     let router = router
         .layer(axum::middleware::from_fn(track_http_metrics))
         .layer(cors_layer(&config.server.cors_allow_origins))
+        .layer(axum::middleware::from_fn_with_state(
+            trusted_proxies,
+            resolve_client_ip,
+        ))
         .layer(TraceLayer::new_for_http());
 
     // MQTT publisher ([server/mqtt]): optional, enabled by the `[mqtt]`
@@ -927,14 +942,20 @@ pub(crate) async fn run_server(
     let listener = tokio::net::TcpListener::bind(&config.server.bind)
         .await
         .with_context(|| format!("bind {}", config.server.bind))?;
-    axum::serve(listener, router)
-        .with_graceful_shutdown({
-            let shutdown = shutdown.clone();
-            async move {
-                shutdown.wait().await;
-            }
-        })
-        .await?;
+    // `ConnectInfo<SocketAddr>` feeds the client-IP resolution above; without
+    // it no `ClientIp` extension is inserted and every downstream consumer
+    // (auth-failure log, audit entries) omits the field.
+    axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown({
+        let shutdown = shutdown.clone();
+        async move {
+            shutdown.wait().await;
+        }
+    })
+    .await?;
 
     // Drain the supervised long-running tasks with a bounded deadline
     // ([core/shutdown] `await_with_timeout`): after the root token has fired,

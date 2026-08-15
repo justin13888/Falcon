@@ -303,7 +303,3 @@ into a field error; auth guards attach string `code` extensions instead
   mean anything. Discharged by the
   [operations/reverse-proxy](../operations/reverse-proxy.md) worked
   examples.
-- **V4 — No client IP resolution.** `client_ip`, the `ClientIp` request
-  extension, and `server.trusted_proxies` do not exist; Falcon reads no
-  `X-Forwarded-*` header at all today, so nothing downstream (auth-failure
-  logs, audit entries) can record a client address.

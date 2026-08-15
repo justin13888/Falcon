@@ -186,12 +186,11 @@ Deeper GraphQL introspection belongs to tracing, not metrics.
 
 ## Current deviations
 
-- **V4 — The `falcon_cv_decode_*`, `falcon_cv_audio_*`, and
-  `falcon_auth_failures_total` rows are catalogued but not emitted.** The
-  decode-backend rows depend on the decode backend abstraction
-  ([cv/pipeline](../cv/pipeline.md) V4/V6), the audio rows on the sound
-  event classification subsystem ([cv/audio](../cv/audio.md)), and the auth
-  row on instrumenting the credential rejection paths in
-  `falcon-api/src/auth.rs`. They are recorded here first because D4 makes
-  this table the gate: the emitting PR does not add a name, it satisfies
-  one already pinned.
+- **V4 — The `falcon_cv_decode_*` and `falcon_cv_audio_*` rows are
+  catalogued but not emitted.** The decode-backend rows depend on the
+  decode backend abstraction ([cv/pipeline](../cv/pipeline.md) V4/V6) and
+  the audio rows on the sound event classification subsystem
+  ([cv/audio](../cv/audio.md)). They are recorded here first because D4
+  makes this table the gate: the emitting PR does not add a name, it
+  satisfies one already pinned. (The `falcon_auth_failures_total` row
+  landed with the auth-failure telemetry, [api/auth](../api/auth.md).)

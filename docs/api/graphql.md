@@ -388,6 +388,3 @@ surfaces as a GraphQL field error.
   typed client library ([stream/onvif](../stream/onvif.md)); nothing in
   the schema consumes it yet
   ([feature-inventory](../feature-inventory.md)).
-- **V9 — Audit entries carry no client IP.** `record_audit` writes actor
-  and action but no `client_ip` in `details_json`, because the HTTP layer
-  does not yet resolve a client IP ([api/http](http.md) V4).
