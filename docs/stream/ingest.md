@@ -1,6 +1,6 @@
 # Camera ingest
 
-**Owns:** `falcon-stream/src/frame.rs`, `falcon-stream/src/ingest.rs`, `falcon-stream/src/error.rs`
+**Owns:** `falcon-stream/src/frame.rs`, `falcon-stream/src/ingest.rs` (+ `ingest/h265.rs`, `ingest/tests.rs`), `falcon-stream/src/error.rs`
 **Related:** [supervision.md](supervision.md) (reconnect loop), [recording.md](recording.md) (frame consumer), [keyframes.md](keyframes.md) (tee), [../configuration.md](../configuration.md) (`cameras.*`), [../server/wiring.md](../server/wiring.md) (ingest selection)
 
 ## Purpose
@@ -67,8 +67,10 @@ under the `mocks` feature (`ingest.rs:31`).
 
 The production ingest for `rtsp://` cameras
 (`falcon-stream/src/ingest.rs`), built on the `retina` crate
-(declared at `falcon-stream/Cargo.toml:35`, workspace pin `retina = "0.4"`
-at root `Cargo.toml:77`).
+(declared at `falcon-stream/Cargo.toml:34`, workspace pin `retina = "0.4"`
+at root `Cargo.toml:73`). The pinned `0.4` series (0.4.13 in the lockfile)
+ships its RFC 7798 HEVC depacketizer behind the default-on `h265` cargo
+feature, so H.265 needs no extra dependency or feature wiring.
 
 - **Construction.** `RetinaCameraIngest::new(camera_id, &CameraConfig)`
   captures the URL, credentials, and transport; no I/O happens until
@@ -85,18 +87,24 @@ at root `Cargo.toml:77`).
   `falcon-core/src/config.rs:437-443`). If the SDP also offers an audio
   stream in a supported format, it is SETUP alongside the video stream on
   the same session (see "Audio demux" below).
-- **Parameter extraction.** For H.264, SPS/PPS from the session's video
-  parameters are re-framed with `0x00000001` start codes into
-  `StreamParameters.sps`/`pps`; width/height/framerate are parsed from the
-  SPS via `h264-reader` (declared at `falcon-stream/Cargo.toml:36`,
-  workspace pin `h264-reader = "0.7"` at root `Cargo.toml:78`) and fill
-  the optional fields. For H.265, the `sprop-vps` / `sprop-sps` /
-  `sprop-pps` fmtp parameters (RFC 7798 §7.2) are base64-decoded and
-  re-framed the same way into `StreamParameters.vps`/`sps`/`pps`; width,
-  height, and framerate come from the SPS's
-  `pic_width_in_luma_samples` / `pic_height_in_luma_samples` (adjusted by
-  `conf_win_*_offset` when `conformance_window_flag` is set) and the VUI
-  `vui_time_scale / vui_num_units_in_tick`.
+- **Parameter extraction.** Both codecs go through the decoder-
+  configuration record retina builds from the SDP fmtp parameters and
+  exposes as the video parameters' `extra_data`. For H.264, SPS/PPS NALs
+  are read from the `AVCDecoderConfigurationRecord` and re-framed with
+  `0x00000001` start codes into `StreamParameters.sps`/`pps`;
+  width/height/framerate are parsed from the SPS via `h264-reader`
+  (declared at `falcon-stream/Cargo.toml:35`, workspace pin
+  `h264-reader = "0.7"` at root `Cargo.toml:74`) and fill the optional
+  fields. For H.265, retina base64-decodes the `sprop-vps` / `sprop-sps` /
+  `sprop-pps` fmtp parameters (RFC 7798 §7.2) into an
+  `HEVCDecoderConfigurationRecord` (ISO/IEC 14496-15 §8.3.3.1), from which
+  `ingest/h265.rs` reads the VPS (NAL-type-32) / SPS (33) / PPS (34)
+  arrays and re-frames them the same way into
+  `StreamParameters.vps`/`sps`/`pps`; width, height, and framerate come
+  from the SPS's `pic_width_in_luma_samples` /
+  `pic_height_in_luma_samples` (adjusted by `conf_win_*_offset` when
+  `conformance_window_flag` is set) and the VUI
+  `vui_time_scale / vui_num_units_in_tick`, all as parsed by retina.
 - **Demux.** Each retina video frame is emitted as one `MediaFrame`:
   NALs repackaged to Annex-B, `pts`/`dts` normalized to `Duration`s
   relative to the first frame, `received_at = Utc::now()`.
@@ -132,13 +140,16 @@ format genuinely differs (`hvcC` construction in
   the H.265 path (`frame.rs:61-76`). All three are required before the
   muxer can build an init segment; a session offering only SPS/PPS waits
   for the in-band VPS on the first IRAP.
-- **In-band parameter extraction.** `extract_inband_parameter_sets`
-  generalizes to collect VPS/SPS/PPS by H.265 NAL type, in the same
+- **In-band parameter extraction.** `extract_inband_parameter_sets` takes
+  the stream codec and collects VPS/SPS/PPS by H.265 NAL type, in the same
   4-byte-start-code-trimmed framed form, so the recorder's byte-exact
   rollover comparison ([recording.md](recording.md)) works identically
-  for both codecs. As on the H.264 path it returns `None` unless the
-  full set for the stream's codec is present — for H.265 that means all
-  of VPS, SPS, and PPS.
+  for both codecs — the result is one `ParameterSets` (`vps`/`sps`/`pps`
+  NAL lists; `vps` always empty on H.264), which
+  `StreamParameters::codec_config_eq` compares field-wise, VPS included.
+  As on the H.264 path it returns `None` unless the full set for the
+  stream's codec is present — for H.265 that means all of VPS, SPS, and
+  PPS.
 
 H.265 support is **passthrough only**. Falcon never decodes-and-re-encodes
 an H.265 stream into H.264 for compatibility; see
@@ -188,13 +199,14 @@ the recorder's cut policy must never key on an audio frame
   reconnect). Dropping the timed-out `next()` future is safe — retina's
   stream is poll-based and re-pollable.
 - **In-band parameter extraction.** `extract_inband_parameter_sets`
-  (crate-internal) collects SPS/PPS NALs from an Annex-B access unit in
-  the same framed form `StreamParameters` carries, trimming 4-byte
-  start-code residue so byte comparison against SDP-derived sets is
-  exact; the recorder uses it to detect mid-stream configuration changes
-  ([recording.md](recording.md) parameter rollover). Returns `None`
-  unless both kinds are present — partial sets aren't a comparable
-  configuration.
+  (crate-internal) collects the stream codec's parameter-set NALs from an
+  Annex-B access unit — SPS/PPS for H.264, VPS/SPS/PPS for H.265 (see
+  "H.265 (HEVC) demux" above) — in the same framed form
+  `StreamParameters` carries, trimming 4-byte start-code residue so byte
+  comparison against SDP-derived sets is exact; the recorder uses it to
+  detect mid-stream configuration changes ([recording.md](recording.md)
+  parameter rollover). Returns `None` unless every kind the codec
+  requires is present — partial sets aren't a comparable configuration.
 - **Invalid-frame gate.** A malformed access unit (`avc_to_annex_b`
   failure: bad NAL length, trailing bytes) is **skipped**, not fatal:
   each skip counts `falcon_ingest_invalid_frames_total{camera}` and
@@ -217,8 +229,8 @@ the recorder's cut policy must never key on an audio frame
   (`None`). The supervisor treats all of these as "reconnect with
   backoff" — the split is diagnostic only.
 
-H.265 and audio demux are described above as part of the target design;
-neither is implemented in `RetinaCameraIngest` today (V4, V5).
+Audio demux is described above as part of the target design; it is not
+implemented in `RetinaCameraIngest` today (V5).
 
 ### `SyntheticCameraIngest` — dev/test tooling
 
@@ -349,13 +361,6 @@ All of `falcon-stream` shares one error enum
 
 ## Current deviations
 
-- **V4** — H.265 ingest is not implemented. `RetinaCameraIngest` selects
-  the first **H.264** stream, parses parameters with `h264-reader` only,
-  and `extract_inband_parameter_sets` recognizes H.264 SPS/PPS NAL types
-  only; `StreamParameters.vps` is never populated and no RFC 7798
-  depacketization path is exercised. An H.265-only camera fails at
-  session setup. The `VideoCodec::H265` enum variant and the `vps` field
-  exist and are inert.
 - **V5** — Audio demux is not implemented. No ingest emits a
   `FrameKind::Audio` frame; SDP audio streams are not SETUP.
   `AudioCodec::{Aac, Opus, Pcm}` exists and is unconstructed outside

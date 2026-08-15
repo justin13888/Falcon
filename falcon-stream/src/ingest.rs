@@ -21,7 +21,9 @@ use tracing::{debug, instrument, warn};
 use url::Url;
 
 use crate::error::StreamError;
-use crate::frame::{FrameKind, MediaFrame, StreamParameters, VideoCodec};
+use crate::frame::{FrameKind, MediaFrame, ParameterSets, StreamParameters, VideoCodec};
+
+mod h265;
 
 /// Stream of media frames from a single camera. Returned by
 /// [`CameraIngest::start`].
@@ -260,13 +262,17 @@ impl CameraIngest for RetinaCameraIngest {
         .map_err(|_| timeout_error(self.camera_id, "describe", connect_timeout))?
         .map_err(|e| map_stream_error(&e))?;
 
-        // Select the first H.264 video stream; audio/H.265 are out of scope (D3).
-        let video_i = session
+        // Select the first video stream in a supported codec. H.264 (RFC
+        // 6184) and H.265 (RFC 7798) are equally preferred — the first video
+        // stream in SDP order wins, codec-symmetric by construction. Audio is
+        // out of scope (V5).
+        let (video_i, codec) = session
             .streams()
             .iter()
-            .position(|s| s.media() == "video" && s.encoding_name() == "h264")
+            .enumerate()
+            .find_map(|(i, s)| supported_video_codec(s.media(), s.encoding_name()).map(|c| (i, c)))
             .ok_or_else(|| {
-                StreamError::Ingest("no H.264 video stream in RTSP session".to_string())
+                StreamError::Ingest("no H.264/H.265 video stream in RTSP session".to_string())
             })?;
 
         tokio::time::timeout(
@@ -284,11 +290,11 @@ impl CameraIngest for RetinaCameraIngest {
         // DESCRIBE. If a camera only sends them in-band they are filled from the
         // first keyframe by later stages; here we surface what the session knows.
         let params = match session.streams()[video_i].parameters() {
-            Some(ParametersRef::Video(vp)) => stream_parameters_from_video(vp),
+            Some(ParametersRef::Video(vp)) => stream_parameters_from_video(codec, vp),
             _ => {
                 warn!("RTSP session exposed no video parameters at setup");
                 StreamParameters {
-                    video_codec: Some(VideoCodec::H264),
+                    video_codec: Some(codec),
                     ..StreamParameters::default()
                 }
             }
@@ -357,7 +363,7 @@ impl CameraIngest for RetinaCameraIngest {
                             }
                         };
                         invalid_gate.on_valid();
-                        let is_keyframe = access_unit_is_keyframe(&payload);
+                        let is_keyframe = access_unit_is_keyframe(codec, &payload);
                         let secs = vf.timestamp().elapsed_secs();
                         let rel = match first_secs {
                             Some(f) => (secs - f).max(0.0),
@@ -369,7 +375,7 @@ impl CameraIngest for RetinaCameraIngest {
                         let pts = Duration::from_secs_f64(rel);
                         yield Ok(MediaFrame {
                             payload,
-                            kind: FrameKind::Video(VideoCodec::H264),
+                            kind: FrameKind::Video(codec),
                             pts,
                             // No B-frames from these cameras: dts == pts (A2).
                             dts: pts,
@@ -377,7 +383,7 @@ impl CameraIngest for RetinaCameraIngest {
                             received_at: Utc::now(),
                         });
                     }
-                    // Audio and other codecs are ignored (D3).
+                    // Audio and other codecs are ignored (V5).
                     Ok(_) => continue,
                     Err(e) => {
                         yield Err(map_stream_error(&e));
@@ -391,12 +397,34 @@ impl CameraIngest for RetinaCameraIngest {
     }
 }
 
-/// Build [`StreamParameters`] from retina's H.264 [`VideoParameters`]. SPS/PPS
-/// are extracted from the AVCDecoderConfigurationRecord (`extra_data`) and
-/// re-framed as Annex-B; width/height/framerate come from the SPS as parsed by
-/// retina via `h264-reader`.
-fn stream_parameters_from_video(vp: &VideoParameters) -> StreamParameters {
-    let (sps, pps) = parse_avcc_parameter_sets(vp.extra_data());
+/// Map an SDP stream's `(media, encoding_name)` to the codec Falcon ingests,
+/// or `None` for anything unsupported. H.264 and H.265 are equally preferred
+/// (ingest.md: the first video stream in SDP order wins); everything else —
+/// audio, MJPEG, proprietary — is not a video candidate.
+fn supported_video_codec(media: &str, encoding_name: &str) -> Option<VideoCodec> {
+    if media != "video" {
+        return None;
+    }
+    match encoding_name {
+        "h264" => Some(VideoCodec::H264),
+        "h265" => Some(VideoCodec::H265),
+        _ => None,
+    }
+}
+
+/// Build [`StreamParameters`] from retina's [`VideoParameters`]. Parameter-set
+/// NALs are extracted from the codec's decoder-configuration record
+/// (`extra_data`: avcC for H.264, hvcC for H.265 — retina builds both from
+/// the SDP `sprop-*` fmtp parameters) and re-framed as Annex-B;
+/// width/height/framerate come from the SPS as parsed by retina.
+fn stream_parameters_from_video(codec: VideoCodec, vp: &VideoParameters) -> StreamParameters {
+    let (vps, sps, pps) = match codec {
+        VideoCodec::H264 => {
+            let (sps, pps) = parse_avcc_parameter_sets(vp.extra_data());
+            (Vec::new(), sps, pps)
+        }
+        VideoCodec::H265 => h265::parse_hvcc_parameter_sets(vp.extra_data()),
+    };
     let (width, height) = vp.pixel_dimensions();
     // retina reports the frame *period* as `(numerator, denominator)` seconds,
     // so fps = denominator / numerator.
@@ -408,10 +436,10 @@ fn stream_parameters_from_video(vp: &VideoParameters) -> StreamParameters {
         }
     });
     StreamParameters {
-        video_codec: Some(VideoCodec::H264),
+        video_codec: Some(codec),
         sps,
         pps,
-        vps: Vec::new(),
+        vps,
         width: Some(width),
         height: Some(height),
         framerate,
@@ -574,30 +602,45 @@ fn avc_to_annex_b(avc: &[u8]) -> Result<Bytes, StreamError> {
     Ok(out.freeze())
 }
 
-/// Collect in-band SPS (NAL 7) and PPS (NAL 8) units from an Annex-B access
-/// unit, each re-framed with a 4-byte start code (the `StreamParameters`
-/// form, so they compare byte-exact against SDP-derived sets). Returns
-/// `None` unless at least one of *each* is present — only a complete codec
+/// Collect in-band parameter-set NALs from an Annex-B access unit by the
+/// stream codec's NAL types — SPS (7) / PPS (8) for H.264, VPS (32) / SPS
+/// (33) / PPS (34) for H.265 — each re-framed with a 4-byte start code (the
+/// `StreamParameters` form, so they compare byte-exact against SDP-derived
+/// sets). Returns `None` unless the full set for the codec is present (for
+/// H.265 that means all of VPS, SPS, and PPS) — only a complete codec
 /// configuration can be compared meaningfully
 /// ([recording](../../docs/stream/recording.md) parameter rollover).
-pub(crate) fn extract_inband_parameter_sets(annex_b: &[u8]) -> Option<(Vec<Bytes>, Vec<Bytes>)> {
-    let mut sps = Vec::new();
-    let mut pps = Vec::new();
+pub(crate) fn extract_inband_parameter_sets(
+    codec: VideoCodec,
+    annex_b: &[u8],
+) -> Option<ParameterSets> {
+    let mut sets = ParameterSets::default();
     for nal in AnnexBNals::new(annex_b) {
         // `AnnexBNals` leaves the leading zero of a following 4-byte start
-        // code attached to the previous NAL. A valid SPS/PPS never ends in
-        // 0x00 (the RBSP stop bit makes the final byte non-zero), so trailing
-        // zeros are framing residue — trim them or byte-comparison against
-        // SDP-derived sets would spuriously differ.
+        // code attached to the previous NAL. A valid parameter set never ends
+        // in 0x00 (the RBSP stop bit makes the final byte non-zero), so
+        // trailing zeros are framing residue — trim them or byte-comparison
+        // against SDP-derived sets would spuriously differ.
         let nal = trim_trailing_zeros(nal);
         let Some(&hdr) = nal.first() else { continue };
-        match NalHeader::new(hdr).ok().map(|h| h.nal_unit_type()) {
-            Some(UnitType::SeqParameterSet) => sps.push(annex_b_framed(nal)),
-            Some(UnitType::PicParameterSet) => pps.push(annex_b_framed(nal)),
-            _ => {}
+        match codec {
+            VideoCodec::H264 => match NalHeader::new(hdr).ok().map(|h| h.nal_unit_type()) {
+                Some(UnitType::SeqParameterSet) => sets.sps.push(annex_b_framed(nal)),
+                Some(UnitType::PicParameterSet) => sets.pps.push(annex_b_framed(nal)),
+                _ => {}
+            },
+            VideoCodec::H265 => match h265::nal_unit_type(hdr) {
+                Some(h265::NAL_VPS) => sets.vps.push(annex_b_framed(nal)),
+                Some(h265::NAL_SPS) => sets.sps.push(annex_b_framed(nal)),
+                Some(h265::NAL_PPS) => sets.pps.push(annex_b_framed(nal)),
+                _ => {}
+            },
         }
     }
-    (!sps.is_empty() && !pps.is_empty()).then_some((sps, pps))
+    let complete = !sets.sps.is_empty()
+        && !sets.pps.is_empty()
+        && (codec == VideoCodec::H264 || !sets.vps.is_empty());
+    complete.then_some(sets)
 }
 
 /// Strip trailing `0x00` bytes (4-byte start-code residue; see
@@ -607,14 +650,17 @@ fn trim_trailing_zeros(nal: &[u8]) -> &[u8] {
     nal.get(..end).unwrap_or(nal)
 }
 
-/// True if an Annex-B access unit contains an IDR slice (H.264 NAL type 5),
-/// i.e. is a keyframe. The NAL type is read from each NAL header via
-/// `h264-reader` rather than guessed from RTP markers (D3).
-fn access_unit_is_keyframe(annex_b: &[u8]) -> bool {
+/// True if an Annex-B access unit is a keyframe, decided from its NAL unit
+/// types rather than guessed from RTP markers (D3). The rule is
+/// codec-symmetric: an IDR slice (NAL type 5, via `h264-reader`) for H.264,
+/// an IRAP NAL (type 16..=23, read from the 2-byte NAL header's 6-bit
+/// `nal_unit_type`) for H.265.
+fn access_unit_is_keyframe(codec: VideoCodec, annex_b: &[u8]) -> bool {
     AnnexBNals::new(annex_b).any(|nal| {
-        nal.first().is_some_and(|&hdr| {
-            NalHeader::new(hdr)
-                .is_ok_and(|h| h.nal_unit_type() == UnitType::SliceLayerWithoutPartitioningIdr)
+        nal.first().is_some_and(|&hdr| match codec {
+            VideoCodec::H264 => NalHeader::new(hdr)
+                .is_ok_and(|h| h.nal_unit_type() == UnitType::SliceLayerWithoutPartitioningIdr),
+            VideoCodec::H265 => h265::nal_unit_type(hdr).is_some_and(h265::is_irap),
         })
     })
 }
@@ -711,387 +757,4 @@ fn read_length_prefixed(buf: &[u8], i: usize) -> Option<(&[u8], usize)> {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
-mod tests {
-    use std::time::Duration;
-
-    use super::*;
-
-    #[tokio::test]
-    async fn synthetic_emits_finite_frames() {
-        let ingest = SyntheticCameraIngest::new(CameraId::new())
-            .with_frame_interval(Duration::from_millis(1))
-            .with_total_frames(10);
-        let (params, mut stream) = ingest.start().await.unwrap();
-        assert_eq!(params.video_codec, Some(VideoCodec::H264));
-        let mut seen = 0;
-        while let Some(Ok(f)) = stream.next().await {
-            assert!(matches!(f.kind, FrameKind::Video(VideoCodec::H264)));
-            seen += 1;
-        }
-        assert_eq!(seen, 10);
-    }
-
-    #[tokio::test]
-    async fn keyframes_at_expected_cadence() {
-        let ingest = SyntheticCameraIngest::new(CameraId::new())
-            .with_frame_interval(Duration::from_millis(1))
-            .with_keyframe_every(5)
-            .with_total_frames(20);
-        let (_, mut stream) = ingest.start().await.unwrap();
-        let mut keyframes = 0u32;
-        while let Some(Ok(f)) = stream.next().await {
-            if f.is_keyframe {
-                keyframes += 1;
-            }
-        }
-        // Frames 0, 5, 10, 15 => 4 keyframes.
-        assert_eq!(keyframes, 4);
-    }
-
-    // --- Retina ingest helpers ------------------------------------------------
-
-    /// Build a NAL header byte for a given NAL unit type (nal_ref_idc = 3).
-    fn nal_header(unit_type: u8) -> u8 {
-        0x60 | (unit_type & 0x1f)
-    }
-
-    /// Annex-B: `00 00 00 01` start code + payload.
-    fn annexb(nals: &[&[u8]]) -> Vec<u8> {
-        let mut out = Vec::new();
-        for nal in nals {
-            out.extend_from_slice(&[0x00, 0x00, 0x00, 0x01]);
-            out.extend_from_slice(nal);
-        }
-        out
-    }
-
-    fn camera_config(url: &str) -> CameraConfig {
-        CameraConfig {
-            id: CameraId::new(),
-            name: "test".to_string(),
-            url: Url::parse(url).expect("valid url"),
-            username: None,
-            password_env: None,
-            transport: RtspTransport::Tcp,
-            segment_duration_seconds: 4.0,
-            retention_days: 7,
-            motion_gating: false,
-            detection_enabled: false,
-            face_enabled: false,
-        }
-    }
-
-    #[test]
-    fn keyframe_detected_from_idr_nal() {
-        // Access unit with SPS(7), PPS(8), and an IDR slice(5) => keyframe.
-        let au = annexb(&[
-            &[nal_header(7), 0x42, 0x00, 0x1f],
-            &[nal_header(8), 0xce, 0x3c, 0x80],
-            &[nal_header(5), 0x88, 0x84, 0x00],
-        ]);
-        assert!(access_unit_is_keyframe(&au));
-    }
-
-    #[test]
-    fn non_keyframe_has_no_idr_nal() {
-        // A non-IDR slice(1) only => not a keyframe.
-        let au = annexb(&[&[nal_header(1), 0x9a, 0x00]]);
-        assert!(!access_unit_is_keyframe(&au));
-    }
-
-    #[test]
-    fn keyframe_detection_handles_three_byte_start_codes() {
-        // Mixed 3-byte (`00 00 01`) and 4-byte start codes.
-        let mut au = vec![0x00, 0x00, 0x01, nal_header(6), 0xaa]; // SEI, 3-byte
-        au.extend_from_slice(&[0x00, 0x00, 0x00, 0x01, nal_header(5), 0xbb]); // IDR, 4-byte
-        assert!(access_unit_is_keyframe(&au));
-    }
-
-    #[test]
-    fn avc_access_unit_converts_to_annex_b() {
-        // Two length-prefixed NALs: a 2-byte and a 3-byte NAL.
-        let avc = [
-            0x00, 0x00, 0x00, 0x02, 0xaa, 0xbb, // len=2
-            0x00, 0x00, 0x00, 0x03, 0x05, 0x06, 0x07, // len=3
-        ];
-        let out = avc_to_annex_b(&avc).expect("well-formed AVC");
-        assert_eq!(
-            &out[..],
-            &[
-                0x00, 0x00, 0x00, 0x01, 0xaa, 0xbb, // NAL 1
-                0x00, 0x00, 0x00, 0x01, 0x05, 0x06, 0x07, // NAL 2
-            ]
-        );
-    }
-
-    #[test]
-    fn avc_conversion_flags_keyframe_end_to_end() {
-        // An IDR NAL (type 5) in AVC form must round-trip to a detected keyframe.
-        let idr = [nal_header(5), 0x88, 0x84];
-        let mut avc = (idr.len() as u32).to_be_bytes().to_vec();
-        avc.extend_from_slice(&idr);
-        let annex_b = avc_to_annex_b(&avc).expect("well-formed AVC");
-        assert!(access_unit_is_keyframe(&annex_b));
-    }
-
-    #[test]
-    fn avc_conversion_rejects_overlong_length() {
-        // Declared length (100) exceeds the buffer.
-        let avc = [0x00, 0x00, 0x00, 0x64, 0xaa, 0xbb];
-        assert!(matches!(
-            avc_to_annex_b(&avc),
-            Err(StreamError::InvalidFrame(_))
-        ));
-    }
-
-    #[test]
-    fn parses_sps_pps_from_avcc() {
-        let sps = [0x67, 0x42, 0x00, 0x1f];
-        let pps = [0x68, 0xce, 0x3c, 0x80];
-        // AVCDecoderConfigurationRecord.
-        let mut avcc = vec![
-            0x01, // configurationVersion
-            sps[1], sps[2], sps[3], // profile/compat/level (arbitrary here)
-            0xff,   // lengthSizeMinusOne
-            0xe1,   // reserved(3) + numSPS(1)
-        ];
-        avcc.extend_from_slice(&(sps.len() as u16).to_be_bytes());
-        avcc.extend_from_slice(&sps);
-        avcc.push(0x01); // numPPS
-        avcc.extend_from_slice(&(pps.len() as u16).to_be_bytes());
-        avcc.extend_from_slice(&pps);
-
-        let (out_sps, out_pps) = parse_avcc_parameter_sets(&avcc);
-        assert_eq!(out_sps.len(), 1);
-        assert_eq!(out_pps.len(), 1);
-        assert_eq!(&out_sps[0][..], &annexb(&[&sps])[..]);
-        assert_eq!(&out_pps[0][..], &annexb(&[&pps])[..]);
-    }
-
-    #[test]
-    fn avcc_parsing_tolerates_truncated_record() {
-        // Version byte only: no parameter sets, no panic.
-        let (sps, pps) = parse_avcc_parameter_sets(&[0x01]);
-        assert!(sps.is_empty() && pps.is_empty());
-    }
-
-    #[test]
-    fn transport_maps_to_retina_variant() {
-        let tcp = RetinaCameraIngest::new(CameraId::new(), &camera_config("rtsp://cam/tcp"));
-        assert!(matches!(tcp.retina_transport(), Transport::Tcp(_)));
-
-        let mut cfg = camera_config("rtsp://cam/udp");
-        cfg.transport = RtspTransport::Udp;
-        let udp = RetinaCameraIngest::new(CameraId::new(), &cfg);
-        assert!(matches!(udp.retina_transport(), Transport::Udp(_)));
-    }
-
-    #[test]
-    fn credentials_resolve_from_named_env_var() {
-        // The password is read from the env var named by `password_env`; the
-        // lookup is injected so the test needs no process-env mutation.
-        let creds = build_credentials(Some("admin"), Some("CAM_PW"), |key| {
-            (key == "CAM_PW").then(|| "s3cret".to_string())
-        })
-        .expect("creds resolve")
-        .expect("some credentials");
-        assert_eq!(creds.username, "admin");
-        assert_eq!(creds.password, "s3cret");
-    }
-
-    #[test]
-    fn missing_password_env_is_ingest_error() {
-        let err = build_credentials(Some("admin"), Some("CAM_PW"), |_| None)
-            .expect_err("missing env must error");
-        assert!(matches!(err, StreamError::Ingest(_)));
-        assert!(err.to_string().contains("CAM_PW"), "{err}");
-    }
-
-    #[test]
-    fn username_without_password_env_is_ingest_error() {
-        let err = build_credentials(Some("admin"), None, |_| Some("x".to_string()))
-            .expect_err("username without password_env must error");
-        assert!(matches!(err, StreamError::Ingest(_)));
-    }
-
-    #[test]
-    fn no_credentials_when_anonymous() {
-        // No username -> anonymous, and the lookup is never consulted.
-        let creds = build_credentials(None, None, |_| Some("x".to_string())).expect("ok");
-        assert!(creds.is_none());
-        // End-to-end through the real ingest (reads process env, which is unset).
-        let ingest = RetinaCameraIngest::new(CameraId::new(), &camera_config("rtsp://cam/anon"));
-        assert!(ingest.resolve_credentials().expect("ok").is_none());
-    }
-
-    /// S47: in-band SPS+PPS extract in `StreamParameters` (Annex-B framed)
-    /// form; partial sets (missing either kind) return `None`.
-    #[test]
-    fn extracts_complete_inband_parameter_sets() {
-        let sps_nal = [nal_header(7), 0x42, 0x00, 0x1f];
-        let pps_nal = [nal_header(8), 0xce, 0x3c, 0x80];
-        let idr_nal = [nal_header(5), 0x88, 0x84];
-        let au = annexb(&[&sps_nal, &pps_nal, &idr_nal]);
-
-        let (sps, pps) = extract_inband_parameter_sets(&au).expect("complete config");
-        assert_eq!(sps.len(), 1);
-        assert_eq!(pps.len(), 1);
-        assert_eq!(&sps[0][..], &annexb(&[&sps_nal])[..]);
-        assert_eq!(&pps[0][..], &annexb(&[&pps_nal])[..]);
-
-        // IDR-only access unit: no parameter sets to compare.
-        let plain = annexb(&[&idr_nal]);
-        assert!(extract_inband_parameter_sets(&plain).is_none());
-        // SPS without PPS is incomplete.
-        let partial = annexb(&[&sps_nal, &idr_nal]);
-        assert!(extract_inband_parameter_sets(&partial).is_none());
-    }
-
-    /// S47: identical re-sends compare equal (no rollover); a byte-level
-    /// change differs.
-    #[test]
-    fn codec_config_eq_is_byte_exact() {
-        let sps_nal = [nal_header(7), 0x42, 0x00, 0x1f];
-        let pps_nal = [nal_header(8), 0xce, 0x3c, 0x80];
-        let au = annexb(&[&sps_nal, &pps_nal, &[nal_header(5), 0x88]]);
-        let (sps, pps) = extract_inband_parameter_sets(&au).unwrap();
-
-        let params = StreamParameters {
-            video_codec: Some(VideoCodec::H264),
-            sps: sps.clone(),
-            pps: pps.clone(),
-            ..StreamParameters::default()
-        };
-        assert!(params.codec_config_eq(&sps, &pps), "identical resend");
-
-        let changed_sps_nal = [nal_header(7), 0x64, 0x00, 0x28]; // different profile
-        let au2 = annexb(&[&changed_sps_nal, &pps_nal, &[nal_header(5), 0x88]]);
-        let (sps2, pps2) = extract_inband_parameter_sets(&au2).unwrap();
-        assert!(!params.codec_config_eq(&sps2, &pps2), "changed SPS differs");
-    }
-
-    /// S46: the gate skips below the budget, tears down at it, and any valid
-    /// frame resets the consecutive run.
-    #[test]
-    fn invalid_frame_gate_skips_then_tears_down() {
-        let mut gate = InvalidFrameGate::new(3);
-        assert_eq!(gate.on_invalid(), InvalidFrameVerdict::Skip);
-        assert_eq!(gate.on_invalid(), InvalidFrameVerdict::Skip);
-        assert_eq!(gate.on_invalid(), InvalidFrameVerdict::Teardown);
-    }
-
-    #[test]
-    fn invalid_frame_gate_resets_on_valid_frame() {
-        let mut gate = InvalidFrameGate::new(2);
-        assert_eq!(gate.on_invalid(), InvalidFrameVerdict::Skip);
-        gate.on_valid();
-        // The run restarts: another single failure is still a skip.
-        assert_eq!(gate.on_invalid(), InvalidFrameVerdict::Skip);
-        assert_eq!(gate.on_invalid(), InvalidFrameVerdict::Teardown);
-    }
-
-    #[test]
-    fn invalid_frame_gate_budget_one_tears_down_immediately() {
-        // The config floor (max_consecutive_invalid_frames >= 1) means the
-        // strictest setting restores pre-gate behavior: first corrupt frame
-        // tears down.
-        let mut gate = InvalidFrameGate::new(1);
-        assert_eq!(gate.on_invalid(), InvalidFrameVerdict::Teardown);
-    }
-
-    #[test]
-    fn error_classification_splits_disconnect_from_rtsp() {
-        // The substring fallback is the real production function now.
-        assert!(message_indicates_disconnect("Timeout"));
-        assert!(message_indicates_disconnect("connection reset by peer"));
-        assert!(message_indicates_disconnect("unexpected EOF"));
-        assert!(!message_indicates_disconnect("401 Unauthorized"));
-    }
-
-    /// S45: an `io::Error` anywhere in a source chain classifies as
-    /// `Disconnected` regardless of the rendered message — structure beats
-    /// prose. (Exercised through the same walk `map_stream_error` performs;
-    /// retina's `Error` cannot be constructed directly.)
-    #[test]
-    fn io_source_chain_classifies_as_disconnect() {
-        #[derive(Debug)]
-        struct Wrapper(std::io::Error);
-        impl std::fmt::Display for Wrapper {
-            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                // Deliberately no disconnect keyword in the message.
-                write!(f, "RTSP transaction failed")
-            }
-        }
-        impl std::error::Error for Wrapper {
-            fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-                Some(&self.0)
-            }
-        }
-
-        let err = Wrapper(std::io::Error::from(std::io::ErrorKind::ConnectionReset));
-        // Same walk as `map_stream_error`.
-        let mut source: Option<&(dyn std::error::Error + 'static)> =
-            std::error::Error::source(&err);
-        let mut found_io = false;
-        while let Some(s) = source {
-            if s.downcast_ref::<std::io::Error>().is_some() {
-                found_io = true;
-                break;
-            }
-            source = s.source();
-        }
-        assert!(found_io, "io source must be reachable through the chain");
-        // And the fallback would have misclassified this message:
-        assert!(!message_indicates_disconnect(&err.to_string()));
-    }
-
-    /// S45: a listener that accepts TCP but never answers RTSP must fail the
-    /// `describe` phase within `ingest.connect_timeout`, not hang.
-    #[tokio::test]
-    async fn connect_timeout_bounds_unresponsive_camera() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        // Keep accepting connections and holding them open, never replying.
-        std::thread::spawn(move || {
-            let mut held = Vec::new();
-            while let Ok((sock, _)) = listener.accept() {
-                held.push(sock);
-            }
-        });
-
-        let cfg = camera_config(&format!("rtsp://{addr}/stream"));
-        let ingest = RetinaCameraIngest::new(cfg.id, &cfg).with_ingest_config(IngestConfig {
-            connect_timeout: Duration::from_millis(200),
-            ..IngestConfig::default()
-        });
-        let started = std::time::Instant::now();
-        let err = match ingest.start().await {
-            Ok(_) => panic!("must time out, not connect"),
-            Err(err) => err,
-        };
-        assert!(
-            matches!(
-                err,
-                StreamError::Timeout {
-                    phase: "describe",
-                    ..
-                }
-            ),
-            "got {err:?}"
-        );
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "timeout must bound the attempt; took {:?}",
-            started.elapsed()
-        );
-    }
-
-    #[test]
-    fn constructor_captures_config_without_io() {
-        let cfg = camera_config("rtsp://cam:554/stream");
-        let ingest = RetinaCameraIngest::new(cfg.id, &cfg);
-        assert_eq!(ingest.camera_id(), cfg.id);
-        assert_eq!(ingest.url, Url::parse("rtsp://cam:554/stream").unwrap());
-    }
-}
+mod tests;

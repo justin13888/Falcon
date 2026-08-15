@@ -77,11 +77,27 @@ pub struct StreamParameters {
 
 impl StreamParameters {
     /// Byte-exact comparison of the codec configuration against in-band
-    /// parameter sets. Cameras that re-send identical SPS/PPS on every IDR
-    /// compare equal — only a *changed* configuration differs
-    /// ([recording](../../docs/stream/recording.md) parameter rollover).
+    /// parameter sets. Cameras that re-send identical parameter sets on every
+    /// keyframe compare equal — only a *changed* configuration differs
+    /// ([recording](../../docs/stream/recording.md) parameter rollover). The
+    /// comparison is codec-symmetric: on H.264 both `vps` sides are empty and
+    /// compare trivially equal, so H.265's third set costs H.264 nothing.
     #[must_use]
-    pub fn codec_config_eq(&self, sps: &[Bytes], pps: &[Bytes]) -> bool {
-        self.sps == sps && self.pps == pps
+    pub fn codec_config_eq(&self, sets: &ParameterSets) -> bool {
+        self.vps == sets.vps && self.sps == sets.sps && self.pps == sets.pps
     }
+}
+
+/// One complete in-band codec configuration extracted from an access unit,
+/// each NAL Annex-B framed (the `StreamParameters` form, so comparison against
+/// SDP-derived sets is byte-exact). `vps` is populated on H.265 only; for
+/// H.264 it is always empty.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ParameterSets {
+    /// VPS NAL units (H.265 only; empty for H.264).
+    pub vps: Vec<Bytes>,
+    /// SPS NAL units.
+    pub sps: Vec<Bytes>,
+    /// PPS NAL units.
+    pub pps: Vec<Bytes>,
 }

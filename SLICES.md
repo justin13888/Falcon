@@ -508,7 +508,7 @@ audio. This phase changes what Falcon can ingest and analyze; Phase 9
 depends on parts of it but the two can overlap.
 
 ### S60: H.265 ingest
-- [ ] **Docs:** stream/ingest.md V4
+- [x] **Docs:** stream/ingest.md V4
 - **Files:** `falcon-stream/src/ingest.rs`, `falcon-stream/src/frame.rs`
 - **Change:** RFC 7798 depacketization, VPS/SPS/PPS parameter-set parsing, IRAP keyframe detection, and codec-symmetric stream selection so an H.265 camera is chosen the same way an H.264 one is. Populate `StreamParameters.vps`, which the frame contract already carries and nothing has ever set.
 - **Depends on:** S19
