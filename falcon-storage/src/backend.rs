@@ -407,6 +407,32 @@ mod tests {
         assert_eq!(s.name(), "memory");
     }
 
+    /// opendal's `Fs` root is a `String`, so a non-UTF-8 root cannot be
+    /// represented faithfully — a lossy conversion would make the write path
+    /// and the durable variant's fsync path diverge. Both constructors must
+    /// reject such roots loudly at construction (storage/backends.md).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn non_utf8_root_is_rejected_at_construction() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join(std::ffi::OsStr::from_bytes(b"seg\xFFments"));
+        for result in [
+            OpendalStorage::filesystem(&root),
+            OpendalStorage::filesystem_durable(&root),
+        ] {
+            let err = result.unwrap_err();
+            assert!(
+                matches!(err, StorageError::Backend { .. }),
+                "got {err:?}"
+            );
+            assert!(
+                err.to_string().contains("UTF-8"),
+                "error should name the constraint, got: {err}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn filesystem_round_trip() {
         let tmp = tempfile::tempdir().unwrap();

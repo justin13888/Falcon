@@ -1022,6 +1022,29 @@ mod tests {
         }
     }
 
+    /// A unit multiplier that overflows `u64` seconds must surface as a clean
+    /// `ConfigError::Parse` (the malformed-duration path), never as an
+    /// arithmetic overflow panic/wrap.
+    #[test]
+    fn absurd_duration_multiplier_is_clean_parse_error() {
+        Jail::expect_with(|jail| {
+            // 1e19 fits in u64, but * 60 does not.
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [storage]
+                    fallback_budget = "10000000000000000000m"
+                "#,
+            )?;
+            let err = FalconConfig::load(Some(Path::new("config.toml"))).unwrap_err();
+            assert!(
+                matches!(err, ConfigError::Parse(_)),
+                "expected parse error, got {err:?}"
+            );
+            Ok(())
+        });
+    }
+
     #[test]
     fn missing_path_returns_friendly_error() {
         Jail::expect_with(|_| {

@@ -424,6 +424,44 @@ mod tests {
         );
     }
 
+    /// docs/storage/redundancy.md pins the two terminal errors as disjoint:
+    /// `BudgetExhausted` = time ran out. With zero fallbacks, a primary that
+    /// times out must therefore surface `BudgetExhausted`, not
+    /// `AllBackendsFailed`.
+    #[tokio::test(start_paused = true)]
+    async fn primary_timeout_with_no_fallbacks_is_budget_exhausted() {
+        let primary: Arc<dyn Storage> = Arc::new(SlowBackend::new("slow-p", Duration::from_secs(60)));
+        let r = RedundantStorage::new(primary, vec![], vec![], Duration::from_millis(100));
+        let key = StorageKey::new("a.bin").unwrap();
+        let err = r
+            .put(&key, Bytes::from_static(b"x"), ContentType::octet_stream())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, StorageError::BudgetExhausted { .. }),
+            "got {err:?}"
+        );
+    }
+
+    /// Same contract when the FINAL backend in the chain is the one that
+    /// times out: time ran out, so the error is `BudgetExhausted`.
+    #[tokio::test(start_paused = true)]
+    async fn final_fallback_timeout_is_budget_exhausted() {
+        let primary: Arc<dyn Storage> = Arc::new(FlakyBackend::new("p", 100));
+        let fallback: Arc<dyn Storage> =
+            Arc::new(SlowBackend::new("slow-fb", Duration::from_secs(60)));
+        let r = RedundantStorage::new(primary, vec![fallback], vec![], Duration::from_millis(100));
+        let key = StorageKey::new("a.bin").unwrap();
+        let err = r
+            .put(&key, Bytes::from_static(b"x"), ContentType::octet_stream())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, StorageError::BudgetExhausted { .. }),
+            "got {err:?}"
+        );
+    }
+
     #[tokio::test]
     async fn replicas_fire_after_primary_success() {
         let primary: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
