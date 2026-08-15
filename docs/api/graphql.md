@@ -386,6 +386,3 @@ surfaces as a GraphQL field error.
 - **V8 — No PTZ surface.** `ptzPresets` and the five PTZ mutations are
   unimplemented, and Falcon ships no ONVIF client at all — cameras are
   RTSP URLs only ([feature-inventory](../feature-inventory.md)).
-- **V9 — Audit entries carry no client IP.** `record_audit` writes actor
-  and action but no `client_ip` in `details_json`, because the HTTP layer
-  does not yet resolve a client IP ([api/http](http.md) V4).

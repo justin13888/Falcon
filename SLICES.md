@@ -486,7 +486,7 @@ media and product work.
 - **Verify:** Fault injection at the VM level (forced reset) or equivalent, not SIGKILL; assert no bytes-without-row survives a power cut mid-recording, or that the surviving divergence is inside the restated bound and reconciled by the orphan sweeper.
 
 ### S58: Trusted-proxy client IP, auth-failure logging and metrics
-- [ ] **Docs:** api/http.md V4, api/auth.md V4, V5, api/graphql.md V9, operations/reverse-proxy.md V2, core/observability.md V4 (auth rows only — see the note below the coverage table)
+- [x] **Docs:** api/http.md V4, api/auth.md V4, V5, api/graphql.md V9, operations/reverse-proxy.md V2, core/observability.md V4 (auth rows only — see the note below the coverage table)
 - **Files:** `falcon-api/src/routes.rs`, `falcon-api/src/auth.rs`, `falcon-api/src/schema.rs`, `falcon-core/src/config.rs`
 - **Change:** Add `server.trusted_proxies` (list of CIDR strings, default `[]`, unparseable entry is a startup validation error). Honor `X-Forwarded-For` **only** when the peer address matches the allowlist, taking the rightmost untrusted hop; expose the result as a `ClientIp` request extension. Log every rejected token at WARN with client IP and reason, carrying no token material, and emit `falcon_auth_failures_total{reason,transport}`. Carry client IP into audit entries. The empty default is deliberate: honoring the header unconditionally is a client-IP spoofing vector.
 - **Depends on:** —

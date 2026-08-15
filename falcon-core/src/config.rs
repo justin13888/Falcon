@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use figment::Figment;
 use figment::providers::{Env, Format, Serialized, Toml};
+use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
 use url::Url;
 use validator::{Validate, ValidationError, ValidationErrors};
@@ -157,6 +158,24 @@ pub struct ServerConfig {
     /// Whether to expose the ops UI at `/ui` (status, live view,
     /// diagnostics — docs/server/ops-ui.md). Disabled ⇒ 404.
     pub enable_ui: bool,
+    /// Trusted reverse-proxy allowlist: CIDR strings (IPv4 or IPv6; a bare
+    /// address means `/32` / `/128`) naming the proxies whose
+    /// `X-Forwarded-For` is honored when resolving the client IP
+    /// (docs/api/http.md). The empty default is deliberate — honoring the
+    /// header unconditionally lets any direct client forge its own address —
+    /// so trust is opt-in per deployment. An entry that fails to parse is a
+    /// **startup** validation error, never a silently-dropped rule.
+    #[validate(custom(function = "validate_trusted_proxies"))]
+    pub trusted_proxies: Vec<String>,
+}
+
+impl ServerConfig {
+    /// The parsed `trusted_proxies` allowlist. Fails on the first entry that
+    /// is neither a CIDR nor a bare IP address — the same check load-time
+    /// validation enforces, so on a validated config this cannot fail.
+    pub fn trusted_proxy_networks(&self) -> Result<Vec<IpNet>, ValidationError> {
+        parse_trusted_proxies(&self.trusted_proxies)
+    }
 }
 
 impl Default for ServerConfig {
@@ -167,8 +186,37 @@ impl Default for ServerConfig {
             cors_allow_origins: Vec::new(),
             enable_playground: true,
             enable_ui: true,
+            trusted_proxies: Vec::new(),
         }
     }
+}
+
+/// Parse a `server.trusted_proxies` allowlist: each entry is a CIDR
+/// (`"10.0.0.0/8"`, `"fd00::/8"`) or a bare address meaning a host network
+/// (`/32` for IPv4, `/128` for IPv6). The first unparseable entry is an
+/// error naming the offending value.
+pub fn parse_trusted_proxies(entries: &[String]) -> Result<Vec<IpNet>, ValidationError> {
+    entries
+        .iter()
+        .map(|entry| {
+            entry
+                .parse::<IpNet>()
+                .or_else(|_| entry.parse::<std::net::IpAddr>().map(IpNet::from))
+                .map_err(|_| {
+                    ValidationError::new("trusted_proxies").with_message(
+                        format!(
+                            "server.trusted_proxies entry `{entry}` is neither a CIDR \
+                             (e.g. `10.0.0.0/8`, `fd00::/8`) nor a bare IP address"
+                        )
+                        .into(),
+                    )
+                })
+        })
+        .collect()
+}
+
+fn validate_trusted_proxies(entries: &[String]) -> Result<(), ValidationError> {
+    parse_trusted_proxies(entries).map(|_| ())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Validate)]
@@ -1074,6 +1122,48 @@ mod tests {
             jail.set_env("TEST_MASTER_KEY_ABSENT", "not-empty");
             let cfg = FalconConfig::load(Some(Path::new("config.toml"))).unwrap();
             assert!(cfg.storage.encryption.enabled);
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn trusted_proxies_parse_cidrs_and_bare_addresses() {
+        let entries = vec![
+            "127.0.0.1".to_string(),
+            "10.0.0.0/8".to_string(),
+            "::1".to_string(),
+            "fd00::/8".to_string(),
+        ];
+        let nets = parse_trusted_proxies(&entries).unwrap();
+        assert_eq!(nets.len(), 4);
+        // A bare address is a host network: /32 for IPv4, /128 for IPv6.
+        assert_eq!(nets[0].prefix_len(), 32);
+        assert_eq!(nets[2].prefix_len(), 128);
+        assert!(nets[1].contains(&"10.1.2.3".parse::<std::net::IpAddr>().unwrap()));
+    }
+
+    #[test]
+    fn unparseable_trusted_proxy_entry_is_a_startup_validation_error() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [auth]
+                    enabled = false
+
+                    [server]
+                    trusted_proxies = ["127.0.0.1/32", "not-a-cidr"]
+                "#,
+            )?;
+            let err = FalconConfig::load(Some(Path::new("config.toml"))).unwrap_err();
+            assert!(
+                matches!(err, ConfigError::Validation(_)),
+                "expected validation error, got {err:?}"
+            );
+            assert!(
+                err.to_string().contains("not-a-cidr"),
+                "error must name the offending entry, got: {err}"
+            );
             Ok(())
         });
     }

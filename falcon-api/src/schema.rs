@@ -15,6 +15,7 @@ use tracing::{info, instrument};
 
 use crate::auth::User;
 use crate::context::{GraphQLContext, require_role, require_user};
+use crate::routes::ClientIp;
 use crate::scalars::{
     IntoId, parse_camera_id, parse_event_id, parse_face_identity_id, parse_recording_id,
 };
@@ -264,7 +265,7 @@ impl Mutation {
         };
         gctx.repositories.cameras.create(&cam).await?;
         record_audit(
-            gctx,
+            ctx,
             user,
             "camera.create",
             "camera",
@@ -296,7 +297,7 @@ impl Mutation {
         }
         cam.updated_at = Utc::now();
         gctx.repositories.cameras.update(&cam).await?;
-        record_audit(gctx, user, "camera.update", "camera", Some(cid.to_string())).await;
+        record_audit(ctx, user, "camera.update", "camera", Some(cid.to_string())).await;
         Ok(cam.into())
     }
 
@@ -306,7 +307,7 @@ impl Mutation {
         let gctx = ctx.data_unchecked::<GraphQLContext>();
         let cid = parse_camera_id(&id)?;
         gctx.repositories.cameras.delete(cid).await?;
-        record_audit(gctx, user, "camera.delete", "camera", Some(cid.to_string())).await;
+        record_audit(ctx, user, "camera.delete", "camera", Some(cid.to_string())).await;
         Ok(true)
     }
 
@@ -355,7 +356,7 @@ impl Mutation {
         // is already committed and the periodic task will retry.
         refresh_matcher(gctx, "enroll_face").await;
         record_audit(
-            gctx,
+            ctx,
             user,
             "face.enroll",
             "face_identity",
@@ -381,7 +382,7 @@ impl Mutation {
         // stops matching immediately (cv/face.md freshness contract).
         refresh_matcher(gctx, "delete_face_identity").await;
         record_audit(
-            gctx,
+            ctx,
             user,
             "face.delete",
             "face_identity",
@@ -417,13 +418,23 @@ async fn refresh_matcher(gctx: &GraphQLContext, trigger: &str) {
     }
 }
 
+/// Write one audit entry for an admin mutation. The request's resolved
+/// client IP — when the HTTP layer established one via the trusted-proxy
+/// allowlist ([api/http]) — is recorded in `details_json` as `"client_ip"`;
+/// it is omitted for a subscription-borne mutation, a unit test, or an
+/// unestablished IP (api/graphql.md). Warn-only: a failed insert never fails
+/// the mutation (api/graphql.md D2).
 async fn record_audit(
-    gctx: &GraphQLContext,
+    ctx: &Context<'_>,
     user: &User,
     action: &str,
     resource: &str,
     resource_id: Option<String>,
 ) {
+    let gctx = ctx.data_unchecked::<GraphQLContext>();
+    let details = ctx
+        .data_opt::<ClientIp>()
+        .map(|ip| serde_json::json!({ "client_ip": ip.to_string() }));
     let entry = AuditLogEntry {
         id: EventId::new(),
         occurred_at: Utc::now(),
@@ -431,7 +442,7 @@ async fn record_audit(
         action: action.into(),
         resource: resource.into(),
         resource_id,
-        details: None,
+        details,
     };
     if let Err(e) = gctx.repositories.audit.record(&entry).await {
         tracing::warn!(error = %e, "audit log insert failed");

@@ -42,7 +42,13 @@ principal: `sub = "dev"`, `email = dev@falcon.local`, roles `["admin"]`
 ### `TokenVerifier` trait
 
 `async fn verify(&self, token: &str) -> Result<User, ApiError>` plus a
-stable `name()` for logs (`falcon-api/src/auth.rs:51-56`). Two impls:
+stable `name()` for logs, and a provided
+`verify_classified(&self, token) -> Result<User, AuthRejection>` whose
+rejection carries the pinned `reason` + `kid` for the failure telemetry
+below (the default classifies any rejection as `bad_signature`, the
+taxonomy's unmapped fallback; `OidcVerifier` overrides it with the real
+per-check classification and implements `verify` through it)
+(`falcon-api/src/auth.rs`). Two impls:
 
 | Impl | `name()` | Behaviour |
 |---|---|---|
@@ -208,8 +214,11 @@ Product intent is "no unauthorized access, detailed logs, resistant to
 DDoS". The third belongs to the proxy ([api/http](http.md) D6); the second
 is this section. **Every rejected token** — from `POST /graphql`, from the
 WebSocket handshake, from either verifier — emits exactly one structured
-`WARN` log and increments one counter, at the single rejection point in
-`OidcVerifier::verify` and its callers.
+`WARN` log and increments one counter, through the single emission point
+`record_auth_failure` (`falcon-api/src/auth.rs`): `verify_classified`
+produces the classified rejection, and the HTTP/WS callers — which know the
+client IP, transport, and route — feed it to the recorder. An absent
+credential is not a rejected token and is neither logged nor counted.
 
 The log record carries, as structured fields:
 
@@ -362,11 +371,3 @@ already carries request volume.
   `/ui/auth/callback` static route, the in-memory token store, and silent
   renewal are all target design. No server-side work is implied beyond
   serving the callback route from the SPA fallback.
-- **V4 — No auth-failure logging or metric.** Rejections return
-  `ApiError::Unauthorized` with no structured WARN record, no `reason`
-  classification, and no `falcon_auth_failures_total` counter; repeated
-  failures are currently invisible to alerting.
-- **V5 — No client IP in auth logs.** Blocked on
-  [api/http](http.md) V4 — Falcon resolves no client IP, so even once V4
-  lands here the `client_ip` field has no source until `server.trusted_proxies`
-  and `client_ip()` exist.
