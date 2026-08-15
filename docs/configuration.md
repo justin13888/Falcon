@@ -15,7 +15,7 @@ validation rules, and the duration string format.
 
 ### Loading and precedence
 
-`FalconConfig::load(path)` (`falcon-core/src/config.rs:52`) layers three
+`FalconConfig::load(path)` (`falcon-core/src/config.rs:58`) layers three
 figment sources, later wins:
 
 1. Built-in defaults (`Serialized::defaults(FalconConfig::default())`,
@@ -52,18 +52,20 @@ the wiring never reads is a bug in either the config or the wiring.
 
 ### Duration format
 
-Fields marked `humantime_serde_compat` (`falcon-core/src/config.rs:448-518`)
+Fields marked `humantime_serde_compat` (`falcon-core/src/config.rs:715-797`)
 accept either a bare integer (**seconds**) or a string with exactly **one**
 suffix from `ms`, `s`, `m`, `h`, `d`. Compound strings like `"1h30m"` are
-rejected. Serialization round-trips to `"<n>s"` when the value is a whole
-number of seconds, otherwise `"<n>ms"` (`falcon-core/src/config.rs:453-460`).
+rejected, and a value whose seconds equivalent overflows `u64` is a parse
+error, not an arithmetic wrap. Serialization round-trips to `"<n>s"` when
+the value is a whole number of seconds, otherwise `"<n>ms"`
+(`falcon-core/src/config.rs:720-727`).
 Duration-typed keys: `storage.fallback_budget`, `storage.orphan_grace`,
 `storage.orphan_sweep_interval`, `ingest.connect_timeout`,
 `ingest.read_timeout`, `detection.interval`, `detection.event_debounce`,
 `detection.write_retry_max_age`, `auth.jwks_cache_ttl`, `auth.clock_skew`,
 `audio.event_debounce`, `audio.trigger_cooldown`.
 
-### `[server]` (`falcon-core/src/config.rs:88-111`)
+### `[server]` (`falcon-core/src/config.rs:143-172`)
 
 | Key | Default | Validation | Meaning |
 |---|---|---|---|
@@ -81,7 +83,7 @@ peer address always wins. Trust is opt-in per deployment, listing exactly
 the proxies that actually front the process
 ([operations/reverse-proxy](operations/reverse-proxy.md)).
 
-### `[observability]` (`falcon-core/src/config.rs:115-141`)
+### `[observability]` (`falcon-core/src/config.rs:174-210`)
 
 | Key | Default | Validation | Meaning |
 |---|---|---|---|
@@ -92,7 +94,7 @@ the proxies that actually front the process
 | `trace_sample_ratio` | `1.0` | `[0.0, 1.0]` | span sample fraction |
 | `metrics_bind` | unset | length ≥ 3 | optional second `host:port` for the ops surface (`/metrics` + `/health/*`). When set, `/metrics` is served **only** there, so the unauthenticated scrape target can sit behind its own firewall policy ([api/http](api/http.md) route table). Unset = single listener on `server.bind` |
 
-### `[storage]` (`falcon-core/src/config.rs:145-175`)
+### `[storage]` (`falcon-core/src/config.rs:212-286`)
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -252,7 +254,7 @@ runs the example through `falcon config-validate`
 | `ha_discovery` | `true` | — | publish Home Assistant discovery configs on connect |
 | `ha_discovery_prefix` | `"homeassistant"` | length ≥ 1 | HA discovery topic prefix |
 
-### `[cameras.<label>]` (`falcon-core/src/config.rs:390-435`)
+### `[cameras.<label>]` (`falcon-core/src/config.rs:629-662`)
 
 `cameras` is a `BTreeMap<String, CameraConfig>`: the key is a stable human
 label, the embedded `id` is the UUID used in the database

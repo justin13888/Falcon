@@ -15,7 +15,7 @@ composition root as one value.
 
 ### `Pool`
 
-`Pool::connect(&DatabaseConfig)` (`pool.rs:27-49`) opens a
+`Pool::connect(&DatabaseConfig)` (`pool.rs:27-65`) opens a
 `sqlx::SqlitePool` with, pinned:
 
 | Setting | Value |
@@ -25,7 +25,7 @@ composition root as one value.
 | `foreign_keys` | `ON` (`pool.rs:32`) — the cascade map in [schema.md](schema.md) depends on this |
 | `busy_timeout` | 5 s (`pool.rs:33`) |
 | statement logging | demoted to `Debug` (`pool.rs:34-36`) |
-| `max_connections` | `DatabaseConfig::max_connections`, default **16** (`falcon-core/src/config.rs:283`) |
+| `max_connections` | `DatabaseConfig::max_connections`, default **16** (`falcon-core/src/config.rs:426`) |
 | `acquire_timeout` | 10 s (`pool.rs:40`) |
 
 `Pool::connect` finishes with an **unconditional boot-time integrity
@@ -37,12 +37,12 @@ stays small (segment bytes live in object storage; writes arrive at
 check costs milliseconds, and an escape hatch would be an unnecessary knob.
 
 `Pool::migrate` runs migrations **embedded at compile time** via
-`sqlx::migrate!("./migrations")` (`pool.rs:53-60`) — the binary carries its
+`sqlx::migrate!("./migrations")` (`pool.rs:69-76`) — the binary carries its
 schema; no migration files ship alongside it.
 `Pool::connect_in_memory_for_tests` builds a migrated `sqlite::memory:`
-pool with `max_connections: 1` (`pool.rs:70-79`). The raw sqlx pool is
-`pub(crate)` only (`pool.rs:64-66`); connect-time tracing sanitizes the URL
-by stripping query params (`pool.rs:82-86`).
+pool with `max_connections: 1` (`pool.rs:100-109`). The raw sqlx pool is
+`pub(crate)` only (`pool.rs:78-82`); connect-time tracing sanitizes the URL
+by stripping query params (`pool.rs:112-116`).
 
 ### `DbError` taxonomy
 

@@ -146,12 +146,12 @@ Deeper GraphQL introspection belongs to tracing, not metrics.
   metrics export (forces a collector into the minimal deployment).
 - **D2 — Log filter comes from config, not `RUST_LOG`.** The filter is
   `observability.log_filter` (default `"info,falcon=debug"`,
-  `falcon-core/src/config.rs:134`), overridable per-environment as
+  `falcon-core/src/config.rs:202`), overridable per-environment as
   `FALCON_OBSERVABILITY__LOG_FILTER` — one precedence story shared with
   every other key ([configuration](../configuration.md) D1), instead of a
   second, competing env-var channel. `EnvFilter` is built with `try_new`,
   never `from_default_env`, so `RUST_LOG` is intentionally inert
-  (`falcon-core/src/observability.rs:112`). The Docker image accordingly
+  (`falcon-core/src/observability.rs:122-127`). The Docker image accordingly
   sets no `RUST_LOG` ([operations/deployment](../operations/deployment.md)).
 - **D3 — Guard-based lifecycle.** Tying exporter shutdown to an owned
   value makes span flushing on clean exit automatic and keeps `init`'s

@@ -16,13 +16,28 @@ subscribers lose events rather than applying backpressure to recording
 ### Envelope
 
 Every published event is wrapped in `Event`
-(`falcon-core/src/event_bus.rs:52-56`):
+(`falcon-core/src/event_bus.rs:45-50`):
 
 | Field | Type | Meaning |
 |---|---|---|
-| `id` | `EventId` | fresh UUIDv7 — k-sortable, lets UIs dedupe/order without inspecting the payload |
-| `at` | `DateTime<Utc>` | creation time (`Utc::now()` in `Event::new`, `falcon-core/src/event_bus.rs:60-66`) |
+| `id` | `EventId` | UUIDv7 — k-sortable, lets UIs dedupe/order without inspecting the payload |
+| `at` | `DateTime<Utc>` | creation time, or the persisted row's time (see the constructors) |
 | `payload` | `EventPayload` | the domain event |
+
+Two constructors (`falcon-core/src/event_bus.rs:52-75`):
+
+- `Event::new(payload)` mints a fresh envelope (new `EventId` +
+  `Utc::now()`) — for events with no persisted row to borrow identity
+  from: the bus's synthetic `Lagged` marker, camera-state changes, system
+  health.
+- `Event::with_identity(id, at, payload)` wraps a payload in an envelope
+  carrying an **already-persisted row's identity** — the primary
+  constructor for durable-row producers (detection events, face matches),
+  which insert the row first and publish with `with_identity(row.id,
+  row.occurred_at, payload)`. A subscriber's `Event.id` is then the same
+  id the row has in the database, letting clients correlate a live event
+  with its row (e.g. `acknowledgeDetection`,
+  [api/graphql](../api/graphql.md)).
 
 ### Payload taxonomy
 
@@ -42,7 +57,7 @@ it), so its serde form is contract: internally tagged with `type`,
 
 ### `CameraState` — the one canonical enum
 
-`CameraState` lives here (`falcon-core/src/event_bus.rs:108-116`) and is
+`CameraState` lives here (`falcon-core/src/event_bus.rs:116-124`) and is
 **the** camera lifecycle enum for the whole workspace. Its serde form and
 its database string encoding are the same `snake_case` strings:
 

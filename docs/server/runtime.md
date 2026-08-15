@@ -225,7 +225,7 @@ Default features: none.
 - **A2** — `init(&cfg.observability)` is callable outside a Tokio runtime.
   This holds trivially for the default (fmt + Prometheus) path; the OTLP
   branch (`install_batch(TokioRuntime)`,
-  `falcon-core/src/observability.rs:162-171`) is only exercised when
+  `falcon-core/src/observability.rs:180-189`) is only exercised when
   `observability.otlp_endpoint` is set and expects a runtime context —
   the ordering constraint belongs to
   [core/observability](../core/observability.md).
