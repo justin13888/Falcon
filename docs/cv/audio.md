@@ -157,6 +157,44 @@ is built — the [models.md](models.md) contract, identical to
 
 `classes()` returns all four; `name()` is `"ort-yamnet"`.
 
+### Model licensing and provenance (reviewed — cleared)
+
+The pinned default model clears redistribution review for an AGPL-3.0-only
+service. Reviewed 2026-08 against primary sources; this review is a **blocking
+gate** for any model-shipping or download path, and must be re-run before any
+other model (PANNs, AST — D5) displaces YAMNet.
+
+| Question | Finding |
+|---|---|
+| Model | **YAMNet** — Google, TensorFlow Model Garden (`research/audioset/yamnet`), MobileNetV1, 521 AudioSet classes |
+| Weights license | **Apache-2.0.** The Model Garden repo `LICENSE` is Apache-2.0 and explicitly covers `/research`; `yamnet.py` carries the Apache-2.0 header; the model's author confirms the released checkpoint is distributed under the repo license. The TF Hub / Kaggle model card names no separate license and defers to the Model Garden. |
+| ONNX conversion | **Does not change the license.** A converted ONNX artefact is a derivative work of the Apache-2.0 weights and remains Apache-2.0. Redistributing one carries the §4 obligations (ship the license text, preserve notices) — obligations, not restrictions. |
+| Training data | Google's **AudioSet**: human-labeled 10 s YouTube segments. Google distributes only the label CSVs (**CC BY 4.0**) and pre-extracted 128-D features — never the underlying YouTube audio, which Falcon likewise never touches. The trained weights are released by the same party that holds them under Apache-2.0, so no training-data term passes through to the model artefact. |
+| Ontology caveat | The AudioSet **ontology JSON is CC BY-SA 4.0** — the one share-alike license in the picture, and Creative Commons declares BY-SA 4.0 one-way compatible with GPLv3 only, **not** AGPL-3.0. The 521→4 mapping constant therefore derives its indices and class names from `yamnet_class_map.csv`, which ships **inside the Model Garden under Apache-2.0** — never from the ontology JSON. |
+| AGPL-3.0 posture | Apache-2.0 is one-way compatible with the GPLv3 family. An Apache-2.0 model consumed by — or distributed beside — an AGPL-3.0-only service raises no conflict. |
+
+What Falcon actually distributes: **no model bytes at all.** Neither the
+repository nor the container image carries weights ([models.md](models.md) D3,
+A1 — provisioning is out-of-band onto the local filesystem); Falcon ships only
+the Apache-2.0-derived mapping constant and documentation pointing operators at
+the canonical upstream artefact
+([operations/deployment.md](../operations/deployment.md)). If a release
+pipeline ever bundles the ONNX file into an image or a download, the
+Apache-2.0 license text ships alongside it — packaging work, not a
+compatibility question.
+
+Sources (primary):
+[tensorflow/models `LICENSE`](https://github.com/tensorflow/models/blob/master/LICENSE)
+(Apache-2.0, covering `/research`);
+[YAMNet README](https://github.com/tensorflow/models/blob/master/research/audioset/yamnet/README.md)
+(model, AudioSet-YouTube training corpus, `yamnet_class_map.csv`);
+[AudioSet download page](https://research.google.com/audioset/download.html)
+(label CSVs CC BY 4.0; features, not audio, are distributed);
+[AudioSet ontology repo](https://github.com/audioset/ontology)
+(ontology CC BY-SA 4.0);
+[audioset-users: "YAMNET LICENSE"](https://groups.google.com/g/audioset-users/c/Ly4guQnlv_o)
+(author confirmation the released checkpoint is Apache-2.0).
+
 ### `StubAudioClassifier`
 
 Returns a canned `Vec<SoundEvent>` ignoring the PCM; `classes()` returns all
@@ -389,13 +427,3 @@ scope.
 - **V8 — No audio metrics.** None of `falcon_cv_audio_classify_seconds`,
   `falcon_cv_audio_events_total`, `falcon_cv_audio_decode_failures_total`, or
   `falcon_cv_audio_triggers_total` are emitted or catalogued.
-- **V9 — Model licensing unverified (blocking).** YAMNet's weights and the
-  AudioSet ontology must be license-reviewed before any model is recommended,
-  linked, or redistributed: Falcon is **AGPL-3.0**, and the model provisioning
-  story must be clean for both the weights themselves and any derived mapping
-  table. YAMNet is published by Google under Apache-2.0 in its TensorFlow
-  distribution, but the ONNX export path, the specific converted artefact
-  operators are pointed at, and AudioSet's own terms are each a separate
-  question. Resolve before recommending a download URL in
-  [operations/deployment.md](../operations/deployment.md); the same review
-  applies to PANNs and AST if either displaces YAMNet (D5).

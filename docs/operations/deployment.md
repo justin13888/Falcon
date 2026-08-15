@@ -88,6 +88,23 @@ the binary at compile time (`sqlx::migrate!`,
 models are vendored under `/app/models` when CI produces them (commented
 `COPY`).
 
+### Model provisioning
+
+ONNX models are provisioned out-of-band onto the local filesystem (volume
+mount, image layer, manual copy) and SHA-256-verified at startup
+([cv/models.md](../cv/models.md) D3, A1); the published image ships none by
+default. For the audio model the licensing review is done and recorded in
+[cv/audio.md](../cv/audio.md): YAMNet's weights are **Apache-2.0**, its
+training data (Google's AudioSet) imposes no pass-through terms on the
+weights, and an ONNX conversion remains Apache-2.0 — clear to download,
+convert, mount, and (with the license text alongside) redistribute next to an
+AGPL-3.0-only service. There is no Google-published ONNX artefact: operators
+convert the canonical TF Hub / Model Garden release with `tf2onnx` and pin
+`audio.model_sha256`, rather than trusting an unverified third-party
+conversion. If the commented models `COPY` is ever enabled for a release
+image, the vendored artefact's license text (Apache-2.0 for YAMNet) ships in
+the image beside it.
+
 ### Container health checking
 
 The image declares an OCI `HEALTHCHECK` and the compose service repeats it
