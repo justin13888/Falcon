@@ -117,7 +117,15 @@ impl Storage for RedundantStorage {
                 self.spawn_replicas(key.clone(), body, content_type);
                 return Ok(());
             }
-            Err(e) => {
+            // Time ran out (pre-check or timeout): the chain stops here with
+            // the budget error — untried fallbacks stay untried
+            // (docs/storage/redundancy.md, disjoint terminal errors).
+            Err(AttemptError::Exhausted(e)) => {
+                counter!("falcon_storage_put_total", "backend" => primary_name.clone(), "result" => "err")
+                    .increment(1);
+                return Err(e);
+            }
+            Err(AttemptError::Failed(e)) => {
                 counter!("falcon_storage_put_total", "backend" => primary_name.clone(), "result" => "err")
                     .increment(1);
                 tried.push(primary_name);
@@ -160,7 +168,12 @@ impl Storage for RedundantStorage {
                     self.spawn_replicas(key.clone(), body, content_type);
                     return Ok(());
                 }
-                Err(e) => {
+                Err(AttemptError::Exhausted(e)) => {
+                    counter!("falcon_storage_put_total", "backend" => backend_name.clone(), "result" => "err")
+                        .increment(1);
+                    return Err(e);
+                }
+                Err(AttemptError::Failed(e)) => {
                     counter!("falcon_storage_put_total", "backend" => backend_name.clone(), "result" => "err")
                         .increment(1);
                     tried.push(backend_name);
@@ -245,6 +258,19 @@ impl Storage for RedundantStorage {
     }
 }
 
+/// Outcome of one failed backend attempt. The distinction drives the two
+/// disjoint terminal errors pinned in docs/storage/redundancy.md: an
+/// `Exhausted` attempt means the wall-clock budget ran out and the chain must
+/// stop with `BudgetExhausted`; a `Failed` attempt means the backend itself
+/// failed within budget and the chain may continue toward
+/// `AllBackendsFailed`.
+enum AttemptError {
+    /// Budget pre-check hit zero, or the attempt timed out. Terminal.
+    Exhausted(StorageError),
+    /// The backend's own `put` failed within budget.
+    Failed(StorageError),
+}
+
 async fn try_put(
     storage: &dyn Storage,
     key: &StorageKey,
@@ -252,22 +278,23 @@ async fn try_put(
     content_type: ContentType,
     budget: Duration,
     started: Instant,
-) -> Result<(), StorageError> {
+) -> Result<(), AttemptError> {
     let remaining = budget.checked_sub(started.elapsed()).unwrap_or_default();
     if remaining.is_zero() {
-        return Err(StorageError::BudgetExhausted {
+        return Err(AttemptError::Exhausted(StorageError::BudgetExhausted {
             key: key.as_str().to_string(),
             budget,
             elapsed: started.elapsed(),
-        });
+        }));
     }
     match tokio::time::timeout(remaining, storage.put(key, body, content_type)).await {
-        Ok(r) => r,
-        Err(_) => Err(StorageError::BudgetExhausted {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(e)) => Err(AttemptError::Failed(e)),
+        Err(_) => Err(AttemptError::Exhausted(StorageError::BudgetExhausted {
             key: key.as_str().to_string(),
             budget,
             elapsed: started.elapsed(),
-        }),
+        })),
     }
 }
 
