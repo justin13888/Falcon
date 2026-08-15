@@ -19,7 +19,7 @@ ship.
 
 `init(&ObservabilityConfig) -> Result<ObservabilityGuard, ObservabilityError>`
 (`falcon-core/src/observability.rs:65-90`) is called exactly once per
-process (the `serve` path, `falcon-server/src/main.rs:31`). It composes a
+process (the `serve` path, `falcon-server/src/main.rs:34`). It composes a
 `tracing_subscriber::registry()` with:
 
 1. **EnvFilter** built strictly from `observability.log_filter` via
@@ -42,8 +42,8 @@ It then installs the global `metrics-exporter-prometheus` recorder
 (`falcon-core/src/observability.rs:82-84`).
 
 `init_minimal(filter: &str)` (`falcon-core/src/observability.rs:94-109`)
-serves tests and CLI subcommands (`config validate`,
-`falcon-server/src/main.rs:40`): compact fmt layer + Prometheus recorder,
+serves tests and CLI subcommands (`migrate`,
+`falcon-server/src/main.rs:43`): compact fmt layer + Prometheus recorder,
 never OTLP.
 
 ### `ObservabilityGuard`

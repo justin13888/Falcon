@@ -458,11 +458,11 @@ three — it hardens what already runs and can proceed independently of the
 media and product work.
 
 ### S54: `falcon healthcheck` subcommand and container liveness probing
-- [ ] **Docs:** server/runtime.md V3, operations/deployment.md V5, V6
+- [x] **Docs:** server/runtime.md V3, operations/deployment.md V5, V6
 - **Files:** `falcon-server/src/cli.rs`, `falcon-server/src/main.rs`, `deploy/Dockerfile`, `deploy/compose.yaml`
 - **Change:** Add a `healthcheck` subcommand that issues one HTTP GET against the server's own liveness endpoint and exits 0 when live, non-zero otherwise. Probe URL derives from `server.bind` with a wildcard host (`0.0.0.0`, `::`, empty) rewritten to loopback, port verbatim; `--url` overrides, `--timeout` bounds it. Current-thread runtime, following `migrate`'s precedent. Writes nothing to stdout — the exit status is the result. Then add the Dockerfile `HEALTHCHECK` (exec form; the distroless image has no shell and no curl, which is why the binary must probe itself) and the compose `healthcheck` block. **It probes `/health/live` and never `/health/ready`** — readiness is an alert channel and not a kill switch (api/http.md), and probing readiness would restart-loop the server on a full disk exactly when an operator needs it up to triage.
 - **Depends on:** —
-- **Verify:** Unit tests for wildcard-host rewriting and timeout behavior; `cargo test -p falcon-server --test smoke` extended to assert `healthcheck` exits 0 against a live server and non-zero against a dead port; `docker build` + `docker inspect` shows the health state transitioning to `healthy`.
+- **Verify:** Unit tests for wildcard-host rewriting and timeout behavior; `cargo test -p falcon-server --test smoke` extended to assert `healthcheck` exits 0 against a live server and non-zero against a dead port; `docker build` + `docker inspect` shows the health state transitioning to `healthy`. *Residual: the `docker build`/`docker inspect` step was not run when the slice landed (no Docker on the implementing machine); the subcommand, Dockerfile `HEALTHCHECK`, and compose block are in place and the exit-code contract is covered by the smoke test.*
 
 ### S55: OTLP initialization order
 - [ ] **Docs:** core/observability.md V3
@@ -835,6 +835,6 @@ is empty.
 **Note on operations/deployment.md V6** — not a third umbrella but its
 inverse: a single gap that two documents can see. The missing `falcon
 healthcheck` subcommand is owned and registered by server/runtime.md V3,
-which owns `cli.rs`; deployment.md V2 exists only to name it as the blocker
-for deployment.md V1. Both are discharged by S54, and the coverage table
+which owns `cli.rs`; deployment.md V6 exists only to name it as the blocker
+for deployment.md V5. Both are discharged by S54, and the coverage table
 lists both so that neither document's register appears incomplete.

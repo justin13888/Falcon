@@ -25,6 +25,7 @@ fn main() -> Result<()> {
         Command::Migrate => run_migrate(args.config),
         Command::ConfigValidate => run_config_validate(args.config),
         Command::GenerateKey => run_generate_key(),
+        Command::Healthcheck { url, timeout } => run_healthcheck(args.config, url, timeout),
     }
 }
 
@@ -65,4 +66,177 @@ fn run_generate_key() -> Result<()> {
     rand::thread_rng().fill_bytes(&mut buf);
     println!("{}", B64.encode(buf));
     Ok(())
+}
+
+/// Exit status for a failed probe (connection refused, timeout, non-200), as
+/// distinct from `1` — the `eyre` exit for usage/configuration errors
+/// (server/runtime.md `healthcheck` exit codes).
+const HEALTHCHECK_PROBE_FAILED: i32 = 2;
+
+/// One HTTP GET against the server's own `/health/live`; the exit status is
+/// the result. Writes nothing to stdout and initializes no logging.
+fn run_healthcheck(
+    config_path: Option<std::path::PathBuf>,
+    url: Option<String>,
+    timeout_secs: u64,
+) -> Result<()> {
+    let probe_url = match url {
+        Some(raw) => {
+            let parsed =
+                url::Url::parse(&raw).map_err(|e| eyre::eyre!("malformed --url {raw:?}: {e}"))?;
+            eyre::ensure!(
+                matches!(parsed.scheme(), "http" | "https"),
+                "--url must be http or https, got {:?}",
+                parsed.scheme()
+            );
+            parsed
+        }
+        // No override: read the same config the running server booted from
+        // and derive the probe target from `server.bind`.
+        None => {
+            let cfg = FalconConfig::load(config_path.as_deref())?;
+            liveness_url_from_bind(&cfg.server.bind)?
+        }
+    };
+    // Current-thread runtime, following `migrate`'s precedent
+    // (server/runtime.md D2): one short outbound request has no concurrency
+    // to exploit, and this command runs every probe interval.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    match runtime.block_on(probe_live(
+        probe_url,
+        std::time::Duration::from_secs(timeout_secs),
+    )) {
+        Ok(()) => Ok(()),
+        Err(_) => std::process::exit(HEALTHCHECK_PROBE_FAILED),
+    }
+}
+
+/// GET `url` and demand a 200 inside `timeout` (connect + read combined).
+async fn probe_live(url: url::Url, timeout: std::time::Duration) -> Result<(), String> {
+    let client = reqwest::Client::builder()
+        .timeout(timeout)
+        .build()
+        .map_err(|e| e.to_string())?;
+    match client.get(url).send().await {
+        Ok(resp) if resp.status() == reqwest::StatusCode::OK => Ok(()),
+        Ok(resp) => Err(format!("non-200 status {}", resp.status())),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Derive `http://{host}:{port}/health/live` from `server.bind`. A wildcard
+/// bind host (`0.0.0.0`, `::`, or empty) is not a connectable address, so it
+/// is rewritten to the loopback of the same family; the port is used
+/// verbatim (server/runtime.md `healthcheck` URL derivation).
+fn liveness_url_from_bind(bind: &str) -> Result<url::Url> {
+    let (raw_host, raw_port) = bind
+        .rsplit_once(':')
+        .ok_or_else(|| eyre::eyre!("server.bind {bind:?} has no port"))?;
+    let port: u16 = raw_port
+        .parse()
+        .map_err(|e| eyre::eyre!("server.bind {bind:?} port: {e}"))?;
+    // Accept both `[::]:3000` (bracketed) and `:::3000` (bare) IPv6 forms.
+    let host = raw_host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(raw_host);
+    let probe_host = match host.parse::<std::net::IpAddr>() {
+        Ok(ip) if ip.is_unspecified() => match ip {
+            std::net::IpAddr::V4(_) => "127.0.0.1".to_string(),
+            std::net::IpAddr::V6(_) => "[::1]".to_string(),
+        },
+        Ok(std::net::IpAddr::V6(v6)) => format!("[{v6}]"),
+        Ok(std::net::IpAddr::V4(v4)) => v4.to_string(),
+        Err(_) if host.is_empty() => "127.0.0.1".to_string(),
+        // A hostname bind is connectable as-is.
+        Err(_) => host.to_string(),
+    };
+    url::Url::parse(&format!("http://{probe_host}:{port}/health/live"))
+        .map_err(|e| eyre::eyre!("derived probe URL from server.bind {bind:?}: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use std::time::{Duration, Instant};
+
+    use super::{liveness_url_from_bind, probe_live};
+
+    #[test]
+    fn wildcard_ipv4_host_rewrites_to_loopback() {
+        let url = liveness_url_from_bind("0.0.0.0:3000").unwrap();
+        assert_eq!(url.as_str(), "http://127.0.0.1:3000/health/live");
+    }
+
+    #[test]
+    fn wildcard_ipv6_host_rewrites_to_loopback() {
+        for bind in ["[::]:3000", ":::3000"] {
+            let url = liveness_url_from_bind(bind).unwrap();
+            assert_eq!(
+                url.as_str(),
+                "http://[::1]:3000/health/live",
+                "bind {bind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn empty_host_rewrites_to_loopback() {
+        let url = liveness_url_from_bind(":9000").unwrap();
+        assert_eq!(url.as_str(), "http://127.0.0.1:9000/health/live");
+    }
+
+    #[test]
+    fn concrete_hosts_and_port_pass_verbatim() {
+        let url = liveness_url_from_bind("127.0.0.1:8081").unwrap();
+        assert_eq!(url.as_str(), "http://127.0.0.1:8081/health/live");
+        let url = liveness_url_from_bind("[2001:db8::1]:8081").unwrap();
+        assert_eq!(url.as_str(), "http://[2001:db8::1]:8081/health/live");
+        let url = liveness_url_from_bind("falcon.internal:3000").unwrap();
+        assert_eq!(url.as_str(), "http://falcon.internal:3000/health/live");
+    }
+
+    #[test]
+    fn missing_or_bad_port_is_an_error() {
+        assert!(liveness_url_from_bind("0.0.0.0").is_err());
+        assert!(liveness_url_from_bind("127.0.0.1:notaport").is_err());
+    }
+
+    /// The `--timeout` deadline bounds connect + read together: a listener
+    /// that accepts but never answers must fail the probe at the deadline,
+    /// not hang (server/runtime.md: a healthcheck that hangs is worse than
+    /// one that fails).
+    #[tokio::test]
+    async fn probe_times_out_against_a_silent_listener() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let url = url::Url::parse(&format!("http://{addr}/health/live")).unwrap();
+        let started = Instant::now();
+        let result = probe_live(url, Duration::from_millis(300)).await;
+        let elapsed = started.elapsed();
+        assert!(result.is_err(), "silent listener must fail the probe");
+        assert!(
+            elapsed >= Duration::from_millis(250),
+            "probe gave up before the deadline: {elapsed:?}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "probe was not bounded by the timeout: {elapsed:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn probe_fails_fast_against_a_closed_port() {
+        // Bind and drop to find a port with nothing listening.
+        let addr = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.local_addr().unwrap()
+        };
+        let url = url::Url::parse(&format!("http://{addr}/health/live")).unwrap();
+        let result = probe_live(url, Duration::from_secs(2)).await;
+        assert!(result.is_err(), "closed port must fail the probe");
+    }
 }

@@ -38,7 +38,7 @@ offending camera key (`falcon-core/src/config.rs:67-81`). `load` also
 validates the encryption section via `EncryptionConfig::check()` and enforces
 the `auth.enabled ⇒ issuer + audience` rule below.
 `cargo run -- config validate` exercises exactly this path
-(`falcon-server/src/main.rs:51`).
+(`falcon-server/src/main.rs:54-62`).
 
 Every struct in the tree is `#[serde(deny_unknown_fields, default)]`
 (`falcon-core/src/config.rs:28` and all sections): a misspelled key is a

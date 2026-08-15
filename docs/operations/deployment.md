@@ -321,19 +321,6 @@ openh264 source build; `Swatinem/rust-cache` caches the target dir.
 
 ## Current deviations
 
-- **V5 — No `HEALTHCHECK` in the Dockerfile and no compose healthcheck.**
-  `deploy/Dockerfile` declares no `HEALTHCHECK` instruction and the
-  `falcon` service in `deploy/compose.yaml` has no `healthcheck` block, so
-  a wedged process that still holds its listener is invisible to the
-  runtime today. Both are designed above.
-- **V6 — (not a separate deviation) The `falcon healthcheck` subcommand
-  does not exist.** The distroless runtime has no shell and no curl, so
-  the healthcheck of V5 cannot be expressed until the binary can probe
-  itself. That gap is owned and registered by
-  [server/runtime](../server/runtime.md) **V3**, which owns `cli.rs`; this
-  entry exists only to name the blocking dependency and is discharged by the
-  same slice. V5 cannot land before it. This number is retained rather than
-  reused so the ID stays stable.
 - **V7 — No CUDA image variant.** `deploy/Dockerfile` builds exactly one
   runtime stage (`gcr.io/distroless/cc-debian12`); there is no
   CUDA-runtime stage, no `-cuda` tag, no build target selecting between

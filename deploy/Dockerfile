@@ -54,5 +54,15 @@ ENV FALCON_CONFIG=/etc/falcon/config.toml \
 
 EXPOSE 3000
 USER 65532:65532
+
+# Liveness self-probe: distroless has no shell and no curl, so the binary
+# probes its own /health/live (exec form only). It must never point at
+# /health/ready — readiness is an alert channel, not a kill switch
+# (docs/operations/deployment.md D5): a full disk degrades readiness while
+# recording continues, and restarting on it would crash-loop the server
+# exactly when an operator needs it up to triage.
+HEALTHCHECK --interval=15s --timeout=3s --start-period=30s --retries=3 \
+    CMD ["/usr/local/bin/falcon", "healthcheck"]
+
 ENTRYPOINT ["/usr/local/bin/falcon"]
 CMD ["serve"]
