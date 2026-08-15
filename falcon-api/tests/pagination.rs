@@ -28,6 +28,7 @@ async fn setup() -> (FalconSchema, Repositories) {
             infra.repos.faces.clone(),
             0.9,
         )),
+        camera_lifecycle: Arc::new(falcon_api::NoopCameraLifecycle),
     };
     let schema = build_schema()
         .data(gctx)

@@ -10,7 +10,10 @@ pub mod schema;
 pub mod types;
 
 pub use auth::{NoAuthVerifier, OidcVerifier, TokenVerifier, User};
-pub use context::{GraphQLContext, require_role, require_user};
+pub use context::{
+    CameraLifecycle, CameraLifecycleError, GraphQLContext, NoopCameraLifecycle, require_role,
+    require_user,
+};
 pub use error::ApiError;
 pub use routes::{
     ApiState, CheckStatus, OpsState, ReadinessProbe, ReadinessReport, api_router, cors_layer,

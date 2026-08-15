@@ -76,6 +76,7 @@ async fn synthetic_camera_records_then_graphql_observes_segments() {
         hls_registry: HlsRegistry::new(),
         public_origin: Url::parse("http://localhost:3000").unwrap(),
         matcher: Arc::new(falcon_cv::CosineFaceMatcher::new(repos.faces.clone(), 0.9)),
+        camera_lifecycle: Arc::new(falcon_api::NoopCameraLifecycle),
     };
     let schema = build_schema()
         .data(gctx)
@@ -157,6 +158,7 @@ async fn face_enrollment_via_graphql_is_matchable_without_restart() {
         hls_registry: HlsRegistry::new(),
         public_origin: Url::parse("http://localhost:3000").unwrap(),
         matcher: matcher.clone(),
+        camera_lifecycle: Arc::new(falcon_api::NoopCameraLifecycle),
     };
     let schema = build_schema()
         .data(gctx)
@@ -391,6 +393,7 @@ async fn detection_subscription_id_matches_row_and_acknowledges() {
         hls_registry: HlsRegistry::new(),
         public_origin: Url::parse("http://localhost:3000").unwrap(),
         matcher: Arc::new(falcon_cv::CosineFaceMatcher::new(repos.faces.clone(), 0.9)),
+        camera_lifecycle: Arc::new(falcon_api::NoopCameraLifecycle),
     };
     let schema = build_schema()
         .data(gctx)

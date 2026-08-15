@@ -34,7 +34,10 @@ external contract.
 ### Home Assistant discovery (`mqtt.ha_discovery`, default on)
 
 On **every** connect (so a restarted broker or HA regains them) **and on
-every runtime change to the camera set** (A3), the
+every runtime change to the camera set** (A3 — the publisher holds a
+`tokio::sync::watch` receiver of the live `(camera_id, name)` list, sent by
+the runtime camera registry on every add, rebuild, or removal,
+[wiring.md](wiring.md)), the
 publisher emits retained discovery configs under
 `{mqtt.ha_discovery_prefix}` (default `homeassistant`), three entities per
 configured camera grouped under one HA device (`falcon_{camera_id}`), all
@@ -72,6 +75,17 @@ camera:
 
 (`stream_source` uses `server.public_origin`; the `/streams/*` surface is
 network-trusted, [../api/http.md](../api/http.md) A2.)
+
+**Removal clears retained state.** When a camera leaves the set, the
+publisher diffs the new list against its mirror of the last one
+(`removed_camera_ids`) and publishes an **empty retained payload** to each
+of the removed camera's discovery config topics
+(`ha_discovery_clear_messages` — the MQTT idiom for deleting a retained
+message, so HA drops the device) **and** to its retained
+`{prefix}/cameras/{camera_id}/state` topic
+(`retained_state_clear_message`, D6). Adds and renames need no diff: the
+full discovery set is simply re-emitted, which is idempotent over retained
+topics.
 
 ### The publisher task
 
@@ -145,6 +159,14 @@ network-trusted, [../api/http.md](../api/http.md) A2.)
   built-in SMTP, an SMS gateway integration, native push, and — already,
   per D1 — outbound webhooks.
 
+- **D6 — Removal also clears the retained camera-state topic, not just
+  discovery.** The `{prefix}/cameras/{id}/state` topic is retained so late
+  subscribers see *current* state; for a deleted camera the retained value
+  would be a permanent `disabled` lie. Clearing it is one more empty
+  retained publish on the removal path. Discovery-config clears alone (the
+  literal V2 wording) would leave that ghost behind. Rejected: leaving the
+  state topic retained.
+
 ## Assumptions
 
 - **A1** — The broker is operator-provided (mosquitto, EMQX, HA's add-on);
@@ -169,11 +191,3 @@ network-trusted, [../api/http.md](../api/http.md) A2.)
   subsystem itself ([../cv/audio.md](../cv/audio.md)), which does not
   exist; discharging this also means gating the discovery emission on
   `audio.enabled`.
-- **V2 — Discovery is emitted only on broker connect.** The publisher
-  walks the camera set once per ConnAck and has no subscription to camera
-  lifecycle changes, so a camera added through GraphQL gets no HA device
-  or entities, and a removed camera's retained configs are never cleared —
-  either state persists until the process restarts and the next connect
-  re-walks the set. Blocked on the runtime camera lifecycle
-  ([wiring.md](wiring.md) V14): until adding a camera starts a supervised
-  chain, there is no runtime camera-set change for discovery to observe.

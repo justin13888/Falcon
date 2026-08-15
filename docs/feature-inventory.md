@@ -22,8 +22,8 @@ The review covers the repository as of 2026-07-19.
 | Operational CLI | **Implemented** | `serve`, `migrate`, `config-validate`, and `generate-key`, plus `--config`/`FALCON_CONFIG` (`falcon-server/src/cli.rs`). |
 | Layered configuration | **Implemented** | Defaults, optional TOML, then `FALCON_` environment overrides with `__` nesting; unknown keys and invalid cross-field combinations fail startup ([configuration](configuration.md)). |
 | Secret indirection | **Implemented** | Camera passwords, S3 secrets, and the default encryption key are sourced indirectly from environment variables rather than stored in TOML ([configuration](configuration.md)). |
-| Live reconfiguration | **Not implemented** | Configuration is immutable for the process lifetime. Camera pipelines are created from startup config only (`falcon-server/src/wiring.rs`). |
-| Runtime camera lifecycle | **Planned** | Live supervisor start, reconfigure, and teardown driven by camera mutations is now target design; today CRUD changes SQLite only and the pipeline follows on restart ([server/wiring](server/wiring.md), [stream/supervision](stream/supervision.md)). |
+| Live reconfiguration | **Not implemented** | The config *file* is immutable for the process lifetime; only camera pipelines change live, through the GraphQL mutations (`falcon-server/src/wiring.rs`). |
+| Runtime camera lifecycle | **Implemented** | Camera mutations start, rebuild, and tear down supervised chains live through the `CameraRegistry`; runtime-created cameras are restored from their DB rows at boot ([server/wiring](server/wiring.md), [stream/supervision](stream/supervision.md)). |
 | Hardware decode backend selection | **Planned** | A `[decode] backend` key (`auto`/`nvdec`/`cpu`) with a startup NVDEC probe, CPU fallback, and a WARN naming the fallback reason ([configuration](configuration.md), [cv/pipeline](cv/pipeline.md) D6). No `DecodeConfig` section exists today. |
 | Container liveness healthcheck | **Planned** | A `falcon healthcheck` subcommand that GETs the process's own `/health/live` for use as the image healthcheck ([server/runtime](server/runtime.md)). The current image ships no healthcheck. |
 | CUDA image variant | **Planned** | A separate GPU-enabled image tag building the `cuda` feature with the runtime libraries provisioned ([operations/deployment](operations/deployment.md)). The shipped image is CPU-only. |
@@ -83,7 +83,7 @@ The review covers the repository as of 2026-07-19.
 | Real-time GraphQL subscriptions | **Implemented** | Detection, face match, camera-state, segment-written, and system-health streams over WebSocket. Delivery is best effort and lagging subscribers may lose events. |
 | Real-time alerts for a web client | **Implemented** | A browser client receives live detection, face-match, camera-state, and health alerts over the `graphql-transport-ws` subscription protocol — no polling and no extra service ([schema](api/graphql.md), `falcon-api/src/schema.rs`). |
 | Home Assistant integration | **Implemented** | Retained HA discovery over MQTT registers motion/person binary sensors and camera-state sensors, and live view works today with a `generic` HA camera pointed at Falcon's HLS master playlist ([MQTT design](server/mqtt.md), [HLS design](stream/hls.md)). |
-| Runtime camera management through GraphQL | **Partial** | Startup config is reconciled into camera rows at boot (config is the source of truth for identity/URL/transport), but camera CRUD mutations change SQLite only — they do not create, stop, or reconfigure the camera supervisor/HLS/CV chain until restart (`falcon-api/src/schema.rs`, `falcon-server/src/wiring.rs`). Live start/reconfigure/teardown is target design. |
+| Runtime camera management through GraphQL | **Implemented** | Startup config is reconciled into camera rows at boot (config is the source of truth for identity/URL/transport), and camera CRUD mutations act live: `addCamera` starts the supervisor/HLS/CV chain, `updateCamera` rebuilds it, `removeCamera` tears it down and clears its MQTT discovery (`falcon-api/src/schema.rs`, `falcon-server/src/camera_registry.rs`). |
 | OIDC resource-server authentication | **Implemented** | Bearer JWT validation with discovery, JWKS cache, issuer/audience/time checks, RSA/EC keys, HTTP and GraphQL WebSocket authentication (`falcon-api/src/auth.rs`). |
 | Built-in login/user administration | **Not implemented by design** | Falcon expects an external identity provider and stores no user accounts ([auth decision D1](api/auth.md)). |
 | Authorization | **Implemented, coarse** | Authenticated-user and `admin` role checks; no per-camera or granular RBAC. |
@@ -145,11 +145,10 @@ path today:
 6. The first-party web NVR frontend, including browser PKCE login.
 7. Historical playback: VOD HLS playlists and `playbackTimeline`.
 8. PTZ mutations, pending an ONVIF backend.
-9. Runtime camera lifecycle management.
-10. Trusted-proxy client IP resolution, auth-failure logging and metrics.
-11. Container healthcheck and a CUDA image variant.
-12. Reliability targets with a `crash-recovery` benchmark scenario.
-13. The camera compatibility program (`falcon camera-test` and the tested
+9. Trusted-proxy client IP resolution, auth-failure logging and metrics.
+10. Container healthcheck and a CUDA image variant.
+11. Reliability targets with a `crash-recovery` benchmark scenario.
+12. The camera compatibility program (`falcon camera-test` and the tested
     camera list).
 
 Everything else marked **Not implemented** above is a gap, an unspecified
@@ -159,9 +158,6 @@ non-goals, as is notification delivery.
 
 ## Documentation and implementation issues discovered
 
-- Camera CRUD mutations still change SQLite only; live pipeline
-  creation/teardown requires a restart, so the API remains ahead of runtime
-  camera management even though boot reconciliation now exists.
 - The streaming-robustness gaps identified by the 2026-07-17 audit are
   **closed**. SLICES.md Phase 6 (S42–S53) has landed in full: edge-triggered
   health signals and per-camera keyframe broadcasters with a lag signal,

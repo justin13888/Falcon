@@ -7,13 +7,59 @@
 use std::sync::Arc;
 
 use async_graphql::ErrorExtensions;
-use falcon_core::EventBus;
+use async_trait::async_trait;
+use falcon_core::{CameraId, EventBus};
 use falcon_cv::FaceMatcher;
-use falcon_db::Repositories;
+use falcon_db::{Camera, Repositories};
 use falcon_stream::HlsRegistry;
 use url::Url;
 
 use crate::auth::User;
+
+/// A camera lifecycle hook failed: the DB write went through but the runtime
+/// chain could not be started / rebuilt / torn down. The message is surfaced
+/// verbatim as the GraphQL field error.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct CameraLifecycleError(pub String);
+
+/// The camera mutations' bridge to the composition root's runtime camera
+/// registry (server/wiring.md runtime lifecycle): each hook is called **after
+/// the mutation's DB write commits** and must start, rebuild, or tear down
+/// that camera's supervised task chain live. The server implements this over
+/// its `CameraRegistry`; tests use [`NoopCameraLifecycle`].
+#[async_trait]
+pub trait CameraLifecycle: Send + Sync {
+    /// `addCamera` committed `camera`: start its chain. An error means the
+    /// chain never started; the mutation compensates by deleting the row and
+    /// surfacing the error.
+    async fn camera_added(&self, camera: &Camera) -> Result<(), CameraLifecycleError>;
+    /// `updateCamera` committed the new `camera` row: tear the old chain down
+    /// and rebuild it from the updated row (a recording boundary, not a data
+    /// loss — stream/recording.md).
+    async fn camera_updated(&self, camera: &Camera) -> Result<(), CameraLifecycleError>;
+    /// `removeCamera` deleted the row: cancel the chain, await it, and release
+    /// its resources (HLS assembler, keyframe broadcaster, CV registration).
+    async fn camera_removed(&self, camera_id: CameraId) -> Result<(), CameraLifecycleError>;
+}
+
+/// Inert [`CameraLifecycle`] for tests and tools that exercise the GraphQL
+/// schema without a running camera runtime.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NoopCameraLifecycle;
+
+#[async_trait]
+impl CameraLifecycle for NoopCameraLifecycle {
+    async fn camera_added(&self, _camera: &Camera) -> Result<(), CameraLifecycleError> {
+        Ok(())
+    }
+    async fn camera_updated(&self, _camera: &Camera) -> Result<(), CameraLifecycleError> {
+        Ok(())
+    }
+    async fn camera_removed(&self, _camera_id: CameraId) -> Result<(), CameraLifecycleError> {
+        Ok(())
+    }
+}
 
 /// Mutable dependencies available to GraphQL resolvers.
 #[derive(Clone)]
@@ -29,6 +75,10 @@ pub struct GraphQLContext {
     /// just-enrolled (or just-deleted) identity is visible to matching without
     /// a restart (cv/face.md freshness contract).
     pub matcher: Arc<dyn FaceMatcher>,
+    /// Runtime camera registry handle. The camera mutations call it after
+    /// their DB write commits so an added / updated / removed camera takes
+    /// effect live instead of waiting for a restart (server/wiring.md).
+    pub camera_lifecycle: Arc<dyn CameraLifecycle>,
 }
 
 impl std::fmt::Debug for GraphQLContext {

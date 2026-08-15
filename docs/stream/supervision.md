@@ -5,7 +5,7 @@
 
 ## Purpose
 
-One `CameraSupervisor` per configured camera keeps its ingest → recorder
+One `CameraSupervisor` per running camera keeps its ingest → recorder
 chain alive across camera flaps: reconnect with exponential backoff,
 persist the camera's health state to the DB, and publish state
 transitions so the GraphQL API and health surface stay truthful. This is
@@ -123,8 +123,12 @@ tests (`supervisor.rs:229-249`) and exercises the restart/backoff path.
   only in-band shutdown signal from below; all other errors mean
   "reconnect".
 - **A3** — The camera row exists before the supervisor starts
-  (`set_state` updates, never inserts); wiring creates supervisors only
-  for configured cameras.
+  (`set_state` updates, never inserts); the camera registry
+  ([../server/wiring.md](../server/wiring.md)) creates supervisors only
+  after boot reconciliation or a committed camera mutation has written the
+  row. The one tolerated exception is mid-removal: `removeCamera` deletes
+  the row before cancelling the chain, so the final `Disabled` `set_state`
+  may hit zero rows — logged, swallowed, harmless.
 - **A4** — One supervisor instance per camera per process; nothing
   serializes concurrent `set_state` writers for the same camera.
 

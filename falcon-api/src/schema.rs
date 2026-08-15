@@ -46,6 +46,26 @@ fn resolve_offset(offset: Option<u32>) -> u32 {
     offset.unwrap_or(0)
 }
 
+/// Validate a camera URL before it is committed: it must parse and carry one
+/// of the two schemes the ingest matrix implements (server/wiring.md). The
+/// runtime lifecycle hook builds the ingest from this URL right after the DB
+/// write, so an unsupported scheme must be refused here — as a `BAD_REQUEST`
+/// field error, mirroring config validation's pinned message — rather than
+/// poisoning a row the composition root would later fail to start.
+fn validate_camera_url(url: &str) -> Result<(), async_graphql::Error> {
+    let bad_request = |msg: String| {
+        async_graphql::Error::new(msg).extend_with(|_, e| e.set("code", "BAD_REQUEST"))
+    };
+    let parsed =
+        url::Url::parse(url).map_err(|e| bad_request(format!("invalid camera url: {e}")))?;
+    match parsed.scheme() {
+        "rtsp" | "synthetic" => Ok(()),
+        _ => Err(bad_request(
+            "camera.url scheme must be rtsp or synthetic".to_string(),
+        )),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Query
 // ---------------------------------------------------------------------------
@@ -251,6 +271,7 @@ impl Mutation {
         require_role(ctx, "admin")?;
         let user = require_user(ctx)?;
         let gctx = ctx.data_unchecked::<GraphQLContext>();
+        validate_camera_url(&input.url)?;
         let now = Utc::now();
         let cam = DbCamera {
             id: CameraId::new(),
@@ -263,6 +284,19 @@ impl Mutation {
             updated_at: now,
         };
         gctx.repositories.cameras.create(&cam).await?;
+        // Start the camera's supervised chain live (server/wiring.md runtime
+        // lifecycle). A failure to start is a mutation error, not a process
+        // failure: compensate by deleting the just-created row so a restart
+        // cannot resurrect a camera that never ran.
+        if let Err(e) = gctx.camera_lifecycle.camera_added(&cam).await {
+            if let Err(del) = gctx.repositories.cameras.delete(cam.id).await {
+                tracing::warn!(camera_id = %cam.id, error = %del,
+                    "failed to roll back camera row after chain start failure");
+            }
+            return Err(async_graphql::Error::new(format!(
+                "camera chain failed to start: {e}"
+            )));
+        }
         record_audit(
             gctx,
             user,
@@ -292,10 +326,21 @@ impl Mutation {
             cam.name = name;
         }
         if let Some(url) = input.url {
+            validate_camera_url(&url)?;
             cam.url = url;
         }
         cam.updated_at = Utc::now();
         gctx.repositories.cameras.update(&cam).await?;
+        // Teardown-then-rebuild of the running chain from the updated row
+        // (server/wiring.md runtime lifecycle). The URL scheme was validated
+        // above, so a rebuild failure is pathological; it surfaces as a field
+        // error with the row already updated — the next restart (or a retried
+        // mutation) rebuilds from the committed row.
+        if let Err(e) = gctx.camera_lifecycle.camera_updated(&cam).await {
+            return Err(async_graphql::Error::new(format!(
+                "camera chain failed to rebuild: {e}"
+            )));
+        }
         record_audit(gctx, user, "camera.update", "camera", Some(cid.to_string())).await;
         Ok(cam.into())
     }
@@ -306,6 +351,14 @@ impl Mutation {
         let gctx = ctx.data_unchecked::<GraphQLContext>();
         let cid = parse_camera_id(&id)?;
         gctx.repositories.cameras.delete(cid).await?;
+        // Tear the chain down live: cancel, await, release resources
+        // (server/wiring.md runtime lifecycle). Removing a camera with no
+        // running chain is a no-op inside the hook.
+        if let Err(e) = gctx.camera_lifecycle.camera_removed(cid).await {
+            return Err(async_graphql::Error::new(format!(
+                "camera chain failed to stop: {e}"
+            )));
+        }
         record_audit(gctx, user, "camera.delete", "camera", Some(cid.to_string())).await;
         Ok(true)
     }

@@ -146,6 +146,57 @@ async fn server_boots_serves_health_live_and_shuts_down() {
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
 
+    // S70 ([server/wiring] runtime camera lifecycle): a camera added through
+    // GraphQL begins recording in the running process — no restart. The
+    // mutation writes the row, then the runtime registry starts its chain.
+    let add = gql(r#"mutation {
+            addCamera(input: {
+                name: "Runtime cam",
+                url: "synthetic://runtime/stream?fps=30&keyframe_every=5"
+            }) { id name }
+        }"#
+    .to_string())
+    .await;
+    let runtime_id = add["data"]["addCamera"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("addCamera returned no id: {add}"))
+        .to_string();
+    let runtime_deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let resp = gql(format!(
+            "{{ recordings(cameraId: \"{runtime_id}\", limit: 1) {{ id }} }}"
+        ))
+        .await;
+        if resp["data"]["recordings"]
+            .as_array()
+            .is_some_and(|r| !r.is_empty())
+        {
+            break; // the runtime-added camera is genuinely recording
+        }
+        if Instant::now() >= runtime_deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("runtime-added camera never started recording: {resp}");
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+
+    // …and a removed camera stops cleanly: its row is gone and the process
+    // keeps serving (the config camera below still works, and shutdown at the
+    // end of this test is still graceful).
+    let removed = gql(format!(
+        r#"mutation {{ removeCamera(id: "{runtime_id}") }}"#
+    ))
+    .await;
+    assert_eq!(removed["data"]["removeCamera"], serde_json::json!(true));
+    let cameras_after = gql("{ cameras { id } }".to_string()).await;
+    let still_listed = cameras_after["data"]["cameras"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c["id"].as_str() == Some(runtime_id.as_str()));
+    assert!(!still_listed, "removed camera must vanish: {cameras_after}");
+
     // Ops UI is on by default (`server.enable_ui`): `/ui` serves the embedded
     // page and its assets ([server/ops-ui]).
     let ui = client

@@ -24,6 +24,7 @@ async fn make_state() -> (ApiState, Arc<dyn EventBus>) {
         hls_registry: HlsRegistry::new(),
         public_origin: Url::parse("http://localhost:3000").unwrap(),
         matcher,
+        camera_lifecycle: Arc::new(falcon_api::NoopCameraLifecycle),
     };
     let schema = build_schema()
         .data(gctx)

@@ -415,6 +415,15 @@ impl HlsRegistry {
         self.inner.insert(assembler.camera_id, assembler);
     }
 
+    /// Remove a camera's assembler (runtime camera removal,
+    /// server/wiring.md runtime lifecycle). Subsequent `/streams/{id}/*`
+    /// requests 404; returns the assembler if one was registered.
+    pub fn deregister(&self, camera_id: CameraId) -> Option<Arc<HlsAssembler>> {
+        self.inner
+            .remove(&camera_id)
+            .map(|(_, assembler)| assembler)
+    }
+
     pub fn get(&self, camera_id: CameraId) -> Option<Arc<HlsAssembler>> {
         self.inner.get(&camera_id).map(|r| r.clone())
     }
@@ -704,6 +713,34 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
         let body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
         assert_eq!(&body[..], b"seg-1");
+    }
+
+    /// S70: a removed camera's assembler deregisters, so its `/streams/*`
+    /// surface 404s instead of serving a stale window (server/wiring.md
+    /// runtime lifecycle).
+    #[tokio::test]
+    async fn deregister_removes_camera_from_registry_and_routes() {
+        let (camera_id, assembler, _) = setup().await;
+        let registry = HlsRegistry::new();
+        registry.register(assembler);
+        assert!(registry.get(camera_id).is_some());
+
+        let removed = registry.deregister(camera_id);
+        assert!(removed.is_some(), "deregister returns the assembler");
+        assert!(registry.get(camera_id).is_none());
+        assert!(registry.deregister(camera_id).is_none(), "idempotent");
+
+        let app = registry.router();
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/streams/{camera_id}/playlist.m3u8"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]

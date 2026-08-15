@@ -20,12 +20,17 @@ type inventory.
 `build()` (`falcon-api/src/schema.rs:29-31`) returns a
 `SchemaBuilder<Query, Mutation, SubscriptionRoot>`; the composition root
 attaches one `GraphQLContext` as schema data and finishes it
-(`falcon-server/src/wiring.rs:229-235`). `GraphQLContext`
-(`falcon-api/src/context.rs:20-32`) carries exactly five dependencies:
+(`falcon-server/src/wiring.rs`). `GraphQLContext`
+(`falcon-api/src/context.rs`) carries exactly six dependencies:
 `repositories: Repositories`, `event_bus: Arc<dyn EventBus>`,
-`hls_registry: HlsRegistry`, `public_origin: Url`, and
+`hls_registry: HlsRegistry`, `public_origin: Url`,
 `matcher: Arc<dyn FaceMatcher>` (the enroll/delete freshness contract —
-see [cv/face](../cv/face.md)).
+see [cv/face](../cv/face.md)), and
+`camera_lifecycle: Arc<dyn CameraLifecycle>` — the camera mutations'
+bridge to the server's runtime camera registry, called after each
+mutation's DB write commits so cameras start, rebuild, and stop live
+([server/wiring](../server/wiring.md) runtime lifecycle; tests use
+`NoopCameraLifecycle`).
 
 The authenticated `User` is per-request data injected by the HTTP layer
 (see [api/http](http.md)). Resolvers gate on it with two helpers
@@ -130,9 +135,9 @@ than flattening every segment into one list.
 
 | Field | Args | Auth | Audit action | Notes |
 |---|---|---|---|---|
-| `addCamera` | `input: AddCameraInput!` | admin | `camera.create` | transport defaults `"tcp"` (`schema.rs:197`), initial state `Disabled` (`schema.rs:198`) |
-| `updateCamera` | `input: UpdateCameraInput!` | admin | `camera.update` | missing camera → error with `code: NOT_FOUND` (`schema.rs:225-228`) |
-| `removeCamera` | `id: ID!` | admin | `camera.delete` | returns `true` (`schema.rs:241-249`) |
+| `addCamera` | `input: AddCameraInput!` | admin | `camera.create` | transport defaults `"tcp"`, initial state `Disabled`; the URL must parse with scheme `rtsp`/`synthetic` (else `BAD_REQUEST`, the pinned config-validation message); after the row commits the runtime chain starts live — a chain-start failure deletes the row again and errors the mutation ([server/wiring](../server/wiring.md) runtime lifecycle) |
+| `updateCamera` | `input: UpdateCameraInput!` | admin | `camera.update` | missing camera → error with `code: NOT_FOUND`; a supplied `url` is scheme-validated like `addCamera`; after the row commits the running chain is torn down and rebuilt from it (a recording boundary) |
+| `removeCamera` | `id: ID!` | admin | `camera.delete` | returns `true`; after the delete commits the chain is cancelled, awaited, and its resources released (HLS assembler, broadcaster, CV feed); already-written segments stay — retention owns byte deletion |
 | `enrollFace` | `input: EnrollFaceInput!` | admin | `face.enroll` | `identityId` absent → creates a new identity; present-but-unknown → `NOT_FOUND` (`schema.rs:260-281`) |
 | `deleteFaceIdentity` | `id: ID!` | admin | `face.delete` | (`schema.rs:307-322`) |
 | `acknowledgeDetection` | `eventId: ID!` | user | — | sets `acknowledged_at = now` (`schema.rs:324-337`); no audit entry; may transiently return `NOT_FOUND` for an event whose row is deferred during a DB outage ([cv/pipeline](../cv/pipeline.md) deferred writes) |

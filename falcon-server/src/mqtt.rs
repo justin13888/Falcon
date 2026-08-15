@@ -8,9 +8,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use falcon_core::{Event, EventBus, EventPayload, MqttConfig};
+use falcon_core::{CameraId, Event, EventBus, EventPayload, MqttConfig};
 use futures::StreamExt as _;
 use rumqttc::{AsyncClient, Event as MqttEvent, LastWill, MqttOptions, Packet, QoS};
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
@@ -163,6 +164,53 @@ pub(crate) fn ha_discovery_messages(
     messages
 }
 
+/// Clear a removed camera's retained Home Assistant discovery configs: an
+/// empty retained payload on each config topic deletes the broker's retained
+/// message, so HA drops the device instead of showing a ghost camera forever
+/// ([server/mqtt](../../docs/server/mqtt.md) A3, runtime camera lifecycle).
+pub(crate) fn ha_discovery_clear_messages(
+    cfg: &MqttConfig,
+    camera_id: CameraId,
+) -> Vec<MqttMessage> {
+    let ha = &cfg.ha_discovery_prefix;
+    [
+        format!("{ha}/binary_sensor/falcon_{camera_id}/motion/config"),
+        format!("{ha}/binary_sensor/falcon_{camera_id}/person/config"),
+        format!("{ha}/sensor/falcon_{camera_id}/state/config"),
+    ]
+    .into_iter()
+    .map(|topic| MqttMessage {
+        topic,
+        payload: Vec::new(),
+        retained: true,
+    })
+    .collect()
+}
+
+/// Clear a removed camera's retained state topic. Without this, a deleted
+/// camera would show its last state (`disabled`) to every late subscriber
+/// forever — the retained-state contract only makes sense for cameras that
+/// still exist.
+pub(crate) fn retained_state_clear_message(prefix: &str, camera_id: CameraId) -> MqttMessage {
+    MqttMessage {
+        topic: format!("{prefix}/cameras/{camera_id}/state"),
+        payload: Vec::new(),
+        retained: true,
+    }
+}
+
+/// Camera ids present in `old` but absent from `new` — the removals a
+/// camera-set change carries.
+pub(crate) fn removed_camera_ids(
+    old: &[(CameraId, String)],
+    new: &[(CameraId, String)],
+) -> Vec<CameraId> {
+    old.iter()
+        .filter(|(id, _)| !new.iter().any(|(nid, _)| nid == id))
+        .map(|(id, _)| *id)
+        .collect()
+}
+
 /// ON edges for the Home Assistant binary sensors: every detection trips
 /// `motion`; a `person` label additionally trips `person`. OFF is HA's job
 /// (`off_delay`).
@@ -187,10 +235,16 @@ pub(crate) fn ha_state_messages(prefix: &str, event: &Event) -> Vec<MqttMessage>
 
 /// Run the publisher until cancellation. Owns its client + event loop;
 /// connection errors back off and retry inside the task.
+///
+/// `cameras` is the **live** camera set ([server/mqtt] A3): the runtime
+/// camera registry publishes a fresh `(id, name)` list on every add, rebuild,
+/// or removal, and the publisher re-emits the retained HA discovery configs
+/// for the new set and clears the retained configs (and state topic) of every
+/// removed camera — no restart, no reconnect needed.
 pub(crate) async fn run_publisher(
     cfg: MqttConfig,
     password: Option<String>,
-    cameras: Vec<(falcon_core::CameraId, String)>,
+    mut cameras: watch::Receiver<Vec<(CameraId, String)>>,
     event_bus: Arc<dyn EventBus>,
     cancel: CancellationToken,
 ) {
@@ -213,6 +267,12 @@ pub(crate) async fn run_publisher(
     let (client, mut eventloop) = AsyncClient::new(options, 64);
 
     let mut bus = event_bus.subscribe();
+    // Mirror of the last camera set acted on; the diff against a watch
+    // update yields the removed cameras whose retained topics get cleared.
+    let mut current: Vec<(CameraId, String)> = cameras.borrow().clone();
+    // When the sender side drops (registry gone during shutdown) the watch
+    // branch is disabled rather than spinning on an error.
+    let mut watch_alive = true;
     info!(broker = %cfg.broker, prefix = %cfg.topic_prefix, "mqtt publisher started");
     loop {
         tokio::select! {
@@ -233,7 +293,7 @@ pub(crate) async fn run_publisher(
                     // Re-announce HA discovery on every (re)connect so a
                     // restarted broker/HA regains the retained configs.
                     if cfg.ha_discovery {
-                        for msg in ha_discovery_messages(&cfg, &cameras) {
+                        for msg in ha_discovery_messages(&cfg, &current) {
                             let _ = client
                                 .publish(msg.topic, QoS::AtLeastOnce, msg.retained, msg.payload)
                                 .await;
@@ -248,6 +308,34 @@ pub(crate) async fn run_publisher(
                         () = tokio::time::sleep(Duration::from_secs(5)) => {}
                     }
                 }
+            },
+            // Runtime camera-set change ([server/mqtt] A3): clear retained
+            // topics for removed cameras, then re-emit discovery for the new
+            // set (covers adds and renames alike).
+            changed = cameras.changed(), if watch_alive => match changed {
+                Ok(()) => {
+                    let new_set = cameras.borrow_and_update().clone();
+                    let mut outgoing = Vec::new();
+                    for removed in removed_camera_ids(&current, &new_set) {
+                        if cfg.ha_discovery {
+                            outgoing.extend(ha_discovery_clear_messages(&cfg, removed));
+                        }
+                        outgoing.push(retained_state_clear_message(&cfg.topic_prefix, removed));
+                    }
+                    if cfg.ha_discovery {
+                        outgoing.extend(ha_discovery_messages(&cfg, &new_set));
+                    }
+                    current = new_set;
+                    for msg in outgoing {
+                        if let Err(e) = client
+                            .publish(msg.topic, QoS::AtLeastOnce, msg.retained, msg.payload)
+                            .await
+                        {
+                            debug!(error = %e, "mqtt discovery publish enqueue failed");
+                        }
+                    }
+                }
+                Err(_) => watch_alive = false,
             },
             event = bus.next() => match event {
                 Some(event) => {
@@ -431,6 +519,46 @@ mod tests {
             bbox: [0.0; 4],
         }));
         assert_eq!(ha_state_messages("falcon", &event).len(), 1);
+    }
+
+    /// S70: clearing a removed camera's discovery is an empty retained
+    /// payload on exactly the three config topics discovery created — the
+    /// broker deletes the retained message and HA drops the device.
+    #[test]
+    fn ha_discovery_clear_messages_blank_every_config_topic() {
+        let cfg = MqttConfig::default();
+        let clear = ha_discovery_clear_messages(&cfg, camera());
+        let emitted = ha_discovery_messages(&cfg, &[(camera(), "Front door".into())]);
+        assert_eq!(clear.len(), emitted.len(), "one clear per config topic");
+        let clear_topics: Vec<&str> = clear.iter().map(|m| m.topic.as_str()).collect();
+        let emitted_topics: Vec<&str> = emitted.iter().map(|m| m.topic.as_str()).collect();
+        assert_eq!(clear_topics, emitted_topics);
+        assert!(clear.iter().all(|m| m.retained && m.payload.is_empty()));
+    }
+
+    /// S70: the retained state topic of a removed camera is cleared too —
+    /// otherwise HA shows the deleted camera as `disabled` forever.
+    #[test]
+    fn retained_state_clear_targets_the_state_topic() {
+        let msg = retained_state_clear_message("falcon", camera());
+        assert_eq!(
+            msg.topic,
+            "falcon/cameras/00000000-0000-0000-0000-000000000000/state"
+        );
+        assert!(msg.retained);
+        assert!(msg.payload.is_empty());
+    }
+
+    #[test]
+    fn removed_camera_ids_diffs_old_against_new() {
+        let a = CameraId::new();
+        let b = CameraId::new();
+        let c = CameraId::new();
+        let old = vec![(a, "a".to_string()), (b, "b".to_string())];
+        // b survives (renamed), a is removed, c is added.
+        let new = vec![(b, "b-renamed".to_string()), (c, "c".to_string())];
+        assert_eq!(removed_camera_ids(&old, &new), vec![a]);
+        assert!(removed_camera_ids(&new, &new).is_empty());
     }
 
     #[test]
