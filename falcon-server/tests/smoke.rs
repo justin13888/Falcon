@@ -169,6 +169,25 @@ async fn server_boots_serves_health_live_and_shuts_down() {
         .expect("ui asset request");
     assert_eq!(ui_js.status(), reqwest::StatusCode::OK);
 
+    // `falcon healthcheck` (S54): reading the same config, it derives the
+    // probe URL from `server.bind`, GETs `/health/live`, exits 0 against the
+    // live server, and writes nothing to stdout (server/runtime.md A3).
+    let hc = Command::new(exe)
+        .args(["--config", cfg_path.to_str().unwrap(), "healthcheck"])
+        .output()
+        .expect("run healthcheck");
+    assert!(
+        hc.status.success(),
+        "healthcheck against a live server must exit 0, got {:?} (stderr: {})",
+        hc.status,
+        String::from_utf8_lossy(&hc.stderr)
+    );
+    assert!(
+        hc.stdout.is_empty(),
+        "healthcheck must write nothing to stdout, got {:?}",
+        String::from_utf8_lossy(&hc.stdout)
+    );
+
     // Graceful shutdown: SIGTERM should trip the signal handler and unwind the
     // server cleanly (exit success), not require a SIGKILL.
     sigterm(child.id());
@@ -188,6 +207,42 @@ async fn server_boots_serves_health_live_and_shuts_down() {
         status.success(),
         "server should exit cleanly on SIGTERM, got {status}"
     );
+}
+
+/// `falcon healthcheck` exit codes without a server (server/runtime.md):
+/// a dead port is a probe failure (exit `2`), a malformed `--url` is a usage
+/// error (exit `1`), and neither writes to stdout.
+#[test]
+fn healthcheck_exit_codes_against_dead_port_and_bad_url() {
+    let exe = env!("CARGO_BIN_EXE_falcon");
+
+    // Nothing listens on this port: connection refused ⇒ exit 2.
+    let dead = free_port();
+    let out = Command::new(exe)
+        .args([
+            "healthcheck",
+            "--url",
+            &format!("http://127.0.0.1:{dead}/health/live"),
+            "--timeout",
+            "1",
+        ])
+        .output()
+        .expect("run healthcheck against dead port");
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "dead port must exit 2 (stderr: {})",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.stdout.is_empty(), "no stdout on probe failure");
+
+    // A malformed --url is a usage error ⇒ exit 1, before any probe.
+    let out = Command::new(exe)
+        .args(["healthcheck", "--url", "not a url"])
+        .output()
+        .expect("run healthcheck with malformed url");
+    assert_eq!(out.status.code(), Some(1), "malformed --url must exit 1");
+    assert!(out.stdout.is_empty(), "no stdout on usage error");
 }
 
 /// With `observability.metrics_bind` set, `/metrics` exists **only** on the

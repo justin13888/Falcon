@@ -143,6 +143,19 @@ where
         return Ok((None, false));
     };
 
+    // The batch exporter spawns its worker via `install_batch(TokioRuntime)`,
+    // which calls `tokio::spawn` and panics outside a runtime context. Refuse
+    // with a typed startup error instead so the requirement (A2 in
+    // core/observability.md) is enforced rather than assumed; `serve` builds
+    // its runtime first and calls `init` under `Runtime::enter`.
+    if tokio::runtime::Handle::try_current().is_err() {
+        return Err(ObservabilityError::Otlp(
+            "the OTLP batch exporter requires a running Tokio runtime; \
+             call init from within the runtime"
+                .to_string(),
+        ));
+    }
+
     let sampler = if config.trace_sample_ratio >= 1.0 {
         Sampler::AlwaysOn
     } else if config.trace_sample_ratio <= 0.0 {
@@ -188,5 +201,75 @@ impl MetricsHandle {
     #[must_use]
     pub fn render(&self) -> String {
         self.0.render()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use super::*;
+    use crate::config::ObservabilityConfig;
+
+    /// An OTLP config pointing at an unroutable loopback port. The tonic
+    /// channel connects lazily and no spans are ever exported, so these
+    /// tests generate no network traffic (hermetic).
+    fn otlp_config() -> ObservabilityConfig {
+        ObservabilityConfig {
+            otlp_endpoint: Some(url::Url::parse("http://127.0.0.1:1").unwrap()),
+            ..ObservabilityConfig::default()
+        }
+    }
+
+    /// Regression for S55 / observability.md A2: installing the OTLP batch
+    /// exporter outside a Tokio runtime must be a typed startup error, never
+    /// a `tokio::spawn` panic (the pre-S55 failure mode).
+    #[test]
+    fn otlp_install_outside_runtime_is_a_typed_error() {
+        assert!(
+            tokio::runtime::Handle::try_current().is_err(),
+            "test precondition: no ambient runtime"
+        );
+        match build_otel_layer::<tracing_subscriber::Registry>(&otlp_config()) {
+            Err(ObservabilityError::Otlp(msg)) => {
+                assert!(msg.contains("Tokio runtime"), "unexpected message: {msg}");
+            }
+            Err(other) => panic!("expected ObservabilityError::Otlp, got {other}"),
+            Ok((layer, enabled)) => panic!(
+                "exporter must not install outside a runtime (layer: {}, enabled: {enabled})",
+                layer.is_some()
+            ),
+        }
+    }
+
+    /// Inside a runtime context the same path installs the batch exporter
+    /// and returns the layer — the ordering `serve` provides via
+    /// `Runtime::enter` (`falcon-server/src/main.rs`).
+    #[test]
+    fn otlp_install_inside_runtime_succeeds() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let _context = runtime.enter();
+        let (layer, enabled) = build_otel_layer::<tracing_subscriber::Registry>(&otlp_config())
+            .expect("install inside runtime context");
+        assert!(layer.is_some(), "OTLP layer must be produced");
+        assert!(enabled, "otlp_enabled must be reported");
+        // Reap the spawned batch worker and clear the global provider.
+        opentelemetry::global::shutdown_tracer_provider();
+    }
+
+    /// Without an OTLP endpoint the branch is a no-op and must stay callable
+    /// with no runtime at all (`init_minimal`, `config-validate`-class
+    /// subcommands).
+    #[test]
+    fn no_endpoint_needs_no_runtime() {
+        let config = ObservabilityConfig::default();
+        let (layer, enabled) =
+            build_otel_layer::<tracing_subscriber::Registry>(&config).expect("no-op branch");
+        assert!(layer.is_none());
+        assert!(!enabled);
     }
 }

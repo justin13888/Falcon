@@ -21,24 +21,27 @@ derive. One global option:
 |---|---|---|
 | `--config <path>` / `-c` | `FALCON_CONFIG` | TOML config file; omitted ⇒ defaults + `FALCON_*` env overlay (`cli.rs:14-19`, [configuration](../configuration.md)) |
 
-Subcommands (`cli.rs:24-35`; clap renders variants kebab-case):
+Subcommands (`cli.rs:24-49`; clap renders variants kebab-case):
 
 | Subcommand | Behaviour | Tokio runtime | Logging |
 |---|---|---|---|
-| `serve` | load + validate config, init full observability, run [server/wiring](wiring.md) `run_server` until shutdown (`main.rs:29-36`) | **multi-thread** (`main.rs:32-34`) | `init(&cfg.observability)` — fmt + optional OTLP + Prometheus (`main.rs:31`) |
-| `migrate` | load config, connect pool, apply embedded migrations, exit (`main.rs:38-49`) | **current-thread** (`main.rs:41-43`) | `init_minimal(&cfg.observability.log_filter)` (`main.rs:40`) |
-| `config-validate` | load + validate config, print `config OK ({n} cameras, bind {bind})` (`main.rs:51-59`) | none | none |
-| `generate-key` | print a base64 (standard alphabet) random 32-byte master key to stdout (`main.rs:61-66`); pairs with the `env` key vault ([storage/encryption](../storage/encryption.md)) | none | none |
+| `serve` | load + validate config, init full observability, run [server/wiring](wiring.md) `run_server` until shutdown (`main.rs:32-48`) | **multi-thread** (`main.rs:40-42`) | `init(&cfg.observability)` — fmt + optional OTLP + Prometheus (`main.rs:43-46`) |
+| `migrate` | load config, connect pool, apply embedded migrations, exit (`main.rs:50-61`) | **current-thread** (`main.rs:53-55`) | `init_minimal(&cfg.observability.log_filter)` (`main.rs:52`) |
+| `config-validate` | load + validate config, print `config OK ({n} cameras, bind {bind})` (`main.rs:63-71`) | none | none |
+| `generate-key` | print a base64 (standard alphabet) random 32-byte master key to stdout (`main.rs:73-78`); pairs with the `env` key vault ([storage/encryption](../storage/encryption.md)) | none | none |
 | `camera-test` | probe one camera and print a structured JSON compatibility report to stdout (below) | **current-thread** | `init_minimal(&cfg.observability.log_filter)` |
-| `healthcheck` | HTTP GET the server's own `/health/live`; exit `0` when live, nonzero otherwise (below) | **current-thread** | none |
+| `healthcheck` | HTTP GET the server's own `/health/live`; exit `0` when live, nonzero otherwise (below, `main.rs:87-123`) | **current-thread** (`main.rs:113-115`) | none |
 
 Process-wide setup: `color_eyre::install()` runs first for all commands
-(`main.rs:19`). Exit status is nonzero on any `eyre::Result` error.
+(`main.rs:21`). Exit status is nonzero on any `eyre::Result` error.
 
-For `serve`, observability initialization happens **before** the Tokio
-runtime is built (`main.rs:31` precedes `main.rs:32`): logging is live for
-everything wiring does, and panics during runtime construction are still
-reported. See A2 for the OTLP caveat this ordering creates.
+For `serve`, the Tokio runtime is built **first** and observability
+initializes inside its context (`Runtime::enter`, `main.rs:40-46`): the
+OTLP batch exporter spawns its worker onto the ambient runtime and `init`
+refuses to install it outside one
+([core/observability](../core/observability.md) A2). Logging is still live
+for everything wiring does; a panic during runtime construction is
+reported by `color_eyre`'s hook rather than the tracing subscriber.
 
 ### `camera-test`
 
@@ -114,8 +117,8 @@ The runtime image is distroless — no shell, no curl
 probes itself instead: `healthcheck` issues one HTTP GET, prints nothing
 on success, and exits `0` if the response status is `200`, nonzero
 otherwise. It is written for exec-form invocation
-(`HEALTHCHECK CMD ["/falcon", "healthcheck"]`) with no interpreter in the
-path.
+(`HEALTHCHECK CMD ["/usr/local/bin/falcon", "healthcheck"]`) with no
+interpreter in the path.
 
 ```
 falcon [-c /etc/falcon/config.toml] healthcheck [--url http://127.0.0.1:3000/health/live]
@@ -222,13 +225,14 @@ Default features: none.
 - **A1** — The process runs under an orchestrator (or interactive shell)
   that delivers SIGTERM/SIGINT for shutdown and restarts on exit
   ([architecture](../architecture.md) D5).
-- **A2** — `init(&cfg.observability)` is callable outside a Tokio runtime.
-  This holds trivially for the default (fmt + Prometheus) path; the OTLP
-  branch (`install_batch(TokioRuntime)`,
-  `falcon-core/src/observability.rs:162-171`) is only exercised when
-  `observability.otlp_endpoint` is set and expects a runtime context —
-  the ordering constraint belongs to
-  [core/observability](../core/observability.md).
+- **A2** — `init(&cfg.observability)` is callable outside a Tokio runtime
+  only on the default (fmt + Prometheus) path. The OTLP branch — exercised
+  when `observability.otlp_endpoint` is set — **requires** runtime context
+  and fails with a typed error without one
+  (`falcon-core/src/observability.rs:151-157`); `serve` satisfies it by
+  building the runtime first and calling `init` under `Runtime::enter`
+  (`main.rs:40-46`). The constraint is owned by
+  [core/observability](../core/observability.md) A2.
 - **A3** — stdout is reserved for machine-readable subcommand output
   (`config-validate` summary, `generate-key` key material, the
   `camera-test` JSON report); logs go to the tracing subscriber, so a
@@ -249,12 +253,3 @@ Default features: none.
   RTSP-only (always exiting `3`) or waits for the ONVIF client. The report
   format it must emit is likewise pending
   ([camera compatibility](../operations/camera-compatibility.md)).
-- **V3 — `healthcheck` does not exist.** `cli.rs` defines no
-  `healthcheck` variant, so there is no self-probe, no `server.bind`
-  derivation, no `--url`/`--timeout` surface, and no HTTP client in the
-  binary outside `serve`. The distroless runtime has no shell and no curl,
-  so the container `HEALTHCHECK` and compose healthcheck designed in
-  [operations/deployment](../operations/deployment.md) V5 cannot be
-  expressed until this lands — V3 blocks that V2. Nothing else depends on
-  it; the subcommand is implementable today against the existing
-  `/health/live` route ([api/http](../api/http.md)).

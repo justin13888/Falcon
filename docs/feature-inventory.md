@@ -19,13 +19,13 @@ The review covers the repository as of 2026-07-19.
 | Feature | Status | Concrete behavior and evidence |
 |---|---|---|
 | Single-binary server | **Implemented** | One multi-threaded Tokio process composes ingest, storage, metadata, CV, HLS, API, and background jobs (`falcon-server/src/main.rs`, `falcon-server/src/wiring.rs`; [architecture](architecture.md)). |
-| Operational CLI | **Implemented** | `serve`, `migrate`, `config-validate`, and `generate-key`, plus `--config`/`FALCON_CONFIG` (`falcon-server/src/cli.rs`). |
+| Operational CLI | **Implemented** | `serve`, `migrate`, `config-validate`, `generate-key`, and `healthcheck`, plus `--config`/`FALCON_CONFIG` (`falcon-server/src/cli.rs`). |
 | Layered configuration | **Implemented** | Defaults, optional TOML, then `FALCON_` environment overrides with `__` nesting; unknown keys and invalid cross-field combinations fail startup ([configuration](configuration.md)). |
 | Secret indirection | **Implemented** | Camera passwords, S3 secrets, and the default encryption key are sourced indirectly from environment variables rather than stored in TOML ([configuration](configuration.md)). |
 | Live reconfiguration | **Not implemented** | Configuration is immutable for the process lifetime. Camera pipelines are created from startup config only (`falcon-server/src/wiring.rs`). |
 | Runtime camera lifecycle | **Planned** | Live supervisor start, reconfigure, and teardown driven by camera mutations is now target design; today CRUD changes SQLite only and the pipeline follows on restart ([server/wiring](server/wiring.md), [stream/supervision](stream/supervision.md)). |
 | Hardware decode backend selection | **Planned** | A `[decode] backend` key (`auto`/`nvdec`/`cpu`) with a startup NVDEC probe, CPU fallback, and a WARN naming the fallback reason ([configuration](configuration.md), [cv/pipeline](cv/pipeline.md) D6). No `DecodeConfig` section exists today. |
-| Container liveness healthcheck | **Planned** | A `falcon healthcheck` subcommand that GETs the process's own `/health/live` for use as the image healthcheck ([server/runtime](server/runtime.md)). The current image ships no healthcheck. |
+| Container liveness healthcheck | **Implemented** | `falcon healthcheck` GETs the process's own `/health/live` (wildcard bind hosts rewritten to loopback, `--url`/`--timeout` overrides) and exits 0/nonzero; the distroless image and compose service declare it as an exec-form `HEALTHCHECK` ([server/runtime](server/runtime.md), `deploy/Dockerfile`, `deploy/compose.yaml`). It never probes `/health/ready` ([operations/deployment](operations/deployment.md) D5). |
 | CUDA image variant | **Planned** | A separate GPU-enabled image tag building the `cuda` feature with the runtime libraries provisioned ([operations/deployment](operations/deployment.md)). The shipped image is CPU-only. |
 
 ## Camera ingest, recording, and playback
@@ -118,7 +118,7 @@ The review covers the repository as of 2026-07-19.
 | Health endpoints | **Implemented** | Separate liveness and readiness; readiness actively probes SQLite, storage, and the disk free-space watermark and returns dependency details (`falcon-api/src/routes.rs`). |
 | Prometheus metrics | **Implemented** | Optional `/metrics` with storage, recorder, camera restart, retention, CV, and inference metrics ([observability](core/observability.md)). |
 | Structured logs and tracing | **Implemented** | Compact or JSON logs with configurable filtering and request spans. |
-| OTLP export | **Partial** | OTLP/gRPC configuration exists, but the documented initialization order occurs before the Tokio runtime while the batch exporter expects runtime context; deployment verification is outstanding. Owned as [core/observability](core/observability.md) V3 (`falcon-server/src/main.rs`; [runtime assumptions](server/runtime.md)). |
+| OTLP export | **Implemented** | `serve` builds the Tokio runtime first and installs observability inside its context, and installing the OTLP batch exporter outside a runtime is a typed startup error with a regression test rather than a `tokio::spawn` panic ([core/observability](core/observability.md) A2, `falcon-core/src/observability.rs`, `falcon-server/src/main.rs`). |
 | Graceful shutdown and task supervision | **Implemented** | SIGINT/SIGTERM root cancellation, unexpected-task shutdown, and bounded 30-second drain (`falcon-core/src/shutdown.rs`, `falcon-server/src/wiring.rs`). |
 | Container image | **Implemented** | Multi-stage cargo-chef build and non-root distroless Debian 12 runtime (`deploy/Dockerfile`). |
 | Local development stack | **Implemented** | Compose includes Falcon, MediaMTX, Dex, Prometheus, OpenTelemetry Collector, and an optional mosquitto profile; documentation correctly labels it non-production (`deploy/compose.yaml`). |
@@ -147,7 +147,7 @@ path today:
 8. PTZ mutations, pending an ONVIF backend.
 9. Runtime camera lifecycle management.
 10. Trusted-proxy client IP resolution, auth-failure logging and metrics.
-11. Container healthcheck and a CUDA image variant.
+11. A CUDA image variant.
 12. Reliability targets with a `crash-recovery` benchmark scenario.
 13. The camera compatibility program (`falcon camera-test` and the tested
     camera list).
@@ -174,7 +174,6 @@ non-goals, as is notification delivery.
 - Remaining forward work is no longer robustness repair but new capability:
   H.265 and audio, the decode backend abstraction, motion gating v2 with
   zones, the web NVR frontend with browser login, historical playback and
-  PTZ, and the packaging/compatibility work (healthcheck, CUDA image,
-  `camera-test`). These are carried by the post-Phase-6 slices — SLICES.md
+  PTZ, and the packaging/compatibility work (CUDA image, `camera-test`). These are carried by the post-Phase-6 slices — SLICES.md
   Phases 7–9 — and each is registered as a deviation in the document that
   owns it.

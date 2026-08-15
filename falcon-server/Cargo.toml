@@ -41,13 +41,14 @@ tower-http = { workspace = true }
 serde_json = { workspace = true }
 rumqttc = { workspace = true }
 url = { workspace = true }
+reqwest = { workspace = true, features = ["rustls-tls"] }
 base64 = { workspace = true }
 rand = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 tempfile = { workspace = true }
-reqwest = { version = "0.12", features = ["json"] }
+reqwest = { workspace = true, features = ["json", "rustls-tls"] }
 testkit = { workspace = true }
 
 [lints]
