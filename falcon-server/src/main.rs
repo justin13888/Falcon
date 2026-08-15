@@ -31,10 +31,19 @@ fn main() -> Result<()> {
 
 fn run_serve(config_path: Option<std::path::PathBuf>) -> Result<()> {
     let cfg = FalconConfig::load(config_path.as_deref())?;
-    let guard = init(&cfg.observability)?;
+    // The runtime is built before observability so that `init` runs inside
+    // its context (`Handle::try_current()` succeeds under `enter()`): the
+    // OTLP batch exporter spawns its worker onto the ambient Tokio runtime
+    // and `init` refuses to install it outside one
+    // (core/observability.md A2). Logging is still live for everything
+    // wiring does; panics before it are reported by `color_eyre`.
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
+    let guard = {
+        let _runtime_context = runtime.enter();
+        init(&cfg.observability)?
+    };
     runtime.block_on(async { wiring::run_server(cfg, guard).await })
 }
 

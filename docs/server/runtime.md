@@ -25,20 +25,23 @@ Subcommands (`cli.rs:24-49`; clap renders variants kebab-case):
 
 | Subcommand | Behaviour | Tokio runtime | Logging |
 |---|---|---|---|
-| `serve` | load + validate config, init full observability, run [server/wiring](wiring.md) `run_server` until shutdown (`main.rs:32-39`) | **multi-thread** (`main.rs:35-37`) | `init(&cfg.observability)` — fmt + optional OTLP + Prometheus (`main.rs:34`) |
-| `migrate` | load config, connect pool, apply embedded migrations, exit (`main.rs:41-52`) | **current-thread** (`main.rs:44-46`) | `init_minimal(&cfg.observability.log_filter)` (`main.rs:43`) |
-| `config-validate` | load + validate config, print `config OK ({n} cameras, bind {bind})` (`main.rs:54-62`) | none | none |
-| `generate-key` | print a base64 (standard alphabet) random 32-byte master key to stdout (`main.rs:64-69`); pairs with the `env` key vault ([storage/encryption](../storage/encryption.md)) | none | none |
+| `serve` | load + validate config, init full observability, run [server/wiring](wiring.md) `run_server` until shutdown (`main.rs:32-48`) | **multi-thread** (`main.rs:40-42`) | `init(&cfg.observability)` — fmt + optional OTLP + Prometheus (`main.rs:43-46`) |
+| `migrate` | load config, connect pool, apply embedded migrations, exit (`main.rs:50-61`) | **current-thread** (`main.rs:53-55`) | `init_minimal(&cfg.observability.log_filter)` (`main.rs:52`) |
+| `config-validate` | load + validate config, print `config OK ({n} cameras, bind {bind})` (`main.rs:63-71`) | none | none |
+| `generate-key` | print a base64 (standard alphabet) random 32-byte master key to stdout (`main.rs:73-78`); pairs with the `env` key vault ([storage/encryption](../storage/encryption.md)) | none | none |
 | `camera-test` | probe one camera and print a structured JSON compatibility report to stdout (below) | **current-thread** | `init_minimal(&cfg.observability.log_filter)` |
-| `healthcheck` | HTTP GET the server's own `/health/live`; exit `0` when live, nonzero otherwise (below, `main.rs:78-114`) | **current-thread** (`main.rs:104-106`) | none |
+| `healthcheck` | HTTP GET the server's own `/health/live`; exit `0` when live, nonzero otherwise (below, `main.rs:87-123`) | **current-thread** (`main.rs:113-115`) | none |
 
 Process-wide setup: `color_eyre::install()` runs first for all commands
 (`main.rs:21`). Exit status is nonzero on any `eyre::Result` error.
 
-For `serve`, observability initialization happens **before** the Tokio
-runtime is built (`main.rs:34` precedes `main.rs:35`): logging is live for
-everything wiring does, and panics during runtime construction are still
-reported. See A2 for the OTLP caveat this ordering creates.
+For `serve`, the Tokio runtime is built **first** and observability
+initializes inside its context (`Runtime::enter`, `main.rs:40-46`): the
+OTLP batch exporter spawns its worker onto the ambient runtime and `init`
+refuses to install it outside one
+([core/observability](../core/observability.md) A2). Logging is still live
+for everything wiring does; a panic during runtime construction is
+reported by `color_eyre`'s hook rather than the tracing subscriber.
 
 ### `camera-test`
 
@@ -222,13 +225,14 @@ Default features: none.
 - **A1** — The process runs under an orchestrator (or interactive shell)
   that delivers SIGTERM/SIGINT for shutdown and restarts on exit
   ([architecture](../architecture.md) D5).
-- **A2** — `init(&cfg.observability)` is callable outside a Tokio runtime.
-  This holds trivially for the default (fmt + Prometheus) path; the OTLP
-  branch (`install_batch(TokioRuntime)`,
-  `falcon-core/src/observability.rs:162-171`) is only exercised when
-  `observability.otlp_endpoint` is set and expects a runtime context —
-  the ordering constraint belongs to
-  [core/observability](../core/observability.md).
+- **A2** — `init(&cfg.observability)` is callable outside a Tokio runtime
+  only on the default (fmt + Prometheus) path. The OTLP branch — exercised
+  when `observability.otlp_endpoint` is set — **requires** runtime context
+  and fails with a typed error without one
+  (`falcon-core/src/observability.rs:151-157`); `serve` satisfies it by
+  building the runtime first and calling `init` under `Runtime::enter`
+  (`main.rs:40-46`). The constraint is owned by
+  [core/observability](../core/observability.md) A2.
 - **A3** — stdout is reserved for machine-readable subcommand output
   (`config-validate` summary, `generate-key` key material, the
   `camera-test` JSON report); logs go to the tracing subscriber, so a

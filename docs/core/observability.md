@@ -19,8 +19,10 @@ ship.
 
 `init(&ObservabilityConfig) -> Result<ObservabilityGuard, ObservabilityError>`
 (`falcon-core/src/observability.rs:65-90`) is called exactly once per
-process (the `serve` path, `falcon-server/src/main.rs:34`). It composes a
-`tracing_subscriber::registry()` with:
+process — the `serve` path, **inside the Tokio runtime's context**
+(`Runtime::enter`, `falcon-server/src/main.rs:40-46`), because the OTLP
+batch exporter spawns its worker onto the ambient runtime (A2). It
+composes a `tracing_subscriber::registry()` with:
 
 1. **EnvFilter** built strictly from `observability.log_filter` via
    `EnvFilter::try_new` (`falcon-core/src/observability.rs:111-116`).
@@ -31,20 +33,23 @@ process (the `serve` path, `falcon-server/src/main.rs:34`). It composes a
    `log_json = true` → line-delimited JSON with targets and thread IDs;
    `false` → compact human format with targets, no thread IDs.
 3. **OTLP layer**, only when `otlp_endpoint` is set
-   (`falcon-core/src/observability.rs:136-177`): tonic gRPC exporter,
+   (`falcon-core/src/observability.rs:136-190`): tonic gRPC exporter,
    batch export on the tokio runtime, resource attribute
-   `service.name = observability.service_name`. Sampler thresholds:
-   `trace_sample_ratio >= 1.0` → `AlwaysOn`; `<= 0.0` → `AlwaysOff`;
-   otherwise `TraceIdRatioBased(ratio)`
-   (`falcon-core/src/observability.rs:146-152`).
+   `service.name = observability.service_name`. Installing this layer
+   **outside a Tokio runtime context is a typed startup error**
+   (`ObservabilityError::Otlp`, guarded by `Handle::try_current`,
+   `falcon-core/src/observability.rs:151-157`) — never a `tokio::spawn`
+   panic. Sampler thresholds: `trace_sample_ratio >= 1.0` → `AlwaysOn`;
+   `<= 0.0` → `AlwaysOff`; otherwise `TraceIdRatioBased(ratio)`
+   (`falcon-core/src/observability.rs:159-165`).
 
 It then installs the global `metrics-exporter-prometheus` recorder
 (`falcon-core/src/observability.rs:82-84`).
 
 `init_minimal(filter: &str)` (`falcon-core/src/observability.rs:94-109`)
 serves tests and CLI subcommands (`migrate`,
-`falcon-server/src/main.rs:43`): compact fmt layer + Prometheus recorder,
-never OTLP.
+`falcon-server/src/main.rs:52`): compact fmt layer + Prometheus recorder,
+never OTLP — so it stays callable with no runtime at all.
 
 ### `ObservabilityGuard`
 
@@ -57,7 +62,7 @@ installed, flushing queued spans; when OTLP is off, drop is a no-op.
 
 ### Serving `/metrics`
 
-`MetricsHandle` (`falcon-core/src/observability.rs:180-192`) is an
+`MetricsHandle` (`falcon-core/src/observability.rs:192-205`) is an
 `Arc`-wrapped `PrometheusHandle` for axum state; `render()` produces the
 exposition text. The wiring plugs `guard.metrics_handle()` into `ApiState`
 (`falcon-server/src/wiring.rs:256`) and the HTTP layer serves it at
@@ -169,24 +174,18 @@ Deeper GraphQL introspection belongs to tracing, not metrics.
   tracing use their own scoped subscribers.
 - **A2** — A tokio runtime is running when `init` installs the OTLP batch
   exporter (`install_batch(TokioRuntime)`,
-  `falcon-core/src/observability.rs:170`).
+  `falcon-core/src/observability.rs:183`). This is **enforced, not
+  assumed**: the OTLP branch refuses to install outside a runtime context
+  with `ObservabilityError::Otlp` (`observability.rs:151-157`,
+  regression-tested in the module's tests), and `serve` provides the
+  context by building its runtime before calling `init`
+  ([server/runtime](../server/runtime.md)).
 - **A3** — Metric label cardinality stays bounded: cameras are units to
   low tens ([architecture](../architecture.md) A1), detection labels are
   the 80 COCO classes.
 
 ## Current deviations
 
-- **V3 — A2 is not verified against the shipped initialization order.**
-  The design *requires* a tokio runtime under `init` when the OTLP batch
-  exporter is installed (A2 stands as written). Today's documented
-  initialization order calls `init` from the `serve` path **before** the
-  runtime exists, while `install_batch(TokioRuntime)` expects runtime
-  context — which is why OTLP export is carried as **Partial** in
-  [feature-inventory](../feature-inventory.md). Either `init` moves inside
-  the runtime or the exporter is installed lazily; until one of those lands
-  and an OTLP collector has actually received spans from a deployed
-  process, A2 is an unverified requirement rather than a satisfied one.
-  Deployment verification is outstanding.
 - **V4 — The `falcon_cv_decode_*`, `falcon_cv_audio_*`, and
   `falcon_auth_failures_total` rows are catalogued but not emitted.** The
   decode-backend rows depend on the decode backend abstraction

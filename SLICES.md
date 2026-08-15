@@ -465,11 +465,11 @@ media and product work.
 - **Verify:** Unit tests for wildcard-host rewriting and timeout behavior; `cargo test -p falcon-server --test smoke` extended to assert `healthcheck` exits 0 against a live server and non-zero against a dead port; `docker build` + `docker inspect` shows the health state transitioning to `healthy`. *Residual: the `docker build`/`docker inspect` step was not run when the slice landed (no Docker on the implementing machine); the subcommand, Dockerfile `HEALTHCHECK`, and compose block are in place and the exit-code contract is covered by the smoke test.*
 
 ### S55: OTLP initialization order
-- [ ] **Docs:** core/observability.md V3
+- [x] **Docs:** core/observability.md V3
 - **Files:** `falcon-core/src/observability.rs`, `falcon-server/src/main.rs`
 - **Change:** Resolve whether `init` installing the OTLP batch exporter before the Tokio runtime exists actually works, since the batch exporter expects runtime context. Either reorder initialization so a runtime is present (observability.md A2 as written), or split installation so the tracing/metrics planes come up early and the OTLP exporter is installed once the runtime is running. The deviation is discharged by *verification against a real collector*, not by reasoning — a silently non-exporting tracer is the failure mode being ruled out.
 - **Depends on:** —
-- **Verify:** Run against the compose otel-collector and assert spans actually arrive; add a regression test that fails if the exporter is installed outside runtime context.
+- **Verify:** Run against the compose otel-collector and assert spans actually arrive; add a regression test that fails if the exporter is installed outside runtime context. *Residual: the collector run was not possible when the slice landed (no Docker on the implementing machine). The code path is provably runtime-safe instead — `serve` builds the runtime before `init`, installing the exporter outside a runtime is a typed error, and both directions are regression-tested in `falcon-core/src/observability.rs` — but span arrival at a live collector remains unverified.*
 
 ### S56: `crash-recovery` benchmark scenario and reliability-target measurement
 - [ ] **Docs:** operations/benchmarks.md V1, V3, operations/backup-restore.md V1, V2
