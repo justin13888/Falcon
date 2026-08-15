@@ -1418,6 +1418,7 @@ dependencies = [
  "futures",
  "reqwest",
  "serde_json",
+ "sqlx",
  "tempfile",
  "testkit",
  "tokio",

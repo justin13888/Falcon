@@ -37,7 +37,7 @@ with N `synthetic://cam?fps=F` cameras, filesystem storage in a temp root
 (or `--data-dir` for on-device runs), `dev-noauth`, and a split metrics
 bind it scrapes for counters.
 
-Scenarios (`falcon-bench run --scenario <name>`):
+Scenarios (`falcon-bench --scenario <name>`):
 
 | Scenario | Measures | Source |
 |---|---|---|
@@ -89,9 +89,13 @@ Both divergence directions are tolerated by design
 *magnitude*, which is what the loss target actually claims.
 
 Config follows the existing per-scenario conventions
-(`falcon-bench run --scenario crash-recovery`): `--cameras` and `--fps`
-are shared flags; `--iterations` and `--steady-seconds` are
-crash-recovery-specific and carry the defaults above.
+(`falcon-bench --scenario crash-recovery` — this page previously wrote
+`falcon-bench run --scenario …`, but the harness has no `run` subcommand;
+the flag form is the real CLI): `--cameras` and `--fps` are shared flags;
+`--iterations` and `--steady-seconds` are crash-recovery-specific and
+carry the defaults above. `all` includes the scenario. Iteration 0's cold
+boot is not a crash-recovery sample; each iteration's `ready_seconds` is
+the restart after *its* kill, so N iterations yield N post-kill samples.
 
 **SIGKILL is not power loss.** The scenario kills a process; the kernel
 still owns and flushes the page cache, so every write the application
@@ -161,10 +165,12 @@ are visible in review; they are never asserted in CI.
 ### CI (`.github/workflows/bench.yml`)
 
 `workflow_dispatch` + nightly schedule: builds release, runs the
-micro-benches in `--quick` mode and a reduced e2e pass (2 cameras, 30 s),
-uploads the JSON report as an artifact. **Informational only** — shared
-runners are far too noisy to gate on; authoritative numbers come from
-on-device runs of the same commands.
+micro-benches in `--quick` mode and a reduced e2e pass (2 cameras, 30 s,
+crash-recovery at 3 iterations × 10 s steady), uploads the JSON report as
+an artifact. **Informational only** — shared runners are far too noisy to
+gate on; authoritative numbers come from on-device runs of the same
+commands. Crash-recovery's bound booleans are recorded in the report and
+never fail the job (D4).
 
 ## Decisions
 
@@ -215,19 +221,9 @@ on-device runs of the same commands.
 
 ## Current deviations
 
-- **V1 — No `crash-recovery` scenario.** `falcon-bench` implements
-  `record-throughput`, `graphql-search`, `boot-to-ready`, `cv`, and
-  `resources` only; there is no SIGKILL loop, no post-kill `quick_check`,
-  no divergence reconciliation, no `--iterations`/`--steady-seconds`
-  flags, and no `crash_recovery` key in the `falcon-bench/v1` report. The
-  reliability targets in [backup-restore.md](backup-restore.md) are
-  consequently unmeasured.
 - **V2 — No power-loss testing of any kind.** VM-level forced reset and
   block-layer fault injection (`dm-flakey`, `dm-log-writes`) are named as
   the right tools and none is implemented or wired into any harness. This
   is the missing evidence behind
-  [backup-restore.md](backup-restore.md) A3/V3.
-- **V3 — `crash-recovery` is not in the nightly CI pass.**
-  `.github/workflows/bench.yml` runs the micro-benches and a reduced e2e
-  pass; adding repeated kill/restart iterations there is only worth it
-  once V1 lands, and it stays informational (D4) when it does.
+  [backup-restore.md](backup-restore.md) A3/V3. A green `crash-recovery`
+  run is not evidence here (D5).

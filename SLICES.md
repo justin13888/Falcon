@@ -472,11 +472,11 @@ media and product work.
 - **Verify:** Run against the compose otel-collector and assert spans actually arrive; add a regression test that fails if the exporter is installed outside runtime context. *Residual: the collector run was not possible when the slice landed (no Docker on the implementing machine). The code path is provably runtime-safe instead — `serve` builds the runtime before `init`, installing the exporter outside a runtime is a typed error, and both directions are regression-tested in `falcon-core/src/observability.rs` — but span arrival at a live collector remains unverified.*
 
 ### S56: `crash-recovery` benchmark scenario and reliability-target measurement
-- [ ] **Docs:** operations/benchmarks.md V1, V3, operations/backup-restore.md V1, V2
+- [x] **Docs:** operations/benchmarks.md V1, V3, operations/backup-restore.md V1, V2
 - **Files:** `falcon-bench/src/main.rs`, `.github/workflows/bench.yml`
 - **Change:** Add the `crash-recovery` scenario: N repeated SIGKILLs of the running server under active recording load; after each, record time-to-ready, run `PRAGMA quick_check`, and measure storage/DB divergence in both directions. Report under `crash_recovery` in the existing `falcon-bench/v1` schema. Add it to the nightly reduced run. Then measure the documented targets (crash-to-ready ≤ 30 s; loss ≤ one in-flight segment per camera) and restate them in backup-restore.md against real numbers, plus a defined method for the recording-availability metric.
 - **Depends on:** S39
-- **Verify:** `cargo run -p falcon-bench -- crash-recovery` produces a schema-valid report; the scenario detects a deliberately introduced corruption; nightly workflow run is green and informational (no gating, per benchmarks.md D4).
+- **Verify:** `cargo run -p falcon-bench -- --scenario crash-recovery` produces a schema-valid report; the scenario detects a deliberately introduced corruption; nightly workflow run is green and informational (no gating, per benchmarks.md D4).
 
 ### S57: SQLite durability under power loss
 - [ ] **Docs:** operations/backup-restore.md V3, operations/benchmarks.md V2
@@ -790,14 +790,10 @@ Every deviation in every doc, mapped to exactly one slice.
 | operations/deployment.md | V6 pointer to server/runtime.md V3 (not a separate gap) | S54 |
 | operations/deployment.md | V7 no CUDA image variant | S62 |
 | operations/deployment.md | V8 no GPU device reservation | S62 |
-| operations/backup-restore.md | V1 reliability targets unverified | S56 |
-| operations/backup-restore.md | V2 availability target has no measurement | S56 |
 | operations/backup-restore.md | V3 `synchronous=NORMAL` vs the loss bound | S57 |
 | operations/reverse-proxy.md | V1 no proxy or rate limiting shipped | S59 |
 | operations/reverse-proxy.md | V2 `server.trusted_proxies` does not exist | S58 |
-| operations/benchmarks.md | V1 no `crash-recovery` scenario | S56 |
 | operations/benchmarks.md | V2 no power-loss testing | S57 |
-| operations/benchmarks.md | V3 `crash-recovery` not in nightly CI | S56 |
 | operations/host-setup.md | V1 50-camera target unmeasured | S62 |
 | operations/host-setup.md | V2 NVDEC does not exist | S62 |
 | operations/host-setup.md | V3 NVDEC concurrency limit unverified | S62 |
