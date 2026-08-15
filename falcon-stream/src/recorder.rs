@@ -103,12 +103,11 @@ impl Recorder {
     pub async fn run(
         &self,
         params: StreamParameters,
-        mut frames: FrameStream,
+        frames: FrameStream,
         cancel: CancellationToken,
     ) -> Result<RecordingId, StreamError> {
-        use futures::StreamExt as _;
-
         let mut params = params;
+        let mut frames = frames;
         let started_at = Utc::now();
         let recording: Recording = self
             .recordings
@@ -117,69 +116,28 @@ impl Recorder {
         let mut recording_id = recording.id;
         info!(%recording_id, "recorder started");
 
-        let init_segment = self.muxer.init_segment(&params).await?;
-        if !init_segment.is_empty() {
-            self.upload_init_segment(recording_id, init_segment).await?;
-        }
-
         let mut buffer = SegmentBuffer::new(&self.config);
         let mut sequence: u64 = 0;
 
-        let recording_result = loop {
-            tokio::select! {
-                biased;
-                () = cancel.cancelled() => {
-                    info!("cancellation requested; flushing");
-                    break Ok::<_, StreamError>(());
-                }
-                next = frames.next() => match next {
-                    None => {
-                        info!("frame stream ended");
-                        break Ok(());
-                    }
-                    Some(Err(err)) => {
-                        error!(%err, "frame stream error");
-                        break Err(err);
-                    }
-                    Some(Ok(frame)) => {
-                        if !is_video(&frame) { continue; }
-                        // Mid-stream codec-configuration change (new in-band
-                        // SPS/PPS that byte-differ from the current ones):
-                        // roll over to a fresh recording so the one-init-per-
-                        // recording model stays true and playback keeps
-                        // working ([stream/recording] parameter rollover).
-                        if frame.is_keyframe
-                            && let Some((sps, pps)) =
-                                crate::ingest::extract_inband_parameter_sets(&frame.payload)
-                            && !params.codec_config_eq(&sps, &pps)
-                        {
-                            self.rollover_recording(
-                                &mut recording_id,
-                                &mut sequence,
-                                &mut params,
-                                &mut buffer,
-                                sps,
-                                pps,
-                            )
-                            .await?;
-                        }
-                        if matches!(self.motion.decide(&frame).await?, MotionDecision::Skip) {
-                            counter!("falcon_recorder_frames_skipped_total",
-                                "camera" => self.config.camera_id.to_string()).increment(1);
-                            continue;
-                        }
-                        counter!("falcon_recorder_frames_recorded_total",
-                            "camera" => self.config.camera_id.to_string()).increment(1);
-                        if let Some(cut) = buffer.push(frame) {
-                            self.emit_segment(recording_id, sequence, &params, cut).await?;
-                            sequence = sequence.saturating_add(1);
-                        }
-                    }
-                }
-            }
-        };
+        // Everything after `RecordingRepo::start` funnels through this one
+        // result so that EVERY exit path — clean stream end, cancellation,
+        // stream error, motion-gate error (recording.md D5), muxer/storage/DB
+        // failure, rollover failure — reaches the finalization below (flush
+        // best-effort + `RecordingRepo::end`, recording.md steps 4-5). A
+        // recording leaked `active` would be permanently non-evictable:
+        // retention's `list_oldest_ended` skips active recordings.
+        let recording_result = self
+            .record_frames(
+                &mut recording_id,
+                &mut sequence,
+                &mut params,
+                &mut buffer,
+                &mut frames,
+                &cancel,
+            )
+            .await;
 
-        // Flush remaining buffer if any.
+        // Flush remaining buffer if any (best-effort).
         if let Some(final_cut) = buffer.drain() {
             if !final_cut.frames.is_empty() {
                 if let Err(e) = self
@@ -199,6 +157,82 @@ impl Recorder {
             warn!(error = %e, "failed to mark recording finished");
         }
         recording_result.map(|()| recording_id)
+    }
+
+    /// Upload the init segment and drive the frame loop for one recording.
+    /// Any `Err` returned here flows back into [`Recorder::run`]'s
+    /// finalization (final flush + `RecordingRepo::end` as `Failed`), so no
+    /// failure mode can leak a recording row stuck `active`.
+    async fn record_frames(
+        &self,
+        recording_id: &mut RecordingId,
+        sequence: &mut u64,
+        params: &mut StreamParameters,
+        buffer: &mut SegmentBuffer<'_>,
+        frames: &mut FrameStream,
+        cancel: &CancellationToken,
+    ) -> Result<(), StreamError> {
+        use futures::StreamExt as _;
+
+        let init_segment = self.muxer.init_segment(params).await?;
+        if !init_segment.is_empty() {
+            self.upload_init_segment(*recording_id, init_segment)
+                .await?;
+        }
+
+        loop {
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => {
+                    info!("cancellation requested; flushing");
+                    return Ok(());
+                }
+                next = frames.next() => match next {
+                    None => {
+                        info!("frame stream ended");
+                        return Ok(());
+                    }
+                    Some(Err(err)) => {
+                        error!(%err, "frame stream error");
+                        return Err(err);
+                    }
+                    Some(Ok(frame)) => {
+                        if !is_video(&frame) { continue; }
+                        // Mid-stream codec-configuration change (new in-band
+                        // SPS/PPS that byte-differ from the current ones):
+                        // roll over to a fresh recording so the one-init-per-
+                        // recording model stays true and playback keeps
+                        // working ([stream/recording] parameter rollover).
+                        if frame.is_keyframe
+                            && let Some((sps, pps)) =
+                                crate::ingest::extract_inband_parameter_sets(&frame.payload)
+                            && !params.codec_config_eq(&sps, &pps)
+                        {
+                            self.rollover_recording(
+                                recording_id,
+                                sequence,
+                                params,
+                                buffer,
+                                sps,
+                                pps,
+                            )
+                            .await?;
+                        }
+                        if matches!(self.motion.decide(&frame).await?, MotionDecision::Skip) {
+                            counter!("falcon_recorder_frames_skipped_total",
+                                "camera" => self.config.camera_id.to_string()).increment(1);
+                            continue;
+                        }
+                        counter!("falcon_recorder_frames_recorded_total",
+                            "camera" => self.config.camera_id.to_string()).increment(1);
+                        if let Some(cut) = buffer.push(frame) {
+                            self.emit_segment(*recording_id, *sequence, params, cut).await?;
+                            *sequence = sequence.saturating_add(1);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Finalize the current recording and start a fresh one with the new
@@ -677,6 +711,107 @@ mod tests {
                 assert!(!got.is_empty());
             }
         }
+    }
+
+    /// An error escaping the frame loop (here: the motion gate, recording.md
+    /// D5) must still finalize the recording row as `Failed`. A recording
+    /// leaked `active` is permanently non-evictable: falcon-db's
+    /// `list_oldest_ended` filters `status != 'active'`, so under disk
+    /// pressure such rows can never be reclaimed.
+    #[tokio::test]
+    async fn motion_gate_error_ends_recording_as_failed() {
+        let camera_id = CameraId::new();
+        let (pool, storage) = setup(camera_id).await;
+        let cfg = RecorderConfig::defaults_for_camera(camera_id);
+        let mut motion = crate::motion::MockMotionGate::new();
+        motion
+            .expect_decide()
+            .returning(|_| Err(StreamError::Ingest("synthetic gate failure".into())));
+        let segments: Arc<dyn SegmentRepo> = Arc::new(SqlxSegmentRepo::new(pool.clone()));
+        let recordings: Arc<dyn RecordingRepo> = Arc::new(SqlxRecordingRepo::new(pool.clone()));
+        let recorder = Recorder::new(
+            cfg,
+            storage,
+            Arc::new(ConcatSegmentMuxer),
+            Arc::new(motion),
+            segments,
+            recordings.clone(),
+            Arc::new(BroadcastEventBus::new(32)),
+        );
+        let ingest = SyntheticCameraIngest::new(camera_id)
+            .with_frame_interval(Duration::from_millis(1))
+            .with_total_frames(10);
+        let (params, stream) = ingest.start().await.unwrap();
+        let result = recorder.run(params, stream, CancellationToken::new()).await;
+        assert!(result.is_err(), "gate failure must propagate");
+
+        let all = recordings
+            .list_for_camera(camera_id, u32::MAX, 0)
+            .await
+            .unwrap();
+        assert_eq!(all.len(), 1);
+        let rec = &all[0];
+        assert_eq!(
+            rec.status,
+            falcon_db::RecordingStatus::Failed,
+            "recording must not be leaked as active"
+        );
+        assert!(rec.ended_at.is_some(), "ended_at must be set");
+    }
+
+    /// A storage `put` failure while emitting a segment must likewise end the
+    /// recording (`Failed`), not leak it `active`.
+    #[tokio::test]
+    async fn storage_put_failure_ends_recording_as_failed() {
+        use falcon_storage::MockStorage;
+
+        let camera_id = CameraId::new();
+        let (pool, _) = setup(camera_id).await;
+        // Init upload succeeds; every media-segment upload fails.
+        let mut storage = MockStorage::new();
+        storage.expect_put().returning(|key, _, _| {
+            if key.as_str().ends_with("/init.m4s") {
+                Ok(())
+            } else {
+                Err(falcon_storage::StorageError::Backend {
+                    backend: "mock".into(),
+                    source: falcon_storage::BackendError::Io(std::io::Error::other(
+                        "synthetic put failure",
+                    )),
+                })
+            }
+        });
+        let cfg = RecorderConfig {
+            target_segment_duration: Duration::from_millis(20),
+            max_segment_duration: Duration::from_millis(100),
+            ..RecorderConfig::defaults_for_camera(camera_id)
+        };
+        let segments: Arc<dyn SegmentRepo> = Arc::new(SqlxSegmentRepo::new(pool.clone()));
+        let recordings: Arc<dyn RecordingRepo> = Arc::new(SqlxRecordingRepo::new(pool.clone()));
+        let recorder = Recorder::new(
+            cfg,
+            Arc::new(storage),
+            Arc::new(ConcatSegmentMuxer),
+            Arc::new(AlwaysRecord),
+            segments,
+            recordings.clone(),
+            Arc::new(BroadcastEventBus::new(32)),
+        );
+        let ingest = SyntheticCameraIngest::new(camera_id)
+            .with_frame_interval(Duration::from_millis(2))
+            .with_keyframe_every(5)
+            .with_total_frames(200);
+        let (params, stream) = ingest.start().await.unwrap();
+        let result = recorder.run(params, stream, CancellationToken::new()).await;
+        assert!(result.is_err(), "storage failure must propagate");
+
+        let all = recordings
+            .list_for_camera(camera_id, u32::MAX, 0)
+            .await
+            .unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].status, falcon_db::RecordingStatus::Failed);
+        assert!(all[0].ended_at.is_some());
     }
 
     #[tokio::test]
