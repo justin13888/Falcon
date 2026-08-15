@@ -183,8 +183,9 @@ click-to-center, and a preset list from `ptzPresets` recalled with
 `ptzGotoPreset` ([../api/graphql.md](../api/graphql.md) D9). Controls are
 rendered only for cameras whose PTZ capability the API reports, and are
 admin-gated like the mutations behind them. **PTZ requires ONVIF Profile S**
-([../architecture.md](../architecture.md) D7), which is not implemented —
-so the control surface arrives with the ONVIF backend, not before.
+([../architecture.md](../architecture.md) D7); the client library exists
+([../stream/onvif.md](../stream/onvif.md)) but the PTZ mutations do not —
+so the control surface arrives with the mutations, not before.
 
 ### Auth: browser PKCE
 
@@ -307,9 +308,10 @@ entirely and every request goes out unauthenticated. `/health/ready` and
 - **V6 — No motion zone editor.** Blocked on zone read/write mutations,
   which [../api/graphql.md](../api/graphql.md) D8 deliberately withholds
   until this editor exists; zones are config-managed.
-- **V7 — No PTZ controls.** Blocked on the ONVIF Profile S backend
-  ([../architecture.md](../architecture.md) D7), which is not implemented,
-  and on the PTZ mutations themselves.
+- **V7 — No PTZ controls.** Blocked on the PTZ mutations; the ONVIF
+  Profile S client they will drive now exists
+  ([../stream/onvif.md](../stream/onvif.md),
+  [../architecture.md](../architecture.md) D7).
 - **V8 — No PKCE login; the browser path is paste-the-token.** The
   operator pastes a bearer token obtained out-of-band into a header field,
   held in `sessionStorage`. Discharging this needs the auth store, the

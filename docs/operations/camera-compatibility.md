@@ -1,7 +1,7 @@
 # Camera compatibility program
 
 **Owns:** operator and community guidance for the tested-camera program (no source files)
-**Related:** [../cameras/tested.md](../cameras/tested.md) (the data table), [../server/runtime.md](../server/runtime.md) (the `falcon camera-test` CLI surface), [../stream/ingest.md](../stream/ingest.md), [../stream/supervision.md](../stream/supervision.md), [../configuration.md](../configuration.md) (`CameraConfig`), [../philosophy.md](../philosophy.md)
+**Related:** [../cameras/tested.md](../cameras/tested.md) (the data table), [../server/runtime.md](../server/runtime.md) (the `falcon camera-test` CLI surface), [../stream/onvif.md](../stream/onvif.md) (the ONVIF client), [../stream/ingest.md](../stream/ingest.md), [../stream/supervision.md](../stream/supervision.md), [../configuration.md](../configuration.md) (`CameraConfig`), [../philosophy.md](../philosophy.md)
 
 ## Purpose
 
@@ -229,13 +229,15 @@ someone ran the tool and what it said.
 
 ### Dependency: ONVIF
 
-**The program cannot start until ONVIF is implemented.** Falcon has no
-ONVIF client today, so `GetDeviceInformation` is unavailable — and that
-call is the load-bearing element of both the report (every `device.*`
-field) and the anti-fraud story (rule 2). A version of `camera-test` that
-asked the submitter to type in manufacturer and model would produce a list
-of self-reported claims, which is what the program exists to replace.
-Sequence: ONVIF client → `camera-test` subcommand → open submissions.
+**The program cannot start until `camera-test` ships.** The first link in
+the chain exists: Falcon's ONVIF Profile S client
+([../stream/onvif.md](../stream/onvif.md)) implements
+`GetDeviceInformation` — the load-bearing element of both the report
+(every `device.*` field) and the anti-fraud story (rule 2). A version of
+`camera-test` that asked the submitter to type in manufacturer and model
+would produce a list of self-reported claims, which is what the program
+exists to replace. Sequence: ONVIF client (done) → `camera-test`
+subcommand (V2) → open submissions.
 
 ## Decisions
 
@@ -288,9 +290,6 @@ Sequence: ONVIF client → `camera-test` subcommand → open submissions.
 
 ## Current deviations
 
-- **V1 — No ONVIF client exists.** Nothing in-tree performs
-  `GetDeviceInformation` or any other ONVIF call, so no field of the
-  `device` block can be populated. This blocks the entire program.
 - **V2 — No `falcon camera-test` subcommand.** The CLI exposes `serve`,
   `migrate`, `config-validate`, and `generate-key` only
   ([../server/runtime.md](../server/runtime.md)); there is no probe verb
@@ -301,7 +300,7 @@ Sequence: ONVIF client → `camera-test` subcommand → open submissions.
 - **V4 — The tested-camera table is empty.**
   [../cameras/tested.md](../cameras/tested.md) contains headers and one
   clearly-marked illustrative row and no real entries; submissions cannot
-  open until V1–V3 close.
+  open until V2–V3 close.
 - **V5 — The consistency rules are unautomated.** Anti-fraud rule 4 is a
   human checklist. A validator (a `--verify` mode over a submitted JSON,
   or a CI check on the PR) is plausible future work and does not exist.

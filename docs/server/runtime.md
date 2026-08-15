@@ -247,9 +247,9 @@ Default features: none.
 - **V2 — `camera-test` does not exist.** The CLI has four subcommands
   (`serve`, `migrate`, `config-validate`, `generate-key`); there is no
   probe, no report emission, and no `--onvif*` surface. The RTSP half is
-  implementable today against the existing retina ingest, but the ONVIF
-  half depends on **ONVIF Profile S support, which is not implemented**
-  ([architecture](../architecture.md) D7) — so the subcommand either lands
-  RTSP-only (always exiting `3`) or waits for the ONVIF client. The report
-  format it must emit is likewise pending
+  implementable today against the existing retina ingest, and the ONVIF
+  half's dependency is now met: the ONVIF Profile S client exists as a
+  library ([stream/onvif](../stream/onvif.md), [architecture](../architecture.md)
+  D7) — the subcommand has only to consume it. The report format it must
+  emit is likewise pending
   ([camera compatibility](../operations/camera-compatibility.md)).

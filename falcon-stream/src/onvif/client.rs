@@ -1,0 +1,669 @@
+//! The ONVIF client: one HTTP/SOAP request cycle shared by the Device,
+//! Media, and PTZ services (stream/onvif.md).
+
+use std::time::Duration;
+
+use chrono::{SecondsFormat, Utc};
+use url::Url;
+
+use super::device::{self, Capabilities, DeviceInformation};
+use super::error::OnvifError;
+use super::media::{self, MediaProfile};
+use super::ptz::{self, PtzPreset, PtzVector};
+use super::soap::{self, XmlNode};
+
+/// Default per-request timeout budget.
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Maximum SOAP response body accepted from a device. ONVIF responses are a
+/// few KiB; the cap bounds memory against a hostile or broken device.
+const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+
+/// Which service endpoint a request is addressed to.
+#[derive(Debug, Clone, Copy)]
+enum Service {
+    Device,
+    Media,
+    Ptz,
+}
+
+/// A typed ONVIF Profile S client for one device.
+///
+/// Construction is I/O-free: `new` captures the device-service URL and
+/// [`with_credentials`](Self::with_credentials) the camera-config credential
+/// pair (`username` + `password_env`, the same env-indirect scheme the RTSP
+/// ingest uses — configuration.md D5). The password is resolved from the
+/// environment per request, and every authenticated request carries a fresh
+/// WS-UsernameToken digest header (stream/onvif.md D3).
+///
+/// Media and PTZ requests default to the device-service URL; call
+/// [`resolve_service_endpoints`](Self::resolve_service_endpoints) (or the
+/// `with_*_url` setters) to address the per-service XAddrs a device
+/// advertises via `GetCapabilities`.
+#[derive(Debug, Clone)]
+pub struct OnvifClient {
+    http: reqwest::Client,
+    device_url: Url,
+    media_url: Url,
+    ptz_url: Url,
+    username: Option<String>,
+    password_env: Option<String>,
+    timeout: Duration,
+    /// How `password_env` is read. Production: `std::env::var`. Injectable
+    /// so credential-bearing tests stay hermetic (edition 2024 makes
+    /// `set_var` unsafe, and `unsafe_code = forbid` rules it out anyway).
+    env_lookup: fn(&str) -> Option<String>,
+}
+
+impl OnvifClient {
+    /// Capture the device-service URL (conventionally
+    /// `http://<host>/onvif/device_service`). No I/O happens here.
+    #[must_use]
+    pub fn new(device_service_url: Url) -> Self {
+        Self {
+            http: reqwest::Client::default(),
+            media_url: device_service_url.clone(),
+            ptz_url: device_service_url.clone(),
+            device_url: device_service_url,
+            username: None,
+            password_env: None,
+            timeout: DEFAULT_TIMEOUT,
+            env_lookup: |key| std::env::var(key).ok(),
+        }
+    }
+
+    /// Test seam: override how `password_env` is resolved.
+    #[cfg(test)]
+    fn with_env_lookup(mut self, lookup: fn(&str) -> Option<String>) -> Self {
+        self.env_lookup = lookup;
+        self
+    }
+
+    /// Authenticate as `username`, reading the password from the env var
+    /// named by `password_env` at request time — the password itself never
+    /// sits in config or in this struct (configuration.md D5).
+    #[must_use]
+    pub fn with_credentials(
+        mut self,
+        username: impl Into<String>,
+        password_env: impl Into<String>,
+    ) -> Self {
+        self.username = Some(username.into());
+        self.password_env = Some(password_env.into());
+        self
+    }
+
+    /// Address Media-service requests to this URL instead of the device URL.
+    #[must_use]
+    pub fn with_media_url(mut self, url: Url) -> Self {
+        self.media_url = url;
+        self
+    }
+
+    /// Address PTZ-service requests to this URL instead of the device URL.
+    #[must_use]
+    pub fn with_ptz_url(mut self, url: Url) -> Self {
+        self.ptz_url = url;
+        self
+    }
+
+    /// Override the per-request timeout budget (default 10 s).
+    #[must_use]
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    /// The device-service URL this client addresses.
+    #[must_use]
+    pub fn device_service_url(&self) -> &Url {
+        &self.device_url
+    }
+
+    /// The Media-service URL this client addresses.
+    #[must_use]
+    pub fn media_service_url(&self) -> &Url {
+        &self.media_url
+    }
+
+    /// The PTZ-service URL this client addresses.
+    #[must_use]
+    pub fn ptz_service_url(&self) -> &Url {
+        &self.ptz_url
+    }
+
+    // -- Device service -----------------------------------------------------
+
+    /// ONVIF Device `GetDeviceInformation`: manufacturer, model, firmware,
+    /// serial number, hardware id.
+    pub async fn get_device_information(&self) -> Result<DeviceInformation, OnvifError> {
+        let doc = self
+            .call(Service::Device, device::GET_DEVICE_INFORMATION)
+            .await?;
+        device::parse_device_information(&doc)
+    }
+
+    /// ONVIF Device `GetCapabilities`: the per-service XAddrs the device
+    /// advertises (Media, PTZ, Events when present).
+    pub async fn get_capabilities(&self) -> Result<Capabilities, OnvifError> {
+        let doc = self.call(Service::Device, device::GET_CAPABILITIES).await?;
+        device::parse_capabilities(&doc)
+    }
+
+    /// Fetch `GetCapabilities` and retarget this client's Media/PTZ requests
+    /// at the advertised XAddrs. Returns the capabilities for inspection
+    /// (e.g. `ptz_xaddr: None` means the device has no PTZ service).
+    pub async fn resolve_service_endpoints(&mut self) -> Result<Capabilities, OnvifError> {
+        let caps = self.get_capabilities().await?;
+        if let Some(url) = &caps.media_xaddr {
+            self.media_url = url.clone();
+        }
+        if let Some(url) = &caps.ptz_xaddr {
+            self.ptz_url = url.clone();
+        }
+        Ok(caps)
+    }
+
+    // -- Media service ------------------------------------------------------
+
+    /// ONVIF Media `GetProfiles`: every media profile the device exposes.
+    pub async fn get_profiles(&self) -> Result<Vec<MediaProfile>, OnvifError> {
+        let doc = self.call(Service::Media, media::GET_PROFILES).await?;
+        media::parse_profiles(&doc)
+    }
+
+    /// ONVIF Media `GetStreamUri` for one profile, requesting an RTSP
+    /// (`RTP-Unicast`) URI — the transport Falcon ingests
+    /// (stream/ingest.md).
+    pub async fn get_stream_uri(&self, profile_token: &str) -> Result<Url, OnvifError> {
+        let body = media::get_stream_uri_body(profile_token);
+        let doc = self.call(Service::Media, &body).await?;
+        media::parse_stream_uri(&doc)
+    }
+
+    // -- PTZ service --------------------------------------------------------
+
+    /// ONVIF PTZ `ContinuousMove`: start moving at `velocity` until
+    /// [`stop`](Self::stop) or the device-enforced `timeout` elapses
+    /// (`None` = the device's default deadman).
+    pub async fn continuous_move(
+        &self,
+        profile_token: &str,
+        velocity: PtzVector,
+        timeout: Option<Duration>,
+    ) -> Result<(), OnvifError> {
+        let body = ptz::continuous_move_body(profile_token, velocity, timeout);
+        let doc = self.call(Service::Ptz, &body).await?;
+        expect_response(&doc, "ContinuousMoveResponse")
+    }
+
+    /// ONVIF PTZ `Stop`: halt pan/tilt and/or zoom motion.
+    pub async fn stop(
+        &self,
+        profile_token: &str,
+        pan_tilt: bool,
+        zoom: bool,
+    ) -> Result<(), OnvifError> {
+        let body = ptz::stop_body(profile_token, pan_tilt, zoom);
+        let doc = self.call(Service::Ptz, &body).await?;
+        expect_response(&doc, "StopResponse")
+    }
+
+    /// ONVIF PTZ `AbsoluteMove`: move to `position` in the device's
+    /// normalized coordinate space, optionally at `speed`.
+    pub async fn absolute_move(
+        &self,
+        profile_token: &str,
+        position: PtzVector,
+        speed: Option<PtzVector>,
+    ) -> Result<(), OnvifError> {
+        let body = ptz::absolute_move_body(profile_token, position, speed);
+        let doc = self.call(Service::Ptz, &body).await?;
+        expect_response(&doc, "AbsoluteMoveResponse")
+    }
+
+    /// ONVIF PTZ `RelativeMove`: move by `translation` from the current
+    /// position, optionally at `speed`.
+    pub async fn relative_move(
+        &self,
+        profile_token: &str,
+        translation: PtzVector,
+        speed: Option<PtzVector>,
+    ) -> Result<(), OnvifError> {
+        let body = ptz::relative_move_body(profile_token, translation, speed);
+        let doc = self.call(Service::Ptz, &body).await?;
+        expect_response(&doc, "RelativeMoveResponse")
+    }
+
+    /// ONVIF PTZ `GotoPreset`: recall a preset by its device-side token
+    /// (enumerated by [`get_presets`](Self::get_presets)).
+    pub async fn goto_preset(
+        &self,
+        profile_token: &str,
+        preset_token: &str,
+    ) -> Result<(), OnvifError> {
+        let body = ptz::goto_preset_body(profile_token, preset_token);
+        let doc = self.call(Service::Ptz, &body).await?;
+        expect_response(&doc, "GotoPresetResponse")
+    }
+
+    /// ONVIF PTZ `GetPresets`: the device's stored presets for one profile.
+    pub async fn get_presets(&self, profile_token: &str) -> Result<Vec<PtzPreset>, OnvifError> {
+        let body = ptz::get_presets_body(profile_token);
+        let doc = self.call(Service::Ptz, &body).await?;
+        ptz::parse_presets(&doc)
+    }
+
+    // -- request cycle ------------------------------------------------------
+
+    /// Build the WS-Security header for one request: fresh 16-byte nonce,
+    /// fresh `Created` timestamp, digest per the ONVIF construction.
+    /// `Ok(None)` means anonymous (no credentials configured).
+    fn security_header(&self) -> Result<Option<String>, OnvifError> {
+        let Some((username, password)) = resolve_credentials(
+            self.username.as_deref(),
+            self.password_env.as_deref(),
+            self.env_lookup,
+        )?
+        else {
+            return Ok(None);
+        };
+        let nonce: [u8; 16] = rand::random();
+        let created = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+        Ok(Some(soap::username_token_header(
+            &username, &password, &nonce, &created,
+        )))
+    }
+
+    /// POST one SOAP envelope and parse the response. SOAP faults, auth
+    /// refusals, bad statuses, over-long bodies, and malformed XML all
+    /// surface as typed [`OnvifError`]s.
+    async fn call(&self, service: Service, body: &str) -> Result<XmlNode, OnvifError> {
+        let url = match service {
+            Service::Device => &self.device_url,
+            Service::Media => &self.media_url,
+            Service::Ptz => &self.ptz_url,
+        };
+        let envelope = soap::envelope(self.security_header()?.as_deref(), body);
+
+        let response = self
+            .http
+            .post(url.clone())
+            .timeout(self.timeout)
+            .header("Content-Type", "application/soap+xml; charset=utf-8")
+            .body(envelope)
+            .send()
+            .await
+            .map_err(|err| self.map_reqwest(err))?;
+
+        let status = response.status().as_u16();
+        let body = read_capped(response, self.timeout).await?;
+
+        // Auth refusal dominates: a 401/403 body is rarely useful SOAP.
+        if status == 401 || status == 403 {
+            return Err(OnvifError::Unauthorized { status });
+        }
+
+        match soap::parse_response(&body) {
+            // Well-formed, fault-free.
+            Ok(doc) if (200..300).contains(&status) => Ok(doc),
+            // Non-success status but a clean body: report the status.
+            Ok(_) => Err(OnvifError::Http { status }),
+            // A SOAP fault is the most informative failure whatever the
+            // HTTP status (devices fault with 400/500 alike).
+            Err(fault @ OnvifError::Fault { .. }) => Err(fault),
+            // Unparseable body: the status is the better signal when it was
+            // an error status; otherwise report the malformation.
+            Err(parse_err) => {
+                if (200..300).contains(&status) {
+                    Err(parse_err)
+                } else {
+                    Err(OnvifError::Http { status })
+                }
+            }
+        }
+    }
+
+    fn map_reqwest(&self, err: reqwest::Error) -> OnvifError {
+        if err.is_timeout() {
+            OnvifError::Timeout {
+                phase: "soap-call",
+                after: self.timeout,
+            }
+        } else {
+            OnvifError::Transport(err.to_string())
+        }
+    }
+}
+
+/// Read the response body with a hard byte cap so a hostile or broken device
+/// cannot balloon memory.
+async fn read_capped(
+    mut response: reqwest::Response,
+    timeout: Duration,
+) -> Result<Vec<u8>, OnvifError> {
+    let mut body = Vec::new();
+    loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) => {
+                if body.len() + chunk.len() > MAX_RESPONSE_BYTES {
+                    return Err(OnvifError::Parse(format!(
+                        "response body exceeds {MAX_RESPONSE_BYTES} bytes"
+                    )));
+                }
+                body.extend_from_slice(&chunk);
+            }
+            Ok(None) => return Ok(body),
+            Err(err) if err.is_timeout() => {
+                return Err(OnvifError::Timeout {
+                    phase: "soap-call",
+                    after: timeout,
+                });
+            }
+            Err(err) => return Err(OnvifError::Transport(err.to_string())),
+        }
+    }
+}
+
+/// A command response must contain its `<XxxResponse>` element; a device
+/// that answers something else gets a typed parse error, not silent success.
+fn expect_response(doc: &XmlNode, local: &str) -> Result<(), OnvifError> {
+    doc.require(local).map(|_| ())
+}
+
+/// Resolve the camera-config credential pair. `Ok(None)` means anonymous;
+/// a half-configured pair or a missing env var is a typed error (the same
+/// contract as the RTSP ingest's credential resolution, stream/ingest.md).
+fn resolve_credentials(
+    username: Option<&str>,
+    password_env: Option<&str>,
+    lookup: impl Fn(&str) -> Option<String>,
+) -> Result<Option<(String, String)>, OnvifError> {
+    match (username, password_env) {
+        (None, None) => Ok(None),
+        (Some(username), Some(env_key)) => match lookup(env_key) {
+            Some(password) => Ok(Some((username.to_string(), password))),
+            None => Err(OnvifError::Credentials(format!(
+                "password env var {env_key} is not set or not readable"
+            ))),
+        },
+        (Some(_), None) => Err(OnvifError::Credentials(
+            "username set without password_env".to_string(),
+        )),
+        (None, Some(_)) => Err(OnvifError::Credentials(
+            "password_env set without username".to_string(),
+        )),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use assert_matches::assert_matches;
+    use wiremock::matchers::{body_string_contains, header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    use super::*;
+
+    fn client_for(server: &MockServer) -> OnvifClient {
+        let url = Url::parse(&format!("{}/onvif/device_service", server.uri())).unwrap();
+        OnvifClient::new(url)
+    }
+
+    const DEVICE_INFO_RESPONSE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<SOAP-ENV:Envelope xmlns:SOAP-ENV="http://www.w3.org/2003/05/soap-envelope"
+                   xmlns:tds="http://www.onvif.org/ver10/device/wsdl">
+  <SOAP-ENV:Body>
+    <tds:GetDeviceInformationResponse>
+      <tds:Manufacturer>ExampleCorp</tds:Manufacturer>
+      <tds:Model>EC-2000</tds:Model>
+      <tds:FirmwareVersion>V5.7.3 build 240118</tds:FirmwareVersion>
+      <tds:SerialNumber>EC2K-00042</tds:SerialNumber>
+      <tds:HardwareId>EC2000-A</tds:HardwareId>
+    </tds:GetDeviceInformationResponse>
+  </SOAP-ENV:Body>
+</SOAP-ENV:Envelope>"#;
+
+    #[tokio::test]
+    async fn get_device_information_round_trip() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/onvif/device_service"))
+            .and(header(
+                "content-type",
+                "application/soap+xml; charset=utf-8",
+            ))
+            .and(body_string_contains("GetDeviceInformation"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_raw(DEVICE_INFO_RESPONSE, "application/soap+xml"),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let info = client_for(&server).get_device_information().await.unwrap();
+        assert_eq!(info.manufacturer, "ExampleCorp");
+        assert_eq!(info.model, "EC-2000");
+        assert_eq!(info.firmware_version, "V5.7.3 build 240118");
+        assert_eq!(info.serial_number, "EC2K-00042");
+        assert_eq!(info.hardware_id, "EC2000-A");
+    }
+
+    #[tokio::test]
+    async fn credentialed_request_carries_username_token() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(body_string_contains("<wsse:UsernameToken>"))
+            .and(body_string_contains("<wsse:Username>admin</wsse:Username>"))
+            .and(body_string_contains("#PasswordDigest"))
+            .and(body_string_contains("<wsse:Nonce"))
+            .and(body_string_contains("<wsu:Created>"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_raw(DEVICE_INFO_RESPONSE, "application/soap+xml"),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        // The password lookup is injected (env mutation is off the table:
+        // `set_var` is unsafe on edition 2024 and `unsafe_code = forbid`),
+        // so the test stays hermetic.
+        let client = client_for(&server)
+            .with_credentials("admin", "FALCON_TEST_ONVIF_PW")
+            .with_env_lookup(|key| (key == "FALCON_TEST_ONVIF_PW").then(|| "userpassword".into()));
+        client.get_device_information().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn missing_password_env_var_is_a_credentials_error() {
+        let server = MockServer::start().await;
+        let client = client_for(&server)
+            .with_credentials("admin", "FALCON_TEST_ONVIF_PW_ABSENT")
+            .with_env_lookup(|_| None);
+        let err = client.get_device_information().await.unwrap_err();
+        assert_matches!(err, OnvifError::Credentials(_));
+    }
+
+    #[tokio::test]
+    async fn anonymous_request_has_no_security_header() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_raw(DEVICE_INFO_RESPONSE, "application/soap+xml"),
+            )
+            .mount(&server)
+            .await;
+
+        let client = client_for(&server);
+        client.get_device_information().await.unwrap();
+        let requests = server.received_requests().await.unwrap();
+        let body = String::from_utf8(requests[0].body.clone()).unwrap();
+        assert!(!body.contains("wsse:Security"));
+        assert!(body.contains("<s:Body><tds:GetDeviceInformation"));
+    }
+
+    #[tokio::test]
+    async fn soap_fault_maps_to_typed_error() {
+        let server = MockServer::start().await;
+        let fault = r#"<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body>
+            <s:Fault><s:Code><s:Value>s:Receiver</s:Value>
+            <s:Subcode><s:Value>ter:ActionNotSupported</s:Value></s:Subcode></s:Code>
+            <s:Reason><s:Text>Optional Action Not Implemented</s:Text></s:Reason></s:Fault>
+          </s:Body></s:Envelope>"#;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(500).set_body_raw(fault, "application/soap+xml"))
+            .mount(&server)
+            .await;
+
+        let err = client_for(&server)
+            .get_device_information()
+            .await
+            .unwrap_err();
+        assert_matches!(err, OnvifError::Fault { code, reason } => {
+            assert_eq!(code, "s:Receiver/ter:ActionNotSupported");
+            assert_eq!(reason, "Optional Action Not Implemented");
+        });
+    }
+
+    #[tokio::test]
+    async fn http_401_maps_to_unauthorized() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(401))
+            .mount(&server)
+            .await;
+        let err = client_for(&server)
+            .get_device_information()
+            .await
+            .unwrap_err();
+        assert_matches!(err, OnvifError::Unauthorized { status: 401 });
+    }
+
+    #[tokio::test]
+    async fn malformed_response_fails_cleanly() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw("<oops", "application/soap+xml"))
+            .mount(&server)
+            .await;
+        let err = client_for(&server)
+            .get_device_information()
+            .await
+            .unwrap_err();
+        assert_matches!(err, OnvifError::Parse(_));
+    }
+
+    #[tokio::test]
+    async fn missing_expected_element_fails_cleanly() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(
+                "<Envelope><Body><SomethingElse/></Body></Envelope>",
+                "application/soap+xml",
+            ))
+            .mount(&server)
+            .await;
+        let err = client_for(&server)
+            .get_device_information()
+            .await
+            .unwrap_err();
+        assert_matches!(err, OnvifError::Parse(_));
+    }
+
+    #[tokio::test]
+    async fn non_success_status_with_clean_body_maps_to_http() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(503)
+                    .set_body_raw("<Envelope><Body/></Envelope>", "application/soap+xml"),
+            )
+            .mount(&server)
+            .await;
+        let err = client_for(&server)
+            .get_device_information()
+            .await
+            .unwrap_err();
+        assert_matches!(err, OnvifError::Http { status: 503 });
+    }
+
+    #[tokio::test]
+    async fn connection_refused_is_transport() {
+        // Bind-then-drop reserves a port nothing listens on.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let url = Url::parse(&format!("http://127.0.0.1:{port}/onvif/device_service")).unwrap();
+        let err = OnvifClient::new(url)
+            .get_device_information()
+            .await
+            .unwrap_err();
+        assert_matches!(err, OnvifError::Transport(_));
+    }
+
+    #[tokio::test]
+    async fn resolve_service_endpoints_retargets_media_and_ptz() {
+        let server = MockServer::start().await;
+        let caps = format!(
+            r#"<Envelope xmlns="http://www.w3.org/2003/05/soap-envelope"><Body>
+              <GetCapabilitiesResponse xmlns="http://www.onvif.org/ver10/device/wsdl">
+                <Capabilities xmlns="http://www.onvif.org/ver10/schema">
+                  <Media><XAddr>{0}/onvif/media</XAddr></Media>
+                  <PTZ><XAddr>{0}/onvif/ptz</XAddr></PTZ>
+                </Capabilities>
+              </GetCapabilitiesResponse></Body></Envelope>"#,
+            server.uri()
+        );
+        Mock::given(method("POST"))
+            .and(path("/onvif/device_service"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(caps, "application/soap+xml"))
+            .mount(&server)
+            .await;
+
+        let mut client = client_for(&server);
+        let caps = client.resolve_service_endpoints().await.unwrap();
+        assert!(caps.ptz_xaddr.is_some());
+        assert_eq!(client.media_service_url().path(), "/onvif/media");
+        assert_eq!(client.ptz_service_url().path(), "/onvif/ptz");
+
+        // A device with no PTZ XAddr leaves the default untouched and
+        // reports the absence to the caller.
+        let server2 = MockServer::start().await;
+        let caps2 = r#"<Envelope><Body><GetCapabilitiesResponse>
+              <Capabilities><Media><XAddr>http://10.0.0.9/onvif/media</XAddr></Media></Capabilities>
+            </GetCapabilitiesResponse></Body></Envelope>"#;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(caps2, "application/soap+xml"))
+            .mount(&server2)
+            .await;
+        let mut client2 = client_for(&server2);
+        let resolved = client2.resolve_service_endpoints().await.unwrap();
+        assert!(resolved.ptz_xaddr.is_none());
+        assert_eq!(client2.ptz_service_url().path(), "/onvif/device_service");
+    }
+
+    #[test]
+    fn credential_resolution_matches_ingest_contract() {
+        let lookup = |key: &str| (key == "PW").then(|| "secret".to_string());
+        assert_eq!(resolve_credentials(None, None, lookup).unwrap(), None);
+        assert_eq!(
+            resolve_credentials(Some("admin"), Some("PW"), lookup).unwrap(),
+            Some(("admin".to_string(), "secret".to_string()))
+        );
+        assert_matches!(
+            resolve_credentials(Some("admin"), Some("MISSING"), lookup),
+            Err(OnvifError::Credentials(_))
+        );
+        assert_matches!(
+            resolve_credentials(Some("admin"), None, lookup),
+            Err(OnvifError::Credentials(_))
+        );
+        assert_matches!(
+            resolve_credentials(None, Some("PW"), lookup),
+            Err(OnvifError::Credentials(_))
+        );
+    }
+}

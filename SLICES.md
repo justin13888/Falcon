@@ -614,9 +614,9 @@ operator uses directly.
 - **Verify:** A camera added through the UI records without a restart; a face enrolled through the UI is matched by the running matcher after its refresh interval.
 
 ### S74: ONVIF Profile S client
-- [ ] **Docs:** operations/camera-compatibility.md V1
+- [x] **Docs:** operations/camera-compatibility.md V1
 - **Files:** `falcon-stream/src/onvif/`, `falcon-core/src/config.rs`
-- **Change:** The hand-rolled minimal SOAP client pinned by philosophy.md T2 — WS-Discovery, `GetProfiles`/`GetStreamUri`, `GetDeviceInformation`, and the PTZ service. This is the camera-integration boundary from architecture.md D7 and blocks both PTZ and the compatibility program. Tracked as [#1](https://github.com/justin13888/Falcon/issues/1).
+- **Change:** The hand-rolled minimal SOAP client pinned by philosophy.md T2 — WS-Discovery, `GetProfiles`/`GetStreamUri`, `GetDeviceInformation`, and the PTZ service. This is the camera-integration boundary from architecture.md D7 and blocks both PTZ and the compatibility program. Tracked as [#1](https://github.com/justin13888/Falcon/issues/1). Landed as `docs/stream/onvif.md` + `falcon-stream/src/onvif/` with **no config surface** — configuration.md pins no ONVIF keys, so `falcon-core/src/config.rs` was deliberately untouched (stream/onvif.md D7); real-hardware verification remains outstanding and is carried by the S76 evidence loop (stream/onvif.md A3).
 - **Depends on:** —
 - **Verify:** Against real ONVIF hardware and a recorded-fixture test — discovery finds a camera, stream URIs resolve, device information is retrieved; malformed SOAP responses fail cleanly rather than panicking.
 

@@ -1,0 +1,227 @@
+# ONVIF Profile S client
+
+**Owns:** `falcon-stream/src/onvif.rs`, `falcon-stream/src/onvif/*.rs`
+**Related:** [../architecture.md](../architecture.md) (D7: the camera-integration boundary), [../philosophy.md](../philosophy.md) (T2: hand-rolled minimal SOAP), [../configuration.md](../configuration.md) (the `username`/`password_env` credential scheme), [../api/graphql.md](../api/graphql.md) (PTZ mutation consumer), [../server/runtime.md](../server/runtime.md) (`falcon camera-test` consumer), [../operations/camera-compatibility.md](../operations/camera-compatibility.md), [ingest.md](ingest.md)
+
+## Purpose
+
+The ONVIF Profile S client is how Falcon talks to cameras about anything
+other than media frames: discovering them, resolving stream URIs, reading
+device identity, and driving PTZ. It is a typed library with no wiring into
+the recording pipeline — the PTZ mutations ([../api/graphql.md](../api/graphql.md))
+and `falcon camera-test` ([../server/runtime.md](../server/runtime.md))
+consume it in their own slices.
+
+## Design
+
+### Module layout
+
+| File | Contents |
+|---|---|
+| `onvif.rs` | module root: re-exports (`OnvifClient`, `OnvifError`, types) |
+| `onvif/client.rs` | `OnvifClient`: endpoints, credentials, the HTTP/SOAP request cycle |
+| `onvif/soap.rs` | envelope templates, WS-UsernameToken digest, quick-xml response tree, fault extraction |
+| `onvif/discovery.rs` | WS-Discovery probe (SOAP-over-UDP), `DiscoveredDevice` |
+| `onvif/device.rs` | Device service: `GetDeviceInformation`, `GetCapabilities` |
+| `onvif/media.rs` | Media service: `GetProfiles`, `GetStreamUri` |
+| `onvif/ptz.rs` | PTZ service: moves, stop, presets; `PtzVector`/`PanTilt`/`PtzPreset` |
+| `onvif/error.rs` | `OnvifError` |
+
+### The client
+
+`OnvifClient::new(device_service_url)` is I/O-free construction
+(conventional URL: `http://<host>/onvif/device_service`). Builder setters:
+`with_credentials(username, password_env)`, `with_media_url`,
+`with_ptz_url`, `with_timeout` (default **10 s** per request). Media and
+PTZ requests default to the device-service URL;
+`resolve_service_endpoints()` fetches `GetCapabilities` and retargets them
+at the advertised XAddrs, returning the capabilities so a caller can see
+`ptz_xaddr: None` (no PTZ service) without a second round trip. The Events
+XAddr is surfaced for the future pull-point consumer (D6) but nothing here
+uses it.
+
+Credentials are the camera-config scheme ([../configuration.md](../configuration.md)
+D5): a username plus the *name* of the env var holding the password. The
+password is read from the environment per request and never stored in the
+client; a half-configured pair or a missing env var is
+`OnvifError::Credentials`. Anonymous (no credentials) sends no security
+header.
+
+Operations, all SOAP 1.2 POSTs with
+`Content-Type: application/soap+xml; charset=utf-8`:
+
+| Method | ONVIF operation (namespace) |
+|---|---|
+| `get_device_information` | `tds:GetDeviceInformation` (`…/ver10/device/wsdl`) |
+| `get_capabilities` | `tds:GetCapabilities` category `All` |
+| `get_profiles` | `trt:GetProfiles` (`…/ver10/media/wsdl`) |
+| `get_stream_uri` | `trt:GetStreamUri`, pinned `RTP-Unicast`/`RTSP` — Profile S delivers media over RTSP (ingest.md D7); TCP-vs-UDP RTP is then the RTSP session's business (`cameras.*.transport`) |
+| `continuous_move` | `tptz:ContinuousMove` (`…/ver20/ptz/wsdl`), optional `xs:duration` deadman timeout |
+| `stop` | `tptz:Stop` with pan/tilt and zoom booleans |
+| `absolute_move` / `relative_move` | `tptz:AbsoluteMove` / `tptz:RelativeMove`, optional `tptz:Speed` |
+| `goto_preset` / `get_presets` | `tptz:GotoPreset` / `tptz:GetPresets` |
+
+`PtzVector` mirrors ONVIF's `PTZVector`/`PTZSpeed` exactly — an optional
+`PanTilt {x, y}` and an optional zoom, where an omitted element means
+"leave that axis alone" — so the GraphQL layer stays a translation, not a
+reinterpretation ([../api/graphql.md](../api/graphql.md) D9). Preset tokens
+are opaque device handles; Falcon stores no preset state. Move/stop calls
+require the device's `<XxxResponse>` element in the reply — a fault-free
+but shapeless answer is a parse error, not silent success.
+
+### SOAP mechanics and hostile-input bounds
+
+Requests are string templates with XML-escaped interpolations; responses
+are parsed with quick-xml into a small element tree matched by **local
+name only** (D2). Malformed responses of any kind — invalid UTF-8,
+mismatched or truncated tags, missing mandatory elements, non-URL XAddrs —
+are typed `OnvifError`s, never panics; hostile responses are bounded by a
+**2 MiB** body cap, **64**-deep nesting cap, and **100 000**-element cap.
+SOAP faults (1.2 `Code/Value` + `Subcode/Value` + `Reason/Text`, or 1.1
+`faultcode`/`faultstring` — some cameras answer 1.1 regardless) map to
+`OnvifError::Fault { code, reason }`, with 1.2 code and subcode joined as
+`code/subcode`.
+
+Error taxonomy (`OnvifError`): `Transport` (connect/read failure), `Http {
+status }` (non-success status, no parseable fault), `Unauthorized`
+(401/403), `Fault`, `Parse`, `Credentials`, `Timeout { phase, after }`,
+`Io` (discovery sockets). See D4 for why this is not `StreamError`.
+
+### WS-UsernameToken digest auth
+
+Pinned by the ONVIF core spec:
+
+```
+PasswordDigest = Base64( SHA-1( nonce-bytes || created || password ) )
+```
+
+with a fresh 16-byte random nonce per request (sent base64 in
+`wsse:Nonce`), `created` an RFC 3339 UTC timestamp with millisecond
+precision in `wsu:Created`, and the digest in a `wsse:Password` of type
+`…#PasswordDigest`. SHA-1 here is protocol-mandated legacy interop, not a
+security choice Falcon gets to make; the tree's security-relevant hashing
+remains SHA-256+ ([../storage/encryption.md](../storage/encryption.md)).
+
+### WS-Discovery
+
+`discovery::discover(timeout)` sends one `Probe` for
+`dn:NetworkVideoTransmitter` to the WS-Discovery IPv4 multicast group
+**239.255.255.250:3702** (multicast TTL 1 — link-local by design) and
+collects `ProbeMatches` replies until the timeout window closes; an empty
+network yields an empty list, not an error. `discovery::probe(target,
+timeout)` is the same cycle against one address, for directed unicast
+probes and hermetic tests. Replies are validated against the probe's
+`MessageID` (a mismatched `RelatesTo` is someone else's probe), malformed
+datagrams are skipped at `debug` — one broken device must not blank the
+scan — and duplicates fold on the endpoint reference.
+`DiscoveredDevice` carries the endpoint reference, `XAddrs` (parsed URLs —
+feed one to `OnvifClient::new`), scopes, types, and the source address.
+The probe speaks the WS-Discovery revision the ONVIF core spec normatively
+references (April 2005, WS-Addressing 200408); the parser is
+namespace-agnostic and accepts the OASIS 2009 dialect equally (D5).
+
+### Testing
+
+Hermetic by construction ([../operations/testing.md](../operations/testing.md)):
+recorded SOAP fixtures drive the parsers, envelope construction has golden
+tests, the digest has known-answer vectors computed with an independent
+implementation, the full request cycle runs against a wiremock HTTP server,
+and discovery runs SOAP-over-UDP against a local socket fixture. No test
+touches the network beyond loopback, and credential tests inject the env
+lookup rather than mutating process environment.
+
+## Decisions
+
+- **D1 — Hand-rolled minimal SOAP: string-template envelopes, quick-xml
+  response parsing, no WSDL codegen.** This is philosophy.md T2's pinned
+  case law made concrete. Falcon speaks ~10 ONVIF operations; a codegen
+  stack (the `onvif` crate ecosystem, yaserde data binding) imports
+  thousands of generated types to express them. XML *parsing* is the
+  genuinely hard part (entities, CDATA, encodings) and that is what the
+  dependency covers — quick-xml, sha1, and reqwest were all already in the
+  dependency graph transitively, so the client adds zero new code to the
+  tree. Rejected: WSDL codegen (surface dwarfs the problem), hand-rolled
+  HTTP over `TcpStream` (chunked encoding and TLS are not "bounded plain
+  code", and reqwest is already here).
+- **D2 — Responses match elements by local name, ignoring namespace
+  prefixes.** Cameras disagree wildly about prefixes (`s:`/`SOAP-ENV:`,
+  `tds:`/`ns1:`); the fields Falcon reads have no colliding local names in
+  ONVIF's response vocabulary, so prefix-strict matching buys correctness
+  against no real ambiguity and breaks against real cameras. Requests stay
+  fully namespace-qualified — the leniency is one-directional, toward what
+  devices send. Rejected: namespace-resolved matching (quick-xml supports
+  it; it would have made every fixture and every quirky camera a special
+  case for zero read-field disambiguation).
+- **D3 — Auth is WS-UsernameToken digest per request; credentials are
+  `username`/`password_env`.** Digest is what ONVIF mandates and what
+  cameras overwhelmingly require; a fresh nonce and timestamp per request
+  means no session state and no replay of a captured header beyond the
+  device's timestamp window. The credential scheme is the RTSP one
+  (configuration.md D5) so a camera's ONVIF and RTSP credentials are
+  configured identically. HTTP-level auth (Basic/Digest) is deliberately
+  not implemented: devices that insist on it surface as
+  `Unauthorized { 401 }`, typed and diagnosable. Rejected: HTTP auth
+  fallback chains (adds a matrix of retry behaviors for a minority of
+  devices; can be added behind the same typed error if the compatibility
+  program shows it matters).
+- **D4 — `OnvifError` is its own enum, not `StreamError` variants.**
+  ingest.md D5's "one error enum for the crate" is scoped to the media
+  pipeline, whose only error consumer (the supervisor) distinguishes
+  `Shutdown` from everything else — coarseness is a feature there. The
+  ONVIF client's consumers need the opposite: the PTZ mutations map
+  no-PTZ-service to `NOT_FOUND` and device rejection to a 500-class error
+  ([../api/graphql.md](../api/graphql.md)), and `camera-test` maps
+  ONVIF-unreachable to its own exit code
+  ([../server/runtime.md](../server/runtime.md)). ingest.md D5 carries the
+  matching scope note. Rejected: growing `StreamError` with control-plane
+  variants no pipeline consumer handles.
+- **D5 — The discovery probe speaks WS-Discovery April 2005, and the
+  parser accepts both dialects.** The slice brief said "WS-Discovery 1.1"
+  (OASIS 2009), but the ONVIF core specification normatively references
+  the April 2005 revision and that is what shipping Profile S devices
+  answer. Resolved in favor of interoperating with actual devices: the
+  probe uses the 2005 namespaces (`schemas.xmlsoap.org/ws/2005/04/discovery`,
+  WS-Addressing 200408), and because response matching is
+  namespace-agnostic (D2), a 2009-dialect reply parses identically. This
+  deliberate divergence is recorded here rather than silently made.
+  Rejected: probing with 2009 namespaces (many cameras ignore it), dual
+  probes (twice the multicast chatter for a dialect the parser already
+  absorbs).
+- **D6 — Pull-point events are future scope.** architecture.md D7 lists
+  pull-point events in the ONVIF boundary; no Falcon surface consumes them
+  yet, and building an unconsumed subscription manager would be
+  speculation. The Events XAddr is already surfaced by `get_capabilities`
+  so the consuming slice starts from a stocked shelf. Rejected: shipping a
+  speculative pull-point loop now.
+- **D7 — No configuration surface.** configuration.md's Design pins no
+  ONVIF keys, so the client takes every parameter programmatically. Its
+  consumers own their parameter sources: `camera-test` takes `--onvif*`
+  CLI flags ([../server/runtime.md](../server/runtime.md)), and the PTZ
+  wiring will pin its endpoint source (likely derived from the camera's
+  RTSP host, as `camera-test` does) in its own slice, changing
+  configuration.md first if a key is warranted. Rejected: inventing
+  `cameras.*.onvif_url` here (a config key no code consumes yet is exactly
+  what configuration.md's "every key consumed or deleted" rule forbids).
+
+## Assumptions
+
+- **A1** — Devices accept SOAP 1.2 over HTTP POST at the XAddrs they
+  advertise. HTTPS device services work through the same client (rustls);
+  plain HTTP on a LAN is the overwhelming norm.
+- **A2** — Device and caller clocks agree within the device's
+  WS-UsernameToken freshness window (commonly ±5 min). Falcon does not
+  implement `GetSystemDateAndTime`-based skew correction; a device that
+  rejects fresh tokens for skew surfaces as a `Fault`/`Unauthorized` and
+  the fix is NTP, which a surveillance host needs anyway
+  ([../operations/host-setup.md](../operations/host-setup.md)).
+- **A3** — **Real-hardware verification is outstanding.** S74 was built
+  and tested entirely against recorded fixtures, mock HTTP, and local UDP
+  sockets (no ONVIF hardware in the development environment). The
+  compatibility program ([../operations/camera-compatibility.md](../operations/camera-compatibility.md))
+  and `camera-test` (S76) are the designed evidence loop; until reports
+  from real devices exist, camera quirk tolerance (D2, D5's dialect bet,
+  fault-shape coverage) rests on spec conformance and fixture realism.
+
+## Current deviations
+
+None. The module is new in S74 and matches this document.
