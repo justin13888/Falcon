@@ -23,13 +23,16 @@ the segments table — it holds no coupling to the recorder.
 | `GET /streams/{camera_id}/playlist.m3u8` | live media playlist | `application/vnd.apple.mpegurl` | `no-cache` (`hls.rs:340-344`) |
 | `GET /streams/{camera_id}/vod.m3u8?start=<RFC3339>&end=<RFC3339>` | time-range VOD playlist | `application/vnd.apple.mpegurl` | `max-age=60` |
 | `GET /streams/{camera_id}/init.m4s[?rec=<recording_id>]` | init segment bytes | `video/mp4` | `max-age=86400` (`hls.rs:357-361`) |
-| `GET /streams/{camera_id}/segments/{filename}[?rec=<recording_id>]` | segment bytes | `video/iso.segment` | `max-age=3600` (`hls.rs:386-390`) |
+| `GET /streams/{camera_id}/segments/{filename}?rec=<recording_id>` | segment bytes | `video/iso.segment` | `max-age=3600` (`hls.rs:386-390`) |
 
 axum 0.8 disallows a literal suffix after a path parameter, so the
 segment route captures `{filename}` and the handler parses the
 `<sequence>.m4s` shape itself, 404ing anything else
-(`hls.rs:296-298, 378-382`). Unknown camera → 404; storage/DB failure →
-500.
+(`hls.rs:296-298, 378-382`). The `rec` query parameter is **required**
+on the segment route: sequences restart at 0 per recording, so a bare
+sequence does not name a segment (D8) — a request without `rec`, with an
+unparseable `rec`, or naming a `(recording, sequence)` pair that does not
+resolve is a 404. Unknown camera → 404; storage/DB failure → 500.
 
 ### `HlsAssembler` and the window
 
@@ -47,17 +50,21 @@ window is sorted by `(recording_id, sequence)` — recording ids are UUIDv7
 and therefore time-sortable, so this is chronological order and keeps each
 recording's segments contiguous (sorting by sequence alone would interleave
 recordings after a switch). `WindowState` also carries a
-`discontinuity_sequence: u64`.
+`discontinuity_sequence: u64` and a `media_sequence_base: u64` — the count
+of entries evicted from the front of the window since the window state was
+created. Both only ever increase within a process (D8).
 
 - **Bootstrap** (`hls.rs:100-125`): `SegmentRepo::list_recent_for_camera`
   fills the window, preserving each segment's `recording_id`; entries are
   sorted `(recording_id, sequence)`; the newest segment's `recording_id`
-  becomes "current" and `discontinuity_sequence` starts at 0 (any recording
-  boundaries in the window have not yet slid out). Idempotent.
+  becomes "current" and both `discontinuity_sequence` and
+  `media_sequence_base` start at 0 (any recording boundaries in the window
+  have not yet slid out, and nothing has been evicted yet). Idempotent.
 - **`ingest_event`** (`hls.rs:128-149`): ignores other cameras; appends the
   entry (carrying the event's `recording_id`), sorts by
   `(recording_id, sequence)`, then truncates from the front to
-  `window_size`; the event's `recording_id` becomes current. Every
+  `window_size`; the event's `recording_id` becomes current. Every entry
+  truncated away increments `media_sequence_base`, and every
   recording-switch boundary that slides out of the front (a dropped entry
   whose `recording_id` differs from the entry that follows it) increments
   `discontinuity_sequence`. Fed by a per-camera task subscribed to the event
@@ -135,22 +142,46 @@ Media (`hls.rs` `media_playlist`), in exact order:
 #EXT-X-VERSION:6
 #EXT-X-INDEPENDENT-SEGMENTS
 #EXT-X-TARGETDURATION:<target_duration_seconds, min 1>
-#EXT-X-MEDIA-SEQUENCE:<first window entry's sequence, else 0>
+#EXT-X-MEDIA-SEQUENCE:<media_sequence_base>
 #EXT-X-DISCONTINUITY-SEQUENCE:<discontinuity_sequence>
 #EXT-X-MAP:URI="init.m4s"            (first recording group)
 #EXTINF:<duration %.3f>,
-segments/<sequence>.m4s
+segments/<sequence>.m4s?rec=<recording_id>
 …
 #EXT-X-DISCONTINUITY                 (at every recording switch)
 #EXT-X-MAP:URI="init.m4s?rec=<id>"   (new group's init)
 #EXTINF:<duration %.3f>,
-segments/<sequence>.m4s
+segments/<sequence>.m4s?rec=<recording_id>
 …
 ```
+
+**Every media-segment URI carries its recording** as
+`segments/<sequence>.m4s?rec=<recording_id>` — matching the `init.m4s?rec=`
+precedent. Segment sequences restart at 0 per recording, so a bare
+`segments/<sequence>.m4s` is ambiguous the moment the window spans a
+recording switch: the playlist would emit *duplicate* URIs whose bytes
+belong to different recordings, and a player would decode one recording's
+segments against the other's `#EXT-X-MAP` (D8).
+
+**`#EXT-X-MEDIA-SEQUENCE` is a per-camera monotonic counter**: the number
+of entries that have been evicted from the window since the playlist state
+was created (`media_sequence_base`). Bootstrap seeds it at 0 and it only
+ever increments, satisfying RFC 8216 §6.2.2 (the media sequence number of a
+playlist MUST NOT decrease across reloads). Basing it on the first window
+entry's per-recording sequence — the previous design — violated that rule:
+sequences restart at 0 on a recording switch, so the tag *decreased* when
+the window slid across a boundary. Accepted limitation: the counter is
+process-local, so a server restart may reset it; players treat that as a
+playlist reset and re-sync on the next full reload.
 
 `#EXT-X-DISCONTINUITY-SEQUENCE` (RFC 8216) is placed **after**
 `EXT-X-MEDIA-SEQUENCE` and **before** the first `EXT-X-MAP`; it reports how
 many recording-switch discontinuities have already slid out of the window.
+Its semantics are unchanged by (and consistent with) the eviction counter:
+both are seeded at 0 on bootstrap and both only count what has left the
+window — `media_sequence_base` counts every evicted entry,
+`discontinuity_sequence` counts only the evicted recording-switch
+boundaries.
 
 **Discontinuity + per-recording init resolution.** Consecutive window
 entries whose `recording_id` differs are separated by a
@@ -170,9 +201,10 @@ The URI scheme:
   window entry of that recording); no `rec` param → the current recording.
 
 **Single-recording invariant.** When the window contains exactly one
-recording, the playlist is **byte-identical** to the pre-discontinuity
-format except for the added `#EXT-X-DISCONTINUITY-SEQUENCE:0` line: that lone
-recording is the current one, so its MAP is the plain `init.m4s` and no
+recording, the playlist matches the pre-discontinuity format except for the
+added `#EXT-X-DISCONTINUITY-SEQUENCE:0` line and the `?rec=<recording_id>`
+suffix every segment URI now carries (D8): that lone recording is the
+current one, so its MAP is the plain `init.m4s` and no
 `#EXT-X-DISCONTINUITY` is emitted.
 
 No `#EXT-X-ENDLIST` on the **live** playlist — it is live-only (D1).
@@ -227,13 +259,11 @@ Pinned differences from the live media playlist:
   hand-written HA/player configs resolve to the *current* recording; in a
   VOD playlist "current" is meaningless and the shorthand would silently
   bind historical segments to the live recording's init.
-- **Segment URIs carry `?rec=<id>`.** Sequences restart at 0 per recording
-  ([recording.md](recording.md)), so a bare `segments/<sequence>.m4s` is
-  ambiguous across a range spanning several recordings. The segment
-  handler gains an optional `rec` query parameter resolving
-  `(recording_id, sequence)` → storage key directly against `SegmentRepo`,
-  bypassing the live window and its 1024-segment cap entirely; without
-  `rec` the handler behaves exactly as today (D6).
+- **Segment URIs carry `?rec=<id>`**, exactly as the live playlist's do
+  (D8): sequences restart at 0 per recording ([recording.md](recording.md)),
+  so only the `(recording_id, sequence)` pair names a segment. The VOD
+  query path resolves that pair directly against `SegmentRepo`, bypassing
+  the live window and its 1024-segment cap entirely (D6).
 - Discontinuity and per-recording `#EXT-X-MAP` placement is **identical to
   the live playlist**: a `#EXT-X-DISCONTINUITY` between consecutive
   entries whose `recording_id` differs, and a fresh `#EXT-X-MAP` before
@@ -270,12 +300,14 @@ which owns exposing segment time ranges and gaps to the frontend and is
 
 ### Segment fetch and the DB fallback
 
-`segment_bytes(sequence)` (`hls.rs:191-216`) resolves the storage key
-from the live window; on a miss it scans
-`list_recent_for_camera(camera_id, 1024)` — **the fallback is capped at
-the most recent 1024 segments** (`hls.rs:218-227`), so a viewer paused
-further behind than that (~34 min at 2 s segments) gets 404, not a
-DB-wide scan (D3). `StorageError::NotFound` maps to 404.
+`segment_bytes(recording_id, sequence)` (`hls.rs:191-216`) resolves the
+exact `(recording_id, sequence)` pair to a storage key — first from the
+live window, then, on a miss, by scanning
+`list_recent_for_camera(camera_id, 1024)` for that same pair — **the
+fallback is capped at the most recent 1024 segments** (`hls.rs:218-227`),
+so a viewer paused further behind than that (~34 min at 2 s segments) gets
+404, not a DB-wide scan (D3). No match on the pair → 404; there is no
+bare-sequence resolution (D8). `StorageError::NotFound` maps to 404.
 
 ### Init segment resolution
 
@@ -290,8 +322,20 @@ resolves the current recording; `init.m4s?rec=<id>` resolves that specific
 recording (the per-recording MAP after a switch); an unknown/unparseable id
 → 404. The old `rsplit_once("/seg-")` derivation survives only as a fallback
 for legacy pre-0004 rows whose `init_storage_key` is `NULL`, keyed off a
-window entry belonging to that recording (the oldest entry for the current
-recording).
+window entry belonging to **that** recording (the oldest entry for the
+current recording). When no window entry of the requested recording exists —
+or the entry's key lacks the `/seg-` shape the derivation needs — the
+answer is 404, never another recording's init: serving a different
+recording's decoder configuration with a 200 is strictly worse than an
+honest miss.
+
+### Metrics
+
+| Metric | Type | Labels | Recorded at |
+|---|---|---|---|
+| `falcon_hls_window_segments` | gauge | `camera` | window entry count, set on `bootstrap` and after every `ingest_event` (`hls.rs`) |
+
+Catalogued in [../core/observability.md](../core/observability.md).
 
 ## Decisions
 
@@ -314,10 +358,11 @@ recording).
   The consequence — seeks older than the cap 404 — is deliberate: deep
   playback history belongs to the recordings API
   ([../api/graphql.md](../api/graphql.md)), not the live endpoint.
-- **D4 — Sequence numbers are the segment URLs.** URLs are
-  `segments/{sequence}.m4s`, decoupled from storage keys; only the server
-  resolves sequence → storage key. Storage layout can change without
-  breaking players mid-session.
+- **D4 — Sequence numbers (scoped by recording, D8) are the segment
+  URLs.** URLs are `segments/{sequence}.m4s?rec={recording_id}`, decoupled
+  from storage keys; only the server resolves `(recording, sequence)` →
+  storage key. Storage layout can change without breaking players
+  mid-session.
 - **D5 — HTTP-delivered HLS is the only live transport; WebRTC and LL-DASH
   rejected.** Live streaming stays on plain HTTP objects so the reverse
   proxy, TLS, caching, and network-policy story is identical to every other
@@ -361,6 +406,30 @@ recording).
   at the same point. Rejected: hardcoding `CODECS` per camera in config
   (drifts silently), and omitting `CODECS` entirely (Safari and several
   HLS clients require it to select a variant before fetching media).
+- **D8 — Recording-scoped segment addressing; bare-sequence URIs
+  removed.** Live-playlist segment URIs carry `?rec=<recording_id>`, the
+  segment handler resolves only the exact `(recording, sequence)` pair,
+  and `#EXT-X-MEDIA-SEQUENCE` is the monotonic count of entries evicted
+  from the window. The original design pinned bare
+  `segments/<sequence>.m4s` URIs while sequences restart at 0 per
+  recording, which was defective on two counts once the window spanned a
+  recording switch: the playlist emitted *duplicate* URIs (the window
+  handler resolved them to the oldest match, making the newer recording's
+  segments unreachable, while the DB fallback resolved to the newest — and
+  either way a player decoded one recording's segments against the other's
+  `#EXT-X-MAP`), and `#EXT-X-MEDIA-SEQUENCE`, taken from the first entry's
+  per-recording sequence, *decreased* when the window slid over a
+  boundary, violating RFC 8216 §6.2.2. Removing the bare-sequence
+  resolution outright (no `rec` → 404) is safe because live playlists are
+  server-generated and reloaded every few seconds — no client constructs
+  segment URIs by hand, so there is no compatibility concern. Accepted
+  limitation: the eviction counter is process-local; a restart resets it,
+  and players re-sync on the next full playlist reload. Rejected: keeping
+  bare sequences resolved against the current recording (still ambiguous
+  for the older recording's window entries); a globally monotonic segment
+  sequence per camera (would break the per-recording restart the storage
+  key scheme and `mfhd` numbering are built on,
+  [recording.md](recording.md)).
 
 ## Assumptions
 
