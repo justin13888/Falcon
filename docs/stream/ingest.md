@@ -1,7 +1,7 @@
 # Camera ingest
 
 **Owns:** `falcon-stream/src/frame.rs`, `falcon-stream/src/ingest.rs`, `falcon-stream/src/error.rs`
-**Related:** [supervision.md](supervision.md) (reconnect loop), [recording.md](recording.md) (frame consumer), [keyframes.md](keyframes.md) (tee), [../configuration.md](../configuration.md) (`cameras.*`), [../server/wiring.md](../server/wiring.md) (ingest selection)
+**Related:** [supervision.md](supervision.md) (reconnect loop), [recording.md](recording.md) (frame consumer), [keyframes.md](keyframes.md) (tee), [../configuration.md](../configuration.md) (`cameras.*`), [../server/wiring.md](../server/wiring.md) (ingest selection), [onvif.md](onvif.md) (camera control plane)
 
 ## Purpose
 
@@ -295,10 +295,14 @@ All of `falcon-stream` shares one error enum
   accumulates toward teardown. Rejected: unconditional skip (a
   permanently corrupt stream would record nothing forever while looking
   Healthy).
-- **D5 — One error enum for the crate.** `StreamError` spans ingest,
-  muxing, storage, and DB rather than per-module enums; the supervisor
-  only distinguishes `Shutdown` from everything else, so finer granularity
-  would be ceremony. Convention context: [../core/errors.md](../core/errors.md).
+- **D5 — One error enum for the media pipeline.** `StreamError` spans
+  ingest, muxing, storage, and DB rather than per-module enums; the
+  supervisor only distinguishes `Shutdown` from everything else, so finer
+  granularity would be ceremony. Scope note: this covers the frame path.
+  The ONVIF control plane has different consumers with the opposite need
+  (granular, typed failures) and its own `OnvifError`
+  ([onvif.md](onvif.md) D4). Convention context:
+  [../core/errors.md](../core/errors.md).
 - **D7 — HTTP/MJPEG ingest is a permanent non-goal.** Falcon ingests
   `rtsp://` (production) and `synthetic://` (dev/test) and nothing else.
   Two independent reasons, either sufficient. First, ONVIF Profile S is

@@ -103,6 +103,7 @@ Owns line. This table is the authoritative map.
 | [stream/hls.md](stream/hls.md) | `falcon-stream/src/hls.rs` |
 | [stream/retention.md](stream/retention.md) | `falcon-stream/src/retention.rs`, `falcon-stream/src/orphan.rs` |
 | [stream/supervision.md](stream/supervision.md) | `falcon-stream/src/supervisor.rs` |
+| [stream/onvif.md](stream/onvif.md) | `falcon-stream/src/onvif.rs`, `falcon-stream/src/onvif/*.rs` |
 | [cv/pipeline.md](cv/pipeline.md) | `falcon-cv/src/scheduler.rs`, `falcon-cv/src/decoder.rs`, `falcon-cv/src/deferred.rs`, `falcon-cv/src/error.rs` |
 | [cv/detection.md](cv/detection.md) | `falcon-cv/src/detector.rs`, `falcon-cv/src/ort_yolo.rs`, `falcon-cv/src/coco.rs`, `falcon-cv/src/image_ops.rs` |
 | [cv/face.md](cv/face.md) | `falcon-cv/src/face.rs`, `falcon-cv/src/ort_arcface.rs`, `falcon-cv/src/matcher.rs` |

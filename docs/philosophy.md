@@ -61,8 +61,10 @@ bounded amount of plain code. Existing case law: the fMP4 muxer is
 hand-written box arithmetic instead of an ffmpeg subprocess
 ([stream/recording](stream/recording.md) D3); the humantime subset is ~70
 lines instead of the `humantime_serde` crate ([configuration](configuration.md)
-D3); the ONVIF client will be a minimal hand-rolled SOAP client instead of
-a codegen stack ([#1](https://github.com/justin13888/Falcon/issues/1)).
+D3); the ONVIF client is a minimal hand-rolled SOAP client — string-template
+envelopes, quick-xml parsing — instead of a WSDL codegen stack
+([stream/onvif](stream/onvif.md) D1,
+[#1](https://github.com/justin13888/Falcon/issues/1)).
 Corollaries: `unsafe_code = "forbid"` workspace-wide (a dependency that
 demands unsafe glue is suspect), and no dependency is added for a single
 call site that std can serve.

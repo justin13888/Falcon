@@ -77,6 +77,17 @@ h264-reader = "0.7"
 # royalty coverage does not attach (cv/pipeline.md D4).
 openh264 = { version = "0.9.7", default-features = false, features = ["source"] }
 
+# ONVIF SOAP client (stream/onvif.md). All three were already in the
+# dependency graph transitively; promoting them to direct deps adds zero new
+# code to the tree (philosophy.md T2). quick-xml parses SOAP responses (XML
+# is a hard domain: entities, CDATA, namespaces), sha1 is mandated by the
+# WS-UsernameToken PasswordDigest construction (legacy-interop only, not
+# security-critical hashing), and reqwest is the HTTP client three crates
+# already use (rustls-tls so https device services work; no new TLS stack).
+quick-xml = "0.37"
+sha1 = "0.10"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+
 # Crypto / encoding
 chacha20poly1305 = { version = "0.10", features = ["stream", "alloc"] }
 hkdf = "0.12"

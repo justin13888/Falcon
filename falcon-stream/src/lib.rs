@@ -9,6 +9,7 @@ pub mod ingest;
 pub mod keyframe;
 pub mod motion;
 pub mod muxer;
+pub mod onvif;
 pub mod orphan;
 pub mod pipeline;
 pub mod recorder;
@@ -28,6 +29,7 @@ pub use muxer::{
     ConcatSegmentMuxer, Mp4SegmentMuxer, SegmentMuxer, StreamCodecInfo, avc_codec_string,
     codec_info_from_init, codec_info_from_params,
 };
+pub use onvif::{OnvifClient, OnvifError};
 pub use orphan::{OrphanConfig, OrphanSweeper};
 pub use pipeline::tee_keyframes;
 pub use recorder::{Recorder, RecorderConfig};

@@ -3,7 +3,7 @@
 This inventory separates what Falcon does today from documented targets and
 known gaps. That distinction matters because the design documents describe the
 target system, while source code determines whether a feature is operational.
-The review covers the repository as of 2026-07-19.
+The review covers the repository as of 2026-08-15.
 
 ## Status key
 
@@ -90,8 +90,8 @@ The review covers the repository as of 2026-07-19.
 | Development no-auth mode | **Implemented with guard** | Synthetic admin is available only in builds compiled with `dev-noauth`; release-safety validation prevents accidental ordinary use. |
 | MQTT publishing and Home Assistant discovery | **Implemented, opt-in** | Optional `[mqtt]` section drives a supervised publisher (QoS 1, LWT availability, in-task reconnect) for detections, face matches, camera state, and system health, with retained Home Assistant discovery for motion/person binary sensors and camera-state sensors (`falcon-server/src/mqtt.rs`; [MQTT design](server/mqtt.md)). |
 | Notification delivery (email, push, webhooks) | **Not implemented by design** | A pinned architectural boundary, not a shortfall: Falcon emits events (GraphQL subscriptions, MQTT) and Home Assistant or another automation consumer owns delivery ([MQTT design](server/mqtt.md), [philosophy T1](philosophy.md)). The honest tradeoff: a user with no Home Assistant gets less out of Falcon than a Frigate user does, and that is an accepted cost of not rebuilding a notification stack inside an NVR. |
-| REST control API, ONVIF | **Not implemented** | Beyond GraphQL/HLS/health/metrics/MQTT there is no ONVIF discovery, ONVIF PTZ backend, or general REST management surface. |
-| PTZ control | **Planned** | A GraphQL mutation surface for pan/tilt/zoom is designed; it is pending an ONVIF backend to drive ([schema](api/graphql.md), [operations/camera-compatibility](operations/camera-compatibility.md)). |
+| REST control API, ONVIF | **Partial** | An ONVIF Profile S client library now exists — WS-Discovery, `GetProfiles`/`GetStreamUri`, `GetDeviceInformation`, and the PTZ service calls ([stream/onvif](stream/onvif.md)) — but no runtime surface consumes it yet, and there is no general REST management surface beyond GraphQL/HLS/health/metrics/MQTT. |
+| PTZ control | **Planned** | A GraphQL mutation surface for pan/tilt/zoom is designed and the ONVIF PTZ backend calls exist ([stream/onvif](stream/onvif.md)); the mutations and UI controls that drive them are pending ([schema](api/graphql.md), [operations/camera-compatibility](operations/camera-compatibility.md)). |
 | Trusted-proxy client IP | **Planned** | `X-Forwarded-For` resolution against `server.trusted_proxies` (default empty, so the header is never honored), feeding auth-failure logs and admin-mutation audit entries ([api/http](api/http.md) D7, [configuration](configuration.md)). No `X-Forwarded-*` header is read today. |
 | Auth-failure logging and metrics | **Planned** | Structured logging of credential rejections with client IP plus a `falcon_auth_failures_total` counter ([api/auth](api/auth.md), [core/observability](core/observability.md) V4). |
 | First-party web NVR frontend | **Planned** | A Vite + Svelte + TypeScript application embedded in the binary: live grid, playback timeline with export, camera administration, face management, zone editor, PTZ controls, and browser PKCE login (`auth.browser_client_id`) replacing paste-the-token ([ops UI](server/ops-ui.md)). **Native mobile and desktop apps remain out of scope**, and GraphQL remains the only API. |
@@ -144,7 +144,7 @@ path today:
 5. Five-point landmark face alignment.
 6. The first-party web NVR frontend, including browser PKCE login.
 7. Historical playback: VOD HLS playlists and `playbackTimeline`.
-8. PTZ mutations, pending an ONVIF backend.
+8. PTZ mutations, wiring the now-present ONVIF client to GraphQL.
 9. Runtime camera lifecycle management.
 10. Trusted-proxy client IP resolution, auth-failure logging and metrics.
 11. Container healthcheck and a CUDA image variant.

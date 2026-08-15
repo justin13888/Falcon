@@ -63,6 +63,7 @@ Note `tracing` is compiled with `release_max_level_debug`
 | HTTP/API | `axum 0.8`, `tower-http 0.6` (cors/timeout/trace/compression/fs), `async-graphql 7`, `jsonwebtoken 9`, `openidconnect 4` |
 | Persistence | `sqlx 0.8` (runtime-tokio, sqlite), `opendal 0.50` (s3/fs/memory) |
 | ML/video | `ort 2.0.0-rc.10` (load-dynamic, ndarray), `retina 0.4`, `h264-reader 0.7`, `image 0.25` |
+| ONVIF | `quick-xml 0.37`, `sha1 0.10` (WS-UsernameToken only), `reqwest 0.12` (no default features, rustls-tls) — all previously in the graph transitively ([../stream/onvif.md](../stream/onvif.md) D1) |
 | Crypto | `chacha20poly1305 0.10`, `hkdf 0.12`, `sha2 0.10`, `zeroize 1` |
 | Config/CLI | `figment 0.10`, `validator 0.18`, `clap 4` |
 | Observability | `tracing-opentelemetry 0.27`, `opentelemetry* 0.26`, `metrics-exporter-prometheus 0.16` |
