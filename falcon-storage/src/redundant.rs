@@ -336,7 +336,7 @@ impl RedundantStorage {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::panic)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -604,6 +604,214 @@ mod tests {
             elapsed < Duration::from_millis(350),
             "replica fan-out took {elapsed:?}; expected ~max (200ms) not ~sum (400ms) — looks sequential"
         );
+    }
+
+    /// A test backend delegating to memory storage, with per-operation
+    /// failure injection for the delete/head contract tests.
+    struct FailingBackend {
+        name: &'static str,
+        fail_delete: bool,
+        fail_head: bool,
+        inner: OpendalStorage,
+    }
+    impl FailingBackend {
+        fn new(name: &'static str, fail_delete: bool, fail_head: bool) -> Self {
+            Self {
+                name,
+                fail_delete,
+                fail_head,
+                inner: OpendalStorage::memory().unwrap(),
+            }
+        }
+        fn err(&self) -> StorageError {
+            StorageError::Backend {
+                backend: self.name.to_string(),
+                source: crate::error::BackendError::KeyVault("simulated".into()),
+            }
+        }
+    }
+    #[async_trait]
+    impl Storage for FailingBackend {
+        fn name(&self) -> &str {
+            self.name
+        }
+        async fn put(
+            &self,
+            key: &StorageKey,
+            body: Bytes,
+            content_type: ContentType,
+        ) -> Result<(), StorageError> {
+            self.inner.put(key, body, content_type).await
+        }
+        async fn get(&self, key: &StorageKey) -> Result<Bytes, StorageError> {
+            self.inner.get(key).await
+        }
+        async fn delete(&self, key: &StorageKey) -> Result<(), StorageError> {
+            if self.fail_delete {
+                return Err(self.err());
+            }
+            self.inner.delete(key).await
+        }
+        async fn head(&self, key: &StorageKey) -> Result<Option<ObjectMetadata>, StorageError> {
+            if self.fail_head {
+                return Err(self.err());
+            }
+            self.inner.head(key).await
+        }
+        async fn list(
+            &self,
+            prefix: String,
+            after: Option<String>,
+            limit: usize,
+        ) -> Result<Vec<ObjectMetadata>, StorageError> {
+            self.inner.list(prefix, after, limit).await
+        }
+    }
+
+    async fn put_direct(storage: &Arc<dyn Storage>, key: &StorageKey) {
+        storage
+            .put(key, Bytes::from_static(b"v"), ContentType::octet_stream())
+            .await
+            .unwrap();
+    }
+
+    /// try_put's budget pre-check: with a zero budget the backend is never
+    /// invoked and the error is `BudgetExhausted` (redundancy.md, `put` step 1).
+    #[tokio::test]
+    async fn zero_budget_is_budget_exhausted_without_invoking_backends() {
+        let primary = Arc::new(FlakyBackend::new("p", 0));
+        let fallback = Arc::new(FlakyBackend::new("fb", 0));
+        let r = RedundantStorage::new(
+            primary.clone(),
+            vec![fallback.clone()],
+            vec![],
+            Duration::ZERO,
+        );
+        let key = StorageKey::new("a.bin").unwrap();
+        let err = r
+            .put(&key, Bytes::from_static(b"x"), ContentType::octet_stream())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, StorageError::BudgetExhausted { .. }),
+            "got {err:?}"
+        );
+        assert_eq!(primary.attempts.load(Ordering::SeqCst), 0);
+        assert_eq!(fallback.attempts.load(Ordering::SeqCst), 0);
+    }
+
+    /// `delete` removes the object from the primary AND every fallback AND
+    /// every replica, so a later `get` fallback can't resurrect it.
+    #[tokio::test]
+    async fn delete_removes_from_primary_fallbacks_and_replicas() {
+        let primary: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
+        let fallback: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
+        let replica: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
+        let key = StorageKey::new("a.bin").unwrap();
+        for s in [&primary, &fallback, &replica] {
+            put_direct(s, &key).await;
+        }
+        let r = RedundantStorage::new(
+            primary.clone(),
+            vec![fallback.clone()],
+            vec![replica.clone()],
+            Duration::from_secs(5),
+        );
+        r.delete(&key).await.unwrap();
+        for s in [&primary, &fallback, &replica] {
+            assert!(s.head(&key).await.unwrap().is_none());
+        }
+    }
+
+    /// Only a PRIMARY delete failure propagates; secondary failures are
+    /// swallowed (redundancy.md D4) — and the secondaries are still attempted
+    /// even when the primary fails.
+    #[tokio::test]
+    async fn delete_propagates_only_primary_failure() {
+        let key = StorageKey::new("a.bin").unwrap();
+
+        // Failing primary: the error surfaces, but the fallback copy dies too.
+        let primary: Arc<dyn Storage> = Arc::new(FailingBackend::new("p", true, false));
+        let fallback: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
+        put_direct(&fallback, &key).await;
+        let r = RedundantStorage::new(
+            primary,
+            vec![fallback.clone()],
+            vec![],
+            Duration::from_secs(5),
+        );
+        let err = r.delete(&key).await.unwrap_err();
+        assert!(matches!(err, StorageError::Backend { .. }), "got {err:?}");
+        assert!(
+            fallback.head(&key).await.unwrap().is_none(),
+            "secondary delete must still run when the primary fails"
+        );
+
+        // Failing secondary: swallowed, primary deletion wins.
+        let primary: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
+        put_direct(&primary, &key).await;
+        let fallback: Arc<dyn Storage> = Arc::new(FailingBackend::new("fb", true, false));
+        let r = RedundantStorage::new(
+            primary.clone(),
+            vec![fallback],
+            vec![],
+            Duration::from_secs(5),
+        );
+        r.delete(&key).await.unwrap();
+        assert!(primary.head(&key).await.unwrap().is_none());
+    }
+
+    /// Unlike `get`, `head` propagates backend errors immediately — from the
+    /// primary and from fallbacks alike (redundancy.md read table).
+    #[tokio::test]
+    async fn head_propagates_backend_errors() {
+        let key = StorageKey::new("a.bin").unwrap();
+
+        let primary: Arc<dyn Storage> = Arc::new(FailingBackend::new("p", false, true));
+        let fallback: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
+        let r = RedundantStorage::new(primary, vec![fallback], vec![], Duration::from_secs(5));
+        let err = r.head(&key).await.unwrap_err();
+        assert!(matches!(err, StorageError::Backend { .. }), "got {err:?}");
+
+        // Primary misses cleanly; the fallback's error still propagates.
+        let primary: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
+        let fallback: Arc<dyn Storage> = Arc::new(FailingBackend::new("fb", false, true));
+        let r = RedundantStorage::new(primary, vec![fallback], vec![], Duration::from_secs(5));
+        let err = r.head(&key).await.unwrap_err();
+        assert!(matches!(err, StorageError::Backend { .. }), "got {err:?}");
+    }
+
+    /// `head` returns `Ok(None)` when primary and fallbacks all miss cleanly,
+    /// and the first `Some` wins.
+    #[tokio::test]
+    async fn head_first_some_wins_and_clean_misses_are_none() {
+        let primary: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
+        let fallback: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
+        let key = StorageKey::new("a.bin").unwrap();
+        let r = RedundantStorage::new(
+            primary,
+            vec![fallback.clone()],
+            vec![],
+            Duration::from_secs(5),
+        );
+        assert!(r.head(&key).await.unwrap().is_none());
+        put_direct(&fallback, &key).await;
+        assert!(r.head(&key).await.unwrap().is_some());
+    }
+
+    /// `list` consults the primary namespace only (redundancy.md D5).
+    #[tokio::test]
+    async fn list_is_primary_only() {
+        let primary: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
+        let fallback: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
+        let replica: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
+        put_direct(&primary, &StorageKey::new("p.bin").unwrap()).await;
+        put_direct(&fallback, &StorageKey::new("f.bin").unwrap()).await;
+        put_direct(&replica, &StorageKey::new("r.bin").unwrap()).await;
+        let r = RedundantStorage::new(primary, vec![fallback], vec![replica], Duration::from_secs(5));
+        let listed = r.list(String::new(), None, 10).await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].key.as_str(), "p.bin");
     }
 
     #[tokio::test]
