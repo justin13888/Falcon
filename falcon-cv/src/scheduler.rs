@@ -1,6 +1,6 @@
 //! Detection scheduler.
 //!
-//! Subscribes to a [`KeyframeNotice`] stream coming from `falcon-stream`'s
+//! Subscribes to a `KeyframeNotice` stream coming from `falcon-stream`'s
 //! `KeyframeBroadcaster`. For each keyframe:
 //!
 //! 1. Decode the NAL into pixels via a [`KeyframeDecoder`].

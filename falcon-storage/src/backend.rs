@@ -332,10 +332,10 @@ impl Storage for OpendalStorage {
         let mut stream = entries;
         while let Some(entry) = stream.try_next().await.map_err(|e| self.map_err(e))? {
             let p = entry.path().to_string();
-            if let Some(after) = after.as_deref() {
-                if p.as_str() <= after {
-                    continue;
-                }
+            if let Some(after) = after.as_deref()
+                && p.as_str() <= after
+            {
+                continue;
             }
             // Skip "directories" -- opendal exposes them as entries ending in '/'.
             if p.ends_with('/') {

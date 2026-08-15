@@ -1,6 +1,6 @@
 # Deployment and build
 
-**Owns:** `deploy/Dockerfile`, `deploy/compose.yaml`, `deploy/dex.yaml`, `deploy/prometheus.yaml`, `deploy/otel-collector.yaml`, root `Cargo.toml` (workspace deps/lints/profiles), `rust-toolchain.toml`, `.cargo/config.toml`, `.github/workflows/ci.yml`
+**Owns:** `deploy/Dockerfile`, `deploy/compose.yaml`, `deploy/dex.yaml`, `deploy/prometheus.yaml`, `deploy/otel-collector.yaml`, root `Cargo.toml` (workspace deps/lints/profiles), `rust-toolchain.toml`, `.cargo/config.toml`, `.github/workflows/ci.yml`, `mise.toml`
 **Related:** [configuration](../configuration.md), [server/runtime](../server/runtime.md), [core/observability](../core/observability.md), [api/auth](../api/auth.md), [api/http](../api/http.md)
 
 ## Purpose
@@ -27,6 +27,18 @@ compiles the workspace — bump all three pins together (D3).
 `.cargo/config.toml` sets `net.git-fetch-with-cli = true`
 (`.cargo/config.toml:1`) so cargo uses the system git (credentials,
 proxies) for fetches.
+
+### Task interface (`mise.toml`)
+
+`mise.toml` at the root defines the developer task interface referenced by
+CLAUDE.md — `test` (nextest, one process per test), `format[:check]`,
+`lint` (clippy, mirroring CI's no-`-D warnings` stance), `coverage`
+(cargo-llvm-cov), `features:check` (cargo-hack powerset), `docs:check`
+(rustdoc with `-D warnings`), and the aggregate `check`. Its `[tools]`
+section pins the auxiliary cargo tooling (cargo-nextest, cargo-llvm-cov,
+cargo-hack); the compiler itself stays pinned by `rust-toolchain.toml`.
+CI intentionally runs the raw cargo commands rather than mise so the
+workflow has no extra bootstrap dependency.
 
 ### Workspace lints (`Cargo.toml:114-137`)
 

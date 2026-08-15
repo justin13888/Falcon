@@ -719,7 +719,7 @@ mod humantime_serde_compat {
 
     pub(super) fn serialize<S: Serializer>(value: &Duration, ser: S) -> Result<S::Ok, S::Error> {
         let ms = value.as_millis();
-        if ms % 1_000 == 0 {
+        if ms.is_multiple_of(1_000) {
             format!("{}s", ms / 1_000).serialize(ser)
         } else {
             format!("{ms}ms").serialize(ser)

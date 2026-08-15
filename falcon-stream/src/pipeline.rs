@@ -1,5 +1,6 @@
-//! Stream pipeline: connects a [`CameraIngest`] to the [`Recorder`] and
-//! the [`KeyframeBroadcaster`] in one place.
+//! Stream pipeline: connects a [`CameraIngest`](crate::ingest::CameraIngest)
+//! to the [`Recorder`](crate::recorder::Recorder) and the
+//! [`KeyframeBroadcaster`] in one place.
 //!
 //! In practice the supervisor opens the ingest and hands the stream to the
 //! recorder; this module exists for the tee-to-broadcaster path that the

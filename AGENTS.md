@@ -24,7 +24,7 @@ Use mise as the task interface:
 ```bash
 mise run test          # correctness
 mise run format:check  # formatting
-mise run lint          # Clippy with warnings denied
+mise run lint          # Clippy (hygiene lints stay at warn; correctness lints deny)
 mise run coverage      # LLVM coverage
 mise run features:check # every reachable feature combination
 mise run docs:check    # rustdoc with warnings denied

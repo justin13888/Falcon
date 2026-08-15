@@ -209,7 +209,7 @@ pub fn encode_embedding(embedding: &[f32]) -> Vec<u8> {
 /// Decode an f32 embedding from little-endian BLOB bytes. Rejects inputs
 /// that aren't a multiple of 4 bytes.
 pub fn decode_embedding(bytes: &[u8]) -> Result<Vec<f32>, &'static str> {
-    if bytes.len() % 4 != 0 {
+    if !bytes.len().is_multiple_of(4) {
         return Err("embedding blob must be a multiple of 4 bytes");
     }
     let mut out = Vec::with_capacity(bytes.len() / 4);

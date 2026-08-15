@@ -37,13 +37,13 @@ impl DbError {
     /// Classify a generic `sqlx::Error` into `Conflict` if it's a unique
     /// constraint violation, or pass through.
     pub fn from_sqlx(entity: &'static str, key: impl Into<String>, err: sqlx::Error) -> Self {
-        if let sqlx::Error::Database(ref db) = err {
-            if db.is_unique_violation() {
-                return Self::Conflict {
-                    entity,
-                    key: key.into(),
-                };
-            }
+        if let sqlx::Error::Database(ref db) = err
+            && db.is_unique_violation()
+        {
+            return Self::Conflict {
+                entity,
+                key: key.into(),
+            };
         }
         Self::Sqlx(err)
     }
