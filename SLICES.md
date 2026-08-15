@@ -550,7 +550,7 @@ depends on parts of it but the two can overlap.
 - **Verify:** `cargo test` — motion inside a zone triggers, identical motion outside it does not; per-zone sensitivities apply independently; degenerate and out-of-range polygons are rejected at load with a clear message.
 
 ### S66: Audio model licensing review (blocking gate)
-- [ ] **Docs:** cv/audio.md V9
+- [x] **Docs:** cv/audio.md V9
 - **Files:** `docs/cv/audio.md`, `docs/operations/deployment.md`
 - **Change:** Verify that the chosen audio classification model and its training-data provenance are redistributable under AGPL-3.0 before any model-shipping or download path is built. This is a **gate, not a task** — S68 must not ship ahead of it. Record the outcome in the doc; if the default model does not clear, choose one that does.
 - **Depends on:** —
