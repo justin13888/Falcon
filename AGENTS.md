@@ -1,0 +1,35 @@
+# Falcon
+
+Falcon is a modern, open surveillance service. It ingests surveillance streams over RTSP and robustly encrypts, stores, streams with native integrations.
+
+## Development Guidelines
+
+- Pushing code: Atomic, semantic commits are strictly required. All PRs are *usually* merged rather than being squashed/rebased.
+- New features: Code implementation must be code-complete. Feature flag(s) must be modified when justified. When feasible, new features must be additive. Requirements are often missing context about the repository so all features must identify and finalize all technical ambiguity. Assert all decisions and standards-compliant behavior via the most appropriate testing method (e.g. property tests). When appropriate, each new group of feature should be demonstrated in some minimal example(s) in the appropriate crate's examples directory.
+- Bug fixes: Correctness is strict. The offending code must be testable so refactor adjacent code to expose the internals for unit testing if required. Push strictly in order: red tests targetting failure case and asserting the correct invariants; implementation that addresses the red case with evidence the tests turned green.
+- Framework documentation is intentionally curated and minimal. The API should be mostly self-documenting so documentation serve to fill in the gaps such as design decisions and highlighting the important concepts and design patterns for beginners.
+- Tests: hermetic by construction. Nextest isolates each test in its own process, so never rely on shared state or test ordering, and never mask a flake with retries.
+- Documentation: All documentation must be placed in `docs/` which intentionally tersely formatted in Markdown. It complements and provides high-level context complementing the API docs published with code.
+
+## Workspace
+
+- The root is a Cargo and mise monorepo.
+- Declare shared dependency versions under `[workspace.dependencies]`. Add a dependency to a member crate with `workspace = true` only when the crate consumes it.
+- A module becomes a directory once it holds two independently-changing concerns or exceeds ~400 lines excluding tests; tests move to a sibling `tests.rs`.
+
+## Tooling
+
+Use mise as the task interface:
+
+```bash
+mise run test          # correctness
+mise run format:check  # formatting
+mise run lint          # Clippy with warnings denied
+mise run coverage      # LLVM coverage
+mise run features:check # every reachable feature combination
+mise run docs:check    # rustdoc with warnings denied
+```
+
+Run `mise run check` before handing off changes.
+
+Commits must follow Conventional Commits (i.e. semantic commits). Convco enforces this through git hooks and CI; merge commits are exempt.
