@@ -469,6 +469,7 @@ Catalogued in [../core/observability.md](../core/observability.md).
 - **V5** — Time-range VOD playlists do not exist. There is no
   `vod.m3u8` route, no `EXT-X-PLAYLIST-TYPE`/`EXT-X-ENDLIST` emission, no
   time-range `SegmentRepo` query, and no `VOD_MAX_SPAN` constant. The
-  segment handler also has no `?rec=` parameter, so segments are
-  addressable only by sequence through the live window and its capped
-  fallback; historical seeks beyond 1024 segments 404 (D3).
+  segment handler's `?rec=` parameter exists (D8) but resolves only
+  through the live window and its capped fallback — the VOD-specific
+  direct `(recording, sequence)` `SegmentRepo` query is not implemented,
+  so historical seeks beyond 1024 segments 404 (D3).

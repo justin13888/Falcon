@@ -10,7 +10,10 @@
 //! - `GET /streams/{camera_id}/playlist.m3u8` — media playlist (live window)
 //! - `GET /streams/{camera_id}/init.m4s[?rec=<recording_id>]` — fMP4
 //!   initialization segment (current recording, or the given one)
-//! - `GET /streams/{camera_id}/segments/{seq}.m4s` — individual segments
+//! - `GET /streams/{camera_id}/segments/{seq}.m4s?rec=<recording_id>` —
+//!   individual segments; sequences restart at 0 per recording, so the
+//!   `rec` parameter is required and only the exact `(recording, sequence)`
+//!   pair resolves (stream/hls.md D8)
 //!
 //! Low-latency HLS partial segments are NOT implemented yet (tracked as
 //! issue #2 — see stream/hls.md D1); the playlist `EXT-X-VERSION` is 6 and
@@ -67,6 +70,12 @@ struct WindowState {
     /// Reset to 0 on bootstrap; incremented in `ingest_event` when a switch
     /// boundary is truncated away.
     discontinuity_sequence: u64,
+    /// RFC 8216 `EXT-X-MEDIA-SEQUENCE`: the number of entries evicted from
+    /// the front of the live window since this window state was created.
+    /// Seeded at 0 on bootstrap and only ever incremented, so the tag never
+    /// decreases across reloads (§6.2.2) — per-recording segment sequences
+    /// restart at 0 and cannot serve this role (stream/hls.md D8).
+    media_sequence_base: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -111,6 +120,7 @@ impl HlsAssembler {
                 current_recording_id: None,
                 entries: Vec::new(),
                 discontinuity_sequence: 0,
+                media_sequence_base: 0,
             })),
         }
     }
@@ -149,12 +159,14 @@ impl HlsAssembler {
         #[allow(clippy::cast_precision_loss)]
         metrics::gauge!("falcon_hls_window_segments", "camera" => self.camera_id.to_string())
             .set(entries.len() as f64);
-        // Bootstrap starts the discontinuity sequence at 0: any recording
-        // boundaries currently in the window have not yet slid out.
+        // Bootstrap seeds both counters at 0: any recording boundaries
+        // currently in the window have not yet slid out, and nothing has been
+        // evicted from this (fresh) window state yet.
         self.state.store(Arc::new(WindowState {
             current_recording_id,
             entries,
             discontinuity_sequence: 0,
+            media_sequence_base: 0,
         }));
         Ok(())
     }
@@ -166,6 +178,7 @@ impl HlsAssembler {
         }
         let old = self.state.load();
         let mut discontinuity_sequence = old.discontinuity_sequence;
+        let mut media_sequence_base = old.media_sequence_base;
         let mut new_entries = old.entries.clone();
         new_entries.push(WindowEntry {
             recording_id: event.recording_id,
@@ -180,9 +193,11 @@ impl HlsAssembler {
         new_entries.sort_by_key(|e| (e.recording_id, e.sequence));
         // Keep the last `window_size`. Every recording-switch boundary that
         // slides out of the front bumps EXT-X-DISCONTINUITY-SEQUENCE (RFC 8216).
+        // Every evicted entry bumps EXT-X-MEDIA-SEQUENCE's monotonic base.
         let len = new_entries.len();
         if len > self.window_size {
             let drop_count = len - self.window_size;
+            media_sequence_base += drop_count as u64;
             for pair in new_entries.windows(2).take(drop_count) {
                 if let [dropped, next] = pair {
                     if dropped.recording_id != next.recording_id {
@@ -199,6 +214,7 @@ impl HlsAssembler {
             current_recording_id: Some(event.recording_id),
             entries: new_entries,
             discontinuity_sequence,
+            media_sequence_base,
         }));
     }
 
@@ -244,9 +260,12 @@ impl HlsAssembler {
             "#EXT-X-TARGETDURATION:{}\n",
             self.target_duration_seconds.max(1)
         ));
+        // Monotonic per-camera counter (RFC 8216 §6.2.2): the count of
+        // entries evicted from the window, never a per-recording sequence
+        // (those restart at 0 on a recording switch and would decrease).
         out.push_str(&format!(
             "#EXT-X-MEDIA-SEQUENCE:{}\n",
-            snapshot.entries.first().map(|e| e.sequence).unwrap_or(0)
+            snapshot.media_sequence_base
         ));
         out.push_str(&format!(
             "#EXT-X-DISCONTINUITY-SEQUENCE:{}\n",
@@ -279,27 +298,38 @@ impl HlsAssembler {
                 prev_recording = Some(entry.recording_id);
             }
             out.push_str(&format!("#EXTINF:{:.3},\n", entry.duration_seconds));
-            out.push_str(&format!("segments/{}.m4s\n", entry.sequence));
+            // Sequences restart at 0 per recording, so the URI must carry the
+            // recording to be unambiguous across a switch (stream/hls.md D8).
+            out.push_str(&format!(
+                "segments/{}.m4s?rec={}\n",
+                entry.sequence, entry.recording_id
+            ));
         }
         out
     }
 
-    /// Fetch the bytes for the segment with the given sequence from storage.
-    pub async fn segment_bytes(&self, sequence: u64) -> Result<Option<Bytes>, StreamError> {
+    /// Fetch the bytes for the segment identified by the exact
+    /// `(recording_id, sequence)` pair (stream/hls.md D8 — per-recording
+    /// sequences restart at 0, so a bare sequence does not name a segment).
+    pub async fn segment_bytes(
+        &self,
+        recording_id: RecordingId,
+        sequence: u64,
+    ) -> Result<Option<Bytes>, StreamError> {
         let storage_key = {
             let snapshot = self.state.load();
             snapshot
                 .entries
                 .iter()
-                .find(|e| e.sequence == sequence)
+                .find(|e| e.recording_id == recording_id && e.sequence == sequence)
                 .map(|e| e.storage_key.clone())
         };
         // If the segment isn't in the live window, fall back to a DB lookup
-        // by camera_id + sequence (this lets viewers seek a few seconds
-        // behind without us holding everything in memory).
+        // by the same (recording, sequence) pair (this lets viewers seek a
+        // few seconds behind without us holding everything in memory).
         let key_str = match storage_key {
             Some(k) => k,
-            None => match self.find_in_db(sequence).await? {
+            None => match self.find_in_db(recording_id, sequence).await? {
                 Some(k) => k,
                 None => return Ok(None),
             },
@@ -312,14 +342,18 @@ impl HlsAssembler {
         }
     }
 
-    async fn find_in_db(&self, sequence: u64) -> Result<Option<String>, StreamError> {
+    async fn find_in_db(
+        &self,
+        recording_id: RecordingId,
+        sequence: u64,
+    ) -> Result<Option<String>, StreamError> {
         let recent = self
             .segments_repo
             .list_recent_for_camera(self.camera_id, 1024)
             .await?;
         Ok(recent
             .into_iter()
-            .find(|s| s.sequence == sequence)
+            .find(|s| s.recording_id == recording_id && s.sequence == sequence)
             .map(|s| s.storage_key))
     }
 
@@ -344,25 +378,27 @@ impl HlsAssembler {
             None => return Ok(None),
         }
 
-        // Fallback for legacy rows: derive from a window entry of this
+        // Fallback for legacy rows: derive from a window entry of THIS
         // recording (the oldest entry when the id is the current recording).
+        // No entry of the requested recording — or an entry whose key lacks
+        // the "/seg-" shape — is a 404, never another recording's init:
+        // serving a different recording's decoder configuration with a 200
+        // would have players decode against the wrong parameter sets
+        // (stream/hls.md init resolution).
         let entry_key = {
             let state = self.state.load();
             state
                 .entries
                 .iter()
                 .find(|e| e.recording_id == rid)
-                .or_else(|| state.entries.first())
                 .map(|e| e.storage_key.clone())
         };
         // Storage key prefix: cameras/<camera_id>/segments/recording-<rid>/seg-...
         // The recorder writes init.m4s under .../recording-<rid>/init.m4s.
-        let prefix = entry_key
+        Ok(entry_key
             .as_deref()
             .and_then(|key| key.rsplit_once("/seg-"))
-            .map(|(p, _)| p.to_string())
-            .unwrap_or_else(|| format!("cameras/{}/segments/recording-{rid}", self.camera_id));
-        Ok(Some(format!("{prefix}/init.m4s")))
+            .map(|(prefix, _)| format!("{prefix}/init.m4s")))
     }
 
     /// Init bytes for the current (newest) recording — served for the plain
@@ -521,18 +557,35 @@ async fn init_handler(
     }
 }
 
+/// Query for `GET /streams/{camera_id}/segments/{filename}`. `rec` names the
+/// recording the sequence belongs to and is **required**: per-recording
+/// sequences restart at 0, so only the exact `(recording, sequence)` pair
+/// identifies a segment (stream/hls.md D8). Playlists are server-generated
+/// and always emit it; a bare-sequence request is a 404.
+#[derive(Debug, Default, serde::Deserialize)]
+struct SegmentQuery {
+    rec: Option<String>,
+}
+
 #[instrument(skip(registry))]
 async fn segment_handler(
     State(registry): State<HlsRegistry>,
     Path((camera_id, filename)): Path<(CameraId, String)>,
+    Query(query): Query<SegmentQuery>,
 ) -> Result<Response, StatusCode> {
     // Expected shape: "<sequence>.m4s".
     let sequence: u64 = filename
         .strip_suffix(".m4s")
         .and_then(|s| s.parse().ok())
         .ok_or(StatusCode::NOT_FOUND)?;
+    // Missing or unparseable `rec` → 404 (no bare-sequence resolution, D8).
+    let recording_id = query
+        .rec
+        .as_deref()
+        .and_then(|rec| rec.parse::<RecordingId>().ok())
+        .ok_or(StatusCode::NOT_FOUND)?;
     let assembler = registry.get(camera_id).ok_or(StatusCode::NOT_FOUND)?;
-    match assembler.segment_bytes(sequence).await {
+    match assembler.segment_bytes(recording_id, sequence).await {
         Ok(Some(bytes)) => Ok((
             StatusCode::OK,
             [
@@ -589,7 +642,7 @@ mod tests {
         }
     }
 
-    async fn setup() -> (CameraId, Arc<HlsAssembler>, Arc<dyn Storage>) {
+    async fn setup() -> (CameraId, RecordingId, Arc<HlsAssembler>, Arc<dyn Storage>) {
         let pool = Pool::connect_in_memory_for_tests().await.unwrap();
         let cams = SqlxCameraRepo::new(pool.clone());
         let camera_id = CameraId::new();
@@ -640,12 +693,12 @@ mod tests {
             4,
         ));
         assembler.bootstrap().await.unwrap();
-        (camera_id, assembler, storage)
+        (camera_id, rec.id, assembler, storage)
     }
 
     #[tokio::test]
     async fn bootstrap_loads_recent_segments() {
-        let (_, assembler, _) = setup().await;
+        let (_, _, assembler, _) = setup().await;
         let snap = assembler.snapshot();
         assert_eq!(snap.len(), 3);
         assert_eq!(snap[0].sequence, 0);
@@ -654,19 +707,19 @@ mod tests {
 
     #[tokio::test]
     async fn media_playlist_contains_all_entries() {
-        let (_, assembler, _) = setup().await;
+        let (_, rec_id, assembler, _) = setup().await;
         let playlist = assembler.media_playlist();
         assert!(playlist.contains("#EXTM3U"));
         assert!(playlist.contains("#EXT-X-VERSION:6"));
         assert!(playlist.contains("#EXT-X-MAP:URI=\"init.m4s\""));
-        assert!(playlist.contains("segments/0.m4s"));
-        assert!(playlist.contains("segments/1.m4s"));
-        assert!(playlist.contains("segments/2.m4s"));
+        assert!(playlist.contains(&format!("segments/0.m4s?rec={rec_id}")));
+        assert!(playlist.contains(&format!("segments/1.m4s?rec={rec_id}")));
+        assert!(playlist.contains(&format!("segments/2.m4s?rec={rec_id}")));
     }
 
     #[tokio::test]
     async fn ingest_event_appends_and_truncates_window() {
-        let (camera_id, assembler, _) = setup().await;
+        let (camera_id, _, assembler, _) = setup().await;
         // Simulate a new segment via event ingestion.
         let recording_id = RecordingId::new();
         let storage_key =
@@ -688,14 +741,14 @@ mod tests {
 
     #[tokio::test]
     async fn segment_handler_returns_bytes() {
-        let (camera_id, assembler, _) = setup().await;
+        let (camera_id, rec_id, assembler, _) = setup().await;
         let registry = HlsRegistry::new();
         registry.register(assembler);
         let app = registry.router();
         let resp = app
             .oneshot(
                 Request::builder()
-                    .uri(format!("/streams/{camera_id}/segments/1.m4s"))
+                    .uri(format!("/streams/{camera_id}/segments/1.m4s?rec={rec_id}"))
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -708,7 +761,7 @@ mod tests {
 
     #[tokio::test]
     async fn init_handler_returns_init_segment() {
-        let (camera_id, assembler, _) = setup().await;
+        let (camera_id, _, assembler, _) = setup().await;
         let registry = HlsRegistry::new();
         registry.register(assembler);
         let app = registry.router();
@@ -845,18 +898,26 @@ mod tests {
 
     #[tokio::test]
     async fn segment_not_in_window_falls_back_to_db_lookup() {
-        let (_camera_id, assembler, _) = setup().await;
-        // Bootstrap loaded all 3 segments, so 0 is in the window. Verify
-        // by lookup: bytes match the recorded payload.
-        let bytes = assembler.segment_bytes(0).await.unwrap().unwrap();
+        let (_camera_id, rec_id, assembler, _) = setup().await;
+        // Bootstrap loaded all 3 segments, so (rec, 0) is in the window.
+        // Verify by lookup: bytes match the recorded payload.
+        let bytes = assembler.segment_bytes(rec_id, 0).await.unwrap().unwrap();
         assert_eq!(&bytes[..], b"seg-0");
         // Sequence beyond what's recorded -> None.
-        assert!(assembler.segment_bytes(99).await.unwrap().is_none());
+        assert!(assembler.segment_bytes(rec_id, 99).await.unwrap().is_none());
+        // Right sequence, wrong recording -> None (stream/hls.md D8).
+        assert!(
+            assembler
+                .segment_bytes(RecordingId::new(), 0)
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[tokio::test]
     async fn handlers_set_correct_content_type() {
-        let (camera_id, assembler, _) = setup().await;
+        let (camera_id, _, assembler, _) = setup().await;
         let registry = HlsRegistry::new();
         registry.register(assembler);
         let app = registry.router();
@@ -938,17 +999,23 @@ mod tests {
         // Older recording A is addressed by its explicit init URI, before its
         // first segment.
         assert!(pl.contains(&format!(
-            "#EXT-X-MAP:URI=\"init.m4s?rec={rec_a}\"\n#EXTINF:2.000,\nsegments/0.m4s\n"
+            "#EXT-X-MAP:URI=\"init.m4s?rec={rec_a}\"\n#EXTINF:2.000,\nsegments/0.m4s?rec={rec_a}\n"
         )));
         // The switch: discontinuity, then the CURRENT recording's plain MAP,
         // then B's first segment — exact tag ordering.
-        assert!(pl.contains(
-            "segments/1.m4s\n\
+        assert!(pl.contains(&format!(
+            "segments/1.m4s?rec={rec_a}\n\
              #EXT-X-DISCONTINUITY\n\
              #EXT-X-MAP:URI=\"init.m4s\"\n\
              #EXTINF:2.000,\n\
-             segments/0.m4s\n"
-        ));
+             segments/0.m4s?rec={rec_b}\n"
+        )));
+        // Both recordings carry sequence 0, but their URIs are distinct: the
+        // recording id disambiguates them (stream/hls.md D8) — a bare
+        // `segments/0.m4s` would have appeared twice.
+        assert!(pl.contains(&format!("segments/0.m4s?rec={rec_a}\n")));
+        assert!(pl.contains(&format!("segments/0.m4s?rec={rec_b}\n")));
+        assert!(!pl.contains("segments/0.m4s\n"), "no bare-sequence URIs");
     }
 
     #[tokio::test]
@@ -985,20 +1052,23 @@ mod tests {
     #[tokio::test]
     async fn single_recording_playlist_only_adds_discontinuity_sequence_zero() {
         // setup(): one recording, segments 0..3, target_duration 2, current.
-        let (_, assembler, _) = setup().await;
+        let (_, rec_id, assembler, _) = setup().await;
         let pl = assembler.media_playlist();
         // Byte-for-byte the pre-discontinuity format plus the new
-        // DISCONTINUITY-SEQUENCE:0 line, and a plain (current) MAP.
-        let expected = "#EXTM3U\n\
+        // DISCONTINUITY-SEQUENCE:0 line, the recording-scoped segment URIs
+        // (stream/hls.md D8), and a plain (current) MAP.
+        let expected = format!(
+            "#EXTM3U\n\
              #EXT-X-VERSION:6\n\
              #EXT-X-INDEPENDENT-SEGMENTS\n\
              #EXT-X-TARGETDURATION:2\n\
              #EXT-X-MEDIA-SEQUENCE:0\n\
              #EXT-X-DISCONTINUITY-SEQUENCE:0\n\
              #EXT-X-MAP:URI=\"init.m4s\"\n\
-             #EXTINF:2.000,\nsegments/0.m4s\n\
-             #EXTINF:2.000,\nsegments/1.m4s\n\
-             #EXTINF:2.000,\nsegments/2.m4s\n";
+             #EXTINF:2.000,\nsegments/0.m4s?rec={rec_id}\n\
+             #EXTINF:2.000,\nsegments/1.m4s?rec={rec_id}\n\
+             #EXTINF:2.000,\nsegments/2.m4s?rec={rec_id}\n"
+        );
         assert_eq!(pl, expected);
     }
 
@@ -1160,8 +1230,211 @@ mod tests {
         let pl = assembler.media_playlist();
         assert_eq!(pl.matches("#EXT-X-DISCONTINUITY\n").count(), 1);
         assert!(pl.contains(&format!("#EXT-X-MAP:URI=\"init.m4s?rec={}\"\n", rec_a.id)));
-        assert!(pl.contains(
-            "#EXT-X-DISCONTINUITY\n#EXT-X-MAP:URI=\"init.m4s\"\n#EXTINF:2.000,\nsegments/0.m4s\n"
+        assert!(pl.contains(&format!(
+            "#EXT-X-DISCONTINUITY\n#EXT-X-MAP:URI=\"init.m4s\"\n#EXTINF:2.000,\nsegments/0.m4s?rec={}\n",
+            rec_b.id
+        )));
+    }
+
+    /// stream/hls.md D8: `EXT-X-MEDIA-SEQUENCE` is the monotonic count of
+    /// entries evicted from the window. The per-recording sequence of the
+    /// first entry — the previous design — DECREASED when the window slid
+    /// over a recording boundary (sequences restart at 0 per recording),
+    /// violating RFC 8216 §6.2.2.
+    #[tokio::test]
+    async fn media_sequence_never_decreases_as_window_slides_over_boundary() {
+        let (camera_id, asm) = bare_assembler(4).await;
+        let rec_a = RecordingId::from_uuid(uuid::Uuid::from_u128(1));
+        let rec_b = RecordingId::from_uuid(uuid::Uuid::from_u128(2));
+
+        fn media_sequence(pl: &str) -> u64 {
+            pl.lines()
+                .find_map(|l| l.strip_prefix("#EXT-X-MEDIA-SEQUENCE:"))
+                .and_then(|v| v.parse().ok())
+                .unwrap()
+        }
+
+        // Fill the window across the switch: [A0, A1, B0, B1].
+        ingest_seg(&asm, camera_id, rec_a, 0);
+        ingest_seg(&asm, camera_id, rec_a, 1);
+        ingest_seg(&asm, camera_id, rec_b, 0);
+        ingest_seg(&asm, camera_id, rec_b, 1);
+        let mut last = media_sequence(&asm.media_playlist());
+        assert_eq!(last, 0, "nothing evicted yet");
+
+        // Slide the window one entry at a time across the A→B boundary; the
+        // media sequence must increment by exactly 1 per eviction and never
+        // decrease (it previously dropped to 0 when B0 reached the front).
+        for seq in 2..6u64 {
+            ingest_seg(&asm, camera_id, rec_b, seq);
+            let ms = media_sequence(&asm.media_playlist());
+            assert_eq!(ms, last + 1, "one eviction per ingest at capacity");
+            last = ms;
+        }
+        assert_eq!(last, 4);
+    }
+
+    /// stream/hls.md D8: with two recordings in the window both carrying a
+    /// sequence-0 segment, the handler must resolve the exact
+    /// `(recording, sequence)` pair — and a bare-sequence request (no `rec`)
+    /// is a 404, not an ambiguous lookup.
+    #[tokio::test]
+    async fn segment_handler_resolves_exact_recording_and_404s_bare_requests() {
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let cams = SqlxCameraRepo::new(pool.clone());
+        let camera_id = CameraId::new();
+        insert_camera(&cams, camera_id).await;
+        let recordings: Arc<dyn RecordingRepo> = Arc::new(SqlxRecordingRepo::new(pool.clone()));
+        let segments: Arc<dyn SegmentRepo> = Arc::new(SqlxSegmentRepo::new(pool.clone()));
+        let storage: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
+
+        // Two recordings, each with a sequence-0 segment of distinct bytes.
+        let rec_a = recordings.start(camera_id, Utc::now()).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        let rec_b = recordings.start(camera_id, Utc::now()).await.unwrap();
+        assert!(rec_b.id > rec_a.id);
+        for (rec_id, body) in [(rec_a.id, "a-seg-0"), (rec_b.id, "b-seg-0")] {
+            let key = format!("cameras/{camera_id}/segments/recording-{rec_id}/seg-00000000.m4s");
+            storage
+                .put(
+                    &StorageKey::new(key.clone()).unwrap(),
+                    Bytes::from(body.as_bytes().to_vec()),
+                    ContentType::new("video/iso.segment"),
+                )
+                .await
+                .unwrap();
+            segments
+                .insert(&make_segment(camera_id, rec_id, 0, key))
+                .await
+                .unwrap();
+        }
+
+        let assembler = Arc::new(HlsAssembler::new(
+            camera_id, storage, segments, recordings, 2, 12,
         ));
+        assembler.bootstrap().await.unwrap();
+
+        // Direct resolution: each recording's sequence 0 yields its own bytes
+        // (the old bare-sequence window scan returned the OLDEST match for
+        // both, making rec_b's segment unreachable).
+        let a = assembler.segment_bytes(rec_a.id, 0).await.unwrap().unwrap();
+        assert_eq!(&a[..], b"a-seg-0");
+        let b = assembler.segment_bytes(rec_b.id, 0).await.unwrap().unwrap();
+        assert_eq!(&b[..], b"b-seg-0");
+
+        let registry = HlsRegistry::new();
+        registry.register(assembler);
+        let app = registry.router();
+
+        // Through the route: ?rec= selects the recording.
+        for (rec_id, body) in [(rec_a.id, &b"a-seg-0"[..]), (rec_b.id, &b"b-seg-0"[..])] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("/streams/{camera_id}/segments/0.m4s?rec={rec_id}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            let got = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+            assert_eq!(&got[..], body);
+        }
+
+        // No rec param → 404 (bare-sequence resolution removed, D8).
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/streams/{camera_id}/segments/0.m4s"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+        // Unparseable rec → 404.
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/streams/{camera_id}/segments/0.m4s?rec=not-a-uuid"
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    }
+
+    /// stream/hls.md init resolution: the legacy (pre-0004, NULL init key)
+    /// fallback must be keyed off a window entry belonging to THAT recording.
+    /// When the window holds only a different recording's entries, the answer
+    /// is 404 — never a 200 with another recording's init bytes.
+    #[tokio::test]
+    async fn legacy_null_init_never_serves_another_recordings_init() {
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let cams = SqlxCameraRepo::new(pool.clone());
+        let camera_id = CameraId::new();
+        insert_camera(&cams, camera_id).await;
+        let recordings: Arc<dyn RecordingRepo> = Arc::new(SqlxRecordingRepo::new(pool.clone()));
+        let segments: Arc<dyn SegmentRepo> = Arc::new(SqlxSegmentRepo::new(pool.clone()));
+        let storage: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
+
+        // A legacy recording with NULL init key and NO window entries.
+        let rec_legacy = recordings.start(camera_id, Utc::now()).await.unwrap();
+        assert_eq!(rec_legacy.init_storage_key, None);
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+
+        // Another recording fills the window, with its init present in
+        // storage at the derivable location (the wrong-recording bytes the
+        // old `.or_else(entries.first())` fallback would have served).
+        let rec_other = recordings.start(camera_id, Utc::now()).await.unwrap();
+        let other_seg_key = format!(
+            "cameras/{camera_id}/segments/recording-{}/seg-00000000.m4s",
+            rec_other.id
+        );
+        storage
+            .put(
+                &StorageKey::new(other_seg_key.clone()).unwrap(),
+                Bytes::from_static(b"other-seg"),
+                ContentType::new("video/iso.segment"),
+            )
+            .await
+            .unwrap();
+        segments
+            .insert(&make_segment(camera_id, rec_other.id, 0, other_seg_key))
+            .await
+            .unwrap();
+        let other_init = format!(
+            "cameras/{camera_id}/segments/recording-{}/init.m4s",
+            rec_other.id
+        );
+        storage
+            .put(
+                &StorageKey::new(other_init).unwrap(),
+                Bytes::from_static(b"other-init"),
+                ContentType::new("video/mp4"),
+            )
+            .await
+            .unwrap();
+
+        let assembler = HlsAssembler::new(camera_id, storage, segments, recordings, 2, 4);
+        assembler.bootstrap().await.unwrap();
+
+        // The legacy recording has no window entry of its own → 404, not
+        // rec_other's init with a 200.
+        assert!(
+            assembler
+                .init_bytes_for(rec_legacy.id)
+                .await
+                .unwrap()
+                .is_none(),
+            "must not serve another recording's init segment"
+        );
     }
 }
