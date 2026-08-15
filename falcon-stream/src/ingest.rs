@@ -119,7 +119,10 @@ impl CameraIngest for SyntheticCameraIngest {
             vps: Vec::new(),
             width: Some(self.width),
             height: Some(self.height),
-            framerate: Some(1000.0 / self.frame_interval.as_millis() as f32),
+            // Full-precision seconds, guarded: `as_millis()` truncates sub-ms
+            // intervals to 0 and a zero interval would still divide to `inf`.
+            framerate: (self.frame_interval > Duration::ZERO)
+                .then(|| 1.0 / self.frame_interval.as_secs_f32()),
         };
 
         let (tx, rx) = mpsc::channel::<Result<MediaFrame, StreamError>>(64);
@@ -730,6 +733,22 @@ mod tests {
             seen += 1;
         }
         assert_eq!(seen, 10);
+    }
+
+    /// A sub-millisecond frame interval must not produce a degenerate
+    /// synthetic framerate: `1000.0 / as_millis()` divided by zero to `inf`.
+    #[tokio::test]
+    async fn synthetic_framerate_is_finite_for_sub_ms_interval() {
+        let ingest = SyntheticCameraIngest::new(CameraId::new())
+            .with_frame_interval(Duration::from_micros(500))
+            .with_total_frames(1);
+        let (params, _stream) = ingest.start().await.unwrap();
+        let framerate = params.framerate.expect("framerate advertised");
+        assert!(
+            framerate.is_finite() && framerate > 0.0,
+            "sub-ms interval must yield a finite positive framerate, got {framerate}"
+        );
+        assert!((framerate - 2000.0).abs() < 1.0, "500µs ≈ 2000 fps");
     }
 
     #[tokio::test]
