@@ -457,7 +457,8 @@ mod tests {
     /// `AllBackendsFailed`.
     #[tokio::test(start_paused = true)]
     async fn primary_timeout_with_no_fallbacks_is_budget_exhausted() {
-        let primary: Arc<dyn Storage> = Arc::new(SlowBackend::new("slow-p", Duration::from_secs(60)));
+        let primary: Arc<dyn Storage> =
+            Arc::new(SlowBackend::new("slow-p", Duration::from_secs(60)));
         let r = RedundantStorage::new(primary, vec![], vec![], Duration::from_millis(100));
         let key = StorageKey::new("a.bin").unwrap();
         let err = r
@@ -808,7 +809,12 @@ mod tests {
         put_direct(&primary, &StorageKey::new("p.bin").unwrap()).await;
         put_direct(&fallback, &StorageKey::new("f.bin").unwrap()).await;
         put_direct(&replica, &StorageKey::new("r.bin").unwrap()).await;
-        let r = RedundantStorage::new(primary, vec![fallback], vec![replica], Duration::from_secs(5));
+        let r = RedundantStorage::new(
+            primary,
+            vec![fallback],
+            vec![replica],
+            Duration::from_secs(5),
+        );
         let listed = r.list(String::new(), None, 10).await.unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].key.as_str(), "p.bin");

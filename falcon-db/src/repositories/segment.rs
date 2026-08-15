@@ -513,7 +513,11 @@ mod tests {
         let rec_repo = SqlxRecordingRepo::new(pool);
         let ended = rec_repo.start(cid, Utc::now()).await.unwrap();
         rec_repo
-            .end(ended.id, Utc::now(), crate::types::RecordingStatus::Completed)
+            .end(
+                ended.id,
+                Utc::now(),
+                crate::types::RecordingStatus::Completed,
+            )
             .await
             .unwrap();
 
@@ -545,14 +549,9 @@ mod tests {
         let repo = SqlxSegmentRepo::new(pool);
         let t0 = Utc::now();
         for i in 0..3u64 {
-            repo.insert(&make_segment(
-                rid,
-                cid,
-                i,
-                t0 + Duration::seconds(i as i64),
-            ))
-            .await
-            .unwrap();
+            repo.insert(&make_segment(rid, cid, i, t0 + Duration::seconds(i as i64)))
+                .await
+                .unwrap();
         }
         let window = SegmentWindow {
             from: t0,
@@ -598,7 +597,13 @@ mod tests {
         dup.storage_key = format!("{cid}/other-key.m4s");
         let err = repo.insert(&dup).await.unwrap_err();
         assert!(
-            matches!(err, DbError::Conflict { entity: "segment", .. }),
+            matches!(
+                err,
+                DbError::Conflict {
+                    entity: "segment",
+                    ..
+                }
+            ),
             "got {err:?}"
         );
     }
