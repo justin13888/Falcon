@@ -1430,7 +1430,6 @@ version = "0.1.0"
 dependencies = [
  "assert_matches",
  "async-trait",
- "bytes",
  "chrono",
  "figment",
  "futures",
@@ -1440,7 +1439,6 @@ dependencies = [
  "opentelemetry",
  "opentelemetry-otlp",
  "opentelemetry_sdk",
- "parking_lot",
  "serde",
  "serde_json",
  "tempfile",
@@ -1493,7 +1491,6 @@ version = "0.1.0"
 dependencies = [
  "assert_matches",
  "async-trait",
- "bytes",
  "chrono",
  "falcon-core",
  "metrics",
@@ -1556,12 +1553,10 @@ dependencies = [
  "falcon-core",
  "figment",
  "futures",
- "hex",
  "hkdf",
  "metrics",
  "mockall",
  "opendal",
- "parking_lot",
  "proptest",
  "rand 0.8.5",
  "rustix",
@@ -1570,10 +1565,8 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.12",
  "tokio",
- "tokio-util",
  "tracing",
  "url",
- "uuid",
  "zeroize",
 ]
 
