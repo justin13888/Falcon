@@ -15,7 +15,7 @@
 //!   the storage round-trip / indexing logic is what matters.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -87,11 +87,31 @@ const SAMPLE_FLAG_NON_SYNC: u32 = 0x0101_0000;
 /// each recording (before any `build_segment`), we reset an internal counter
 /// there and increment it per media segment — recovering the pinned
 /// `recorder_seq + 1`, reset per recording.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Mp4SegmentMuxer {
     /// Next `mfhd.sequence_number`, shared across clones of this camera's
     /// muxer. Reset to 0 by `init_segment`; `build_segment` post-increments.
     next_sequence: Arc<AtomicU32>,
+    /// The recording's tfdt origin: the first dts (90 kHz ticks) seen since
+    /// the last `init_segment` (a fresh init segment == a new recording).
+    /// `tfdt.baseMediaDecodeTime` is pinned relative to the RECORDING's first
+    /// frame (stream/recording.md), not the stream origin — after a parameter
+    /// rollover the stream dts keeps climbing but the new recording restarts
+    /// at 0. [`UNSET_BASE_DTS`] marks "no frame seen yet".
+    base_dts: Arc<AtomicU64>,
+}
+
+/// Sentinel for [`Mp4SegmentMuxer::base_dts`]: no frame seen since the last
+/// (re)initialization. A real 90 kHz tick value can never reach `u64::MAX`.
+const UNSET_BASE_DTS: u64 = u64::MAX;
+
+impl Default for Mp4SegmentMuxer {
+    fn default() -> Self {
+        Self {
+            next_sequence: Arc::new(AtomicU32::new(0)),
+            base_dts: Arc::new(AtomicU64::new(UNSET_BASE_DTS)),
+        }
+    }
 }
 
 impl Mp4SegmentMuxer {
@@ -104,8 +124,11 @@ impl Mp4SegmentMuxer {
 #[async_trait]
 impl SegmentMuxer for Mp4SegmentMuxer {
     async fn init_segment(&self, params: &StreamParameters) -> Result<Bytes, StreamError> {
-        // A fresh recording restarts the fragment sequence.
+        // A fresh recording restarts the fragment sequence and the tfdt
+        // origin (stream/recording.md: baseMediaDecodeTime is relative to the
+        // recording's first frame).
         self.next_sequence.store(0, Ordering::SeqCst);
+        self.base_dts.store(UNSET_BASE_DTS, Ordering::SeqCst);
         Ok(Bytes::from(build_init_segment(params)))
     }
 
@@ -117,7 +140,25 @@ impl SegmentMuxer for Mp4SegmentMuxer {
     ) -> Result<Bytes, StreamError> {
         // recorder_seq starts at 0; mfhd is 1-based (recorder_seq + 1).
         let sequence = self.next_sequence.fetch_add(1, Ordering::SeqCst) + 1;
-        Ok(Bytes::from(build_media_segment(sequence, frames, duration)))
+        // Rebase tfdt onto the recording's first frame: the first dts seen
+        // after (re)initialization becomes the origin.
+        let first_dts = frames.first().map(|f| ticks_90k(f.dts)).unwrap_or(0);
+        let origin = match self.base_dts.compare_exchange(
+            UNSET_BASE_DTS,
+            first_dts,
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        ) {
+            Ok(_) => first_dts,
+            Err(existing) => existing,
+        };
+        let base_media_decode_time = first_dts.saturating_sub(origin);
+        Ok(Bytes::from(build_media_segment(
+            sequence,
+            frames,
+            duration,
+            base_media_decode_time,
+        )))
     }
 
     fn content_type(&self) -> &'static str {
@@ -352,9 +393,13 @@ struct Sample {
     composition_offset: i32,
 }
 
-fn build_media_segment(sequence: u32, frames: &[MediaFrame], seg_duration: Duration) -> Vec<u8> {
+fn build_media_segment(
+    sequence: u32,
+    frames: &[MediaFrame],
+    seg_duration: Duration,
+    base_media_decode_time: u64,
+) -> Vec<u8> {
     let samples = build_samples(frames, seg_duration);
-    let base_media_decode_time = frames.first().map(|f| ticks_90k(f.dts)).unwrap_or(0);
 
     let mut out = Vec::with_capacity(64 + samples.iter().map(|s| s.data.len() + 20).sum::<usize>());
     write_styp(&mut out);
@@ -410,9 +455,9 @@ fn write_styp(buf: &mut Vec<u8>) {
     let start = open_box(buf, b"styp");
     buf.extend_from_slice(b"msdh"); // major_brand
     buf.extend_from_slice(&0u32.to_be_bytes()); // minor_version
-    for brand in [b"msdh", b"msix"] {
-        buf.extend_from_slice(brand);
-    }
+    // Only `msdh`: `msix` would promise a `sidx` box that is never written
+    // (the doc pins `styp + moof + mdat`, stream/recording.md).
+    buf.extend_from_slice(b"msdh");
     close_box(buf, start);
 }
 
@@ -1096,6 +1141,90 @@ mod tests {
         assert_eq!(read_base_media_decode_time(&seg1), 180_000);
     }
 
+    /// recording.md pins `tfdt.baseMediaDecodeTime` relative to the
+    /// RECORDING's first frame. A parameter rollover starts a new recording on
+    /// the same muxer (`init_segment` is called again, sequence restarts), but
+    /// the stream dts keeps climbing — the new recording's first segment must
+    /// still start at tfdt 0.
+    #[tokio::test]
+    async fn tfdt_rebases_to_zero_after_rollover() {
+        let muxer = Mp4SegmentMuxer::new();
+        let params = h264_params();
+        let _ = muxer.init_segment(&params).await.unwrap();
+        let seg0 = muxer
+            .build_segment(
+                &params,
+                &[frame_at(&[0, 0, 0, 1, 0x65, 1], true, 0, 0)],
+                Duration::from_millis(33),
+            )
+            .await
+            .unwrap();
+        let seg1 = muxer
+            .build_segment(
+                &params,
+                &[frame_at(&[0, 0, 0, 1, 0x65, 1], true, 2000, 2000)],
+                Duration::from_millis(33),
+            )
+            .await
+            .unwrap();
+        assert_eq!(read_base_media_decode_time(&seg0), 0);
+        assert_eq!(read_base_media_decode_time(&seg1), 180_000);
+
+        // Rollover: fresh init segment == new recording. dts continues at 10s.
+        let _ = muxer.init_segment(&params).await.unwrap();
+        let seg2 = muxer
+            .build_segment(
+                &params,
+                &[frame_at(&[0, 0, 0, 1, 0x65, 1], true, 10_000, 10_000)],
+                Duration::from_millis(33),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            read_base_media_decode_time(&seg2),
+            0,
+            "the new recording's first segment must rebase tfdt to 0"
+        );
+        // And subsequent segments are relative to the new origin.
+        let seg3 = muxer
+            .build_segment(
+                &params,
+                &[frame_at(&[0, 0, 0, 1, 0x65, 1], true, 12_000, 12_000)],
+                Duration::from_millis(33),
+            )
+            .await
+            .unwrap();
+        assert_eq!(read_base_media_decode_time(&seg3), 180_000);
+    }
+
+    /// stream/recording.md pins the media segment as `styp + moof + mdat`;
+    /// `styp` must not advertise the `msix` compatible brand, which promises
+    /// a `sidx` box the muxer never writes.
+    #[tokio::test]
+    async fn styp_does_not_advertise_msix_without_sidx() {
+        let muxer = Mp4SegmentMuxer::new();
+        let seg = muxer
+            .build_segment(
+                &h264_params(),
+                &[frame_at(&[0, 0, 0, 1, 0x65, 1], true, 0, 0)],
+                Duration::from_millis(33),
+            )
+            .await
+            .unwrap();
+        let boxes = top_level_boxes(&seg);
+        assert_eq!(boxes[0].0, *b"styp");
+        // styp payload: major_brand(4) minor_version(4) compatible_brands...
+        let styp = boxes[0].1;
+        assert!(
+            !styp.chunks(4).any(|b| b == b"msix"),
+            "msix promises a sidx box that is never written"
+        );
+        assert!(
+            !boxes.iter().any(|(t, _)| t == b"sidx"),
+            "sanity: no sidx box is emitted"
+        );
+    }
+
     fn read_base_media_decode_time(seg: &[u8]) -> u64 {
         let boxes = top_level_boxes(seg);
         let moof = boxes.iter().find(|(t, _)| t == b"moof").unwrap().1;
@@ -1160,6 +1289,7 @@ mod tests {
             1,
             &[frame(b"\x00\x00\x00\x01NALgarbage", true)],
             Duration::from_millis(33),
+            0,
         );
         let sboxes = top_level_boxes(&seg);
         assert_eq!(sboxes[0].0, *b"styp");
@@ -1174,6 +1304,7 @@ mod tests {
                 frame_at(&[0, 0, 0, 1, 0x41, 3], false, 33, 33),
             ],
             Duration::from_millis(66),
+            0,
         );
         let boxes = top_level_boxes(&seg);
         // moof starts after styp; data_offset is relative to moof start.
