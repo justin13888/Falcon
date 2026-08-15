@@ -15,18 +15,18 @@ composition root as one value.
 
 ### `Pool`
 
-`Pool::connect(&DatabaseConfig)` (`pool.rs:27-49`) opens a
+`Pool::connect(&DatabaseConfig)` (`pool.rs:27-73`) opens a
 `sqlx::SqlitePool` with, pinned:
 
 | Setting | Value |
 |---|---|
 | `journal_mode` | `WAL` (`pool.rs:30`) |
-| `synchronous` | `NORMAL` (`pool.rs:31`) |
-| `foreign_keys` | `ON` (`pool.rs:32`) — the cascade map in [schema.md](schema.md) depends on this |
-| `busy_timeout` | 5 s (`pool.rs:33`) |
-| statement logging | demoted to `Debug` (`pool.rs:34-36`) |
+| `synchronous` | `FULL` (`pool.rs:40`) — the WAL is fsynced at every commit, so committed rows survive power loss, not just process crash (D1) |
+| `foreign_keys` | `ON` (`pool.rs:41`) — the cascade map in [schema.md](schema.md) depends on this |
+| `busy_timeout` | 5 s (`pool.rs:42`) |
+| statement logging | demoted to `Debug` (`pool.rs:45`) |
 | `max_connections` | `DatabaseConfig::max_connections`, default **16** (`falcon-core/src/config.rs:283`) |
-| `acquire_timeout` | 10 s (`pool.rs:40`) |
+| `acquire_timeout` | 10 s (`pool.rs:49`) |
 
 `Pool::connect` finishes with an **unconditional boot-time integrity
 check**: `PRAGMA quick_check(1)` must return the single row `ok`, else
@@ -170,12 +170,29 @@ the same struct from mocks.
 
 ## Decisions
 
-- **D1 — WAL + `synchronous=NORMAL` + 5 s busy timeout.** WAL lets the
-  GraphQL readers proceed under the recorder's steady insert load;
-  `NORMAL` in WAL risks only the last checkpoint on OS crash, which
-  crash-safe components tolerate ([architecture.md](../architecture.md) A3).
-  Rejected: `FULL` (fsync per commit for metadata that can be
-  reconstructed from storage listing is a poor trade).
+- **D1 — WAL + `synchronous=FULL` + 5 s busy timeout.** WAL lets the
+  GraphQL readers proceed under the recorder's steady insert load; `FULL`
+  fsyncs the WAL at every commit, so a transaction the application was
+  told committed survives power loss, not just process crash. This
+  **reverses the original `NORMAL` choice**, whose justification —
+  "metadata that can be reconstructed from storage listing" — was false:
+  nothing reconstructs rows from objects, so a `segments` row lost from
+  the WAL tail leaves fsynced bytes permanently invisible to the API
+  (bytes-without-row), which the orphan sweeper would eventually
+  *delete* ([../stream/retention.md](../stream/retention.md)). The price
+  is one fsync per commit at ~0.5 rows/s per camera (~6/s at 50
+  cameras) — trivial on the SSD the metadata plane belongs on
+  ([../operations/backup-restore.md](../operations/backup-restore.md)
+  A3). Rejected: keeping `NORMAL` and measuring the real loss window
+  under VM-level fault injection (even a measured window still loses
+  committed rows; see backup-restore.md A3); `FULL` only on the
+  segment-row write path with `NORMAL` elsewhere — all seven
+  repositories share this one pool (A1, D3), so a per-path split would
+  need either per-statement pragma flips on pooled connections (racy:
+  the pragma is connection state, not statement state) or a second
+  segments-only pool (a second writer and a second knob for zero gain at
+  this write rate, since segment-row inserts dominate the write load
+  anyway).
 - **D2 — Compile-time embedded migrations.** The single binary is the
   deployment unit; a version mismatch between binary and migration files is
   impossible.

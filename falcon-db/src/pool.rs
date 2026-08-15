@@ -28,7 +28,16 @@ impl Pool {
         let mut opts = SqliteConnectOptions::from_str(&config.url)
             .map_err(DbError::Connect)?
             .journal_mode(SqliteJournalMode::Wal)
-            .synchronous(SqliteSynchronous::Normal)
+            // `FULL`, not `NORMAL` ([db/repositories] D1): in WAL mode
+            // `NORMAL` skips the WAL fsync at commit, so a power loss (not a
+            // process crash) can drop transactions the caller was told had
+            // committed. Segment bytes are fsynced on close, so a dropped
+            // `segments` row would leave footage on disk that is permanently
+            // invisible to the API (bytes-without-row) — and eventually
+            // orphan-swept. One fsync per commit at ~0.5 rows/s per camera
+            // is trivial on the SSD the metadata plane runs on
+            // ([operations/backup-restore] A3).
+            .synchronous(SqliteSynchronous::Full)
             .foreign_keys(true)
             .busy_timeout(Duration::from_secs(5));
         // Sqlx defaults to logging every query at `Info` -- way too noisy for
@@ -129,6 +138,36 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(row.0, 0);
+    }
+
+    /// The pool must run `synchronous=FULL` ([db/repositories] D1): in WAL
+    /// mode `NORMAL` does not fsync the WAL at commit, so a power loss could
+    /// drop a committed `segments` row whose bytes were already fsynced —
+    /// bytes-without-row, footage invisible to the API. Asserted against a
+    /// file-backed pool (the production shape, where WAL is real) by querying
+    /// the effective pragma: `PRAGMA synchronous` reports FULL as `2`.
+    #[tokio::test]
+    async fn pool_connections_run_synchronous_full() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("falcon.db");
+        let cfg = DatabaseConfig {
+            url: format!("sqlite://{}?mode=rwc", path.display()),
+            max_connections: 2,
+            auto_migrate: true,
+        };
+        let pool = Pool::connect(&cfg).await.unwrap();
+
+        let (journal_mode,): (String,) = sqlx::query_as("PRAGMA journal_mode")
+            .fetch_one(pool.inner())
+            .await
+            .unwrap();
+        assert_eq!(journal_mode, "wal");
+
+        let (synchronous,): (i64,) = sqlx::query_as("PRAGMA synchronous")
+            .fetch_one(pool.inner())
+            .await
+            .unwrap();
+        assert_eq!(synchronous, 2, "PRAGMA synchronous must be FULL (2)");
     }
 
     /// Boot-time `quick_check` must refuse a corrupt database file with the

@@ -100,17 +100,19 @@ the restart after *its* kill, so N iterations yield N post-kill samples.
 **SIGKILL is not power loss.** The scenario kills a process; the kernel
 still owns and flushes the page cache, so every write the application
 completed reaches disk. It therefore exercises **none** of: lost disk
-writes, a torn or truncated WAL, reordered writes across an fsync
-boundary, or the `synchronous=NORMAL` tail-loss window that
-[backup-restore.md](backup-restore.md) A3 flags as unresolved. A passing
-`crash-recovery` run is evidence about process-crash recovery and nothing
-more, and **must not be cited as power-loss safety**. A truer test needs
-VM-level forced reset (`virsh destroy` / hypervisor power-off between
-iterations) or block-layer fault injection (`dm-flakey`, `dm-log-writes`
-replay) — recorded as future work (V2), not implemented, and the honest
-prerequisite for ever tightening A3 in
-[backup-restore.md](backup-restore.md) from an open question into a
-guarantee.
+writes, a torn or truncated WAL, or reordered writes across an fsync
+boundary. A passing `crash-recovery` run is evidence about process-crash
+recovery and nothing more, and **must not be cited as power-loss
+safety**. The power-loss question itself was closed by design, not by
+this scenario: the pool runs `synchronous=FULL`, fsyncing the WAL at
+every commit ([backup-restore.md](backup-restore.md) A3,
+[../db/repositories.md](../db/repositories.md) D1), which removes the
+known SQLite-layer loss mechanism (D6). VM-level forced reset
+(`virsh destroy` / hypervisor power-off between iterations) or
+block-layer fault injection (`dm-flakey`, `dm-log-writes` replay) would
+still be the right tools to confirm the layers *below* SQLite end to
+end — desirable, unimplemented (V2), and no longer load-bearing for the
+documented loss bound.
 
 The `cv` scenario is **model-gated** (A2): it drives the binary with
 `detection.enabled = true` and `detection.model_path` pointed at
@@ -198,11 +200,28 @@ never fail the job (D4).
   The scenario is scoped to what SIGKILL can actually demonstrate and the
   report is not permitted to imply more. Claiming power-loss safety from a
   test that never loses a write would be worse than having no test —
-  it would retire an open durability question
-  ([backup-restore.md](backup-restore.md) A3) without answering it.
-  Rejected: naming the scenario `durability` or `power-loss`, and
-  asserting the loss bound as a crash-safety guarantee on the strength of
-  SIGKILL alone.
+  it would retire a durability question
+  ([backup-restore.md](backup-restore.md) A3 — since closed by design,
+  D6, not by this scenario) without answering it. Rejected: naming the
+  scenario `durability` or `power-loss`, and asserting the loss bound as
+  a crash-safety guarantee on the strength of SIGKILL alone.
+- **D6 — Power-loss durability is closed by design (`synchronous=FULL`),
+  not by measurement.** backup-restore.md A3 offered two resolutions:
+  measure the real loss window under `synchronous=NORMAL` with VM-level
+  fault injection, or move the write path to `synchronous=FULL`. The
+  second was taken ([../db/repositories.md](../db/repositories.md) D1):
+  FULL fsyncs the WAL at every commit, eliminating the known
+  SQLite-layer mechanism by which power loss dropped committed rows —
+  the fix is SQLite's documented semantics, cheap at this write rate
+  (~6 commits/s at 50 cameras), and it protects every install rather
+  than quantifying a window that would still lose committed rows.
+  Rejected: the measurement route — it needs a VM power-cut rig or
+  block-layer replay harness (none exists in this repo's test
+  environment), it quantifies a loss instead of removing it, and its
+  result would be filesystem- and hardware-specific where the pragma
+  change is not. Fault-injection validation of the layers below SQLite
+  remains desirable as end-to-end confirmation (V2) but is not a
+  prerequisite for quoting the loss bound.
 
 ## Assumptions
 
@@ -221,9 +240,12 @@ never fail the job (D4).
 
 ## Current deviations
 
-- **V2 — No power-loss testing of any kind.** VM-level forced reset and
-  block-layer fault injection (`dm-flakey`, `dm-log-writes`) are named as
-  the right tools and none is implemented or wired into any harness. This
-  is the missing evidence behind
-  [backup-restore.md](backup-restore.md) A3/V3. A green `crash-recovery`
-  run is not evidence here (D5).
+- **V2 — No fault-injection confirmation of the power-loss story.**
+  The known SQLite-layer loss mechanism is eliminated by design
+  (`synchronous=FULL`, D6), so this deviation is **not load-bearing**
+  for the loss bound in [backup-restore.md](backup-restore.md) — it no
+  longer gates quoting that bound. What remains desirable and
+  unimplemented is narrow: VM-level forced reset or block-layer replay
+  (`dm-flakey`, `dm-log-writes`) exercising the layers below SQLite —
+  filesystem journaling and the drive write cache — as end-to-end
+  confirmation on target hardware. Informational when it lands (D4).
