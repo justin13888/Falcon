@@ -757,10 +757,38 @@ pub struct CameraConfig {
     pub retention_days: u32,
     /// Run motion gating before recording? Off = always record.
     pub motion_gating: bool,
+    /// Fraction of the analysis pixels that must change before the gate
+    /// fires ([stream/recording] `LumaDeltaGate`). Per-zone overrides arrive
+    /// with motion zones; today this is the whole-frame sensitivity.
+    #[serde(default = "default_motion_sensitivity")]
+    #[validate(range(exclusive_min = 0.0, max = 1.0))]
+    pub motion_sensitivity: f32,
+    /// Per-pixel absolute luma delta (of 0..255) counted as changed; below
+    /// it is sensor noise ([stream/recording] `LumaDeltaGate`).
+    #[serde(default = "default_motion_luma_threshold")]
+    #[validate(range(min = 1, max = 255))]
+    pub motion_luma_threshold: u8,
+    /// Media time that must pass with no confirmed motion before the gate
+    /// returns to idle ([stream/recording] cooldown & hysteresis).
+    #[serde(default = "default_motion_cooldown_seconds")]
+    #[validate(range(min = 0.0, max = 3600.0))]
+    pub motion_cooldown_seconds: f64,
     /// Run object/face detection on this camera?
     pub detection_enabled: bool,
     /// Run face recognition on this camera?
     pub face_enabled: bool,
+}
+
+fn default_motion_sensitivity() -> f32 {
+    0.02
+}
+
+fn default_motion_luma_threshold() -> u8 {
+    12
+}
+
+fn default_motion_cooldown_seconds() -> f64 {
+    10.0
 }
 
 fn validate_camera_config(camera: &CameraConfig) -> Result<(), ValidationError> {
@@ -1049,6 +1077,68 @@ mod tests {
         });
     }
 
+    /// S64 (configuration.md `[cameras.<label>]`): the motion-gate keys are
+    /// optional with the documented defaults — an existing config without
+    /// them keeps loading, and the defaults match the pinned gate thresholds.
+    #[test]
+    fn motion_keys_default_to_documented_values() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [auth]
+                    enabled = false
+
+                    [cameras.cam]
+                    id = "0192f7b8-7c80-7000-8000-000000000010"
+                    name = "cam"
+                    url = "synthetic://test/stream"
+                    segment_duration_seconds = 2.0
+                    retention_days = 1
+                    motion_gating = true
+                    detection_enabled = false
+                    face_enabled = false
+                "#,
+            )?;
+            let cfg = FalconConfig::load(Some(Path::new("config.toml"))).unwrap();
+            let cam = cfg.cameras.get("cam").unwrap();
+            assert!((cam.motion_sensitivity - 0.02).abs() < f32::EPSILON);
+            assert_eq!(cam.motion_luma_threshold, 12);
+            assert!((cam.motion_cooldown_seconds - 10.0).abs() < f64::EPSILON);
+            Ok(())
+        });
+    }
+
+    /// S64: out-of-range motion keys are load errors, not silently clamped —
+    /// `motion_sensitivity` must be in `(0.0, 1.0]` (0 would mean "every
+    /// keyframe is motion") and `motion_luma_threshold` in `[1, 255]`.
+    #[test]
+    fn out_of_range_motion_keys_are_rejected() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [auth]
+                    enabled = false
+
+                    [cameras.cam]
+                    id = "0192f7b8-7c80-7000-8000-000000000011"
+                    name = "cam"
+                    url = "synthetic://test/stream"
+                    segment_duration_seconds = 2.0
+                    retention_days = 1
+                    motion_gating = true
+                    motion_sensitivity = 0.0
+                    detection_enabled = false
+                    face_enabled = false
+                "#,
+            )?;
+            let err = FalconConfig::load(Some(Path::new("config.toml"))).unwrap_err();
+            assert!(matches!(err, ConfigError::Validation(_)));
+            Ok(())
+        });
+    }
+
     /// `http`/`https` were dropped from the accepted camera schemes: no HTTP
     /// ingest exists, and pre-S31 such URLs silently recorded a synthetic test
     /// pattern (configuration.md `[cameras.<label>]`).
@@ -1129,6 +1219,9 @@ mod tests {
                 segment_duration_seconds: 2.0,
                 retention_days: 1,
                 motion_gating: false,
+                motion_sensitivity: 0.02,
+                motion_luma_threshold: 12,
+                motion_cooldown_seconds: 10.0,
                 detection_enabled: false,
                 face_enabled: false,
             };

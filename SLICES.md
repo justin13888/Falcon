@@ -537,7 +537,7 @@ depends on parts of it but the two can overlap.
 - **Verify:** HEVC keyframes decode to correct pixel data on the selected backend; if a CPU HEVC path lands, it produces frames matching the NVDEC output within tolerance; philosophy.md T2 reflects the outcome.
 
 ### S64: Motion gate v2 — decoded luma delta, decode-then-throttle ordering
-- [ ] **Docs:** stream/recording.md V5, stream/keyframes.md V3, V4, server/wiring.md V15
+- [x] **Docs:** stream/recording.md V5, stream/keyframes.md V3, V4, server/wiring.md V15
 - **Files:** `falcon-stream/src/motion.rs`, `falcon-stream/src/keyframe.rs`, `falcon-cv/src/scheduler.rs`, `falcon-server/src/wiring.rs`
 - **Change:** Replace `PayloadDeltaGate` as the production gate with `LumaDeltaGate` — downscaled decoded-keyframe luma delta with SSIM refinement, plus cooldown hysteresis so recording does not flap. **Invert the sampling throttle:** decode every keyframe once, hand the image to the motion gate unconditionally, then let `detection.interval` gate *inference* only. The gate must see every keyframe or it misses motion; inference need not. `PayloadDeltaGate` is retired to a dev/test stand-in. This ordering bug would not surface in testing at realistic 0.5–1 Hz keyframe rates against a 500 ms interval — it only bites on short-GOP cameras — which is why the ordering is pinned rather than left implicit.
 - **Depends on:** S62

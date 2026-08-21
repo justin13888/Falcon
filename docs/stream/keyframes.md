@@ -24,6 +24,7 @@ The broadcast payload (`falcon-stream/src/keyframe.rs:25-36`):
 | `camera_id` | `CameraId` | |
 | `codec` | `VideoCodec` | from the frame's `FrameKind::Video` |
 | `payload` | `Bytes` | the keyframe's Annex-B access unit |
+| `pts` | `Duration` | the keyframe's presentation timestamp (media time), copied from the frame; the motion gate's verdict rendezvous and cooldown key on it ([recording.md](recording.md) `LumaDeltaGate`) |
 | `received_at` | `DateTime<Utc>` | copied from the frame |
 | `params` | `Arc<StreamParameters>` | SPS/PPS the CV decoder needs; cheap to clone (`Bytes` inside are refcounted) |
 
@@ -86,13 +87,16 @@ subtlety that governs the design:
 | `LumaDeltaGate` | **every** keyframe | the gate diffs consecutive decoded keyframes; a skipped keyframe is motion the recorder never sees, and a dropped cut cannot be recovered later |
 
 Both are served correctly by putting the **throttle downstream of the
-decode, not upstream of it**. The per-camera CV task consumes every
-notice its subscription delivers and decodes each one exactly once; the
-resulting `DynamicImage` is handed to the motion gate unconditionally,
-and only then does `detection.interval` decide whether that same image is
-also submitted for inference. The sampling throttle therefore gates
-*inference*, never decode and never the gate. One decode per keyframe,
-two consumers, no duplicated work and no skipped motion.
+decode, not upstream of it**. The CV keyframe path (per-camera forwarders
+into the scheduler, [../server/wiring.md](../server/wiring.md)) consumes
+every notice the subscriptions deliver, and the scheduler decodes each
+one exactly once; the resulting `DynamicImage` is handed to the motion
+gate unconditionally (the `DecodedKeyframeSink` bridge,
+[../cv/pipeline.md](../cv/pipeline.md)), and only then does
+`detection.interval` decide whether that same image is also submitted for
+inference. The sampling throttle therefore gates *inference*, never
+decode and never the gate. One decode per keyframe, two consumers, no
+duplicated work and no skipped motion.
 
 This ordering is what makes [recording.md](recording.md) D8's "the gate
 never decodes its own keyframes" true without weakening the gate: if the
@@ -105,9 +109,16 @@ chance, since a short-GOP camera would break it quietly.
 Both consumers remain subject to the loss policy below: keyframes dropped
 by ring overflow are not delivered to *either* consumer, so sustained
 `cv:keyframes:{id}` degradation now means degraded motion gating as well
-as degraded analysis. The gate's fallback on a gap is the same as its
-behavior at startup — it treats the next delivered keyframe as a fresh
-baseline rather than diffing across the gap.
+as degraded analysis. A drop episode is invisible downstream (the stream
+carries no gap marker, A3), so the gate simply diffs the next delivered
+keyframe against its retained baseline — the diff spans a longer interval,
+which errs toward *detecting* motion that happened during the gap rather
+than missing it, and per-keyframe baseline retention bounds the drift. A
+**PTS regression** (a reconnect's fresh timeline) does reset the baseline
+([recording.md](recording.md) `LumaDeltaGate`). On the recorder side, a
+keyframe whose analysis never arrives (dropped, or the feed stalled) hits
+the gate's bounded verdict wait and holds the last verdict — loss degrades
+gating granularity, never stalls recording.
 
 ### Backpressure policy (tee → CV)
 
@@ -190,14 +201,8 @@ wrap happens inside the supervised run loop on every reconnect. See
 
 ## Current deviations
 
-- **V3 — The motion gate is not a keyframe consumer yet.**
-  `LumaDeltaGate` does not exist ([recording.md](recording.md) V5), so the
-  CV scheduler is currently the tee's only consumer and the decode output
-  is not shared with anything.
-- **V4 — The sampling throttle is not yet downstream of the decode.** The
-  scheduler applies `detection.interval` on the keyframe stream, so a
-  keyframe skipped by the throttle is not decoded at all. That is
-  harmless while CV is the sole consumer, but it is the precise ordering
-  the motion gate requires, and it must be inverted in the same slice that
-  introduces `LumaDeltaGate` — otherwise the gate ships already missing
-  motion on short-GOP cameras.
+*(None. V3 — motion gate not yet a keyframe consumer — and V4 — sampling
+throttle upstream of the decode — were both discharged by S64:
+`LumaDeltaGate` consumes every delivered keyframe's decode through the
+scheduler's pre-throttle sink, and `detection.interval` now gates
+inference only. Numbers retired, never reused.)*

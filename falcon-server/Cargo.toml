@@ -48,6 +48,11 @@ rand = { workspace = true }
 # camera-test report v1: serial hashing (sha2 + hex, camera-compatibility.md D2)
 sha2 = { workspace = true }
 hex = { workspace = true }
+# Motion-gate feed bridge (S64): the composition root routes the CV
+# scheduler's decoded keyframes (image::DynamicImage) to the per-camera
+# LumaDeltaGate map (parking_lot::RwLock).
+parking_lot = { workspace = true }
+image = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

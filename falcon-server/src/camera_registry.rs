@@ -32,7 +32,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{Instrument as _, error, info, warn};
 use url::Url;
 
-use crate::wiring::{WiringError, build_camera_ingest, select_motion_gate};
+use crate::wiring::{MotionGateDirectory, WiringError, build_camera_ingest, select_motion_gate};
 
 /// Per-camera keyframe ring capacity ([stream/keyframes] Design): at one
 /// keyframe every ~2s this is minutes of backlog before a lagging CV
@@ -80,6 +80,9 @@ pub(crate) fn camera_config_from_row(row: &falcon_db::Camera) -> Result<CameraCo
         segment_duration_seconds: RUNTIME_CAMERA_SEGMENT_DURATION_SECONDS,
         retention_days: 0,
         motion_gating: false,
+        motion_sensitivity: 0.02,
+        motion_luma_threshold: 12,
+        motion_cooldown_seconds: 10.0,
         detection_enabled: true,
         face_enabled: true,
     })
@@ -102,6 +105,11 @@ pub(crate) struct CameraRegistryDeps {
     pub detection_active: bool,
     /// Global `face.enabled` gate for the per-camera tee.
     pub face_active: bool,
+    /// Per-camera `LumaDeltaGate` map bridging the CV scheduler's
+    /// decoded-keyframe feed to the recorders' gates ([server/wiring]
+    /// `MotionGateDirectory`); `start` registers a gate per
+    /// `motion_gating = true` chain, `stop` removes it.
+    pub motion_gates: Arc<MotionGateDirectory>,
     /// Live camera set (id, display name) driving MQTT HA discovery
     /// re-emission ([server/mqtt] A3); `None` when `[mqtt]` is absent.
     pub camera_set: Option<watch::Sender<Vec<(CameraId, String)>>>,
@@ -188,7 +196,12 @@ impl CameraRegistry {
         ));
 
         let muxer = Arc::new(Mp4SegmentMuxer::new());
-        let motion = select_motion_gate(cfg.motion_gating);
+        let (motion, luma_gate) = select_motion_gate(cfg);
+        if let Some(gate) = luma_gate {
+            // Wire the gate into the decoded-keyframe feed; the matching
+            // `remove` lives in `stop`, so rebuilds re-register cleanly.
+            self.deps.motion_gates.insert(cfg.id, gate);
+        }
         let recorder = Arc::new(Recorder::new(
             RecorderConfig {
                 target_segment_duration: std::time::Duration::from_secs_f32(
@@ -219,11 +232,15 @@ impl CameraRegistry {
         // Per-camera keyframe-tee gate ([server/wiring] keyframe-tee row):
         // this camera's own broadcaster + a forwarder task feeding the CV
         // scheduler's channel, when the global switch and the per-camera
-        // opt-in agree. Backpressure from a busy scheduler surfaces as lag on
-        // this camera's broadcast ring, degrading `cv:keyframes:{id}` — the
-        // same per-camera loss accounting as before.
+        // opt-in agree — or when the camera gates recording on motion, since
+        // `LumaDeltaGate` consumes the scheduler's decoded keyframes
+        // ([stream/keyframes] "Two consumers") and an unfed gate would skip
+        // everything forever. Backpressure from a busy scheduler surfaces as
+        // lag on this camera's broadcast ring, degrading `cv:keyframes:{id}`
+        // — the same per-camera loss accounting as before.
         let tee = (self.deps.detection_active && cfg.detection_enabled)
-            || (self.deps.face_active && cfg.face_enabled);
+            || (self.deps.face_active && cfg.face_enabled)
+            || cfg.motion_gating;
         let supervisor = match (&self.deps.cv_keyframes, tee) {
             (Some(cv_tx), true) => {
                 let broadcaster = Arc::new(
@@ -250,6 +267,7 @@ impl CameraRegistry {
                                         let kf = SchedulerKeyframe {
                                             camera_id: n.camera_id,
                                             payload: n.payload,
+                                            pts: n.pts,
                                         };
                                         tokio::select! {
                                             () = fw_cancel.cancelled() => break,
@@ -322,6 +340,7 @@ impl CameraRegistry {
             );
         }
         self.deps.hls_registry.deregister(id);
+        self.deps.motion_gates.remove(id);
         info!(camera_id = %id, "camera chain stopped");
         self.notify_camera_set().await;
         true
@@ -490,6 +509,7 @@ mod tests {
             cv_keyframes: None,
             detection_active: false,
             face_active: false,
+            motion_gates: Arc::new(MotionGateDirectory::default()),
             camera_set,
         })
     }

@@ -38,6 +38,11 @@ pub struct KeyframeNotice {
     pub codec: VideoCodec,
     /// Annex-B framed access unit.
     pub payload: Bytes,
+    /// The keyframe's presentation timestamp, copied from the frame. Media
+    /// time, not wall clock: the motion gate's verdict rendezvous and
+    /// cooldown arithmetic key on it ([stream/recording] `LumaDeltaGate`),
+    /// matching the recorder's own PTS-based timing (D2).
+    pub pts: std::time::Duration,
     pub received_at: DateTime<Utc>,
     /// Copy of the stream parameters at the time of subscription. The CV
     /// pipeline needs these to decode the access unit. Cheap because the
@@ -177,6 +182,7 @@ mod tests {
             camera_id: CameraId::new(),
             codec: VideoCodec::H264,
             payload: Bytes::from_static(b"key"),
+            pts: Duration::ZERO,
             received_at: Utc::now(),
             params: Arc::new(StreamParameters::default()),
         }

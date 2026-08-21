@@ -72,9 +72,13 @@ heart of it — the implementation-selection matrix.
    plus a forwarder task pumping its subscription into the scheduler's
    keyframe channel, **when `(detection.enabled &&
    cameras.*.detection_enabled) ||
-   (face.enabled && cameras.*.face_enabled)`**; a camera opted out of both
-   object detection and face recognition records normally but is never teed
-   to the CV pipeline.
+   (face.enabled && cameras.*.face_enabled) ||
+   cameras.*.motion_gating`** — motion gating is a decoded-keyframe
+   consumer ([stream/keyframes](../stream/keyframes.md) "Two consumers"),
+   so a gated camera is always teed; its `LumaDeltaGate` is registered in
+   the `MotionGateDirectory` on start and removed on stop. A camera opted
+   out of all three records normally but is never teed to the CV
+   pipeline.
 9a. **Runtime-camera resurrection.** Every `cameras` row absent from the
    config map — created through `addCamera` in an earlier run — gets a
    chain too, built from the row with the pinned runtime defaults (D6), so
@@ -88,10 +92,14 @@ heart of it — the implementation-selection matrix.
     forwarder tasks), kept alive by a chained `pending()`
     stream so the supervised task never exits early when no camera is teed
     (`max_faces_per_frame: 8`) — spawned **when `detection.enabled ||
-    face.enabled`**; only with both off is the channel never created and no
-    camera teed. When detection is off but faces are on, the scheduler's object
-    detector is an inert `StubObjectDetector` so the same scheduler still drives
-    the face stack over teed keyframes. The
+    face.enabled || any camera has motion_gating = true`**; only with all
+    three off is the channel never created and no camera teed. When
+    detection is off, the scheduler's object detector is an inert
+    `StubObjectDetector` so the same scheduler still drives the face stack
+    and/or acts as the motion-gate decode pump: it decodes every delivered
+    keyframe once, feeds the `MotionGateDirectory` sink before its sampling
+    throttle, and only then samples for inference (decode-then-throttle,
+    [stream/keyframes](../stream/keyframes.md)). The
     supervised face-matcher refresh task on a 60s interval
     (`FACE_MATCHER_REFRESH_INTERVAL`, the safety net for out-of-band enrollment
     DB edits) is always started.
@@ -167,7 +175,7 @@ ring, preserving per-camera `cv:keyframes:{id}` lag accounting.
 
 | Mutation | Effect after the DB write commits |
 |---|---|
-| `addCamera` | Build the chain exactly as step 9 does — ingest per URL scheme, muxer, motion gate, `Recorder`, HLS assembler bootstrap + register, `SegmentWritten` listener — on a **new child token** of the root, and insert the handle. If the camera qualifies for teeing (`(detection.enabled && detection_enabled) \|\| (face.enabled && face_enabled)`), its `KeyframeBroadcaster` is created and its subscription added to the scheduler's merged stream. |
+| `addCamera` | Build the chain exactly as step 9 does — ingest per URL scheme, muxer, motion gate, `Recorder`, HLS assembler bootstrap + register, `SegmentWritten` listener — on a **new child token** of the root, and insert the handle. If the camera qualifies for teeing (`(detection.enabled && detection_enabled) \|\| (face.enabled && face_enabled) \|\| motion_gating` — runtime cameras carry `motion_gating = false` per D6), its `KeyframeBroadcaster` is created and its subscription added to the scheduler's merged stream. |
 | `updateCamera` | **Teardown then rebuild**, not in-place mutation: cancel the camera's child token, await its chain with the same bounded timeout as shutdown, deregister its assembler, then build a fresh chain from the updated row. A URL, transport, segment-duration, or CV-opt-in change touches every stage of the chain; rebuilding is one code path shared with add, whereas selective reconfiguration would be a matrix of partial-restart cases each with its own way to be subtly wrong. The rebuild is a **recording boundary**, not a data loss: the closed recording ends and a new one opens ([stream/recording](../stream/recording.md)). |
 | `removeCamera` | Cancel the child token, await the chain, deregister the HLS assembler, drop the broadcaster and its scheduler subscription, and remove the handle. Segments already written are **not** deleted by the mutation; retention owns byte deletion ([stream/retention](../stream/retention.md)). |
 
@@ -236,10 +244,10 @@ deviation):
 | Camera ingest | `cameras.*.url` scheme | `RetinaCameraIngest` (`rtsp://`) | `SyntheticCameraIngest` (`synthetic://` only — explicit, never a fallback) | as designed: `build_camera_ingest` three-way dispatch — `rtsp://` ⇒ retina, `synthetic://` ⇒ synthetic with URL-tuned cadence, anything else ⇒ `WiringError::UnsupportedCameraScheme` (defensive; config validation already rejects it, [configuration](../configuration.md)) |
 | Segment muxer | always | `Mp4SegmentMuxer` (fMP4) | — | as designed: `Mp4SegmentMuxer::new()` per camera (`wiring.rs:410`); `ConcatSegmentMuxer` is a test fixture only |
 | Keyframe tee | always | `tee_keyframes` wrapping each camera's frame stream, feeding that camera's `KeyframeBroadcaster` | — | as designed: each teed camera's own broadcaster (`for_camera` + `cv:keyframes:{id}` health, `camera_registry.rs`) is handed to its `CameraSupervisor` via `with_keyframe_broadcaster`; a per-camera forwarder task feeds the CV scheduler's bounded channel, so teed cameras join and leave at runtime |
-| Motion gate | `cameras.*.motion_gating` | `LumaDeltaGate` when `true` — decoded-keyframe luma delta + SSIM over the camera's configured polygon zones ([stream/recording](../stream/recording.md)) | `AlwaysRecord` when `false` | **V5**: `select_motion_gate(cam_cfg.motion_gating)` still selects `PayloadDeltaGate`; the luma/SSIM gate and its zone plumbing do not exist |
+| Motion gate | `cameras.*.motion_gating` | `LumaDeltaGate` when `true` — decoded-keyframe luma delta + SSIM built from the camera's `motion_*` thresholds ([stream/recording](../stream/recording.md)) | `AlwaysRecord` when `false` | as designed: `select_motion_gate(&cam_cfg)` builds the luma gate and registers it in the `MotionGateDirectory` (the `DecodedKeyframeSink` the scheduler feeds); `PayloadDeltaGate` is a dev/test stand-in no TOML value reaches; zone masks await [stream/recording](../stream/recording.md) V6 |
 | Decode backend | `decode.backend` = `auto` \| `nvdec` \| `cpu` | `NvdecDecoder` when NVDEC probes successfully | `OpenH264Decoder` (CPU) — under `auto`, selected after a failed probe with a loud startup `WARN`; under `nvdec`, a failed probe **aborts startup** rather than silently costing throughput; under `cpu`, no probe runs | as designed: `select_decode_backend` (falcon-cv `decoder/backend.rs`) resolved once in step 7a, WARN + `cv:decode` degrade on fallback, abort on explicit-`nvdec` failure — with the caveat that the probe's session stage cannot yet succeed pending the nvcuvid engine ([cv/pipeline](../cv/pipeline.md) V4/D8), so NVDEC is not selectable on any host today |
 | Audio classifier | `audio.enabled` **and** `ModelStore::ensure(audio.model_path, audio.model_sha256)` succeeds ([cv/models](../cv/models.md)) | `OrtYamnetClassifier` | `StubAudioClassifier` + startup `WARN` naming the missing model; **`audio.enabled = false` (the default) skips selection entirely and the audio task is never spawned** | **V4**: no audio subsystem, no `[audio]` config, no classifier selection |
-| Keyframe decoder | always | whatever the **Decode backend** row selected — one decoder handle shared by the CV scheduler and the motion gate | — | as designed: the step-7a selection's decoder (wrapped in `TimedDecoder` for `falcon_cv_decode_seconds`) is the handle the scheduler consumes; the motion gate joins as a consumer with the luma gate (V15) |
+| Keyframe decoder | always | whatever the **Decode backend** row selected — one decoder handle shared by the CV scheduler and the motion gate | — | as designed: the step-7a selection's decoder (wrapped in `TimedDecoder` for `falcon_cv_decode_seconds`) is the handle the scheduler consumes, and the motion gates ride the scheduler's pre-throttle decode through `with_motion_sink(MotionGateDirectory)` — one decode per keyframe, two consumers |
 | Object detector | `detection.enabled` **and** `ModelStore::ensure(detection.model_path, detection.model_sha256)` succeeds ([cv/models](../cv/models.md)) | `OrtYoloDetector` | `StubObjectDetector` + startup `WARN` naming the missing model | as designed: `select_object_detector` runs `ModelStore::ensure` — file present ⇒ `OrtYoloDetector`, `ModelNotFound` ⇒ stub + loud `warn!`, `IntegrityFailed` ⇒ startup aborts; `detection.enabled = false` skips detector selection (the scheduler still spawns if `face.enabled`); a camera is teed to the CV broadcaster when `(detection.enabled && cameras.*.detection_enabled) || (face.enabled && cameras.*.face_enabled)` |
 | Face detector | `face.enabled` + model via `ModelStore` (sha-verified) | `OrtRetinaFaceDetector` | `StubFaceDetector` + `WARN` | as designed: `select_face_detector` runs `ModelStore::ensure(face.detector_model_path, face.detector_model_sha256)` — file present ⇒ `OrtRetinaFaceDetector` (score threshold from `face.detector_confidence`), `ModelNotFound` ⇒ `StubFaceDetector` + loud `warn!`, `IntegrityFailed` ⇒ startup aborts; skipped entirely when `face.enabled = false` |
 | Face embedder | `face.enabled` + model via `ModelStore` (sha-verified) | `OrtArcFaceEmbedder` | `StubFaceEmbedder` + `WARN` | as designed: `select_face_embedder` runs `ModelStore::ensure(face.embedder_model_path, face.embedder_model_sha256)` — file present ⇒ `OrtArcFaceEmbedder` (512-d, `[-1, 1]` inputs), `ModelNotFound` ⇒ `StubFaceEmbedder::zeros(512)` + `warn!`, `IntegrityFailed` ⇒ aborts |
@@ -348,9 +356,13 @@ The recorder's `target_segment_duration` comes from
 
 ## Current deviations
 
-- **V15 — The production motion gate is `PayloadDeltaGate`.**
-  `select_motion_gate` has no `LumaDeltaGate` to select and no zone
-  configuration to hand it ([stream/recording](../stream/recording.md)).
+- *(V15 was discharged by S64: `select_motion_gate` selects `LumaDeltaGate`
+  from the camera's `motion_*` thresholds, registers it in the
+  `MotionGateDirectory` the scheduler feeds pre-throttle, and
+  `PayloadDeltaGate` is unreachable from configuration
+  ([stream/recording](../stream/recording.md)). Zone configuration remains
+  [stream/recording](../stream/recording.md) V6. Number retired, never
+  reused.)*
 - *(V16 was discharged by S62: step 7a resolves `decode.backend` through
   `select_decode_backend` with the staged NVDEC probe on `spawn_blocking`,
   the `auto` fallback WARNs and degrades `cv:decode`, and explicit `nvdec`

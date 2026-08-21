@@ -82,6 +82,9 @@ fn camera_config(url: &str) -> CameraConfig {
         segment_duration_seconds: 4.0,
         retention_days: 7,
         motion_gating: false,
+        motion_sensitivity: 0.02,
+        motion_luma_threshold: 12,
+        motion_cooldown_seconds: 10.0,
         detection_enabled: false,
         face_enabled: false,
     }

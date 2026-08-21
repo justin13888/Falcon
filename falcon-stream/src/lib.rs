@@ -25,7 +25,9 @@ pub use frame::{AudioCodec, FrameKind, MediaFrame, ParameterSets, StreamParamete
 pub use hls::{HlsAssembler, HlsRegistry, WindowEntry};
 pub use ingest::{CameraIngest, FrameStream, RetinaCameraIngest, SyntheticCameraIngest};
 pub use keyframe::{KeyframeBroadcaster, KeyframeNotice, KeyframeStream};
-pub use motion::{AlwaysRecord, MotionDecision, MotionGate, PayloadDeltaGate};
+pub use motion::{
+    AlwaysRecord, LumaDeltaConfig, LumaDeltaGate, MotionDecision, MotionGate, PayloadDeltaGate,
+};
 pub use muxer::{
     ConcatSegmentMuxer, Mp4SegmentMuxer, SegmentMuxer, StreamCodecInfo, avc_codec_string,
     codec_info_from_init, codec_info_from_params,
