@@ -12,9 +12,16 @@
 //! `GetCapabilities` (retargeting Media/PTZ at the advertised XAddrs;
 //! `ptz_xaddr: None` means the device has no PTZ service), then
 //! `GetProfiles`, selecting the **first profile that carries a PTZ
-//! configuration** — and caches the client + profile token for the process
-//! lifetime. Devices do not re-profile between requests; a camera swap is a
-//! config change and a restart (configuration.md A1).
+//! configuration** — and caches the outcome for the process lifetime.
+//! Resolution is **per camera** (a `tokio::sync::OnceCell` per configured
+//! endpoint, stream/onvif.md D7): concurrent first commands against the
+//! same camera share one discovery, while distinct cameras never contend —
+//! one slow device cannot serialize another camera's commands. Definitive
+//! `NotSupported` outcomes (no PTZ service, no PTZ-capable profile) are
+//! cached like success; transient transport failures are **not** cached and
+//! the next command retries discovery. Devices do not re-profile between
+//! requests; a camera swap is a config change and a restart
+//! (configuration.md A1).
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -23,7 +30,7 @@ use async_trait::async_trait;
 use falcon_api::{PtzBackend, PtzCommandError};
 use falcon_core::{CameraId, FalconConfig};
 use falcon_stream::{OnvifClient, OnvifError, PtzPreset, PtzVector};
-use tokio::sync::Mutex;
+use tokio::sync::OnceCell;
 use tracing::info;
 use url::Url;
 
@@ -45,9 +52,27 @@ struct ResolvedPtz {
     profile_token: String,
 }
 
+/// A **definitive** per-camera resolution outcome, cached for the process
+/// lifetime: either the device is ready for commands, or it declared itself
+/// PTZ-less (no PTZ XAddr / no PTZ-capable profile) — re-asking would only
+/// re-discover the same refusal. Transport-class failures never become a
+/// `Resolution`; they surface as the initializer's error and stay uncached.
+#[derive(Debug, Clone)]
+enum Resolution {
+    Ready(ResolvedPtz),
+    NotSupported(String),
+}
+
+/// One configured camera's endpoint plus its private resolution cell.
+/// Per-camera cells mean concurrent first commands on the same camera share
+/// one discovery while distinct cameras never contend.
+struct CameraSlot {
+    endpoint: PtzEndpoint,
+    cell: OnceCell<Resolution>,
+}
+
 pub(crate) struct OnvifPtzBackend {
-    endpoints: HashMap<CameraId, PtzEndpoint>,
-    resolved: Mutex<HashMap<CameraId, ResolvedPtz>>,
+    cameras: HashMap<CameraId, CameraSlot>,
 }
 
 impl OnvifPtzBackend {
@@ -75,26 +100,51 @@ impl OnvifPtzBackend {
 
     pub(crate) fn from_endpoints(endpoints: HashMap<CameraId, PtzEndpoint>) -> Self {
         Self {
-            endpoints,
-            resolved: Mutex::new(HashMap::new()),
+            cameras: endpoints
+                .into_iter()
+                .map(|(id, endpoint)| {
+                    (
+                        id,
+                        CameraSlot {
+                            endpoint,
+                            cell: OnceCell::new(),
+                        },
+                    )
+                })
+                .collect(),
         }
     }
 
-    /// Resolve (and cache) the camera's ONVIF client + PTZ profile token.
-    /// The cache lock is held across the resolution round trips so
-    /// concurrent first commands do not race duplicate discovery; commands
-    /// themselves run on a clone after the lock drops.
+    /// Resolve (and cache) the camera's ONVIF client + PTZ profile token
+    /// through its private `OnceCell` (stream/onvif.md D7): concurrent
+    /// first commands on one camera share a single discovery, other cameras
+    /// resolve in parallel, a cached `NotSupported` refuses without network
+    /// I/O, and a transport failure leaves the cell empty so the next
+    /// command retries.
     async fn resolve(&self, camera_id: CameraId) -> Result<ResolvedPtz, PtzCommandError> {
-        let Some(endpoint) = self.endpoints.get(&camera_id) else {
+        let Some(slot) = self.cameras.get(&camera_id) else {
             return Err(PtzCommandError::NotSupported(format!(
                 "camera {camera_id} has no onvif_url configured"
             )));
         };
-        let mut resolved = self.resolved.lock().await;
-        if let Some(hit) = resolved.get(&camera_id) {
-            return Ok(hit.clone());
+        let resolution = slot
+            .cell
+            .get_or_try_init(|| Self::discover(camera_id, &slot.endpoint))
+            .await?;
+        match resolution {
+            Resolution::Ready(dev) => Ok(dev.clone()),
+            Resolution::NotSupported(msg) => Err(PtzCommandError::NotSupported(msg.clone())),
         }
+    }
 
+    /// One discovery pass against the device. `Ok` is a **definitive**
+    /// outcome (ready, or declared PTZ-less) that the caller caches; `Err`
+    /// is transport-class (device unreachable, fault, parse) and is never
+    /// cached — the device may simply be rebooting.
+    async fn discover(
+        camera_id: CameraId,
+        endpoint: &PtzEndpoint,
+    ) -> Result<Resolution, PtzCommandError> {
         let mut client = OnvifClient::new(endpoint.device_url.clone());
         if let (Some(username), Some(password_env)) = (&endpoint.username, &endpoint.password_env) {
             client = client.with_credentials(username.clone(), password_env.clone());
@@ -104,7 +154,7 @@ impl OnvifPtzBackend {
             .await
             .map_err(map_onvif)?;
         if caps.ptz_xaddr.is_none() {
-            return Err(PtzCommandError::NotSupported(format!(
+            return Ok(Resolution::NotSupported(format!(
                 "device at {} reports no PTZ service",
                 endpoint.device_url
             )));
@@ -114,7 +164,7 @@ impl OnvifPtzBackend {
             .iter()
             .find(|p| p.ptz_configuration_token.is_some())
         else {
-            return Err(PtzCommandError::NotSupported(format!(
+            return Ok(Resolution::NotSupported(format!(
                 "device at {} has no PTZ-capable media profile",
                 endpoint.device_url
             )));
@@ -128,8 +178,7 @@ impl OnvifPtzBackend {
             profile = %entry.profile_token,
             "resolved ONVIF PTZ endpoint"
         );
-        resolved.insert(camera_id, entry.clone());
-        Ok(entry)
+        Ok(Resolution::Ready(entry))
     }
 }
 
@@ -143,7 +192,7 @@ fn map_onvif(e: OnvifError) -> PtzCommandError {
 #[async_trait]
 impl PtzBackend for OnvifPtzBackend {
     async fn supports(&self, camera_id: CameraId) -> bool {
-        self.endpoints.contains_key(&camera_id)
+        self.cameras.contains_key(&camera_id)
     }
 
     async fn continuous_move(
@@ -327,9 +376,12 @@ mod tests {
     }
 
     /// A device whose capabilities carry no PTZ XAddr is `NotSupported`, and
-    /// the backend never proceeds to `GetProfiles`.
+    /// the backend never proceeds to `GetProfiles`. The outcome is
+    /// **definitive and cached** (stream/onvif.md D7): a second command
+    /// refuses again with zero additional network I/O instead of
+    /// re-discovering the same refusal per command.
     #[tokio::test]
-    async fn device_without_ptz_service_is_not_supported() {
+    async fn device_without_ptz_service_is_not_supported_and_the_outcome_is_cached() {
         let server = MockServer::start().await;
         mount_capabilities(&server, false).await;
         let id = CameraId::new();
@@ -352,6 +404,43 @@ mod tests {
         });
         let requests = server.received_requests().await.unwrap();
         assert_eq!(requests.len(), 1, "capabilities only, no GetProfiles");
+
+        // Second command: same typed refusal, no further round trip.
+        let err = backend
+            .stop(id, true, true)
+            .await
+            .expect_err("still refuses");
+        assert_matches!(err, PtzCommandError::NotSupported(_));
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1, "the NotSupported outcome is cached");
+    }
+
+    /// A transport-class discovery failure (device unreachable / non-SOAP
+    /// answer) is a `Device` error and is **not** cached: once the device
+    /// answers properly, the next command resolves and succeeds.
+    #[tokio::test]
+    async fn transient_discovery_failure_is_not_cached() {
+        let server = MockServer::start().await;
+        // No mocks mounted yet: the capabilities POST gets a bare 404.
+        let id = CameraId::new();
+        let backend = backend_for(&server, id);
+        let err = backend
+            .stop(id, true, true)
+            .await
+            .expect_err("unreachable discovery must fail");
+        assert_matches!(err, PtzCommandError::Device(_));
+
+        // The device comes back: discovery is retried and the command runs.
+        mount_capabilities(&server, true).await;
+        mount_profiles(&server).await;
+        mount_ptz_ok(&server, "Stop").await;
+        backend
+            .stop(id, true, true)
+            .await
+            .expect("retry after a transient failure must resolve");
+        let bodies = ptz_bodies(&server).await;
+        assert_eq!(bodies.len(), 1);
+        assert!(bodies[0].contains("<tptz:Stop"));
     }
 
     /// A device whose profiles all lack a PTZ configuration is
@@ -545,9 +634,9 @@ mod tests {
         config.cameras.insert("without".to_string(), without);
 
         let backend = OnvifPtzBackend::from_config(&config);
-        assert!(backend.endpoints.contains_key(&with_id));
-        assert!(!backend.endpoints.contains_key(&without_id));
-        let ep = &backend.endpoints[&with_id];
+        assert!(backend.cameras.contains_key(&with_id));
+        assert!(!backend.cameras.contains_key(&without_id));
+        let ep = &backend.cameras[&with_id].endpoint;
         assert_eq!(
             ep.device_url.as_str(),
             "http://cam.lan/onvif/device_service"

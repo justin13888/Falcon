@@ -255,8 +255,10 @@ adapter with its own semantics:
   `cameras.<label>.onvif_url` ([configuration](../configuration.md)),
   mapped camera→endpoint by the server's `OnvifPtzBackend`
   (`falcon-server/src/ptz.rs`), which resolves the device's capabilities
-  and its **first PTZ-capable media profile** once per process and caches
-  them ([stream/onvif](../stream/onvif.md) D7). Cameras without the key —
+  and its **first PTZ-capable media profile** once per camera and caches
+  the outcome for the process — definitive no-PTZ refusals included;
+  transient transport failures retry on the next command
+  ([stream/onvif](../stream/onvif.md) D7). Cameras without the key —
   every runtime-`addCamera` camera included — refuse PTZ **without any
   network I/O**, so a non-ONVIF camera fails typed, never by timeout.
 - **`Camera.ptzSupported: Boolean!`** reports the capability: `true` iff an
