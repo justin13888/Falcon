@@ -194,10 +194,25 @@ pub(crate) fn outgoing_messages(cfg: &MqttConfig, event: &Event) -> Vec<MqttMess
     if let Some(msg) = map_event(&cfg.topic_prefix, event) {
         outgoing.push(msg);
     }
-    if cfg.ha_discovery {
-        outgoing.extend(ha_state_messages(&cfg.topic_prefix, event));
-    }
+    // Unconditional by contract (docs/server/mqtt.md topic table):
+    // `mqtt.ha_discovery` gates only the retained discovery configs, never
+    // the ON-edge state topics — hand-written HA YAML and non-HA automations
+    // consume these too.
+    outgoing.extend(ha_state_messages(&cfg.topic_prefix, event));
     outgoing
+}
+
+/// Enqueue one message on the client's request channel without ever awaiting:
+/// a full (or closed) channel drops the message with a debug log — the pinned
+/// backpressure contract (docs/server/mqtt.md). An awaiting send here would
+/// suspend the caller's select! loop, stop `eventloop.poll()` from draining
+/// the very channel it is waiting on, and wedge the task past cancellation.
+fn enqueue(client: &AsyncClient, msg: MqttMessage) {
+    if let Err(e) = client.try_publish(msg.topic, QoS::AtLeastOnce, msg.retained, msg.payload) {
+        // Channel full/closed: drop the event (the bus is already
+        // best-effort — completeness lives in the database, not the bridge).
+        debug!(error = %e, "mqtt publish enqueue failed; dropping message");
+    }
 }
 
 /// Run the publisher until cancellation. Owns its client + event loop;
@@ -237,21 +252,19 @@ pub(crate) async fn run_publisher(
             polled = eventloop.poll() => match polled {
                 Ok(MqttEvent::Incoming(Packet::ConnAck(_))) => {
                     debug!("mqtt connected");
-                    let _ = client
-                        .publish(
-                            availability_topic(&cfg.topic_prefix),
-                            QoS::AtLeastOnce,
-                            true,
-                            "online",
-                        )
-                        .await;
+                    enqueue(
+                        &client,
+                        MqttMessage {
+                            topic: availability_topic(&cfg.topic_prefix),
+                            payload: b"online".to_vec(),
+                            retained: true,
+                        },
+                    );
                     // Re-announce HA discovery on every (re)connect so a
                     // restarted broker/HA regains the retained configs.
                     if cfg.ha_discovery {
                         for msg in ha_discovery_messages(&cfg, &cameras) {
-                            let _ = client
-                                .publish(msg.topic, QoS::AtLeastOnce, msg.retained, msg.payload)
-                                .await;
+                            enqueue(&client, msg);
                         }
                     }
                 }
@@ -267,14 +280,7 @@ pub(crate) async fn run_publisher(
             event = bus.next() => match event {
                 Some(event) => {
                     for msg in outgoing_messages(&cfg, &event) {
-                        if let Err(e) = client
-                            .publish(msg.topic, QoS::AtLeastOnce, msg.retained, msg.payload)
-                            .await
-                        {
-                            // Channel full/closed: drop the event (the bus is
-                            // already best-effort) rather than block it.
-                            debug!(error = %e, "mqtt publish enqueue failed");
-                        }
+                        enqueue(&client, msg);
                     }
                 }
                 None => break, // bus closed: process is shutting down
@@ -282,14 +288,14 @@ pub(crate) async fn run_publisher(
         }
     }
     // Best-effort polite goodbye; the Last Will covers unclean exits.
-    let _ = client
-        .publish(
-            availability_topic(&cfg.topic_prefix),
-            QoS::AtLeastOnce,
-            true,
-            "offline",
-        )
-        .await;
+    enqueue(
+        &client,
+        MqttMessage {
+            topic: availability_topic(&cfg.topic_prefix),
+            payload: b"offline".to_vec(),
+            retained: true,
+        },
+    );
     info!("mqtt publisher stopped");
 }
 
