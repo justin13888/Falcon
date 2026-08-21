@@ -161,7 +161,7 @@ how long a camera session can sit in an undetectable-failure state.
 timeout / zero tolerance), not a disable switch; validation rejects it at
 load with an error naming the keys.
 
-### `[decode]`
+### `[decode]` (`falcon-core/src/config.rs` `DecodeConfig`)
 
 Keyframe decode backend selection ([cv/pipeline](cv/pipeline.md) D6). Decode
 is for *analysis only* — detection, face recognition, and the luma motion
@@ -169,7 +169,7 @@ gate; no decoded pixel is ever re-encoded.
 
 | Key | Default | Validation | Meaning |
 |---|---|---|---|
-| `backend` | `auto` | `auto` \| `nvdec` \| `cpu` | production `KeyframeDecoder` selection |
+| `backend` | `auto` | `auto` \| `nvdec` \| `cpu` (any other value is a load error) | production `KeyframeDecoder` selection |
 
 `auto` probes for a usable NVDEC device once at startup: on success it uses
 the NVDEC backend, otherwise it falls back to the CPU backend and emits a
@@ -354,10 +354,9 @@ parameters the cadence is one keyframe per target segment duration
   delete the entry when the list is empty. The original itemization —
   `cors_allow_origins`, `motion_gating`, `detection.interval`, the model
   paths and hashes, the camera URL/credential/transport keys — was
-  discharged in full; the current list is the newly designed scope:
-  - `decode.backend` — no `DecodeConfig` section, no startup NVDEC probe,
-    and no `auto`/`nvdec`/`cpu` selection in the composition root
-    ([cv/pipeline](cv/pipeline.md) V4, V6).
+  discharged in full; the current list is the newly designed scope
+  (`decode.backend` was struck by S62 — `DecodeConfig` exists and the
+  composition root consumes it in the step-7a backend selection):
   - The whole `[audio]` section — `enabled`, `model_path`, `model_sha256`,
     `confidence_threshold`, `event_debounce`, `trigger_recording`,
     `trigger_classes`, `trigger_cooldown`. No `AudioConfig` struct exists,

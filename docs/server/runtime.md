@@ -196,7 +196,7 @@ specially — the orchestrator's kill timeout is the backstop.
 | Feature | Forwards to | Effect |
 |---|---|---|
 | `dev-noauth` | `falcon-api/dev-noauth` | permits starting with `auth.enabled = false` ([api/auth](../api/auth.md)); without it wiring refuses (`falcon-server/src/wiring.rs:245-251`) |
-| `cuda` | `falcon-cv/cuda` | enables `ort/cuda` GPU execution ([cv/detection](../cv/detection.md)) |
+| `cuda` | `falcon-cv/cuda` | enables `ort/cuda` GPU execution ([cv/detection](../cv/detection.md)) and, via falcon-cv's internal `nvdec` feature, the NVDEC decode probe/backend ([cv/pipeline](../cv/pipeline.md) D8). Runtime-dlopen only — building with it needs no CUDA SDK; the CUDA image variant turns it on ([operations/deployment](../operations/deployment.md)) |
 
 Default features: none.
 

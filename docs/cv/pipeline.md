@@ -1,6 +1,6 @@
 # CV pipeline (detection scheduler)
 
-**Owns:** `falcon-cv/src/scheduler.rs`, `falcon-cv/src/decoder.rs`, `falcon-cv/src/deferred.rs`, `falcon-cv/src/error.rs`
+**Owns:** `falcon-cv/src/scheduler.rs`, `falcon-cv/src/decoder.rs` + `falcon-cv/src/decoder/`, `falcon-cv/src/deferred.rs`, `falcon-cv/src/error.rs`
 **Related:** [detection.md](detection.md), [face.md](face.md), [models.md](models.md), [audio.md](audio.md), [../stream/keyframes.md](../stream/keyframes.md), [../core/event-bus.md](../core/event-bus.md), [../server/wiring.md](../server/wiring.md), [../configuration.md](../configuration.md), [../db/repositories.md](../db/repositories.md)
 
 ## Purpose
@@ -64,7 +64,7 @@ Details:
   independent controls. The throttle reads the injected `Clock` rather than a
   raw `Instant` so it is deterministically testable (see D3).
 - **Decode (step 2).** `KeyframeDecoder::decode(&[u8]) -> DynamicImage`
-  (`decoder.rs:22-27`). See "Decoders" below.
+  (`decoder.rs`). See "Decoders" below.
 - **Confidence filter (step 3).** Detections below
   `SchedulerConfig::min_confidence` are dropped (`scheduler.rs:331`).
 - **Debounce (step 4).** A `parking_lot::Mutex<HashMap<(CameraId, String),
@@ -144,7 +144,7 @@ and recovers the component. `0` disables the signal; failures still count.
 
 ### Decoders
 
-`KeyframeDecoder` (`decoder.rs:15`): `async fn decode(&self, keyframe: &[u8])
+`KeyframeDecoder` (`decoder.rs`): `async fn decode(&self, keyframe: &[u8])
 -> Result<DynamicImage, CvError>` plus `name()` for metrics.
 
 The CV keyframe decode path is the **only** decoder in Falcon. The recording
@@ -178,12 +178,29 @@ The probe is a real capability check, not a device-file existence check: it
 initializes a decoder context and tears it down. A device that exists but
 cannot allocate a decode session fails the probe and falls back.
 
+Concretely (`decoder/nvdec.rs`, mechanism pinned in D8) the probe is
+**staged**, so the fallback reason always names the *first* missing
+prerequisite: (1) NVDEC compiled in (the `nvdec` cargo feature, carried by
+the CUDA image build — a CPU-only binary reports exactly that); (2) NVIDIA
+kernel driver loaded (`/proc/driver/nvidia/version`); (3) `libcuda`
+discoverable (`LD_LIBRARY_PATH` + the standard driver directories — a guard
+required because the dlopen layer treats a missing library as fatal);
+(4) CUDA driver init and a device-0 context created and torn down;
+(5) an NVDEC decode session opened. The pure host checks are unit-tested
+with injected paths; stages 4–5 need real hardware.
+
 #### `NvdecDecoder` (production, GPU)
 
 Decodes Annex-B keyframe access units on the GPU and copies the surface back
 to host memory as RGB. `name()` = `"nvdec"`. Failures surface as
 `CvError::NalDecode`, identically to the CPU backend, so the decode-failure
 degradation path below is backend-agnostic.
+
+`NvdecDecoder` is constructible **only** from the `NvdecEngine` a successful
+probe returned (`decoder/nvdec.rs`) — the type system guarantees a process
+can never run an NVDEC decoder whose device was not verified at startup. The
+engine seam is also where the nvcuvid session binding plugs in; its current
+status is V4.
 
 Pinned codec coverage, subject to GPU generation:
 
@@ -254,8 +271,8 @@ one camera's keyframes will not decode*.
 | `falcon_cv_decode_failures_total` | counter | `camera` | every keyframe-decode failure (`note_decode_failure`; drives `cv:camera:{id}` degradation) |
 | `falcon_cv_deferred_dropped_total` | counter | `kind` ∈ {`detection`, `face_match`}, `reason` ∈ {`overflow`, `expired`} | deferred row dropped — data lost (`deferred.rs`) |
 | `falcon_cv_deferred_depth` | gauge | — | current deferred-write queue depth (`deferred.rs`) |
-| `falcon_cv_decode_backend_active` | gauge | `backend` ∈ {`nvdec`, `openh264`} | set once at startup: `1` for the selected backend, `0` for the others (`decoder.rs`) |
-| `falcon_cv_decode_seconds` | histogram | `backend` | per-keyframe decode wall time (`decoder.rs`) |
+| `falcon_cv_decode_backend_active` | gauge | `backend` ∈ {`nvdec`, `openh264`} | set once at startup: `1` for the selected backend, `0` for the others (`decoder/backend.rs`) |
+| `falcon_cv_decode_seconds` | histogram | `backend` | per-keyframe decode wall time (`decoder.rs` `TimedDecoder`) |
 | `falcon_cv_keyframe_total_seconds` | histogram | — | decode + detect + faces wall time (`scheduler.rs:320`) |
 | `falcon_cv_detect_seconds` | histogram | `detector` | object-detect inference only (`scheduler.rs:312`) |
 | `falcon_cv_detection_events_total` | counter | `label` | per emitted (post-debounce) event (`scheduler.rs:392`) |
@@ -372,6 +389,33 @@ Catalogued in [core/observability.md](../core/observability.md).
   (build matrix, image size delta, licensing review); until it lands, the
   design pinned here is the backend *interface* plus the NVDEC backend, and
   H.265 on a CPU-only host is unsupported.
+- **D8 — NVDEC integration is runtime dynamic loading via `cudarc`, behind
+  the `nvdec` cargo feature; the nvcuvid session sits behind an internal
+  engine seam.** The probe and any future GPU work reach CUDA through
+  `cudarc` (`driver` + `dynamic-loading`, pinned `cuda-12060` bindings): a
+  safe wrapper that dlopens `libcuda` at **runtime**, so enabling the
+  feature adds no link-time CUDA dependency — the workspace, CI, and
+  `cargo check --workspace --all-features` build identically on CUDA-less
+  machines, and one binary difference (the `cuda` feature) separates the
+  CPU and CUDA images. T2 stands unamended: no C is compiled in, no
+  `unsafe` appears in Falcon's crates, and the dependency is optional
+  behind a default-off feature. The decode-session half is honestly
+  constrained: **no safe-Rust nvcuvid binding exists today** — `cudarc`
+  stops at the driver API, and `nvidia-video-codec-sdk` offers decode only
+  as raw `sys` bindings whose call sites would violate the workspace
+  `unsafe_code = "forbid"` (checked against crates.io at S62 time). The
+  design therefore pins `NvdecEngine` as the seam: selection, probe,
+  fallback, health, and metrics are all live and tested against it, the
+  probe's session stage reports the gap verbatim (so NVDEC is never
+  selected while it could not actually decode), and the binding lands
+  through the same T2-amendment ceremony D7 already schedules for HEVC FFI
+  — one openly argued unsafe/FFI decision, not two. Rejected: link-time SDK
+  bindings (`cargo:rustc-link-lib=nvcuvid` breaks every CUDA-less build of
+  the feature, including CI); raw `sys` bindings called from `falcon-cv`
+  (forbidden `unsafe`, and untestable on the machines that build this
+  workspace); shipping an `NvdecDecoder` that gets selected but fails per
+  frame (worse than a loud fallback — exactly the T4 failure D6 exists to
+  prevent).
 
 ## Assumptions
 
@@ -398,9 +442,18 @@ Catalogued in [core/observability.md](../core/observability.md).
 
 ## Current deviations
 
-- **V4 — No NVDEC backend.** `NvdecDecoder` does not exist; the only
-  production `KeyframeDecoder` impl is `OpenH264Decoder` (`decoder.rs`). All
-  keyframe decode is CPU today.
+- **V4 (narrowed by S62) — The NVDEC decode *session* has no engine, pending
+  a safe nvcuvid binding.** Everything around it shipped: `NvdecDecoder`,
+  the `decode.backend` selection, the staged startup probe, the loud
+  fallback, `cv:decode`, and both decode metrics. What remains is the
+  nvcuvid session half of the probe's stage 5 and `NvdecEngine`'s production
+  implementation — blocked on the safe-binding gap D8 records, resolved
+  through the same T2-amendment ceremony as D7. Until it lands, the probe's
+  session stage fails naming this exact gap, `auto` falls back loudly, and
+  every deployment decodes on CPU. GPU-hardware behaviour (probe stages 4–5,
+  decode correctness, session limits) is unverified on real devices for the
+  same reason ([operations/host-setup.md](../operations/host-setup.md) V1,
+  V3).
 - **V5 — No H.265 decode at all.** Neither backend decodes HEVC. An H.265
   keyframe fails with `CvError::NalDecode` and, after
   `detection.decode_failure_threshold` failures, degrades `cv:camera:{id}` —
@@ -408,9 +461,8 @@ Catalogued in [core/observability.md](../core/observability.md).
   for the CPU path; the GPU path is V4. Ingest must also carry H.265 access
   units and IRAP keyframe detection before this path can be exercised
   ([stream/ingest.md](../stream/ingest.md) D3, architecture A2).
-- **V6 — No backend selection, probe, or fallback WARN.** There is no
-  `decode.backend` config key, no startup NVDEC probe, no `auto`/`nvdec`/`cpu`
-  selection in the composition root, and no fallback warning.
-- **V7 — No decode-backend observability.** `falcon_cv_decode_backend_active`
-  and `falcon_cv_decode_seconds` are not emitted, and the `cv:decode` health
-  component does not exist.
+- *(V6 and V7 were discharged by S62: `decode.backend` selection with the
+  staged probe and fallback WARN lives in `decoder/backend.rs` +
+  `falcon-server/src/wiring.rs` step 7a, and the backend gauge, decode
+  histogram, and `cv:decode` component are all emitted. Numbers retired,
+  never reused.)*

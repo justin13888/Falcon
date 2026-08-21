@@ -9,15 +9,16 @@ use falcon_api::{
     cors_layer, ops_router, readiness_probe, resolve_client_ip, track_http_metrics,
 };
 use falcon_core::{
-    BroadcastEventBus, CameraConfig, DetectionConfig, EventBus, FaceConfig, FalconConfig,
-    GracefulShutdown, MetricsHandle, ObservabilityGuard, ServerConfig, StorageBackendConfig,
-    WallClock, await_with_timeout, spawn_supervised, spawn_supervised_unit,
+    BroadcastEventBus, CameraConfig, DecodeBackend, DetectionConfig, EventBus, FaceConfig,
+    FalconConfig, GracefulShutdown, MetricsHandle, ObservabilityGuard, ServerConfig,
+    StorageBackendConfig, WallClock, await_with_timeout, spawn_supervised, spawn_supervised_unit,
 };
 use falcon_cv::{
-    ArcFaceConfig, CosineFaceMatcher, CvError, DetectionScheduler, FaceDetector, FaceEmbedder,
-    FaceMatcher, ModelStore, ObjectDetector, OpenH264Decoder, OrtArcFaceEmbedder,
-    OrtRetinaFaceDetector, OrtYoloDetector, RetinaFaceConfig, SchedulerConfig, SchedulerKeyframe,
-    StubFaceDetector, StubFaceEmbedder, StubObjectDetector, YoloConfig,
+    ArcFaceConfig, CosineFaceMatcher, CvError, DecodeBackendSelection, DetectionScheduler,
+    FaceDetector, FaceEmbedder, FaceMatcher, ModelStore, ObjectDetector, OrtArcFaceEmbedder,
+    OrtRetinaFaceDetector, OrtYoloDetector, RetinaFaceConfig, RuntimeNvdecProbe, SchedulerConfig,
+    SchedulerKeyframe, StubFaceDetector, StubFaceEmbedder, StubObjectDetector, YoloConfig,
+    select_decode_backend,
 };
 use falcon_db::{
     DbError, Pool, Repositories, SystemEventRepo, SystemEventRow, SystemEventSeverity,
@@ -400,6 +401,39 @@ pub(crate) async fn run_server(
     // HLS registry and per-camera assemblers (bootstrapped from DB).
     let hls_registry = HlsRegistry::new();
 
+    // 7a. Decode backend probe + selection ([server/wiring] step 7a,
+    // [cv/pipeline] D6): resolve `decode.backend` once, before any CV or
+    // motion-gate construction. `nvdec` aborts startup on a failed probe;
+    // `auto` falls back to the CPU backend with a loud WARN and a standing
+    // `cv:decode` degradation; `cpu` runs no probe. The probe may initialize
+    // the CUDA driver — driver init can stall — so it runs on spawn_blocking.
+    let requested_backend = config.decode.backend;
+    let decode_selection = tokio::task::spawn_blocking(move || {
+        select_decode_backend(requested_backend, &RuntimeNvdecProbe::default())
+    })
+    .await
+    .map_err(|e| eyre::eyre!("decode backend probe task panicked: {e}"))?
+    .map_err(|e| eyre::eyre!("{e}"))?;
+    match &decode_selection.fallback_reason {
+        Some(reason) => warn!(
+            requested = requested_backend.as_str(),
+            selected = decode_selection.backend,
+            rejected = "nvdec",
+            reason = %reason,
+            "DECODE BACKEND FALLBACK: NVDEC is unavailable, CV keyframe decode runs on the CPU. \
+             On a large camera set this is a performance cliff (~10-20% of a core per analyzed \
+             camera vs ~1-2% on NVDEC; the ~50-camera target assumes NVDEC — \
+             docs/operations/host-setup.md). The selection is fixed for the process lifetime \
+             and cv:decode stays degraded until a restart with a working GPU."
+        ),
+        None => info!(
+            requested = requested_backend.as_str(),
+            backend = decode_selection.backend,
+            "decode backend selected"
+        ),
+    }
+    publish_decode_backend_health(requested_backend, &decode_selection, &event_bus);
+
     // CV object detector + scheduler master switch ([server/wiring] matrix,
     // Object detector row). `detection.enabled = false` skips object detection
     // wholesale: no model is resolved, no camera is teed, and the
@@ -699,7 +733,10 @@ pub(crate) async fn run_server(
                     max_faces_per_frame: 8,
                     decode_failure_threshold: config.detection.decode_failure_threshold,
                 },
-                Arc::new(OpenH264Decoder::new()),
+                // The decoder the step-7a backend selection produced —
+                // NVDEC or CPU, never re-decided here ([server/wiring]
+                // matrix, Keyframe decoder row).
+                decode_selection.decoder.clone(),
                 detector,
                 face_detector,
                 face_embedder,
@@ -967,6 +1004,46 @@ pub(crate) async fn run_server(
     Ok(())
 }
 
+/// Publish the `cv:decode` health outcome of startup decode-backend
+/// selection ([server/wiring] step 7a, [cv/pipeline] "Observability of
+/// backend state", [core/event-bus] component table).
+///
+/// - An `auto` fallback **degrades** `cv:decode` with the probe-failure
+///   reason as the detail. The degradation never recovers in-process:
+///   selection runs once at startup, so it is a standing statement of
+///   reduced decode capacity, cleared only by a restart on a fixed host.
+/// - Any non-fallback outcome publishes an `Up` event naming the selected
+///   backend, so the running backend is visible through `systemHealth`, the
+///   `system_events` row, and MQTT — not just a boot log line.
+fn publish_decode_backend_health(
+    requested: DecodeBackend,
+    selection: &DecodeBackendSelection,
+    bus: &Arc<dyn EventBus>,
+) {
+    match &selection.fallback_reason {
+        Some(reason) => {
+            falcon_core::HealthSignal::new("cv:decode", bus.clone()).degrade(format!(
+                "decode backend fell back to {} ({}): {reason}; fixed until restart",
+                selection.backend,
+                requested.as_str(),
+            ));
+        }
+        None => {
+            bus.publish(falcon_core::Event::new(
+                falcon_core::EventPayload::SystemHealth(falcon_core::SystemHealthEvent {
+                    component: "cv:decode".to_owned(),
+                    status: falcon_core::HealthStatus::Up,
+                    detail: Some(format!(
+                        "decode backend {} selected (decode.backend = {})",
+                        selection.backend,
+                        requested.as_str(),
+                    )),
+                }),
+            ));
+        }
+    }
+}
+
 /// Persist every `SystemHealth` event from `sub` as a `system_events` row.
 ///
 /// Severity mapping is pinned: `Up` → `Info`, `Degraded` → `Warn`, `Down` →
@@ -1060,6 +1137,7 @@ async fn build_storage(config: &FalconConfig) -> Result<Arc<dyn Storage>, Wiring
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
 
@@ -1205,6 +1283,70 @@ mod tests {
         let cfg = server_config("0.0.0.0:3000", Some("https://falcon.example.com"));
         let origin = resolve_public_origin(&cfg).expect("explicit origin must win");
         assert_eq!(origin.as_str(), "https://falcon.example.com/");
+    }
+
+    /// S62: an `auto` fallback degrades `cv:decode` with the probe reason as
+    /// the detail — the standing, never-recovering degradation pinned in
+    /// [core/event-bus] and [cv/pipeline] "Observability of backend state".
+    #[tokio::test]
+    async fn decode_fallback_degrades_cv_decode_with_reason() {
+        use falcon_core::{EventPayload, HealthStatus};
+
+        let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(16));
+        let mut sub = bus.subscribe();
+
+        let probe_reason = "nvdec probe failed at stage `kernel-driver`: no NVIDIA kernel driver";
+        let selection = DecodeBackendSelection {
+            decoder: Arc::new(falcon_cv::OpenH264Decoder::new()),
+            backend: "openh264",
+            fallback_reason: Some(probe_reason.to_owned()),
+        };
+        publish_decode_backend_health(DecodeBackend::Auto, &selection, &bus);
+
+        let evt = tokio::time::timeout(std::time::Duration::from_secs(2), sub.next())
+            .await
+            .expect("event within deadline")
+            .expect("bus open");
+        let EventPayload::SystemHealth(h) = &evt.payload else {
+            panic!("expected SystemHealth, got {:?}", evt.payload);
+        };
+        assert_eq!(h.component, "cv:decode");
+        assert_eq!(h.status, HealthStatus::Degraded);
+        let detail = h.detail.as_deref().expect("degradation carries a detail");
+        assert!(detail.contains(probe_reason), "{detail}");
+        assert!(detail.contains("openh264"), "{detail}");
+        assert!(detail.contains("until restart"), "{detail}");
+    }
+
+    /// S62: a non-fallback selection publishes `cv:decode` Up naming the
+    /// backend, so the selected backend is admin-visible beyond boot logs
+    /// ([server/wiring] step 7a "either outcome publishes").
+    #[tokio::test]
+    async fn decode_selection_without_fallback_publishes_up() {
+        use falcon_core::{EventPayload, HealthStatus};
+
+        let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(16));
+        let mut sub = bus.subscribe();
+
+        let selection = DecodeBackendSelection {
+            decoder: Arc::new(falcon_cv::OpenH264Decoder::new()),
+            backend: "openh264",
+            fallback_reason: None,
+        };
+        publish_decode_backend_health(DecodeBackend::Cpu, &selection, &bus);
+
+        let evt = tokio::time::timeout(std::time::Duration::from_secs(2), sub.next())
+            .await
+            .expect("event within deadline")
+            .expect("bus open");
+        let EventPayload::SystemHealth(h) = &evt.payload else {
+            panic!("expected SystemHealth, got {:?}", evt.payload);
+        };
+        assert_eq!(h.component, "cv:decode");
+        assert_eq!(h.status, HealthStatus::Up);
+        let detail = h.detail.as_deref().expect("selection detail");
+        assert!(detail.contains("openh264"), "{detail}");
+        assert!(detail.contains("decode.backend = cpu"), "{detail}");
     }
 
     #[test]

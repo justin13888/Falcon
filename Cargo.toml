@@ -50,6 +50,9 @@ opentelemetry_sdk = { version = "0.26", features = ["rt-tokio"] }
 opentelemetry-otlp = { version = "0.26", features = ["grpc-tonic"] }
 metrics = "0.24"
 metrics-exporter-prometheus = "0.16"
+# Dev-only: DebuggingRecorder/Snapshotter for asserting metric emission in
+# unit tests (core/observability.md catalog rows are contract).
+metrics-util = "0.19"
 
 # HTTP / GraphQL / Auth
 axum = { version = "0.8", features = ["tracing", "http2", "macros", "ws"] }
@@ -82,6 +85,13 @@ h264-reader = "0.7"
 # vendored C/asm with nasm + cc — no prebuilt Cisco binary, so Cisco's H.264
 # royalty coverage does not attach (cv/pipeline.md D4).
 openh264 = { version = "0.9.7", default-features = false, features = ["source"] }
+# Safe CUDA driver wrapper for the NVDEC startup probe (cv/pipeline.md D8).
+# `dynamic-loading` dlopens libcuda at *runtime* — no link-time CUDA
+# dependency, so the workspace compiles and tests on CUDA-less machines; the
+# pinned `cuda-12060` bindings match the CUDA image's 12.6 runtime
+# (operations/deployment.md). Consumed only behind falcon-cv's `nvdec`
+# feature (default off).
+cudarc = { version = "0.19", default-features = false, features = ["std", "driver", "dynamic-loading", "cuda-12060"] }
 
 # ONVIF SOAP client (stream/onvif.md). All three were already in the
 # dependency graph transitively; promoting them to direct deps adds zero new

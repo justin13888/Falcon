@@ -17,7 +17,14 @@ pub mod ort_yolo;
 pub mod scheduler;
 
 pub use coco::{COCO_CLASSES, LabelCategory, categorize, label_for_class};
-pub use decoder::{KeyframeDecoder, OpenH264Decoder};
+pub use decoder::backend::{
+    DECODE_BACKEND_LABELS, DecodeBackendError, DecodeBackendSelection, record_backend_active,
+    select_decode_backend,
+};
+pub use decoder::nvdec::{
+    NvdecDecoder, NvdecEngine, NvdecProbe, NvdecProbeError, NvdecProbeStage, RuntimeNvdecProbe,
+};
+pub use decoder::{KeyframeDecoder, OpenH264Decoder, TimedDecoder};
 pub use deferred::{DeferredWrite, DeferredWriteQueue};
 pub use detector::{BoundingBox, Detection, ObjectDetector, StubObjectDetector};
 pub use error::CvError;

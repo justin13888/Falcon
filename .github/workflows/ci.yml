@@ -28,6 +28,13 @@ jobs:
       # correctness lints still fail the build on real bugs.
       - name: clippy
         run: cargo clippy --workspace --all-targets
+      # The `cuda`/`nvdec` features must stay compilable on a CUDA-less
+      # machine: NVDEC/CUDA integration is runtime-dlopen only (cudarc
+      # dynamic-loading, ort load-dynamic), never link-time
+      # (docs/cv/pipeline.md D8). This runner has no CUDA SDK, which is
+      # exactly the point.
+      - name: check all features
+        run: cargo check --workspace --all-features
       - name: test
         run: cargo test --workspace
 
