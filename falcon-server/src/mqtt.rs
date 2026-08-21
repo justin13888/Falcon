@@ -63,6 +63,17 @@ pub(crate) fn map_event(prefix: &str, event: &Event) -> Option<MqttMessage> {
                 "detail": c.detail,
             }),
         ),
+        EventPayload::AudioEvent(a) => (
+            format!("cameras/{}/audio_event", a.camera_id),
+            false,
+            serde_json::json!({
+                "id": event.id,
+                "at": event.at,
+                "camera_id": a.camera_id,
+                "label": a.class.as_str(),
+                "confidence": a.confidence,
+            }),
+        ),
         EventPayload::SystemHealth(h) => (
             format!("health/{}", h.component),
             false,
@@ -95,18 +106,23 @@ pub(crate) const HA_OFF_DELAY_SECONDS: u32 = 30;
 /// Retained Home Assistant MQTT-discovery configs, published on every
 /// connect when `mqtt.ha_discovery` ([server/mqtt](../../docs/server/mqtt.md)):
 /// per camera a `motion` binary sensor (any detection), a `person` binary
-/// sensor (label == "person"), and a camera-state sensor, all grouped under
-/// one HA device per camera and gated on the availability topic.
+/// sensor (label == "person"), a camera-state sensor, and — only when
+/// `audio_enabled` (the `audio.enabled` config key) — a `sound` binary
+/// sensor, all grouped under one HA device per camera and gated on the
+/// availability topic. The sound entity is audio-gated because a disabled
+/// subsystem must not leave a permanently-off entity in the operator's HA
+/// device (server/mqtt.md).
 ///
 /// Live view deliberately does **not** ride MQTT: discovery cannot carry a
 /// stream URL, so the HLS integration is documented HA YAML instead.
 pub(crate) fn ha_discovery_messages(
     cfg: &MqttConfig,
     cameras: &[(falcon_core::CameraId, String)],
+    audio_enabled: bool,
 ) -> Vec<MqttMessage> {
     let prefix = &cfg.topic_prefix;
     let ha = &cfg.ha_discovery_prefix;
-    let mut messages = Vec::with_capacity(cameras.len() * 3);
+    let mut messages = Vec::with_capacity(cameras.len() * 4);
     for (id, name) in cameras {
         let device = serde_json::json!({
             "identifiers": [format!("falcon_{id}")],
@@ -114,7 +130,7 @@ pub(crate) fn ha_discovery_messages(
             "manufacturer": "Falcon",
         });
         let availability = availability_topic(prefix);
-        let entries = [
+        let mut entries = vec![
             (
                 format!("{ha}/binary_sensor/falcon_{id}/motion/config"),
                 serde_json::json!({
@@ -151,6 +167,20 @@ pub(crate) fn ha_discovery_messages(
                 }),
             ),
         ];
+        if audio_enabled {
+            entries.push((
+                format!("{ha}/binary_sensor/falcon_{id}/sound/config"),
+                serde_json::json!({
+                    "name": "Sound",
+                    "unique_id": format!("falcon_{id}_sound"),
+                    "device_class": "sound",
+                    "state_topic": format!("{prefix}/cameras/{id}/sound/state"),
+                    "off_delay": HA_OFF_DELAY_SECONDS,
+                    "availability_topic": availability,
+                    "device": device,
+                }),
+            ));
+        }
         for (topic, body) in entries {
             if let Ok(payload) = serde_json::to_vec(&body) {
                 messages.push(MqttMessage {
@@ -173,10 +203,14 @@ pub(crate) fn ha_discovery_clear_messages(
     camera_id: CameraId,
 ) -> Vec<MqttMessage> {
     let ha = &cfg.ha_discovery_prefix;
+    // The sound config topic is cleared unconditionally: a previous run may
+    // have had `audio.enabled = true`, and clearing a never-set retained
+    // topic is a broker no-op.
     [
         format!("{ha}/binary_sensor/falcon_{camera_id}/motion/config"),
         format!("{ha}/binary_sensor/falcon_{camera_id}/person/config"),
         format!("{ha}/sensor/falcon_{camera_id}/state/config"),
+        format!("{ha}/binary_sensor/falcon_{camera_id}/sound/config"),
     ]
     .into_iter()
     .map(|topic| MqttMessage {
@@ -212,25 +246,36 @@ pub(crate) fn removed_camera_ids(
 }
 
 /// ON edges for the Home Assistant binary sensors: every detection trips
-/// `motion`; a `person` label additionally trips `person`. OFF is HA's job
-/// (`off_delay`).
+/// `motion`; a `person` label additionally trips `person`; every audio
+/// event trips `sound`. OFF is HA's job (`off_delay`).
 pub(crate) fn ha_state_messages(prefix: &str, event: &Event) -> Vec<MqttMessage> {
-    let EventPayload::DetectionEvent(d) = &event.payload else {
-        return Vec::new();
-    };
-    let mut messages = vec![MqttMessage {
-        topic: format!("{prefix}/cameras/{}/motion/state", d.camera_id),
-        payload: b"ON".to_vec(),
-        retained: false,
-    }];
-    if d.label == "person" {
-        messages.push(MqttMessage {
-            topic: format!("{prefix}/cameras/{}/person/state", d.camera_id),
+    match &event.payload {
+        EventPayload::DetectionEvent(d) => {
+            let mut messages = vec![MqttMessage {
+                topic: format!("{prefix}/cameras/{}/motion/state", d.camera_id),
+                payload: b"ON".to_vec(),
+                retained: false,
+            }];
+            if d.label == "person" {
+                messages.push(MqttMessage {
+                    topic: format!("{prefix}/cameras/{}/person/state", d.camera_id),
+                    payload: b"ON".to_vec(),
+                    retained: false,
+                });
+            }
+            messages
+        }
+        // Sound ON edge (server/mqtt.md): the analyzer only publishes
+        // events above `audio.confidence_threshold`, and with
+        // `audio.enabled = false` no `AudioEvent` ever reaches the bus, so
+        // the pinned "topics only when audio.enabled" rule is structural.
+        EventPayload::AudioEvent(a) => vec![MqttMessage {
+            topic: format!("{prefix}/cameras/{}/sound/state", a.camera_id),
             payload: b"ON".to_vec(),
             retained: false,
-        });
+        }],
+        _ => Vec::new(),
     }
-    messages
 }
 
 /// Every message a single bus event produces: the structured topic from
@@ -274,6 +319,7 @@ fn enqueue(client: &AsyncClient, msg: MqttMessage) {
 pub(crate) async fn run_publisher(
     cfg: MqttConfig,
     password: Option<String>,
+    audio_enabled: bool,
     mut cameras: watch::Receiver<Vec<(CameraId, String)>>,
     event_bus: Arc<dyn EventBus>,
     cancel: CancellationToken,
@@ -323,7 +369,7 @@ pub(crate) async fn run_publisher(
                     // Re-announce HA discovery on every (re)connect so a
                     // restarted broker/HA regains the retained configs.
                     if cfg.ha_discovery {
-                        for msg in ha_discovery_messages(&cfg, &current) {
+                        for msg in ha_discovery_messages(&cfg, &current, audio_enabled) {
                             enqueue(&client, msg);
                         }
                     }
@@ -351,7 +397,7 @@ pub(crate) async fn run_publisher(
                         outgoing.push(retained_state_clear_message(&cfg.topic_prefix, removed));
                     }
                     if cfg.ha_discovery {
-                        outgoing.extend(ha_discovery_messages(&cfg, &new_set));
+                        outgoing.extend(ha_discovery_messages(&cfg, &new_set, audio_enabled));
                     }
                     current = new_set;
                     for msg in outgoing {
@@ -383,7 +429,7 @@ pub(crate) async fn run_publisher(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod tests {
     use chrono::{TimeZone as _, Utc};
     use falcon_core::{
@@ -465,8 +511,12 @@ mod tests {
     #[test]
     fn ha_discovery_configs_are_retained_and_complete() {
         let cfg = MqttConfig::default();
-        let msgs = ha_discovery_messages(&cfg, &[(camera(), "Front door".into())]);
-        assert_eq!(msgs.len(), 3, "motion + person + state per camera");
+        let msgs = ha_discovery_messages(&cfg, &[(camera(), "Front door".into())], false);
+        assert_eq!(
+            msgs.len(),
+            3,
+            "motion + person + state per camera with audio disabled"
+        );
         assert!(msgs.iter().all(|m| m.retained));
 
         // Golden motion config: the shape is Home Assistant's contract.
@@ -537,12 +587,112 @@ mod tests {
     fn ha_discovery_clear_messages_blank_every_config_topic() {
         let cfg = MqttConfig::default();
         let clear = ha_discovery_clear_messages(&cfg, camera());
-        let emitted = ha_discovery_messages(&cfg, &[(camera(), "Front door".into())]);
+        // The clear set covers the audio-enabled discovery set: clearing the
+        // sound config even when audio is off is a broker no-op, while NOT
+        // clearing it would strand a ghost entity from a previous
+        // audio-enabled run.
+        let emitted = ha_discovery_messages(&cfg, &[(camera(), "Front door".into())], true);
         assert_eq!(clear.len(), emitted.len(), "one clear per config topic");
         let clear_topics: Vec<&str> = clear.iter().map(|m| m.topic.as_str()).collect();
         let emitted_topics: Vec<&str> = emitted.iter().map(|m| m.topic.as_str()).collect();
         assert_eq!(clear_topics, emitted_topics);
         assert!(clear.iter().all(|m| m.retained && m.payload.is_empty()));
+    }
+
+    /// S68 (server/mqtt.md): the audio_event topic and payload shape are an
+    /// external contract, golden-tested like the detection mapping.
+    #[test]
+    fn audio_event_maps_to_camera_topic_with_pinned_payload() {
+        let event = fixed_event(EventPayload::AudioEvent(falcon_core::AudioEvent {
+            camera_id: camera(),
+            recording_id: None,
+            segment_id: None,
+            class: falcon_core::AudioClass::GlassBreak,
+            // Exactly representable in f32 and f64 so the golden compare is
+            // byte-stable across serde's float widening.
+            confidence: 0.75,
+        }));
+        let msg = map_event("falcon", &event).unwrap();
+        assert_eq!(
+            msg.topic,
+            "falcon/cameras/00000000-0000-0000-0000-000000000000/audio_event"
+        );
+        assert!(!msg.retained);
+        let json: serde_json::Value = serde_json::from_slice(&msg.payload).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "id": "00000000-0000-0000-0000-000000000000",
+                "at": "2026-01-02T03:04:05Z",
+                "camera_id": "00000000-0000-0000-0000-000000000000",
+                "label": "glass_break",
+                "confidence": 0.75f32,
+            })
+        );
+    }
+
+    /// S68: an audio event trips the sound binary sensor's ON edge —
+    /// structured topic + sound/state, nothing else.
+    #[test]
+    fn audio_event_trips_the_sound_binary_sensor() {
+        let cfg = MqttConfig::default();
+        let event = fixed_event(EventPayload::AudioEvent(falcon_core::AudioEvent {
+            camera_id: camera(),
+            recording_id: None,
+            segment_id: None,
+            class: falcon_core::AudioClass::Alarm,
+            confidence: 0.8,
+        }));
+        let msgs = outgoing_messages(&cfg, &event);
+        let topics: Vec<&str> = msgs.iter().map(|m| m.topic.as_str()).collect();
+        assert_eq!(
+            topics,
+            [
+                "falcon/cameras/00000000-0000-0000-0000-000000000000/audio_event",
+                "falcon/cameras/00000000-0000-0000-0000-000000000000/sound/state",
+            ]
+        );
+        assert_eq!(msgs[1].payload, b"ON");
+        assert!(!msgs[1].retained);
+    }
+
+    /// S68 (server/mqtt.md): the Sound discovery entry exists only when
+    /// `audio.enabled = true` — a disabled subsystem must not leave a
+    /// permanently-off entity in the operator's HA device. Golden payload.
+    #[test]
+    fn sound_discovery_entry_is_audio_gated_and_golden() {
+        let cfg = MqttConfig::default();
+        let with_audio = ha_discovery_messages(&cfg, &[(camera(), "Front door".into())], true);
+        assert_eq!(with_audio.len(), 4, "motion + person + state + sound");
+        let sound = &with_audio[3];
+        assert_eq!(
+            sound.topic,
+            "homeassistant/binary_sensor/falcon_00000000-0000-0000-0000-000000000000/sound/config"
+        );
+        assert!(sound.retained);
+        let json: serde_json::Value = serde_json::from_slice(&sound.payload).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "name": "Sound",
+                "unique_id": "falcon_00000000-0000-0000-0000-000000000000_sound",
+                "device_class": "sound",
+                "state_topic": "falcon/cameras/00000000-0000-0000-0000-000000000000/sound/state",
+                "off_delay": 30,
+                "availability_topic": "falcon/availability",
+                "device": {
+                    "identifiers": ["falcon_00000000-0000-0000-0000-000000000000"],
+                    "name": "Front door",
+                    "manufacturer": "Falcon",
+                },
+            })
+        );
+
+        let without_audio = ha_discovery_messages(&cfg, &[(camera(), "Front door".into())], false);
+        assert!(
+            without_audio.iter().all(|m| !m.topic.contains("/sound/")),
+            "no sound entity may be advertised while audio is disabled"
+        );
     }
 
     /// S70: the retained state topic of a removed camera is cleared too —
@@ -630,6 +780,7 @@ mod tests {
         let handle = tokio::spawn(run_publisher(
             cfg,
             None,
+            false,
             camera_rx,
             bus.clone(),
             cancel.clone(),

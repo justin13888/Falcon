@@ -240,6 +240,13 @@ impl RetinaCameraIngest {
         self
     }
 
+    /// Whether audio demux is opted in — the composition root's wiring of
+    /// `audio.enabled` is asserted through this ([server/wiring] matrix).
+    #[must_use]
+    pub fn audio_enabled(&self) -> bool {
+        self.audio_enabled
+    }
+
     /// Override the global `[ingest]` tuning (timeouts, invalid-frame
     /// budget). The constructor defaults match the config defaults.
     #[must_use]

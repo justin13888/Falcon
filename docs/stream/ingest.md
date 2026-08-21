@@ -172,8 +172,9 @@ Audio demux is implemented in `RetinaCameraIngest` behind an explicit
 opt-in: `with_audio(true)` (S67). The knob exists because audio capture is
 legally restricted in many jurisdictions in ways video is not
 ([../cv/audio.md](../cv/audio.md) D7); the composition root wires it from
-`audio.enabled` ([../configuration.md](../configuration.md) `[audio]`) —
-until that wiring lands (S68), production sessions stay video-only.
+`audio.enabled` ([../configuration.md](../configuration.md) `[audio]`,
+[../server/wiring.md](../server/wiring.md)) — with the default
+`audio.enabled = false`, production sessions stay video-only.
 Audio frames flow through the **same `MediaFrame` contract** as video —
 one `MediaFrame` per coded audio frame, same `pts`/`dts`/`received_at`
 fields, on the same `FrameStream` — so consumers select on `kind` rather

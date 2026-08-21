@@ -338,7 +338,7 @@ Events with no persisted row (camera-state, system-health) keep
 | `Recording` | `types.rs:97-104` | `falcon_db::Recording` (`types.rs:106-116`) |
 | `Segment` | `types.rs:118-129` | `falcon_db::Segment` (`types.rs:131-145`) |
 | `DetectionEventOut` | `types.rs:147-158` | `From<DetectionEventRow>` (`types.rs:160-174`) **and** `from_event(id, occurred_at, payload)` off the bus envelope (`types.rs:176-193`) |
-| `AudioEventOut` | target | `From<AudioEventRow>` **and** `from_event(id, occurred_at, payload)` off the bus envelope — fields `id`, `cameraId`, `recordingId?`, `segmentId?`, `occurredAt`, `label`, `confidence`, `acknowledgedAt?` (the row's columns 1:1, [db/schema](../db/schema.md)); the envelope-built form has `acknowledgedAt = null` |
+| `AudioEventOut` | `types.rs` | `From<AudioEventRow>` **and** `from_event(id, occurred_at, payload)` off the bus envelope — fields `id`, `cameraId`, `recordingId?`, `segmentId?`, `occurredAt`, `label`, `confidence`, `acknowledgedAt?` (the row's columns 1:1, [db/schema](../db/schema.md)); the envelope-built form has `acknowledgedAt = null` |
 | `PlaybackTimeline`, `PlaybackRecording`, `PlaybackSegment`, `PlaybackGap` | `types.rs` | assembled by the `playbackTimeline` resolver from `Segment`/`Recording` rows (`PlaybackSegment: From<&DbSegment>`) |
 | `PtzPreset` | `types.rs` (`PtzPresetOut`) | `From<falcon_stream::PtzPreset>` — the ONVIF preset list, passed through |
 | `FaceIdentity` | `types.rs:192-199` | `falcon_db::FaceIdentity` (`types.rs:201-211`) |
@@ -470,12 +470,3 @@ surfaces as a GraphQL field error.
 
 ## Current deviations
 
-- **V6 — No audio surface.** The `audioEvents` query, the `audioEvents`
-  subscription, `acknowledgeAudioEvent`, `AudioEventOut`, and
-  `AudioFilterInput` do not exist; there is no `EventPayload::AudioEvent`
-  on the bus and no `audio_events` table ([db/schema](../db/schema.md) V3).
-  Discharged with the audio-analysis slice ([cv/audio](../cv/audio.md)).
-- *(V8 was discharged by the S75 backend: `ptzPresets` and the five PTZ
-  mutations are implemented against `GraphQLContext.ptz`, backed by
-  `OnvifPtzBackend` over the ONVIF client with the config-only
-  `cameras.*.onvif_url` endpoint source. Number retired, never reused.)*

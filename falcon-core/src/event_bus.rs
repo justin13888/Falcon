@@ -29,6 +29,7 @@ use crate::ids::{CameraId, EventId, FaceEnrollmentId, FaceIdentityId, RecordingI
 pub enum EventPayload {
     DetectionEvent(DetectionEvent),
     FaceMatchEvent(FaceMatchEvent),
+    AudioEvent(AudioEvent),
     SegmentWritten(SegmentWrittenEvent),
     CameraStateChanged(CameraStateChangedEvent),
     SystemHealth(SystemHealthEvent),
@@ -93,6 +94,79 @@ pub struct FaceMatchEvent {
     pub identity_name: String,
     pub similarity: f32,
     pub bbox: [f32; 4],
+}
+
+/// A classified sound event ([cv/audio](../../docs/cv/audio.md)). Published
+/// **after** the `audio_events` row insert with `Event::with_identity`, the
+/// same durable-effects-first ordering `detection_event` follows.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AudioEvent {
+    pub camera_id: CameraId,
+    pub recording_id: Option<RecordingId>,
+    pub segment_id: Option<SegmentId>,
+    pub class: AudioClass,
+    pub confidence: f32,
+}
+
+/// Falcon's pinned sound-event taxonomy ([cv/audio](../../docs/cv/audio.md)
+/// "Class taxonomy"): four classes, stable as an API contract — they appear
+/// in `audio_events.label`, in GraphQL filters, and on the bus. The enum is
+/// canonical here (the bus payload carries it and `falcon-core` sits below
+/// every consumer); `falcon-cv` re-exports it as part of its audio surface,
+/// mirroring how `CameraState` is the one camera-lifecycle enum.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioClass {
+    /// Impulsive high-energy transient — bang, impact, gunshot-like.
+    SharpSound,
+    /// Alarm, siren, smoke detector, car alarm.
+    Alarm,
+    /// Breaking glass, shatter.
+    GlassBreak,
+    /// Human speech present (presence only — no transcription, no speaker
+    /// identification; cv/audio.md D6).
+    Speech,
+}
+
+impl AudioClass {
+    /// Every pinned class, in declaration order.
+    pub const ALL: [Self; 4] = [
+        Self::SharpSound,
+        Self::Alarm,
+        Self::GlassBreak,
+        Self::Speech,
+    ];
+
+    /// The snake_case name that persists (`audio_events.label`) and
+    /// publishes (serde form, MQTT payloads, metric labels).
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::SharpSound => "sharp_sound",
+            Self::Alarm => "alarm",
+            Self::GlassBreak => "glass_break",
+            Self::Speech => "speech",
+        }
+    }
+
+    /// Parse the pinned snake_case name; `None` for anything else (enum
+    /// validity lives in Rust, not `CHECK` constraints — db/schema.md D5).
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "sharp_sound" => Self::SharpSound,
+            "alarm" => Self::Alarm,
+            "glass_break" => Self::GlassBreak,
+            "speech" => Self::Speech,
+            _ => return None,
+        })
+    }
+}
+
+impl std::fmt::Display for AudioClass {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -284,7 +358,7 @@ impl HealthSignal {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use std::time::Duration;
 
@@ -410,5 +484,33 @@ mod tests {
         let s = serde_json::to_string(&evt).unwrap();
         let back: Event = serde_json::from_str(&s).unwrap();
         assert_eq!(evt, back);
+    }
+
+    /// S68: the `audio_event` serde form is external contract
+    /// (core/event-bus.md payload taxonomy) — internally tagged `type`,
+    /// snake_case variant name, snake_case `AudioClass`.
+    #[test]
+    fn audio_event_serde_form_is_pinned() {
+        let evt = Event::new(EventPayload::AudioEvent(AudioEvent {
+            camera_id: CameraId::new(),
+            recording_id: None,
+            segment_id: None,
+            class: AudioClass::GlassBreak,
+            confidence: 0.9,
+        }));
+        let v = serde_json::to_value(&evt).unwrap();
+        assert_eq!(v["payload"]["type"], "audio_event");
+        assert_eq!(v["payload"]["class"], "glass_break");
+        let back: Event = serde_json::from_value(v).unwrap();
+        assert_eq!(evt, back);
+    }
+
+    #[test]
+    fn audio_class_round_trips_and_is_complete() {
+        for class in AudioClass::ALL {
+            assert_eq!(AudioClass::parse(class.as_str()), Some(class));
+        }
+        assert_eq!(AudioClass::parse("nope"), None);
+        assert_eq!(AudioClass::ALL.len(), 4);
     }
 }

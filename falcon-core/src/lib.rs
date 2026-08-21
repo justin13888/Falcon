@@ -19,16 +19,16 @@ mod zones;
 
 pub use clock::{Clock, WallClock};
 pub use config::{
-    AuthConfig, CameraConfig, DatabaseConfig, DecodeBackend, DecodeConfig, DetectionConfig,
-    EncryptionConfig, FaceConfig, FalconConfig, IngestConfig, KeyVaultConfig, MqttConfig,
-    ObservabilityConfig, RtspTransport, ServerConfig, StorageBackendConfig, StorageConfig,
-    ZoneConfig, parse_trusted_proxies, validate_camera_zones,
+    AudioConfig, AuthConfig, CameraConfig, DatabaseConfig, DecodeBackend, DecodeConfig,
+    DetectionConfig, EncryptionConfig, FaceConfig, FalconConfig, IngestConfig, KeyVaultConfig,
+    MqttConfig, ObservabilityConfig, RtspTransport, ServerConfig, StorageBackendConfig,
+    StorageConfig, ZoneConfig, parse_trusted_proxies, validate_camera_zones,
 };
 pub use error::{ConfigError, ObservabilityError};
 pub use event_bus::{
-    BroadcastEventBus, CameraState, CameraStateChangedEvent, DetectionEvent, Event, EventBus,
-    EventPayload, EventStream, FaceMatchEvent, HealthSignal, HealthStatus, SegmentWrittenEvent,
-    SystemHealthEvent,
+    AudioClass, AudioEvent, BroadcastEventBus, CameraState, CameraStateChangedEvent,
+    DetectionEvent, Event, EventBus, EventPayload, EventStream, FaceMatchEvent, HealthSignal,
+    HealthStatus, SegmentWrittenEvent, SystemHealthEvent,
 };
 pub use ids::{
     CameraId, EventId, FaceEnrollmentId, FaceIdentityId, IdParseError, RecordingId, SegmentId,

@@ -593,3 +593,85 @@ async fn small_source_rebuilds_masks_at_native_dimensions() {
         MotionDecision::Skip
     );
 }
+
+// ---------------------------------------------------------------------------
+// Audio-triggered force-open (S68; [stream/recording] "Audio-triggered
+// force-open", cv/audio.md "Audio-triggered recording")
+// ---------------------------------------------------------------------------
+
+/// S68 Verify: `force_open` records unconditionally on a visually static
+/// scene — every frame kind, keyframe or not — and after the cooldown the
+/// gate returns to its normal visual decision with no state carried over.
+#[tokio::test]
+async fn force_open_records_a_static_scene_then_releases_after_cooldown() {
+    let g = gate();
+    // Static scene: seeded and Idle.
+    observe_and_decide(&g, 0.0, &flat(100)).await;
+    assert_eq!(
+        observe_and_decide(&g, 2.0, &flat(100)).await,
+        MotionDecision::Skip
+    );
+
+    g.force_open(Duration::from_millis(80));
+    // While armed: keyframes and inter-frames both record, with no analysis
+    // rendezvous (the CV feed has not covered these PTS values at all).
+    assert_eq!(
+        g.decide(&keyframe_at(4.0)).await.unwrap(),
+        MotionDecision::Record
+    );
+    assert_eq!(
+        g.decide(&inter_frame_at(4.1)).await.unwrap(),
+        MotionDecision::Record
+    );
+
+    // After expiry: back to the normal visual decision — the scene is still
+    // static, so Skip.
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert_eq!(
+        observe_and_decide(&g, 6.0, &flat(100)).await,
+        MotionDecision::Skip
+    );
+}
+
+/// A further qualifying event re-arms the window from the new instant
+/// rather than extending it cumulatively.
+#[tokio::test]
+async fn force_open_rearms_from_the_new_instant() {
+    let g = gate();
+    observe_and_decide(&g, 0.0, &flat(100)).await;
+    g.force_open(Duration::from_millis(40));
+    tokio::time::sleep(Duration::from_millis(25)).await;
+    // Re-arm: the window now runs 80ms from *this* instant.
+    g.force_open(Duration::from_millis(80));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    // 75ms after the first arm (past its 40ms), inside the re-armed window.
+    assert_eq!(
+        g.decide(&inter_frame_at(1.0)).await.unwrap(),
+        MotionDecision::Record
+    );
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert_eq!(
+        g.decide(&inter_frame_at(2.0)).await.unwrap(),
+        MotionDecision::Skip
+    );
+}
+
+/// The override is one-way: it can never close an already-Active gate, and
+/// its expiry does not disturb the visual state machine.
+#[tokio::test]
+async fn force_open_never_closes_an_active_gate() {
+    let g = gate();
+    observe_and_decide(&g, 0.0, &flat(100)).await;
+    // Real visual motion arms the gate.
+    assert_eq!(
+        observe_and_decide(&g, 2.0, &with_block(100, 200, 80, 40)).await,
+        MotionDecision::Record
+    );
+    // An already-expired force-open window must not flip the verdict.
+    g.force_open(Duration::ZERO);
+    assert_eq!(
+        g.decide(&inter_frame_at(3.0)).await.unwrap(),
+        MotionDecision::Record,
+        "the visual Active state stands on its own"
+    );
+}

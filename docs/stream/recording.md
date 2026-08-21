@@ -257,6 +257,36 @@ as a gauge — one series per configured zone, labelled with the zone's
 `name`; a zoneless camera's implicit whole-frame zone is labelled
 `zone="frame"`.
 
+#### Audio-triggered force-open
+
+`LumaDeltaGate::force_open(cooldown)` (`motion.rs`) is the gate's one
+override input — the receiving end of [audio-triggered
+recording](../cv/audio.md): the audio analyzer calls it (through the
+composition root's `MotionGateDirectory`, which implements falcon-cv's
+`RecordingTrigger`) when a qualifying sound event fires, and *when* a sound
+qualifies is owned entirely by [cv/audio](../cv/audio.md). Pinned
+semantics:
+
+- **While armed, `decide` returns `Record` unconditionally** — every frame
+  kind, keyframe or not, with **no verdict rendezvous**: the override is a
+  wall-clock window (`Instant::now() + cooldown`), not a media-time
+  decision, because the triggering sound carries no PTS on this camera's
+  video timeline.
+- **One-way and non-blocking.** `force_open` stores a deadline under the
+  state lock and returns; it cannot close the gate, cannot block a
+  `decide`, and cannot fail (D5 does not apply — there is no error path).
+  A classifier failure therefore can never stop a recording
+  ([cv/audio](../cv/audio.md) D3).
+- **Re-arm replaces.** A further call restarts the window from the new
+  instant; windows never accumulate.
+- **Expiry restores the visual decision with no state carried over.** The
+  luma analysis (`observe_keyframe`) keeps running throughout the window,
+  so at expiry the gate is exactly where visual motion alone would have put
+  it — an `Active` gate stays `Active` on its own cooldown, an `Idle` gate
+  resumes skipping.
+- `AlwaysRecord` cameras have no gate registered in the directory; the
+  trigger is a no-op there because they already record unconditionally.
+
 #### Per-camera polygon zones
 
 A camera's motion zones are a **named list of polygons in normalized

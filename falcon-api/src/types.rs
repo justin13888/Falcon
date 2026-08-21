@@ -7,13 +7,13 @@
 use async_graphql::{ComplexObject, Context, Enum, FieldResult, ID, InputObject, SimpleObject};
 use chrono::{DateTime, Utc};
 use falcon_core::{
-    CameraId, CameraStateChangedEvent, DetectionEvent, EventId, FaceMatchEvent,
+    AudioEvent, CameraId, CameraStateChangedEvent, DetectionEvent, EventId, FaceMatchEvent,
     SegmentWrittenEvent, SystemHealthEvent,
 };
 use falcon_db::{
-    AuditLogEntry, Camera as DbCamera, DetectionEventRow, FaceIdentity as DbFaceIdentity,
-    Recording as DbRecording, RecordingStatus, Segment as DbSegment, SystemEventRow,
-    SystemEventSeverity,
+    AudioEventRow, AuditLogEntry, Camera as DbCamera, DetectionEventRow,
+    FaceIdentity as DbFaceIdentity, Recording as DbRecording, RecordingStatus,
+    Segment as DbSegment, SystemEventRow, SystemEventSeverity,
 };
 
 use crate::scalars::IntoId;
@@ -268,6 +268,57 @@ impl DetectionEventOut {
             label: e.label,
             confidence: e.confidence,
             bbox: e.bbox.to_vec(),
+            acknowledged_at: None,
+        }
+    }
+}
+
+/// One classified sound event (api/graphql.md `AudioEventOut`): the
+/// `audio_events` row's columns 1:1. `label` is the pinned snake_case
+/// `AudioClass` name (cv/audio.md "Class taxonomy").
+#[derive(Debug, Clone, SimpleObject)]
+pub(crate) struct AudioEventOut {
+    pub id: ID,
+    pub camera_id: ID,
+    pub recording_id: Option<ID>,
+    pub segment_id: Option<ID>,
+    pub occurred_at: DateTime<Utc>,
+    pub label: String,
+    pub confidence: f32,
+    pub acknowledged_at: Option<DateTime<Utc>>,
+}
+
+impl From<AudioEventRow> for AudioEventOut {
+    fn from(r: AudioEventRow) -> Self {
+        Self {
+            id: r.id.into_id(),
+            camera_id: r.camera_id.into_id(),
+            recording_id: r.recording_id.map(IntoId::into_id),
+            segment_id: r.segment_id.map(IntoId::into_id),
+            occurred_at: r.occurred_at,
+            label: r.label,
+            confidence: r.confidence,
+            acknowledged_at: r.acknowledged_at,
+        }
+    }
+}
+
+impl AudioEventOut {
+    /// Build from a bus envelope. `id`/`occurred_at` come from the envelope
+    /// — which the audio analyzer publishes with the persisted row's
+    /// identity — so `id` is the same value a client passes to
+    /// `acknowledgeAudioEvent` (api/graphql.md "Event identity"). The
+    /// envelope-built form has `acknowledgedAt = null`.
+    #[must_use]
+    pub(crate) fn from_event(id: EventId, occurred_at: DateTime<Utc>, e: AudioEvent) -> Self {
+        Self {
+            id: id.into_id(),
+            camera_id: e.camera_id.into_id(),
+            recording_id: e.recording_id.map(IntoId::into_id),
+            segment_id: e.segment_id.map(IntoId::into_id),
+            occurred_at,
+            label: e.class.as_str().to_string(),
+            confidence: e.confidence,
             acknowledged_at: None,
         }
     }
@@ -548,6 +599,17 @@ pub(crate) struct UpdateCameraInput {
 
 #[derive(Debug, Clone, InputObject)]
 pub(crate) struct DetectionFilterInput {
+    pub camera_id: Option<ID>,
+    pub label: Option<String>,
+    pub since: Option<DateTime<Utc>>,
+    pub until: Option<DateTime<Utc>>,
+    pub only_unacknowledged: Option<bool>,
+}
+
+/// Field-for-field the same shape as [`DetectionFilterInput`], mapped onto
+/// `falcon_db::AudioFilter` in the resolver (api/graphql.md).
+#[derive(Debug, Clone, Default, InputObject)]
+pub(crate) struct AudioFilterInput {
     pub camera_id: Option<ID>,
     pub label: Option<String>,
     pub since: Option<DateTime<Utc>>,

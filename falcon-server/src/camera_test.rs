@@ -108,7 +108,10 @@ fn run_probe(config_path: Option<PathBuf>, args: CameraTestArgs) -> Result<()> {
                 .with_ingest_config(cfg.ingest.clone())
                 .with_inline_credentials(username.clone(), password.clone()),
         ),
-        None => crate::wiring::build_camera_ingest(&target.camera, &cfg.ingest)
+        // The probe never demuxes audio: it reports the video stream's
+        // properties, and audio capture is opt-in for legal reasons
+        // (cv/audio.md D7).
+        None => crate::wiring::build_camera_ingest(&target.camera, &cfg.ingest, false)
             .map_err(|err| eyre::eyre!("{err}"))?,
     };
 

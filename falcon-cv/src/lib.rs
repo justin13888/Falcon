@@ -2,6 +2,7 @@
 //! `FaceMatcher` traits and ONNX Runtime backed implementations, plus a
 //! `DetectionScheduler` that runs the CV pipeline against a keyframe stream.
 
+mod audio;
 mod coco;
 mod decoder;
 mod deferred;
@@ -13,10 +14,15 @@ mod matcher;
 mod model_store;
 mod ort_arcface;
 mod ort_retinaface;
+mod ort_yamnet;
 mod ort_yolo;
 mod pcm;
 mod scheduler;
 
+pub use audio::{
+    AnalyzerAudioFrame, AudioAnalyzer, AudioAnalyzerConfig, AudioClass, AudioClassifier,
+    AudioStreamSpec, RecordingTrigger, SoundEvent, StubAudioClassifier,
+};
 pub use coco::{COCO_CLASSES, LabelCategory, categorize, label_for_class};
 pub use decoder::backend::{
     DECODE_BACKEND_LABELS, DecodeBackendError, DecodeBackendSelection, record_backend_active,
@@ -37,6 +43,9 @@ pub use matcher::CosineFaceMatcher;
 pub use model_store::{ModelHandle, ModelStore};
 pub use ort_arcface::{ArcFaceConfig, OrtArcFaceEmbedder};
 pub use ort_retinaface::{OrtRetinaFaceDetector, RetinaFaceConfig};
+pub use ort_yamnet::{
+    OrtYamnetClassifier, YAMNET_CLASS_COUNT, YAMNET_CLASS_GROUPS, YamnetConfig, map_yamnet_scores,
+};
 pub use ort_yolo::{OrtYoloDetector, YoloConfig};
 pub use pcm::{
     ANALYSIS_BUFFER_SAMPLES, ANALYSIS_HOP_SAMPLES, ANALYSIS_SAMPLE_RATE, ANALYSIS_WINDOW_SAMPLES,
@@ -45,6 +54,8 @@ pub use pcm::{
 };
 pub use scheduler::{DecodedKeyframeSink, DetectionScheduler, SchedulerConfig, SchedulerKeyframe};
 
+#[cfg(any(test, feature = "mocks"))]
+pub use audio::MockAudioClassifier;
 #[cfg(any(test, feature = "mocks"))]
 pub use decoder::{ConstantDecoder, MockKeyframeDecoder};
 #[cfg(any(test, feature = "mocks"))]
