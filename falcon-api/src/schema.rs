@@ -3,11 +3,14 @@
 use async_graphql::{
     Context, ErrorExtensions, FieldResult, ID, Object, Schema, SchemaBuilder, Subscription,
 };
-use chrono::Utc;
-use falcon_core::{CameraId, CameraState, EventId, EventPayload, FaceEnrollmentId, FaceIdentityId};
+use chrono::{DateTime, SecondsFormat, Utc};
+use falcon_core::{
+    CameraId, CameraState, EventId, EventPayload, FaceEnrollmentId, FaceIdentityId, RecordingId,
+};
 use falcon_db::{
     AuditLogEntry, Camera as DbCamera, DetectionFilter as DbDetectionFilter,
-    FaceEnrollment as DbFaceEnrollment, FaceIdentity as DbFaceIdentity,
+    FaceEnrollment as DbFaceEnrollment, FaceIdentity as DbFaceIdentity, Segment as DbSegment,
+    SegmentWindow,
 };
 use futures::Stream;
 use tokio_stream::StreamExt as _;
@@ -15,14 +18,16 @@ use tracing::{info, instrument};
 
 use crate::auth::User;
 use crate::context::{GraphQLContext, require_role, require_user};
+use crate::error::ApiError;
 use crate::routes::ClientIp;
 use crate::scalars::{
     IntoId, parse_camera_id, parse_event_id, parse_face_identity_id, parse_recording_id,
 };
 use crate::types::{
     AddCameraInput, AuditEntry, Camera, CameraStateChange, DetectionEventOut, DetectionFilterInput,
-    EnrollFaceInput, FaceIdentity, FaceMatch, LiveStream, MeOut, Recording, Segment,
-    SegmentWritten, SystemHealth, UpdateCameraInput,
+    EnrollFaceInput, FaceIdentity, FaceMatch, LiveStream, MeOut, PlaybackGap, PlaybackRecording,
+    PlaybackSegment, PlaybackTimeline, Recording, Segment, SegmentWritten, SystemHealth,
+    UpdateCameraInput,
 };
 
 pub type FalconSchema = Schema<Query, Mutation, SubscriptionRoot>;
@@ -45,6 +50,70 @@ fn clamp_limit(limit: Option<u32>) -> u32 {
 /// Resolve a client-supplied `offset`: absent → 0.
 fn resolve_offset(offset: Option<u32>) -> u32 {
     offset.unwrap_or(0)
+}
+
+/// Gap tolerance for `playbackTimeline` (api/graphql.md "Historical
+/// playback"): a hole between consecutive segments — or between a window
+/// bound and the nearest segment — must exceed this to become a
+/// `PlaybackGap`, absorbing muxer duration rounding.
+const GAP_TOLERANCE_SECONDS: f64 = 1.0;
+
+/// Signed seconds from `a` to `b`, at millisecond resolution.
+#[allow(clippy::cast_precision_loss)]
+fn seconds_between(a: DateTime<Utc>, b: DateTime<Utc>) -> f64 {
+    (b - a).num_milliseconds() as f64 / 1000.0
+}
+
+/// Wall-clock end of a segment: `started_at + duration_seconds`.
+fn segment_end(seg: &DbSegment) -> DateTime<Utc> {
+    // Durations are small non-negative floats; millisecond rounding matches
+    // the gap tolerance's resolution.
+    #[allow(clippy::cast_possible_truncation)]
+    let millis = (seg.duration_seconds * 1000.0).round() as i64;
+    seg.started_at + chrono::Duration::milliseconds(millis)
+}
+
+/// Compute `PlaybackGap`s over one page of segment rows (already in
+/// `started_at ASC` order), per api/graphql.md "Historical playback": gaps
+/// between consecutive segments, plus a leading gap when the first segment
+/// starts after `from` and a trailing gap when the last ends before `to`,
+/// all under [`GAP_TOLERANCE_SECONDS`]. An empty **first** page (offset 0)
+/// is one gap spanning the whole window; an empty later page proves nothing
+/// about the window and yields no gaps.
+fn compute_gaps(
+    rows: &[DbSegment],
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+    offset: u32,
+) -> Vec<PlaybackGap> {
+    let gap = |from: DateTime<Utc>, to: DateTime<Utc>| PlaybackGap {
+        from,
+        to,
+        duration_seconds: seconds_between(from, to),
+    };
+    let mut gaps = Vec::new();
+    let (Some(first), Some(last)) = (rows.first(), rows.last()) else {
+        if offset == 0 {
+            gaps.push(gap(from, to));
+        }
+        return gaps;
+    };
+    if seconds_between(from, first.started_at) > GAP_TOLERANCE_SECONDS {
+        gaps.push(gap(from, first.started_at));
+    }
+    for pair in rows.windows(2) {
+        if let [prev, next] = pair {
+            let prev_end = segment_end(prev);
+            if seconds_between(prev_end, next.started_at) > GAP_TOLERANCE_SECONDS {
+                gaps.push(gap(prev_end, next.started_at));
+            }
+        }
+    }
+    let last_end = segment_end(last);
+    if seconds_between(last_end, to) > GAP_TOLERANCE_SECONDS {
+        gaps.push(gap(last_end, to));
+    }
+    gaps
 }
 
 /// Validate a camera URL before it is committed: it must parse and carry one
@@ -218,6 +287,95 @@ impl Query {
             camera_id: cid.into_id(),
             master_url: format!("{origin}/streams/{cid}/master.m3u8"),
             playlist_url: format!("{origin}/streams/{cid}/playlist.m3u8"),
+        })
+    }
+
+    /// Historical playback (api/graphql.md "Historical playback"): what
+    /// footage exists for a camera in `[from, to)`, where the recording
+    /// boundaries are, and where the holes are — grouped and gap-derived
+    /// server-side (D7), paged through the shared pagination helpers (D1).
+    #[instrument(skip(self, ctx))]
+    async fn playback_timeline<'a>(
+        &self,
+        ctx: &Context<'a>,
+        camera_id: ID,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+        limit: Option<u32>,
+        offset: Option<u32>,
+    ) -> FieldResult<PlaybackTimeline> {
+        require_user(ctx)?;
+        let gctx = ctx.data_unchecked::<GraphQLContext>();
+        let cid = parse_camera_id(&camera_id)?;
+        if from >= to {
+            return Err(
+                ApiError::BadRequest("invalid range: from must be before to".into()).into(),
+            );
+        }
+        let limit = clamp_limit(limit);
+        let offset = resolve_offset(offset);
+        // started_at ∈ [from, to), ascending — a timeline is read
+        // left-to-right, unlike the event lists.
+        let rows = gctx
+            .repositories
+            .segments
+            .list_for_camera_in_window(cid, SegmentWindow { from, to }, limit, offset)
+            .await?;
+        let has_more = rows.len() == limit as usize;
+        let segment_count = rows.len() as u64;
+        let gaps = compute_gaps(&rows, from, to, offset);
+
+        // Group the page by recording in first-appearance (chronological)
+        // order; segments within a group are reported in sequence order.
+        let mut order: Vec<RecordingId> = Vec::new();
+        let mut by_recording: std::collections::HashMap<RecordingId, Vec<PlaybackSegment>> =
+            std::collections::HashMap::new();
+        for row in &rows {
+            let group = by_recording.entry(row.recording_id).or_default();
+            if group.is_empty() {
+                order.push(row.recording_id);
+            }
+            group.push(PlaybackSegment::from(row));
+        }
+        let mut recordings = Vec::with_capacity(order.len());
+        for rid in order {
+            // A recording deleted between the two reads (a retention race)
+            // took its segments with it (FK cascade); the group is omitted
+            // rather than fabricated.
+            let Some(rec) = gctx.repositories.recordings.get(rid).await? else {
+                continue;
+            };
+            let mut segments = by_recording.remove(&rid).unwrap_or_default();
+            segments.sort_by_key(|s| s.sequence);
+            recordings.push(PlaybackRecording {
+                recording_id: rid.into_id(),
+                started_at: rec.started_at,
+                ended_at: rec.ended_at,
+                status: rec.status.into(),
+                segments,
+            });
+        }
+
+        // The VOD playlist for the REQUESTED window (not the page) — string
+        // assembly on public_origin only (A3); the route's path and query
+        // grammar are owned by stream/hls.md. `Z`-suffixed RFC 3339 keeps the
+        // URL free of `+`, which query decoding would eat as a space.
+        let origin = gctx.public_origin.as_str().trim_end_matches('/');
+        let vod_playlist_url = format!(
+            "{origin}/streams/{cid}/vod.m3u8?start={}&end={}",
+            from.to_rfc3339_opts(SecondsFormat::Millis, true),
+            to.to_rfc3339_opts(SecondsFormat::Millis, true),
+        );
+
+        Ok(PlaybackTimeline {
+            camera_id: cid.into_id(),
+            from,
+            to,
+            recordings,
+            gaps,
+            segment_count,
+            has_more,
+            vod_playlist_url,
         })
     }
 
