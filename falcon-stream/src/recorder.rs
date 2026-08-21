@@ -220,7 +220,8 @@ impl Recorder {
                             buffer.push_audio(frame);
                             continue;
                         }
-                        if !is_video(&frame) { continue; }
+                        // Past the audio branch every frame is video —
+                        // `FrameKind` has exactly the two variants.
                         // Mid-stream codec-configuration change (new in-band
                         // parameter sets — SPS/PPS, plus VPS on H.265 — that
                         // byte-differ from the current ones): roll over to a
@@ -420,10 +421,6 @@ impl Recorder {
         );
         Ok(())
     }
-}
-
-fn is_video(frame: &MediaFrame) -> bool {
-    matches!(frame.kind, FrameKind::Video(_))
 }
 
 // ---------------------------------------------------------------------------
@@ -1073,9 +1070,14 @@ mod tests {
 
     /// S60: the rollover comparison is codec-symmetric — on an H.265 stream a
     /// mid-stream VPS change (SPS/PPS unchanged) rolls over to a fresh
-    /// recording, and identical VPS/SPS/PPS re-sends never do.
+    /// recording, and identical VPS/SPS/PPS re-sends never do. Runs the
+    /// production `Mp4SegmentMuxer` (hvcC init construction, S61) with full
+    /// parity to the H.264 sibling above: two recordings, distinct init
+    /// segment keys with real bytes, sequences restarting at 0.
     #[tokio::test]
     async fn h265_vps_change_rolls_over_to_new_recording() {
+        use crate::muxer::Mp4SegmentMuxer;
+
         fn frame(payload: Bytes, is_keyframe: bool, pts_ms: u64) -> MediaFrame {
             MediaFrame {
                 payload,
@@ -1135,16 +1137,15 @@ mod tests {
         let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(64));
         let recorder = Recorder::new(
             cfg,
-            storage,
-            // Codec-agnostic muxer: hvcC init-segment construction is S61.
-            Arc::new(ConcatSegmentMuxer),
+            storage.clone(),
+            Arc::new(Mp4SegmentMuxer::new()),
             Arc::new(AlwaysRecord),
             segments.clone(),
             recordings.clone(),
             bus,
         );
 
-        let last_rid = recorder
+        recorder
             .run(params, stream, CancellationToken::new())
             .await
             .unwrap();
@@ -1154,11 +1155,30 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(all.len(), 2, "exactly one rollover: two recordings");
+
+        // Each recording owns a distinct init segment with real bytes
+        // (parity with the H.264 sibling: one init per recording).
+        let init_keys: Vec<String> = all
+            .iter()
+            // Every recording must carry an init key (asserted via unwrap —
+            // the tests module allows it).
+            .map(|r| r.init_storage_key.clone().unwrap())
+            .collect();
+        assert_ne!(init_keys[0], init_keys[1]);
+        for key in &init_keys {
+            let got = storage
+                .get(&StorageKey::new(key.clone()).unwrap())
+                .await
+                .unwrap();
+            assert!(!got.is_empty(), "init {key} must have bytes");
+        }
+
+        // Both recordings hold segments; sequences restart at 0.
         for rid in all.iter().map(|r| r.id) {
             let segs = segments.list_for_recording(rid, u32::MAX, 0).await.unwrap();
             assert!(!segs.is_empty(), "recording {rid} must have segments");
+            assert_eq!(segs.iter().map(|s| s.sequence).min(), Some(0));
         }
-        assert!(all.iter().any(|r| r.id == last_rid));
     }
 
     /// S67: audio frames on the stream ride into the muxed segments as a

@@ -141,9 +141,11 @@ zeroed profile_tier_level in the `hvcC`) is rejected by
 `hvc1.0.0.L0`. Unknown never falls back to an HEVC string — advertising
 HEVC to a client that cannot decode it is worse than advertising H.264 to
 one that can.
-`codec_info_from_init` / `codec_info_from_params` / `avc_codec_string` /
-`hevc_codec_string` / `init_video_codec` (`falcon-stream/src/muxer.rs`,
-HEVC specifics in `muxer/hevc.rs`) implement the rules;
+`codec_info_from_init` / `avc_codec_string` / `hevc_codec_string` /
+`init_video_codec` (`falcon-stream/src/muxer.rs`, HEVC specifics in
+`muxer/hevc.rs`) implement the rules (`codec_info_from_params`, the
+pre-init params-side derivation, is demoted to a test-only cross-check —
+no production path derives codec info without an init segment);
 `codec_info_from_init` dispatches on the sample entry's four-character
 code (`avc1` vs `hvc1`), so the assembler stays a pure consumer of the
 bytes actually served and never needs the camera config to know the codec.

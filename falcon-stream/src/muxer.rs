@@ -1158,8 +1158,13 @@ pub fn avc_codec_string(sps_annexb: &[u8]) -> Option<String> {
 /// `video_codec` exactly as the muxer does. Total: falls back to parsed SPS
 /// dimensions, then to a default resolution; returns `None` when the SPS is
 /// unusable for a codec string.
-#[must_use]
-pub fn codec_info_from_params(params: &StreamParameters) -> Option<StreamCodecInfo> {
+///
+/// Test-only since the HLS master playlist moved to init-segment-derived
+/// codec info (`codec_info_from_init`, stream/hls.md D7): it survives as the
+/// params-side cross-check in the init round-trip tests below — no
+/// production path derives codec info without an init segment anymore.
+#[cfg(test)]
+fn codec_info_from_params(params: &StreamParameters) -> Option<StreamCodecInfo> {
     let sps: Vec<&[u8]> = params.sps.iter().map(|n| strip_start_code(n)).collect();
     if params.video_codec == Some(VideoCodec::H265) {
         let codec = hevc::hevc_codec_string_from_sps(sps.first()?)?;
