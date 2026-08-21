@@ -14,6 +14,8 @@
 //!   individual segments; sequences restart at 0 per recording, so the
 //!   `rec` parameter is required and only the exact `(recording, sequence)`
 //!   pair resolves (stream/hls.md D8)
+//! - `GET /streams/{camera_id}/vod.m3u8?start=<RFC3339>&end=<RFC3339>` —
+//!   time-range VOD playlist for historical playback (stream/hls.md D6)
 //!
 //! Low-latency HLS partial segments are NOT implemented yet (tracked as
 //! issue #2 — see stream/hls.md D1); the playlist `EXT-X-VERSION` is 6 and
@@ -28,9 +30,10 @@ use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use bytes::Bytes;
+use chrono::{DateTime, Utc};
 use dashmap::DashMap;
 use falcon_core::{CameraId, RecordingId, SegmentWrittenEvent};
-use falcon_db::{RecordingRepo, SegmentRepo};
+use falcon_db::{RecordingRepo, SegmentRepo, SegmentWindow};
 use falcon_storage::{Storage, StorageKey};
 use tracing::{debug, error, instrument, warn};
 
@@ -43,6 +46,20 @@ const FALLBACK_CODEC: &str = "avc1.42001f";
 /// Bandwidth advertised alongside [`FALLBACK_CODEC`] when the real resolution
 /// is unknown.
 const FALLBACK_BANDWIDTH: u64 = 2_000_000;
+/// Maximum `end − start` span a single VOD playlist may cover, in seconds
+/// (6 hours — stream/hls.md "Maximum span"). A request exceeding it is a 400
+/// with [`vod_span_rejection_message`]'s pinned text, never a silent
+/// truncation.
+const VOD_MAX_SPAN_SECONDS: i64 = 21_600;
+/// Cap on the VOD generator's segment-row query (stream/hls.md). Six hours at
+/// the fastest plausible segment cadence (~0.33 s) still fits; this is a
+/// defense against a pathological duration config, not a pagination surface.
+const VOD_SEGMENT_LIMIT: u32 = 65_536;
+
+/// Pinned 400 body for an over-long VOD range (stream/hls.md "Maximum span").
+fn vod_span_rejection_message() -> String {
+    format!("vod range exceeds maximum span of {VOD_MAX_SPAN_SECONDS} seconds")
+}
 
 /// Per-camera HLS state. Cheap to clone (`Arc`-wrapped internals).
 #[derive(Clone)]
@@ -281,31 +298,77 @@ impl HlsAssembler {
         // EXT-X-DISCONTINUITY + fresh EXT-X-MAP at every recording switch. The
         // MAP for the current (newest) recording is the plain `init.m4s`; older
         // recordings still in the window are addressed by `init.m4s?rec=<id>`.
-        let mut prev_recording: Option<RecordingId> = None;
-        for entry in &snapshot.entries {
-            if prev_recording != Some(entry.recording_id) {
-                if prev_recording.is_some() {
-                    out.push_str("#EXT-X-DISCONTINUITY\n");
-                }
-                if snapshot.current_recording_id == Some(entry.recording_id) {
-                    out.push_str("#EXT-X-MAP:URI=\"init.m4s\"\n");
-                } else {
-                    out.push_str(&format!(
-                        "#EXT-X-MAP:URI=\"init.m4s?rec={}\"\n",
-                        entry.recording_id
-                    ));
-                }
-                prev_recording = Some(entry.recording_id);
+        let current = snapshot.current_recording_id;
+        render_segment_entries(&mut out, &snapshot.entries, |rid| {
+            if current == Some(rid) {
+                "init.m4s".to_string()
+            } else {
+                format!("init.m4s?rec={rid}")
             }
-            out.push_str(&format!("#EXTINF:{:.3},\n", entry.duration_seconds));
-            // Sequences restart at 0 per recording, so the URI must carry the
-            // recording to be unambiguous across a switch (stream/hls.md D8).
-            out.push_str(&format!(
-                "segments/{}.m4s?rec={}\n",
-                entry.sequence, entry.recording_id
-            ));
-        }
+        });
         out
+    }
+
+    /// Render the time-range VOD playlist for `[start, end)` — historical
+    /// playback (stream/hls.md "Time-range VOD playlists", D6). The live
+    /// window is bypassed entirely: segment rows come straight from
+    /// `SegmentRepo::list_for_camera_in_window`, ordered
+    /// `(recording_id, sequence)` exactly as the live window is, with the
+    /// identical discontinuity + per-recording `#EXT-X-MAP` machinery. Every
+    /// MAP carries an explicit `?rec=` — a VOD playlist has no "current"
+    /// recording for the bare `init.m4s` shorthand to name.
+    pub async fn vod_playlist(
+        &self,
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+    ) -> Result<String, StreamError> {
+        let rows = self
+            .segments_repo
+            .list_for_camera_in_window(
+                self.camera_id,
+                SegmentWindow {
+                    from: start,
+                    to: end,
+                },
+                VOD_SEGMENT_LIMIT,
+                0,
+            )
+            .await?;
+        let mut entries: Vec<WindowEntry> = rows
+            .into_iter()
+            .map(|seg| WindowEntry {
+                recording_id: seg.recording_id,
+                sequence: seg.sequence,
+                duration_seconds: seg.duration_seconds,
+                storage_key: seg.storage_key,
+            })
+            .collect();
+        // Media order: recording ids are UUIDv7 (time-sortable) and sequences
+        // restart at 0 per recording — same ordering rule as the live window.
+        entries.sort_by_key(|e| (e.recording_id, e.sequence));
+
+        // TARGETDURATION: the max EXTINF in the range, rounded up, min 1.
+        let max_duration = entries
+            .iter()
+            .map(|e| e.duration_seconds)
+            .fold(0.0_f64, f64::max);
+        // Durations are small non-negative floats; ceil then clamp into u32.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let target_duration = (max_duration.ceil().clamp(1.0, f64::from(u32::MAX))) as u32;
+
+        let mut out = String::with_capacity(256 + entries.len() * 96);
+        out.push_str("#EXTM3U\n");
+        out.push_str("#EXT-X-VERSION:6\n");
+        out.push_str("#EXT-X-INDEPENDENT-SEGMENTS\n");
+        out.push_str("#EXT-X-PLAYLIST-TYPE:VOD\n");
+        out.push_str(&format!("#EXT-X-TARGETDURATION:{target_duration}\n"));
+        // Always 0: VOD playlists are self-contained, so the media sequence
+        // carries no cross-reload meaning. No DISCONTINUITY-SEQUENCE either —
+        // nothing has slid out of a finite playlist.
+        out.push_str("#EXT-X-MEDIA-SEQUENCE:0\n");
+        render_segment_entries(&mut out, &entries, |rid| format!("init.m4s?rec={rid}"));
+        out.push_str("#EXT-X-ENDLIST\n");
+        Ok(out)
     }
 
     /// Fetch the bytes for the segment identified by the exact
@@ -347,13 +410,14 @@ impl HlsAssembler {
         recording_id: RecordingId,
         sequence: u64,
     ) -> Result<Option<String>, StreamError> {
-        let recent = self
+        // Point read on the unique (recording_id, sequence) index — bounded
+        // query cost at any playback depth, so VOD seeks arbitrarily far back
+        // resolve without a window-style scan cap (stream/hls.md D3, D6).
+        Ok(self
             .segments_repo
-            .list_recent_for_camera(self.camera_id, 1024)
-            .await?;
-        Ok(recent
-            .into_iter()
-            .find(|s| s.recording_id == recording_id && s.sequence == sequence)
+            .get_by_recording_and_sequence(recording_id, sequence)
+            .await?
+            .filter(|s| s.camera_id == self.camera_id)
             .map(|s| s.storage_key))
     }
 
@@ -425,6 +489,42 @@ impl HlsAssembler {
     }
 }
 
+/// Shared playlist-body renderer for the live and VOD playlists
+/// (stream/hls.md: discontinuity and per-recording `#EXT-X-MAP` placement is
+/// identical between the two). Walks entries already in
+/// `(recording_id, sequence)` order, emitting an `#EXT-X-MAP` before the
+/// first segment of each recording group, `#EXT-X-DISCONTINUITY` between
+/// groups, and `#EXTINF` + `segments/<sequence>.m4s?rec=<recording_id>`
+/// per entry (D8). Only the MAP URI differs between callers — the live
+/// playlist keeps the plain `init.m4s` shorthand for the current recording;
+/// VOD always names the recording explicitly.
+fn render_segment_entries(
+    out: &mut String,
+    entries: &[WindowEntry],
+    map_uri: impl Fn(RecordingId) -> String,
+) {
+    let mut prev_recording: Option<RecordingId> = None;
+    for entry in entries {
+        if prev_recording != Some(entry.recording_id) {
+            if prev_recording.is_some() {
+                out.push_str("#EXT-X-DISCONTINUITY\n");
+            }
+            out.push_str(&format!(
+                "#EXT-X-MAP:URI=\"{}\"\n",
+                map_uri(entry.recording_id)
+            ));
+            prev_recording = Some(entry.recording_id);
+        }
+        out.push_str(&format!("#EXTINF:{:.3},\n", entry.duration_seconds));
+        // Sequences restart at 0 per recording, so the URI must carry the
+        // recording to be unambiguous across a switch (stream/hls.md D8).
+        out.push_str(&format!(
+            "segments/{}.m4s?rec={}\n",
+            entry.sequence, entry.recording_id
+        ));
+    }
+}
+
 /// Registry of HLS assemblers, keyed by camera id. Used as axum state.
 #[derive(Clone, Default)]
 pub struct HlsRegistry {
@@ -476,6 +576,7 @@ impl HlsRegistry {
         Router::new()
             .route("/streams/{camera_id}/master.m3u8", get(master_handler))
             .route("/streams/{camera_id}/playlist.m3u8", get(playlist_handler))
+            .route("/streams/{camera_id}/vod.m3u8", get(vod_handler))
             .route("/streams/{camera_id}/init.m4s", get(init_handler))
             .route(
                 "/streams/{camera_id}/segments/{filename}",
@@ -520,6 +621,70 @@ async fn playlist_handler(
         body,
     )
         .into_response())
+}
+
+/// Query for `GET /streams/{camera_id}/vod.m3u8`. Both parameters are
+/// required RFC 3339 instants with an explicit offset, bounding the
+/// half-open `[start, end)` range the playlist covers (stream/hls.md
+/// "Time-range VOD playlists").
+#[derive(Debug, serde::Deserialize)]
+struct VodQuery {
+    start: String,
+    end: String,
+}
+
+#[instrument(skip(registry))]
+async fn vod_handler(
+    State(registry): State<HlsRegistry>,
+    Path(camera_id): Path<CameraId>,
+    Query(query): Query<VodQuery>,
+) -> Response {
+    // Unknown camera → 404, kept distinct from the empty-range 200: "no such
+    // camera" and "nothing recorded then" are different answers.
+    let Some(assembler) = registry.get(camera_id) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    // RFC 3339 with an explicit offset; anything else is a 400.
+    let parse = |name: &str, value: &str| {
+        DateTime::parse_from_rfc3339(value)
+            .map(|t| t.with_timezone(&Utc))
+            .map_err(|e| format!("invalid {name}: {e}"))
+    };
+    let start = match parse("start", &query.start) {
+        Ok(t) => t,
+        Err(msg) => return (StatusCode::BAD_REQUEST, msg).into_response(),
+    };
+    let end = match parse("end", &query.end) {
+        Ok(t) => t,
+        Err(msg) => return (StatusCode::BAD_REQUEST, msg).into_response(),
+    };
+    if start >= end {
+        return (
+            StatusCode::BAD_REQUEST,
+            "invalid range: start must be before end",
+        )
+            .into_response();
+    }
+    // Over-long ranges are refused with the pinned message, never silently
+    // truncated (stream/hls.md "Maximum span").
+    if end - start > chrono::Duration::seconds(VOD_MAX_SPAN_SECONDS) {
+        return (StatusCode::BAD_REQUEST, vod_span_rejection_message()).into_response();
+    }
+    match assembler.vod_playlist(start, end).await {
+        Ok(body) => (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, "application/vnd.apple.mpegurl"),
+                (header::CACHE_CONTROL, "max-age=60"),
+            ],
+            body,
+        )
+            .into_response(),
+        Err(e) => {
+            error!(%camera_id, error = %e, "vod playlist generation failed");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
 }
 
 /// Query for `GET /streams/{camera_id}/init.m4s`. `rec` selects a specific
@@ -1406,6 +1571,335 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    }
+
+    // ---- Time-range VOD playlist (S69) tests ----
+
+    /// Two recordings for one camera, seeded in DB + storage with segment
+    /// `started_at` spaced 2 s apart starting at `base`: rec_a owns sequences
+    /// 0..2 (base+0s, base+2s), rec_b owns 0..2 (base+4s, base+6s). Returns
+    /// the registry-backed router plus the ids and the segment repo (for
+    /// deletion tests).
+    async fn vod_fixture() -> (
+        CameraId,
+        RecordingId,
+        RecordingId,
+        chrono::DateTime<Utc>,
+        Arc<dyn SegmentRepo>,
+        axum::Router,
+    ) {
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let cams = SqlxCameraRepo::new(pool.clone());
+        let camera_id = CameraId::new();
+        insert_camera(&cams, camera_id).await;
+        let recordings: Arc<dyn RecordingRepo> = Arc::new(SqlxRecordingRepo::new(pool.clone()));
+        let segments: Arc<dyn SegmentRepo> = Arc::new(SqlxSegmentRepo::new(pool.clone()));
+        let storage: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
+
+        let rec_a = recordings.start(camera_id, Utc::now()).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        let rec_b = recordings.start(camera_id, Utc::now()).await.unwrap();
+        assert!(rec_b.id > rec_a.id, "rec_b must sort after rec_a");
+
+        let base = Utc::now();
+        for (rec_id, seq, offset) in [
+            (rec_a.id, 0u64, 0i64),
+            (rec_a.id, 1, 2),
+            (rec_b.id, 0, 4),
+            (rec_b.id, 1, 6),
+        ] {
+            let key = format!("cameras/{camera_id}/segments/recording-{rec_id}/seg-{seq:08}.m4s");
+            storage
+                .put(
+                    &StorageKey::new(key.clone()).unwrap(),
+                    Bytes::from(format!("{rec_id}-{seq}").into_bytes()),
+                    ContentType::new("video/iso.segment"),
+                )
+                .await
+                .unwrap();
+            let mut seg = make_segment(camera_id, rec_id, seq, key);
+            seg.started_at = base + chrono::Duration::seconds(offset);
+            segments.insert(&seg).await.unwrap();
+        }
+
+        // Window size 2: only rec_b's segments fit the live window, proving
+        // the VOD path does not depend on the window contents.
+        let assembler = Arc::new(HlsAssembler::new(
+            camera_id,
+            storage,
+            segments.clone(),
+            recordings,
+            2,
+            2,
+        ));
+        assembler.bootstrap().await.unwrap();
+        let registry = HlsRegistry::new();
+        registry.register(assembler);
+        (
+            camera_id,
+            rec_a.id,
+            rec_b.id,
+            base,
+            segments,
+            registry.router(),
+        )
+    }
+
+    fn rfc3339(t: chrono::DateTime<Utc>) -> String {
+        t.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    }
+
+    async fn get_vod(app: &axum::Router, camera_id: CameraId, query: &str) -> (StatusCode, String) {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/streams/{camera_id}/vod.m3u8{query}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = resp.status();
+        let body = axum::body::to_bytes(resp.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        (status, String::from_utf8(body.to_vec()).unwrap())
+    }
+
+    /// The pinned VOD format across a recording switch: PLAYLIST-TYPE:VOD,
+    /// explicit `?rec=` on EVERY MAP (including the first), a discontinuity +
+    /// fresh MAP at the boundary, `(recording, sequence)` ordering, ENDLIST —
+    /// and no DISCONTINUITY-SEQUENCE (stream/hls.md "Time-range VOD
+    /// playlists"). Asserted byte-for-byte.
+    #[tokio::test]
+    async fn vod_playlist_across_recording_switch_is_pinned_format() {
+        let (camera_id, rec_a, rec_b, base, _, app) = vod_fixture().await;
+        let query = format!(
+            "?start={}&end={}",
+            rfc3339(base),
+            rfc3339(base + chrono::Duration::seconds(60))
+        );
+        let (status, body) = get_vod(&app, camera_id, &query).await;
+        assert_eq!(status, StatusCode::OK);
+        let expected = format!(
+            "#EXTM3U\n\
+             #EXT-X-VERSION:6\n\
+             #EXT-X-INDEPENDENT-SEGMENTS\n\
+             #EXT-X-PLAYLIST-TYPE:VOD\n\
+             #EXT-X-TARGETDURATION:2\n\
+             #EXT-X-MEDIA-SEQUENCE:0\n\
+             #EXT-X-MAP:URI=\"init.m4s?rec={rec_a}\"\n\
+             #EXTINF:2.000,\nsegments/0.m4s?rec={rec_a}\n\
+             #EXTINF:2.000,\nsegments/1.m4s?rec={rec_a}\n\
+             #EXT-X-DISCONTINUITY\n\
+             #EXT-X-MAP:URI=\"init.m4s?rec={rec_b}\"\n\
+             #EXTINF:2.000,\nsegments/0.m4s?rec={rec_b}\n\
+             #EXTINF:2.000,\nsegments/1.m4s?rec={rec_b}\n\
+             #EXT-X-ENDLIST\n"
+        );
+        assert_eq!(body, expected);
+        assert!(!body.contains("#EXT-X-DISCONTINUITY-SEQUENCE"));
+    }
+
+    /// Content-Type and the bounded Cache-Control pinned by the route table.
+    #[tokio::test]
+    async fn vod_handler_sets_content_type_and_bounded_cache() {
+        let (camera_id, _, _, base, _, app) = vod_fixture().await;
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/streams/{camera_id}/vod.m3u8?start={}&end={}",
+                        rfc3339(base),
+                        rfc3339(base + chrono::Duration::seconds(60))
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers().get(header::CONTENT_TYPE).unwrap(),
+            "application/vnd.apple.mpegurl"
+        );
+        assert_eq!(
+            resp.headers().get(header::CACHE_CONTROL).unwrap(),
+            "max-age=60"
+        );
+    }
+
+    /// A range whose middle was retention-deleted yields a gap — the missing
+    /// time is simply absent from a 200 playlist, never an error
+    /// (stream/hls.md "Retention gaps are gaps, not errors").
+    #[tokio::test]
+    async fn vod_range_over_deleted_footage_yields_gap_not_error() {
+        let (camera_id, rec_a, rec_b, base, segments, app) = vod_fixture().await;
+        // Retention deletes all of rec_a's segments (the older recording).
+        for seq in 0..2u64 {
+            let key = format!("cameras/{camera_id}/segments/recording-{rec_a}/seg-{seq:08}.m4s");
+            segments.delete_by_storage_key(&key).await.unwrap();
+        }
+        let query = format!(
+            "?start={}&end={}",
+            rfc3339(base),
+            rfc3339(base + chrono::Duration::seconds(60))
+        );
+        let (status, body) = get_vod(&app, camera_id, &query).await;
+        assert_eq!(status, StatusCode::OK);
+        // Only rec_b remains; one recording group, no discontinuity, still a
+        // complete VOD playlist.
+        assert!(body.contains(&format!("#EXT-X-MAP:URI=\"init.m4s?rec={rec_b}\"\n")));
+        assert!(!body.contains(&format!("rec={rec_a}")));
+        assert_eq!(body.matches("#EXT-X-DISCONTINUITY\n").count(), 0);
+        assert!(body.ends_with("#EXT-X-ENDLIST\n"));
+    }
+
+    /// A range with zero segments returns 200 with a well-formed empty VOD
+    /// playlist — headers plus ENDLIST, no MAP — while an unknown camera
+    /// stays a genuine 404.
+    #[tokio::test]
+    async fn vod_empty_range_is_200_with_empty_playlist_unknown_camera_404() {
+        let (camera_id, _, _, base, _, app) = vod_fixture().await;
+        // A range long before any footage.
+        let query = format!(
+            "?start={}&end={}",
+            rfc3339(base - chrono::Duration::seconds(7200)),
+            rfc3339(base - chrono::Duration::seconds(3600))
+        );
+        let (status, body) = get_vod(&app, camera_id, &query).await;
+        assert_eq!(status, StatusCode::OK);
+        let expected = "#EXTM3U\n\
+             #EXT-X-VERSION:6\n\
+             #EXT-X-INDEPENDENT-SEGMENTS\n\
+             #EXT-X-PLAYLIST-TYPE:VOD\n\
+             #EXT-X-TARGETDURATION:1\n\
+             #EXT-X-MEDIA-SEQUENCE:0\n\
+             #EXT-X-ENDLIST\n";
+        assert_eq!(body, expected);
+
+        // Unknown camera → 404, distinct from the empty-range 200.
+        let (status, _) = get_vod(&HlsRegistry::new().router(), CameraId::new(), &query).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    /// The half-open `[start, end)` boundary: a segment starting exactly at
+    /// `end` is excluded; one starting exactly at `start` is included.
+    #[tokio::test]
+    async fn vod_range_is_half_open() {
+        let (camera_id, rec_a, rec_b, base, _, app) = vod_fixture().await;
+        // [base, base+4s): rec_a's two segments only — rec_b/0 starts exactly
+        // at base+4s and must be excluded.
+        let query = format!(
+            "?start={}&end={}",
+            rfc3339(base),
+            rfc3339(base + chrono::Duration::seconds(4))
+        );
+        let (status, body) = get_vod(&app, camera_id, &query).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains(&format!("segments/0.m4s?rec={rec_a}\n")));
+        assert!(body.contains(&format!("segments/1.m4s?rec={rec_a}\n")));
+        assert!(!body.contains(&format!("rec={rec_b}")));
+    }
+
+    /// A span above VOD_MAX_SPAN_SECONDS is a 400 with the pinned message;
+    /// exactly the maximum span is accepted (stream/hls.md "Maximum span").
+    #[tokio::test]
+    async fn vod_span_above_maximum_rejected_with_pinned_message() {
+        let (camera_id, _, _, base, _, app) = vod_fixture().await;
+        let query = format!(
+            "?start={}&end={}",
+            rfc3339(base),
+            rfc3339(base + chrono::Duration::seconds(VOD_MAX_SPAN_SECONDS + 1))
+        );
+        let (status, body) = get_vod(&app, camera_id, &query).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body, "vod range exceeds maximum span of 21600 seconds");
+
+        // Exactly the maximum span is fine.
+        let query = format!(
+            "?start={}&end={}",
+            rfc3339(base),
+            rfc3339(base + chrono::Duration::seconds(VOD_MAX_SPAN_SECONDS))
+        );
+        let (status, _) = get_vod(&app, camera_id, &query).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    /// Parameter validation: missing/unparseable start or end, and
+    /// start >= end, are 400s.
+    #[tokio::test]
+    async fn vod_rejects_missing_unparseable_or_inverted_ranges() {
+        let (camera_id, _, _, base, _, app) = vod_fixture().await;
+        // Missing params → axum query rejection (400).
+        let (status, _) = get_vod(&app, camera_id, "").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        // Unparseable start.
+        let (status, _) = get_vod(
+            &app,
+            camera_id,
+            &format!("?start=yesterday&end={}", rfc3339(base)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        // start == end.
+        let ts = rfc3339(base);
+        let (status, body) = get_vod(&app, camera_id, &format!("?start={ts}&end={ts}")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body, "invalid range: start must be before end");
+    }
+
+    /// The VOD media URIs resolve through the segment route even when the
+    /// pair is far outside the live window — the direct (recording, sequence)
+    /// point read, not the window scan (stream/hls.md D6).
+    #[tokio::test]
+    async fn vod_segment_uris_resolve_beyond_live_window() {
+        let (camera_id, rec_a, _, _, _, app) = vod_fixture().await;
+        // Window size is 2 → rec_a's segments are NOT in the live window.
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/streams/{camera_id}/segments/0.m4s?rec={rec_a}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+        assert_eq!(&body[..], format!("{rec_a}-0").as_bytes());
+    }
+
+    /// Regression pin for S69: the live media playlist is byte-identical to
+    /// the pre-VOD format, across a recording switch included — the VOD
+    /// machinery shares the renderer without disturbing live output.
+    #[tokio::test]
+    async fn live_playlist_bytes_unchanged_across_recording_switch() {
+        let (camera_id, asm) = bare_assembler(12).await;
+        let rec_a = RecordingId::from_uuid(uuid::Uuid::from_u128(1));
+        let rec_b = RecordingId::from_uuid(uuid::Uuid::from_u128(2));
+        ingest_seg(&asm, camera_id, rec_a, 0);
+        ingest_seg(&asm, camera_id, rec_a, 1);
+        ingest_seg(&asm, camera_id, rec_b, 0);
+        ingest_seg(&asm, camera_id, rec_b, 1);
+        let expected = format!(
+            "#EXTM3U\n\
+             #EXT-X-VERSION:6\n\
+             #EXT-X-INDEPENDENT-SEGMENTS\n\
+             #EXT-X-TARGETDURATION:2\n\
+             #EXT-X-MEDIA-SEQUENCE:0\n\
+             #EXT-X-DISCONTINUITY-SEQUENCE:0\n\
+             #EXT-X-MAP:URI=\"init.m4s?rec={rec_a}\"\n\
+             #EXTINF:2.000,\nsegments/0.m4s?rec={rec_a}\n\
+             #EXTINF:2.000,\nsegments/1.m4s?rec={rec_a}\n\
+             #EXT-X-DISCONTINUITY\n\
+             #EXT-X-MAP:URI=\"init.m4s\"\n\
+             #EXTINF:2.000,\nsegments/0.m4s?rec={rec_b}\n\
+             #EXTINF:2.000,\nsegments/1.m4s?rec={rec_b}\n"
+        );
+        assert_eq!(asm.media_playlist(), expected);
     }
 
     /// stream/hls.md init resolution: the legacy (pre-0004, NULL init key)

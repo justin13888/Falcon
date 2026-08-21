@@ -294,6 +294,71 @@ pub(crate) struct LiveStream {
     pub playlist_url: String,
 }
 
+/// Result of the `playbackTimeline` query (api/graphql.md "Historical
+/// playback"): the one composite a playback UI needs to draw a scrub bar —
+/// recording boundaries, per-segment timing, and the holes.
+#[derive(Debug, Clone, SimpleObject)]
+pub struct PlaybackTimeline {
+    pub camera_id: ID,
+    /// The requested window bounds, echoed verbatim.
+    pub from: DateTime<Utc>,
+    pub to: DateTime<Utc>,
+    pub recordings: Vec<PlaybackRecording>,
+    pub gaps: Vec<PlaybackGap>,
+    /// Segment rows in this page.
+    pub segment_count: u64,
+    /// A full page was returned — the client pages by advancing `offset`.
+    pub has_more: bool,
+    /// Absolute URL of the time-range VOD playlist for the *requested*
+    /// window (not the returned page). Route grammar owned by stream/hls.md.
+    pub vod_playlist_url: String,
+}
+
+/// One recording's slice of the timeline window, its segments in `sequence`
+/// order. Boundaries between recordings become `#EXT-X-DISCONTINUITY` in the
+/// VOD playlist, which is why they are exposed explicitly.
+#[derive(Debug, Clone, SimpleObject)]
+pub struct PlaybackRecording {
+    pub recording_id: ID,
+    pub started_at: DateTime<Utc>,
+    pub ended_at: Option<DateTime<Utc>>,
+    pub status: Status,
+    pub segments: Vec<PlaybackSegment>,
+}
+
+#[derive(Debug, Clone, SimpleObject)]
+pub struct PlaybackSegment {
+    pub segment_id: ID,
+    pub sequence: u64,
+    pub started_at: DateTime<Utc>,
+    pub duration_seconds: f64,
+    pub size_bytes: u64,
+    pub is_keyframe_aligned: bool,
+}
+
+impl From<&DbSegment> for PlaybackSegment {
+    fn from(s: &DbSegment) -> Self {
+        Self {
+            segment_id: s.id.into_id(),
+            sequence: s.sequence,
+            started_at: s.started_at,
+            duration_seconds: s.duration_seconds,
+            size_bytes: s.size_bytes,
+            is_keyframe_aligned: s.is_keyframe_aligned,
+        }
+    }
+}
+
+/// A hole in the timeline. Deliberately untyped by cause (api/graphql.md
+/// D6): retention deletion, a camera outage, and a never-recorded window are
+/// indistinguishable in the metadata plane.
+#[derive(Debug, Clone, SimpleObject)]
+pub struct PlaybackGap {
+    pub from: DateTime<Utc>,
+    pub to: DateTime<Utc>,
+    pub duration_seconds: f64,
+}
+
 #[derive(Debug, Clone, SimpleObject)]
 pub(crate) struct CameraStateChange {
     pub camera_id: ID,

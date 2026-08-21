@@ -580,7 +580,7 @@ phase that turns Falcon from a correct recording engine into something an
 operator uses directly.
 
 ### S69: Historical playback — VOD playlists and the timeline query
-- [ ] **Docs:** stream/hls.md V5, api/graphql.md V7
+- [x] **Docs:** stream/hls.md V5, api/graphql.md V7
 - **Files:** `falcon-stream/src/hls.rs`, `falcon-api/src/schema.rs`, `falcon-db/src/repositories/segment.rs`
 - **Change:** Time-range VOD playlist generation — given a camera and a start/end instant, emit an `EXT-X-PLAYLIST-TYPE:VOD` playlist with `#EXT-X-DISCONTINUITY` and per-recording `#EXT-X-MAP` at recording boundaries exactly as the live playlist already does. A range spanning retention-deleted footage yields a gap, not an error. Add the backing `SegmentRepo` time-range query on the indexed `segments.started_at`, and the `playbackTimeline` GraphQL query returning recording boundaries, gaps, and per-segment timing. Pagination reuses the existing `clamp_limit`/`resolve_offset` helpers rather than introducing a second pagination shape. The live path is unchanged.
 - **Depends on:** S53
@@ -746,7 +746,6 @@ Every deviation in every doc, mapped to exactly one slice.
 | stream/keyframes.md | V3 motion gate is not a keyframe consumer | S64 |
 | stream/keyframes.md | V4 sampling throttle precedes decode | S64 |
 | stream/hls.md | V4 no HEVC codec strings | S61 |
-| stream/hls.md | V5 no time-range VOD playlists | S69 |
 | cv/pipeline.md | V4 no NVDEC backend | S62 |
 | cv/pipeline.md | V5 no H.265 decode | S63 |
 | cv/pipeline.md | V6 no backend selection or probe | S62 |
@@ -761,7 +760,6 @@ Every deviation in every doc, mapped to exactly one slice.
 | cv/audio.md | V8 no audio metrics emitted | S68 |
 | cv/audio.md | V9 model licensing unverified (blocking) | S66 |
 | api/graphql.md | V6 no audio query/subscription | S68 |
-| api/graphql.md | V7 no `playbackTimeline` | S69 |
 | api/graphql.md | V8 no PTZ surface | S75 |
 | api/graphql.md | V9 audit entries carry no client IP | S58 |
 | api/auth.md | V3 no browser PKCE login | S71 |

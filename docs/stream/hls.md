@@ -213,10 +213,12 @@ No `#EXT-X-ENDLIST` on the **live** playlist — it is live-only (D1).
 
 ### Time-range VOD playlists (historical playback)
 
-The live path above is **unchanged** by everything in this section: it
-keeps its 12-entry in-memory window, its 1024-segment DB fallback, and its
-404 on deep seeks (D3). Historical playback is a **separate route with a
-separate query path**, because a playback timeline asks a different
+The live playlist above is **byte-identical** under everything in this
+section (regression-pinned by an exact-bytes test across a recording
+switch), and its 12-entry in-memory window is untouched; the one shared
+internal that changed is the segment-fetch fallback, now a point read
+(D3, "Segment fetch" below). Historical playback is a **separate route
+with a separate query path**, because a playback timeline asks a different
 question — "give me this camera between these two instants" — and answering
 it from a rolling live window is not possible at any window size.
 
@@ -261,23 +263,30 @@ Pinned differences from the live media playlist:
   bind historical segments to the live recording's init.
 - **Segment URIs carry `?rec=<id>`**, exactly as the live playlist's do
   (D8): sequences restart at 0 per recording ([recording.md](recording.md)),
-  so only the `(recording_id, sequence)` pair names a segment. The VOD
-  query path resolves that pair directly against `SegmentRepo`, bypassing
-  the live window and its 1024-segment cap entirely (D6).
+  so only the `(recording_id, sequence)` pair names a segment. The segment
+  handler resolves that pair directly against `SegmentRepo` (the point
+  read, "Segment fetch" below), so VOD references resolve at any depth,
+  independent of the live window (D6).
 - Discontinuity and per-recording `#EXT-X-MAP` placement is **identical to
   the live playlist**: a `#EXT-X-DISCONTINUITY` between consecutive
   entries whose `recording_id` differs, and a fresh `#EXT-X-MAP` before
   the first segment and again immediately after each discontinuity.
 
 **Maximum span.** A single VOD playlist may cover at most
-**6 hours** (`VOD_MAX_SPAN = 21600 s`). At a 2 s target segment duration
-that is ~10 800 entries and a playlist on the order of a megabyte — the
-practical ceiling before generation cost and client parse time become the
-bottleneck. A request whose `end − start` exceeds it is a **400** with the
-pinned message `vod range exceeds maximum span of 21600 seconds`, not a
-silent truncation: a player handed a quietly shortened range would render
-a timeline that lies about what exists. The timeline UI paginates by
-issuing consecutive in-bound ranges.
+**6 hours** (`VOD_MAX_SPAN_SECONDS = 21_600`; a span exactly at the limit
+is accepted). At a 2 s target segment duration that is ~10 800 entries and
+a playlist on the order of a megabyte — the practical ceiling before
+generation cost and client parse time become the bottleneck. A request
+whose `end − start` exceeds it is a **400** with the pinned message
+`vod range exceeds maximum span of 21600 seconds`, not a silent
+truncation: a player handed a quietly shortened range would render a
+timeline that lies about what exists. The timeline UI paginates by issuing
+consecutive in-bound ranges. The generator's segment-row query is
+additionally capped at `VOD_SEGMENT_LIMIT = 65_536` rows
+(`SegmentRepo::list_for_camera_in_window` with that limit, offset 0) — six
+in-bound hours at the fastest plausible segment cadence (~0.33 s) still
+fit, so the cap is a defense against a pathological duration config, not a
+pagination surface.
 
 **Retention gaps are gaps, not errors.** A range may legitimately span
 periods with no segments: retention deleted them ([retention.md](retention.md)),
@@ -300,14 +309,20 @@ which owns exposing segment time ranges and gaps to the frontend and is
 
 ### Segment fetch and the DB fallback
 
-`segment_bytes(recording_id, sequence)` (`hls.rs:314-343`) resolves the
-exact `(recording_id, sequence)` pair to a storage key — first from the
-live window, then, on a miss, by scanning
-`list_recent_for_camera(camera_id, 1024)` for that same pair — **the
-fallback is capped at the most recent 1024 segments** (`hls.rs:345-358`),
-so a viewer paused further behind than that (~34 min at 2 s segments) gets
-404, not a DB-wide scan (D3). No match on the pair → 404; there is no
-bare-sequence resolution (D8). `StorageError::NotFound` maps to 404.
+`segment_bytes(recording_id, sequence)` resolves the exact
+`(recording_id, sequence)` pair to a storage key — first from the live
+window, then, on a miss, by a **point read on the pair's unique index**
+(`SegmentRepo::get_by_recording_and_sequence`,
+[../db/repositories.md](../db/repositories.md)). The point read replaced
+the earlier 1024-row window scan when the VOD route landed: it is strictly
+cheaper (one indexed row, not a scan), and it must resolve pairs at any
+depth because VOD playlists reference segments far older than any live
+window (D6). D3's bounded-query property is preserved — the cost is one
+unique-index lookup regardless of retention depth. A pair belonging to a
+**different camera** than the route names is a 404 (the row's `camera_id`
+is checked), so one camera's URL space cannot serve another camera's
+bytes. No match on the pair → 404; there is no bare-sequence resolution
+(D8). `StorageError::NotFound` maps to 404.
 
 ### Init segment resolution
 
@@ -354,10 +369,13 @@ Catalogued in [../core/observability.md](../core/observability.md).
   bootstrap and fallback; playlist rendering is a lock-free in-memory
   snapshot and never touches SQLite on the hot path.
 - **D3 — Bounded fallback, bounded memory.** A small in-memory window
-  (12) plus a capped (1024) DB scan bounds both memory and query cost.
-  The consequence — seeks older than the cap 404 — is deliberate: deep
-  playback history belongs to the recordings API
-  ([../api/graphql.md](../api/graphql.md)), not the live endpoint.
+  (12) plus a unique-index point read on a window miss bounds both memory
+  and query cost. (The fallback was originally a 1024-row scan whose
+  cap made deep seeks 404; the `(recording, sequence)` point read that
+  arrived with the VOD route is cheaper still and depth-independent, so
+  the cap — and its 404 consequence — no longer exists.) Deep playback
+  *navigation* still belongs to `vod.m3u8` and the recordings API
+  ([../api/graphql.md](../api/graphql.md)), not the live playlist (D6).
 - **D4 — Sequence numbers (scoped by recording, D8) are the segment
   URLs.** URLs are `segments/{sequence}.m4s?rec={recording_id}`, decoupled
   from storage keys; only the server resolves `(recording, sequence)` →
@@ -466,10 +484,3 @@ Catalogued in [../core/observability.md](../core/observability.md).
   would be advertised with the `avc1.42001f` fallback and refused by
   compliant players — moot today, since no H.265 init segment can be
   produced ([recording.md](recording.md) V4).
-- **V5** — Time-range VOD playlists do not exist. There is no
-  `vod.m3u8` route, no `EXT-X-PLAYLIST-TYPE`/`EXT-X-ENDLIST` emission, no
-  time-range `SegmentRepo` query, and no `VOD_MAX_SPAN` constant. The
-  segment handler's `?rec=` parameter exists (D8) but resolves only
-  through the live window and its capped fallback — the VOD-specific
-  direct `(recording, sequence)` `SegmentRepo` query is not implemented,
-  so historical seeks beyond 1024 segments 404 (D3).
