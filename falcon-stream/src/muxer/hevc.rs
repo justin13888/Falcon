@@ -258,8 +258,10 @@ pub fn hevc_codec_string(hvcc: &[u8]) -> Option<String> {
     ))
 }
 
-/// Derive the `hvc1.*` codec string straight from an HEVC SPS NAL (used by
-/// `codec_info_from_params`, before any init segment exists).
+/// Derive the `hvc1.*` codec string straight from an HEVC SPS NAL. Test-only
+/// alongside `codec_info_from_params`: the production codec string comes
+/// from the init segment's `hvcC` (`hevc_codec_string`, stream/hls.md D7).
+#[cfg(test)]
 #[must_use]
 pub(super) fn hevc_codec_string_from_sps(sps: &[u8]) -> Option<String> {
     let i = parse_hevc_sps(sps)?;

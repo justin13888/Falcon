@@ -35,7 +35,7 @@ pub use motion::{
 };
 pub use muxer::{
     ConcatSegmentMuxer, Mp4SegmentMuxer, SegmentMuxer, StreamCodecInfo, avc_codec_string,
-    codec_info_from_init, codec_info_from_params, hevc_codec_string, init_video_codec,
+    codec_info_from_init, hevc_codec_string, init_video_codec,
 };
 pub use onvif::{
     Capabilities, DeviceInformation, MediaProfile, OnvifClient, OnvifError, PanTilt, PtzPreset,

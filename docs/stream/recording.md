@@ -68,7 +68,14 @@ were wrapped in an init that described the old ones. The recorder now
 **rolls over to a fresh recording** at the changed keyframe, keeping the
 one-init-per-recording model (migration 0004) true:
 
-1. drain + emit the buffered segment into the current recording;
+1. drain + emit the buffered segment into the current recording
+   (`SegmentBuffer::drain_before`): the video drains wholesale (it all
+   precedes the changed keyframe in stream order), and buffered **audio is
+   partitioned at the rollover keyframe's PTS** exactly like a normal cut
+   — frames with `pts <` the boundary ride out with the old recording's
+   final segment, frames at/past it stay buffered for the new recording's
+   first segment ("Audio track": an audio frame belongs to the segment
+   containing its `pts`);
 2. `RecordingRepo::end(rid, now, Completed)`;
 3. adopt the in-band SPS/PPS into `params`, clearing `width`/`height` so
    the muxer re-derives them from the new SPS (`track_dimensions`);
@@ -77,6 +84,14 @@ one-init-per-recording model (migration 0004) true:
    restart `sequence` at 0;
 5. count `falcon_recorder_param_rollovers_total{camera}` and `info!` both
    recording ids.
+
+A failure between steps 2 and 4 (the successor's `start` or init upload)
+propagates to `run`'s finalization like any other error, with one
+carve-out: the old recording was already honestly ended `Completed` in
+step 2, and the finalization **must not re-end it `Failed`** — the
+recorder tracks the ended-without-successor window and skips the final
+`end` inside it. A failure after step 4's `start` finalizes the NEW
+(active) recording `Failed`, as usual.
 
 The RTSP session is never touched — only the recording rolls. HLS follows
 automatically via its recording-switch handling ([hls.md](hls.md)): the
@@ -176,17 +191,23 @@ boundary and never splits a segment.
 
 Pipeline per decoded keyframe:
 
-1. **Downscale to luma.** Convert to 8-bit luma and box-filter down to a
-   fixed **320 × 180** working buffer (16:9; non-16:9 sources are scaled
-   to fit, and the buffer holds only in-frame pixels, so letterbox padding
-   never enters any count; a source already smaller than 320 × 180 is
-   analyzed at its native size rather than upscaled — thresholds are
-   fractional, so the smaller denominator is equivalent). 320 × 180 =
-   57 600 samples is small enough that the whole comparison is
-   sub-millisecond and large enough that a person at 20 m still spans
-   several pixels. The buffer size is fixed, not derived from source
-   resolution, so a 4 K camera and a 720p camera share one threshold
-   scale.
+1. **Downscale to luma.** Nearest-sample down to a fixed **320 × 180**
+   working buffer, then convert to 8-bit luma (16:9; non-16:9 sources are
+   scaled to fit, and the buffer holds only in-frame pixels, so letterbox
+   padding never enters any count; a source already smaller than 320 × 180
+   is analyzed at its native size rather than upscaled — thresholds are
+   fractional, so the smaller denominator is equivalent). Downscale-first
+   with nearest sampling is what makes the sink's cost contract true: the
+   pass touches one source pixel per analysis pixel — O(57 600) regardless
+   of source resolution, genuinely sub-millisecond even at 4 K, where a
+   full-resolution luma pass would be ~8.3 M pixels inline on the
+   scheduler task. Nearest sampling forgoes averaging's noise smoothing;
+   that is `motion_luma_threshold`'s job (step 2), and sampling is fully
+   deterministic. 320 × 180 = 57 600 samples is small enough that the
+   whole comparison is sub-millisecond and large enough that a person at
+   20 m still spans several pixels. The buffer size is fixed, not derived
+   from source resolution, so a 4 K camera and a 720p camera share one
+   threshold scale.
 2. **Per-pixel delta.** Against the previously *retained* working buffer,
    count pixels whose absolute luma difference is
    `>= motion_luma_threshold` (default **12** of 0..255 — above sensor
@@ -517,6 +538,13 @@ Opus, never re-samples, and never mixes.
     per `AudioParameters.law`), with the legacy AudioSampleEntry
     `samplesize` field set to **8** (bits per companded sample); `mp4a`
     and `Opus` keep the conventional 16.
+- **16.16 range guard.** The audio sample entry's `samplerate` field (and
+  the video `tkhd` width/height) is 16.16 fixed-point: values ≥ 65536
+  would silently wrap in the `<< 16` and the init segment would lie to
+  every player. `init_segment` refuses such stream-supplied parameters
+  with a typed `StreamError::UnrepresentableParameter` before writing any
+  box — surveillance audio is 8–48 kHz in practice, so the refusal is a
+  misconfiguration report, not a capability loss.
 - **Timescale** is the audio stream's own sample rate — 48000 for Opus,
   the AAC stream's rate for `mp4a`, 8000 for G.711 — **not** 90000. The
   two tracks legitimately run on different timescales; `tfdt` values are

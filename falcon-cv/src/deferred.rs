@@ -92,7 +92,13 @@ pub struct DeferredWriteQueue {
     capacity: usize,
     max_age: Duration,
     clock: Arc<dyn Clock>,
-    health: HealthSignal,
+    /// The `cv:persistence` component's ONE shared signal
+    /// (core/event-bus.md): both queues (CV rows and audio rows) hold the
+    /// same instance, each degrading under its own [`Self::health_cause`],
+    /// so one queue draining to empty never masks the other's drops.
+    health: Arc<HealthSignal>,
+    /// This queue's cause key on the shared signal — distinct per queue.
+    health_cause: String,
     /// Source of [`QueuedWrite::seq`] tags.
     next_seq: AtomicU64,
     inner: Mutex<VecDeque<QueuedWrite>>,
@@ -109,18 +115,24 @@ impl std::fmt::Debug for DeferredWriteQueue {
 }
 
 impl DeferredWriteQueue {
+    /// `health` is the `cv:persistence` component's shared signal;
+    /// `health_cause` is this queue's own cause key on it — the CV and audio
+    /// queues pass distinct causes so their episodes aggregate instead of
+    /// masking each other (core/event-bus.md `HealthSignal`).
     #[must_use]
     pub fn new(
         capacity: usize,
         max_age: Duration,
         clock: Arc<dyn Clock>,
-        health: HealthSignal,
+        health: Arc<HealthSignal>,
+        health_cause: impl Into<String>,
     ) -> Self {
         Self {
             capacity: capacity.max(1),
             max_age,
             clock,
             health,
+            health_cause: health_cause.into(),
             next_seq: AtomicU64::new(0),
             inner: Mutex::new(VecDeque::new()),
         }
@@ -243,8 +255,11 @@ impl DeferredWriteQueue {
         if flushed > 0 {
             debug!(flushed, "deferred writes flushed");
         }
-        // Queue is empty: the episode (if any) is over.
-        self.health.recover("deferred write queue drained to empty");
+        // Queue is empty: THIS queue's episode (if any) is over. The shared
+        // `cv:persistence` signal publishes Up only once the other queue's
+        // cause has cleared too.
+        self.health
+            .recover_cause(&self.health_cause, "deferred write queue drained to empty");
     }
 
     #[must_use]
@@ -264,10 +279,13 @@ impl DeferredWriteQueue {
              detection.write_retry_max_age)",
             write.describe()
         );
-        self.health.degrade(format!(
-            "deferred {} writes dropped ({reason}); database writes are failing",
-            write.kind()
-        ));
+        self.health.degrade_cause(
+            &self.health_cause,
+            format!(
+                "deferred {} writes dropped ({reason}); database writes are failing",
+                write.kind()
+            ),
+        );
     }
 }
 
@@ -337,7 +355,8 @@ mod tests {
             capacity,
             max_age,
             clock,
-            HealthSignal::new("cv:persistence", bus),
+            Arc::new(HealthSignal::new("cv:persistence", bus)),
+            "cv-writes",
         );
         (q, sub)
     }
@@ -449,7 +468,8 @@ mod tests {
             1,
             Duration::from_secs(300),
             clock,
-            HealthSignal::new("cv:persistence", bus),
+            Arc::new(HealthSignal::new("cv:persistence", bus)),
+            "cv-writes",
         ));
 
         let row_a = detection_row();
@@ -488,6 +508,62 @@ mod tests {
              positional pop racing the overflow"
         );
         assert_eq!(q.depth(), 0);
+    }
+
+    /// The systemic multi-instance defect this queue participated in: the CV
+    /// and audio queues used to each hold a private `cv:persistence`
+    /// `HealthSignal`, so the audio queue's routine drain-to-empty published
+    /// `Up` while the CV queue still had dropped rows — and the CV queue's
+    /// next drop was swallowed by its own already-degraded instance. With
+    /// ONE shared signal and per-queue causes, the healthy queue's flush is
+    /// silent and `Up` publishes only when the LAST degraded queue drains.
+    #[tokio::test]
+    async fn two_queues_share_one_persistence_signal() {
+        let clock = ManualClock::new();
+        let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(64));
+        let mut sub = bus.subscribe();
+        let health = Arc::new(HealthSignal::new("cv:persistence", bus));
+        let cv_q = DeferredWriteQueue::new(
+            1,
+            Duration::from_secs(300),
+            clock.clone(),
+            health.clone(),
+            "cv-writes",
+        );
+        let audio_q = DeferredWriteQueue::new(
+            8,
+            Duration::from_secs(300),
+            clock,
+            health.clone(),
+            "audio-writes",
+        );
+
+        // CV queue overflows: one Degraded on the shared component.
+        cv_q.enqueue(DeferredWrite::Detection(detection_row()));
+        cv_q.enqueue(DeferredWrite::Detection(detection_row())); // drops oldest
+        assert_eq!(
+            health_statuses(&mut sub).await,
+            vec![HealthStatus::Degraded]
+        );
+
+        // The (empty) audio queue's routine flush must NOT publish Up: the
+        // CV queue's drop episode is still open.
+        let audio_repo: Arc<dyn AudioRepo> = Arc::new(falcon_db::MockAudioRepo::new());
+        audio_q.flush_audio(&audio_repo).await;
+        assert!(
+            health_statuses(&mut sub).await.is_empty(),
+            "a healthy queue's flush must not mask the degraded queue"
+        );
+        assert!(health.is_degraded());
+
+        // The CV queue drains: now (last cause cleared) exactly one Up.
+        let mut detections = MockDetectionRepo::new();
+        detections.expect_insert().returning(|_| Ok(()));
+        let detections: Arc<dyn DetectionRepo> = Arc::new(detections);
+        let faces: Arc<dyn FaceRepo> = Arc::new(MockFaceRepo::new());
+        cv_q.flush(&detections, &faces).await;
+        assert_eq!(health_statuses(&mut sub).await, vec![HealthStatus::Up]);
+        assert!(!health.is_degraded());
     }
 
     /// S49: entries older than `max_age` are dropped at flush, not retried

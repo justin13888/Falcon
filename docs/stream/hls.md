@@ -141,9 +141,11 @@ zeroed profile_tier_level in the `hvcC`) is rejected by
 `hvc1.0.0.L0`. Unknown never falls back to an HEVC string — advertising
 HEVC to a client that cannot decode it is worse than advertising H.264 to
 one that can.
-`codec_info_from_init` / `codec_info_from_params` / `avc_codec_string` /
-`hevc_codec_string` / `init_video_codec` (`falcon-stream/src/muxer.rs`,
-HEVC specifics in `muxer/hevc.rs`) implement the rules;
+`codec_info_from_init` / `avc_codec_string` / `hevc_codec_string` /
+`init_video_codec` (`falcon-stream/src/muxer.rs`, HEVC specifics in
+`muxer/hevc.rs`) implement the rules (`codec_info_from_params`, the
+pre-init params-side derivation, is demoted to a test-only cross-check —
+no production path derives codec info without an init segment);
 `codec_info_from_init` dispatches on the sample entry's four-character
 code (`avc1` vs `hvc1`), so the assembler stays a pure consumer of the
 bytes actually served and never needs the camera config to know the codec.
@@ -348,7 +350,11 @@ window only needs to know *which* recording — which it already tracks per
 entry — not how the recorder spells its storage keys. `init.m4s` (no param)
 resolves the current recording; `init.m4s?rec=<id>` resolves that specific
 recording (the per-recording MAP after a switch); an unknown/unparseable id
-→ 404. The old `rsplit_once("/seg-")` derivation survives only as a fallback
+→ 404. **Camera ownership is checked on the row, exactly as on the segment
+path (D8):** a recording belonging to a different camera than the route
+names is a 404 — one camera's URL space must never serve another camera's
+bytes, least of all its decoder configuration. The old
+`rsplit_once("/seg-")` derivation survives only as a fallback
 for legacy pre-0004 rows whose `init_storage_key` is `NULL`, keyed off a
 window entry belonging to **that** recording (the oldest entry for the
 current recording). When no window entry of the requested recording exists —

@@ -448,14 +448,20 @@ impl HlsAssembler {
     /// entry that belongs to the same recording.
     async fn init_key_for(&self, rid: RecordingId) -> Result<Option<String>, StreamError> {
         match self.recordings_repo.get(rid).await? {
-            Some(rec) => {
+            // Camera ownership is checked exactly as on the segment path
+            // (stream/hls.md D8 / init resolution): a recording belonging to
+            // a different camera than this route names is a 404 — one
+            // camera's URL space must never serve another camera's bytes,
+            // and an init is the decoder configuration, so a 200 here would
+            // have players decode against foreign parameter sets.
+            Some(rec) if rec.camera_id == self.camera_id => {
                 if let Some(key) = rec.init_storage_key {
                     return Ok(Some(key));
                 }
                 // Legacy NULL init key: fall through to key surgery.
             }
-            // Unknown recording: no init to serve.
-            None => return Ok(None),
+            // Unknown recording, or another camera's: no init to serve.
+            _ => return Ok(None),
         }
 
         // Fallback for legacy rows: derive from a window entry of THIS
@@ -905,6 +911,61 @@ mod tests {
         assert!(playlist.contains(&format!("segments/0.m4s?rec={rec_id}")));
         assert!(playlist.contains(&format!("segments/1.m4s?rec={rec_id}")));
         assert!(playlist.contains(&format!("segments/2.m4s?rec={rec_id}")));
+    }
+
+    /// stream/hls.md init resolution: one camera's URL space must never
+    /// serve another camera's bytes — the rule the segment path has always
+    /// enforced. `GET /streams/{camA}/init.m4s?rec=<camB recording>` must be
+    /// a 404, not camera B's decoder configuration with a 200.
+    #[tokio::test]
+    async fn init_for_another_cameras_recording_is_refused() {
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let cams = SqlxCameraRepo::new(pool.clone());
+        let camera_a = CameraId::new();
+        let camera_b = CameraId::new();
+        insert_camera(&cams, camera_a).await;
+        insert_camera(&cams, camera_b).await;
+        let recordings: Arc<dyn RecordingRepo> = Arc::new(SqlxRecordingRepo::new(pool.clone()));
+        let segments: Arc<dyn SegmentRepo> = Arc::new(SqlxSegmentRepo::new(pool.clone()));
+        let storage: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
+
+        // Camera B owns a recording with a resolvable init segment.
+        let rec_b: Recording = recordings.start(camera_b, Utc::now()).await.unwrap();
+        let init_key = format!(
+            "cameras/{camera_b}/segments/recording-{}/init.m4s",
+            rec_b.id
+        );
+        storage
+            .put(
+                &StorageKey::new(init_key.clone()).unwrap(),
+                Bytes::from_static(b"cam-b-init"),
+                ContentType::new("video/mp4"),
+            )
+            .await
+            .unwrap();
+        recordings.set_init_key(rec_b.id, &init_key).await.unwrap();
+
+        // Camera A's assembler must refuse to serve it...
+        let assembler_a = HlsAssembler::new(
+            camera_a,
+            storage.clone(),
+            segments.clone(),
+            recordings.clone(),
+            2,
+            4,
+        );
+        assert_eq!(
+            assembler_a.init_bytes_for(rec_b.id).await.unwrap(),
+            None,
+            "another camera's init must 404, never serve foreign decoder config"
+        );
+
+        // ...while camera B's own assembler serves it normally.
+        let assembler_b = HlsAssembler::new(camera_b, storage, segments, recordings, 2, 4);
+        assert_eq!(
+            assembler_b.init_bytes_for(rec_b.id).await.unwrap(),
+            Some(Bytes::from_static(b"cam-b-init"))
+        );
     }
 
     #[tokio::test]

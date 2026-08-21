@@ -118,6 +118,12 @@ impl Recorder {
 
         let mut buffer = SegmentBuffer::new(&self.config);
         let mut sequence: u64 = 0;
+        // Whether the row `recording_id` names has ALREADY been ended: true
+        // only in the window where a rollover completed the old recording
+        // but failed before starting its successor. The finalization below
+        // must not re-end that row — it would overwrite its honest
+        // `Completed` status with `Failed`.
+        let mut recording_ended = false;
 
         // Everything after `RecordingRepo::start` funnels through this one
         // result so that EVERY exit path — clean stream end, cancellation,
@@ -130,6 +136,7 @@ impl Recorder {
             .record_frames(
                 &mut recording_id,
                 &mut sequence,
+                &mut recording_ended,
                 &mut params,
                 &mut buffer,
                 &mut frames,
@@ -149,12 +156,18 @@ impl Recorder {
             }
         }
 
-        let (status, ended_at) = match &recording_result {
-            Ok(()) => (RecordingStatus::Completed, Utc::now()),
-            Err(_) => (RecordingStatus::Failed, Utc::now()),
-        };
-        if let Err(e) = self.recordings.end(recording_id, ended_at, status).await {
-            warn!(error = %e, "failed to mark recording finished");
+        // A rollover that ended the old recording `Completed` but failed
+        // before a successor row existed leaves nothing active to finalize:
+        // re-ending here would overwrite the honest `Completed` with
+        // `Failed`.
+        if !recording_ended {
+            let (status, ended_at) = match &recording_result {
+                Ok(()) => (RecordingStatus::Completed, Utc::now()),
+                Err(_) => (RecordingStatus::Failed, Utc::now()),
+            };
+            if let Err(e) = self.recordings.end(recording_id, ended_at, status).await {
+                warn!(error = %e, "failed to mark recording finished");
+            }
         }
         recording_result.map(|()| recording_id)
     }
@@ -163,10 +176,12 @@ impl Recorder {
     /// Any `Err` returned here flows back into [`Recorder::run`]'s
     /// finalization (final flush + `RecordingRepo::end` as `Failed`), so no
     /// failure mode can leak a recording row stuck `active`.
+    #[allow(clippy::too_many_arguments)]
     async fn record_frames(
         &self,
         recording_id: &mut RecordingId,
         sequence: &mut u64,
+        recording_ended: &mut bool,
         params: &mut StreamParameters,
         buffer: &mut SegmentBuffer<'_>,
         frames: &mut FrameStream,
@@ -205,7 +220,8 @@ impl Recorder {
                             buffer.push_audio(frame);
                             continue;
                         }
-                        if !is_video(&frame) { continue; }
+                        // Past the audio branch every frame is video —
+                        // `FrameKind` has exactly the two variants.
                         // Mid-stream codec-configuration change (new in-band
                         // parameter sets — SPS/PPS, plus VPS on H.265 — that
                         // byte-differ from the current ones): roll over to a
@@ -221,9 +237,11 @@ impl Recorder {
                             self.rollover_recording(
                                 recording_id,
                                 sequence,
+                                recording_ended,
                                 params,
                                 buffer,
                                 sets,
+                                frame.pts,
                             )
                             .await?;
                         }
@@ -246,21 +264,32 @@ impl Recorder {
 
     /// Finalize the current recording and start a fresh one with the new
     /// codec configuration ([stream/recording] parameter rollover): drain +
-    /// emit the buffered segment, end the recording `Completed`, adopt the
+    /// emit the buffered segment (audio partitioned at the changed
+    /// keyframe's PTS, exactly like a normal cut — audio at or past the
+    /// boundary belongs to the NEW recording's first segment, never the old
+    /// recording's final one), end the recording `Completed`, adopt the
     /// in-band parameter sets (SPS/PPS, plus VPS on H.265; clearing
     /// width/height so the muxer re-derives them from the new SPS), start a
     /// new recording, rebuild + upload its init segment, and restart the
     /// segment sequence. The RTSP session is never touched — only the
     /// recording rolls.
+    ///
+    /// `recording_ended` tracks the window between ending the old recording
+    /// and starting its successor: a failure inside it must not let
+    /// [`Recorder::run`]'s finalization re-end the old row (its `Completed`
+    /// would be overwritten `Failed`).
+    #[allow(clippy::too_many_arguments)]
     async fn rollover_recording(
         &self,
         recording_id: &mut RecordingId,
         sequence: &mut u64,
+        recording_ended: &mut bool,
         params: &mut StreamParameters,
         buffer: &mut SegmentBuffer<'_>,
         sets: ParameterSets,
+        boundary_pts: Duration,
     ) -> Result<(), StreamError> {
-        if let Some(cut) = buffer.drain()
+        if let Some(cut) = buffer.drain_before(boundary_pts)
             && !cut.frames.is_empty()
         {
             self.emit_segment(*recording_id, *sequence, params, cut)
@@ -269,6 +298,7 @@ impl Recorder {
         self.recordings
             .end(*recording_id, Utc::now(), RecordingStatus::Completed)
             .await?;
+        *recording_ended = true;
 
         params.vps = sets.vps;
         params.sps = sets.sps;
@@ -282,6 +312,7 @@ impl Recorder {
             .await?;
         let previous = *recording_id;
         *recording_id = recording.id;
+        *recording_ended = false;
         *sequence = 0;
         // `init_segment` also resets the muxer's fragment numbering.
         let init_segment = self.muxer.init_segment(params).await?;
@@ -390,10 +421,6 @@ impl Recorder {
         );
         Ok(())
     }
-}
-
-fn is_video(frame: &MediaFrame) -> bool {
-    matches!(frame.kind, FrameKind::Video(_))
 }
 
 // ---------------------------------------------------------------------------
@@ -526,6 +553,41 @@ impl<'a> SegmentBuffer<'a> {
 
         self.frames.push(frame);
         None
+    }
+
+    /// [`Self::drain`] for a parameter rollover: the buffered video drains
+    /// wholesale (it all precedes the changed keyframe in stream order), but
+    /// audio is partitioned at the rollover boundary exactly like a normal
+    /// cut — frames with `pts < boundary` ride out with the old recording's
+    /// final segment, frames at or past it stay buffered for the NEW
+    /// recording's first segment (stream/recording.md "Audio track": an
+    /// audio frame belongs to the segment containing its `pts`).
+    fn drain_before(&mut self, boundary: Duration) -> Option<SegmentCut> {
+        if self.frames.is_empty() {
+            // No open segment: any buffered audio has nowhere durable in the
+            // old recording; whatever is at/past the boundary still opens
+            // the new recording's first segment. (Reachable only when the
+            // rollover keyframe is the recording's very first video frame.)
+            self.audio.retain(|a| a.pts >= boundary);
+            return None;
+        }
+        let mut frames = std::mem::take(&mut self.frames);
+        let started_at = self.started_at.take().unwrap_or_else(Utc::now);
+        let starts_on_keyframe = self.started_on_keyframe;
+        let last_pts = frames.last().map(|f| f.pts).unwrap_or_default();
+        let duration = self
+            .first_pts
+            .take()
+            .map(|first| last_pts.saturating_sub(first))
+            .unwrap_or_default();
+        let mut audio_out = self.take_audio_before(boundary);
+        frames.append(&mut audio_out);
+        Some(SegmentCut {
+            frames,
+            duration,
+            started_at,
+            starts_on_keyframe,
+        })
     }
 
     fn drain(&mut self) -> Option<SegmentCut> {
@@ -763,11 +825,259 @@ mod tests {
         }
     }
 
+    /// Rollover start-failure must not falsify history: the old recording
+    /// was honestly ended `Completed` before `RecordingRepo::start` failed,
+    /// and `run`'s finalization must NOT re-end it `Failed` — a completed
+    /// recording's rows and playback would otherwise be misreported over a
+    /// transient DB error that struck a *different* operation.
+    #[tokio::test]
+    async fn rollover_start_failure_preserves_completed_status() {
+        fn nal_header(unit_type: u8) -> u8 {
+            0x60 | (unit_type & 0x1f)
+        }
+        fn annexb(nals: &[&[u8]]) -> Bytes {
+            let mut out = Vec::new();
+            for nal in nals {
+                out.extend_from_slice(&[0x00, 0x00, 0x00, 0x01]);
+                out.extend_from_slice(nal);
+            }
+            Bytes::from(out)
+        }
+        fn frame(payload: Bytes, is_keyframe: bool, pts_ms: u64) -> MediaFrame {
+            MediaFrame {
+                payload,
+                kind: FrameKind::Video(VideoCodec::H264),
+                pts: Duration::from_millis(pts_ms),
+                dts: Duration::from_millis(pts_ms),
+                is_keyframe,
+                received_at: Utc::now(),
+            }
+        }
+
+        let camera_id = CameraId::new();
+        let (pool, storage) = setup(camera_id).await;
+        let sps_a: &[u8] = &[nal_header(7), 0x42, 0x00, 0x1f];
+        let sps_b: &[u8] = &[nal_header(7), 0x64, 0x00, 0x28];
+        let pps: &[u8] = &[nal_header(8), 0xce, 0x3c, 0x80];
+        let idr: &[u8] = &[nal_header(5), 0x88, 0x84, 0x00];
+
+        // SPS flips at t=300 → rollover; the second `start` fails.
+        let frames = vec![
+            frame(annexb(&[sps_a, pps, idr]), true, 0),
+            frame(annexb(&[sps_b, pps, idr]), true, 300),
+        ];
+        let stream: FrameStream = Box::pin(futures::stream::iter(frames.into_iter().map(Ok)));
+        let params = StreamParameters {
+            video_codec: Some(VideoCodec::H264),
+            sps: vec![annexb(&[sps_a])],
+            pps: vec![annexb(&[pps])],
+            ..StreamParameters::default()
+        };
+
+        // Seed a real recordings row so the drained segment's FK insert
+        // succeeds; the mocked repo replays its id for the first `start`.
+        let first_recording = SqlxRecordingRepo::new(pool.clone())
+            .start(camera_id, Utc::now())
+            .await
+            .unwrap()
+            .id;
+        let mut recordings = falcon_db::MockRecordingRepo::new();
+        let starts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let starts_clone = starts.clone();
+        recordings.expect_start().returning(move |camera_id, at| {
+            if starts_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                Ok(falcon_db::Recording {
+                    id: first_recording,
+                    camera_id,
+                    started_at: at,
+                    ended_at: None,
+                    status: falcon_db::RecordingStatus::Active,
+                    init_storage_key: None,
+                })
+            } else {
+                Err(falcon_db::DbError::InvalidRow {
+                    entity: "recording",
+                    source: "synthetic outage at rollover start".into(),
+                })
+            }
+        });
+        recordings.expect_set_init_key().returning(|_, _| Ok(()));
+        let ends: Arc<parking_lot::Mutex<Vec<(RecordingId, falcon_db::RecordingStatus)>>> =
+            Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let ends_clone = ends.clone();
+        recordings.expect_end().returning(move |rid, _, status| {
+            ends_clone.lock().push((rid, status));
+            Ok(())
+        });
+
+        let cfg = RecorderConfig {
+            target_segment_duration: Duration::from_millis(80),
+            max_segment_duration: Duration::from_millis(500),
+            ..RecorderConfig::defaults_for_camera(camera_id)
+        };
+        let recorder = Recorder::new(
+            cfg,
+            storage,
+            Arc::new(ConcatSegmentMuxer),
+            Arc::new(AlwaysRecord),
+            Arc::new(SqlxSegmentRepo::new(pool.clone())),
+            Arc::new(recordings),
+            Arc::new(BroadcastEventBus::new(32)),
+        );
+        let result = recorder.run(params, stream, CancellationToken::new()).await;
+        assert!(result.is_err(), "the rollover start failure must propagate");
+
+        assert_eq!(
+            *ends.lock(),
+            vec![(first_recording, falcon_db::RecordingStatus::Completed)],
+            "exactly one end, Completed — the finalization must not re-end \
+             the already-completed recording as Failed"
+        );
+    }
+
+    /// Rollover audio partitioning (stream/recording.md "Audio track"): the
+    /// old recording's final segment carries only audio with `pts <` the
+    /// rollover keyframe's; buffered audio at/past the boundary belongs to
+    /// the NEW recording's first segment — the same rule every normal cut
+    /// applies, previously violated by the wholesale drain.
+    #[tokio::test]
+    async fn rollover_partitions_audio_at_the_boundary() {
+        use crate::frame::AudioCodec;
+
+        fn nal_header(unit_type: u8) -> u8 {
+            0x60 | (unit_type & 0x1f)
+        }
+        fn annexb(nals: &[&[u8]]) -> Bytes {
+            let mut out = Vec::new();
+            for nal in nals {
+                out.extend_from_slice(&[0x00, 0x00, 0x00, 0x01]);
+                out.extend_from_slice(nal);
+            }
+            Bytes::from(out)
+        }
+        fn video(payload: Bytes, is_keyframe: bool, pts_ms: u64) -> MediaFrame {
+            MediaFrame {
+                payload,
+                kind: FrameKind::Video(VideoCodec::H264),
+                pts: Duration::from_millis(pts_ms),
+                dts: Duration::from_millis(pts_ms),
+                is_keyframe,
+                received_at: Utc::now(),
+            }
+        }
+        fn audio(marker: &'static [u8], pts_ms: u64) -> MediaFrame {
+            MediaFrame {
+                payload: Bytes::from_static(marker),
+                kind: FrameKind::Audio(AudioCodec::Pcm),
+                pts: Duration::from_millis(pts_ms),
+                dts: Duration::from_millis(pts_ms),
+                is_keyframe: false,
+                received_at: Utc::now(),
+            }
+        }
+
+        let camera_id = CameraId::new();
+        let (pool, storage) = setup(camera_id).await;
+        let sps_a: &[u8] = &[nal_header(7), 0x42, 0x00, 0x1f];
+        let sps_b: &[u8] = &[nal_header(7), 0x64, 0x00, 0x28];
+        let pps: &[u8] = &[nal_header(8), 0xce, 0x3c, 0x80];
+        let idr: &[u8] = &[nal_header(5), 0x88, 0x84, 0x00];
+        let slice: &[u8] = &[nal_header(1), 0x9a, 0x00];
+
+        // AUD2 (pts 350 >= the t=300 boundary) is buffered when the SPS-B
+        // keyframe arrives: it must ride the NEW recording's first segment.
+        let frames = vec![
+            video(annexb(&[sps_a, pps, idr]), true, 0),
+            audio(b"AUD1", 20),
+            video(annexb(&[slice]), false, 50),
+            audio(b"AUD2", 350),
+            video(annexb(&[sps_b, pps, idr]), true, 300),
+            video(annexb(&[slice]), false, 350),
+        ];
+        let stream: FrameStream = Box::pin(futures::stream::iter(frames.into_iter().map(Ok)));
+        let params = StreamParameters {
+            video_codec: Some(VideoCodec::H264),
+            sps: vec![annexb(&[sps_a])],
+            pps: vec![annexb(&[pps])],
+            ..StreamParameters::default()
+        };
+
+        let cfg = RecorderConfig {
+            target_segment_duration: Duration::from_millis(80),
+            max_segment_duration: Duration::from_millis(500),
+            ..RecorderConfig::defaults_for_camera(camera_id)
+        };
+        let segments: Arc<dyn SegmentRepo> = Arc::new(SqlxSegmentRepo::new(pool.clone()));
+        let recordings: Arc<dyn RecordingRepo> = Arc::new(SqlxRecordingRepo::new(pool.clone()));
+        let recorder = Recorder::new(
+            cfg,
+            storage.clone(),
+            // Concat muxer: segment bytes are the frame payloads verbatim,
+            // so audio placement is directly observable.
+            Arc::new(ConcatSegmentMuxer),
+            Arc::new(AlwaysRecord),
+            segments.clone(),
+            recordings.clone(),
+            Arc::new(BroadcastEventBus::new(32)),
+        );
+        let last_rid = recorder
+            .run(params, stream, CancellationToken::new())
+            .await
+            .unwrap();
+
+        let all = recordings
+            .list_for_camera(camera_id, u32::MAX, 0)
+            .await
+            .unwrap();
+        assert_eq!(all.len(), 2, "exactly one rollover: two recordings");
+        let old = all.iter().find(|r| r.id != last_rid).unwrap();
+
+        let recording_bytes = |rid| {
+            let segments = segments.clone();
+            let storage = storage.clone();
+            async move {
+                let mut bytes = Vec::new();
+                for s in segments.list_for_recording(rid, u32::MAX, 0).await.unwrap() {
+                    bytes.extend_from_slice(
+                        &storage
+                            .get(&StorageKey::new(s.storage_key.clone()).unwrap())
+                            .await
+                            .unwrap(),
+                    );
+                }
+                bytes
+            }
+        };
+        let contains =
+            |haystack: &[u8], needle: &[u8]| haystack.windows(needle.len()).any(|w| w == needle);
+
+        let old_bytes = recording_bytes(old.id).await;
+        let new_bytes = recording_bytes(last_rid).await;
+        assert!(
+            contains(&old_bytes, b"AUD1"),
+            "pre-boundary audio rides the old recording"
+        );
+        assert!(
+            !contains(&old_bytes, b"AUD2"),
+            "audio at/past the rollover boundary must NOT leak into the old \
+             recording's final segment"
+        );
+        assert!(
+            contains(&new_bytes, b"AUD2"),
+            "post-boundary audio belongs to the new recording's first segment"
+        );
+    }
+
     /// S60: the rollover comparison is codec-symmetric — on an H.265 stream a
     /// mid-stream VPS change (SPS/PPS unchanged) rolls over to a fresh
-    /// recording, and identical VPS/SPS/PPS re-sends never do.
+    /// recording, and identical VPS/SPS/PPS re-sends never do. Runs the
+    /// production `Mp4SegmentMuxer` (hvcC init construction, S61) with full
+    /// parity to the H.264 sibling above: two recordings, distinct init
+    /// segment keys with real bytes, sequences restarting at 0.
     #[tokio::test]
     async fn h265_vps_change_rolls_over_to_new_recording() {
+        use crate::muxer::Mp4SegmentMuxer;
+
         fn frame(payload: Bytes, is_keyframe: bool, pts_ms: u64) -> MediaFrame {
             MediaFrame {
                 payload,
@@ -827,16 +1137,15 @@ mod tests {
         let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(64));
         let recorder = Recorder::new(
             cfg,
-            storage,
-            // Codec-agnostic muxer: hvcC init-segment construction is S61.
-            Arc::new(ConcatSegmentMuxer),
+            storage.clone(),
+            Arc::new(Mp4SegmentMuxer::new()),
             Arc::new(AlwaysRecord),
             segments.clone(),
             recordings.clone(),
             bus,
         );
 
-        let last_rid = recorder
+        recorder
             .run(params, stream, CancellationToken::new())
             .await
             .unwrap();
@@ -846,11 +1155,30 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(all.len(), 2, "exactly one rollover: two recordings");
+
+        // Each recording owns a distinct init segment with real bytes
+        // (parity with the H.264 sibling: one init per recording).
+        let init_keys: Vec<String> = all
+            .iter()
+            // Every recording must carry an init key (asserted via unwrap —
+            // the tests module allows it).
+            .map(|r| r.init_storage_key.clone().unwrap())
+            .collect();
+        assert_ne!(init_keys[0], init_keys[1]);
+        for key in &init_keys {
+            let got = storage
+                .get(&StorageKey::new(key.clone()).unwrap())
+                .await
+                .unwrap();
+            assert!(!got.is_empty(), "init {key} must have bytes");
+        }
+
+        // Both recordings hold segments; sequences restart at 0.
         for rid in all.iter().map(|r| r.id) {
             let segs = segments.list_for_recording(rid, u32::MAX, 0).await.unwrap();
             assert!(!segs.is_empty(), "recording {rid} must have segments");
+            assert_eq!(segs.iter().map(|s| s.sequence).min(), Some(0));
         }
-        assert!(all.iter().any(|r| r.id == last_rid));
     }
 
     /// S67: audio frames on the stream ride into the muxed segments as a

@@ -149,7 +149,13 @@ bounds are hard and loud: overflow drops the *oldest* entry (freshest
 data wins) and expiry drops at flush, each with an `error!` naming the
 row and the tuning keys, `falcon_cv_deferred_dropped_total{kind,reason}`,
 and a `cv:persistence` degradation; draining to empty recovers. Queue
-depth rides the `falcon_cv_deferred_depth` gauge.
+depth rides the `falcon_cv_deferred_depth` gauge. The CV queue and the
+audio analyzer's queue ([../cv/audio.md](../cv/audio.md)) share **one**
+`cv:persistence` `HealthSignal` instance, each under its own cause
+(`detection-writes` / `audio-writes`,
+[../core/event-bus.md](../core/event-bus.md) sharing rule): a healthy
+queue's routine drain never masks the other's open drop episode, and `Up`
+publishes once the last queue drains.
 
 **Decision — deferred rows still publish their live event immediately.**
 Alert timeliness beats row/event consistency: an admin should see the
@@ -171,6 +177,26 @@ the `cv:camera:{id}` health component degrades (edge-triggered
 per episode, admin-visible via `systemHealth` and MQTT, with the config
 key named in the detail). The first successful decode resets the counter
 and recovers the component. `0` disables the signal; failures still count.
+
+The scheduler holds **one** `cv:camera:{id}` signal per camera — obtained
+from the wiring's shared `HealthRegistry` and also written by the audio
+analyzer — and this decode path degrades it under the `video-decode`
+cause while the codec gate below uses `codec`
+([../core/event-bus.md](../core/event-bus.md) sharing rule). The
+aggregation is load-bearing: with the two paths on separate instances, a
+codec exclusion's later recovery published a premature `Up` while decode
+kept failing, and the still-degraded decode instance then swallowed every
+subsequent degradation — a permanently masked broken camera.
+
+**Camera removal.** The server's camera registry calls
+`DetectionScheduler::forget_camera(camera_id)` and
+`AudioAnalyzer::forget_camera(camera_id)` on every chain stop/rebuild
+(`falcon-server/src/camera_registry.rs`): the per-camera
+sampling-throttle, debounce, decode-failure, and codec-exclusion entries
+(and the analyzer's PCM slot) are dropped, any standing `cv:camera:{id}`
+degradation the caller holds is recovered, and the shared registry entry
+is forgotten — a long-lived process never accumulates state for removed
+cameras, and a re-added camera starts from a fresh, healthy signal.
 
 ### Decoders
 
@@ -283,7 +309,8 @@ An unsupported-codec keyframe is **not** a decode failure. The first one
 **excludes the camera**: one `WARN` naming the camera, the codec, the
 active backend, and the remedy (an NVDEC-capable GPU via `decode.backend`
 and the CUDA image), plus a single `cv:camera:{id}` degradation carrying
-the same detail ([../core/event-bus.md](../core/event-bus.md)). Subsequent
+the same detail — on the camera's one shared signal, under the `codec`
+cause ([../core/event-bus.md](../core/event-bus.md)). Subsequent
 keyframes are skipped silently and counted
 (`falcon_cv_unsupported_codec_keyframes_total{camera, codec}`) so the
 ongoing exclusion is visible from metrics alone; nothing counts toward

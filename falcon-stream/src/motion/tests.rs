@@ -602,7 +602,10 @@ async fn small_source_rebuilds_masks_at_native_dimensions() {
 /// S68 Verify: `force_open` records unconditionally on a visually static
 /// scene — every frame kind, keyframe or not — and after the cooldown the
 /// gate returns to its normal visual decision with no state carried over.
-#[tokio::test]
+/// `start_paused`: the force-open window runs on `tokio::time::Instant`, so
+/// the paused virtual clock drives it deterministically — no wall-clock
+/// sleep margins to flake under CI scheduling jitter.
+#[tokio::test(start_paused = true)]
 async fn force_open_records_a_static_scene_then_releases_after_cooldown() {
     let g = gate();
     // Static scene: seeded and Idle.
@@ -634,8 +637,9 @@ async fn force_open_records_a_static_scene_then_releases_after_cooldown() {
 }
 
 /// A further qualifying event re-arms the window from the new instant
-/// rather than extending it cumulatively.
-#[tokio::test]
+/// rather than extending it cumulatively. Paused virtual time: the
+/// re-arm/expiry boundaries are exact, not raced against real sleeps.
+#[tokio::test(start_paused = true)]
 async fn force_open_rearms_from_the_new_instant() {
     let g = gate();
     observe_and_decide(&g, 0.0, &flat(100)).await;
