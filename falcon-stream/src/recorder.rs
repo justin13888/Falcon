@@ -574,7 +574,8 @@ mod tests {
             bus,
         );
 
-        // Synthetic: 60 frames, keyframe every 10 (i.e. every ~10ms at 1ms interval).
+        // Synthetic: 120 frames, keyframe every 10 (i.e. every ~20ms at the
+        // 2ms interval), so several 60ms target segments are cut.
         let ingest = SyntheticCameraIngest::new(camera_id)
             .with_frame_interval(Duration::from_millis(2))
             .with_keyframe_every(10)
@@ -835,6 +836,15 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
             cancel_clone.cancel();
         });
-        let _ = recorder.run(params, stream, cancel).await.unwrap();
+        // Bound the whole run so a cancellation regression FAILS the test
+        // instead of wedging it (the synthetic stream would otherwise feed
+        // 10k frames for ~50s).
+        let _ = tokio::time::timeout(
+            Duration::from_secs(10),
+            recorder.run(params, stream, cancel),
+        )
+        .await
+        .expect("recorder must return promptly after cancellation")
+        .unwrap();
     }
 }

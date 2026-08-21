@@ -92,18 +92,19 @@ mod tests {
         assert!(matches!(err, CvError::ModelNotFound { .. }));
     }
 
+    /// SHA-256 of `"hello falcon"`, computed with an independent tool
+    /// (`printf 'hello falcon' | sha256sum`). Hard-coded so the test cannot
+    /// pass by recomputing the expected value with the same (possibly
+    /// misused) hasher as the code under test.
+    const HELLO_FALCON_SHA256: &str =
+        "1a2829dd80b1b245e78b65fb8abb1b4e1319495ab4c65fe58a3b9e68f352a7b8";
+
     #[tokio::test]
     async fn computes_sha256_and_size() {
         let f = write_tmp(b"hello falcon");
         let h = ModelStore::ensure(f.path(), None).await.unwrap();
         assert_eq!(h.size, 12);
-        // Known SHA-256 of "hello falcon"
-        let expected = {
-            let mut s = Sha256::new();
-            s.update(b"hello falcon");
-            hex::encode(s.finalize())
-        };
-        assert_eq!(h.sha256, expected);
+        assert_eq!(h.sha256, HELLO_FALCON_SHA256);
     }
 
     #[tokio::test]
@@ -116,9 +117,8 @@ mod tests {
     #[tokio::test]
     async fn integrity_check_pass() {
         let f = write_tmp(b"hello falcon");
-        let mut s = Sha256::new();
-        s.update(b"hello falcon");
-        let expected = hex::encode(s.finalize());
-        ModelStore::ensure(f.path(), Some(&expected)).await.unwrap();
+        ModelStore::ensure(f.path(), Some(HELLO_FALCON_SHA256))
+            .await
+            .unwrap();
     }
 }

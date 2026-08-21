@@ -27,19 +27,22 @@ fn ffprobe_available() -> bool {
         .unwrap_or(false)
 }
 
-/// A profile-66 / level-3.1 SPS (`avc1.42c01f`) and a matching PPS, both in
-/// Annex-B form. Enough for the container's `avcC` to describe an H.264
-/// track that ffprobe recognizes.
+/// A genuine 640x480 baseline profile-66 / level-3.1 SPS (`avc1.42c01f`) and
+/// its matching PPS, in Annex-B form (extracted from an x264 encode of a
+/// 640x480 stream). ffprobe derives the reported resolution from the SPS in
+/// the `avcC`, not from the sample-entry fields, so the SPS must genuinely
+/// encode the resolution the fixture pins.
+const SPS: &[u8] = &[
+    0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xc0, 0x1f, 0xd9, 0x00, 0xa0, 0x3d, 0xb0, 0x11, 0x00, 0x00,
+    0x03, 0x00, 0x01, 0x00, 0x00, 0x03, 0x00, 0x3c, 0x0f, 0x18, 0x32, 0x48,
+];
+const PPS: &[u8] = &[0x00, 0x00, 0x00, 0x01, 0x68, 0xcb, 0x83, 0xcb, 0x20];
+
 fn params() -> StreamParameters {
     StreamParameters {
         video_codec: Some(VideoCodec::H264),
-        sps: vec![Bytes::from_static(&[
-            0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xc0, 0x1f, 0xda, 0x02, 0x80, 0xf6, 0x80, 0x6d,
-            0x0a, 0x13, 0x50,
-        ])],
-        pps: vec![Bytes::from_static(&[
-            0x00, 0x00, 0x00, 0x01, 0x68, 0xce, 0x06, 0xe2,
-        ])],
+        sps: vec![Bytes::from_static(SPS)],
+        pps: vec![Bytes::from_static(PPS)],
         vps: vec![],
         width: Some(640),
         height: Some(480),
@@ -72,11 +75,10 @@ async fn init_plus_segment_validates_with_ffprobe() {
     let init = muxer.init_segment(&params).await.unwrap();
 
     // A keyframe access unit (SPS + PPS + an IDR NAL) followed by a P frame.
-    let idr = [
-        0, 0, 0, 1, 0x67, 0x42, 0xc0, 0x1f, 0xda, // SPS
-        0, 0, 0, 1, 0x68, 0xce, 0x06, 0xe2, // PPS
-        0, 0, 0, 1, 0x65, 0x88, 0x84, 0x00, 0x10, // IDR slice
-    ];
+    let mut idr = Vec::new();
+    idr.extend_from_slice(SPS);
+    idr.extend_from_slice(PPS);
+    idr.extend_from_slice(&[0, 0, 0, 1, 0x65, 0x88, 0x84, 0x00, 0x10]); // IDR slice
     let inter = [0, 0, 0, 1, 0x41, 0x9a, 0x00, 0x20];
     let frames = [frame(&idr, true, 0), frame(&inter, false, 33)];
     let seg = muxer
@@ -127,8 +129,12 @@ async fn init_plus_segment_validates_with_ffprobe() {
             .and_then(|v| v.trim().parse().ok())
             .unwrap_or(0)
     };
-    assert!(
-        dim("width=") > 0 && dim("height=") > 0,
-        "expected a positive resolution, got:\n{stdout}"
+    // The fixture pins 640x480 (params() and the SPS); assert the exact
+    // resolution rather than merely "positive", so a dimension-plumbing bug
+    // (e.g. sample entry ignoring params) actually fails.
+    assert_eq!(
+        (dim("width="), dim("height=")),
+        (640, 480),
+        "expected the pinned 640x480 resolution, got:\n{stdout}"
     );
 }

@@ -1345,14 +1345,13 @@ mod tests {
 
     #[test]
     fn sps_dimension_parse_basic() {
-        // A real 1280x720 baseline SPS (from a common test stream).
+        // A real 1280x720 baseline SPS (from a common test stream). The
+        // parse must succeed and recover the exact dimensions — an
+        // `if let Some` wrapper would pass vacuously on a parser regression.
         let sps = [
             0x67, 0x42, 0xc0, 0x1f, 0xd9, 0x00, 0x50, 0x05, 0xbb, 0x01, 0x6c, 0x80, 0x00, 0x00,
             0x03, 0x00, 0x80, 0x00, 0x00, 0x1e, 0x07, 0x8c, 0x18, 0xcb,
         ];
-        // Best-effort: if it parses, dimensions must be sane and positive.
-        if let Some((w, h)) = parse_sps_dimensions(&sps) {
-            assert!(w > 0 && h > 0);
-        }
+        assert_eq!(parse_sps_dimensions(&sps), Some((1280, 720)));
     }
 }
