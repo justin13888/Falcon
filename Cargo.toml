@@ -60,6 +60,9 @@ async-graphql-axum = "7"
 openidconnect = "4"
 jsonwebtoken = "9"
 http = "1"
+# Compile-time embedding of the built web frontend (`falcon-server/ui/dist`,
+# docs/server/ops-ui.md).
+include_dir = "0.7"
 url = { version = "2", features = ["serde"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 # Trusted-proxy allowlist CIDRs (`server.trusted_proxies`, api/http.md).

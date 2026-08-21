@@ -140,6 +140,7 @@ fn auth_config(issuer: &str) -> AuthConfig {
         audience: Some("falcon".to_string()),
         jwks_cache_ttl: Duration::from_secs(600),
         clock_skew: Duration::ZERO,
+        ..AuthConfig::default()
     }
 }
 

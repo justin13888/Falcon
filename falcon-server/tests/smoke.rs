@@ -212,13 +212,37 @@ async fn server_boots_serves_health_live_and_shuts_down() {
             .is_some_and(|ct| ct.starts_with("text/html")),
         "ui content type"
     );
-    assert!(ui.text().await.unwrap().contains("Falcon"), "ui body");
+    let ui_body = ui.text().await.unwrap();
+    assert!(ui_body.contains("Falcon"), "ui body");
+    // The shell carries the injected static PKCE config, not the build-time
+    // placeholder ([server/ops-ui] "Auth: browser PKCE").
+    assert!(
+        !ui_body.contains("__FALCON_UI_CONFIG__"),
+        "falcon-config placeholder must be substituted"
+    );
+    assert!(ui_body.contains("authEnabled"), "ui config injection");
     let ui_js = client
         .get(format!("http://{bind}/ui/hls.min.js"))
         .send()
         .await
         .expect("ui asset request");
     assert_eq!(ui_js.status(), reqwest::StatusCode::OK);
+    // SPA fallback ([server/ops-ui] V2 discharge): a deep link under /ui —
+    // the PKCE callback route included — resolves to the app shell with 200
+    // on a hard load, and no axum handler parses the authorization code.
+    let deep = client
+        .get(format!("http://{bind}/ui/auth/callback?code=x&state=y"))
+        .send()
+        .await
+        .expect("spa deep link request");
+    assert_eq!(deep.status(), reqwest::StatusCode::OK);
+    assert!(
+        deep.headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|ct| ct.starts_with("text/html")),
+        "spa fallback content type"
+    );
 
     // `falcon healthcheck` (S54): reading the same config, it derives the
     // probe URL from `server.bind`, GETs `/health/live`, exits 0 against the

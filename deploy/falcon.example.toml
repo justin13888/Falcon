@@ -85,6 +85,11 @@ embedder_model_path = "/app/models/arcface.onnx"
 enabled = true
 issuer = "https://auth.example.com/realms/falcon"
 audience = "falcon"
+# Public OIDC client id for the web frontend's browser PKCE login
+# (docs/api/auth.md). Not a secret; register it at the IdP as a public
+# client with PKCE required and {public_origin}/ui/auth/callback as an
+# allowed redirect URI. Default:
+# browser_client_id = "falcon-web"
 
 # MQTT publisher for Home Assistant / automation (docs/server/mqtt.md).
 # Absent section = disabled. Compose ships a dev broker: `--profile mqtt`.

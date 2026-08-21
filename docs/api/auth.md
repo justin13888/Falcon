@@ -289,9 +289,10 @@ already carries request volume.
   Assistant, curl); baking one redirect flow into the server couples it to
   a UI it doesn't ship, while bearer-JWT verification serves all of them.
   Rejected: authorization-code flow in-server (needs state/session
-  storage; the `deploy/dex.yaml` example is configured for the device flow
-  and never redirects into Falcon —
-  [operations/deployment](../operations/deployment.md)).
+  storage; the `deploy/dex.yaml` example redirects only to the SPA's
+  static `/ui/auth/callback` route — served by the SPA fallback, parsed by
+  JavaScript, never by a Rust handler — and supports the device flow for
+  non-browser clients — [operations/deployment](../operations/deployment.md)).
 - **D2 — Stampede-allowed JWKS refresh.** On cache expiry, concurrent
   requests may each fetch the JWKS; the last store wins atomically
   (`falcon-api/src/auth.rs:157-172`). A refresh happens at most once per
@@ -366,8 +367,4 @@ already carries request volume.
 
 ## Current deviations
 
-- **V3 — No PKCE login; the browser path is paste-the-token.** The ops UI
-  has operators paste a bearer token by hand (issue #4); the flow, the
-  `/ui/auth/callback` static route, the in-memory token store, and silent
-  renewal are all target design. No server-side work is implied beyond
-  serving the callback route from the SPA fallback.
+None.

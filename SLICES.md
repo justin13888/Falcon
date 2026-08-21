@@ -593,7 +593,7 @@ operator uses directly.
 - **Verify:** Integration test — a camera added at runtime begins recording without a restart and appears in HA discovery; a removed camera stops cleanly, releases its resources, and has its retained configs cleared; a reconfigured camera picks up new settings without dropping neighbors.
 
 ### S71: Frontend foundation — build pipeline, SPA fallback, PKCE login
-- [ ] **Docs:** server/ops-ui.md V1, V2, V8, api/auth.md V3
+- [x] **Docs:** server/ops-ui.md V1, V2, V8, api/auth.md V3
 - **Files:** `falcon-server/ui/**`, `falcon-server/src/ui.rs`, `falcon-api/src/auth.rs`, `falcon-core/src/config.rs`, `deploy/Dockerfile`, `.github/workflows/ci.yml`
 - **Change:** Replace the four hand-written `include_str!` assets with a Vite + Svelte + TypeScript build embedded into the binary, preserving the single-binary property and the SHA-256 pinning discipline for vendored assets. Add the SPA fallback route. Replace paste-the-token with browser Authorization Code + PKCE against the configured OIDC issuer, adding `auth.browser_client_id`. **Falcon stays a pure resource server** — the redirect lands on a static frontend route served by the SPA fallback, no axum handler parses the authorization code, and no session cookie or BFF tier is introduced.
 - **Depends on:** S58

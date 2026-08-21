@@ -1,0 +1,38 @@
+/* Falcon frontend base styles (docs/server/ops-ui.md): the same dark,
+   readable operator theme the pre-Svelte page shipped; component-scoped
+   rules live in the .svelte files. No inline styles anywhere — the CSP the
+   server sends has no 'unsafe-inline'. */
+:root {
+  --bg: #101418;
+  --panel: #1a2027;
+  --text: #d7dde3;
+  --dim: #7a8794;
+  --ok: #3fb26f;
+  --bad: #d95c5c;
+  --warn: #d9a94f;
+  --accent: #4f9cd9;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.45 system-ui, sans-serif;
+}
+h1 {
+  font-size: 1.1rem;
+  margin: 0;
+}
+h2 {
+  font-size: 1rem;
+  margin: 0 0 0.5rem;
+}
+.dim {
+  color: var(--dim);
+  font-weight: normal;
+}
+.error {
+  color: var(--bad);
+}
