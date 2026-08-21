@@ -727,7 +727,7 @@ mod tests {
     /// successful decode afterwards publishes exactly one Up.
     #[tokio::test]
     async fn consecutive_decode_failures_degrade_then_recover() {
-        use falcon_core::event_bus::{HealthStatus, SystemHealthEvent};
+        use falcon_core::{HealthStatus, SystemHealthEvent};
 
         let pool = Pool::connect_in_memory_for_tests().await.unwrap();
         let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(64));

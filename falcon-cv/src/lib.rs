@@ -2,19 +2,19 @@
 //! `FaceMatcher` traits and ONNX Runtime backed implementations, plus a
 //! `DetectionScheduler` that runs the CV pipeline against a keyframe stream.
 
-pub mod coco;
-pub mod decoder;
-pub mod deferred;
-pub mod detector;
-pub mod error;
-pub mod face;
-pub mod image_ops;
-pub mod matcher;
-pub mod model_store;
-pub mod ort_arcface;
-pub mod ort_retinaface;
-pub mod ort_yolo;
-pub mod scheduler;
+mod coco;
+mod decoder;
+mod deferred;
+mod detector;
+mod error;
+mod face;
+mod image_ops;
+mod matcher;
+mod model_store;
+mod ort_arcface;
+mod ort_retinaface;
+mod ort_yolo;
+mod scheduler;
 
 pub use coco::{COCO_CLASSES, LabelCategory, categorize, label_for_class};
 pub use decoder::{KeyframeDecoder, OpenH264Decoder};

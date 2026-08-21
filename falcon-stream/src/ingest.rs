@@ -173,7 +173,7 @@ const USER_AGENT: &str = "falcon";
 /// RTSP/RTP client (stream/ingest.md D2). Constructed lazily: `new` captures
 /// URL, credentials, and transport; no I/O happens until [`start`], which runs
 /// exactly one DESCRIBE/SETUP/PLAY attempt and never retries internally —
-/// reconnection is the [supervisor](crate::supervisor)'s job (D4).
+/// reconnection is the [supervisor](crate::CameraSupervisor)'s job (D4).
 ///
 /// [`start`]: RetinaCameraIngest::start
 #[derive(Debug, Clone)]

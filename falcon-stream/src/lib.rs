@@ -2,18 +2,18 @@
 //! pipeline, fMP4 recorder, retention sweeper, and an HLS server. (Standard
 //! HLS today; LL-HLS is the planned latency path — see stream/hls.md D1.)
 
-pub mod error;
-pub mod frame;
-pub mod hls;
-pub mod ingest;
-pub mod keyframe;
-pub mod motion;
-pub mod muxer;
-pub mod orphan;
-pub mod pipeline;
-pub mod recorder;
-pub mod retention;
-pub mod supervisor;
+mod error;
+mod frame;
+mod hls;
+mod ingest;
+mod keyframe;
+mod motion;
+mod muxer;
+mod orphan;
+mod pipeline;
+mod recorder;
+mod retention;
+mod supervisor;
 
 #[cfg(test)]
 mod test_helpers;

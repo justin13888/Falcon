@@ -1,14 +1,16 @@
 //! Falcon HTTP / GraphQL API: schema, OIDC middleware, subscriptions,
 //! health endpoints.
 
-pub mod auth;
-pub mod context;
-pub mod error;
-pub mod routes;
-pub mod scalars;
-pub mod schema;
-pub mod types;
+mod auth;
+mod context;
+mod error;
+mod routes;
+mod scalars;
+mod schema;
+mod types;
 
+#[doc(hidden)]
+pub use auth::test_user;
 pub use auth::{NoAuthVerifier, OidcVerifier, TokenVerifier, User};
 pub use context::{GraphQLContext, require_role, require_user};
 pub use error::ApiError;
