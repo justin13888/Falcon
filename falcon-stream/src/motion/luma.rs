@@ -1,9 +1,11 @@
 //! Luma analysis primitives for [`super::LumaDeltaGate`]
 //! ([stream/recording](../../../docs/stream/recording.md) `LumaDeltaGate`):
-//! box-filter downscale to the fixed analysis resolution, per-pixel delta
-//! counting, and windowed SSIM over the changed windows.
+//! nearest-sampled downscale to the fixed analysis resolution, then luma
+//! conversion, per-pixel delta counting, and windowed SSIM over the changed
+//! windows.
 
 use image::DynamicImage;
+use image::imageops::FilterType;
 
 /// SSIM stabilization constants for 8-bit dynamic range:
 /// `C1 = (0.01 * 255)^2`, `C2 = (0.03 * 255)^2` (Wang et al. 2004).
@@ -40,11 +42,21 @@ impl DeltaCount {
 }
 
 impl LumaFrame {
-    /// Convert to 8-bit luma and box-filter down to fit `max_w` x `max_h`,
-    /// preserving aspect ratio ([stream/recording] `LumaDeltaGate` step 1).
+    /// Downscale (nearest-sampled) to fit `max_w` x `max_h` preserving
+    /// aspect ratio, then convert to 8-bit luma ([stream/recording]
+    /// `LumaDeltaGate` step 1).
+    ///
+    /// Downscale-FIRST is what makes the sink's cost contract true: nearest
+    /// sampling touches one source pixel per *analysis* pixel, so the whole
+    /// pass is O(57 600) regardless of source resolution — genuinely
+    /// sub-millisecond even for 4K, where the previous full-resolution
+    /// luma conversion + box filter did ~8.3M-pixel passes inline on the
+    /// scheduler task. The trade is deliberate: nearest sampling forgoes
+    /// the box filter's noise averaging, which `motion_luma_threshold`
+    /// (per-pixel delta floor) exists to absorb, and it is fully
+    /// deterministic.
     pub(super) fn from_image(image: &DynamicImage, max_w: u32, max_h: u32) -> Self {
-        let luma = image.to_luma8();
-        let (src_w, src_h) = luma.dimensions();
+        let (src_w, src_h) = (image.width(), image.height());
         if src_w == 0 || src_h == 0 {
             return Self {
                 width: 0,
@@ -63,35 +75,17 @@ impl LumaFrame {
         .min(1.0);
         let width = ((f64::from(src_w) * scale).round() as u32).clamp(1, max_w);
         let height = ((f64::from(src_h) * scale).round() as u32).clamp(1, max_h);
-        let src = luma.as_raw();
-        let mut pixels = Vec::with_capacity((width * height) as usize);
-        for oy in 0..height {
-            // Source row span for this output row (box filter: average the
-            // whole covered rectangle; spans are non-empty by construction).
-            let sy0 = (u64::from(oy) * u64::from(src_h) / u64::from(height)) as u32;
-            let sy1 = ((u64::from(oy + 1) * u64::from(src_h)).div_ceil(u64::from(height)) as u32)
-                .clamp(sy0 + 1, src_h);
-            for ox in 0..width {
-                let sx0 = (u64::from(ox) * u64::from(src_w) / u64::from(width)) as u32;
-                let sx1 = ((u64::from(ox + 1) * u64::from(src_w)).div_ceil(u64::from(width))
-                    as u32)
-                    .clamp(sx0 + 1, src_w);
-                let mut sum: u64 = 0;
-                for sy in sy0..sy1 {
-                    let row_start = (sy * src_w + sx0) as usize;
-                    let row_end = (sy * src_w + sx1) as usize;
-                    sum += src
-                        .get(row_start..row_end)
-                        .map_or(0u64, |row| row.iter().map(|&p| u64::from(p)).sum());
-                }
-                let count = u64::from(sy1 - sy0) * u64::from(sx1 - sx0);
-                pixels.push((sum / count.max(1)) as u8);
-            }
-        }
+        let luma = if width == src_w && height == src_h {
+            image.to_luma8()
+        } else {
+            image
+                .resize_exact(width, height, FilterType::Nearest)
+                .to_luma8()
+        };
         Self {
             width,
             height,
-            pixels,
+            pixels: luma.into_raw(),
         }
     }
 

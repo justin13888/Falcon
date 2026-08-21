@@ -191,17 +191,23 @@ boundary and never splits a segment.
 
 Pipeline per decoded keyframe:
 
-1. **Downscale to luma.** Convert to 8-bit luma and box-filter down to a
-   fixed **320 × 180** working buffer (16:9; non-16:9 sources are scaled
-   to fit, and the buffer holds only in-frame pixels, so letterbox padding
-   never enters any count; a source already smaller than 320 × 180 is
-   analyzed at its native size rather than upscaled — thresholds are
-   fractional, so the smaller denominator is equivalent). 320 × 180 =
-   57 600 samples is small enough that the whole comparison is
-   sub-millisecond and large enough that a person at 20 m still spans
-   several pixels. The buffer size is fixed, not derived from source
-   resolution, so a 4 K camera and a 720p camera share one threshold
-   scale.
+1. **Downscale to luma.** Nearest-sample down to a fixed **320 × 180**
+   working buffer, then convert to 8-bit luma (16:9; non-16:9 sources are
+   scaled to fit, and the buffer holds only in-frame pixels, so letterbox
+   padding never enters any count; a source already smaller than 320 × 180
+   is analyzed at its native size rather than upscaled — thresholds are
+   fractional, so the smaller denominator is equivalent). Downscale-first
+   with nearest sampling is what makes the sink's cost contract true: the
+   pass touches one source pixel per analysis pixel — O(57 600) regardless
+   of source resolution, genuinely sub-millisecond even at 4 K, where a
+   full-resolution luma pass would be ~8.3 M pixels inline on the
+   scheduler task. Nearest sampling forgoes averaging's noise smoothing;
+   that is `motion_luma_threshold`'s job (step 2), and sampling is fully
+   deterministic. 320 × 180 = 57 600 samples is small enough that the
+   whole comparison is sub-millisecond and large enough that a person at
+   20 m still spans several pixels. The buffer size is fixed, not derived
+   from source resolution, so a 4 K camera and a 720p camera share one
+   threshold scale.
 2. **Per-pixel delta.** Against the previously *retained* working buffer,
    count pixels whose absolute luma difference is
    `>= motion_luma_threshold` (default **12** of 0..255 — above sensor
