@@ -624,7 +624,7 @@ operator uses directly.
 ### S75: PTZ
 - [ ] **Docs:** api/graphql.md V8, server/ops-ui.md V7
 - **Files:** `falcon-api/src/schema.rs`, `falcon-stream/src/onvif/`, `falcon-server/ui/**`
-- **Change:** Implement the designed PTZ mutation surface — continuous move, stop, absolute and relative move, preset recall — backed by the ONVIF PTZ service and gated on admin authorization, plus the frontend controls that drive it. Cameras without PTZ report the capability as absent rather than failing on use.
+- **Change:** Implement the designed PTZ mutation surface — continuous move, stop, absolute and relative move, preset recall — backed by the ONVIF PTZ service and gated on admin authorization, plus the frontend controls that drive it. Cameras without PTZ report the capability as absent rather than failing on use. **[backend landed — 5da9320:** `ptzPresets` + the five mutations over a `PtzBackend` trait in `GraphQLContext`, `OnvifPtzBackend` with the config-only `cameras.*.onvif_url` endpoint source (stream/onvif.md D7 resolved), `Camera.ptzSupported`; api/graphql.md V8 discharged, ops-ui.md V7 narrowed to the UI controls, which remain with S71's frontend stack.**]**
 - **Depends on:** S74, S71
 - **Verify:** Against PTZ hardware — each mutation moves the camera as specified and `stop` halts it; a non-PTZ camera advertises no capability and its mutations are rejected with a clear error, not a timeout.
 
@@ -638,7 +638,7 @@ operator uses directly.
 ### S77: Motion zone editor and zone mutations
 - [ ] **Docs:** server/ops-ui.md V6
 - **Files:** `falcon-api/src/schema.rs`, `falcon-server/ui/**`, `falcon-core/src/config.rs`
-- **Change:** GraphQL zone mutations plus the frontend polygon editor drawn over a camera's frame. Last capability in the phase by design: zones are configuration-managed until this lands (api/graphql.md D8), so the editor cannot precede the mutations.
+- **Change:** GraphQL zone mutations plus the frontend polygon editor drawn over a camera's frame. Last capability in the phase by design: zones are configuration-managed until this lands (api/graphql.md D8), so the editor cannot precede the mutations. **[backend landed — ebf9f06:** `Camera.zones`/`zonesSource` + `setCameraZones`/`clearCameraZones` with falcon-core's pinned validation, persisted as the `cameras.zones_json` override (migration 0006; non-NULL beats config — the pinned precedence rule) and applied to the running camera via `camera_zones_changed`/`rebuild_current`; ops-ui.md V6 narrowed to the polygon editor canvas, which remains.**]**
 - **Depends on:** S65, S71
 - **Verify:** A zone drawn in the UI persists, takes effect on the running camera without a restart, and produces the same gating behavior as the equivalent configuration file entry.
 
@@ -760,7 +760,6 @@ Every deviation in every doc, mapped to exactly one slice.
 | cv/audio.md | V8 no audio metrics emitted | S68 |
 | cv/audio.md | V9 model licensing unverified (blocking) | S66 |
 | api/graphql.md | V6 no audio query/subscription | S68 |
-| api/graphql.md | V8 no PTZ surface | S75 |
 | api/graphql.md | V9 audit entries carry no client IP | S58 |
 | api/auth.md | V3 no browser PKCE login | S71 |
 | api/auth.md | V4 no auth-failure logging or metric | S58 |

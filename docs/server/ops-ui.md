@@ -200,12 +200,14 @@ A polygon editor overlaid on a still frame from the camera: the operator
 draws the regions the motion gate ([../stream/recording.md](../stream/recording.md),
 `LumaDeltaGate`) evaluates, per camera.
 
-**This is the last capability to arrive.** Zones are
-**configuration-managed in v1** and are neither readable nor writable
-through GraphQL ([../api/graphql.md](../api/graphql.md) D8). The editor
-cannot ship before zone read/write mutations do; until then the frontend
-shows configured zones as a read-only overlay if it shows them at all, and
-zone changes are a config-file edit.
+**This is the last capability to arrive.** The API half is live (S77
+backend): `Camera.zones` / `Camera.zonesSource` for reading, and
+`setCameraZones` / `clearCameraZones` for writing, validated with the
+config loader's own zone rules and applied to the running camera without
+a restart ([../api/graphql.md](../api/graphql.md) zone administration).
+The editor draws the effective zones, warns via `zonesSource` before
+overwriting config-managed zones, and offers "return to config" through
+`clearCameraZones`.
 
 ### PTZ controls
 
@@ -213,11 +215,12 @@ For cameras that support it: pan/tilt/zoom via `ptzContinuousMove` (held
 button, `ptzStop` on release), `ptzAbsoluteMove` / `ptzRelativeMove` for
 click-to-center, and a preset list from `ptzPresets` recalled with
 `ptzGotoPreset` ([../api/graphql.md](../api/graphql.md) D9). Controls are
-rendered only for cameras whose PTZ capability the API reports, and are
-admin-gated like the mutations behind them. **PTZ requires ONVIF Profile S**
-([../architecture.md](../architecture.md) D7); the client library exists
-([../stream/onvif.md](../stream/onvif.md)) but the PTZ mutations do not —
-so the control surface arrives with the mutations, not before.
+rendered only for cameras whose PTZ capability the API reports
+(`Camera.ptzSupported`), and are admin-gated like the mutations behind
+them. **PTZ requires ONVIF Profile S**
+([../architecture.md](../architecture.md) D7); the mutations and the
+capability field are live (S75 backend) — the remaining work here is the
+control surface itself (V7).
 
 ### Auth: browser PKCE
 
@@ -348,13 +351,20 @@ entirely and every request goes out unauthenticated. `/health/ready` and
   editing the config file.
 - **V5 — No face management.** No enrollment form, no identity list, no
   match review; `enrollFace`/`deleteFaceIdentity` are GraphQL-only.
-- **V6 — No motion zone editor.** Blocked on zone read/write mutations,
-  which [../api/graphql.md](../api/graphql.md) D8 deliberately withholds
-  until this editor exists; zones are config-managed.
-- **V7 — No PTZ controls.** Blocked on the PTZ mutations; the ONVIF
-  Profile S client they will drive now exists
-  ([../stream/onvif.md](../stream/onvif.md),
-  [../architecture.md](../architecture.md) D7).
+- **V6 — No motion zone editor (UI only).** The API half landed with the
+  S77 backend: zone read/write mutations with config-grade validation and
+  live effect on the running camera
+  ([../api/graphql.md](../api/graphql.md) zone administration). What
+  remains is the polygon editor canvas this section describes — drawing
+  over a still frame and submitting through `setCameraZones`.
+- **V7 — No PTZ controls (UI only).** The API half landed with the S75
+  backend: `ptzPresets`, the five PTZ mutations, and `Camera.ptzSupported`
+  are live over the ONVIF client
+  ([../api/graphql.md](../api/graphql.md) PTZ,
+  [../stream/onvif.md](../stream/onvif.md)). What remains is exactly the
+  frontend control surface this section describes — held buttons,
+  click-to-center, the preset list — rendered only for cameras whose
+  `ptzSupported` is true.
 - **V9 — No audio event feed.** The detection feed is object-detection
   only; `audioEvents` has no query, subscription, or UI presence
   ([../cv/audio.md](../cv/audio.md)).

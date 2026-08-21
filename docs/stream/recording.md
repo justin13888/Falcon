@@ -311,19 +311,34 @@ sensitivity = 0.04                 # smaller region, less tolerant of noise
   polygon whose rasterized mask is empty — degenerate or sub-pixel — is a
   load error, not a silently dead zone, because a zone that can never fire
   means a camera that never records.
-- **Zones are config-managed in v1.** They live in `falcon.toml` and
-  change with a restart. Interactive zone editing — drawing polygons over
-  a live frame and mutating them through GraphQL — arrives with the web
-  frontend, not before; the normalized-coordinate model is chosen so that
-  the eventual editor writes the same values a human hand-edits today.
+- **Two zone sources, one pinned precedence rule.** Zones come from the
+  config file (`cameras.<label>.zones`) **or** from the GraphQL zone
+  mutations, which persist a per-camera override in `cameras.zones_json`
+  ([../api/graphql.md](../api/graphql.md) zone administration,
+  [../db/schema.md](../db/schema.md) migration 0006). **A non-NULL
+  override beats the config file — at runtime and across restarts** — 
+  because the mutation is the later operator intent; a NULL column means
+  config-managed. `clearCameraZones` deletes the override and returns
+  control to the config file. The normalized-coordinate model means the
+  editor writes exactly the values a human hand-edits in the TOML, and a
+  mutation-written zone passes the **same validation** (this section's
+  rules, the empty-mask load-error rule included) before it is accepted.
+  A zone mutation takes effect on the running camera through the
+  registry's rebuild path — a recording boundary, like `updateCamera`
+  ([../server/wiring.md](../server/wiring.md) runtime lifecycle) — no
+  restart involved.
 
 Wiring (`falcon-server/src/wiring.rs` `select_motion_gate`) maps
 `cameras.<label>.motion_gating`: `true` → `LumaDeltaGate` built from the
 camera's thresholds and its zones (`resolve_motion_zones` fills each
-zone's inherited sensitivity), `false` → `AlwaysRecord`. A camera created
-at runtime through `addCamera` carries no zones (and its pinned defaults
-keep `motion_gating` off): declare the camera in the config file to give
-it zones ([../server/wiring.md](../server/wiring.md)).
+zone's inherited sensitivity), `false` → `AlwaysRecord`. Every chain build
+first resolves the effective zone list through the registry's one merge
+point (`config_with_zone_override`, [../server/wiring.md](../server/wiring.md)):
+the DB override when set, the base config's zones otherwise. A camera
+created at runtime through `addCamera` carries no config zones (and its
+pinned defaults keep `motion_gating` off): a zone mutation on it persists
+but is inert until the camera is declared in config with
+`motion_gating = true` — the flag stays config-owned.
 
 ### fMP4 muxing — `SegmentMuxer` and `Mp4SegmentMuxer`
 

@@ -7,9 +7,10 @@
 
 SQLite is Falcon's metadata plane: cameras and their lifecycle, recording
 sessions, segment rows (the index into object storage), CV events, face
-identities, and the audit trail. This document pins the schema — five
-migrations, of which 0001–0004 ship today and 0005 is the target audio-event
-table (V3) — and the Rust row types and codecs in `types.rs` that mirror it.
+identities, and the audit trail. This document pins the schema — six
+migrations, of which 0001–0004 and 0006 ship today and 0005 is the target
+audio-event table (V3; its number stays reserved even though 0006 landed
+first) — and the Rust row types and codecs in `types.rs` that mirror it.
 
 ## Design
 
@@ -231,6 +232,38 @@ insert, fresh `EventId`, no conflict classification), `acknowledge`
 `AudioFilter { camera_id, label, since (>=), until (<), only_unacknowledged }`
 ordered `occurred_at DESC LIMIT ? OFFSET ?`
 ([repositories.md](repositories.md)).
+
+### Migration 0006 — camera zone override
+
+`0006_camera_zones.sql`, reproduced (shipped by the S77 backend; numbered
+past the reserved 0005 above):
+
+```sql
+ALTER TABLE cameras ADD COLUMN zones_json TEXT;
+```
+
+The per-camera motion-zone **runtime override**
+([../api/graphql.md](../api/graphql.md) zone administration,
+[../stream/recording.md](../stream/recording.md) precedence rule):
+
+| Value | Meaning |
+|---|---|
+| `NULL` | zones are config-managed for this camera — the config file's `cameras.<label>.zones`, or none. The default for every row, and what `clearCameraZones` restores |
+| JSON array | a `setCameraZones` write: an array of zone objects, each `{"name": String, "polygon": [[x, y], …], "sensitivity": Number?}` — exactly the serde shape of `falcon_core::ZoneConfig`, so the column and the config file speak one format. **Authoritative over the config file**, at runtime and across restarts. `[]` is a legal override meaning "no zones" (the implicit whole-frame zone) |
+
+Access goes through `CameraRepo::get_zones` / `set_zones`
+([repositories.md](repositories.md)): `get_zones` returns `NotFound` for a
+missing camera, `Ok(None)` for NULL, and a loud `InvalidRow` for an
+unparsable column (out-of-band edit, A2); `set_zones(None)` clears.
+Validation is the **writer's** contract — the zone mutations run
+falcon-core's zone validation before persisting — and the composition
+root re-validates on read at chain build, aborting the chain rather than
+running a zone that could never fire
+([../server/wiring.md](../server/wiring.md)). Boot's config→row
+reconciliation never touches this column. `cameras` rows carry the column
+but `Camera` in `types.rs` deliberately does not: zones are read and
+written through the dedicated repo pair, so camera CRUD can never clobber
+an override it did not read.
 
 ### FK / cascade map
 

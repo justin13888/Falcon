@@ -178,6 +178,7 @@ ring, preserving per-camera `cv:keyframes:{id}` lag accounting.
 | `addCamera` | Build the chain exactly as step 9 does — ingest per URL scheme, muxer, motion gate, `Recorder`, HLS assembler bootstrap + register, `SegmentWritten` listener — on a **new child token** of the root, and insert the handle. If the camera qualifies for teeing (`(detection.enabled && detection_enabled) \|\| (face.enabled && face_enabled) \|\| motion_gating` — runtime cameras carry `motion_gating = false` per D6), its `KeyframeBroadcaster` is created and its subscription added to the scheduler's merged stream. |
 | `updateCamera` | **Teardown then rebuild**, not in-place mutation: cancel the camera's child token, await its chain with the same bounded timeout as shutdown, deregister its assembler, then build a fresh chain from the updated row. A URL, transport, segment-duration, or CV-opt-in change touches every stage of the chain; rebuilding is one code path shared with add, whereas selective reconfiguration would be a matrix of partial-restart cases each with its own way to be subtly wrong. The rebuild is a **recording boundary**, not a data loss: the closed recording ends and a new one opens ([stream/recording](../stream/recording.md)). |
 | `removeCamera` | Cancel the child token, await the chain, deregister the HLS assembler, drop the broadcaster and its scheduler subscription, and remove the handle. Segments already written are **not** deleted by the mutation; retention owns byte deletion ([stream/retention](../stream/retention.md)). |
+| `setCameraZones` / `clearCameraZones` | **Rebuild from the stored base config** (`CameraRegistry::rebuild_current` via `camera_zones_changed`): every chain stores the base `CameraConfig` it was requested with, and `start` resolves the effective zones through the one merge point (`config_with_zone_override`) — the committed `zones_json` override when set, the base zones otherwise ([stream/recording](../stream/recording.md) precedence rule). Rebuilding from the *base* (not the previously merged config) is what makes clearing work: a deleted override falls back to config zones, never to a stale copy. Same recording boundary as `updateCamera`; a camera with no running chain is a no-op and the persisted zones apply at its next start. An override that fails zone validation (out-of-band edit) refuses the chain build loudly. |
 
 Pinned properties:
 
@@ -199,12 +200,16 @@ Pinned properties:
   ordinary supervision
   ([stream/supervision](../stream/supervision.md)) — it flaps and retries
   like any other.
-- **Config is still the boot source of truth.** The reconciliation in step
-  9 continues to refresh config-declared cameras' name/url/transport on
-  startup. A camera created at runtime and absent from the config file
-  survives restarts because it is a `cameras` row — step 9a rebuilds its
-  chain from the row with the pinned runtime defaults (D6); a camera whose
-  config entry and DB row disagree resolves to config at boot, unchanged.
+- **Config is still the boot source of truth** — for identity. The
+  reconciliation in step 9 continues to refresh config-declared cameras'
+  name/url/transport on startup. A camera created at runtime and absent
+  from the config file survives restarts because it is a `cameras` row —
+  step 9a rebuilds its chain from the row with the pinned runtime defaults
+  (D6); a camera whose config entry and DB row disagree resolves to config
+  at boot, unchanged. The one pinned exception is **zones**: reconciliation
+  never touches `cameras.zones_json`, and a non-NULL override beats the
+  config file's zones at every chain build
+  ([stream/recording](../stream/recording.md) precedence rule).
 - **MQTT discovery follows.** A camera added or removed at runtime
   re-emits (or clears) its Home Assistant discovery entries rather than
   waiting for a restart ([server/mqtt](mqtt.md) A3).

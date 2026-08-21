@@ -33,6 +33,8 @@ async fn schema_with_user(user: Option<User>) -> FalconSchema {
             0.9,
         )),
         camera_lifecycle: Arc::new(falcon_api::NoopCameraLifecycle),
+        ptz: Arc::new(falcon_api::NoPtzBackend),
+        config_zones: Arc::new(std::collections::HashMap::new()),
     };
     let mut builder = build_schema().data(gctx);
     if let Some(user) = user {

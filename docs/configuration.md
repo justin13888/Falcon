@@ -267,6 +267,7 @@ label, the embedded `id` is the UUID used in the database
 | `url` | required | scheme ∈ {rtsp, synthetic} | frame source: `rtsp://` = production RTSP ingest; `synthetic://` = built-in test-pattern ingest (dev/test/bench) |
 | `username` | unset | requires `password_env` | camera credentials |
 | `password_env` | unset | — | env var holding the password |
+| `onvif_url` | unset | scheme ∈ {http, https} | ONVIF device-service endpoint (conventionally `http://<host>/onvif/device_service`), consumed by the PTZ backend ([api/graphql](api/graphql.md) PTZ, [stream/onvif](stream/onvif.md) D7). **PTZ is opt-in per camera**: unset means the camera reports `ptzSupported: false` and PTZ commands are refused with a typed error, never a timeout. ONVIF authenticates with the same `username`/`password_env` pair as RTSP |
 | `transport` | `tcp` | `tcp` \| `udp` | preferred RTP transport (`falcon-core/src/config.rs:437-443`) |
 | `segment_duration_seconds` | required | `[1.0, 60.0]` | target segment length; rounded to keyframe boundaries |
 | `retention_days` | required | `[0, 3650]` | `0` = keep forever |
@@ -287,6 +288,15 @@ zone. A zone too small or too degenerate to ever contain a pixel would
 otherwise look configured and detect nothing — the same failure class as a
 camera "recording" a test card.
 
+**Zone precedence:** config-file zones are the default source, but a
+`setCameraZones` GraphQL write persists a per-camera override
+(`cameras.zones_json`) that **beats the config file** until
+`clearCameraZones` removes it ([stream/recording](stream/recording.md),
+[api/graphql](api/graphql.md) zone administration). This is the one
+deliberate exception to "config resolves conflicts at boot"
+([server/wiring](server/wiring.md)) — a zone drawn in the UI must survive
+a restart, and `Camera.zonesSource` keeps the override state visible.
+
 Cross-field rules live in `validate_camera_config`
 (`falcon-core/src/config.rs`). Per-camera validation errors carry the
 offending camera key in an owned error message under the static `cameras`
@@ -295,6 +305,11 @@ field — no `Box::leak` of a fabricated `&'static str`. `url`, `username`,
 `rtsp://` ingest path ([stream/ingest](stream/ingest.md)): the URL and
 transport drive the retina session, and the password is read at `start` from
 the env var named by `password_env`.
+
+`onvif_url` is consumed by the server's `OnvifPtzBackend`
+(`falcon-server/src/ptz.rs`), which maps camera→endpoint at boot; a
+non-HTTP(S) value fails load with the pinned message
+`camera.onvif_url scheme must be http or https`.
 
 Rejected schemes fail load with the pinned message
 `camera.url scheme must be rtsp or synthetic`. There is deliberately no

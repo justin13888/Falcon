@@ -195,15 +195,21 @@ lookup rather than mutating process environment.
   speculation. The Events XAddr is already surfaced by `get_capabilities`
   so the consuming slice starts from a stocked shelf. Rejected: shipping a
   speculative pull-point loop now.
-- **D7 — No configuration surface.** configuration.md's Design pins no
-  ONVIF keys, so the client takes every parameter programmatically. Its
-  consumers own their parameter sources: `camera-test` takes `--onvif*`
-  CLI flags ([../server/runtime.md](../server/runtime.md)), and the PTZ
-  wiring will pin its endpoint source (likely derived from the camera's
-  RTSP host, as `camera-test` does) in its own slice, changing
-  configuration.md first if a key is warranted. Rejected: inventing
-  `cameras.*.onvif_url` here (a config key no code consumes yet is exactly
-  what configuration.md's "every key consumed or deleted" rule forbids).
+- **D7 — The client has no configuration surface of its own; consumers own
+  their parameter sources.** `camera-test` takes `--onvif*` CLI flags
+  ([../server/runtime.md](../server/runtime.md)), with RTSP-host derivation
+  as its convenience default. The PTZ wiring (S75) pinned its endpoint
+  source as the **explicit, per-camera `cameras.<label>.onvif_url` config
+  key** ([../configuration.md](../configuration.md)), consumed by
+  `OnvifPtzBackend` (`falcon-server/src/ptz.rs`) — *not* silent derivation
+  from the RTSP host, because a derived endpoint on a non-ONVIF camera
+  would turn "no PTZ" into a 10-second SOAP timeout, and the PTZ contract
+  requires a typed refusal ([../api/graphql.md](../api/graphql.md) PTZ).
+  Credentials stay the camera's own `username`/`password_env` pair (D3).
+  Rejected: a config key with no consumer (forbidden by configuration.md's
+  "every key consumed or deleted" rule — the key landed together with its
+  consumer), and RTSP-host derivation as a PTZ default (capability must be
+  declared, not guessed).
 
 ## Assumptions
 
