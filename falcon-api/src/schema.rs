@@ -742,13 +742,16 @@ impl Mutation {
         // (server/wiring.md runtime lifecycle). The URL scheme was validated
         // above, so a rebuild failure is pathological; it surfaces as a field
         // error with the row already updated — the next restart (or a retried
-        // mutation) rebuilds from the committed row.
-        if let Err(e) = gctx.camera_lifecycle.camera_updated(&cam).await {
+        // mutation) rebuilds from the committed row. The audit entry is
+        // written first either way: the DB write committed, and a hook
+        // failure must never erase the forensic record of it.
+        let hook = gctx.camera_lifecycle.camera_updated(&cam).await;
+        record_audit(ctx, user, "camera.update", "camera", Some(cid.to_string())).await;
+        if let Err(e) = hook {
             return Err(async_graphql::Error::new(format!(
                 "camera chain failed to rebuild: {e}"
             )));
         }
-        record_audit(ctx, user, "camera.update", "camera", Some(cid.to_string())).await;
         Ok(cam.into())
     }
 
@@ -764,13 +767,16 @@ impl Mutation {
             .map_err(graphql_db_error)?;
         // Tear the chain down live: cancel, await, release resources
         // (server/wiring.md runtime lifecycle). Removing a camera with no
-        // running chain is a no-op inside the hook.
-        if let Err(e) = gctx.camera_lifecycle.camera_removed(cid).await {
+        // running chain is a no-op inside the hook. The audit entry is
+        // written first either way: the delete committed, and a hook failure
+        // must never erase the forensic record of it.
+        let hook = gctx.camera_lifecycle.camera_removed(cid).await;
+        record_audit(ctx, user, "camera.delete", "camera", Some(cid.to_string())).await;
+        if let Err(e) = hook {
             return Err(async_graphql::Error::new(format!(
                 "camera chain failed to stop: {e}"
             )));
         }
-        record_audit(ctx, user, "camera.delete", "camera", Some(cid.to_string())).await;
         Ok(true)
     }
 
@@ -910,13 +916,16 @@ impl Mutation {
         // Rebuild the running chain from the committed override
         // (server/wiring.md runtime lifecycle). The zones are already
         // persisted: a rebuild failure surfaces as a field error and the
-        // next restart (or retried mutation) applies them.
-        if let Err(e) = gctx.camera_lifecycle.camera_zones_changed(cid).await {
+        // next restart (or retried mutation) applies them. The audit entry
+        // is written first either way: the write committed, and a hook
+        // failure must never erase the forensic record of it.
+        let hook = gctx.camera_lifecycle.camera_zones_changed(cid).await;
+        record_audit(ctx, user, "camera.zones", "camera", Some(cid.to_string())).await;
+        if let Err(e) = hook {
             return Err(async_graphql::Error::new(format!(
                 "camera chain failed to apply zones: {e}"
             )));
         }
-        record_audit(ctx, user, "camera.zones", "camera", Some(cid.to_string())).await;
         let cam = gctx
             .repositories
             .cameras
@@ -954,12 +963,15 @@ impl Mutation {
             .set_zones(cid, None)
             .await
             .map_err(graphql_db_error)?;
-        if let Err(e) = gctx.camera_lifecycle.camera_zones_changed(cid).await {
+        // Audit-before-hook-error, exactly like `setCameraZones`: the clear
+        // committed, so its forensic record survives a rebuild failure.
+        let hook = gctx.camera_lifecycle.camera_zones_changed(cid).await;
+        record_audit(ctx, user, "camera.zones", "camera", Some(cid.to_string())).await;
+        if let Err(e) = hook {
             return Err(async_graphql::Error::new(format!(
                 "camera chain failed to apply zones: {e}"
             )));
         }
-        record_audit(ctx, user, "camera.zones", "camera", Some(cid.to_string())).await;
         let cam = gctx
             .repositories
             .cameras

@@ -371,4 +371,9 @@ async fn rebuild_failure_surfaces_but_zones_stay_persisted() {
         repos.cameras.get_zones(cid).await.unwrap().is_some(),
         "the committed write stays"
     );
+    // The committed write is audited even though the rebuild hook failed:
+    // a post-commit hook error must never erase the forensic record.
+    let audit = repos.audit.list(None, None, 10, 0).await.unwrap();
+    assert_eq!(audit.len(), 1, "audit row must survive the hook failure");
+    assert_eq!(audit[0].action, "camera.zones");
 }

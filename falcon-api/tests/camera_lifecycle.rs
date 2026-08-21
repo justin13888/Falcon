@@ -19,11 +19,13 @@ use testkit::TestInfra;
 use url::Url;
 
 /// Records every lifecycle call; `fail_add` simulates a chain that cannot be
-/// constructed (server/wiring.md: "failure to start is a mutation error").
+/// constructed (server/wiring.md: "failure to start is a mutation error"),
+/// `fail_remove` a chain that cannot be torn down after the delete committed.
 #[derive(Default)]
 struct RecordingLifecycle {
     calls: Mutex<Vec<String>>,
     fail_add: bool,
+    fail_remove: bool,
 }
 
 impl RecordingLifecycle {
@@ -56,6 +58,9 @@ impl CameraLifecycle for RecordingLifecycle {
             .lock()
             .unwrap()
             .push(format!("removed:{camera_id}"));
+        if self.fail_remove {
+            return Err(CameraLifecycleError("synthetic stop failure".into()));
+        }
         Ok(())
     }
     async fn camera_zones_changed(&self, camera_id: CameraId) -> Result<(), CameraLifecycleError> {
@@ -213,6 +218,47 @@ async fn update_camera_refuses_an_unsupported_url_scheme() {
     assert_eq!(resp.errors.len(), 1);
     // No rebuild was attempted for a refused URL.
     assert_eq!(lifecycle.calls().len(), 1, "only the add ran");
+}
+
+/// A teardown-hook failure after the delete committed surfaces as a field
+/// error, but the committed delete keeps its `camera.delete` audit row —
+/// a post-commit hook error must never erase the forensic record
+/// (api/graphql.md mutation table, D2).
+#[tokio::test]
+async fn remove_camera_hook_failure_still_audits_the_committed_delete() {
+    let lifecycle = Arc::new(RecordingLifecycle {
+        fail_remove: true,
+        ..RecordingLifecycle::default()
+    });
+    let (schema, repos) = setup(lifecycle.clone()).await;
+
+    let resp = add_camera(&schema, "synthetic://runtime/stream").await;
+    let id = resp.data.into_json().unwrap()["addCamera"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let mutation = format!(r#"mutation {{ removeCamera(id: "{id}") }}"#);
+    let resp = schema.execute(Request::new(mutation)).await;
+    assert_eq!(resp.errors.len(), 1, "the hook failure surfaces");
+    assert!(
+        resp.errors[0]
+            .message
+            .contains("camera chain failed to stop"),
+        "{}",
+        resp.errors[0].message
+    );
+
+    // The delete committed…
+    assert!(repos.cameras.list(10, 0).await.unwrap().is_empty());
+    // …and its audit row survived the hook failure.
+    let audit = repos.audit.list(None, None, 10, 0).await.unwrap();
+    let delete_rows: Vec<_> = audit
+        .iter()
+        .filter(|a| a.action == "camera.delete")
+        .collect();
+    assert_eq!(delete_rows.len(), 1, "audit: {audit:?}");
+    assert_eq!(delete_rows[0].resource_id.as_deref(), Some(id.as_str()));
 }
 
 #[tokio::test]

@@ -199,6 +199,15 @@ Audit recording (`record_audit`, `schema.rs:340-359`) writes an
 is logged at `warn` and the mutation still succeeds
 (`schema.rs:356-358`) — see D2.
 
+**Audit survives a post-commit hook failure.** For the mutations whose
+lifecycle hook runs *after* the DB write commits (`updateCamera`,
+`removeCamera`, `setCameraZones`, `clearCameraZones`), the audit entry is
+recorded whenever the write committed — a failing hook still surfaces its
+field error, but only after the audit row is written, so the forensic
+record of the committed change is never lost. `addCamera` is the one
+exception by design: a chain-start failure compensates by deleting the
+just-created row, and an unwound mutation records no audit entry.
+
 **Client IP in audit entries.** Every admin mutation's audit entry carries
 the request's client IP in `details_json` as `"client_ip"`, taken from the
 `ClientIp` request extension the HTTP layer resolves through the
