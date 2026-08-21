@@ -58,6 +58,15 @@ pub(crate) enum WiringError {
     CameraAlreadyRunning(falcon_core::CameraId),
     #[error("camera row carries an unparsable URL `{url}`: {reason}")]
     InvalidCameraUrl { url: String, reason: String },
+    #[error(
+        "camera {camera} carries an invalid zones_json override: {reason}. The zone mutations \
+         validate before writing (api/graphql.md), so this row was edited out of band; clear \
+         cameras.zones_json or fix it"
+    )]
+    InvalidCameraZones {
+        camera: falcon_core::CameraId,
+        reason: String,
+    },
 }
 
 /// Resolve the externally reachable origin used to materialize absolute URLs
@@ -917,6 +926,17 @@ pub(crate) async fn run_server(
         // PTZ over the ONVIF client, endpoint-mapped from
         // `cameras.*.onvif_url` (api/graphql.md PTZ, stream/onvif.md D7).
         ptz: Arc::new(crate::ptz::OnvifPtzBackend::from_config(&config)),
+        // The config file's zone lists, snapshotted for the `Camera.zones`
+        // fallback when no `zones_json` override exists (api/graphql.md
+        // zone surface; config is immutable per process, configuration.md
+        // A1).
+        config_zones: Arc::new(
+            config
+                .cameras
+                .values()
+                .map(|c| (c.id, c.zones.clone()))
+                .collect(),
+        ),
     };
     let schema = build_schema().data(gctx).finish();
     let verifier: Arc<dyn TokenVerifier> = if config.auth.enabled {

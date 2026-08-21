@@ -798,7 +798,7 @@ pub struct CameraConfig {
 /// (origin top-left, resolution-independent) with an optional per-zone
 /// sensitivity override ([stream/recording] "Per-camera polygon zones",
 /// [configuration](../../docs/configuration.md) `cameras.<label>.zones`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ZoneConfig {
     /// Zone label, used in logs and the `zone` metric label; non-empty and
@@ -847,7 +847,8 @@ fn validate_camera_config(camera: &CameraConfig) -> Result<(), ValidationError> 
 }
 
 /// Load-time motion-zone validation ([stream/recording] "Per-camera polygon
-/// zones", [configuration] `cameras.<label>.zones`): names non-empty and
+/// zones", [configuration](../../docs/configuration.md)
+/// `cameras.<label>.zones`): names non-empty and
 /// unique, polygons non-degenerate with in-range coordinates, sensitivities
 /// in `(0.0, 1.0]`, and — the rasterization rule — every polygon must cover
 /// at least one pixel at the analysis resolution. A zone that can never fire

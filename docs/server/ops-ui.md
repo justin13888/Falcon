@@ -200,12 +200,14 @@ A polygon editor overlaid on a still frame from the camera: the operator
 draws the regions the motion gate ([../stream/recording.md](../stream/recording.md),
 `LumaDeltaGate`) evaluates, per camera.
 
-**This is the last capability to arrive.** Zones are
-**configuration-managed in v1** and are neither readable nor writable
-through GraphQL ([../api/graphql.md](../api/graphql.md) D8). The editor
-cannot ship before zone read/write mutations do; until then the frontend
-shows configured zones as a read-only overlay if it shows them at all, and
-zone changes are a config-file edit.
+**This is the last capability to arrive.** The API half is live (S77
+backend): `Camera.zones` / `Camera.zonesSource` for reading, and
+`setCameraZones` / `clearCameraZones` for writing, validated with the
+config loader's own zone rules and applied to the running camera without
+a restart ([../api/graphql.md](../api/graphql.md) zone administration).
+The editor draws the effective zones, warns via `zonesSource` before
+overwriting config-managed zones, and offers "return to config" through
+`clearCameraZones`.
 
 ### PTZ controls
 
@@ -349,9 +351,12 @@ entirely and every request goes out unauthenticated. `/health/ready` and
   editing the config file.
 - **V5 — No face management.** No enrollment form, no identity list, no
   match review; `enrollFace`/`deleteFaceIdentity` are GraphQL-only.
-- **V6 — No motion zone editor.** Blocked on zone read/write mutations,
-  which [../api/graphql.md](../api/graphql.md) D8 deliberately withholds
-  until this editor exists; zones are config-managed.
+- **V6 — No motion zone editor (UI only).** The API half landed with the
+  S77 backend: zone read/write mutations with config-grade validation and
+  live effect on the running camera
+  ([../api/graphql.md](../api/graphql.md) zone administration). What
+  remains is the polygon editor canvas this section describes — drawing
+  over a still frame and submitting through `setCameraZones`.
 - **V7 — No PTZ controls (UI only).** The API half landed with the S75
   backend: `ptzPresets`, the five PTZ mutations, and `Camera.ptzSupported`
   are live over the ONVIF client

@@ -167,6 +167,7 @@ async fn setup(ptz: Arc<StubPtz>, roles: &[&str]) -> (FalconSchema, Repositories
         )),
         camera_lifecycle: Arc::new(falcon_api::NoopCameraLifecycle),
         ptz,
+        config_zones: Arc::new(std::collections::HashMap::new()),
     };
     let schema = falcon_api::build_schema()
         .data(gctx)

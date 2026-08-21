@@ -288,6 +288,15 @@ zone. A zone too small or too degenerate to ever contain a pixel would
 otherwise look configured and detect nothing — the same failure class as a
 camera "recording" a test card.
 
+**Zone precedence:** config-file zones are the default source, but a
+`setCameraZones` GraphQL write persists a per-camera override
+(`cameras.zones_json`) that **beats the config file** until
+`clearCameraZones` removes it ([stream/recording](stream/recording.md),
+[api/graphql](api/graphql.md) zone administration). This is the one
+deliberate exception to "config resolves conflicts at boot"
+([server/wiring](server/wiring.md)) — a zone drawn in the UI must survive
+a restart, and `Camera.zonesSource` keeps the override state visible.
+
 Cross-field rules live in `validate_camera_config`
 (`falcon-core/src/config.rs`). Per-camera validation errors carry the
 offending camera key in an owned error message under the static `cameras`

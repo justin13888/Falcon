@@ -6,6 +6,7 @@ use async_graphql::{
 use chrono::{DateTime, SecondsFormat, Utc};
 use falcon_core::{
     CameraId, CameraState, EventId, EventPayload, FaceEnrollmentId, FaceIdentityId, RecordingId,
+    ZoneConfig,
 };
 use falcon_db::{
     AuditLogEntry, Camera as DbCamera, DetectionFilter as DbDetectionFilter,
@@ -30,8 +31,8 @@ use crate::types::{
     AddCameraInput, AuditEntry, Camera, CameraStateChange, DetectionEventOut, DetectionFilterInput,
     EnrollFaceInput, FaceIdentity, FaceMatch, LiveStream, MeOut, PlaybackGap, PlaybackRecording,
     PlaybackSegment, PlaybackTimeline, PtzAbsoluteMoveInput, PtzContinuousMoveInput, PtzPresetOut,
-    PtzRelativeMoveInput, PtzStopInput, Recording, Segment, SegmentWritten, SystemHealth,
-    UpdateCameraInput,
+    PtzRelativeMoveInput, PtzStopInput, Recording, Segment, SegmentWritten, SetCameraZonesInput,
+    SystemHealth, UpdateCameraInput, ZoneInput,
 };
 
 pub type FalconSchema = Schema<Query, Mutation, SubscriptionRoot>;
@@ -138,6 +139,53 @@ fn validate_camera_url(url: &str) -> Result<(), async_graphql::Error> {
             "camera.url scheme must be rtsp or synthetic".to_string(),
         )),
     }
+}
+
+// ---------------------------------------------------------------------------
+// Zone helpers (api/graphql.md zone surface)
+// ---------------------------------------------------------------------------
+
+/// Map the wire shape onto `ZoneConfig`, refusing malformed vertices: the
+/// GraphQL type system cannot pin the inner lists to pairs, so this is where
+/// `[[0.1], …]` dies with a `BAD_REQUEST` instead of truncating silently.
+#[allow(clippy::cast_possible_truncation)]
+fn zone_inputs_to_config(zones: Vec<ZoneInput>) -> Result<Vec<ZoneConfig>, async_graphql::Error> {
+    zones
+        .into_iter()
+        .map(|z| {
+            let polygon = z
+                .polygon
+                .iter()
+                .map(|vertex| match vertex.as_slice() {
+                    [x, y] => Ok([*x, *y]),
+                    _ => Err(async_graphql::Error::from(ApiError::BadRequest(format!(
+                        "zone \"{}\": polygon vertices must be [x, y] pairs",
+                        z.name
+                    )))),
+                })
+                .collect::<Result<Vec<[f64; 2]>, _>>()?;
+            Ok(ZoneConfig {
+                name: z.name,
+                polygon,
+                sensitivity: z.sensitivity.map(|s| s as f32),
+            })
+        })
+        .collect()
+}
+
+/// Run exactly the load-time zone validation (`falcon_core`) on
+/// mutation-supplied zones, surfacing the same pinned messages as a
+/// `BAD_REQUEST` field error — a polygon refused in `falcon.toml` is refused
+/// identically over GraphQL (stream/recording.md, configuration.md zone
+/// rasterization rule).
+fn validate_zone_write(zones: &[ZoneConfig]) -> Result<(), async_graphql::Error> {
+    falcon_core::validate_camera_zones(zones).map_err(|e| {
+        let message = e
+            .message
+            .as_ref()
+            .map_or_else(|| e.code.to_string(), std::string::ToString::to_string);
+        ApiError::BadRequest(message).into()
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -730,6 +778,83 @@ impl Mutation {
         )
         .await;
         Ok(true)
+    }
+
+    // -- Zones (api/graphql.md zone surface) --------------------------------
+
+    /// Replace the camera's motion zones with `input.zones`, persisted as
+    /// the `zones_json` override (authoritative over the config file —
+    /// stream/recording.md precedence rule) and applied to the running
+    /// camera through the lifecycle rebuild hook (a recording boundary).
+    /// Validation is exactly the config loader's: same rules, same pinned
+    /// messages, including the empty-mask rasterization error at the
+    /// 320x180 analysis resolution.
+    async fn set_camera_zones<'a>(
+        &self,
+        ctx: &Context<'a>,
+        input: SetCameraZonesInput,
+    ) -> FieldResult<Camera> {
+        require_role(ctx, "admin")?;
+        let user = require_user(ctx)?;
+        let gctx = ctx.data_unchecked::<GraphQLContext>();
+        let cid = parse_camera_id(&input.camera_id)?;
+        if gctx.repositories.cameras.get(cid).await?.is_none() {
+            return Err(not_found("camera not found"));
+        }
+        let zones = zone_inputs_to_config(input.zones)?;
+        validate_zone_write(&zones)?;
+        gctx.repositories
+            .cameras
+            .set_zones(cid, Some(zones))
+            .await?;
+        // Rebuild the running chain from the committed override
+        // (server/wiring.md runtime lifecycle). The zones are already
+        // persisted: a rebuild failure surfaces as a field error and the
+        // next restart (or retried mutation) applies them.
+        if let Err(e) = gctx.camera_lifecycle.camera_zones_changed(cid).await {
+            return Err(async_graphql::Error::new(format!(
+                "camera chain failed to apply zones: {e}"
+            )));
+        }
+        record_audit(ctx, user, "camera.zones", "camera", Some(cid.to_string())).await;
+        let cam = gctx
+            .repositories
+            .cameras
+            .get(cid)
+            .await?
+            .ok_or_else(|| not_found("camera not found"))?;
+        Ok(cam.into())
+    }
+
+    /// Clear the `zones_json` override: the camera's zones return to
+    /// config-managed (the config file's `cameras.<label>.zones`, or none),
+    /// applied to the running camera through the same rebuild hook.
+    async fn clear_camera_zones<'a>(
+        &self,
+        ctx: &Context<'a>,
+        camera_id: ID,
+    ) -> FieldResult<Camera> {
+        require_role(ctx, "admin")?;
+        let user = require_user(ctx)?;
+        let gctx = ctx.data_unchecked::<GraphQLContext>();
+        let cid = parse_camera_id(&camera_id)?;
+        if gctx.repositories.cameras.get(cid).await?.is_none() {
+            return Err(not_found("camera not found"));
+        }
+        gctx.repositories.cameras.set_zones(cid, None).await?;
+        if let Err(e) = gctx.camera_lifecycle.camera_zones_changed(cid).await {
+            return Err(async_graphql::Error::new(format!(
+                "camera chain failed to apply zones: {e}"
+            )));
+        }
+        record_audit(ctx, user, "camera.zones", "camera", Some(cid.to_string())).await;
+        let cam = gctx
+            .repositories
+            .cameras
+            .get(cid)
+            .await?
+            .ok_or_else(|| not_found("camera not found"))?;
+        Ok(cam.into())
     }
 
     // -- PTZ (api/graphql.md "PTZ", D9) -------------------------------------

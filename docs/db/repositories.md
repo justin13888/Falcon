@@ -99,6 +99,8 @@ error is a database error with `is_unique_violation()` it becomes
 | `get` | `Option<Camera>`. |
 | `list` | `ORDER BY name ASC` (`camera.rs:115`). |
 | `set_state` | Updates `state`/`state_detail` + server-side `updated_at`; 0 rows → `NotFound` (`camera.rs:122-146`). |
+| `get_zones` | The `zones_json` motion-zone override ([schema.md](schema.md) migration 0006): missing camera → `NotFound`; NULL → `Ok(None)` (config-managed); unparsable JSON → `InvalidRow`. |
+| `set_zones` | Writes (`Some`) or clears (`None`) the override + server-side `updated_at`; 0 rows → `NotFound`. Validation is the caller's contract (the zone mutations, [../api/graphql.md](../api/graphql.md)). |
 
 **`RecordingRepo`** (`repositories/recording.rs:16-36`)
 

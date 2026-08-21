@@ -42,6 +42,12 @@ pub trait CameraLifecycle: Send + Sync {
     /// `removeCamera` deleted the row: cancel the chain, await it, and release
     /// its resources (HLS assembler, keyframe broadcaster, CV registration).
     async fn camera_removed(&self, camera_id: CameraId) -> Result<(), CameraLifecycleError>;
+    /// `setCameraZones` / `clearCameraZones` committed a new `zones_json`
+    /// value: rebuild the camera's running chain so the motion gate picks
+    /// the new zones up without a restart (a recording boundary, exactly
+    /// like `camera_updated`). A camera with no running chain is a no-op —
+    /// the persisted zones apply at its next start.
+    async fn camera_zones_changed(&self, camera_id: CameraId) -> Result<(), CameraLifecycleError>;
 }
 
 /// Inert [`CameraLifecycle`] for tests and tools that exercise the GraphQL
@@ -58,6 +64,9 @@ impl CameraLifecycle for NoopCameraLifecycle {
         Ok(())
     }
     async fn camera_removed(&self, _camera_id: CameraId) -> Result<(), CameraLifecycleError> {
+        Ok(())
+    }
+    async fn camera_zones_changed(&self, _camera_id: CameraId) -> Result<(), CameraLifecycleError> {
         Ok(())
     }
 }
@@ -85,6 +94,13 @@ pub struct GraphQLContext {
     /// (api/graphql.md PTZ, stream/onvif.md); tests use a stub or
     /// [`crate::NoPtzBackend`].
     pub ptz: Arc<dyn PtzBackend>,
+    /// The config file's per-camera zone lists (`cameras.<label>.zones`),
+    /// snapshotted at boot — configuration is immutable for the process
+    /// lifetime (configuration.md A1). `Camera.zones` falls back to this
+    /// when the camera has no `zones_json` override
+    /// (stream/recording.md precedence rule); cameras absent from the map
+    /// (runtime-added) have no config zones.
+    pub config_zones: Arc<std::collections::HashMap<CameraId, Vec<falcon_core::ZoneConfig>>>,
 }
 
 impl std::fmt::Debug for GraphQLContext {
