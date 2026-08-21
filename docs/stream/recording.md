@@ -29,9 +29,13 @@ recording row:
    cancellation *first* so shutdown wins over a busy stream
    (`recorder.rs`). Per frame:
    - **audio frames** are appended to the segment's parallel audio buffer
-     and skip every step below — they are never gated, never counted as
-     recorded video frames, and never consulted for a cut ("Audio track");
-     frames of no recognized kind are ignored;
+     (`SegmentBuffer::push_audio`) and skip every step below — they are
+     never gated, never counted as recorded video frames, and never
+     consulted for a cut ("Audio track"). An audio frame arriving while
+     **no video segment is open** (motion-gated idle, or before the
+     recording's first video frame) is dropped: audio is carried by video
+     segments, so audio without a segment has nowhere durable to go, and
+     buffering it would grow without bound on a gated camera;
    - **parameter rollover check** (video keyframes only): in-band SPS/PPS
      — or VPS/SPS/PPS on H.265 — are extracted
      (`extract_inband_parameter_sets`,
@@ -406,21 +410,50 @@ nothing in the H.265 or audio design below relaxes it.
 
 ### Audio track
 
-When the camera supplies audio ([ingest.md](ingest.md) "Audio demux"), the
-init segment carries a **second `trak`** and each media segment carries a
-second `traf` in the same `moof`. Audio is **passthrough only** — the same
-prohibition D6 places on video applies unchanged to audio; Falcon never
-transcodes AAC to Opus, never re-samples, and never mixes.
+When the camera supplies audio ([ingest.md](ingest.md) "Audio demux";
+`StreamParameters.audio` is `Some`), the init segment carries a **second
+`trak`** (track id **2**, `next_track_ID` 3, a second `trex` in `mvex`)
+and each media segment carrying audio frames carries a second `traf` in
+the same `moof`. Audio is **passthrough only** — the same prohibition D6
+places on video applies unchanged to audio; Falcon never transcodes AAC to
+Opus, never re-samples, and never mixes.
 
-- **Sample entries.** `mp4a` with an `esds` (ObjectTypeIndication `0x40`,
-  AudioSpecificConfig copied verbatim from the SDP fmtp `config`) for
-  `AudioCodec::Aac`; `Opus` with a `dOps` box for `AudioCodec::Opus`;
-  `ulaw` / `alaw` for `AudioCodec::Pcm` (G.711 payload types 0 and 8).
+- **Sample entries** (pinned; `write_audio_sample_entry`, `muxer.rs`):
+  - `mp4a` with an `esds` for `AudioCodec::Aac`: ES_Descriptor (ES_ID 0)
+    > DecoderConfigDescriptor (ObjectTypeIndication `0x40`, streamType 5,
+    buffer/bitrates 0 = unknown) > DecoderSpecificInfo carrying the
+    AudioSpecificConfig **verbatim from the SDP fmtp `config`** >
+    SLConfigDescriptor predefined 2. Single-byte descriptor lengths — an
+    ASC is a handful of bytes.
+  - `Opus` with a `dOps` box for `AudioCodec::Opus`: Version 0,
+    OutputChannelCount from the session, **PreSkip 0** (the RTP
+    passthrough cannot see the encoder's lookahead, and 0 never discards
+    audible samples), InputSampleRate 48000, OutputGain 0,
+    ChannelMappingFamily 0.
+  - `ulaw` / `alaw` for `AudioCodec::Pcm` (G.711 payload types 0 and 8,
+    per `AudioParameters.law`), with the legacy AudioSampleEntry
+    `samplesize` field set to **8** (bits per companded sample); `mp4a`
+    and `Opus` keep the conventional 16.
 - **Timescale** is the audio stream's own sample rate — 48000 for Opus,
   the AAC stream's rate for `mp4a`, 8000 for G.711 — **not** 90000. The
   two tracks legitimately run on different timescales; `tfdt` values are
   each expressed in their own track's units, both derived from the same
-  ingest PTS origin, so they stay aligned without a shared clock.
+  ingest PTS origin (the muxer keeps the recording origin in nanoseconds
+  precisely so the audio conversion doesn't inherit 90 kHz rounding), so
+  they stay aligned without a shared clock.
+- **Interleaving (pinned).** Per-fragment runs, not per-sample: one
+  `moof` holds the video `traf` then the audio `traf`, and the shared
+  `mdat` holds the video run's bytes followed by the audio run's bytes,
+  each `trun.data_offset` pointing at its own run (default-base-is-moof).
+  Audio frames are carried **verbatim** — no length prefixes, no
+  reframing; `trun` sample sizes delimit them. The audio `trun` is
+  version 0 with data-offset + sample-duration + sample-size only: no
+  per-sample flags (every audio sample is a sync sample under the `trex`
+  defaults) and no composition offsets (audio pts == dts).
+- **Sample durations (pinned).** Successive DTS deltas in the audio
+  timescale; the **last** sample takes the codec's nominal frame duration
+  (AAC: the ASC frame length, 1024 or 960; Opus: 20 ms; G.711: one tick
+  per payload byte — 8-bit mono samples at the track timescale).
 - **Segment boundaries are cut by video, always.** The cut policy above is
   unchanged: `SegmentBuffer` decides cuts on **video keyframes and video
   PTS only**, and audio frames never influence `elapsed`, never trigger a
@@ -434,13 +467,18 @@ transcodes AAC to Opus, never re-samples, and never mixes.
   (~21 ms for 1024-sample AAC at 48 kHz, ~20 ms for Opus). Players
   resynchronize from `tfdt`; this is well inside lip-sync tolerance
   (D9).
-- **A camera with no audio produces exactly today's output** — one video
-  `trak`, one `traf`, byte-identical to the audio-free format. The audio
-  track is not synthesized, not silent-padded, and not declared empty.
+- **A batch with no audio frames emits no audio `traf`** — a zero-sample
+  `trun` is structurally invalid, and a missing fragment resynchronizes
+  from the next `tfdt`. A **camera with no audio produces exactly today's
+  output** — one video `trak`, one `traf`, byte-identical to the
+  audio-free format (regression-pinned by the golden byte-identity test).
+  The audio track is not synthesized, not silent-padded, and not declared
+  empty.
 - Audio *content* analysis — sound-event classification for alarms,
   glass-break, and speech — is not the recorder's business. It consumes
   the same audio frames on a separate tee and lives in
-  [audio events](../cv/audio.md).
+  [audio events](../cv/audio.md); the PCM utilities it needs are in
+  `falcon-cv/src/pcm.rs`.
 
 `ConcatSegmentMuxer` is demoted to a **test fixture**: init = VPS+SPS+PPS
 concatenated, media = payload concatenation. It declares an honest content
@@ -554,15 +592,12 @@ type (`application/octet-stream`) and is never wired into production.
 - **A3** — Segment batches are small enough (~2 s of video) to buffer
   wholly in memory before muxing (`SegmentBuffer` pre-allocates 120
   frames, `recorder.rs:414`).
-- **A4** — **Audio is in scope for the recorder.** (This assumption
-  previously stated the opposite — that non-video frames are dropped —
-  and is reversed here; the drop at `recorder.rs:200` is now a deviation,
-  V7, not a design property.) A camera's audio is recorded alongside its
-  video as a second fMP4 track, passthrough only, and audio frames arrive
-  on the same `FrameStream` as video ([ingest.md](ingest.md) A6). The
-  recorder assumes audio is optional and possibly absent for the whole
-  lifetime of a camera, and that its presence changes nothing about
-  segment timing (D9).
+- **A4** — **Audio is in scope for the recorder.** A camera's audio is
+  recorded alongside its video as a second fMP4 track, passthrough only,
+  and audio frames arrive on the same `FrameStream` as video
+  ([ingest.md](ingest.md) A6). The recorder assumes audio is optional and
+  possibly absent for the whole lifetime of a camera, and that its
+  presence changes nothing about segment timing (D9).
 - **A5** — Audio frames arrive interleaved with video on one
   `FrameStream`, and an audio frame's `pts` shares the video stream's
   origin, so "the audio frames belonging to this segment" is decidable by
@@ -582,8 +617,4 @@ type (`application/octet-stream`) and is never wired into production.
 
 ## Current deviations
 
-- **V7** — The audio track is not muxed. The frame loop drops every
-  non-video frame (`recorder.rs:200`) and `Mp4SegmentMuxer` emits exactly
-  one `trak`; there is no audio buffer, no second `traf`, and no
-  `mp4a`/`Opus`/`ulaw` sample entry. No audio frame is produced by any
-  ingest today either ([ingest.md](ingest.md) V5).
+None.

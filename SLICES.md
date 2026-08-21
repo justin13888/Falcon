@@ -558,7 +558,7 @@ depends on parts of it but the two can overlap.
 - **Verify:** Written license determination in cv/audio.md naming the model, its license, and the redistribution conclusion.
 
 ### S67: Audio demux and passthrough recording
-- [ ] **Docs:** stream/ingest.md V5, stream/recording.md V7, cv/audio.md V2, V3
+- [x] **Docs:** stream/ingest.md V5, stream/recording.md V7, cv/audio.md V2, V3
 - **Files:** `falcon-stream/src/ingest.rs`, `falcon-stream/src/recorder.rs`, `falcon-stream/src/muxer.rs`, `falcon-cv/src/pcm.rs`
 - **Change:** SETUP and demux the RTSP audio stream (AAC per RFC 3640, Opus, PCM), emit audio `MediaFrame`s, and carry a second track in the fMP4 init segment — passthrough, no audio transcoding. Video keyframe boundaries remain authoritative for segment cutting; audio rides alongside. Add the PCM decode path (decode, mono downmix, resample) that classification will consume, flagging any new dependency against tenet T2 in the same PR.
 - **Depends on:** S60

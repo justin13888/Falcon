@@ -366,6 +366,9 @@ parameters the cadence is one keyframe per target segment duration
   by S64 — `LumaDeltaGate` consumes all three):
   - The whole `[audio]` section — `enabled`, `model_path`, `model_sha256`,
     `confidence_threshold`, `event_debounce`, `trigger_recording`,
-    `trigger_classes`, `trigger_cooldown`. No `AudioConfig` struct exists,
-    no RTSP audio stream is SETUP, and no classifier consumes any of them
-    ([cv/audio](cv/audio.md), [stream/ingest](stream/ingest.md) V5).
+    `trigger_classes`, `trigger_cooldown`. No `AudioConfig` struct exists
+    and no classifier consumes any of them. The demux mechanism itself
+    shipped with S67 — `RetinaCameraIngest::with_audio` gates it, off by
+    default — but the composition root does not yet wire `audio.enabled`
+    to it ([cv/audio](cv/audio.md),
+    [stream/ingest](stream/ingest.md) "Audio demux").

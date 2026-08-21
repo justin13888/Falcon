@@ -21,7 +21,10 @@ use tracing::{debug, instrument, warn};
 use url::Url;
 
 use crate::error::StreamError;
-use crate::frame::{FrameKind, MediaFrame, ParameterSets, StreamParameters, VideoCodec};
+use crate::frame::{
+    AudioCodec, AudioParameters, FrameKind, MediaFrame, ParameterSets, PcmLaw, StreamParameters,
+    VideoCodec,
+};
 
 pub(crate) mod h265;
 
@@ -125,6 +128,7 @@ impl CameraIngest for SyntheticCameraIngest {
             // intervals to 0 and a zero interval would still divide to `inf`.
             framerate: (self.frame_interval > Duration::ZERO)
                 .then(|| 1.0 / self.frame_interval.as_secs_f32()),
+            audio: None,
         };
 
         let (tx, rx) = mpsc::channel::<Result<MediaFrame, StreamError>>(64);
@@ -199,6 +203,14 @@ pub struct RetinaCameraIngest {
     transport: RtspTransport,
     /// Timeouts + invalid-frame budget ([configuration] `[ingest]`).
     ingest_cfg: IngestConfig,
+    /// Whether to SETUP a supported SDP audio stream alongside video
+    /// (stream/ingest.md "Audio demux"). **Off by default**: audio capture is
+    /// legally restricted in many jurisdictions (cv/audio.md D7), so the
+    /// composition root opts in explicitly via [`with_audio`] when
+    /// `audio.enabled` is set.
+    ///
+    /// [`with_audio`]: Self::with_audio
+    audio_enabled: bool,
 }
 
 impl RetinaCameraIngest {
@@ -214,7 +226,18 @@ impl RetinaCameraIngest {
             inline_password: None,
             transport: config.transport,
             ingest_cfg: IngestConfig::default(),
+            audio_enabled: false,
         }
+    }
+
+    /// Opt in to demuxing the camera's audio stream (AAC per RFC 3640 or
+    /// G.711 PCM) alongside video. A camera without a supported audio stream
+    /// is unaffected; audio setup failure is never fatal to video
+    /// (stream/ingest.md "Audio demux").
+    #[must_use]
+    pub fn with_audio(mut self, enabled: bool) -> Self {
+        self.audio_enabled = enabled;
+        self
     }
 
     /// Override the global `[ingest]` tuning (timeouts, invalid-frame
@@ -300,8 +323,8 @@ impl CameraIngest for RetinaCameraIngest {
 
         // Select the first video stream in a supported codec. H.264 (RFC
         // 6184) and H.265 (RFC 7798) are equally preferred — the first video
-        // stream in SDP order wins, codec-symmetric by construction. Audio is
-        // out of scope (V5).
+        // stream in SDP order wins, codec-symmetric by construction. A
+        // supported audio stream is SETUP alongside it below.
         let (video_i, codec) = session
             .streams()
             .iter()
@@ -322,10 +345,48 @@ impl CameraIngest for RetinaCameraIngest {
         .map_err(|_| timeout_error(self.camera_id, "setup", connect_timeout))?
         .map_err(|e| map_stream_error(&e))?;
 
+        // Audio: when opted in and the SDP offers a supported audio stream
+        // (AAC per RFC 3640, G.711 PCM), SETUP it alongside video on the same
+        // session. Failure is never fatal to video: an unsupported or
+        // malformed audio stream is dropped here with a warn naming the
+        // codec, and the session continues video-only (stream/ingest.md
+        // "Audio demux").
+        let mut audio: Option<(usize, AudioParameters)> = if self.audio_enabled {
+            select_audio_stream(self.camera_id, session.streams())
+        } else {
+            None
+        };
+        if let Some((audio_i, ref audio_params)) = audio {
+            let setup = tokio::time::timeout(
+                connect_timeout,
+                session.setup(
+                    audio_i,
+                    SetupOptions::default().transport(self.retina_transport()),
+                ),
+            )
+            .await;
+            match setup {
+                Ok(Ok(())) => {
+                    debug!(codec = ?audio_params.codec, "audio stream set up");
+                }
+                Ok(Err(e)) => {
+                    warn!(camera_id = %self.camera_id, error = %e,
+                        codec = ?audio_params.codec,
+                        "audio SETUP failed; continuing video-only");
+                    audio = None;
+                }
+                Err(_) => {
+                    warn!(camera_id = %self.camera_id, codec = ?audio_params.codec,
+                        "audio SETUP timed out; continuing video-only");
+                    audio = None;
+                }
+            }
+        }
+
         // Parameters come from the SDP (sprop-parameter-sets), available after
         // DESCRIBE. If a camera only sends them in-band they are filled from the
         // first keyframe by later stages; here we surface what the session knows.
-        let params = match session.streams()[video_i].parameters() {
+        let mut params = match session.streams()[video_i].parameters() {
             Some(ParametersRef::Video(vp)) => stream_parameters_from_video(codec, vp),
             _ => {
                 warn!("RTSP session exposed no video parameters at setup");
@@ -335,6 +396,9 @@ impl CameraIngest for RetinaCameraIngest {
                 }
             }
         };
+        let audio_stream: Option<(usize, AudioCodec)> =
+            audio.as_ref().map(|(i, ap)| (*i, ap.codec));
+        params.audio = audio.map(|(_, ap)| ap);
 
         let playing = tokio::time::timeout(connect_timeout, session.play(PlayOptions::default()))
             .await
@@ -347,7 +411,12 @@ impl CameraIngest for RetinaCameraIngest {
         let max_invalid = self.ingest_cfg.max_consecutive_invalid_frames;
         let frames = async_stream::stream! {
             futures::pin_mut!(demuxed);
-            // pts/dts are normalized to the first frame's timestamp.
+            // pts/dts are normalized to the first frame's timestamp. The
+            // origin is shared between the video and audio streams (retina
+            // aligns their elapsed clocks via the PLAY response's RTP-Info
+            // rtptime under its default timestamp policy), so an audio
+            // frame's pts shares the video stream's origin
+            // (stream/recording.md A5).
             let mut first_secs: Option<f64> = None;
             let mut invalid_gate = InvalidFrameGate::new(max_invalid);
             loop {
@@ -419,7 +488,34 @@ impl CameraIngest for RetinaCameraIngest {
                             received_at: Utc::now(),
                         });
                     }
-                    // Audio and other codecs are ignored (V5).
+                    Ok(CodecItem::AudioFrame(af))
+                        if audio_stream.is_some_and(|(i, _)| af.stream_id() == i) =>
+                    {
+                        let Some((_, audio_codec)) = audio_stream else {
+                            continue;
+                        };
+                        let secs = af.timestamp().elapsed_secs();
+                        let rel = match first_secs {
+                            Some(f) => (secs - f).max(0.0),
+                            None => {
+                                first_secs = Some(secs);
+                                0.0
+                            }
+                        };
+                        let pts = Duration::from_secs_f64(rel);
+                        yield Ok(MediaFrame {
+                            payload: Bytes::copy_from_slice(af.data()),
+                            kind: FrameKind::Audio(audio_codec),
+                            pts,
+                            dts: pts,
+                            // Keyframes have no meaning for audio; the
+                            // recorder's cut policy never keys on an audio
+                            // frame (stream/ingest.md "Audio demux").
+                            is_keyframe: false,
+                            received_at: Utc::now(),
+                        });
+                    }
+                    // Frames from streams that were not SETUP are ignored.
                     Ok(_) => continue,
                     Err(e) => {
                         yield Err(map_stream_error(&e));
@@ -444,6 +540,120 @@ fn supported_video_codec(media: &str, encoding_name: &str) -> Option<VideoCodec>
     match encoding_name {
         "h264" => Some(VideoCodec::H264),
         "h265" => Some(VideoCodec::H265),
+        _ => None,
+    }
+}
+
+/// Select the first supported SDP audio stream (stream/ingest.md "Audio
+/// demux"): AAC per RFC 3640 (`mpeg4-generic`, AAC-hbr — the only mode
+/// retina's depacketizer accepts) or G.711 PCM (RFC 3551 `pcmu`/`pcma`).
+/// Returns the stream index plus the session-lifetime [`AudioParameters`]
+/// the muxer needs for the audio sample entry. Unsupported or malformed
+/// audio streams are skipped with a warn naming the codec — never fatal to
+/// video. Opus (RFC 7587) is recognized but skipped: the pinned retina 0.4
+/// series ships no Opus depacketizer, and SETting UP a stream retina cannot
+/// depacketize would fail the whole session at `demuxed()`.
+fn select_audio_stream(
+    camera_id: CameraId,
+    streams: &[retina::client::Stream],
+) -> Option<(usize, AudioParameters)> {
+    for (i, s) in streams.iter().enumerate() {
+        if s.media() != "audio" {
+            continue;
+        }
+        match s.encoding_name() {
+            "mpeg4-generic" => {
+                // The depacketizer only builds for AAC-hbr with the standard
+                // sizeLength=13/indexLength=3/indexDeltaLength=3 fmtp; any
+                // other mode leaves the stream without parameters and it is
+                // ignored (stream/ingest.md "Audio demux": AAC).
+                let Some(ParametersRef::Audio(ap)) = s.parameters() else {
+                    warn!(camera_id = %camera_id,
+                        "AAC audio stream has unsupported fmtp (non-hbr mode?); \
+                         ignoring audio, continuing video-only");
+                    continue;
+                };
+                let asc = Bytes::copy_from_slice(ap.extra_data());
+                let channels = parse_asc_channels(&asc)
+                    .or_else(|| s.channels().map(std::num::NonZeroU16::get))
+                    .unwrap_or(1);
+                return Some((
+                    i,
+                    AudioParameters {
+                        codec: AudioCodec::Aac,
+                        sample_rate: ap.clock_rate(),
+                        channels,
+                        audio_specific_config: asc,
+                        frame_length: ap.frame_length().map(std::num::NonZeroU32::get),
+                        law: None,
+                    },
+                ));
+            }
+            law @ ("pcmu" | "pcma") => {
+                let law = if law == "pcmu" {
+                    PcmLaw::Ulaw
+                } else {
+                    PcmLaw::Alaw
+                };
+                return Some((
+                    i,
+                    AudioParameters {
+                        codec: AudioCodec::Pcm,
+                        // G.711 is 8000 Hz mono (RFC 3551 §4.5.14).
+                        sample_rate: s.clock_rate_hz(),
+                        channels: 1,
+                        audio_specific_config: Bytes::new(),
+                        frame_length: None,
+                        law: Some(law),
+                    },
+                ));
+            }
+            "opus" => {
+                warn!(camera_id = %camera_id,
+                    "camera offers an Opus audio stream, which the pinned \
+                     retina 0.4 series cannot depacketize (no RFC 7587 \
+                     support); ignoring audio, continuing video-only");
+            }
+            other => {
+                warn!(camera_id = %camera_id, codec = other,
+                    "unsupported audio codec; ignoring audio, continuing video-only");
+            }
+        }
+    }
+    None
+}
+
+/// Read the channel count from an AudioSpecificConfig (ISO/IEC 14496-3
+/// §1.6.2.1): 5-bit audioObjectType (with the 6-bit extension escape), 4-bit
+/// samplingFrequencyIndex (with the 24-bit escape), then the 4-bit
+/// channelConfiguration. Returns `None` on truncation or a
+/// program-config-element (channelConfiguration 0) — callers fall back to
+/// the SDP rtpmap channel count.
+fn parse_asc_channels(asc: &[u8]) -> Option<u16> {
+    let mut pos = 0usize; // bit cursor
+    let mut read = |n: u32| -> Option<u32> {
+        let mut v = 0u32;
+        for _ in 0..n {
+            let byte = asc.get(pos / 8)?;
+            v = (v << 1) | u32::from((byte >> (7 - (pos % 8))) & 1);
+            pos += 1;
+        }
+        Some(v)
+    };
+    let mut object_type = read(5)?;
+    if object_type == 31 {
+        object_type = 32 + read(6)?;
+    }
+    let _ = object_type;
+    let freq_index = read(4)?;
+    if freq_index == 15 {
+        read(24)?; // explicit samplingFrequency
+    }
+    let channel_config = read(4)?;
+    match channel_config {
+        1..=6 => Some(channel_config as u16),
+        7 => Some(8),
+        // 0 (program_config_element) and reserved values: unknown here.
         _ => None,
     }
 }
@@ -479,6 +689,7 @@ fn stream_parameters_from_video(codec: VideoCodec, vp: &VideoParameters) -> Stre
         width: Some(width),
         height: Some(height),
         framerate,
+        audio: None,
     }
 }
 

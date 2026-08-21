@@ -20,26 +20,30 @@ H.264/H.265 access unit in **Annex-B form**, every NAL prefixed by the
 
 | Field | Type | Meaning |
 |---|---|---|
-| `payload` | `Bytes` | Annex-B access unit |
+| `payload` | `Bytes` | Annex-B access unit (video) or one coded audio frame |
 | `kind` | `FrameKind` | `Video(VideoCodec)` or `Audio(AudioCodec)` |
 | `pts` | `Duration` | presentation timestamp relative to stream start |
 | `dts` | `Duration` | decode timestamp; equal to `pts` without B-frames |
 | `is_keyframe` | `bool` | video keyframe: IDR for H.264, IRAP for H.265 |
 | `received_at` | `DateTime<Utc>` | wall-clock receive time, set by the ingest source |
 
-Codec enums (`frame.rs:27-57`): `VideoCodec::{H264, H265}` (with
-`as_str()` → `"h264"` / `"h265"`, `frame.rs:41-49`) and
-`AudioCodec::{Aac, Opus, Pcm}`. All serde-serialize in `snake_case`.
+Codec enums (`frame.rs`): `VideoCodec::{H264, H265}` (with
+`as_str()` → `"h264"` / `"h265"`) and `AudioCodec::{Aac, Opus, Pcm}` with
+`PcmLaw::{Ulaw, Alaw}`. All serde-serialize in `snake_case`.
 
 ### `StreamParameters`
 
-Session metadata captured at setup time (`frame.rs:61-76`): optional
+Session metadata captured at setup time (`frame.rs`): optional
 `video_codec`, `sps` / `pps` / `vps` NAL lists (each NAL Annex-B framed,
-VPS is H.265-only), optional `width` / `height`, and an optional
+VPS is H.265-only), optional `width` / `height`, an optional
 `framerate` that is **informational only** — segments are cut on keyframe
 boundaries, never by frame count; the framerate feeds GraphQL
-`Camera.info` (`frame.rs:73-75`). The muxer needs the SPS/PPS(/VPS) to
-build the fMP4 init segment — see [recording.md](recording.md).
+`Camera.info` — and an optional `audio: Option<AudioParameters>` (codec,
+sample rate, channel count, the AAC AudioSpecificConfig verbatim, the AAC
+frame length, the G.711 law) describing the session's audio stream when one
+was SETUP; `None` for the majority audio-less camera. The muxer needs the
+SPS/PPS(/VPS) to build the fMP4 init segment and `audio` to build the
+audio sample entry — see [recording.md](recording.md).
 
 ### `CameraIngest` and `FrameStream`
 
@@ -90,9 +94,10 @@ feature, so H.265 needs no extra dependency or feature wiring.
   equally preferred, and the first video stream in SDP order wins. RTP
   transport is TCP (interleaved) or UDP per `cameras.*.transport`
   (`RtspTransport::{Tcp, Udp}`, default `Tcp` —
-  `falcon-core/src/config.rs:437-443`). If the SDP also offers an audio
-  stream in a supported format, it is SETUP alongside the video stream on
-  the same session (see "Audio demux" below).
+  `falcon-core/src/config.rs:437-443`). If audio demux is opted in
+  (`with_audio(true)`) and the SDP also offers an audio stream in a
+  supported format, it is SETUP alongside the video stream on the same
+  session (see "Audio demux" below).
 - **Parameter extraction.** Both codecs go through the decoder-
   configuration record retina builds from the SDP fmtp parameters and
   exposes as the video parameters' `extra_data`. For H.264, SPS/PPS NALs
@@ -163,36 +168,61 @@ an H.265 stream into H.264 for compatibility; see
 
 ### Audio demux
 
-Audio is a first-class planned capability. `FrameKind::Audio(AudioCodec)`
-and the `AudioCodec` enum already exist in the frame contract
-(`frame.rs:27-57`) but no ingest populates them today. Audio frames flow
-through the **same `MediaFrame` contract** as video — one `MediaFrame` per
-coded audio frame, same `pts`/`dts`/`received_at` fields, on the same
-`FrameStream` — so consumers select on `kind` rather than on a second
-channel. `is_keyframe` is always `false` for audio: it has no meaning, and
-the recorder's cut policy must never key on an audio frame
-([recording.md](recording.md)).
+Audio demux is implemented in `RetinaCameraIngest` behind an explicit
+opt-in: `with_audio(true)` (S67). The knob exists because audio capture is
+legally restricted in many jurisdictions in ways video is not
+([../cv/audio.md](../cv/audio.md) D7); the composition root wires it from
+`audio.enabled` ([../configuration.md](../configuration.md) `[audio]`) —
+until that wiring lands (S68), production sessions stay video-only.
+Audio frames flow through the **same `MediaFrame` contract** as video —
+one `MediaFrame` per coded audio frame, same `pts`/`dts`/`received_at`
+fields, on the same `FrameStream` — so consumers select on `kind` rather
+than on a second channel. `is_keyframe` is always `false` for audio: it
+has no meaning, and the recorder's cut policy must never key on an audio
+frame ([recording.md](recording.md)).
 
 | Codec | RTP payload format | Payload carried in `MediaFrame.payload` |
 |---|---|---|
 | `AudioCodec::Aac` | RFC 3640 (`mpeg4-generic`, AAC-hbr mode) | one raw AAC access unit, AU-header section stripped, **no ADTS header** |
-| `AudioCodec::Opus` | RFC 7587 | one Opus packet as it appeared on the wire |
-| `AudioCodec::Pcm` | RFC 3551 payload types 0 (G.711 µ-law) and 8 (A-law) | one packet of 8-bit companded samples |
+| `AudioCodec::Pcm` | RFC 3551 payload types 0 (G.711 µ-law, SDP `PCMU`) and 8 (A-law, `PCMA`) | one packet of 8-bit companded samples |
+| `AudioCodec::Opus` | RFC 7587 — **recognized but not SETUP** (see below) | one Opus packet as it appeared on the wire (muxer contract only) |
+
+`select_audio_stream` picks the first SDP audio stream in a supported
+format; the demux loop turns each retina `AudioFrame` into a
+`FrameKind::Audio` `MediaFrame`, normalized against the **same pts origin
+as video** — retina aligns the two streams' elapsed clocks from the PLAY
+response's RTP-Info `rtptime` under its default timestamp policy, so
+"which segment does this audio frame belong to" is a plain PTS comparison
+([recording.md](recording.md) A5).
 
 - **AAC.** The fmtp `config` parameter carries the AudioSpecificConfig,
-  from which sample rate, channel count, and object type are read; it is
-  what the muxer needs for the `esds`/`mp4a` sample entry. RFC 3640
-  interleaving is not supported — `sizeLength=13;indexLength=3;indexDeltaLength=3`
-  (the AAC-hbr profile every Profile S camera emits) is the only accepted
-  mode; anything else means the audio stream is ignored and the video
-  stream proceeds normally.
-- **Opus.** Sample rate is always 48000 Hz per RFC 7587; channel count
-  from the fmtp `stereo` parameter.
-- **PCM.** G.711 at 8000 Hz, mono. Carried unmodified.
+  from which retina reads the sample rate and frame length and Falcon
+  additionally parses the channel count (`parse_asc_channels`, falling
+  back to the SDP rtpmap channels); the ASC bytes are carried verbatim in
+  `AudioParameters.audio_specific_config` for the muxer's `esds`/`mp4a`
+  sample entry. RFC 3640 interleaving is not supported —
+  `sizeLength=13;indexLength=3;indexDeltaLength=3`
+  (the AAC-hbr profile every Profile S camera emits) is the only mode
+  retina's depacketizer accepts; anything else means the audio stream is
+  ignored with a warn and the video stream proceeds normally.
+- **PCM.** G.711 at 8000 Hz, mono, carried unmodified;
+  `AudioParameters.law` records µ-law vs A-law for the `ulaw`/`alaw`
+  sample entry.
+- **Opus is a pinned gap, not a supported codec.** The pinned `retina`
+  0.4 series (D2) ships **no RFC 7587 Opus depacketizer**, and SETting UP
+  a stream retina cannot depacketize would fail the *whole session* at
+  `demuxed()` — killing video for the sake of audio. An SDP offering Opus
+  audio is therefore skipped at SETUP with a warn naming the codec, and
+  the session continues video-only. `AudioCodec::Opus` and the muxer's
+  `Opus`/`dOps` sample entry are implemented and tested (the fMP4 side is
+  ready), so Opus ingest becomes a depacketizer-only change when retina
+  grows one; hand-demuxing raw RTP alongside retina's demuxed session is
+  rejected (it would mean abandoning `demuxed()` and re-implementing the
+  video path's reassembly).
 - **Failure is never fatal to video.** An unsupported or malformed audio
-  stream is dropped at SETUP time with a single `warn!` naming the codec;
-  the session continues video-only. A camera with no audio is the normal
-  case, not an error.
+  stream is dropped at SETUP time with a single `warn!` naming the codec,
+  and an audio SETUP error or timeout likewise degrades to video-only; a
+  camera with no audio is the normal case, not an error.
 - **Timeouts.** Each RTSP setup phase (DESCRIBE, SETUP, PLAY) runs under
   its own `ingest.connect_timeout` budget, and the demux loop bounds the
   silence between frames with `ingest.read_timeout`
@@ -234,9 +264,6 @@ the recorder's cut policy must never key on an audio frame
   `StreamError::Rtsp`; clean teardown by the camera ends the stream
   (`None`). The supervisor treats all of these as "reconnect with
   backoff" — the split is diagnostic only.
-
-Audio demux is described above as part of the target design; it is not
-implemented in `RetinaCameraIngest` today (V5).
 
 ### `SyntheticCameraIngest` — dev/test tooling
 
@@ -364,7 +391,8 @@ All of `falcon-stream` shares one error enum
 - **A6** — Audio, when present, is one stream per camera in one of AAC,
   Opus, or G.711 PCM, and is optional: every downstream component must
   behave correctly for a camera that never yields an audio frame, because
-  that is the majority case.
+  that is the majority case (and, with Opus, the pinned-retina case — see
+  "Audio demux").
 - **A7** — A camera's audio codec and parameters are fixed for the
   lifetime of one `start`. Mid-stream audio reconfiguration is not
   detected and not rolled over; only *video* parameter changes trigger the
@@ -372,7 +400,4 @@ All of `falcon-stream` shares one error enum
 
 ## Current deviations
 
-- **V5** — Audio demux is not implemented. No ingest emits a
-  `FrameKind::Audio` frame; SDP audio streams are not SETUP.
-  `AudioCodec::{Aac, Opus, Pcm}` exists and is unconstructed outside
-  tests.
+None.

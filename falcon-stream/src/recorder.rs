@@ -197,6 +197,14 @@ impl Recorder {
                         return Err(err);
                     }
                     Some(Ok(frame)) => {
+                        // Audio frames ride alongside video into the same
+                        // segments: they are never gated, never counted as
+                        // recorded video frames, and never consulted for a
+                        // cut (stream/recording.md "Audio track").
+                        if matches!(frame.kind, FrameKind::Audio(_)) {
+                            buffer.push_audio(frame);
+                            continue;
+                        }
                         if !is_video(&frame) { continue; }
                         // Mid-stream codec-configuration change (new in-band
                         // parameter sets — SPS/PPS, plus VPS on H.265 — that
@@ -396,6 +404,11 @@ fn is_video(frame: &MediaFrame) -> bool {
 struct SegmentBuffer<'a> {
     cfg: &'a RecorderConfig,
     frames: Vec<MediaFrame>,
+    /// Parallel audio buffer (stream/recording.md "Audio track"): audio
+    /// frames accumulate here and, at a cut, whichever fall inside the
+    /// emitted segment's PTS span ride out with it. Audio never influences
+    /// the cut decision.
+    audio: Vec<MediaFrame>,
     started_at: Option<DateTime<Utc>>,
     started_on_keyframe: bool,
     first_pts: Option<Duration>,
@@ -413,10 +426,36 @@ impl<'a> SegmentBuffer<'a> {
         Self {
             cfg,
             frames: Vec::with_capacity(120),
+            audio: Vec::new(),
             started_at: None,
             started_on_keyframe: false,
             first_pts: None,
         }
+    }
+
+    /// Buffer an audio frame alongside the open video segment. Audio is
+    /// carried by video segments; while no segment is open (motion-gated
+    /// idle, or before the first video frame of a recording) the frame is
+    /// dropped — there is nowhere durable for it, and buffering it would
+    /// grow without bound on a gated camera (stream/recording.md "Audio
+    /// track").
+    fn push_audio(&mut self, frame: MediaFrame) {
+        if self.frames.is_empty() {
+            return;
+        }
+        self.audio.push(frame);
+    }
+
+    /// Split the audio buffer at the cut boundary: frames with `pts <
+    /// boundary` belong to the emitted segment, the rest to the next one. An
+    /// audio frame straddling the boundary belongs to the segment containing
+    /// its `pts` (stream/recording.md "Audio track").
+    fn take_audio_before(&mut self, boundary: Duration) -> Vec<MediaFrame> {
+        let (out, keep) = std::mem::take(&mut self.audio)
+            .into_iter()
+            .partition(|a| a.pts < boundary);
+        self.audio = keep;
+        out
     }
 
     fn push(&mut self, frame: MediaFrame) -> Option<SegmentCut> {
@@ -441,6 +480,9 @@ impl<'a> SegmentBuffer<'a> {
             let started_at = self.started_at.unwrap_or_else(Utc::now);
             let starts_on_keyframe = self.started_on_keyframe;
             let duration = elapsed;
+            // Audio inside the emitted span rides out with the segment
+            // (stream/recording.md "Audio track").
+            let audio_out = self.take_audio_before(frame.pts);
             // Re-seed buffer with current keyframe so the next segment begins on it.
             self.started_at = Some(frame.received_at);
             self.started_on_keyframe = true;
@@ -448,6 +490,7 @@ impl<'a> SegmentBuffer<'a> {
             self.frames.push(frame);
             return Some(SegmentCut {
                 frames: {
+                    frames_out.extend(audio_out);
                     frames_out.shrink_to_fit();
                     frames_out
                 },
@@ -463,10 +506,12 @@ impl<'a> SegmentBuffer<'a> {
                 "cutting segment without keyframe after {:.1}s",
                 elapsed.as_secs_f32()
             );
-            let frames_out = std::mem::take(&mut self.frames);
+            let mut frames_out = std::mem::take(&mut self.frames);
             let started_at = self.started_at.take().unwrap_or_else(Utc::now);
             let starts_on_keyframe = self.started_on_keyframe;
             let duration = elapsed;
+            let audio_out = self.take_audio_before(frame.pts);
+            frames_out.extend(audio_out);
             self.started_on_keyframe = frame.is_keyframe;
             self.started_at = Some(frame.received_at);
             self.first_pts = Some(frame.pts);
@@ -485,9 +530,10 @@ impl<'a> SegmentBuffer<'a> {
 
     fn drain(&mut self) -> Option<SegmentCut> {
         if self.frames.is_empty() {
+            self.audio.clear();
             return None;
         }
-        let frames = std::mem::take(&mut self.frames);
+        let mut frames = std::mem::take(&mut self.frames);
         let started_at = self.started_at.take().unwrap_or_else(Utc::now);
         let starts_on_keyframe = self.started_on_keyframe;
         let last_pts = frames.last().map(|f| f.pts).unwrap_or_default();
@@ -496,6 +542,8 @@ impl<'a> SegmentBuffer<'a> {
             .take()
             .map(|first| last_pts.saturating_sub(first))
             .unwrap_or_default();
+        // The final segment takes whatever audio is still buffered.
+        frames.append(&mut self.audio);
         Some(SegmentCut {
             frames,
             duration,
@@ -803,6 +851,116 @@ mod tests {
             assert!(!segs.is_empty(), "recording {rid} must have segments");
         }
         assert!(all.iter().any(|r| r.id == last_rid));
+    }
+
+    /// S67: audio frames on the stream ride into the muxed segments as a
+    /// second traf, never influence cuts, and the recording completes
+    /// normally. Audio arriving while no segment is open is dropped, not
+    /// leaked into the next recording.
+    #[tokio::test]
+    async fn audio_frames_ride_into_segments() {
+        use crate::frame::{AudioCodec, AudioParameters, PcmLaw};
+        use crate::muxer::Mp4SegmentMuxer;
+
+        fn video(payload: &[u8], is_keyframe: bool, pts_ms: u64) -> MediaFrame {
+            MediaFrame {
+                payload: Bytes::copy_from_slice(payload),
+                kind: FrameKind::Video(VideoCodec::H264),
+                pts: Duration::from_millis(pts_ms),
+                dts: Duration::from_millis(pts_ms),
+                is_keyframe,
+                received_at: Utc::now(),
+            }
+        }
+        fn audio(byte: u8, pts_ms: u64) -> MediaFrame {
+            MediaFrame {
+                payload: Bytes::copy_from_slice(&[byte, byte]),
+                kind: FrameKind::Audio(AudioCodec::Pcm),
+                pts: Duration::from_millis(pts_ms),
+                dts: Duration::from_millis(pts_ms),
+                is_keyframe: false,
+                received_at: Utc::now(),
+            }
+        }
+
+        let camera_id = CameraId::new();
+        let (pool, storage) = setup(camera_id).await;
+        let idr: &[u8] = &[0, 0, 0, 1, 0x65, 0x88];
+        let inter: &[u8] = &[0, 0, 0, 1, 0x41, 0x9a];
+
+        // Audio at t=0 arrives BEFORE any video: dropped (no open segment).
+        // Keyframes at 0/100/200 ms with a 80 ms target cut at each keyframe.
+        let frames = vec![
+            audio(0x01, 0),
+            video(idr, true, 0),
+            audio(0x02, 20),
+            video(inter, false, 50),
+            audio(0x03, 90),
+            video(idr, true, 100),
+            audio(0x04, 120),
+            video(inter, false, 150),
+            video(idr, true, 200),
+        ];
+        let stream: FrameStream = Box::pin(futures::stream::iter(frames.into_iter().map(Ok)));
+
+        let params = StreamParameters {
+            video_codec: Some(VideoCodec::H264),
+            sps: vec![Bytes::from_static(&[
+                0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xc0, 0x1f,
+            ])],
+            pps: vec![Bytes::from_static(&[
+                0x00, 0x00, 0x00, 0x01, 0x68, 0xce, 0x3c, 0x80,
+            ])],
+            audio: Some(AudioParameters {
+                codec: AudioCodec::Pcm,
+                sample_rate: 8_000,
+                channels: 1,
+                audio_specific_config: Bytes::new(),
+                frame_length: None,
+                law: Some(PcmLaw::Ulaw),
+            }),
+            ..StreamParameters::default()
+        };
+        let cfg = RecorderConfig {
+            target_segment_duration: Duration::from_millis(80),
+            max_segment_duration: Duration::from_millis(500),
+            ..RecorderConfig::defaults_for_camera(camera_id)
+        };
+        let segments: Arc<dyn SegmentRepo> = Arc::new(SqlxSegmentRepo::new(pool.clone()));
+        let recordings: Arc<dyn RecordingRepo> = Arc::new(SqlxRecordingRepo::new(pool.clone()));
+        let recorder = Recorder::new(
+            cfg,
+            storage.clone(),
+            Arc::new(Mp4SegmentMuxer::new()),
+            Arc::new(AlwaysRecord),
+            segments.clone(),
+            recordings,
+            Arc::new(BroadcastEventBus::new(32)),
+        );
+        let rid = recorder
+            .run(params, stream, CancellationToken::new())
+            .await
+            .unwrap();
+
+        let segs = segments.list_for_recording(rid, u32::MAX, 0).await.unwrap();
+        assert!(segs.len() >= 2, "expected at least two segments");
+        let count_traf = |bytes: &[u8]| bytes.windows(4).filter(|w| w == b"traf").count();
+        let mut audio_trafs = 0usize;
+        for s in &segs {
+            let got = storage
+                .get(&StorageKey::new(s.storage_key.clone()).unwrap())
+                .await
+                .unwrap();
+            let trafs = count_traf(&got);
+            assert!((1..=2).contains(&trafs), "1 or 2 trafs, got {trafs}");
+            if trafs == 2 {
+                audio_trafs += 1;
+            }
+        }
+        assert!(
+            audio_trafs >= 2,
+            "audio frames must ride into the segments they belong to"
+        );
     }
 
     /// An error escaping the frame loop (here: the motion gate, recording.md

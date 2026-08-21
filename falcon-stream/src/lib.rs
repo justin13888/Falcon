@@ -21,7 +21,10 @@ mod supervisor;
 mod test_helpers;
 
 pub use error::StreamError;
-pub use frame::{AudioCodec, FrameKind, MediaFrame, ParameterSets, StreamParameters, VideoCodec};
+pub use frame::{
+    AudioCodec, AudioParameters, FrameKind, MediaFrame, ParameterSets, PcmLaw, StreamParameters,
+    VideoCodec,
+};
 pub use hls::{HlsAssembler, HlsRegistry, WindowEntry};
 pub use ingest::{CameraIngest, FrameStream, RetinaCameraIngest, SyntheticCameraIngest};
 pub use keyframe::{KeyframeBroadcaster, KeyframeNotice, KeyframeStream};

@@ -75,46 +75,56 @@ otherwise be split. `classify` scores every window in the buffer and returns
 one `SoundEvent` per (class, window) pair that clears the threshold; the
 scheduler-side debounce below collapses the resulting bursts.
 
-### PCM extraction (`pcm.rs`)
+### PCM extraction (`pcm.rs`) — implemented (S67)
 
 Ingest delivers **encoded** audio access units over RTSP alongside video —
-AAC-LC in practice, Opus on some newer cameras
+AAC-LC in practice, G.711 on older cameras
 ([stream/ingest.md](../stream/ingest.md)). Getting to PCM is therefore a
 **decode**, and it is the second decoder in the process after the keyframe
 decoder ([pipeline.md](pipeline.md)).
 
-Pipeline, in order:
+Pipeline, in order (each stage is a `pcm.rs` type or function; the
+per-camera wiring that chains them arrives with the classifier):
 
-1. **Decode** AAC-LC / Opus access units to interleaved PCM.
-2. **Downmix** to mono by unweighted channel average (`sum / channels`). Camera
-   audio is near-universally mono already; stereo cameras are typically a
-   single capsule duplicated, so an average is correct and cheap.
-3. **Resample** to 16 kHz. Cameras commonly deliver 8 kHz, 16 kHz, or 48 kHz;
-   only 16 kHz passes through untouched. Resampling uses a windowed-sinc
-   (`rubato`, pure Rust) — nearest-sample decimation aliases badly and alarms
-   are narrowband tones, exactly the signal aliasing destroys.
-4. **Normalize** integer samples to `f32` in `[-1.0, 1.0]` by dividing by the
-   format's full scale. No AGC, no dynamic range compression: YAMNet was
-   trained on unprocessed AudioSet audio, and gain-riding would flatten the
-   loudness cue that distinguishes an impulsive `sharp_sound` from ambient
-   noise.
-5. **Accumulate** into the 4.8 s analysis buffer; a full buffer triggers one
-   `classify` call. A camera whose audio stalls mid-buffer never classifies a
-   partial buffer — it simply produces no events until audio resumes.
+1. **Decode** to interleaved PCM: `AacPcmDecoder` (AAC-LC via `symphonia`,
+   configured from the AudioSpecificConfig ingest captured) and
+   `decode_g711` (µ-law/A-law companding expansion — a fixed formula,
+   no dependency). Decode failures map to `CvError::NalDecode` (Errors,
+   below).
+2. **Downmix** to mono by unweighted channel average (`downmix_mono`,
+   `sum / channels`). Camera audio is near-universally mono already;
+   stereo cameras are typically a single capsule duplicated, so an average
+   is correct and cheap.
+3. **Resample** to 16 kHz (`MonoResampler`). Cameras commonly deliver
+   8 kHz, 16 kHz, or 48 kHz; only 16 kHz passes through untouched.
+   Resampling uses a windowed-sinc (`rubato`, pure Rust, default sinc
+   parameters, fixed-input 1024-frame chunks) — nearest-sample decimation
+   aliases badly and alarms are narrowband tones, exactly the signal
+   aliasing destroys.
+4. **Normalize** to `f32` in `[-1.0, 1.0]`. Fused into step 1: symphonia's
+   `f32` output and the G.711 expansion are already full-scale-normalized.
+   No AGC, no dynamic range compression: YAMNet was trained on unprocessed
+   AudioSet audio, and gain-riding would flatten the loudness cue that
+   distinguishes an impulsive `sharp_sound` from ambient noise.
+5. **Accumulate** into the 4.8 s analysis buffer (`AnalysisAccumulator`);
+   a full buffer triggers one `classify` call. A camera whose audio stalls
+   mid-buffer never classifies a partial buffer — it simply produces no
+   events until audio resumes.
 
-**Dependency-minimalism tension (T2), stated plainly.** The decode in step 1
-needs a codec implementation Falcon does not have. `symphonia` decodes AAC-LC
-in pure Rust with no C linkage and is the intended choice — it keeps
-`unsafe_code = "forbid"` intact and adds no build-system surface, so it is a
-clean T2 case (a genuinely hard domain, per T3/D1). **Opus is the gap:**
-`symphonia`'s Opus support is not production-grade, and the mature options are
-FFI (`audiopus` / `libopus`). This is the same class of tension as
-[pipeline.md](pipeline.md) D7 and gets the same treatment: ship AAC-LC via
-`symphonia` first; if Opus support is needed, argue the FFI dependency on its
-own merits and amend T2 in [philosophy.md](../philosophy.md) in the same PR.
-A camera whose audio codec is unsupported logs one WARN at stream start and has
-audio analysis disabled for that camera — it never fails the camera, and it
-never touches recording (D3).
+**Dependency-minimalism tension (T2), resolved for AAC, open for Opus.**
+`symphonia` (AAC-LC decode) and `rubato` (windowed-sinc resample) are now
+workspace dependencies: both are pure Rust with no C linkage, keep
+`unsafe_code = "forbid"` intact, and add no build-system surface — clean T2
+cases (genuinely hard domains, per T3/D1). **Opus is the gap, twice over:**
+`symphonia`'s Opus support is not production-grade (the mature options are
+FFI — `audiopus` / `libopus`), *and* the pinned `retina` 0.4 series cannot
+even depacketize an Opus RTP stream ([stream/ingest.md](../stream/ingest.md)
+"Audio demux"), so no Opus frame reaches this component today. If Opus
+support is needed, argue the FFI dependency on its own merits and amend T2
+in [philosophy.md](../philosophy.md) in the same PR. A camera whose audio
+codec is unsupported logs one WARN at stream start and has audio analysis
+disabled for that camera — it never fails the camera, and it never touches
+recording (D3).
 
 ### `OrtYamnetClassifier` — the production implementation
 
@@ -391,27 +401,22 @@ inventing a parallel variant.
   a clip that visual motion very likely captured anyway.
 - **A4** — Audio and video timestamps within a camera's RTSP session are
   mutually consistent to within a second — enough to correlate a sound event
-  with the footage around it. Falcon does not attempt sample-accurate A/V
-  synchronization; it never muxes audio into recordings, which remain
-  video-only passthrough ([stream/recording.md](../stream/recording.md)).
+  with the footage around it. This component does not attempt
+  sample-accurate A/V synchronization; recording's audio track has its own,
+  stricter alignment story ([stream/recording.md](../stream/recording.md)
+  "Audio track", D9) that classification does not depend on.
 - **A5** — Metric label cardinality stays bounded: `class` is the four pinned
   classes and `camera` is the configured camera set (observability A3).
 
 ## Current deviations
 
-**Nothing in this document is implemented.** The entire component is planned
-scope.
+The ingest and PCM prerequisites shipped with S67 (audio demux and
+passthrough recording); the classifier itself remains planned scope.
 
-- **V1 — No audio subsystem exists.** `falcon-cv/src/audio.rs`,
-  `falcon-cv/src/ort_yamnet.rs`, and `falcon-cv/src/pcm.rs` do not exist; there
-  is no `AudioClassifier` trait, no `AudioClass`, and no `SoundEvent`.
-- **V2 — Ingest does not surface audio.** RTSP audio tracks are not demuxed or
-  exposed to consumers ([stream/ingest.md](../stream/ingest.md)); there is no
-  audio frame stream for this component to consume. This is the hard
-  prerequisite for every other V# here.
-- **V3 — No PCM decode path.** No AAC-LC or Opus decoding, no mono downmix, no
-  resampling to 16 kHz; `symphonia` and `rubato` are not dependencies, and the
-  Opus question (FFI vs. pure Rust) is unresolved.
+- **V1 — No classifier subsystem exists.** `falcon-cv/src/audio.rs` and
+  `falcon-cv/src/ort_yamnet.rs` do not exist; there is no `AudioClassifier`
+  trait, no `AudioClass`, and no `SoundEvent`. (`falcon-cv/src/pcm.rs`
+  exists and is tested — see "PCM extraction".)
 - **V4 — No `OrtYamnetClassifier` and no YAMNet model provisioning.** No ONNX
   session, no 521→4 AudioSet mapping constant, and no `audio.model_path` /
   `audio.model_sha256` config keys flowing through `ModelStore::ensure`.
