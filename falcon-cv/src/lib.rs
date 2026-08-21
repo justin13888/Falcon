@@ -14,6 +14,7 @@ mod model_store;
 mod ort_arcface;
 mod ort_retinaface;
 mod ort_yolo;
+mod pcm;
 mod scheduler;
 
 pub use coco::{COCO_CLASSES, LabelCategory, categorize, label_for_class};
@@ -37,6 +38,11 @@ pub use model_store::{ModelHandle, ModelStore};
 pub use ort_arcface::{ArcFaceConfig, OrtArcFaceEmbedder};
 pub use ort_retinaface::{OrtRetinaFaceDetector, RetinaFaceConfig};
 pub use ort_yolo::{OrtYoloDetector, YoloConfig};
+pub use pcm::{
+    ANALYSIS_BUFFER_SAMPLES, ANALYSIS_HOP_SAMPLES, ANALYSIS_SAMPLE_RATE, ANALYSIS_WINDOW_SAMPLES,
+    AacPcmDecoder, AnalysisAccumulator, G711Law, MonoResampler, PcmChunk, decode_g711,
+    downmix_mono,
+};
 pub use scheduler::{DetectionScheduler, SchedulerConfig, SchedulerKeyframe};
 
 #[cfg(any(test, feature = "mocks"))]

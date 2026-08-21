@@ -24,8 +24,8 @@ use std::time::Duration;
 use bytes::Bytes;
 use chrono::Utc;
 use falcon_stream::{
-    FrameKind, MediaFrame, Mp4SegmentMuxer, SegmentMuxer, StreamParameters, VideoCodec,
-    codec_info_from_init,
+    AudioCodec, AudioParameters, FrameKind, MediaFrame, Mp4SegmentMuxer, PcmLaw, SegmentMuxer,
+    StreamParameters, VideoCodec, codec_info_from_init,
 };
 
 fn ffprobe_available() -> bool {
@@ -56,6 +56,7 @@ fn params() -> StreamParameters {
         width: Some(640),
         height: Some(480),
         framerate: Some(30.0),
+        audio: None,
     }
 }
 
@@ -251,6 +252,7 @@ async fn hevc_init_plus_segment_validates_with_ffprobe() {
         width: None,
         height: None,
         framerate: Some(30.0),
+        audio: None,
     };
     let mut access_units: Vec<Vec<u8>> = Vec::new();
     let mut current: Vec<u8> = Vec::new();
@@ -345,4 +347,363 @@ async fn hevc_init_plus_segment_validates_with_ffprobe() {
         stderr.trim().is_empty(),
         "ffprobe reported bitstream errors:\n{stderr}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Audio track (S67)
+// ---------------------------------------------------------------------------
+
+fn ffmpeg_available() -> bool {
+    Command::new("ffmpeg")
+        .arg("-version")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+fn ffmpeg_has_libopus() -> bool {
+    Command::new("ffmpeg")
+        .args(["-hide_banner", "-encoders"])
+        .output()
+        .map(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).contains("libopus"))
+        .unwrap_or(false)
+}
+
+fn audio_frame(payload: &[u8], codec: AudioCodec, pts: Duration) -> MediaFrame {
+    MediaFrame {
+        payload: Bytes::copy_from_slice(payload),
+        kind: FrameKind::Audio(codec),
+        pts,
+        dts: pts,
+        is_keyframe: false,
+        received_at: Utc::now(),
+    }
+}
+
+/// One second of the H.264 fixture video: an IDR access unit at 0 followed
+/// by inter frames every 33 ms.
+fn one_second_of_video() -> Vec<MediaFrame> {
+    let mut idr = Vec::new();
+    idr.extend_from_slice(SPS);
+    idr.extend_from_slice(PPS);
+    idr.extend_from_slice(&[0, 0, 0, 1, 0x65, 0x88, 0x84, 0x00, 0x10]);
+    let inter = [0, 0, 0, 1, 0x41, 0x9a, 0x00, 0x20];
+    (0..30)
+        .map(|i| frame(if i == 0 { &idr } else { &inter[..] }, i == 0, i * 33))
+        .collect()
+}
+
+/// Run ffprobe over init ++ segment and return the parsed
+/// `stream=codec_name,sample_rate,channels,start_time` blocks per stream.
+fn ffprobe_streams(init: &[u8], seg: &[u8]) -> String {
+    let mut file = tempfile::Builder::new().suffix(".mp4").tempfile().unwrap();
+    file.write_all(init).unwrap();
+    file.write_all(seg).unwrap();
+    file.flush().unwrap();
+    let out = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "stream=codec_type,codec_name,sample_rate,channels,start_time,duration",
+            "-of",
+            "default=noprint_wrappers=1",
+        ])
+        .arg(file.path())
+        .output()
+        .expect("run ffprobe");
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "ffprobe failed (status {:?})\nstdout:\n{stdout}\nstderr:\n{stderr}",
+        out.status.code()
+    );
+    stdout
+}
+
+fn field_for_stream<'a>(stdout: &'a str, codec_name: &str, key: &str) -> Option<&'a str> {
+    // The default writer prints each stream's fields as a flat run of
+    // `key=value` lines; scope the lookup to the run following the matching
+    // codec_name.
+    let mut in_stream = false;
+    for line in stdout.lines() {
+        if let Some(name) = line.strip_prefix("codec_name=") {
+            in_stream = name.trim() == codec_name;
+        }
+        if in_stream {
+            if let Some(v) = line.strip_prefix(&format!("{key}=")) {
+                return Some(v.trim());
+            }
+        }
+    }
+    None
+}
+
+/// Parse an ADTS stream into (AudioSpecificConfig, sample_rate, access
+/// units) — the de-framed form ingest delivers (raw AUs, no ADTS header).
+fn parse_adts(data: &[u8]) -> (Vec<u8>, u32, Vec<Vec<u8>>) {
+    const RATES: [u32; 13] = [
+        96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350,
+    ];
+    let mut aus = Vec::new();
+    let mut asc = Vec::new();
+    let mut rate = 0;
+    let mut i = 0;
+    while i + 7 <= data.len() {
+        assert_eq!(data[i], 0xff, "ADTS syncword");
+        assert_eq!(data[i + 1] & 0xf0, 0xf0, "ADTS syncword");
+        let protection_absent = data[i + 1] & 1;
+        let profile = (data[i + 2] >> 6) & 0x3;
+        let freq_idx = ((data[i + 2] >> 2) & 0xf) as usize;
+        let chan = ((data[i + 2] & 1) << 2) | ((data[i + 3] >> 6) & 0x3);
+        let frame_len = ((usize::from(data[i + 3]) & 0x3) << 11)
+            | (usize::from(data[i + 4]) << 3)
+            | (usize::from(data[i + 5]) >> 5);
+        let header = if protection_absent == 1 { 7 } else { 9 };
+        if asc.is_empty() {
+            let object_type = profile + 1;
+            asc = vec![
+                (object_type << 3) | (freq_idx as u8 >> 1),
+                ((freq_idx as u8 & 1) << 7) | (chan << 3),
+            ];
+            rate = RATES[freq_idx];
+        }
+        aus.push(data[i + header..i + frame_len].to_vec());
+        i += frame_len;
+    }
+    (asc, rate, aus)
+}
+
+/// The full AAC pipeline against real tools: encode a sine with ffmpeg's
+/// AAC encoder, de-frame the ADTS into the raw access units ingest would
+/// deliver, remux alongside the H.264 fixture video, and have ffprobe prove
+/// the segment carries a playable AAC track in sync with the video.
+#[tokio::test]
+async fn aac_audio_track_validates_with_ffprobe_in_sync() {
+    if !ffprobe_available() || !ffmpeg_available() {
+        eprintln!("ffprobe/ffmpeg not available; skipping AAC audio validation");
+        return;
+    }
+    let adts = tempfile::Builder::new().suffix(".aac").tempfile().unwrap();
+    let status = Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=1:sample_rate=48000",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "48k",
+            "-f",
+            "adts",
+            "-y",
+        ])
+        .arg(adts.path())
+        .status()
+        .expect("run ffmpeg");
+    assert!(status.success(), "ffmpeg AAC encode failed");
+    let (asc, sample_rate, aus) = parse_adts(&std::fs::read(adts.path()).unwrap());
+    assert_eq!(sample_rate, 48_000);
+    assert!(aus.len() > 40, "expected ~47 AAC frames, got {}", aus.len());
+
+    let mut p = params();
+    p.audio = Some(AudioParameters {
+        codec: AudioCodec::Aac,
+        sample_rate,
+        channels: 1,
+        audio_specific_config: Bytes::from(asc),
+        frame_length: Some(1024),
+        law: None,
+    });
+    let muxer = Mp4SegmentMuxer::new();
+    let init = muxer.init_segment(&p).await.unwrap();
+
+    let mut frames = one_second_of_video();
+    for (i, au) in aus.iter().enumerate() {
+        let pts = Duration::from_nanos(i as u64 * 1024 * 1_000_000_000 / u64::from(sample_rate));
+        frames.push(audio_frame(au, AudioCodec::Aac, pts));
+    }
+    let seg = muxer
+        .build_segment(&p, &frames, Duration::from_secs(1))
+        .await
+        .unwrap();
+
+    let stdout = ffprobe_streams(&init, &seg);
+    assert!(
+        stdout.contains("codec_name=h264"),
+        "video stream missing:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("codec_name=aac"),
+        "audio stream missing:\n{stdout}"
+    );
+    assert_eq!(
+        field_for_stream(&stdout, "aac", "sample_rate"),
+        Some("48000")
+    );
+    assert_eq!(field_for_stream(&stdout, "aac", "channels"), Some("1"));
+    // Sync: both tracks start at the shared origin (within one audio frame).
+    let start = |codec: &str| -> f64 {
+        field_for_stream(&stdout, codec, "start_time")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(f64::NAN)
+    };
+    let skew = (start("aac") - start("h264")).abs();
+    assert!(
+        skew < 0.025,
+        "A/V start skew {skew}s exceeds one audio frame"
+    );
+    // The audio duration must cover the encoded second (within 15 %).
+    let dur: f64 = field_for_stream(&stdout, "aac", "duration")
+        .and_then(|v| v.parse().ok())
+        .expect("audio duration");
+    assert!(
+        (dur - 1.0).abs() < 0.15,
+        "audio duration {dur}s, expected ~1s"
+    );
+}
+
+/// G.711 µ-law: any byte sequence is a valid payload, so the fixture is
+/// synthesized inline and only ffprobe is required.
+#[tokio::test]
+async fn g711_ulaw_audio_track_validates_with_ffprobe() {
+    if !ffprobe_available() {
+        eprintln!("ffprobe not installed; skipping G.711 audio validation");
+        return;
+    }
+    let mut p = params();
+    p.audio = Some(AudioParameters {
+        codec: AudioCodec::Pcm,
+        sample_rate: 8_000,
+        channels: 1,
+        audio_specific_config: Bytes::new(),
+        frame_length: None,
+        law: Some(PcmLaw::Ulaw),
+    });
+    let muxer = Mp4SegmentMuxer::new();
+    let init = muxer.init_segment(&p).await.unwrap();
+    let mut frames = one_second_of_video();
+    // 50 packets of 160 samples = 1 s at 8 kHz, 20 ms cadence.
+    let packet: Vec<u8> = (0..160u32).map(|i| (i % 251) as u8).collect();
+    for i in 0..50u64 {
+        frames.push(audio_frame(
+            &packet,
+            AudioCodec::Pcm,
+            Duration::from_millis(i * 20),
+        ));
+    }
+    let seg = muxer
+        .build_segment(&p, &frames, Duration::from_secs(1))
+        .await
+        .unwrap();
+    let stdout = ffprobe_streams(&init, &seg);
+    assert!(
+        stdout.contains("codec_name=pcm_mulaw"),
+        "µ-law stream missing:\n{stdout}"
+    );
+    assert_eq!(
+        field_for_stream(&stdout, "pcm_mulaw", "sample_rate"),
+        Some("8000")
+    );
+}
+
+/// Split an Ogg stream into its logical packets (RFC 3533): pages are
+/// "OggS"-magic framed with a lacing table; a 255 lacing value continues
+/// the packet into the next segment.
+fn ogg_packets(data: &[u8]) -> Vec<Vec<u8>> {
+    let mut packets = Vec::new();
+    let mut current: Vec<u8> = Vec::new();
+    let mut i = 0;
+    while i + 27 <= data.len() {
+        assert_eq!(&data[i..i + 4], b"OggS", "Ogg capture pattern");
+        let num_segments = usize::from(data[i + 26]);
+        let lacing = &data[i + 27..i + 27 + num_segments];
+        let mut body = i + 27 + num_segments;
+        for &lace in lacing {
+            current.extend_from_slice(&data[body..body + usize::from(lace)]);
+            body += usize::from(lace);
+            if lace < 255 {
+                packets.push(std::mem::take(&mut current));
+            }
+        }
+        i = body;
+    }
+    packets
+}
+
+/// Opus passthrough: encode with libopus, lift the packets out of the Ogg
+/// container, and prove the fMP4 `Opus` sample entry + `dOps` box plays.
+#[tokio::test]
+async fn opus_audio_track_validates_with_ffprobe() {
+    if !ffprobe_available() || !ffmpeg_has_libopus() {
+        eprintln!("ffprobe/ffmpeg(libopus) not available; skipping Opus audio validation");
+        return;
+    }
+    let ogg = tempfile::Builder::new().suffix(".ogg").tempfile().unwrap();
+    let status = Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=1:sample_rate=48000",
+            "-c:a",
+            "libopus",
+            "-b:a",
+            "32k",
+            "-frame_duration",
+            "20",
+            "-f",
+            "ogg",
+            "-y",
+        ])
+        .arg(ogg.path())
+        .status()
+        .expect("run ffmpeg");
+    assert!(status.success(), "ffmpeg Opus encode failed");
+    let packets = ogg_packets(&std::fs::read(ogg.path()).unwrap());
+    // First two Ogg packets are OpusHead + OpusTags; the rest are audio.
+    assert!(
+        packets.len() > 10 && packets[0].starts_with(b"OpusHead"),
+        "unexpected Ogg structure ({} packets)",
+        packets.len()
+    );
+    let audio_packets = &packets[2..];
+
+    let mut p = params();
+    p.audio = Some(AudioParameters {
+        codec: AudioCodec::Opus,
+        sample_rate: 48_000,
+        channels: 1,
+        audio_specific_config: Bytes::new(),
+        frame_length: None,
+        law: None,
+    });
+    let muxer = Mp4SegmentMuxer::new();
+    let init = muxer.init_segment(&p).await.unwrap();
+    let mut frames = one_second_of_video();
+    for (i, pkt) in audio_packets.iter().enumerate() {
+        frames.push(audio_frame(
+            pkt,
+            AudioCodec::Opus,
+            Duration::from_millis(i as u64 * 20),
+        ));
+    }
+    let seg = muxer
+        .build_segment(&p, &frames, Duration::from_secs(1))
+        .await
+        .unwrap();
+    let stdout = ffprobe_streams(&init, &seg);
+    assert!(
+        stdout.contains("codec_name=opus"),
+        "opus stream missing:\n{stdout}"
+    );
+    assert_eq!(field_for_stream(&stdout, "opus", "channels"), Some("1"));
 }

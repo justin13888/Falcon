@@ -106,6 +106,7 @@ fn sdp_params() -> StreamParameters {
         width: Some(1280),
         height: Some(720),
         framerate: Some(20.0),
+        audio: None,
     }
 }
 

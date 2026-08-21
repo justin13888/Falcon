@@ -551,3 +551,47 @@ fn h265_codec_config_eq_compares_vps() {
     let sets2 = extract_inband_parameter_sets(VideoCodec::H265, &au2).unwrap();
     assert!(!params.codec_config_eq(&sets2), "changed VPS differs");
 }
+
+// ---------------------------------------------------------------------------
+// Audio (S67)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn asc_channel_parse_reads_common_configs() {
+    // AAC-LC (object type 2), 48 kHz (index 3), mono.
+    assert_eq!(parse_asc_channels(&[0x11, 0x88]), Some(1));
+    // AAC-LC, 16 kHz (index 8), mono (the ffmpeg ADTS fixture's config).
+    assert_eq!(parse_asc_channels(&[0x14, 0x08]), Some(1));
+    // AAC-LC, 44.1 kHz (index 4), stereo.
+    assert_eq!(parse_asc_channels(&[0x12, 0x10]), Some(2));
+    // channelConfiguration 7 maps to 8 speakers.
+    assert_eq!(parse_asc_channels(&[0x11, 0xb8]), Some(8));
+}
+
+#[test]
+fn asc_channel_parse_rejects_pce_and_truncation() {
+    // channelConfiguration 0 defers to a program_config_element: unknown.
+    assert_eq!(parse_asc_channels(&[0x11, 0x80]), None);
+    // Truncated configs cannot be read.
+    assert_eq!(parse_asc_channels(&[]), None);
+    assert_eq!(parse_asc_channels(&[0x11]), None);
+    // The 24-bit explicit-frequency escape must be skipped, not misread:
+    // object type 2, frequency index 15, 24-bit explicit rate, stereo.
+    let mut bits: Vec<bool> = Vec::new();
+    let mut push = |v: u32, n: u32| {
+        for i in (0..n).rev() {
+            bits.push((v >> i) & 1 == 1);
+        }
+    };
+    push(2, 5);
+    push(15, 4);
+    push(48_000, 24);
+    push(2, 4);
+    let mut bytes = vec![0u8; bits.len().div_ceil(8)];
+    for (i, bit) in bits.iter().enumerate() {
+        if *bit {
+            bytes[i / 8] |= 1 << (7 - (i % 8));
+        }
+    }
+    assert_eq!(parse_asc_channels(&bytes), Some(2));
+}

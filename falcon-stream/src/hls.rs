@@ -2041,6 +2041,7 @@ mod tests {
             width: None,
             height: None,
             framerate: Some(30.0),
+            audio: None,
         };
         let init = Mp4SegmentMuxer::new().init_segment(&params).await.unwrap();
         let assembler = assembler_with_init(init).await;
@@ -2069,6 +2070,7 @@ mod tests {
             width: Some(1280),
             height: Some(720),
             framerate: None,
+            audio: None,
         };
         let init = Mp4SegmentMuxer::new().init_segment(&params).await.unwrap();
         let assembler = assembler_with_init(init).await;

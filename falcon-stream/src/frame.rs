@@ -56,6 +56,39 @@ pub enum AudioCodec {
     Pcm,
 }
 
+/// G.711 companding law (RFC 3551 payload types 0 and 8). Carried in
+/// [`AudioParameters`] so the muxer can pick the `ulaw`/`alaw` sample entry
+/// ([recording](../../docs/stream/recording.md) "Audio track").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PcmLaw {
+    /// µ-law (RTP payload type 0, SDP `PCMU`).
+    Ulaw,
+    /// A-law (RTP payload type 8, SDP `PCMA`).
+    Alaw,
+}
+
+/// Audio session metadata captured at RTSP setup time, fixed for the
+/// lifetime of one ingest `start` ([ingest](../../docs/stream/ingest.md)
+/// A7). The muxer needs it to build the audio sample entry; nothing here
+/// changes per frame.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AudioParameters {
+    pub codec: AudioCodec,
+    /// Samples per second; also the audio track's fMP4 timescale
+    /// ([recording](../../docs/stream/recording.md) "Audio track").
+    pub sample_rate: u32,
+    pub channels: u16,
+    /// AAC only: the AudioSpecificConfig verbatim from the SDP fmtp
+    /// `config`, copied into the `esds`. Empty for Opus/PCM.
+    pub audio_specific_config: Bytes,
+    /// AAC only: samples per access unit (1024, or 960 for the 960-frame
+    /// variant), read from the AudioSpecificConfig.
+    pub frame_length: Option<u32>,
+    /// PCM only: the G.711 companding law.
+    pub law: Option<PcmLaw>,
+}
+
 /// Optional metadata extracted from an RTSP session at setup time. The
 /// muxer needs the SPS/PPS or VPS to build the fMP4 init segment.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -73,6 +106,11 @@ pub struct StreamParameters {
     /// Source framerate. We don't act on this -- segments are cut on
     /// keyframe boundaries -- but it's nice for the GraphQL `Camera.info`.
     pub framerate: Option<f32>,
+    /// Audio stream metadata when the session carries a supported audio
+    /// stream; `None` for the (majority) audio-less camera, whose output is
+    /// byte-identical to the audio-free format
+    /// ([recording](../../docs/stream/recording.md) "Audio track").
+    pub audio: Option<AudioParameters>,
 }
 
 impl StreamParameters {

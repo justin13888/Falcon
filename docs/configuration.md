@@ -359,9 +359,12 @@ parameters the cadence is one keyframe per target segment duration
   composition root consumes it in the step-7a backend selection):
   - The whole `[audio]` section — `enabled`, `model_path`, `model_sha256`,
     `confidence_threshold`, `event_debounce`, `trigger_recording`,
-    `trigger_classes`, `trigger_cooldown`. No `AudioConfig` struct exists,
-    no RTSP audio stream is SETUP, and no classifier consumes any of them
-    ([cv/audio](cv/audio.md), [stream/ingest](stream/ingest.md) V5).
+    `trigger_classes`, `trigger_cooldown`. No `AudioConfig` struct exists
+    and no classifier consumes any of them. The demux mechanism itself
+    shipped with S67 — `RetinaCameraIngest::with_audio` gates it, off by
+    default — but the composition root does not yet wire `audio.enabled`
+    to it ([cv/audio](cv/audio.md),
+    [stream/ingest](stream/ingest.md) "Audio demux").
   - `cameras.<label>.motion_sensitivity`, `motion_luma_threshold`,
     `motion_cooldown_seconds`, and `zones` (with `zones[].name`,
     `zones[].polygon`, `zones[].sensitivity`) — `CameraConfig` carries

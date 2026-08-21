@@ -24,7 +24,9 @@ use async_trait::async_trait;
 use bytes::Bytes;
 
 use crate::error::StreamError;
-use crate::frame::{FrameKind, MediaFrame, StreamParameters, VideoCodec};
+use crate::frame::{
+    AudioCodec, AudioParameters, FrameKind, MediaFrame, PcmLaw, StreamParameters, VideoCodec,
+};
 
 mod hevc;
 
@@ -64,8 +66,12 @@ pub trait SegmentMuxer: Send + Sync + 'static {
 const MOVIE_TIMESCALE: u32 = 1000;
 /// Video media timescale in ticks per second (stream/recording.md Design).
 const VIDEO_TIMESCALE: u32 = 90_000;
-/// The single video track's id.
+/// The video track's id.
 const TRACK_ID: u32 = 1;
+/// The audio track's id, when the camera supplies audio
+/// (stream/recording.md "Audio track"). The audio track's timescale is the
+/// stream's own sample rate, never 90 kHz.
+const AUDIO_TRACK_ID: u32 = 2;
 /// Fallback per-sample duration (in 90 kHz ticks) when a segment carries a
 /// single sample and thus has no inter-sample DTS delta to reuse: 1/30 s.
 const FALLBACK_SAMPLE_DURATION: u32 = VIDEO_TIMESCALE / 30;
@@ -105,6 +111,13 @@ pub struct Mp4SegmentMuxer {
     /// rollover the stream dts keeps climbing but the new recording restarts
     /// at 0. [`UNSET_BASE_DTS`] marks "no frame seen yet".
     base_dts: Arc<AtomicU64>,
+    /// The same recording origin kept in nanoseconds, set together with
+    /// [`base_dts`](Self::base_dts). The audio track's `tfdt` is derived
+    /// from this shared origin, expressed in the audio timescale
+    /// (stream/recording.md "Audio track": both tracks' `tfdt`s share the
+    /// ingest PTS origin), without the 90 kHz rounding the video field
+    /// carries.
+    base_dts_nanos: Arc<AtomicU64>,
 }
 
 /// Sentinel for [`Mp4SegmentMuxer::base_dts`]: no frame seen since the last
@@ -116,6 +129,7 @@ impl Default for Mp4SegmentMuxer {
         Self {
             next_sequence: Arc::new(AtomicU32::new(0)),
             base_dts: Arc::new(AtomicU64::new(UNSET_BASE_DTS)),
+            base_dts_nanos: Arc::new(AtomicU64::new(UNSET_BASE_DTS)),
         }
     }
 }
@@ -135,20 +149,36 @@ impl SegmentMuxer for Mp4SegmentMuxer {
         // recording's first frame).
         self.next_sequence.store(0, Ordering::SeqCst);
         self.base_dts.store(UNSET_BASE_DTS, Ordering::SeqCst);
+        self.base_dts_nanos.store(UNSET_BASE_DTS, Ordering::SeqCst);
         Ok(Bytes::from(build_init_segment(params)))
     }
 
     async fn build_segment(
         &self,
-        _params: &StreamParameters,
+        params: &StreamParameters,
         frames: &[MediaFrame],
         duration: Duration,
     ) -> Result<Bytes, StreamError> {
+        // Audio frames ride in the same batch (stream/recording.md "Audio
+        // track"); the video path below sees only the video frames, so a
+        // camera without audio is byte-identical to the audio-free muxer.
+        let video: Vec<MediaFrame> = frames
+            .iter()
+            .filter(|f| matches!(f.kind, FrameKind::Video(_)))
+            .cloned()
+            .collect();
+        let audio_frames: Vec<&MediaFrame> = frames
+            .iter()
+            .filter(|f| matches!(f.kind, FrameKind::Audio(_)))
+            .collect();
+
         // recorder_seq starts at 0; mfhd is 1-based (recorder_seq + 1).
         let sequence = self.next_sequence.fetch_add(1, Ordering::SeqCst) + 1;
         // Rebase tfdt onto the recording's first frame: the first dts seen
-        // after (re)initialization becomes the origin.
-        let first_dts = frames.first().map(|f| ticks_90k(f.dts)).unwrap_or(0);
+        // after (re)initialization becomes the origin. The nanosecond copy is
+        // the same origin for the audio track's tfdt, in its own timescale.
+        let first_dts = video.first().map(|f| ticks_90k(f.dts)).unwrap_or(0);
+        let first_dts_nanos = video.first().map(|f| dur_nanos(f.dts)).unwrap_or(0);
         let origin = match self.base_dts.compare_exchange(
             UNSET_BASE_DTS,
             first_dts,
@@ -158,12 +188,29 @@ impl SegmentMuxer for Mp4SegmentMuxer {
             Ok(_) => first_dts,
             Err(existing) => existing,
         };
+        let origin_nanos = match self.base_dts_nanos.compare_exchange(
+            UNSET_BASE_DTS,
+            first_dts_nanos,
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        ) {
+            Ok(_) => first_dts_nanos,
+            Err(existing) => existing,
+        };
         let base_media_decode_time = first_dts.saturating_sub(origin);
+        // A segment only carries an audio traf when the session declared
+        // audio AND this batch holds audio frames — an empty trun would be
+        // structurally invalid (stream/recording.md "Audio track").
+        let audio_run = match (&params.audio, audio_frames.is_empty()) {
+            (Some(audio), false) => Some(build_audio_run(audio, &audio_frames, origin_nanos)),
+            _ => None,
+        };
         Ok(Bytes::from(build_media_segment(
             sequence,
-            frames,
+            &video,
             duration,
             base_media_decode_time,
+            audio_run.as_ref(),
         )))
     }
 
@@ -214,7 +261,7 @@ fn build_init_segment(params: &StreamParameters) -> Vec<u8> {
             sps: &sps,
             pps: &pps,
         };
-        write_moov(&mut buf, &desc, width, height);
+        write_moov(&mut buf, &desc, width, height, params.audio.as_ref());
     } else {
         let (width, height) = track_dimensions(params, &sps);
         write_ftyp(&mut buf, Some(b"avc1"));
@@ -222,7 +269,7 @@ fn build_init_segment(params: &StreamParameters) -> Vec<u8> {
             sps: &sps,
             pps: &pps,
         };
-        write_moov(&mut buf, &desc, width, height);
+        write_moov(&mut buf, &desc, width, height, params.audio.as_ref());
     }
     buf
 }
@@ -245,15 +292,27 @@ fn write_ftyp(buf: &mut Vec<u8>, codec_brand: Option<&[u8; 4]>) {
     close_box(buf, start);
 }
 
-fn write_moov(buf: &mut Vec<u8>, desc: &VideoSampleDesc<'_>, width: u32, height: u32) {
+fn write_moov(
+    buf: &mut Vec<u8>,
+    desc: &VideoSampleDesc<'_>,
+    width: u32,
+    height: u32,
+    audio: Option<&AudioParameters>,
+) {
     let start = open_box(buf, b"moov");
-    write_mvhd(buf);
+    // A camera with no audio produces exactly the audio-free bytes: the only
+    // moov differences with audio are the extra trak/trex and next_track_ID
+    // (stream/recording.md "Audio track").
+    write_mvhd(buf, if audio.is_some() { 3 } else { 2 });
     write_trak(buf, desc, width, height);
-    write_mvex(buf);
+    if let Some(audio) = audio {
+        write_audio_trak(buf, audio);
+    }
+    write_mvex(buf, audio.is_some());
     close_box(buf, start);
 }
 
-fn write_mvhd(buf: &mut Vec<u8>) {
+fn write_mvhd(buf: &mut Vec<u8>, next_track_id: u32) {
     let start = open_box(buf, b"mvhd");
     buf.extend_from_slice(&[0, 0, 0, 0]); // version 0 + flags
     buf.extend_from_slice(&0u32.to_be_bytes()); // creation_time
@@ -266,7 +325,7 @@ fn write_mvhd(buf: &mut Vec<u8>) {
     buf.extend_from_slice(&[0u8; 8]); // reserved (2 x u32)
     write_unity_matrix(buf);
     buf.extend_from_slice(&[0u8; 24]); // pre_defined (6 x u32)
-    buf.extend_from_slice(&2u32.to_be_bytes()); // next_track_ID
+    buf.extend_from_slice(&next_track_id.to_be_bytes());
     close_box(buf, start);
 }
 
@@ -443,16 +502,197 @@ fn write_avcc(buf: &mut Vec<u8>, sps: &[&[u8]], pps: &[&[u8]]) {
     close_box(buf, start);
 }
 
-fn write_mvex(buf: &mut Vec<u8>) {
+fn write_mvex(buf: &mut Vec<u8>, with_audio: bool) {
     let start = open_box(buf, b"mvex");
+    write_trex(buf, TRACK_ID);
+    if with_audio {
+        write_trex(buf, AUDIO_TRACK_ID);
+    }
+    close_box(buf, start);
+}
+
+fn write_trex(buf: &mut Vec<u8>, track_id: u32) {
     let trex = open_box(buf, b"trex");
     buf.extend_from_slice(&[0, 0, 0, 0]); // version + flags
-    buf.extend_from_slice(&TRACK_ID.to_be_bytes());
+    buf.extend_from_slice(&track_id.to_be_bytes());
     buf.extend_from_slice(&1u32.to_be_bytes()); // default_sample_description_index
     buf.extend_from_slice(&0u32.to_be_bytes()); // default_sample_duration
     buf.extend_from_slice(&0u32.to_be_bytes()); // default_sample_size
     buf.extend_from_slice(&0u32.to_be_bytes()); // default_sample_flags
     close_box(buf, trex);
+}
+
+// ---------------------------------------------------------------------------
+// Audio track (stream/recording.md "Audio track") — passthrough only, D6.
+// ---------------------------------------------------------------------------
+
+/// Second `trak` for the camera's audio stream. Timescale is the stream's
+/// own sample rate (48000 for Opus, the AAC stream's rate for `mp4a`, 8000
+/// for G.711) — never 90 kHz (stream/recording.md "Audio track").
+fn write_audio_trak(buf: &mut Vec<u8>, audio: &AudioParameters) {
+    let start = open_box(buf, b"trak");
+    write_audio_tkhd(buf);
+    write_audio_mdia(buf, audio);
+    close_box(buf, start);
+}
+
+fn write_audio_tkhd(buf: &mut Vec<u8>) {
+    let start = open_box(buf, b"tkhd");
+    // flags 0x000007: track_enabled | in_movie | in_preview
+    buf.extend_from_slice(&[0, 0x00, 0x00, 0x07]);
+    buf.extend_from_slice(&0u32.to_be_bytes()); // creation_time
+    buf.extend_from_slice(&0u32.to_be_bytes()); // modification_time
+    buf.extend_from_slice(&AUDIO_TRACK_ID.to_be_bytes());
+    buf.extend_from_slice(&0u32.to_be_bytes()); // reserved
+    buf.extend_from_slice(&0u32.to_be_bytes()); // duration
+    buf.extend_from_slice(&[0u8; 8]); // reserved (2 x u32)
+    buf.extend_from_slice(&0u16.to_be_bytes()); // layer
+    buf.extend_from_slice(&0u16.to_be_bytes()); // alternate_group
+    buf.extend_from_slice(&0x0100u16.to_be_bytes()); // volume 1.0 (audio)
+    buf.extend_from_slice(&0u16.to_be_bytes()); // reserved
+    write_unity_matrix(buf);
+    buf.extend_from_slice(&0u32.to_be_bytes()); // width (0 for audio)
+    buf.extend_from_slice(&0u32.to_be_bytes()); // height
+    close_box(buf, start);
+}
+
+fn write_audio_mdia(buf: &mut Vec<u8>, audio: &AudioParameters) {
+    let start = open_box(buf, b"mdia");
+    // mdhd — timescale is the audio sample rate.
+    let mdhd = open_box(buf, b"mdhd");
+    buf.extend_from_slice(&[0, 0, 0, 0]); // version 0 + flags
+    buf.extend_from_slice(&0u32.to_be_bytes()); // creation_time
+    buf.extend_from_slice(&0u32.to_be_bytes()); // modification_time
+    buf.extend_from_slice(&audio.sample_rate.to_be_bytes());
+    buf.extend_from_slice(&0u32.to_be_bytes()); // duration
+    buf.extend_from_slice(&0x55c4u16.to_be_bytes()); // language 'und'
+    buf.extend_from_slice(&0u16.to_be_bytes()); // pre_defined
+    close_box(buf, mdhd);
+    // hdlr
+    let hdlr = open_box(buf, b"hdlr");
+    buf.extend_from_slice(&[0, 0, 0, 0]); // version + flags
+    buf.extend_from_slice(&0u32.to_be_bytes()); // pre_defined
+    buf.extend_from_slice(b"soun"); // handler_type
+    buf.extend_from_slice(&[0u8; 12]); // reserved (3 x u32)
+    buf.extend_from_slice(b"SoundHandler\0");
+    close_box(buf, hdlr);
+    // minf
+    let minf = open_box(buf, b"minf");
+    // smhd
+    let smhd = open_box(buf, b"smhd");
+    buf.extend_from_slice(&[0, 0, 0, 0]); // version + flags
+    buf.extend_from_slice(&0u16.to_be_bytes()); // balance
+    buf.extend_from_slice(&0u16.to_be_bytes()); // reserved
+    close_box(buf, smhd);
+    // dinf > dref > url
+    let dinf = open_box(buf, b"dinf");
+    let dref = open_box(buf, b"dref");
+    buf.extend_from_slice(&[0, 0, 0, 0]); // version + flags
+    buf.extend_from_slice(&1u32.to_be_bytes()); // entry_count
+    let url = open_box(buf, b"url ");
+    buf.extend_from_slice(&[0, 0x00, 0x00, 0x01]); // flags 1: self-contained
+    close_box(buf, url);
+    close_box(buf, dref);
+    close_box(buf, dinf);
+    // stbl
+    let stbl = open_box(buf, b"stbl");
+    let stsd = open_box(buf, b"stsd");
+    buf.extend_from_slice(&[0, 0, 0, 0]); // version + flags
+    buf.extend_from_slice(&1u32.to_be_bytes()); // entry_count
+    write_audio_sample_entry(buf, audio);
+    close_box(buf, stsd);
+    // Empty sample tables — samples live in the fragments.
+    write_full_box_with(buf, b"stts", &0u32.to_be_bytes());
+    write_full_box_with(buf, b"stsc", &0u32.to_be_bytes());
+    write_full_box_with(buf, b"stsz", &[0u8; 8]);
+    write_full_box_with(buf, b"stco", &0u32.to_be_bytes());
+    close_box(buf, stbl);
+    close_box(buf, minf);
+    close_box(buf, start);
+}
+
+/// The audio sample entry pinned in stream/recording.md "Audio track":
+/// `mp4a` + `esds` for AAC, `Opus` + `dOps` for Opus, `ulaw`/`alaw` for
+/// G.711 PCM. Passthrough only — nothing here transcodes (D6).
+fn write_audio_sample_entry(buf: &mut Vec<u8>, audio: &AudioParameters) {
+    let (fourcc, sample_size): (&[u8; 4], u16) = match audio.codec {
+        AudioCodec::Aac => (b"mp4a", 16),
+        AudioCodec::Opus => (b"Opus", 16),
+        // G.711 is 8-bit companded samples; the legacy sample_size field
+        // doubles as bits-per-coded-sample for these QuickTime entries.
+        AudioCodec::Pcm => match audio.law {
+            Some(PcmLaw::Alaw) => (b"alaw", 8),
+            _ => (b"ulaw", 8),
+        },
+    };
+    let start = open_box(buf, fourcc);
+    // SampleEntry
+    buf.extend_from_slice(&[0u8; 6]); // reserved
+    buf.extend_from_slice(&1u16.to_be_bytes()); // data_reference_index
+    // AudioSampleEntry (ISO 14496-12 §12.2.3)
+    buf.extend_from_slice(&[0u8; 8]); // reserved (2 x u32)
+    buf.extend_from_slice(&audio.channels.to_be_bytes());
+    buf.extend_from_slice(&sample_size.to_be_bytes());
+    buf.extend_from_slice(&0u16.to_be_bytes()); // pre_defined
+    buf.extend_from_slice(&0u16.to_be_bytes()); // reserved
+    // samplerate as 16.16; rates >= 65536 (none of ours) would need v1.
+    buf.extend_from_slice(&(audio.sample_rate << 16).to_be_bytes());
+    match audio.codec {
+        AudioCodec::Aac => write_esds(buf, &audio.audio_specific_config),
+        AudioCodec::Opus => write_dops(buf, audio),
+        AudioCodec::Pcm => {}
+    }
+    close_box(buf, start);
+}
+
+/// `esds` (MP4ES_DescriptorBox): ES_Descriptor > DecoderConfigDescriptor
+/// (ObjectTypeIndication 0x40, AAC) > DecSpecificInfo carrying the
+/// AudioSpecificConfig verbatim from the SDP fmtp `config`
+/// (stream/recording.md "Audio track").
+fn write_esds(buf: &mut Vec<u8>, asc: &[u8]) {
+    let start = open_box(buf, b"esds");
+    buf.extend_from_slice(&[0, 0, 0, 0]); // version + flags
+    // Descriptor sizes, inside out. All are < 128 so single-byte lengths
+    // suffice (an ASC is a handful of bytes).
+    let dec_specific_len = asc.len();
+    let decoder_config_len = 13 + 2 + dec_specific_len;
+    let sl_config_len = 1;
+    let es_len = 3 + (2 + decoder_config_len) + (2 + sl_config_len);
+    // ES_Descriptor (tag 0x03)
+    buf.push(0x03);
+    buf.push(es_len as u8);
+    buf.extend_from_slice(&0u16.to_be_bytes()); // ES_ID
+    buf.push(0); // flags: no dependencies, no URL, no OCR
+    // DecoderConfigDescriptor (tag 0x04)
+    buf.push(0x04);
+    buf.push(decoder_config_len as u8);
+    buf.push(0x40); // objectTypeIndication: Audio ISO/IEC 14496-3
+    buf.push(0x15); // streamType 5 (audio) << 2 | reserved 1
+    buf.extend_from_slice(&[0, 0, 0]); // bufferSizeDB
+    buf.extend_from_slice(&0u32.to_be_bytes()); // maxBitrate (unknown)
+    buf.extend_from_slice(&0u32.to_be_bytes()); // avgBitrate (unknown)
+    // DecoderSpecificInfo (tag 0x05): the AudioSpecificConfig verbatim.
+    buf.push(0x05);
+    buf.push(dec_specific_len as u8);
+    buf.extend_from_slice(asc);
+    // SLConfigDescriptor (tag 0x06), predefined 2 ("MP4").
+    buf.push(0x06);
+    buf.push(sl_config_len as u8);
+    buf.push(0x02);
+    close_box(buf, start);
+}
+
+/// `dOps` (OpusSpecificBox, Opus-in-ISOBMFF §4.3.2). PreSkip is pinned 0:
+/// the RTP passthrough has no access to the encoder's lookahead, and 0 never
+/// discards audible samples (stream/recording.md "Audio track").
+fn write_dops(buf: &mut Vec<u8>, audio: &AudioParameters) {
+    let start = open_box(buf, b"dOps");
+    buf.push(0); // Version
+    buf.push(audio.channels.min(255) as u8); // OutputChannelCount
+    buf.extend_from_slice(&0u16.to_be_bytes()); // PreSkip
+    buf.extend_from_slice(&audio.sample_rate.to_be_bytes()); // InputSampleRate
+    buf.extend_from_slice(&0u16.to_be_bytes()); // OutputGain
+    buf.push(0); // ChannelMappingFamily 0 (mono/stereo)
     close_box(buf, start);
 }
 
@@ -468,11 +708,67 @@ struct Sample {
     composition_offset: i32,
 }
 
+/// One audio sample for the segment's audio `traf`: the coded audio frame
+/// verbatim (passthrough, stream/recording.md D6) and its duration in the
+/// audio track's own timescale.
+struct AudioSample {
+    data: Bytes,
+    duration: u32,
+}
+
+/// The audio half of one media segment: samples plus the audio-timescale
+/// `tfdt.baseMediaDecodeTime`, derived from the same recording origin as the
+/// video track's (stream/recording.md "Audio track").
+struct AudioRun {
+    samples: Vec<AudioSample>,
+    base_media_decode_time: u64,
+}
+
+/// Build the audio run for one segment. Per-sample durations come from
+/// successive DTS deltas; the last sample takes the codec's nominal frame
+/// duration (AAC: the AudioSpecificConfig frame length; Opus: 20 ms; G.711:
+/// one tick per payload byte — 8-bit mono samples at the track timescale).
+fn build_audio_run(audio: &AudioParameters, frames: &[&MediaFrame], origin_nanos: u64) -> AudioRun {
+    let rate = audio.sample_rate;
+    let dts: Vec<u64> = frames.iter().map(|f| ticks(f.dts, rate)).collect();
+    let n = frames.len();
+    let samples = frames
+        .iter()
+        .enumerate()
+        .map(|(i, f)| AudioSample {
+            data: f.payload.clone(),
+            duration: match (i + 1 < n, dts.get(i + 1), dts.get(i)) {
+                (true, Some(next), Some(cur)) => next.saturating_sub(*cur) as u32,
+                _ => nominal_audio_frame_ticks(audio, f.payload.len()),
+            },
+        })
+        .collect();
+    let first_dts_nanos = frames.first().map(|f| dur_nanos(f.dts)).unwrap_or(0);
+    let base_media_decode_time = nanos_to_ticks(first_dts_nanos.saturating_sub(origin_nanos), rate);
+    AudioRun {
+        samples,
+        base_media_decode_time,
+    }
+}
+
+/// Nominal duration of one coded audio frame in track-timescale ticks
+/// (stream/recording.md "Audio track" duration rule).
+fn nominal_audio_frame_ticks(audio: &AudioParameters, payload_len: usize) -> u32 {
+    match audio.codec {
+        AudioCodec::Aac => audio.frame_length.unwrap_or(1024),
+        // RFC 7587 default frame duration is 20 ms.
+        AudioCodec::Opus => audio.sample_rate / 50,
+        // G.711: 8-bit mono — one sample per payload byte.
+        AudioCodec::Pcm => payload_len as u32,
+    }
+}
+
 fn build_media_segment(
     sequence: u32,
     frames: &[MediaFrame],
     seg_duration: Duration,
     base_media_decode_time: u64,
+    audio: Option<&AudioRun>,
 ) -> Vec<u8> {
     let samples = build_samples(frames, seg_duration);
 
@@ -480,19 +776,33 @@ fn build_media_segment(
     write_styp(&mut out);
 
     // Build the moof into a scratch buffer so we can compute its length and
-    // patch trun's data_offset before appending it and the mdat.
+    // patch each trun's data_offset before appending it and the mdat.
     let mut moof = Vec::with_capacity(128 + samples.len() * 16);
-    let data_offset_pos = write_moof(&mut moof, sequence, base_media_decode_time, &samples);
+    let (data_offset_pos, audio_offset_pos) =
+        write_moof(&mut moof, sequence, base_media_decode_time, &samples, audio);
     // default-base-is-moof: data_offset is relative to the moof start; the
     // mdat payload begins right after the moof and the 8-byte mdat header.
+    // Interleaving is per-fragment run, video first then audio
+    // (stream/recording.md "Audio track"): the video trun points at the
+    // start of the mdat payload, the audio trun just past the video bytes.
+    let video_bytes: usize = samples.iter().map(|s| s.data.len()).sum();
     let data_offset = (moof.len() + 8) as i32;
     moof[data_offset_pos..data_offset_pos + 4].copy_from_slice(&data_offset.to_be_bytes());
+    if let Some(pos) = audio_offset_pos {
+        let audio_offset = (moof.len() + 8 + video_bytes) as i32;
+        moof[pos..pos + 4].copy_from_slice(&audio_offset.to_be_bytes());
+    }
     out.extend_from_slice(&moof);
 
-    // mdat
+    // mdat: the video run, then the audio run.
     let mdat = open_box(&mut out, b"mdat");
     for s in &samples {
         out.extend_from_slice(&s.data);
+    }
+    if let Some(run) = audio {
+        for s in &run.samples {
+            out.extend_from_slice(&s.data);
+        }
     }
     close_box(&mut out, mdat);
     out
@@ -544,22 +854,24 @@ fn write_styp(buf: &mut Vec<u8>) {
     close_box(buf, start);
 }
 
-/// Writes the `moof` box. Returns the absolute offset (within `buf`) of the
-/// 4-byte `trun` `data_offset` field, which the caller patches once the
-/// final `moof` length is known.
+/// Writes the `moof` box. Returns the absolute offsets (within `buf`) of the
+/// video `trun`'s 4-byte `data_offset` field — and the audio `trun`'s, when
+/// an audio run is present — which the caller patches once the final `moof`
+/// length is known.
 fn write_moof(
     buf: &mut Vec<u8>,
     sequence: u32,
     base_media_decode_time: u64,
     samples: &[Sample],
-) -> usize {
+    audio: Option<&AudioRun>,
+) -> (usize, Option<usize>) {
     let start = open_box(buf, b"moof");
     // mfhd
     let mfhd = open_box(buf, b"mfhd");
     buf.extend_from_slice(&[0, 0, 0, 0]); // version + flags
     buf.extend_from_slice(&sequence.to_be_bytes());
     close_box(buf, mfhd);
-    // traf
+    // traf (video)
     let traf = open_box(buf, b"traf");
     // tfhd — flags 0x020000: default-base-is-moof (no other optional fields)
     let tfhd = open_box(buf, b"tfhd");
@@ -574,6 +886,40 @@ fn write_moof(
     // trun
     let data_offset_pos = write_trun(buf, samples);
     close_box(buf, traf);
+    // traf (audio) — same moof, interleaved per fragment
+    // (stream/recording.md "Audio track").
+    let audio_offset_pos = audio.map(|run| {
+        let traf = open_box(buf, b"traf");
+        let tfhd = open_box(buf, b"tfhd");
+        buf.extend_from_slice(&[0, 0x02, 0x00, 0x00]); // default-base-is-moof
+        buf.extend_from_slice(&AUDIO_TRACK_ID.to_be_bytes());
+        close_box(buf, tfhd);
+        let tfdt = open_box(buf, b"tfdt");
+        buf.extend_from_slice(&[1, 0, 0, 0]); // version 1 + flags
+        buf.extend_from_slice(&run.base_media_decode_time.to_be_bytes());
+        close_box(buf, tfdt);
+        let pos = write_audio_trun(buf, &run.samples);
+        close_box(buf, traf);
+        pos
+    });
+    close_box(buf, start);
+    (data_offset_pos, audio_offset_pos)
+}
+
+/// Audio `trun`: version 0, data-offset + sample-duration + sample-size
+/// present. No per-sample flags (every audio sample is a sync sample under
+/// the `trex` defaults) and no composition offsets (audio pts == dts).
+fn write_audio_trun(buf: &mut Vec<u8>, samples: &[AudioSample]) -> usize {
+    let start = open_box(buf, b"trun");
+    // flags: 0x000001 data-offset | 0x000100 duration | 0x000200 size
+    buf.extend_from_slice(&[0, 0x00, 0x03, 0x01]);
+    buf.extend_from_slice(&(samples.len() as u32).to_be_bytes()); // sample_count
+    let data_offset_pos = buf.len();
+    buf.extend_from_slice(&0i32.to_be_bytes()); // data_offset (patched later)
+    for s in samples {
+        buf.extend_from_slice(&s.duration.to_be_bytes());
+        buf.extend_from_slice(&(s.data.len() as u32).to_be_bytes());
+    }
     close_box(buf, start);
     data_offset_pos
 }
@@ -730,7 +1076,24 @@ fn strip_start_code(nal: &[u8]) -> &[u8] {
 }
 
 fn ticks_90k(d: Duration) -> u64 {
-    ((d.as_nanos() * u128::from(VIDEO_TIMESCALE)) / 1_000_000_000) as u64
+    ticks(d, VIDEO_TIMESCALE)
+}
+
+/// Duration → ticks at an arbitrary timescale (the audio track runs on its
+/// own sample rate, stream/recording.md "Audio track").
+fn ticks(d: Duration, timescale: u32) -> u64 {
+    ((d.as_nanos() * u128::from(timescale)) / 1_000_000_000) as u64
+}
+
+/// Duration → whole nanoseconds, saturating (u64 nanoseconds cover ~584
+/// years of media time).
+fn dur_nanos(d: Duration) -> u64 {
+    u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)
+}
+
+/// Nanoseconds → ticks at a timescale.
+fn nanos_to_ticks(nanos: u64, timescale: u32) -> u64 {
+    ((u128::from(nanos) * u128::from(timescale)) / 1_000_000_000) as u64
 }
 
 // ---------------------------------------------------------------------------
@@ -1158,6 +1521,7 @@ mod tests {
             width: Some(1280),
             height: Some(720),
             framerate: Some(30.0),
+            audio: None,
         }
     }
 
@@ -1421,6 +1785,7 @@ mod tests {
             width: Some(640),
             height: Some(480),
             framerate: Some(30.0),
+            audio: None,
         };
         let init = build_init_segment(&params);
         let boxes = top_level_boxes(&init); // asserts exact tiling
@@ -1435,6 +1800,7 @@ mod tests {
             &[frame(b"\x00\x00\x00\x01NALgarbage", true)],
             Duration::from_millis(33),
             0,
+            None,
         );
         let sboxes = top_level_boxes(&seg);
         assert_eq!(sboxes[0].0, *b"styp");
@@ -1450,6 +1816,7 @@ mod tests {
             ],
             Duration::from_millis(66),
             0,
+            None,
         );
         let boxes = top_level_boxes(&seg);
         // moof starts after styp; data_offset is relative to moof start.
@@ -1520,6 +1887,7 @@ mod tests {
             width: Some(640),
             height: Some(480),
             framerate: Some(30.0),
+            audio: None,
         };
         let muxer = Mp4SegmentMuxer::new();
         let init = muxer.init_segment(&params).await.unwrap();
@@ -1587,6 +1955,7 @@ mod tests {
             width: None,
             height: None,
             framerate: Some(30.0),
+            audio: None,
         }
     }
 
@@ -1673,6 +2042,7 @@ mod tests {
             width: Some(640),
             height: Some(360),
             framerate: None,
+            audio: None,
         };
         let init = build_init_segment(&params);
         top_level_boxes(&init); // still well-formed boxes
@@ -1740,6 +2110,271 @@ mod tests {
         expected.extend_from_slice(&(ps::IDR_HEAD.len() as u32).to_be_bytes());
         expected.extend_from_slice(&ps::IDR_HEAD);
         assert_eq!(boxes[2].1, &expected[..]);
+    }
+
+    // ---- Audio track (S67) ----
+
+    use crate::frame::{AudioCodec, AudioParameters, PcmLaw};
+
+    fn aac_audio_params() -> AudioParameters {
+        AudioParameters {
+            codec: AudioCodec::Aac,
+            sample_rate: 48_000,
+            channels: 1,
+            // AAC-LC, 48 kHz, mono.
+            audio_specific_config: Bytes::from_static(&[0x11, 0x88]),
+            frame_length: Some(1024),
+            law: None,
+        }
+    }
+
+    fn audio_frame(payload: &[u8], ms: u64) -> MediaFrame {
+        MediaFrame {
+            payload: Bytes::copy_from_slice(payload),
+            kind: FrameKind::Audio(AudioCodec::Aac),
+            pts: Duration::from_millis(ms),
+            dts: Duration::from_millis(ms),
+            is_keyframe: false,
+            received_at: Utc::now(),
+        }
+    }
+
+    /// Walk the child boxes of a payload, returning every `(type, payload)`.
+    fn child_boxes(data: &[u8]) -> Vec<([u8; 4], &[u8])> {
+        top_level_boxes(data)
+    }
+
+    #[tokio::test]
+    async fn audio_init_carries_second_trak_with_mp4a_esds() {
+        let mut params = h264_params();
+        params.audio = Some(aac_audio_params());
+        let init = Mp4SegmentMuxer::new().init_segment(&params).await.unwrap();
+        let boxes = top_level_boxes(&init); // asserts exact tiling
+        let moov = boxes[1].1;
+        let traks: Vec<&[u8]> = child_boxes(moov)
+            .into_iter()
+            .filter(|(t, _)| t == b"trak")
+            .map(|(_, p)| p)
+            .collect();
+        assert_eq!(traks.len(), 2, "video trak + audio trak");
+
+        // mvhd next_track_ID = 3 (payload offset 92: after version/flags,
+        // times, timescale, duration, rate, volume, reserved, matrix,
+        // pre_defined).
+        let mvhd = find_child(moov, b"mvhd").unwrap();
+        assert_eq!(&mvhd[mvhd.len() - 4..], &3u32.to_be_bytes());
+
+        // The audio trak: mdhd timescale is the sample rate, hdlr 'soun',
+        // stsd carries an mp4a entry embedding the esds with the ASC.
+        let mdia = find_child(traks[1], b"mdia").unwrap();
+        let mdhd = find_child(mdia, b"mdhd").unwrap();
+        assert_eq!(&mdhd[12..16], &48_000u32.to_be_bytes(), "audio timescale");
+        let hdlr = find_child(mdia, b"hdlr").unwrap();
+        assert_eq!(&hdlr[8..12], b"soun");
+        let minf = find_child(mdia, b"minf").unwrap();
+        assert!(find_child(minf, b"smhd").is_some());
+        let stbl = find_child(minf, b"stbl").unwrap();
+        let stsd = find_child(stbl, b"stsd").unwrap();
+        let mp4a = find_child(&stsd[8..], b"mp4a").unwrap();
+        // AudioSampleEntry: channelcount at offset 16, samplerate 16.16 at 24.
+        assert_eq!(u16::from_be_bytes([mp4a[16], mp4a[17]]), 1);
+        assert_eq!(
+            u32::from_be_bytes([mp4a[24], mp4a[25], mp4a[26], mp4a[27]]),
+            48_000 << 16
+        );
+        let esds = find_child(&mp4a[28..], b"esds").unwrap();
+        // The ASC bytes must appear verbatim inside the esds.
+        assert!(
+            esds.windows(2).any(|w| w == [0x11, 0x88]),
+            "esds must carry the AudioSpecificConfig verbatim"
+        );
+        // ObjectTypeIndication 0x40 right after the DecoderConfig tag+len.
+        let otipos = esds.iter().position(|&b| b == 0x04).unwrap();
+        assert_eq!(esds[otipos + 2], 0x40);
+
+        // mvex declares both tracks fragmented.
+        let mvex = find_child(moov, b"mvex").unwrap();
+        let trexes: Vec<&[u8]> = child_boxes(mvex)
+            .into_iter()
+            .filter(|(t, _)| t == b"trex")
+            .map(|(_, p)| p)
+            .collect();
+        assert_eq!(trexes.len(), 2);
+        assert_eq!(&trexes[0][4..8], &1u32.to_be_bytes());
+        assert_eq!(&trexes[1][4..8], &2u32.to_be_bytes());
+    }
+
+    #[tokio::test]
+    async fn audio_init_without_audio_is_byte_identical() {
+        // The audio-free path must not change at all (the golden test pins
+        // the exact bytes; this pins the equivalence explicitly).
+        let with_none = Mp4SegmentMuxer::new()
+            .init_segment(&h264_params())
+            .await
+            .unwrap();
+        let mut params = h264_params();
+        params.audio = None;
+        let again = Mp4SegmentMuxer::new().init_segment(&params).await.unwrap();
+        assert_eq!(with_none, again);
+        // And exactly one trak/trex.
+        let boxes = top_level_boxes(&with_none);
+        let traks = child_boxes(boxes[1].1)
+            .into_iter()
+            .filter(|(t, _)| t == b"trak")
+            .count();
+        assert_eq!(traks, 1);
+    }
+
+    #[test]
+    fn opus_and_g711_sample_entries() {
+        let mut opus = aac_audio_params();
+        opus.codec = AudioCodec::Opus;
+        opus.audio_specific_config = Bytes::new();
+        opus.frame_length = None;
+        let mut buf = Vec::new();
+        write_audio_sample_entry(&mut buf, &opus);
+        let entry = child_boxes(&buf);
+        assert_eq!(entry[0].0, *b"Opus");
+        let dops = find_child(&entry[0].1[28..], b"dOps").unwrap();
+        assert_eq!(dops[0], 0, "dOps version");
+        assert_eq!(dops[1], 1, "OutputChannelCount");
+        assert_eq!(&dops[4..8], &48_000u32.to_be_bytes(), "InputSampleRate");
+
+        for (law, fourcc) in [(PcmLaw::Ulaw, b"ulaw"), (PcmLaw::Alaw, b"alaw")] {
+            let pcm = AudioParameters {
+                codec: AudioCodec::Pcm,
+                sample_rate: 8_000,
+                channels: 1,
+                audio_specific_config: Bytes::new(),
+                frame_length: None,
+                law: Some(law),
+            };
+            let mut buf = Vec::new();
+            write_audio_sample_entry(&mut buf, &pcm);
+            let entry = child_boxes(&buf);
+            assert_eq!(&entry[0].0, fourcc);
+            // 8-bit legacy sample_size for G.711.
+            assert_eq!(u16::from_be_bytes([entry[0].1[18], entry[0].1[19]]), 8);
+        }
+    }
+
+    #[tokio::test]
+    async fn media_segment_interleaves_audio_traf_and_mdat_run() {
+        let mut params = h264_params();
+        params.audio = Some(aac_audio_params());
+        let muxer = Mp4SegmentMuxer::new();
+        let _ = muxer.init_segment(&params).await.unwrap();
+
+        let video0 = frame_at(&[0, 0, 0, 1, 0x65, 1, 2, 3], true, 0, 0);
+        let video1 = frame_at(&[0, 0, 0, 1, 0x41, 9], false, 33, 33);
+        let a0 = audio_frame(&[0xAA, 0xAB], 0);
+        let a1 = audio_frame(&[0xBB], 21);
+        let frames = [video0, video1, a0, a1];
+        let seg = muxer
+            .build_segment(&params, &frames, Duration::from_millis(66))
+            .await
+            .unwrap();
+        let boxes = top_level_boxes(&seg);
+        let moof = boxes[1].1;
+        let trafs: Vec<&[u8]> = child_boxes(moof)
+            .into_iter()
+            .filter(|(t, _)| t == b"traf")
+            .map(|(_, p)| p)
+            .collect();
+        assert_eq!(trafs.len(), 2, "video traf + audio traf");
+
+        // Audio traf: track 2, trun with 2 samples carrying duration+size.
+        let tfhd = find_child(trafs[1], b"tfhd").unwrap();
+        assert_eq!(&tfhd[4..8], &2u32.to_be_bytes());
+        let trun = find_child(trafs[1], b"trun").unwrap();
+        assert_eq!(u32::from_be_bytes([trun[4], trun[5], trun[6], trun[7]]), 2);
+        // sample 0: duration = dts delta 21ms at 48kHz = 1008 ticks, size 2.
+        let s0_dur = u32::from_be_bytes([trun[12], trun[13], trun[14], trun[15]]);
+        let s0_size = u32::from_be_bytes([trun[16], trun[17], trun[18], trun[19]]);
+        assert_eq!(s0_dur, 1008);
+        assert_eq!(s0_size, 2);
+        // sample 1 (last): nominal AAC frame length.
+        let s1_dur = u32::from_be_bytes([trun[20], trun[21], trun[22], trun[23]]);
+        assert_eq!(s1_dur, 1024);
+
+        // mdat: video run first, audio payloads verbatim after it.
+        let mdat = boxes[2].1;
+        assert!(
+            mdat.ends_with(&[0xAA, 0xAB, 0xBB]),
+            "audio bytes passthrough"
+        );
+
+        // The audio trun's data_offset points at the audio run.
+        let audio_offset = i32::from_be_bytes([trun[8], trun[9], trun[10], trun[11]]) as usize;
+        let styp_len = 8 + boxes[0].1.len();
+        let audio_abs = styp_len + audio_offset;
+        assert_eq!(&seg[audio_abs..audio_abs + 3], &[0xAA, 0xAB, 0xBB]);
+    }
+
+    #[tokio::test]
+    async fn audio_tfdt_shares_the_video_origin() {
+        let mut params = h264_params();
+        params.audio = Some(aac_audio_params());
+        let muxer = Mp4SegmentMuxer::new();
+        let _ = muxer.init_segment(&params).await.unwrap();
+        // First segment establishes the recording origin at dts 0.
+        let _ = muxer
+            .build_segment(
+                &params,
+                &[frame_at(&[0, 0, 0, 1, 0x65, 1], true, 0, 0)],
+                Duration::from_millis(33),
+            )
+            .await
+            .unwrap();
+        // Second segment at 2 s with an audio frame at 2 s: the audio tfdt
+        // is 2 s in the AUDIO timescale (96000 ticks at 48 kHz).
+        let seg = muxer
+            .build_segment(
+                &params,
+                &[
+                    frame_at(&[0, 0, 0, 1, 0x65, 1], true, 2000, 2000),
+                    audio_frame(&[0x01], 2000),
+                ],
+                Duration::from_millis(33),
+            )
+            .await
+            .unwrap();
+        let boxes = top_level_boxes(&seg);
+        let trafs: Vec<&[u8]> = child_boxes(boxes[1].1)
+            .into_iter()
+            .filter(|(t, _)| t == b"traf")
+            .map(|(_, p)| p)
+            .collect();
+        let video_tfdt = find_child(trafs[0], b"tfdt").unwrap();
+        let audio_tfdt = find_child(trafs[1], b"tfdt").unwrap();
+        let read_u64 =
+            |b: &[u8]| u64::from_be_bytes([b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11]]);
+        assert_eq!(read_u64(video_tfdt), 180_000, "2 s at 90 kHz");
+        assert_eq!(read_u64(audio_tfdt), 96_000, "2 s at 48 kHz");
+    }
+
+    #[tokio::test]
+    async fn segment_without_audio_frames_has_single_traf() {
+        // Audio declared in the session but a batch with no audio frames:
+        // no empty traf is emitted.
+        let mut params = h264_params();
+        params.audio = Some(aac_audio_params());
+        let muxer = Mp4SegmentMuxer::new();
+        let _ = muxer.init_segment(&params).await.unwrap();
+        let seg = muxer
+            .build_segment(
+                &params,
+                &[frame_at(&[0, 0, 0, 1, 0x65, 1], true, 0, 0)],
+                Duration::from_millis(33),
+            )
+            .await
+            .unwrap();
+        let boxes = top_level_boxes(&seg);
+        let trafs = child_boxes(boxes[1].1)
+            .into_iter()
+            .filter(|(t, _)| t == b"traf")
+            .count();
+        assert_eq!(trafs, 1);
     }
 
     #[test]
