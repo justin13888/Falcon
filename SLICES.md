@@ -565,7 +565,7 @@ depends on parts of it but the two can overlap.
 - **Verify:** `cargo test -p falcon-stream` — recorded segments carry a playable audio track in sync with video; a camera with no microphone is completely unaffected and grows no empty track.
 
 ### S68: Audio classification, events, and triggered recording
-- [ ] **Docs:** cv/audio.md V1, V4, V5, V6, V7, V8, db/schema.md V3, core/event-bus.md V3, api/graphql.md V6, server/mqtt.md V1, server/wiring.md V17, core/observability.md V4 (audio rows only)
+- [x] **Docs:** cv/audio.md V1, V4, V5, V6, V7, V8, db/schema.md V3, core/event-bus.md V3, api/graphql.md V6, server/mqtt.md V1, server/wiring.md V17, core/observability.md V4 (audio rows only)
 - **Files:** `falcon-cv/src/audio.rs`, `falcon-cv/src/ort_yamnet.rs`, `falcon-db/migrations/0005_audio_events.sql`, `falcon-db/src/repositories/`, `falcon-core/src/event_bus.rs`, `falcon-api/src/schema.rs`, `falcon-server/src/mqtt.rs`, `falcon-server/src/wiring.rs`
 - **Change:** `AudioClassifier` trait with an ORT production impl and a stub fallback selected the same way the object detector already is, provisioned through `ModelStore` with SHA-256 verification. Migration `0005_audio_events` following the `detection_events` precedent exactly, including its deliberate no-foreign-keys rule. `EventPayload::AudioEvent` published after the row insert. `audioEvents` query and subscription, HA sound binary sensor with retained discovery, and the audio metrics. Audio-triggered recording forces the motion gate open for a cooldown so a sound that matters starts recording a visually static frame — a one-way, non-blocking override, so a classifier failure can never stop a recording. The whole subsystem stays off by default.
 - **Depends on:** S66, S67, S65

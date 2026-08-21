@@ -45,6 +45,8 @@ pub struct FalconConfig {
     #[validate(nested)]
     pub face: FaceConfig,
     #[validate(nested)]
+    pub audio: AudioConfig,
+    #[validate(nested)]
     pub auth: AuthConfig,
     /// Optional MQTT publisher (Home Assistant / automation integration).
     /// Absent section = MQTT disabled.
@@ -636,6 +638,79 @@ impl Default for FaceConfig {
     }
 }
 
+/// `[audio]` — sound-event classification ([cv/audio](../../docs/cv/audio.md),
+/// [configuration](../../docs/configuration.md)). The whole subsystem is
+/// **off by default** (cv/audio.md D7): with `enabled = false` nothing is
+/// demuxed, no model is loaded, and every other key in this section is inert.
+#[derive(Debug, Clone, Serialize, Deserialize, Validate)]
+#[serde(deny_unknown_fields, default)]
+#[validate(schema(function = "validate_audio_config"))]
+pub struct AudioConfig {
+    /// Master switch for audio demux and classification.
+    pub enabled: bool,
+    /// Path to the YAMNet ONNX model.
+    pub model_path: PathBuf,
+    /// Optional SHA-256 of the ONNX model (lowercase hex). Verified at
+    /// startup; a mismatch aborts (cv/models.md D2).
+    pub model_sha256: Option<String>,
+    /// Minimum mapped-class score to emit a sound event.
+    #[validate(range(min = 0.0, max = 1.0))]
+    pub confidence_threshold: f32,
+    /// Debounce per (camera, class) — longer than detection's because a
+    /// siren is continuous for minutes (cv/audio.md D2).
+    #[serde(with = "humantime_serde_compat")]
+    pub event_debounce: Duration,
+    /// Let a sound event force the motion gate open; inert while
+    /// `enabled = false`.
+    pub trigger_recording: bool,
+    /// Classes that may trigger recording. Legal values are the four pinned
+    /// class names (`sharp_sound`, `alarm`, `glass_break`, `speech`);
+    /// anything else is a load error.
+    pub trigger_classes: Vec<String>,
+    /// How long a triggering event holds the motion gate open.
+    #[serde(with = "humantime_serde_compat")]
+    pub trigger_cooldown: Duration,
+}
+
+impl Default for AudioConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            model_path: PathBuf::from("models/yamnet.onnx"),
+            model_sha256: None,
+            confidence_threshold: 0.60,
+            event_debounce: Duration::from_secs(30),
+            trigger_recording: true,
+            // `speech` deliberately excluded: far too common to gate
+            // recording on (cv/audio.md "Audio-triggered recording").
+            trigger_classes: vec![
+                "sharp_sound".to_string(),
+                "alarm".to_string(),
+                "glass_break".to_string(),
+            ],
+            trigger_cooldown: Duration::from_secs(30),
+        }
+    }
+}
+
+/// A misspelled trigger class must be a startup error, not a silently dead
+/// trigger — a class that can never fire means a sound that never records
+/// (the `deny_unknown_fields` spirit, configuration.md D2).
+fn validate_audio_config(cfg: &AudioConfig) -> Result<(), ValidationError> {
+    for class in &cfg.trigger_classes {
+        if crate::event_bus::AudioClass::parse(class).is_none() {
+            return Err(ValidationError::new("audio_trigger_class").with_message(
+                format!(
+                    "audio.trigger_classes entry `{class}` is not a pinned audio class \
+                     (sharp_sound, alarm, glass_break, speech)"
+                )
+                .into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Validate)]
 #[serde(deny_unknown_fields, default)]
 pub struct AuthConfig {
@@ -1029,7 +1104,7 @@ mod humantime_serde_compat {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod tests {
     use figment::Jail;
 
@@ -1050,6 +1125,38 @@ mod tests {
             assert!(cfg.storage.fallback_budget.as_secs() == 10);
             Ok(())
         });
+    }
+
+    /// S68: the `[audio]` defaults are the pinned ones (configuration.md) —
+    /// off by default (cv/audio.md D7), 30s debounce/cooldown, and the three
+    /// non-speech trigger classes.
+    #[test]
+    fn audio_defaults_are_pinned() {
+        let audio = AudioConfig::default();
+        assert!(!audio.enabled, "audio must be off by default (D7)");
+        assert_eq!(audio.model_path, PathBuf::from("models/yamnet.onnx"));
+        assert!((audio.confidence_threshold - 0.60).abs() < f32::EPSILON);
+        assert_eq!(audio.event_debounce, Duration::from_secs(30));
+        assert!(audio.trigger_recording);
+        assert_eq!(
+            audio.trigger_classes,
+            vec!["sharp_sound", "alarm", "glass_break"],
+            "speech must not trigger recording by default"
+        );
+        assert_eq!(audio.trigger_cooldown, Duration::from_secs(30));
+        assert!(audio.validate().is_ok());
+    }
+
+    /// S68: a misspelled trigger class is a load error, not a silently dead
+    /// trigger.
+    #[test]
+    fn audio_rejects_unknown_trigger_class() {
+        let audio = AudioConfig {
+            trigger_classes: vec!["glass_brake".to_string()],
+            ..AudioConfig::default()
+        };
+        let err = audio.validate().expect_err("must reject unknown class");
+        assert!(err.to_string().contains("glass_brake"));
     }
 
     #[test]

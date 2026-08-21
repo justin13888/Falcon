@@ -114,6 +114,11 @@ pub(crate) struct CameraRegistryDeps {
     /// `MotionGateDirectory`); `start` registers a gate per
     /// `motion_gating = true` chain, `stop` removes it.
     pub motion_gates: Arc<MotionGateDirectory>,
+    /// Feed into the audio analyzer's frame channel; `Some` iff
+    /// `audio.enabled` ([cv/audio], [server/wiring] step 8). Its presence
+    /// also switches on ingest audio demux (`RetinaCameraIngest::with_audio`)
+    /// and installs the per-camera audio tee.
+    pub audio_frames: Option<mpsc::Sender<falcon_stream::AudioFrameNotice>>,
     /// Live camera set (id, display name) driving MQTT HA discovery
     /// re-emission ([server/mqtt] A3); `None` when `[mqtt]` is absent.
     pub camera_set: Option<watch::Sender<Vec<(CameraId, String)>>>,
@@ -150,8 +155,10 @@ impl CameraRegistry {
     /// registered or spawned, so the registry is left untouched.
     pub(crate) async fn start(&self, cfg: &CameraConfig) -> Result<(), WiringError> {
         // Fallible construction first: nothing is registered until the ingest
-        // exists, so an error here leaves no trace.
-        let ingest = build_camera_ingest(cfg, &self.deps.ingest)?;
+        // exists, so an error here leaves no trace. Ingest audio demux is on
+        // iff the audio subsystem is (`audio.enabled` ⇒ `audio_frames`
+        // exists, [stream/ingest] "Audio demux").
+        let ingest = build_camera_ingest(cfg, &self.deps.ingest, self.deps.audio_frames.is_some())?;
 
         let mut chains = self.chains.lock().await;
         if chains.contains_key(&cfg.id) {
@@ -293,6 +300,16 @@ impl CameraRegistry {
                 supervisor.with_keyframe_broadcaster(broadcaster)
             }
             _ => supervisor,
+        };
+
+        // Audio tee ([cv/audio], [stream/recording] "Audio track"): when the
+        // audio subsystem is on, every chain's frame stream additionally
+        // fans its audio frames out to the analyzer's shared channel — a
+        // non-blocking `try_send`, so the analyzer can never backpressure
+        // recording. A camera with no audio stream produces no notices.
+        let supervisor = match &self.deps.audio_frames {
+            Some(tx) => supervisor.with_audio_tee(tx.clone()),
+            None => supervisor,
         };
 
         let sup_cancel = token.clone();
@@ -514,6 +531,7 @@ mod tests {
             detection_active: false,
             face_active: false,
             motion_gates: Arc::new(MotionGateDirectory::default()),
+            audio_frames: None,
             camera_set,
         })
     }

@@ -7,9 +7,8 @@
 
 SQLite is Falcon's metadata plane: cameras and their lifecycle, recording
 sessions, segment rows (the index into object storage), CV events, face
-identities, and the audit trail. This document pins the schema — five
-migrations, of which 0001–0004 ship today and 0005 is the target audio-event
-table (V3) — and the Rust row types and codecs in `types.rs` that mirror it.
+identities, and the audit trail. This document pins the schema — five migrations, all
+shipped — and the Rust row types and codecs in `types.rs` that mirror it.
 
 ## Design
 
@@ -182,7 +181,7 @@ and recordings that died before the init upload have no key.
 
 ### Migration 0005 — audio events
 
-`0005_audio_events.sql`. The audio-analysis subsystem
+`0005_audio_events.sql`, reproduced below. The audio-analysis subsystem
 ([../cv/audio.md](../cv/audio.md)) classifies sound events per camera —
 sharp sounds, alarms, glass break, speech presence — and persists one row
 per accepted classification. The table is a deliberate structural twin of
@@ -320,8 +319,7 @@ pipeline), not by the column or the codec (D7).
 
 ## Current deviations
 
-- **V3 — `audio_events` does not exist.** Migration
-  `0005_audio_events.sql`, the `AudioEventRow` type, and the `AudioRepo`
-  contract above are target design; the shipped schema stops at 0004 and
-  `falcon-db` has no audio surface. Discharged with the audio-analysis
-  slice ([../cv/audio.md](../cv/audio.md)).
+None. *(V3 was discharged by S68: migration `0005_audio_events.sql`, the
+`AudioEventRow` type, and the `AudioRepo`/`AudioFilter` contract shipped
+with the audio-analysis slice ([../cv/audio.md](../cv/audio.md)). Number
+retired, never reused.)*

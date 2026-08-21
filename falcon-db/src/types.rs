@@ -117,6 +117,22 @@ pub struct DetectionEventRow {
     pub acknowledged_at: Option<DateTime<Utc>>,
 }
 
+/// One classified sound event (db/schema.md migration 0005). Mirrors the
+/// `audio_events` table 1:1 — `detection_events`' structural twin without
+/// the bbox columns. `label` holds an [`falcon_core::AudioClass`] snake_case
+/// name; validity is enforced by the writer, not `CHECK` (D5).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AudioEventRow {
+    pub id: EventId,
+    pub camera_id: CameraId,
+    pub recording_id: Option<RecordingId>,
+    pub segment_id: Option<SegmentId>,
+    pub occurred_at: DateTime<Utc>,
+    pub label: String,
+    pub confidence: f32,
+    pub acknowledged_at: Option<DateTime<Utc>>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FaceIdentity {
     pub id: FaceIdentityId,

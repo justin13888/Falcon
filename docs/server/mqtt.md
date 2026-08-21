@@ -40,8 +40,8 @@ the runtime camera registry on every add, rebuild, or removal,
 [wiring.md](wiring.md)), the
 publisher emits retained discovery configs under
 `{mqtt.ha_discovery_prefix}` (default `homeassistant`), three entities per
-configured camera grouped under one HA device (`falcon_{camera_id}`), all
-gated on the availability topic:
+configured camera — four with `audio.enabled = true` — grouped under one HA
+device (`falcon_{camera_id}`), all gated on the availability topic:
 
 - `binary_sensor` **Motion** (`device_class: motion`) — Falcon publishes
   only ON edges; HA turns it off after `off_delay: 30` s
@@ -184,10 +184,10 @@ topics.
 
 ## Current deviations
 
-- **V1 — No audio/sound publishing or discovery.** `map_event` handles no
-  `AudioEvent` variant, the `{prefix}/cameras/{camera_id}/sound/state` and
-  `.../audio_event` topics are never published, and the **Sound**
-  binary-sensor discovery entry is not emitted. Blocked on the audio
-  subsystem itself ([../cv/audio.md](../cv/audio.md)), which does not
-  exist; discharging this also means gating the discovery emission on
-  `audio.enabled`.
+None. *(V1 was discharged by S68: `map_event` maps `AudioEvent` to the
+`audio_event` topic, `ha_state_messages` emits the sound ON edge, and the
+**Sound** discovery entry is emitted gated on `audio.enabled` — the topic
+gating is structural (with audio off, no `AudioEvent` ever reaches the
+bus), and removal clears the sound config topic unconditionally so a
+previous audio-enabled run leaves no ghost entity. Number retired, never
+reused.)*

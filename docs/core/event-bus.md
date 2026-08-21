@@ -183,12 +183,13 @@ query/subscription and the MQTT `health/{component}` topic surface.
 
 ## Current deviations
 
-- **V3 — `EventPayload::AudioEvent` does not exist.** The `audio_event`
-  variant, the `AudioClass` type it carries, and the `audio_events` row it
-  is published after all arrive with the sound event classification
-  subsystem ([cv/audio](../cv/audio.md)). Until then no producer emits it
-  and GraphQL subscriptions cannot surface it. Adding it is additive to the
-  serde contract (a new `type` tag), so D4 does not make it breaking.
+- *(V3 was discharged by S68: the `audio_event` variant, the canonical
+  `AudioClass` enum it carries (defined here, re-exported by `falcon-cv` —
+  the `CameraState` pattern), and the audio analyzer that publishes it
+  after the `audio_events` row insert all shipped with the sound event
+  classification subsystem ([cv/audio](../cv/audio.md)). The addition was
+  additive to the serde contract (a new `type` tag), so D4 did not make it
+  breaking. Number retired, never reused.)*
 - *(V4 was discharged by S62: decode-backend selection emits `cv:decode` —
   degraded on an `auto` fallback with the probe reason, `Up` with the
   selected backend otherwise (`falcon-server/src/wiring.rs`

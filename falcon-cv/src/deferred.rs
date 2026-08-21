@@ -20,7 +20,9 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use falcon_core::{Clock, HealthSignal};
-use falcon_db::{DetectionEventRow, DetectionRepo, FaceMatchRow, FaceRepo};
+use falcon_db::{
+    AudioEventRow, AudioRepo, DetectionEventRow, DetectionRepo, FaceMatchRow, FaceRepo,
+};
 use metrics::{counter, gauge};
 use parking_lot::Mutex;
 use tracing::{debug, error, warn};
@@ -30,6 +32,7 @@ use tracing::{debug, error, warn};
 pub enum DeferredWrite {
     Detection(DetectionEventRow),
     FaceMatch(FaceMatchRow),
+    Audio(AudioEventRow),
 }
 
 impl DeferredWrite {
@@ -37,6 +40,7 @@ impl DeferredWrite {
         match self {
             Self::Detection(_) => "detection",
             Self::FaceMatch(_) => "face_match",
+            Self::Audio(_) => "audio",
         }
     }
 
@@ -50,8 +54,25 @@ impl DeferredWrite {
             Self::FaceMatch(row) => {
                 format!("face match {} (camera {})", row.id, row.camera_id)
             }
+            Self::Audio(row) => format!(
+                "audio event {} (camera {}, label {:?})",
+                row.id, row.camera_id, row.label
+            ),
         }
     }
+}
+
+/// The repository bundle one flush pass writes through. The CV scheduler's
+/// queue holds detection/face rows; the audio analyzer's queue holds audio
+/// rows ([cv/audio](../../docs/cv/audio.md) deferred-write posture). A write
+/// whose kind has no matching repo in the bundle is treated as a retry
+/// failure — never a silent drop.
+enum FlushRepos<'a> {
+    Cv {
+        detections: &'a Arc<dyn DetectionRepo>,
+        faces: &'a Arc<dyn FaceRepo>,
+    },
+    Audio(&'a Arc<dyn AudioRepo>),
 }
 
 /// A queued entry: the deferred write plus its enqueue time and a monotonic
@@ -135,6 +156,17 @@ impl DeferredWriteQueue {
     /// interval provides the backoff). Entries older than `max_age` are
     /// dropped first. Draining to empty recovers `cv:persistence`.
     pub async fn flush(&self, detections: &Arc<dyn DetectionRepo>, faces: &Arc<dyn FaceRepo>) {
+        self.flush_inner(FlushRepos::Cv { detections, faces }).await;
+    }
+
+    /// [`Self::flush`] for a queue holding audio-event rows — the audio
+    /// analyzer's flush tick ([cv/audio](../../docs/cv/audio.md)). Shares the
+    /// expiry / overflow / health machinery with the CV flush.
+    pub async fn flush_audio(&self, audio: &Arc<dyn AudioRepo>) {
+        self.flush_inner(FlushRepos::Audio(audio)).await;
+    }
+
+    async fn flush_inner(&self, repos: FlushRepos<'_>) {
         // Phase 1: expire. FIFO order means expired entries sit at the front.
         let now = self.clock.now();
         loop {
@@ -172,9 +204,25 @@ impl DeferredWriteQueue {
             else {
                 break;
             };
-            let result = match &write {
-                DeferredWrite::Detection(row) => detections.insert(row).await,
-                DeferredWrite::FaceMatch(row) => faces.record_match(row).await,
+            let result = match (&write, &repos) {
+                (DeferredWrite::Detection(row), FlushRepos::Cv { detections, .. }) => {
+                    detections.insert(row).await
+                }
+                (DeferredWrite::FaceMatch(row), FlushRepos::Cv { faces, .. }) => {
+                    faces.record_match(row).await
+                }
+                (DeferredWrite::Audio(row), FlushRepos::Audio(audio)) => audio.insert(row).await,
+                // A write whose kind the caller's repo bundle cannot serve
+                // (a wiring bug — the two queues hold disjoint kinds): stop
+                // this pass so it is retried, never silently discarded.
+                (write, _) => {
+                    warn!(
+                        kind = write.kind(),
+                        "deferred write kind does not match the flushing repo bundle; \
+                         leaving it queued"
+                    );
+                    return;
+                }
             };
             match result {
                 Ok(()) => {
@@ -217,7 +265,8 @@ impl DeferredWriteQueue {
             write.describe()
         );
         self.health.degrade(format!(
-            "deferred detection/face writes dropped ({reason}); database writes are failing"
+            "deferred {} writes dropped ({reason}); database writes are failing",
+            write.kind()
         ));
     }
 }

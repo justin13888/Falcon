@@ -33,8 +33,13 @@ not identify speakers; see D6.
 
 ### Types
 
-- **`AudioClass`** (`audio.rs`): the four-variant enum above. `as_str()` yields
-  the snake_case names, which are what persist and what publish.
+- **`AudioClass`**: the four-variant enum above. `as_str()` yields the
+  snake_case names, which are what persist and what publish. The enum is
+  **canonical in `falcon-core`** (`event_bus.rs`, next to `CameraState` —
+  the `audio_event` bus payload carries it, and `falcon-core` sits below
+  every consumer); `audio.rs` re-exports it as part of this crate's audio
+  surface, so classifier code says `falcon_cv::AudioClass` and nothing
+  maintains a parallel enum.
 - **`SoundEvent`** (`audio.rs`): `class: AudioClass`, `confidence: f32`,
   `offset: Duration` — the offset of the classified window's start within the
   analyzed buffer. Mirrors the shape of `Detection`
@@ -84,7 +89,8 @@ AAC-LC in practice, G.711 on older cameras
 decoder ([pipeline.md](pipeline.md)).
 
 Pipeline, in order (each stage is a `pcm.rs` type or function; the
-per-camera wiring that chains them arrives with the classifier):
+`AudioAnalyzer` in `audio.rs` chains them per camera, building the chain
+lazily from the first frame's codec parameters):
 
 1. **Decode** to interleaved PCM: `AacPcmDecoder` (AAC-LC via `symphonia`,
    configured from the AudioSpecificConfig ingest captured) and
@@ -157,13 +163,19 @@ is built — the [models.md](models.md) contract, identical to
   indices; the class score is the **maximum** over its member indices (not the
   sum — AudioSet labels within a group are highly correlated, and summing
   manufactures confidence). Indices outside every group are discarded. The
-  mapping table lives next to the code in `ort_yamnet.rs` as a pinned constant,
-  in the same spirit as `COCO_CLASSES` ([detection.md](detection.md)):
-  `alarm` ← AudioSet *Alarm*, *Siren*, *Civil defense siren*, *Smoke detector*,
-  *Fire alarm*, *Car alarm*; `glass_break` ← *Glass*, *Shatter*;
-  `sharp_sound` ← *Gunshot, gunfire*, *Explosion*, *Bang*, *Slam*, *Thump,
-  thud*, *Breaking*; `speech` ← *Speech*, *Male speech*, *Female speech*,
-  *Child speech*, *Conversation*, *Shout*, *Screaming*.
+  mapping table lives next to the code in `ort_yamnet.rs` as a pinned constant
+  (`YAMNET_CLASS_GROUPS`), in the same spirit as `COCO_CLASSES`
+  ([detection.md](detection.md)):
+  `alarm` ← *Alarm* (382), *Siren* (390), *Civil defense siren* (391),
+  *Smoke detector, smoke alarm* (393), *Fire alarm* (394), *Car alarm* (304);
+  `glass_break` ← *Glass* (435), *Shatter* (437);
+  `sharp_sound` ← *Gunshot, gunfire* (421), *Explosion* (420), *Bang* (460),
+  *Slam* (352), *Thump, thud* (454), *Breaking* (464);
+  `speech` ← *Speech* (0), *Child speech* (1), *Conversation* (2),
+  *Shout* (6), *Screaming* (11). Note the released `yamnet_class_map.csv`
+  carries **no separate male/female speech classes** — the parent *Speech*
+  class covers them, so the group pins the five rows the class map actually
+  ships.
 
 `classes()` returns all four; `name()` is `"ort-yamnet"`.
 
@@ -219,8 +231,16 @@ by [server/wiring.md](../server/wiring.md); the contract on this side is that
 
 ### Per-camera flow
 
+The steps below run in the **`AudioAnalyzer`** (`audio.rs`) — one supervised
+consumer task for the whole camera set ([../server/wiring.md](../server/wiring.md)),
+fed by each camera chain's audio tee (`tee_audio`,
+[../stream/recording.md](../stream/recording.md) "Audio track") over one
+bounded channel. The tee's hand-off is a non-blocking `try_send`, so a slow
+or dead analyzer sheds analysis copies and never backpressures recording
+(D3); per-camera decode state lives inside the analyzer, keyed by camera.
+
 ```
-camera audio access units (AAC/Opus, from ingest)
+camera audio access units (AAC/G.711, from ingest)
    │ 1. decode → downmix mono → resample 16 kHz → f32 normalize   (pcm.rs)
    ▼
 4.8 s analysis buffer (76 800 samples)
@@ -410,25 +430,10 @@ inventing a parallel variant.
 
 ## Current deviations
 
-The ingest and PCM prerequisites shipped with S67 (audio demux and
-passthrough recording); the classifier itself remains planned scope.
-
-- **V1 — No classifier subsystem exists.** `falcon-cv/src/audio.rs` and
-  `falcon-cv/src/ort_yamnet.rs` do not exist; there is no `AudioClassifier`
-  trait, no `AudioClass`, and no `SoundEvent`. (`falcon-cv/src/pcm.rs`
-  exists and is tested — see "PCM extraction".)
-- **V4 — No `OrtYamnetClassifier` and no YAMNet model provisioning.** No ONNX
-  session, no 521→4 AudioSet mapping constant, and no `audio.model_path` /
-  `audio.model_sha256` config keys flowing through `ModelStore::ensure`.
-- **V5 — No `StubAudioClassifier` and no wiring selection.** The composition
-  root has no audio branch, no stub fallback, and no startup warning.
-- **V6 — No audio event persistence or bus payload.** There is no audio event
-  table ([db/schema.md](../db/schema.md)), no `EventPayload` variant
-  ([core/event-bus.md](../core/event-bus.md)), no repository, and no GraphQL
-  surface.
-- **V7 — No audio-triggered recording.** The recorder's motion gate has no
-  override input, so a sound event cannot force recording; depends on the
-  motion gate v2 work in [stream/recording.md](../stream/recording.md).
-- **V8 — No audio metrics.** None of `falcon_cv_audio_classify_seconds`,
-  `falcon_cv_audio_events_total`, `falcon_cv_audio_decode_failures_total`, or
-  `falcon_cv_audio_triggers_total` are emitted or catalogued.
+None. The ingest and PCM prerequisites shipped with S67 (audio demux and
+passthrough recording); the classifier subsystem — `AudioClassifier` /
+`OrtYamnetClassifier` / `StubAudioClassifier`, the `AudioAnalyzer`,
+persistence, the bus payload and API surface, audio-triggered recording,
+and the four audio metrics — shipped with S68. *(V1–V8 discharged; numbers
+retired, never reused. V9, the model licensing gate, was discharged by S66
+— see "Model licensing and provenance".)*

@@ -8,9 +8,9 @@ use falcon_core::{
     CameraId, CameraState, EventId, EventPayload, FaceEnrollmentId, FaceIdentityId, RecordingId,
 };
 use falcon_db::{
-    AuditLogEntry, Camera as DbCamera, DetectionFilter as DbDetectionFilter,
-    FaceEnrollment as DbFaceEnrollment, FaceIdentity as DbFaceIdentity, Segment as DbSegment,
-    SegmentWindow,
+    AudioFilter as DbAudioFilter, AuditLogEntry, Camera as DbCamera,
+    DetectionFilter as DbDetectionFilter, FaceEnrollment as DbFaceEnrollment,
+    FaceIdentity as DbFaceIdentity, Segment as DbSegment, SegmentWindow,
 };
 use futures::Stream;
 use tokio_stream::StreamExt as _;
@@ -24,10 +24,10 @@ use crate::scalars::{
     IntoId, parse_camera_id, parse_event_id, parse_face_identity_id, parse_recording_id,
 };
 use crate::types::{
-    AddCameraInput, AuditEntry, Camera, CameraStateChange, DetectionEventOut, DetectionFilterInput,
-    EnrollFaceInput, FaceIdentity, FaceMatch, LiveStream, MeOut, PlaybackGap, PlaybackRecording,
-    PlaybackSegment, PlaybackTimeline, Recording, Segment, SegmentWritten, SystemHealth,
-    UpdateCameraInput,
+    AddCameraInput, AudioEventOut, AudioFilterInput, AuditEntry, Camera, CameraStateChange,
+    DetectionEventOut, DetectionFilterInput, EnrollFaceInput, FaceIdentity, FaceMatch, LiveStream,
+    MeOut, PlaybackGap, PlaybackRecording, PlaybackSegment, PlaybackTimeline, Recording, Segment,
+    SegmentWritten, SystemHealth, UpdateCameraInput,
 };
 
 pub type FalconSchema = Schema<Query, Mutation, SubscriptionRoot>;
@@ -260,6 +260,38 @@ impl Query {
             .list(&db_filter, clamp_limit(limit), resolve_offset(offset))
             .await?;
         Ok(rows.into_iter().map(DetectionEventOut::from).collect())
+    }
+
+    /// The `audio_events` twin of `detectionEvents` (api/graphql.md):
+    /// default 50/0, clamped to 500; absent filter = match-all; reads
+    /// `audio_events` (db/schema.md migration 0005).
+    async fn audio_events<'a>(
+        &self,
+        ctx: &Context<'a>,
+        filter: Option<AudioFilterInput>,
+        limit: Option<u32>,
+        offset: Option<u32>,
+    ) -> FieldResult<Vec<AudioEventOut>> {
+        require_user(ctx)?;
+        let gctx = ctx.data_unchecked::<GraphQLContext>();
+        let f = filter.unwrap_or_default();
+        let camera_id: Option<CameraId> = match f.camera_id {
+            Some(id) => Some(parse_camera_id(&id)?),
+            None => None,
+        };
+        let db_filter = DbAudioFilter {
+            camera_id,
+            label: f.label,
+            since: f.since,
+            until: f.until,
+            only_unacknowledged: f.only_unacknowledged.unwrap_or(false),
+        };
+        let rows = gctx
+            .repositories
+            .audio
+            .list(&db_filter, clamp_limit(limit), resolve_offset(offset))
+            .await?;
+        Ok(rows.into_iter().map(AudioEventOut::from).collect())
     }
 
     async fn face_identities<'a>(
@@ -617,6 +649,21 @@ impl Mutation {
             .await?;
         Ok(true)
     }
+
+    /// The `audio_events` twin of `acknowledgeDetection` (api/graphql.md):
+    /// sets `acknowledged_at = now`, no audit entry, same deferred-write
+    /// `NOT_FOUND` caveat for rows still queued during a DB outage.
+    async fn acknowledge_audio_event<'a>(
+        &self,
+        ctx: &Context<'a>,
+        event_id: ID,
+    ) -> FieldResult<bool> {
+        require_user(ctx)?;
+        let gctx = ctx.data_unchecked::<GraphQLContext>();
+        let eid = parse_event_id(&event_id)?;
+        gctx.repositories.audio.acknowledge(eid, Utc::now()).await?;
+        Ok(true)
+    }
 }
 
 /// Refresh the face-match index from the DB after an enrollment mutation.
@@ -684,6 +731,28 @@ impl SubscriptionRoot {
         Ok(stream.filter_map(move |evt| match evt.payload {
             EventPayload::DetectionEvent(d) if camera_filter.is_none_or(|c| c == d.camera_id) => {
                 Some(DetectionEventOut::from_event(evt.id, evt.at, d))
+            }
+            _ => None,
+        }))
+    }
+
+    /// Live sound events (api/graphql.md subscriptions): same per-camera
+    /// filter convention as `detectionEvents` — absent arg = all cameras.
+    async fn audio_events<'a>(
+        &self,
+        ctx: &Context<'a>,
+        camera_id: Option<ID>,
+    ) -> FieldResult<impl Stream<Item = AudioEventOut>> {
+        require_user(ctx)?;
+        let camera_filter: Option<CameraId> = match camera_id {
+            Some(id) => Some(parse_camera_id(&id)?),
+            None => None,
+        };
+        let gctx = ctx.data_unchecked::<GraphQLContext>();
+        let stream = gctx.event_bus.subscribe();
+        Ok(stream.filter_map(move |evt| match evt.payload {
+            EventPayload::AudioEvent(a) if camera_filter.is_none_or(|c| c == a.camera_id) => {
+                Some(AudioEventOut::from_event(evt.id, evt.at, a))
             }
             _ => None,
         }))

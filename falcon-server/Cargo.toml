@@ -57,6 +57,7 @@ image = { workspace = true }
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 tempfile = { workspace = true }
+bytes = { workspace = true }
 tower = { workspace = true, features = ["util"] }
 reqwest = { workspace = true, features = ["json", "rustls-tls"] }
 testkit = { workspace = true }

@@ -69,6 +69,11 @@ pub struct CameraSupervisor {
     /// without touching the recording path (stream/keyframes.md,
     /// stream/supervision.md).
     keyframe_broadcaster: Option<Arc<KeyframeBroadcaster>>,
+    /// When present, the stream is additionally wrapped with
+    /// [`crate::pipeline::tee_audio`] so audio frames fan out to the sound
+    /// classification consumer — non-blocking `try_send`, so the analyzer
+    /// can never backpressure recording (cv/audio.md D3).
+    audio_tee: Option<tokio::sync::mpsc::Sender<crate::pipeline::AudioFrameNotice>>,
 }
 
 impl std::fmt::Debug for CameraSupervisor {
@@ -96,6 +101,7 @@ impl CameraSupervisor {
             event_bus,
             clock,
             keyframe_broadcaster: None,
+            audio_tee: None,
         }
     }
 
@@ -107,6 +113,21 @@ impl CameraSupervisor {
     #[must_use]
     pub fn with_keyframe_broadcaster(mut self, broadcaster: Arc<KeyframeBroadcaster>) -> Self {
         self.keyframe_broadcaster = Some(broadcaster);
+        self
+    }
+
+    /// Install the audio tee: every ingest frame stream is additionally
+    /// wrapped with [`crate::pipeline::tee_audio`], republishing each audio
+    /// frame to the sound-event classification consumer (cv/audio.md;
+    /// [stream/recording] "Audio track" — a separate tee, structurally
+    /// isolated from recording). A camera with no audio stream simply
+    /// produces no notices.
+    #[must_use]
+    pub fn with_audio_tee(
+        mut self,
+        tx: tokio::sync::mpsc::Sender<crate::pipeline::AudioFrameNotice>,
+    ) -> Self {
+        self.audio_tee = Some(tx);
         self
     }
 
@@ -152,6 +173,18 @@ impl CameraSupervisor {
                             self.config.camera_id,
                             Arc::new(params.clone()),
                             broadcaster.clone(),
+                            stream,
+                        )),
+                        None => stream,
+                    };
+                    // Audio tee (cv/audio.md): fan audio frames out to the
+                    // classification consumer. Composes with the keyframe
+                    // tee; both pass every frame through untouched.
+                    let stream: FrameStream = match &self.audio_tee {
+                        Some(tx) => Box::pin(crate::pipeline::tee_audio(
+                            self.config.camera_id,
+                            Arc::new(params.clone()),
+                            tx.clone(),
                             stream,
                         )),
                         None => stream,

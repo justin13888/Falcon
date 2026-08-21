@@ -38,7 +38,7 @@ pub use muxer::{
 };
 pub use onvif::{DeviceInformation, OnvifClient, OnvifError};
 pub use orphan::{OrphanConfig, OrphanSweeper};
-pub use pipeline::tee_keyframes;
+pub use pipeline::{AudioFrameNotice, tee_audio, tee_keyframes};
 pub use probe::{
     OnvifObservation, ParameterSetsLocation, StreamObservation, probe_onvif, probe_stream,
 };

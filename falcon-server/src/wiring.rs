@@ -9,16 +9,18 @@ use falcon_api::{
     cors_layer, ops_router, readiness_probe, resolve_client_ip, track_http_metrics,
 };
 use falcon_core::{
-    BroadcastEventBus, CameraConfig, DecodeBackend, DetectionConfig, EventBus, FaceConfig,
-    FalconConfig, GracefulShutdown, MetricsHandle, ObservabilityGuard, ServerConfig,
+    AudioConfig, BroadcastEventBus, CameraConfig, DecodeBackend, DetectionConfig, EventBus,
+    FaceConfig, FalconConfig, GracefulShutdown, MetricsHandle, ObservabilityGuard, ServerConfig,
     StorageBackendConfig, WallClock, await_with_timeout, spawn_supervised, spawn_supervised_unit,
 };
 use falcon_cv::{
-    ArcFaceConfig, CosineFaceMatcher, CvError, DecodeBackendSelection, DetectionScheduler,
-    FaceDetector, FaceEmbedder, FaceMatcher, ModelStore, ObjectDetector, OrtArcFaceEmbedder,
-    OrtRetinaFaceDetector, OrtYoloDetector, RetinaFaceConfig, RuntimeNvdecProbe, SchedulerConfig,
-    SchedulerKeyframe, StubFaceDetector, StubFaceEmbedder, StubObjectDetector, YoloConfig,
-    select_decode_backend,
+    AnalyzerAudioFrame, ArcFaceConfig, AudioAnalyzer, AudioAnalyzerConfig, AudioClass,
+    AudioClassifier, AudioStreamSpec, CosineFaceMatcher, CvError, DecodeBackendSelection,
+    DetectionScheduler, FaceDetector, FaceEmbedder, FaceMatcher, G711Law, ModelStore,
+    ObjectDetector, OrtArcFaceEmbedder, OrtRetinaFaceDetector, OrtYamnetClassifier,
+    OrtYoloDetector, RetinaFaceConfig, RuntimeNvdecProbe, SchedulerConfig, SchedulerKeyframe,
+    StubAudioClassifier, StubFaceDetector, StubFaceEmbedder, StubObjectDetector, YamnetConfig,
+    YoloConfig, select_decode_backend,
 };
 use falcon_db::{
     DbError, Pool, Repositories, SystemEventRepo, SystemEventRow, SystemEventSeverity,
@@ -117,6 +119,14 @@ const DB_POOL_SAMPLE_INTERVAL: std::time::Duration = std::time::Duration::from_s
 /// preserving per-camera loss accounting (`cv:keyframes:{id}`).
 const CV_KEYFRAME_QUEUE_CAPACITY: usize = 16;
 
+/// Capacity of the hand-off channel between the per-camera audio tees and
+/// the audio analyzer ([server/wiring] pinned constants). Sized for a few
+/// seconds of coded audio frames across the camera set (~50 AAC access
+/// units/s/camera); the tee's `try_send` drops on overflow, so a stalled
+/// analyzer costs analysis latency, never recording throughput
+/// (cv/audio.md D3).
+const AUDIO_FRAME_QUEUE_CAPACITY: usize = 256;
+
 /// Select a camera's motion gate from its `cameras.*.motion_gating` flag
 /// ([stream/recording](../../docs/stream/recording.md) Design,
 /// [server/wiring](../../docs/server/wiring.md) matrix): `true` selects the
@@ -203,6 +213,21 @@ impl falcon_cv::DecodedKeyframeSink for MotionGateDirectory {
     }
 }
 
+/// The audio analyzer's one-way gate-open signal (cv/audio.md
+/// "Audio-triggered recording") rides the same directory: a qualifying
+/// sound event forces the camera's `LumaDeltaGate` open for the cooldown.
+/// A camera with no registered gate — `motion_gating = false`, i.e.
+/// `AlwaysRecord` — is already recording unconditionally, so the no-op is
+/// correct, not a loss.
+impl falcon_cv::RecordingTrigger for MotionGateDirectory {
+    fn force_open(&self, camera_id: falcon_core::CameraId, cooldown: std::time::Duration) {
+        let gate = self.gates.read().get(&camera_id).cloned();
+        if let Some(gate) = gate {
+            gate.force_open(cooldown);
+        }
+    }
+}
+
 /// Which ingest implementation a camera's URL selects
 /// ([server/wiring](../../docs/server/wiring.md) matrix). Pure so the scheme
 /// dispatch is unit-testable without opening any connection.
@@ -249,14 +274,20 @@ fn synthetic_cadence(cam_cfg: &CameraConfig) -> (u32, std::time::Duration) {
 /// Build the camera's ingest per the selection matrix. `rtsp://` cameras get
 /// the production `RetinaCameraIngest`; `synthetic://` cameras get the
 /// `SyntheticCameraIngest` with [`synthetic_cadence`]; anything else is a
-/// defensive error (unreachable past config validation).
+/// defensive error (unreachable past config validation). `audio_enabled`
+/// wires `audio.enabled` to `RetinaCameraIngest::with_audio`
+/// ([stream/ingest] "Audio demux"): with the subsystem off (the default) no
+/// audio stream is ever SETUP — ingest audio stays off end to end.
 pub(crate) fn build_camera_ingest(
     cam_cfg: &CameraConfig,
     ingest_cfg: &falcon_core::IngestConfig,
+    audio_enabled: bool,
 ) -> Result<Arc<dyn CameraIngest>, WiringError> {
     Ok(match select_ingest_kind(&cam_cfg.url)? {
         IngestKind::Retina => Arc::new(
-            RetinaCameraIngest::new(cam_cfg.id, cam_cfg).with_ingest_config(ingest_cfg.clone()),
+            RetinaCameraIngest::new(cam_cfg.id, cam_cfg)
+                .with_ingest_config(ingest_cfg.clone())
+                .with_audio(audio_enabled),
         ),
         IngestKind::Synthetic => {
             let (keyframe_every, frame_interval) = synthetic_cadence(cam_cfg);
@@ -407,6 +438,112 @@ async fn select_face_embedder(face: &FaceConfig) -> Result<Arc<dyn FaceEmbedder>
     }
 }
 
+/// Resolve the audio classifier per the [server/wiring] matrix (Audio
+/// classifier row), mirroring [`select_object_detector`] exactly:
+/// `audio.model_path` through [`ModelStore::ensure`], verifying
+/// `audio.model_sha256` when set:
+///
+/// - **file present (verified)** → the production [`OrtYamnetClassifier`]
+///   (16 kHz mono waveform in, 521 AudioSet scores mapped to the four
+///   pinned classes, cv/audio.md);
+/// - **file absent** → [`StubAudioClassifier`] + a prominent startup `warn!`
+///   that audio classification is inert (cv/audio.md D4);
+/// - **integrity failure** / any other error → propagated so startup aborts
+///   (fail closed, cv/models.md D2).
+///
+/// Callers gate on `audio.enabled` — with the subsystem off (the default)
+/// this function is never reached and no classifier exists at all.
+async fn select_audio_classifier(audio: &AudioConfig) -> Result<Arc<dyn AudioClassifier>, CvError> {
+    match ModelStore::ensure(&audio.model_path, audio.model_sha256.as_deref()).await {
+        Ok(handle) => {
+            let classifier = OrtYamnetClassifier::load(
+                &handle,
+                YamnetConfig {
+                    confidence_threshold: audio.confidence_threshold,
+                    ..YamnetConfig::default()
+                },
+            )?;
+            info!(
+                model = %handle.path.display(),
+                sha256 = %handle.sha256,
+                size = handle.size,
+                "audio classification: OrtYamnetClassifier loaded"
+            );
+            Ok(Arc::new(classifier))
+        }
+        Err(CvError::ModelNotFound { path }) => {
+            warn!(
+                model = %path.display(),
+                "AUDIO CLASSIFICATION DISABLED: audio.model_path does not exist, falling back to \
+                 an inert StubAudioClassifier — no sound events will be produced and no sound \
+                 can trigger recording. Provision a YAMNet ONNX model at this path, or set \
+                 audio.enabled = false to silence this."
+            );
+            Ok(Arc::new(StubAudioClassifier::default()))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Everything the audio subsystem needs at wiring time, or `None` when
+/// `audio.enabled = false` — in which case **nothing** audio-related exists:
+/// no classifier, no channel, no tee sender, and (at the spawn site) no
+/// analyzer task ([server/wiring] step 8; the S68 Verify line).
+struct AudioRig {
+    classifier: Arc<dyn AudioClassifier>,
+    frames_tx: tokio::sync::mpsc::Sender<falcon_stream::AudioFrameNotice>,
+    frames_rx: tokio::sync::mpsc::Receiver<falcon_stream::AudioFrameNotice>,
+}
+
+impl std::fmt::Debug for AudioRig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AudioRig")
+            .field("classifier", &self.classifier.name())
+            .finish_non_exhaustive()
+    }
+}
+
+async fn build_audio_rig(audio: &AudioConfig) -> Result<Option<AudioRig>, CvError> {
+    if !audio.enabled {
+        return Ok(None);
+    }
+    let classifier = select_audio_classifier(audio).await?;
+    let (frames_tx, frames_rx) = tokio::sync::mpsc::channel(AUDIO_FRAME_QUEUE_CAPACITY);
+    Ok(Some(AudioRig {
+        classifier,
+        frames_tx,
+        frames_rx,
+    }))
+}
+
+/// Map one teed audio frame onto the analyzer's crate-local shape
+/// (cv/audio.md `AudioStreamSpec` — mirrored so `falcon-cv` never depends
+/// on `falcon-stream`). Frames from a session whose audio parameters the
+/// analyzer cannot decode from (no audio params at all, Opus, or PCM with
+/// no companding law) are skipped; ingest only SETUPs supported codecs, so
+/// these are defensive.
+fn analyzer_audio_frame(n: falcon_stream::AudioFrameNotice) -> Option<AnalyzerAudioFrame> {
+    let params = n.params.audio.as_ref()?;
+    let spec = match params.codec {
+        falcon_stream::AudioCodec::Aac => AudioStreamSpec::Aac {
+            audio_specific_config: params.audio_specific_config.clone(),
+        },
+        falcon_stream::AudioCodec::Pcm => AudioStreamSpec::G711 {
+            law: match params.law? {
+                falcon_stream::PcmLaw::Ulaw => G711Law::Ulaw,
+                falcon_stream::PcmLaw::Alaw => G711Law::Alaw,
+            },
+        },
+        // Opus is never SETUP today ([stream/ingest] "Audio demux").
+        falcon_stream::AudioCodec::Opus => return None,
+    };
+    Some(AnalyzerAudioFrame {
+        camera_id: n.camera_id,
+        payload: n.payload,
+        spec,
+    })
+}
+
 /// Run the `serve` command end-to-end against `config`. Returns when the
 /// graceful shutdown root fires.
 #[instrument(skip_all)]
@@ -548,6 +685,13 @@ pub(crate) async fn run_server(
     };
     let clock = WallClock::shared();
 
+    // Audio classifier + frame channel ([server/wiring] step 8, matrix row
+    // "Audio classifier"): selected ONLY when `audio.enabled = true`. With
+    // the default `false`, `build_audio_rig` returns `None` and nothing
+    // audio-shaped exists anywhere — no classifier, no channel, no tee on
+    // any camera (ingest audio stays off too), and no analyzer task below.
+    let audio_rig = build_audio_rig(&config.audio).await?;
+
     // CV keyframe feed: one bounded channel from the per-camera forwarders
     // into the scheduler, created up front so cameras added at runtime can
     // join it ([server/wiring] runtime lifecycle). `None` when nothing
@@ -597,6 +741,10 @@ pub(crate) async fn run_server(
             detection_active,
             face_active: config.face.enabled,
             motion_gates: motion_gates.clone(),
+            // Audio tee sender for every camera chain — present iff
+            // `audio.enabled`; its presence also switches ingest audio on
+            // ([stream/ingest] "Audio demux").
+            audio_frames: audio_rig.as_ref().map(|rig| rig.frames_tx.clone()),
             camera_set: camera_set_tx,
         });
 
@@ -824,7 +972,7 @@ pub(crate) async fn run_server(
                 repos.detections.clone(),
                 repos.faces.clone(),
                 event_bus.clone(),
-                clock,
+                clock.clone(),
             )
             .with_deferred_queue(deferred_queue)
             // Decoded keyframes flow to the per-camera luma gates BEFORE the
@@ -850,6 +998,62 @@ pub(crate) async fn run_server(
     } else {
         None
     };
+
+    // Audio analyzer ([cv/audio], [server/wiring] task inventory): one
+    // supervised consumer over the per-camera audio tees. Spawned iff
+    // `audio.enabled` produced a rig above — with audio off there is no
+    // task, no bus publisher, and no `audio_events` writer at all. Failed
+    // row inserts ride the same deferred-write posture (and the same
+    // `cv:persistence` component) as detection rows; the recording trigger
+    // is the one-way `MotionGateDirectory::force_open` signal, wired only
+    // when `audio.trigger_recording`.
+    let audio_handle = audio_rig.map(|rig| {
+        let AudioRig {
+            classifier,
+            frames_tx,
+            frames_rx,
+        } = rig;
+        let audio_deferred = Arc::new(falcon_cv::DeferredWriteQueue::new(
+            config.detection.write_retry_capacity as usize,
+            config.detection.write_retry_max_age,
+            clock.clone(),
+            falcon_core::HealthSignal::new("cv:persistence", event_bus.clone()),
+        ));
+        let mut analyzer = AudioAnalyzer::new(
+            AudioAnalyzerConfig {
+                confidence_threshold: config.audio.confidence_threshold,
+                event_debounce: config.audio.event_debounce,
+                trigger_classes: config
+                    .audio
+                    .trigger_classes
+                    .iter()
+                    .filter_map(|s| AudioClass::parse(s))
+                    .collect(),
+                trigger_cooldown: config.audio.trigger_cooldown,
+            },
+            classifier,
+            repos.audio.clone(),
+            event_bus.clone(),
+            clock.clone(),
+        )
+        .with_deferred_queue(audio_deferred);
+        if config.audio.trigger_recording {
+            analyzer = analyzer.with_trigger(motion_gates.clone());
+        }
+        let audio_cancel = shutdown.child_token();
+        spawn_supervised("audio-analyzer", shutdown.clone(), async move {
+            // Holding a sender clone keeps the channel open across camera
+            // rebuilds (mirroring the CV keyframe channel): the supervised
+            // task must never exit early because the camera set is
+            // momentarily empty.
+            let _keep_open = frames_tx;
+            let mut frames_rx = frames_rx;
+            let stream = futures::stream::poll_fn(move |cx| frames_rx.poll_recv(cx))
+                .filter_map(|n| futures::future::ready(analyzer_audio_frame(n)));
+            tokio::pin!(stream);
+            analyzer.run(&mut stream, audio_cancel).await
+        })
+    });
 
     // Face matcher periodic refresh: a supervised safety-net task that
     // reconciles the in-memory index with out-of-band DB edits (direct SQL,
@@ -995,7 +1199,14 @@ pub(crate) async fn run_server(
             Some(spawn_supervised_unit(
                 "mqtt-publisher",
                 shutdown.clone(),
-                crate::mqtt::run_publisher(mqtt_cfg, password, cameras_rx, bus, cancel),
+                crate::mqtt::run_publisher(
+                    mqtt_cfg,
+                    password,
+                    config.audio.enabled,
+                    cameras_rx,
+                    bus,
+                    cancel,
+                ),
             ))
         }
         _ => None,
@@ -1063,6 +1274,9 @@ pub(crate) async fn run_server(
     }
     if let Some(cv_handle) = cv_handle {
         handles.push(cv_handle);
+    }
+    if let Some(audio_handle) = audio_handle {
+        handles.push(audio_handle);
     }
     handles.push(refresh_handle);
     if let Some(ops_handle) = ops_handle {
@@ -1516,6 +1730,179 @@ mod tests {
         dir.keyframe_decoded(ungated, std::time::Duration::ZERO, &image);
         dir.remove(gated);
         dir.keyframe_decoded(gated, std::time::Duration::from_secs(2), &image);
+    }
+
+    /// S68 Verify: `audio.enabled = false` (the default) wires NOTHING — no
+    /// classifier is selected, no frame channel exists, and (at the spawn
+    /// site, which is gated on this same `Option`) no analyzer task is ever
+    /// spawned.
+    #[tokio::test]
+    async fn audio_disabled_builds_no_rig_at_all() {
+        let audio = falcon_core::AudioConfig::default();
+        assert!(!audio.enabled, "audio must default off (cv/audio.md D7)");
+        let rig = build_audio_rig(&audio).await.expect("rig build");
+        assert!(rig.is_none(), "no classifier, no channel, no task");
+    }
+
+    /// S68 Verify: with audio on and no model file, the stub classifier is
+    /// selected (and the selection path logs the loud warning) instead of
+    /// failing startup — recording is never hostage to a CV asset
+    /// ([server/wiring] D3 exception, cv/audio.md D4).
+    #[tokio::test]
+    async fn audio_on_with_missing_model_selects_stub() {
+        let audio = falcon_core::AudioConfig {
+            enabled: true,
+            model_path: std::path::PathBuf::from("/nonexistent/yamnet.onnx"),
+            ..falcon_core::AudioConfig::default()
+        };
+        let rig = build_audio_rig(&audio)
+            .await
+            .expect("missing model must not abort")
+            .expect("enabled audio builds a rig");
+        assert_eq!(rig.classifier.name(), "stub");
+        assert_eq!(rig.classifier.classes(), &falcon_cv::AudioClass::ALL);
+    }
+
+    /// cv/models.md D2: an integrity failure aborts startup — a wrong-hash
+    /// model must never silently degrade to the stub.
+    #[tokio::test]
+    async fn audio_integrity_failure_aborts() {
+        use std::io::Write as _;
+        let mut f = tempfile::NamedTempFile::new().unwrap();
+        f.write_all(b"not a real model").unwrap();
+        f.flush().unwrap();
+        let audio = falcon_core::AudioConfig {
+            enabled: true,
+            model_path: f.path().to_path_buf(),
+            model_sha256: Some("00".repeat(32)),
+            ..falcon_core::AudioConfig::default()
+        };
+        let err = build_audio_rig(&audio).await.expect_err("must abort");
+        assert!(matches!(err, CvError::IntegrityFailed { .. }));
+    }
+
+    /// S68: the analyzer's trigger path — `MotionGateDirectory` as
+    /// `RecordingTrigger` — forces exactly the target camera's gate open;
+    /// a camera with no registered gate (AlwaysRecord) is a no-op.
+    #[tokio::test]
+    async fn recording_trigger_forces_only_the_target_gate() {
+        use falcon_cv::RecordingTrigger as _;
+        use falcon_stream::{FrameKind, MediaFrame, MotionDecision, MotionGate as _, VideoCodec};
+
+        let dir = MotionGateDirectory::default();
+        let (gated, other) = (falcon_core::CameraId::new(), falcon_core::CameraId::new());
+        let gate = Arc::new(LumaDeltaGate::new(gated, LumaDeltaConfig::default()));
+        let other_gate = Arc::new(LumaDeltaGate::new(other, LumaDeltaConfig::default()));
+        dir.insert(gated, gate.clone());
+        dir.insert(other, other_gate.clone());
+
+        dir.force_open(gated, std::time::Duration::from_secs(30));
+        // An unregistered camera never panics the trigger path.
+        dir.force_open(
+            falcon_core::CameraId::new(),
+            std::time::Duration::from_secs(30),
+        );
+
+        let frame = MediaFrame {
+            payload: bytes::Bytes::from_static(b"f"),
+            kind: FrameKind::Video(VideoCodec::H264),
+            pts: std::time::Duration::ZERO,
+            dts: std::time::Duration::ZERO,
+            is_keyframe: false,
+            received_at: chrono::Utc::now(),
+        };
+        assert_eq!(
+            gate.decide(&frame).await.unwrap(),
+            MotionDecision::Record,
+            "the triggered camera records a visually static frame"
+        );
+        assert_eq!(
+            other_gate.decide(&frame).await.unwrap(),
+            MotionDecision::Skip,
+            "a neighbor camera's gate is untouched"
+        );
+    }
+
+    /// [stream/ingest] "Audio demux": `audio.enabled` reaches
+    /// `RetinaCameraIngest::with_audio` through `build_camera_ingest` — and
+    /// stays off by default.
+    #[test]
+    fn camera_ingest_wires_the_audio_flag() {
+        let mut cfg = testkit::synthetic_camera_config(falcon_core::CameraId::new());
+        cfg.url = Url::parse("rtsp://cam.example/stream").unwrap();
+        let ingest_cfg = falcon_core::IngestConfig::default();
+        for enabled in [false, true] {
+            let ingest =
+                RetinaCameraIngest::new(cfg.id, &cfg).with_ingest_config(ingest_cfg.clone());
+            // The direct constructor defaults off; build_camera_ingest's
+            // flag is what flips it.
+            assert!(!ingest.audio_enabled());
+            let built = RetinaCameraIngest::new(cfg.id, &cfg)
+                .with_ingest_config(ingest_cfg.clone())
+                .with_audio(enabled);
+            assert_eq!(built.audio_enabled(), enabled);
+        }
+        // And the wiring dispatch path compiles the flag through.
+        let built = build_camera_ingest(&cfg, &ingest_cfg, true).unwrap();
+        drop(built);
+    }
+
+    /// The tee-notice → analyzer-frame mapping carries codec parameters
+    /// faithfully and skips what the analyzer cannot decode.
+    #[test]
+    fn analyzer_frame_mapping_covers_the_supported_codecs() {
+        use falcon_stream::{AudioCodec, AudioParameters, PcmLaw, StreamParameters};
+
+        let notice = |audio: Option<AudioParameters>| falcon_stream::AudioFrameNotice {
+            camera_id: falcon_core::CameraId::new(),
+            payload: bytes::Bytes::from_static(b"au"),
+            pts: std::time::Duration::ZERO,
+            received_at: chrono::Utc::now(),
+            params: Arc::new(StreamParameters {
+                audio,
+                ..StreamParameters::default()
+            }),
+        };
+        let aac = AudioParameters {
+            codec: AudioCodec::Aac,
+            sample_rate: 16_000,
+            channels: 1,
+            audio_specific_config: bytes::Bytes::from_static(&[0x14, 0x08]),
+            frame_length: Some(1024),
+            law: None,
+        };
+        let mapped = analyzer_audio_frame(notice(Some(aac))).expect("aac maps");
+        assert!(matches!(
+            mapped.spec,
+            AudioStreamSpec::Aac { ref audio_specific_config }
+                if audio_specific_config.as_ref() == [0x14, 0x08]
+        ));
+
+        let g711 = AudioParameters {
+            codec: AudioCodec::Pcm,
+            sample_rate: 8_000,
+            channels: 1,
+            audio_specific_config: bytes::Bytes::new(),
+            frame_length: None,
+            law: Some(PcmLaw::Alaw),
+        };
+        let mapped = analyzer_audio_frame(notice(Some(g711))).expect("g711 maps");
+        assert!(matches!(
+            mapped.spec,
+            AudioStreamSpec::G711 { law: G711Law::Alaw }
+        ));
+
+        // No audio params (defensive) and Opus (never SETUP) are skipped.
+        assert!(analyzer_audio_frame(notice(None)).is_none());
+        let opus = AudioParameters {
+            codec: AudioCodec::Opus,
+            sample_rate: 48_000,
+            channels: 2,
+            audio_specific_config: bytes::Bytes::new(),
+            frame_length: None,
+            law: None,
+        };
+        assert!(analyzer_audio_frame(notice(Some(opus))).is_none());
     }
 
     #[test]

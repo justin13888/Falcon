@@ -196,6 +196,13 @@ struct GateState {
     /// smaller than the analysis buffer, or a resolution rollover). Empty
     /// when no zones are configured. Never rebuilt per frame.
     masks: Vec<ZoneMask>,
+    /// Audio force-open deadline ([stream/recording] "Audio-triggered
+    /// force-open"; cv/audio.md "Audio-triggered recording"): while
+    /// `Instant::now()` is before it, `decide` returns `Record`
+    /// unconditionally. `None` = no override. Wall-clock monotonic time, not
+    /// media time — the sound event that arms it carries no PTS on this
+    /// camera's media timeline.
+    forced_open_until: Option<std::time::Instant>,
 }
 
 /// The production motion gate ([stream/recording] Design): downscaled
@@ -250,6 +257,7 @@ impl LumaDeltaGate {
                 last_confirmed_pts: None,
                 last_analyzed_pts: None,
                 masks,
+                forced_open_until: None,
             }),
             analyzed_tx,
         }
@@ -426,6 +434,29 @@ impl LumaDeltaGate {
         ssim.is_some_and(|s| s < confirm_below)
     }
 
+    /// Force the gate open for `cooldown` from now ([stream/recording]
+    /// "Audio-triggered force-open"): while the window is armed, `decide`
+    /// records unconditionally. A **one-way, non-blocking** override — this
+    /// call can open the gate and do nothing else: it cannot close it,
+    /// cannot block it, and cannot fail. A further call re-arms the window
+    /// from the new instant (replace, not accumulate). When the window
+    /// expires the gate returns to its normal visual decision with no state
+    /// carried over — the luma analysis kept running throughout.
+    pub fn force_open(&self, cooldown: Duration) {
+        let until = std::time::Instant::now() + cooldown;
+        self.state.lock().forced_open_until = Some(until);
+        debug!(camera = %self.camera, cooldown_ms = cooldown.as_millis(),
+            "motion gate forced open by sound event");
+    }
+
+    /// Whether the audio force-open window is currently armed.
+    fn forced_open(&self) -> bool {
+        self.state
+            .lock()
+            .forced_open_until
+            .is_some_and(|until| std::time::Instant::now() < until)
+    }
+
     fn verdict(&self) -> MotionDecision {
         if self.state.lock().active {
             MotionDecision::Record
@@ -462,6 +493,13 @@ fn rebuild_masks_if_stale(zones: &[MotionZone], masks: &mut Vec<ZoneMask>, dims:
 #[async_trait]
 impl MotionGate for LumaDeltaGate {
     async fn decide(&self, frame: &MediaFrame) -> Result<MotionDecision, StreamError> {
+        // Audio force-open ([stream/recording] "Audio-triggered force-open"):
+        // while armed the gate records unconditionally — no rendezvous wait,
+        // no visual consultation. Expiry simply falls through to the normal
+        // decision below.
+        if self.forced_open() {
+            return Ok(MotionDecision::Record);
+        }
         let video_keyframe = frame.is_keyframe && matches!(frame.kind, FrameKind::Video(_));
         if video_keyframe && !self.analyzed_up_to(frame.pts) {
             // Rendezvous: wait (bounded) for this keyframe's own analysis so

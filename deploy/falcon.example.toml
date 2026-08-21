@@ -84,6 +84,22 @@ detector_confidence = 0.7
 detector_model_path = "/app/models/retinaface.onnx"
 embedder_model_path = "/app/models/arcface.onnx"
 
+# Sound-event classification (docs/cv/audio.md). OFF BY DEFAULT: many
+# cameras have no microphone, and audio recording is legally restricted in
+# many jurisdictions in ways video is not — opting in is a deliberate act.
+# With `enabled = true`, cameras' RTSP audio is demuxed, recorded as a
+# passthrough fMP4 track, and classified (YAMNet) into four pinned classes:
+# sharp_sound, alarm, glass_break, speech.
+[audio]
+enabled = false
+model_path = "/app/models/yamnet.onnx"
+# model_sha256 = "<lowercase hex sha-256, verified at startup>"
+confidence_threshold = 0.60
+event_debounce = "30s"
+trigger_recording = true                              # a qualifying sound forces the motion gate open...
+trigger_classes = ["sharp_sound", "alarm", "glass_break"]  # ...for these classes (never speech by default)
+trigger_cooldown = "30s"
+
 # Falcon is a pure OIDC resource server (docs/api/auth.md): it verifies
 # bearer JWTs from YOUR identity provider. Replace the placeholders below.
 # The compose stack overrides these via FALCON_AUTH__ISSUER/__AUDIENCE to

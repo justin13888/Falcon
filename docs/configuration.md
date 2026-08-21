@@ -346,29 +346,13 @@ parameters the cadence is one keyframe per target segment duration
 
 ## Current deviations
 
-- **V5 — Config keys documented above that the code does not yet read.**
-  The umbrella entry ("every key consumed or deleted") carrying the keys
-  this document specifies as target design ahead of the wiring that
-  consumes them. Each key is made live by the slice that owns the consuming
-  feature; strike a key from this list as its owning slice lands, and
-  delete the entry when the list is empty. The original itemization —
-  `cors_allow_origins`, `motion_gating`, `detection.interval`, the model
-  paths and hashes, the camera URL/credential/transport keys — was
-  discharged in full; the current list is the newly designed scope
-  (`decode.backend` was struck by S62 — `DecodeConfig` exists and the
-  composition root consumes it in the step-7a backend selection;
-  `cameras.<label>.zones` with `zones[].name`/`zones[].polygon`/
-  `zones[].sensitivity` was struck by S65 — `CameraConfig` carries the
-  zone list, load validation enforces the geometry/sensitivity rules and
-  the empty-mask rasterization rule, and the wiring rasterizes the masks
-  into `LumaDeltaGate`; the scalar `motion_sensitivity`,
-  `motion_luma_threshold`, and `motion_cooldown_seconds` keys were struck
-  by S64 — `LumaDeltaGate` consumes all three):
-  - The whole `[audio]` section — `enabled`, `model_path`, `model_sha256`,
-    `confidence_threshold`, `event_debounce`, `trigger_recording`,
-    `trigger_classes`, `trigger_cooldown`. No `AudioConfig` struct exists
-    and no classifier consumes any of them. The demux mechanism itself
-    shipped with S67 — `RetinaCameraIngest::with_audio` gates it, off by
-    default — but the composition root does not yet wire `audio.enabled`
-    to it ([cv/audio](cv/audio.md),
-    [stream/ingest](stream/ingest.md) "Audio demux").
+None. *(V5 — the "every key consumed or deleted" umbrella — emptied and
+deleted per its own rule: its final item, the `[audio]` section, was struck
+by S68 (`AudioConfig` exists, `build_audio_rig`/`select_audio_classifier`
+consume the model and threshold keys, the analyzer consumes the debounce
+and trigger keys, and the composition root wires `audio.enabled` to
+`RetinaCameraIngest::with_audio` — [cv/audio](cv/audio.md),
+[server/wiring](server/wiring.md)). Earlier strikes: `decode.backend` by
+S62, the zone keys by S65, the scalar motion keys by S64,
+`server.trusted_proxies` by S58, `auth.browser_client_id` by S71. Number
+retired, never reused.)*

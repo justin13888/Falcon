@@ -113,7 +113,7 @@ implementation names, `label` is a COCO class, `result` is the enum below.
 | `falcon_cv_keyframes_processed_total` | counter | — | `falcon-cv/src/scheduler.rs:169` |
 | `falcon_cv_keyframe_errors_total` | counter | — | `falcon-cv/src/scheduler.rs:146` |
 | `falcon_cv_decode_failures_total` | counter | `camera` | `falcon-cv/src/scheduler.rs` (`note_decode_failure` — consecutive failures degrade `cv:camera:{id}`, [cv/pipeline](../cv/pipeline.md)) |
-| `falcon_cv_deferred_dropped_total` | counter | `kind` ∈ {`detection`, `face_match`}, `reason` ∈ {`overflow`, `expired`} | `falcon-cv/src/deferred.rs` (deferred row dropped — data lost; degrades `cv:persistence`) |
+| `falcon_cv_deferred_dropped_total` | counter | `kind` ∈ {`detection`, `face_match`, `audio`}, `reason` ∈ {`overflow`, `expired`} | `falcon-cv/src/deferred.rs` (deferred row dropped — data lost; degrades `cv:persistence`) |
 | `falcon_cv_deferred_depth` | gauge | — | `falcon-cv/src/deferred.rs` (queue depth, updated on every mutation) |
 | `falcon_cv_decode_backend_active` | gauge | `backend` ∈ {`nvdec`, `openh264`} | `falcon-cv/src/decoder/backend.rs` (decode backend selection — set once at startup: `1` for the selected backend, `0` for every other known value, [cv/pipeline](../cv/pipeline.md) D6) |
 | `falcon_cv_decode_seconds` | histogram | `backend` | `falcon-cv/src/decoder.rs` (`TimedDecoder` — one keyframe decode call, [cv/pipeline](../cv/pipeline.md)) |
@@ -194,11 +194,9 @@ Deeper GraphQL introspection belongs to tracing, not metrics.
 
 ## Current deviations
 
-- **V4 — The `falcon_cv_audio_*` rows are catalogued but not emitted.**
-  The audio rows depend on the sound event classification subsystem
-  ([cv/audio](../cv/audio.md)). They are recorded here first because D4
-  makes this table the gate: the emitting PR does not add a name, it
-  satisfies one already pinned. (The `falcon_auth_failures_total` row
-  landed with the auth-failure telemetry, [api/auth](../api/auth.md); the
-  decode rows — `falcon_cv_decode_backend_active`,
-  `falcon_cv_decode_seconds` — landed with S62, which emits both.)
+None. *(V4 — catalogued-but-not-emitted metrics, the umbrella that D4's
+table-first discipline creates — emptied and closed: the
+`falcon_auth_failures_total` row landed with the auth-failure telemetry
+(S58, [api/auth](../api/auth.md)), the decode rows with S62, and the four
+`falcon_cv_audio_*` rows with S68 ([cv/audio](../cv/audio.md)). Number
+retired, never reused.)*
