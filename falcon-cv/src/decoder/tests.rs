@@ -69,6 +69,50 @@ async fn garbage_input_maps_to_nal_decode_error() {
 }
 
 // ---------------------------------------------------------------------------
+// Codec capability (cv/pipeline.md "Codec capability", D7) — the declaration
+// the scheduler's codec gate consults, unit-tested on both backend kinds.
+// ---------------------------------------------------------------------------
+
+/// S63: the CPU backend decodes H.264 only — HEVC is rejected **by design**
+/// (D7: no CPU H.265 decode path exists in Falcon).
+#[test]
+fn openh264_supports_h264_and_rejects_hevc_by_design() {
+    let decoder = OpenH264Decoder::new();
+    assert!(decoder.supports(KeyframeCodec::H264));
+    assert!(!decoder.supports(KeyframeCodec::H265));
+}
+
+/// S63: NVDEC declares HEVC on the engine seam, so the GPU HEVC-analysis
+/// path lights up the moment the V4 session engine lands — no scheduler
+/// change needed.
+#[test]
+fn nvdec_declares_h264_and_hevc_capability() {
+    let decoder = NvdecDecoder::new(Arc::new(FixedEngine));
+    assert!(decoder.supports(KeyframeCodec::H264));
+    assert!(decoder.supports(KeyframeCodec::H265));
+}
+
+/// The metrics wrapper must not distort capability: the codec gate sees the
+/// same answers through `TimedDecoder` as from the inner backend.
+#[test]
+fn timed_decoder_delegates_supports() {
+    let timed = TimedDecoder::new(Arc::new(OpenH264Decoder::new()));
+    assert!(timed.supports(KeyframeCodec::H264));
+    assert!(!timed.supports(KeyframeCodec::H265));
+    let timed_nvdec = TimedDecoder::new(Arc::new(NvdecDecoder::new(Arc::new(FixedEngine))));
+    assert!(timed_nvdec.supports(KeyframeCodec::H265));
+}
+
+/// Codec names are the pinned lowercase metric-label values, matching the
+/// stream-side `VideoCodec::as_str`.
+#[test]
+fn keyframe_codec_names_are_stable() {
+    assert_eq!(KeyframeCodec::H264.as_str(), "h264");
+    assert_eq!(KeyframeCodec::H265.as_str(), "h265");
+    assert_eq!(KeyframeCodec::H265.to_string(), "h265");
+}
+
+// ---------------------------------------------------------------------------
 // Test doubles for the selection matrix
 // ---------------------------------------------------------------------------
 

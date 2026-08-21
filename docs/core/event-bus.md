@@ -132,7 +132,7 @@ Pinned component names (one signal per component instance):
 |---|---|---|
 | `camera:{id}` | `CameraSupervisor` ([stream/supervision](../stream/supervision.md)) | `unhealthy_after_failures` consecutive ingest failures; recovers on reconnect |
 | `cv:keyframes:{id}` | keyframe broadcaster subscriber ([stream/keyframes](../stream/keyframes.md)) | tee lag dropped keyframes; recovers after 100 consecutive clean deliveries |
-| `cv:camera:{id}` | `DetectionScheduler` ([cv/pipeline](../cv/pipeline.md)) | `detection.decode_failure_threshold` consecutive keyframe-decode failures; recovers on first success |
+| `cv:camera:{id}` | `DetectionScheduler` ([cv/pipeline](../cv/pipeline.md)) | `detection.decode_failure_threshold` consecutive keyframe-decode failures (recovers on first success), **or** — degraded once, at the first keyframe — the camera's codec is unsupported by the active decode backend (H.265 on the CPU backend, [cv/pipeline](../cv/pipeline.md) D7 codec gate; recovers only if the camera starts delivering a supported codec — the backend never changes in-process) |
 | `cv:decode` | decode backend selection ([cv/pipeline](../cv/pipeline.md)) | the backend probe falls back from NVDEC to CPU. **Never recovers in-process**: the selection is made once at startup, so the degrade is a standing statement of reduced decode capacity, not a transient episode |
 | `cv:persistence` | `DeferredWriteQueue` ([cv/pipeline](../cv/pipeline.md)) | deferred detection/face rows dropped (overflow/expiry); recovers when the queue drains to empty |
 | `storage:disk` | retention sweeper eviction ([stream/retention](../stream/retention.md)) | emergency eviction active below the disk watermark; recovers above watermark + hysteresis |

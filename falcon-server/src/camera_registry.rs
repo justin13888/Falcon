@@ -18,12 +18,12 @@ use falcon_core::{
     CameraConfig, CameraId, Clock, EventBus, GracefulShutdown, HealthSignal, IngestConfig,
     RtspTransport, await_with_timeout,
 };
-use falcon_cv::SchedulerKeyframe;
+use falcon_cv::{KeyframeCodec, SchedulerKeyframe};
 use falcon_db::Repositories;
 use falcon_storage::Storage;
 use falcon_stream::{
     CameraSupervisor, HlsAssembler, HlsRegistry, KeyframeBroadcaster, Mp4SegmentMuxer, Recorder,
-    RecorderConfig, SupervisorConfig,
+    RecorderConfig, SupervisorConfig, VideoCodec,
 };
 use futures::StreamExt as _;
 use tokio::sync::{Mutex, mpsc, watch};
@@ -293,6 +293,16 @@ impl CameraRegistry {
                                     Some(n) => {
                                         let kf = SchedulerKeyframe {
                                             camera_id: n.camera_id,
+                                            // Exhaustive codec mirror
+                                            // (cv/pipeline.md D1): a new
+                                            // stream codec fails to compile
+                                            // here, never silently
+                                            // misroutes past the codec
+                                            // gate (D7).
+                                            codec: match n.codec {
+                                                VideoCodec::H264 => KeyframeCodec::H264,
+                                                VideoCodec::H265 => KeyframeCodec::H265,
+                                            },
                                             payload: n.payload,
                                             pts: n.pts,
                                         };

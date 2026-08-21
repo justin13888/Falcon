@@ -18,17 +18,22 @@ taxonomy shared by all of `falcon-cv`.
 
 The scheduler is driven by any `Stream<Item = SchedulerKeyframe>`
 (`scheduler.rs`). `SchedulerKeyframe` carries
-`camera_id: CameraId`, `payload: bytes::Bytes` (an Annex-B framed access
-unit), and `pts: Duration` (the keyframe's media timestamp, forwarded to
-the motion-gate sink). It deliberately **mirrors** the essential fields of
-`falcon_stream::KeyframeNotice` rather than importing it (see D1); the
-composition root maps one to the other
+`camera_id: CameraId`, `codec: KeyframeCodec` (the access unit's video
+codec, consulted by the codec gate — step 0 below), `payload: bytes::Bytes`
+(an Annex-B framed access unit), and `pts: Duration` (the keyframe's media
+timestamp, forwarded to the motion-gate sink). It deliberately **mirrors**
+the essential fields of `falcon_stream::KeyframeNotice` rather than
+importing it (see D1) — `KeyframeCodec` likewise mirrors `VideoCodec`, and
+the mapping is an exhaustive match so a new stream-side codec is a compile
+error, not a misrouted keyframe; the composition root maps one to the other
 (`falcon-server/src/camera_registry.rs`, the CV keyframe forwarder).
 
 ### Per-keyframe flow
 
 ```
 SchedulerKeyframe
+   ▼
+0. codec gate: KeyframeDecoder::supports(codec)          ── unsupported ⇒ camera excluded loudly, ONCE (D7)
    ▼
 1. KeyframeDecoder::decode  ──▶ DynamicImage (RGB)      ── EVERY keyframe, never throttled
    │ 2. DecodedKeyframeSink::keyframe_decoded            ── motion-gate feed, unconditional
@@ -58,6 +63,12 @@ only*. The gate must see every keyframe or it silently misses motion on
 short-GOP cameras; inference need not. All steps below are implemented.
 Details:
 
+- **Codec gate (step 0).** `KeyframeDecoder::supports(kf.codec)` — a codec
+  the active backend cannot decode *at all* (H.265 on the CPU backend, D7)
+  is a deployment property, not a per-keyframe failure. The first such
+  keyframe excludes the camera loudly, exactly once; every later one is
+  skipped silently and only counted. Nothing on this path touches the
+  decode-failure accounting below. See "Codec capability" under Decoders.
 - **Decode (step 1).** `KeyframeDecoder::decode(&[u8]) -> DynamicImage`
   (`decoder.rs`). See "Decoders" below. Runs for **every** keyframe the
   stream delivers; a decode failure counts toward the per-camera
@@ -251,9 +262,44 @@ decoding is stateless and safe to share across interleaved cameras (no decoder
 state leaks between cameras); the CPU-bound decode runs on `spawn_blocking`.
 See D4 for the build/licensing trade-off.
 
-**`openh264` is H.264-only.** CPU H.265 decode has no implementation pinned:
-see D7, which records it as an explicitly open question rather than a settled
-design.
+**`openh264` is H.264-only — and that is now by design, not a gap.** D7
+resolved against any CPU H.265 decode path: `supports(H265)` is `false`,
+and the scheduler's codec gate excludes an H.265 camera from analysis on
+this backend loudly, once (see "Codec capability" below). An HEVC access
+unit never reaches this decoder.
+
+#### Codec capability
+
+`KeyframeDecoder::supports(codec: KeyframeCodec) -> bool` declares which
+codecs a backend decodes; the scheduler consults it **before** every decode
+(step 0). The pinned matrix (D7):
+
+| Backend | H.264 | H.265 (HEVC) |
+|---|---|---|
+| `openh264` (CPU) | yes | **no — by design (D7)** |
+| `nvdec` (GPU) | yes | yes — declared on the engine seam; live when the V4 session engine lands |
+
+An unsupported-codec keyframe is **not** a decode failure. The first one
+**excludes the camera**: one `WARN` naming the camera, the codec, the
+active backend, and the remedy (an NVDEC-capable GPU via `decode.backend`
+and the CUDA image), plus a single `cv:camera:{id}` degradation carrying
+the same detail ([../core/event-bus.md](../core/event-bus.md)). Subsequent
+keyframes are skipped silently and counted
+(`falcon_cv_unsupported_codec_keyframes_total{camera, codec}`) so the
+ongoing exclusion is visible from metrics alone; nothing counts toward
+`detection.decode_failure_threshold` and no per-keyframe error is logged —
+a 1 Hz HEVC keyframe feed must not be a log-and-health storm. If the camera
+later delivers a supported codec (reconfigured to H.264), the component
+recovers and analysis resumes; the backend itself never changes in-process
+(A5), so a GPU fix requires a restart.
+
+The consequence of an exclusion is precise: the camera still **records and
+streams normally** (both paths are codec-agnostic passthrough), but it
+produces no detections and no face matches — and a `motion_gating = true`
+camera's `LumaDeltaGate` is starved of decoded keyframes, holds its initial
+Idle verdict, and **never triggers recording**
+([../stream/recording.md](../stream/recording.md) `LumaDeltaGate`). The
+exclusion WARN states this outright.
 
 #### `ConstantDecoder` (tests only)
 
@@ -294,6 +340,7 @@ one camera's keyframes will not decode*.
 | `falcon_cv_keyframes_processed_total` | counter | — | keyframe fully handled (`scheduler.rs:321`) |
 | `falcon_cv_keyframe_errors_total` | counter | — | keyframe handling failed (`scheduler.rs:243`) |
 | `falcon_cv_decode_failures_total` | counter | `camera` | every keyframe-decode failure (`note_decode_failure`; drives `cv:camera:{id}` degradation) |
+| `falcon_cv_unsupported_codec_keyframes_total` | counter | `camera`, `codec` | keyframe skipped by the codec gate (`note_unsupported_codec` — backend cannot decode the codec at all, D7; not a decode failure) |
 | `falcon_cv_deferred_dropped_total` | counter | `kind` ∈ {`detection`, `face_match`}, `reason` ∈ {`overflow`, `expired`} | deferred row dropped — data lost (`deferred.rs`) |
 | `falcon_cv_deferred_depth` | gauge | — | current deferred-write queue depth (`deferred.rs`) |
 | `falcon_cv_decode_backend_active` | gauge | `backend` ∈ {`nvdec`, `openh264`} | set once at startup: `1` for the selected backend, `0` for the others (`decoder/backend.rs`) |
@@ -382,40 +429,64 @@ Catalogued in [core/observability.md](../core/observability.md).
   making CPU the default and requiring opt-in GPU (leaves the majority of GPU
   deployments accidentally on CPU); silent fallback with no signal (the
   performance cliff this decision exists to make visible).
-- **D7 — OPEN QUESTION: CPU H.265 decode has no chosen implementation.** This
-  is unresolved and is recorded as unresolved rather than papered over.
-  `openh264` is H.264-only and there is no mature pure-Rust HEVC decoder, so a
-  CPU H.265 fallback almost certainly requires FFI to a C library. That
-  collides with T2 (minimal dependencies) and with the standing no-ffmpeg
-  rejections in [stream/ingest.md](../stream/ingest.md) D2,
-  [stream/recording.md](../stream/recording.md) D3, and D4 above. Note
-  precisely what those rejections rejected: an **ffmpeg subprocess** —
-  per-camera process supervision, pipe buffering, opaque failure modes, an
-  external binary in the image. An in-process FFI library is a materially
-  different tradeoff (failure domain stays inside `CvError`, no process
-  lifecycle) and must be argued on its own terms — build complexity, C attack
-  surface in a process that holds camera credentials, `unsafe` glue against the
-  workspace `unsafe_code = "forbid"`, and image weight — not by citing the
-  subprocess rejection as if it settled the matter. The three candidates:
-  1. **ffmpeg FFI** (`ffmpeg-next` or similar) — widest codec coverage, one
-     dependency covers every future codec; heaviest build and license surface
-     (LGPL/GPL configuration matters against AGPL-3.0 redistribution), largest
-     C attack surface.
-  2. **`libde265` FFI** — narrow, HEVC-only, far smaller than ffmpeg; less
-     maintained, and each future codec repeats the exercise.
-  3. **NVDEC-only for HEVC, no CPU fallback** — zero new dependencies; an
-     H.265 camera on a GPU-less host then gets *no* CV analysis, which must
-     degrade loudly (per-camera WARN plus `cv:camera:{id}` degradation) rather
-     than looking like a camera that simply never detects anything.
+- **D7 — RESOLVED (S63): HEVC analysis is NVDEC-only; there is no CPU
+  H.265 decode path, by design.** `openh264` is H.264-only and there is no
+  mature pure-Rust HEVC decoder, so a CPU fallback required FFI to a C
+  library; the resolution takes **zero new dependencies** instead. On a
+  CPU-only deployment an H.265 camera records, streams, and is retained
+  normally — recording and HLS are codec-agnostic passthrough and never
+  decode — but produces **no CV analysis**, and that gap is loud and
+  bounded: the codec gate (step 0, "Codec capability") excludes the camera
+  exactly once, with one WARN and one `cv:camera:{id}` degradation naming
+  the camera, the codec, and the remedy, never a per-keyframe failure
+  storm. The deployment reality that decides it: only analysis needs
+  pixels, and the deployments that want multi-camera HEVC analysis are the
+  ones the GPU backend already targets (D6). What the no-CPU-path choice
+  costs (no detections/faces and a starved motion gate on CPU-only H.265
+  cameras) is visible and reversible per camera; what either FFI
+  alternative costs is permanent and process-wide.
 
-  Whichever is chosen **must amend T2 in [philosophy.md](../philosophy.md)
-  openly, in the same PR**, adding it to the T2 case law with its rationale —
-  a new C dependency is exactly the kind of change the tenets exist to make
-  argued rather than incidental. Option 3 needs no amendment but needs the
-  degradation path specified. The decision is **deferred pending evaluation**
-  (build matrix, image size delta, licensing review); until it lands, the
-  design pinned here is the backend *interface* plus the NVDEC backend, and
-  H.265 on a CPU-only host is unsupported.
+  The standing subprocess rejections
+  ([stream/ingest.md](../stream/ingest.md) D2,
+  [stream/recording.md](../stream/recording.md) D3, D4 above) rejected an
+  **ffmpeg subprocess** — process supervision, pipe plumbing, opaque
+  failure modes — none of which applies to in-process FFI. Both FFI
+  candidates are therefore rejected **on their own terms**, separately:
+  1. **ffmpeg FFI (`ffmpeg-next` or similar) — rejected.** In-process it
+     is the largest practical C surface a Rust process can link — demuxers,
+     protocols, filters, dozens of codecs beyond the one HEVC decoder
+     needed — parsing hostile camera-controlled bitstreams inside the
+     process that holds camera credentials and storage keys. The binding
+     layer is `unsafe` glue against the workspace
+     `unsafe_code = "forbid"`; the build drags pkg-config/system-ffmpeg or
+     a vendored C toolchain into every CI platform; and ffmpeg's LGPL/GPL
+     configuration surface must be re-audited against AGPL-3.0
+     redistribution per enabled feature. Buying that whole toolbox to turn
+     one screwdriver is the exact dependency shape T2 exists to refuse.
+  2. **`libde265` FFI — rejected.** Scoped to HEVC and far smaller, so it
+     fails more narrowly but on the same axes: a C decoder eating
+     untrusted bitstreams in-process (bitstream-decoder CVEs are a
+     recurring class), `unsafe` binding glue under our crates, a second
+     build system in the image — and it buys *only* HEVC, so every future
+     codec (AV1 is already appearing on cameras) repeats the whole
+     exercise with another C library, while its maintenance cadence is
+     thin for code on a hostile-input path.
+
+  **T2 stands unamended** ([philosophy.md](../philosophy.md)): no FFI
+  lands, no C is compiled, `unsafe_code = "forbid"` holds workspace-wide.
+  Per the rule T2 itself pinned for this decision, the no-FFI resolution
+  documents the capability gap
+  ([../feature-inventory.md](../feature-inventory.md)) instead of amending
+  the tenet; T2's pressure note now records this outcome as case law.
+
+  Mechanically the resolution is the codec-capability seam:
+  `KeyframeDecoder::supports`, `openh264` declaring H.264-only, and
+  `NvdecDecoder` declaring HEVC on the engine seam so GPU HEVC analysis
+  lights up the moment the V4 session engine lands, with no scheduler
+  change. Revisit trigger: reopen (as a new D-number) only if a mature
+  **safe-Rust** HEVC decoder emerges, or field evidence shows CPU-only
+  H.265 deployments that cannot add a GPU — and a revisit re-argues FFI
+  from these rejections, not from zero.
 - **D8 — NVDEC integration is runtime dynamic loading via `cudarc`, behind
   the `nvdec` cargo feature; the nvcuvid session sits behind an internal
   engine seam.** The probe and any future GPU work reach CUDA through
@@ -435,8 +506,9 @@ Catalogued in [core/observability.md](../core/observability.md).
   fallback, health, and metrics are all live and tested against it, the
   probe's session stage reports the gap verbatim (so NVDEC is never
   selected while it could not actually decode), and the binding lands
-  through the same T2-amendment ceremony D7 already schedules for HEVC FFI
-  — one openly argued unsafe/FFI decision, not two. Rejected: link-time SDK
+  through the T2-amendment ceremony philosophy.md pins for any FFI — D7
+  resolved *its* half FFI-free (S63), so the nvcuvid binding is now the
+  one remaining openly-argued unsafe/FFI decision. Rejected: link-time SDK
   bindings (`cargo:rustc-link-lib=nvcuvid` breaks every CUDA-less build of
   the feature, including CI); raw `sys` bindings called from `falcon-cv`
   (forbidden `unsafe`, and untestable on the machines that build this
@@ -469,25 +541,34 @@ Catalogued in [core/observability.md](../core/observability.md).
 
 ## Current deviations
 
-- **V4 (narrowed by S62) — The NVDEC decode *session* has no engine, pending
-  a safe nvcuvid binding.** Everything around it shipped: `NvdecDecoder`,
-  the `decode.backend` selection, the staged startup probe, the loud
-  fallback, `cv:decode`, and both decode metrics. What remains is the
-  nvcuvid session half of the probe's stage 5 and `NvdecEngine`'s production
-  implementation — blocked on the safe-binding gap D8 records, resolved
-  through the same T2-amendment ceremony as D7. Until it lands, the probe's
-  session stage fails naming this exact gap, `auto` falls back loudly, and
-  every deployment decodes on CPU. GPU-hardware behaviour (probe stages 4–5,
-  decode correctness, session limits) is unverified on real devices for the
-  same reason ([operations/host-setup.md](../operations/host-setup.md) V1,
-  V3).
-- **V5 — No H.265 decode at all.** Neither backend decodes HEVC. An H.265
-  keyframe fails with `CvError::NalDecode` and, after
-  `detection.decode_failure_threshold` failures, degrades `cv:camera:{id}` —
-  which is at least loud, but the camera gets no CV analysis. Blocked on D7
-  for the CPU path; the GPU path is V4. Ingest must also carry H.265 access
-  units and IRAP keyframe detection before this path can be exercised
-  ([stream/ingest.md](../stream/ingest.md) D3, architecture A2).
+- **V4 (narrowed by S62; HEVC residual folded in by S63) — The NVDEC decode
+  *session* has no engine, pending a safe nvcuvid binding.** Everything
+  around it shipped: `NvdecDecoder`, the `decode.backend` selection, the
+  staged startup probe, the loud fallback, `cv:decode`, and both decode
+  metrics. What remains is the nvcuvid session half of the probe's stage 5
+  and `NvdecEngine`'s production implementation — blocked on the
+  safe-binding gap D8 records, resolved through the T2-amendment ceremony
+  philosophy.md pins. This deviation now also carries the whole of HEVC
+  analysis (folded here from V5): D7 closed the CPU path *by design*, and
+  `NvdecDecoder` already declares HEVC capability, so H.265 keyframes
+  decode nowhere until this engine lands — on every deployment today the
+  codec gate excludes H.265 cameras from analysis, loudly, once per camera.
+  The pinned per-camera codec handling on GPU (the H.264-High10 row's
+  "falls to the CPU backend") is likewise engine-pending behaviour, not
+  shipped code. Until the engine lands, the probe's session stage fails
+  naming this exact gap, `auto` falls back loudly, and every deployment
+  decodes on CPU. GPU-hardware behaviour (probe stages 4–5, decode
+  correctness — including HEVC pixel correctness — and session limits) is
+  unverified on real devices for the same reason
+  ([operations/host-setup.md](../operations/host-setup.md) V1, V3).
+- *(V5 was resolved by S63 **by design**, not by code: D7 closed against
+  any CPU HEVC decode path, so "the CPU backend does not decode H.265" is
+  the design, no longer a deviation. What replaced the old failure mode —
+  an H.265 keyframe storming `CvError::NalDecode` into the
+  decode-failure threshold — is the codec gate: exclusion once, loudly,
+  with `cv:camera:{id}` degraded and skips counted. The residual gap,
+  NVDEC not decoding HEVC *yet*, is exactly V4's pending session engine
+  and is folded there. Number retired, never reused.)*
 - *(V6 and V7 were discharged by S62: `decode.backend` selection with the
   staged probe and fallback WARN lives in `decoder/backend.rs` +
   `falcon-server/src/wiring.rs` step 7a, and the backend gauge, decode

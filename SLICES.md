@@ -530,11 +530,12 @@ depends on parts of it but the two can overlap.
 - **Landed with two honest narrowings** (no GPU hardware was available to this slice): the nvcuvid decode-session engine is pinned as an open seam because no safe-Rust nvcuvid binding exists (cv/pipeline.md D8 records the survey and the forward path; V4 narrowed accordingly — selection, probe, fallback, health, metrics, config, and both deploy artifacts all shipped and are tested), and the 50-camera / NVDEC-session measurements remain pending GPU hardware (host-setup.md V1/V3 narrowed; V2 discharged). No measured numbers are claimed anywhere.
 
 ### S63: H.265 decode on both backends
-- [ ] **Docs:** cv/pipeline.md V5
+- [x] **Docs:** cv/pipeline.md V5
 - **Files:** `falcon-cv/src/decoder.rs`, root `Cargo.toml`, `docs/philosophy.md`
 - **Change:** NVDEC decodes HEVC directly. The CPU fallback is the **open question recorded as cv/pipeline.md D7**: `openh264` is H.264-only and there is no mature pure-Rust HEVC decoder, so the three candidates are ffmpeg FFI, libde265 FFI, and NVDEC-only-for-HEVC with no CPU fallback. Whichever is chosen, **tenet T2 is amended openly in this same PR** — the minimal-dependency and `unsafe_code = "forbid"` posture is not to be quietly abandoned. Note that the standing rejections targeted an ffmpeg *subprocess*; in-process FFI is a different tradeoff and must be argued on its own terms rather than settled by citing that precedent.
 - **Depends on:** S60, S62
 - **Verify:** HEVC keyframes decode to correct pixel data on the selected backend; if a CPU HEVC path lands, it produces frames matching the NVDEC output within tolerance; philosophy.md T2 reflects the outcome.
+- **Landed (D7 decided openly):** candidate 3 — **NVDEC-only HEVC, no CPU H.265 decode path, zero new dependencies**. Both in-process FFI candidates (ffmpeg FFI, libde265 FFI) are rejected in cv/pipeline.md D7 on their own terms, argued separately from the standing ffmpeg-*subprocess* rejections. Because no FFI landed, **philosophy.md T2 stands unamended** per its own pinned rule — its pressure note now records the outcome as case law, and the capability gap is documented (feature-inventory.md) instead. Mechanics: `KeyframeDecoder::supports` + `SchedulerKeyframe.codec` form a codec gate ahead of decode; on the CPU backend an H.265 camera is excluded from analysis **once, loudly** — one WARN naming camera/codec/backend/remedy, a single `cv:camera:{id}` degradation (recovering only if the camera later delivers a supported codec), and `falcon_cv_unsupported_codec_keyframes_total{camera,codec}` — never a per-keyframe `NalDecode` storm and never counted toward `decode_failure_threshold`. `NvdecDecoder` declares HEVC on the engine seam, so GPU HEVC analysis lights up when the V4 nvcuvid engine lands with no scheduler change. pipeline.md V5 retired (resolved by design; the NVDEC-HEVC residual folded into V4). The "decode to correct pixel data" half of Verify is not claimable without the session engine and GPU hardware — that evidence rides V4; what is verified here is the gate (unit + scheduler tests: exclusion once, H.264 byte-identically unaffected, capability declared per backend).
 
 ### S64: Motion gate v2 — decoded luma delta, decode-then-throttle ordering
 - [x] **Docs:** stream/recording.md V5, stream/keyframes.md V3, V4, server/wiring.md V15
@@ -747,7 +748,7 @@ Every deviation in every doc, mapped to exactly one slice.
 | stream/keyframes.md | V4 sampling throttle precedes decode | S64 |
 | stream/hls.md | V4 no HEVC codec strings | S61 |
 | cv/pipeline.md | V4 no NVDEC backend | S62 |
-| cv/pipeline.md | V5 no H.265 decode | S63 |
+| cv/pipeline.md | V5 no H.265 decode | S63 (resolved by design: NVDEC-only, no CPU path — residual folded into V4) |
 | cv/pipeline.md | V6 no backend selection or probe | S62 |
 | cv/pipeline.md | V7 no decode-backend observability | S62 |
 | cv/audio.md | V1 no audio subsystem | S68 |
