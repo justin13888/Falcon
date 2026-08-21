@@ -68,12 +68,28 @@ fn seconds_between(a: DateTime<Utc>, b: DateTime<Utc>) -> f64 {
 }
 
 /// Wall-clock end of a segment: `started_at + duration_seconds`.
+///
+/// Total for any row the DB can hand back: a corrupt `duration_seconds`
+/// (NaN, infinite, or absurdly large — anything whose addition would
+/// overflow the date range) clamps to the segment's start with a warning
+/// instead of panicking (panic=abort would take the whole process down for
+/// one bad row).
 fn segment_end(seg: &DbSegment) -> DateTime<Utc> {
     // Durations are small non-negative floats; millisecond rounding matches
-    // the gap tolerance's resolution.
+    // the gap tolerance's resolution. `as` saturates (NaN → 0), so `millis`
+    // is always a well-defined i64.
     #[allow(clippy::cast_possible_truncation)]
     let millis = (seg.duration_seconds * 1000.0).round() as i64;
-    seg.started_at + chrono::Duration::milliseconds(millis)
+    chrono::Duration::try_milliseconds(millis)
+        .and_then(|d| seg.started_at.checked_add_signed(d))
+        .unwrap_or_else(|| {
+            tracing::warn!(
+                segment_id = %seg.id,
+                duration_seconds = seg.duration_seconds,
+                "corrupt segment duration; clamping segment end to its start"
+            );
+            seg.started_at
+        })
 }
 
 /// Compute `PlaybackGap`s over one page of segment rows (already in
@@ -1274,5 +1290,59 @@ impl SubscriptionRoot {
             EventPayload::SystemHealth(s) => Some(SystemHealth::from_event(evt.at, s)),
             _ => None,
         }))
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use falcon_core::{CameraId, RecordingId, SegmentId};
+
+    use super::*;
+
+    fn seg(started_at: DateTime<Utc>, duration_seconds: f64) -> DbSegment {
+        DbSegment {
+            id: SegmentId::new(),
+            recording_id: RecordingId::new(),
+            camera_id: CameraId::new(),
+            sequence: 0,
+            started_at,
+            duration_seconds,
+            size_bytes: 1,
+            storage_key: "k".into(),
+            content_type: "video/mp4".into(),
+            is_keyframe_aligned: true,
+        }
+    }
+
+    /// A corrupt `duration_seconds` (NaN, ±infinity, or a value whose date
+    /// addition would overflow) must never panic — panic=abort would kill
+    /// the process for one bad row. The end clamps to the segment's start.
+    #[test]
+    fn segment_end_is_total_over_corrupt_durations() {
+        let start = Utc::now();
+        for corrupt in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1.0e300] {
+            assert_eq!(segment_end(&seg(start, corrupt)), start, "{corrupt}");
+        }
+        // Sane rows keep the exact arithmetic.
+        let end = segment_end(&seg(start, 2.5));
+        assert_eq!(end - start, chrono::Duration::milliseconds(2500));
+    }
+
+    /// `compute_gaps` stays panic-free (and produces a bounded answer) when
+    /// a page contains a corrupt-duration row.
+    #[test]
+    fn compute_gaps_survives_a_corrupt_row() {
+        let from = Utc::now();
+        let to = from + chrono::Duration::seconds(60);
+        let rows = vec![
+            seg(from, f64::INFINITY),
+            seg(from + chrono::Duration::seconds(30), 2.0),
+        ];
+        let gaps = compute_gaps(&rows, from, to, 0);
+        // Corrupt row clamps to zero duration: one gap to the next segment,
+        // one trailing gap to the window end.
+        assert_eq!(gaps.len(), 2);
+        assert_eq!(gaps[0].from, from);
     }
 }
