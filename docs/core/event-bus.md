@@ -174,7 +174,7 @@ query/subscription and the MQTT `health/{component}` topic surface.
   subsystem ([cv/audio](../cv/audio.md)). Until then no producer emits it
   and GraphQL subscriptions cannot surface it. Adding it is additive to the
   serde contract (a new `type` tag), so D4 does not make it breaking.
-- **V4 — The `cv:decode` health component is not emitted.** It depends on
-  the decode backend abstraction and its startup NVDEC probe
-  ([cv/pipeline](../cv/pipeline.md) V4/V6); with a single CPU backend there
-  is no fallback edge to report.
+- *(V4 was discharged by S62: decode-backend selection emits `cv:decode` —
+  degraded on an `auto` fallback with the probe reason, `Up` with the
+  selected backend otherwise (`falcon-server/src/wiring.rs`
+  `publish_decode_backend_health`). Number retired, never reused.)*

@@ -356,21 +356,32 @@ its own storage is trusting the failure domain it is meant to survive.
 
 ## Current deviations
 
-- **V1 — The 50-camera target is unmeasured.** No committed
+- **V1 (narrowed by S62) — The 50-camera target is unmeasured; measurement
+  is pending GPU hardware.** The target stands as a stated expectation
+  derived from the pipeline's cost structure, not from a run: no committed
   `falcon-bench` baseline demonstrates 50 concurrent cameras with CV
-  enabled on any hardware, with or without NVDEC. The target is derived
-  from the pipeline's cost structure, not from a run.
-- **V2 — NVDEC does not exist yet**, so the GPU-backed half of this page
-  is entirely forward-looking: `NvdecDecoder`, the `decode.backend` key,
-  and the startup probe are unimplemented
-  ([../cv/pipeline.md](../cv/pipeline.md) V4), and there is no CUDA image
-  to run them in ([deployment.md](deployment.md) V7). Today every
-  deployment is CPU-decode and therefore in the "low tens" regime.
-- **V3 — The NVDEC concurrency limit is unverified.** Whether the
-  practical bound on a target GPU is a hard session cap or decoder-engine
-  throughput has not been measured on any card, and it is the single
-  number that determines whether 50 analyzed cameras fit on one GPU.
-  Must be established before the target is quoted as a supported figure.
+  enabled on any hardware, with or without NVDEC. S62 landed the decode
+  backend, the probe, and the CUDA image the measurement needs, but the
+  measurement itself requires an NVDEC-capable GPU (none was available to
+  S62) and, before that, the nvcuvid session engine
+  ([../cv/pipeline.md](../cv/pipeline.md) V4). No measured numbers are
+  claimed here.
+- *(V2 was discharged by S62: `NvdecDecoder`, the `decode.backend` key, the
+  staged startup probe, and the CUDA image variant all exist — this page's
+  GPU half now describes shipped machinery rather than pure design. The one
+  remaining code gap, the nvcuvid decode-session engine, is owned by
+  [../cv/pipeline.md](../cv/pipeline.md) V4; until it lands every
+  deployment still decodes on CPU and sits in the "low tens" regime.
+  Number retired, never reused.)*
+- **V3 (narrowed by S62) — The NVDEC concurrency limit is unverified;
+  verification is pending GPU hardware.** Whether the practical bound on a
+  target GPU is a hard session cap or decoder-engine throughput has not
+  been measured on any card, and it is the single number that determines
+  whether 50 analyzed cameras fit on one GPU. It must be established — on
+  the deployed driver, per the check procedure above — before the target
+  is quoted as a supported figure. Blocked on the same two prerequisites
+  as V1: real NVDEC hardware and the
+  [../cv/pipeline.md](../cv/pipeline.md) V4 session engine.
 - **V4 — No `falcon_storage_disk_free_bytes` alerting example ships.**
   The checklist tells operators to alert above the watermark; no example
   Prometheus rule exists in-tree

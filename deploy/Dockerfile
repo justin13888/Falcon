@@ -1,8 +1,17 @@
 ## Falcon container image. Multi-stage build: cargo-chef for dependency
 ## caching, then a build stage, then a distroless runtime image.
+##
+## Two published variants share the planner/cacher stages and differ only in
+## the build features and the runtime base (docs/operations/deployment.md D7):
+##   docker build -f deploy/Dockerfile .                      -> falcon:X.Y.Z       (CPU, distroless, default)
+##   docker build -f deploy/Dockerfile --target runtime-cuda . -> falcon:X.Y.Z-cuda (CUDA runtime, NVDEC + CUDA EP)
 
 ARG RUST_VERSION=1.90
 ARG DEBIAN_VERSION=bookworm-slim
+# CUDA runtime for the -cuda variant. 12.6 matches the cudarc `cuda-12060`
+# bindings pinned in the workspace manifest; the host driver must be at least
+# as new as this runtime (deployment.md A4).
+ARG CUDA_VERSION=12.6.3
 
 # -----------------------------------------------------------------------------
 # 1) Plan stage: produce a recipe.json listing all dependencies. This layer is
@@ -33,6 +42,43 @@ COPY --from=cacher /build/target target
 COPY --from=cacher /usr/local/cargo /usr/local/cargo
 COPY . .
 RUN cargo build --release --bin falcon
+
+# -----------------------------------------------------------------------------
+# 3b) CUDA build stage: same sources, built with `--features cuda` (ort CUDA
+#     EP registration + the NVDEC decode probe/backend, falcon-cv `nvdec`).
+#     The feature is runtime-dlopen only (cudarc dynamic-loading, ort
+#     load-dynamic), so this stage needs no CUDA SDK — only the runtime image
+#     and the host driver differ (docs/cv/pipeline.md D8).
+# -----------------------------------------------------------------------------
+FROM rust:${RUST_VERSION}-${DEBIAN_VERSION} AS builder-cuda
+WORKDIR /build
+COPY --from=cacher /build/target target
+COPY --from=cacher /usr/local/cargo /usr/local/cargo
+COPY . .
+RUN cargo build --release --bin falcon --features cuda
+
+# -----------------------------------------------------------------------------
+# 4b) CUDA runtime stage (falcon:X.Y.Z-cuda): NVIDIA's CUDA runtime image so
+#     NVDEC and the CUDA execution provider have their userspace libraries.
+#     Opt-in and much larger than the distroless default — an installation
+#     without a GPU should not run it (docs/operations/deployment.md D7).
+#     Host prerequisites: NVIDIA kernel driver + NVIDIA Container Toolkit +
+#     a device reservation with the `video` capability (NVDEC lives behind
+#     it, not behind `gpu` alone).
+#     Built only with `--target runtime-cuda`; the default target below stays
+#     the CPU image.
+# -----------------------------------------------------------------------------
+FROM nvidia/cuda:${CUDA_VERSION}-runtime-ubuntu22.04 AS runtime-cuda
+WORKDIR /app
+COPY --from=builder-cuda /build/target/release/falcon /usr/local/bin/falcon
+
+# Same runtime contract as the default image: config path via FALCON_CONFIG,
+# log filter from config only (never RUST_LOG), nonroot numeric user.
+ENV FALCON_CONFIG=/etc/falcon/config.toml
+EXPOSE 3000
+USER 65532:65532
+ENTRYPOINT ["/usr/local/bin/falcon"]
+CMD ["serve"]
 
 # -----------------------------------------------------------------------------
 # 4) Runtime stage: distroless cc with just the binary + (later) vendored ONNX

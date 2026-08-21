@@ -522,11 +522,12 @@ depends on parts of it but the two can overlap.
 - **Verify:** `cargo test -p falcon-stream` — muxed HEVC segments play in a standards-compliant player; codec string matches the bitstream's profile/tier/level; H.264 output is byte-identical to before.
 
 ### S62: Decode backend abstraction — NVDEC with CPU fallback
-- [ ] **Docs:** cv/pipeline.md V4, V6, V7, core/event-bus.md V4, server/wiring.md V16, operations/deployment.md V7, V8, operations/host-setup.md V1, V2, V3, core/observability.md V4 (decode rows only)
+- [x] **Docs:** cv/pipeline.md V4, V6, V7, core/event-bus.md V4, server/wiring.md V16, operations/deployment.md V7, V8, operations/host-setup.md V1, V2, V3, core/observability.md V4 (decode rows only)
 - **Files:** `falcon-cv/src/decoder.rs`, `falcon-core/src/config.rs`, `falcon-server/src/wiring.rs`, `deploy/Dockerfile`, `deploy/compose.yaml`, `.github/workflows/ci.yml`
 - **Change:** Introduce the `decode.backend` selection (`auto` | `nvdec` | `cpu`, default `auto`) with a startup NVDEC probe. `auto` falls back to CPU with a **loud WARN naming the reason** — silent fallback on a 50-camera deployment is a performance cliff the operator must be told about — and degrades the `cv:decode` health component, which does not recover in-process because the selection is made once at startup. Emit `falcon_cv_decode_backend_active` and `falcon_cv_decode_seconds`. Add the CUDA image variant and the compose GPU device reservation. Measure the ~50-camera target and the real NVDEC concurrent-session limit on the deployed driver, and correct host-setup.md against the numbers.
 - **Depends on:** —
 - **Verify:** Backend selection unit tests with a mocked probe; on GPU hardware, `auto` selects NVDEC and the gauge reflects it; with the GPU removed, `auto` falls back, warns, and degrades `cv:decode`; `nvdec` explicitly requested with no device is a startup failure, not a silent fallback.
+- **Landed with two honest narrowings** (no GPU hardware was available to this slice): the nvcuvid decode-session engine is pinned as an open seam because no safe-Rust nvcuvid binding exists (cv/pipeline.md D8 records the survey and the forward path; V4 narrowed accordingly — selection, probe, fallback, health, metrics, config, and both deploy artifacts all shipped and are tested), and the 50-camera / NVDEC-session measurements remain pending GPU hardware (host-setup.md V1/V3 narrowed; V2 discharged). No measured numbers are claimed anywhere.
 
 ### S63: H.265 decode on both backends
 - [ ] **Docs:** cv/pipeline.md V5

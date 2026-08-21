@@ -38,6 +38,8 @@ pub struct FalconConfig {
     #[validate(nested)]
     pub ingest: IngestConfig,
     #[validate(nested)]
+    pub decode: DecodeConfig,
+    #[validate(nested)]
     pub detection: DetectionConfig,
     #[validate(nested)]
     pub face: FaceConfig,
@@ -458,6 +460,49 @@ impl Default for IngestConfig {
             connect_timeout: Duration::from_secs(10),
             read_timeout: Duration::from_secs(30),
             max_consecutive_invalid_frames: 30,
+        }
+    }
+}
+
+/// `[decode]` — keyframe decode backend selection for CV analysis
+/// ([cv/pipeline](../../docs/cv/pipeline.md) D6). Decode is for *analysis
+/// only* — detection, face recognition, and the luma motion gate; no decoded
+/// pixel is ever re-encoded.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, Validate)]
+#[serde(deny_unknown_fields, default)]
+pub struct DecodeConfig {
+    /// Which production `KeyframeDecoder` the composition root selects.
+    /// Selection happens once at startup and never re-runs per keyframe.
+    pub backend: DecodeBackend,
+}
+
+/// `decode.backend` values ([cv/pipeline](../../docs/cv/pipeline.md) D6):
+///
+/// - `auto` (default): probe for a usable NVDEC device once at startup; on
+///   success use the NVDEC backend, otherwise fall back to the CPU backend
+///   with a loud `WARN` naming the probe-failure reason and a degraded
+///   `cv:decode` health component.
+/// - `nvdec`: require NVDEC — a failed probe is a **startup abort**, never a
+///   silent fallback.
+/// - `cpu`: use the CPU backend unconditionally; no probe is run.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DecodeBackend {
+    #[default]
+    Auto,
+    Nvdec,
+    Cpu,
+}
+
+impl DecodeBackend {
+    /// The config-file spelling of the variant (`auto` / `nvdec` / `cpu`),
+    /// for logs and health-event details.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Nvdec => "nvdec",
+            Self::Cpu => "cpu",
         }
     }
 }
@@ -1020,6 +1065,107 @@ mod tests {
             };
             assert!(camera.validate().is_err(), "{url} must be rejected");
         }
+    }
+
+    /// `decode.backend` defaults to `auto` ([cv/pipeline] D6: the common
+    /// deployment has no GPU and must keep working, while GPU deployments
+    /// should not need opt-in to benefit).
+    #[test]
+    fn decode_backend_defaults_to_auto() {
+        Jail::expect_with(|_| {
+            let cfg = FalconConfig::default();
+            assert_eq!(cfg.decode.backend, DecodeBackend::Auto);
+            assert_eq!(cfg.decode.backend.as_str(), "auto");
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn decode_backend_parses_all_documented_values() {
+        for (raw, expected) in [
+            ("auto", DecodeBackend::Auto),
+            ("nvdec", DecodeBackend::Nvdec),
+            ("cpu", DecodeBackend::Cpu),
+        ] {
+            Jail::expect_with(|jail| {
+                jail.create_file(
+                    "config.toml",
+                    &format!(
+                        r#"
+                            [auth]
+                            enabled = false
+
+                            [decode]
+                            backend = "{raw}"
+                        "#
+                    ),
+                )?;
+                let cfg = FalconConfig::load(Some(Path::new("config.toml"))).unwrap();
+                assert_eq!(cfg.decode.backend, expected, "{raw}");
+                assert_eq!(cfg.decode.backend.as_str(), raw);
+                Ok(())
+            });
+        }
+    }
+
+    /// An unknown backend value is a load error, not a silent default — the
+    /// same `deny_unknown_fields` spirit as every other key (D2).
+    #[test]
+    fn decode_backend_rejects_unknown_value() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [auth]
+                    enabled = false
+
+                    [decode]
+                    backend = "vaapi"
+                "#,
+            )?;
+            let err = FalconConfig::load(Some(Path::new("config.toml"))).unwrap_err();
+            assert!(matches!(err, ConfigError::Parse(_)), "got {err:?}");
+            Ok(())
+        });
+    }
+
+    /// A typo'd key inside `[decode]` must fail load (`deny_unknown_fields`).
+    #[test]
+    fn decode_section_rejects_unknown_keys() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [auth]
+                    enabled = false
+
+                    [decode]
+                    backned = "auto"
+                "#,
+            )?;
+            assert!(FalconConfig::load(Some(Path::new("config.toml"))).is_err());
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn decode_backend_env_override_wins() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [auth]
+                    enabled = false
+
+                    [decode]
+                    backend = "cpu"
+                "#,
+            )?;
+            jail.set_env("FALCON_DECODE__BACKEND", "nvdec");
+            let cfg = FalconConfig::load(Some(Path::new("config.toml"))).unwrap();
+            assert_eq!(cfg.decode.backend, DecodeBackend::Nvdec);
+            Ok(())
+        });
     }
 
     #[test]

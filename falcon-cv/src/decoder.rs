@@ -1,9 +1,11 @@
-//! Keyframe -> decoded image conversion.
+//! Keyframe -> decoded image conversion: the decode-backend seam.
 //!
 //! Camera ingest emits H.264 NAL access units in Annex-B form, but detection
-//! runs on RGB pixels. [`OpenH264Decoder`] is the production decoder: it feeds
-//! a complete keyframe access unit (SPS + PPS + IDR) through the `openh264`
-//! crate and converts the resulting I420 frame to an RGB [`DynamicImage`].
+//! runs on RGB pixels. Two production backends implement [`KeyframeDecoder`]
+//! (cv/pipeline.md D6): [`OpenH264Decoder`] (CPU) and [`nvdec::NvdecDecoder`]
+//! (GPU). Which one runs is decided **once at startup** by
+//! [`backend::select_decode_backend`] from the `decode.backend` config key
+//! plus the [`nvdec::NvdecProbe`] capability probe — never per keyframe.
 //!
 //! Licensing note (cv/pipeline.md D4): the `openh264` crate compiles the codec
 //! **from vendored source** (BSD-2-Clause) via the `source` feature. Cisco's
@@ -11,6 +13,14 @@
 //! binaries, so it does **not** attach to this source build — any H.264
 //! patent-royalty exposure rests with the deployer, not with distributing this
 //! code. No MPEG-LA fee is paid by, or owed for, building from source here.
+
+pub mod backend;
+pub mod nvdec;
+#[cfg(test)]
+mod tests;
+
+use std::sync::Arc;
+use std::time::Instant;
 
 use async_trait::async_trait;
 use image::DynamicImage;
@@ -25,6 +35,55 @@ pub trait KeyframeDecoder: Send + Sync + 'static {
 
     /// Stable name for metrics.
     fn name(&self) -> &'static str;
+}
+
+/// Wraps any [`KeyframeDecoder`] and records `falcon_cv_decode_seconds`
+/// (histogram, `backend` label = the inner decoder's [`name`]) around every
+/// decode call — the per-keyframe decode wall time pinned in the
+/// core/observability.md catalog. [`backend::select_decode_backend`] wraps
+/// the selected production backend with this exactly once, so the metric is
+/// emitted identically for the CPU and NVDEC paths.
+///
+/// [`name`]: KeyframeDecoder::name
+pub struct TimedDecoder {
+    inner: Arc<dyn KeyframeDecoder>,
+}
+
+impl std::fmt::Debug for TimedDecoder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TimedDecoder")
+            .field("inner", &self.inner.name())
+            .finish()
+    }
+}
+
+impl TimedDecoder {
+    #[must_use]
+    pub fn new(inner: Arc<dyn KeyframeDecoder>) -> Self {
+        Self { inner }
+    }
+}
+
+/// Record one `falcon_cv_decode_seconds` sample. Factored out of
+/// [`TimedDecoder::decode`] so the emission is unit-testable synchronously
+/// under a thread-local debugging recorder (the async path hops threads).
+fn record_decode_seconds(backend: &'static str, elapsed: std::time::Duration) {
+    metrics::histogram!("falcon_cv_decode_seconds", "backend" => backend)
+        .record(elapsed.as_secs_f64());
+}
+
+#[async_trait]
+impl KeyframeDecoder for TimedDecoder {
+    async fn decode(&self, keyframe: &[u8]) -> Result<DynamicImage, CvError> {
+        let start = Instant::now();
+        let result = self.inner.decode(keyframe).await;
+        record_decode_seconds(self.inner.name(), start.elapsed());
+        result
+    }
+
+    fn name(&self) -> &'static str {
+        self.inner.name()
+    }
 }
 
 /// Production keyframe decoder backed by the in-process `openh264` codec.
@@ -132,55 +191,5 @@ impl KeyframeDecoder for ConstantDecoder {
     }
     fn name(&self) -> &'static str {
         "constant"
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A 64x64 baseline-profile H.264 IDR access unit (SPS + PPS + SEI + IDR),
-    /// Annex-B framed. Provenance is checked into
-    /// `tests/fixtures/keyframe_64x64.h264` (see that dir); generated with
-    /// ffmpeg `testsrc` so the frame is a coloured pattern, not a flat fill.
-    const KEYFRAME_64X64: &[u8] = include_bytes!("../tests/fixtures/keyframe_64x64.h264");
-
-    #[test]
-    fn decodes_keyframe_to_expected_dimensions() {
-        let image = OpenH264Decoder::decode_blocking(KEYFRAME_64X64).expect("decode keyframe");
-        assert_eq!(image.width(), 64);
-        assert_eq!(image.height(), 64);
-    }
-
-    #[test]
-    fn decoded_pixels_are_not_constant() {
-        let image = OpenH264Decoder::decode_blocking(KEYFRAME_64X64).expect("decode keyframe");
-        let rgb = image.to_rgb8();
-        let samples: Vec<f64> = rgb.pixels().flat_map(|p| p.0).map(f64::from).collect();
-        let mean = samples.iter().sum::<f64>() / samples.len() as f64;
-        let variance =
-            samples.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / samples.len() as f64;
-        assert!(
-            variance > 1.0,
-            "decoded frame should carry image detail, got variance {variance}"
-        );
-    }
-
-    #[tokio::test]
-    async fn async_decode_matches_blocking() {
-        let decoder = OpenH264Decoder::new();
-        assert_eq!(decoder.name(), "openh264");
-        let image = decoder.decode(KEYFRAME_64X64).await.expect("async decode");
-        assert_eq!((image.width(), image.height()), (64, 64));
-    }
-
-    #[tokio::test]
-    async fn garbage_input_maps_to_nal_decode_error() {
-        let decoder = OpenH264Decoder::new();
-        let err = decoder
-            .decode(&[0x00, 0x00, 0x00, 0x01, 0xff, 0xde, 0xad, 0xbe, 0xef])
-            .await
-            .expect_err("garbage NAL should fail");
-        assert!(matches!(err, CvError::NalDecode(_)), "got {err:?}");
     }
 }

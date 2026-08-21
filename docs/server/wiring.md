@@ -199,9 +199,9 @@ deviation):
 | Segment muxer | always | `Mp4SegmentMuxer` (fMP4) | — | as designed: `Mp4SegmentMuxer::new()` per camera (`wiring.rs:410`); `ConcatSegmentMuxer` is a test fixture only |
 | Keyframe tee | always | `tee_keyframes` wrapping each camera's frame stream, feeding that camera's `KeyframeBroadcaster` | — | as designed: each teed camera's own broadcaster (`for_camera` + `cv:keyframes:{id}` health, `wiring.rs`) is handed to its `CameraSupervisor` via `with_keyframe_broadcaster`; the CV scheduler consumes a `select_all` merge of all teed subscriptions |
 | Motion gate | `cameras.*.motion_gating` | `LumaDeltaGate` when `true` — decoded-keyframe luma delta + SSIM over the camera's configured polygon zones ([stream/recording](../stream/recording.md)) | `AlwaysRecord` when `false` | **V5**: `select_motion_gate(cam_cfg.motion_gating)` still selects `PayloadDeltaGate`; the luma/SSIM gate and its zone plumbing do not exist |
-| Decode backend | `decode.backend` = `auto` \| `nvdec` \| `cpu` | `NvdecDecoder` when NVDEC probes successfully | `OpenH264Decoder` (CPU) — under `auto`, selected after a failed probe with a loud startup `WARN`; under `nvdec`, a failed probe **aborts startup** rather than silently costing throughput; under `cpu`, no probe runs | **V16**: no `[decode]` section, no probe, no `cv:decode` health component; `OpenH264Decoder` is built unconditionally |
+| Decode backend | `decode.backend` = `auto` \| `nvdec` \| `cpu` | `NvdecDecoder` when NVDEC probes successfully | `OpenH264Decoder` (CPU) — under `auto`, selected after a failed probe with a loud startup `WARN`; under `nvdec`, a failed probe **aborts startup** rather than silently costing throughput; under `cpu`, no probe runs | as designed: `select_decode_backend` (falcon-cv `decoder/backend.rs`) resolved once in step 7a, WARN + `cv:decode` degrade on fallback, abort on explicit-`nvdec` failure — with the caveat that the probe's session stage cannot yet succeed pending the nvcuvid engine ([cv/pipeline](../cv/pipeline.md) V4/D8), so NVDEC is not selectable on any host today |
 | Audio classifier | `audio.enabled` **and** `ModelStore::ensure(audio.model_path, audio.model_sha256)` succeeds ([cv/models](../cv/models.md)) | `OrtYamnetClassifier` | `StubAudioClassifier` + startup `WARN` naming the missing model; **`audio.enabled = false` (the default) skips selection entirely and the audio task is never spawned** | **V4**: no audio subsystem, no `[audio]` config, no classifier selection |
-| Keyframe decoder | always | whatever the **Decode backend** row selected — one decoder handle shared by the CV scheduler and the motion gate | — | as designed as far as it goes: `OpenH264Decoder` (`wiring.rs:329`), with no backend choice above it (V16) |
+| Keyframe decoder | always | whatever the **Decode backend** row selected — one decoder handle shared by the CV scheduler and the motion gate | — | as designed: the step-7a selection's decoder (wrapped in `TimedDecoder` for `falcon_cv_decode_seconds`) is the handle the scheduler consumes; the motion gate joins as a consumer with the luma gate (V15) |
 | Object detector | `detection.enabled` **and** `ModelStore::ensure(detection.model_path, detection.model_sha256)` succeeds ([cv/models](../cv/models.md)) | `OrtYoloDetector` | `StubObjectDetector` + startup `WARN` naming the missing model | as designed: `select_object_detector` runs `ModelStore::ensure` — file present ⇒ `OrtYoloDetector`, `ModelNotFound` ⇒ stub + loud `warn!`, `IntegrityFailed` ⇒ startup aborts; `detection.enabled = false` skips detector selection (the scheduler still spawns if `face.enabled`); a camera is teed to the CV broadcaster when `(detection.enabled && cameras.*.detection_enabled) || (face.enabled && cameras.*.face_enabled)` |
 | Face detector | `face.enabled` + model via `ModelStore` (sha-verified) | `OrtRetinaFaceDetector` | `StubFaceDetector` + `WARN` | as designed: `select_face_detector` runs `ModelStore::ensure(face.detector_model_path, face.detector_model_sha256)` — file present ⇒ `OrtRetinaFaceDetector` (score threshold from `face.detector_confidence`), `ModelNotFound` ⇒ `StubFaceDetector` + loud `warn!`, `IntegrityFailed` ⇒ startup aborts; skipped entirely when `face.enabled = false` |
 | Face embedder | `face.enabled` + model via `ModelStore` (sha-verified) | `OrtArcFaceEmbedder` | `StubFaceEmbedder` + `WARN` | as designed: `select_face_embedder` runs `ModelStore::ensure(face.embedder_model_path, face.embedder_model_sha256)` — file present ⇒ `OrtArcFaceEmbedder` (512-d, `[-1, 1]` inputs), `ModelNotFound` ⇒ `StubFaceEmbedder::zeros(512)` + `warn!`, `IntegrityFailed` ⇒ aborts |
@@ -252,8 +252,13 @@ The recorder's `target_segment_duration` comes from
 - **D4 — Config-driven selection, not cargo features.** The matrix keys
   off runtime config (URL scheme, `enabled` flags, model presence), so
   one binary serves dev, test, and prod. The only cargo features are
-  `dev-noauth` (safety gate) and `cuda` (link-time necessity)
-  ([server/runtime](runtime.md)).
+  `dev-noauth` (safety gate) and `cuda` (GPU-support necessity — it
+  carries the ort CUDA EP and forwards to falcon-cv's internal `nvdec`
+  feature for the NVDEC probe/backend; both are runtime-dlopen, never
+  link-time, [cv/pipeline](../cv/pipeline.md) D8)
+  ([server/runtime](runtime.md)). Even under `cuda`, *which* backend runs
+  is still the `decode.backend` config key: the feature only makes NVDEC
+  available to probe.
 
 ## Assumptions
 
@@ -284,10 +289,12 @@ The recorder's `target_segment_duration` comes from
 - **V15 — The production motion gate is `PayloadDeltaGate`.**
   `select_motion_gate` has no `LumaDeltaGate` to select and no zone
   configuration to hand it ([stream/recording](../stream/recording.md)).
-- **V16 — No decode backend selection.** There is no `[decode]` config
-  section, no NVDEC probe, no CPU-fallback `WARN`, and no `cv:decode`
-  health component; `OpenH264Decoder` is constructed unconditionally
-  (`wiring.rs:329`).
+- *(V16 was discharged by S62: step 7a resolves `decode.backend` through
+  `select_decode_backend` with the staged NVDEC probe on `spawn_blocking`,
+  the `auto` fallback WARNs and degrades `cv:decode`, and explicit `nvdec`
+  aborts startup on a failed probe. The remaining nvcuvid-session gap is
+  registered at [cv/pipeline](../cv/pipeline.md) V4, not here. Number
+  retired, never reused.)*
 - **V17 — No audio classifier selection and no audio task.** `[audio]`
   config, `ModelStore` provisioning of the YAMNet model,
   `OrtYamnetClassifier`/`StubAudioClassifier` selection, and the

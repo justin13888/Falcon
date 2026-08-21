@@ -76,7 +76,9 @@ Four stages, cargo-chef for dependency-layer caching:
 | 1 `planner` | `lukemathwalker/cargo-chef:latest-rust-1.90` | `cargo chef prepare` → `recipe.json` |
 | 2 `cacher` | same | `cargo chef cook --release` (deps only; cached while the recipe is stable) |
 | 3 `builder` | `rust:1.90-bookworm-slim` | copies target + cargo home from cacher, `cargo build --release --bin falcon` |
-| 4 `runtime` | `gcr.io/distroless/cc-debian12` | binary at `/usr/local/bin/falcon` |
+| 3b `builder-cuda` | same | same copies, `cargo build --release --bin falcon --features cuda` (ort CUDA EP + NVDEC probe/backend; runtime-dlopen, so no CUDA SDK in the build — [cv/pipeline](../cv/pipeline.md) D8) |
+| 4b `runtime-cuda` | `nvidia/cuda:${CUDA_VERSION}-runtime-ubuntu22.04` | the CUDA variant, selected with `--target runtime-cuda` (below) |
+| 4 `runtime` | `gcr.io/distroless/cc-debian12` | binary at `/usr/local/bin/falcon` — **last stage, so a target-less build produces the CPU image** |
 
 Runtime stage contract: `WORKDIR /app`, `USER 65532:65532` (distroless
 nonroot), `EXPOSE 3000`, `ENTRYPOINT ["/usr/local/bin/falcon"]`,
@@ -159,8 +161,11 @@ a second, larger variant published alongside it:
 | Inference | ONNX Runtime CPU EP | CUDA EP available |
 | Approx. size | ~100 MB | multiple GB |
 
-The builder stages are shared; only stage 4 differs, selected by a build
-target. Host requirements for the variant:
+The planner/cacher stages are shared; the variant differs in its build
+features (`--features cuda`, stage 3b) and its runtime base (stage 4b),
+selected with `docker build --target runtime-cuda`. The CUDA runtime version
+(`ARG CUDA_VERSION`, currently 12.6) matches the `cudarc` binding pin in the
+workspace manifest. Host requirements for the variant:
 
 - An NVIDIA driver on the **host** new enough for the image's CUDA
   runtime (CUDA is forward-compatible with newer drivers, not older ones);
@@ -181,7 +186,12 @@ target. Host requirements for the variant:
 
   The `video` capability is required in addition to `gpu`: NVDEC lives
   behind it, and omitting it yields a container that can run CUDA
-  inference but cannot open a decode session.
+  inference but cannot open a decode session. In the dev stack this
+  reservation lives on the **`falcon-cuda` service behind the `cuda`
+  compose profile** (mirroring the `mqtt` profile): an unconditional
+  `driver: nvidia` reservation on the default `falcon` service would make
+  `docker compose up` fail on every GPU-less dev machine, which is most of
+  them.
 - Kubernetes: the NVIDIA device plugin plus a `nvidia.com/gpu` resource
   request.
 
@@ -191,7 +201,11 @@ installation that does not need hardware decode should not run it. Verify
 the selection after deploy via `falcon_cv_decode_backend_active{backend="nvdec"} == 1`
 ([cv/pipeline](../cv/pipeline.md)) — silent CPU fallback under
 `decode.backend = "auto"` is the failure this metric exists to catch, and
-`decode.backend = "nvdec"` turns it into a startup abort.
+`decode.backend = "nvdec"` turns it into a startup abort. (Until
+[cv/pipeline](../cv/pipeline.md) V4's nvcuvid session engine lands, the
+probe's final stage fails even in this image and the gauge honestly reports
+`openh264`; the variant already carries the CUDA EP and the full probe
+path.)
 
 **Log filtering is config, not environment:** the filter comes solely from
 `observability.log_filter` (default `"info,falcon=debug"`); `RUST_LOG` is
@@ -208,6 +222,7 @@ A dev/integration stack, not a production reference (D2):
 | Service | Image | Ports | Purpose |
 |---|---|---|---|
 | `falcon` | built from `deploy/Dockerfile` | 3000 | the server; config bind-mounted from `deploy/falcon.example.toml` to `/etc/falcon/config.toml` (ro), data on the `falcon-data` volume; auth pointed at dex via `FALCON_AUTH__ISSUER`/`FALCON_AUTH__AUDIENCE` env overrides (the release image has no `dev-noauth`, so auth must be on); `restart: unless-stopped` because OIDC discovery runs eagerly at boot and may race dex's startup |
+| `falcon-cuda` (compose profile `cuda`) | built from `deploy/Dockerfile`, `target: runtime-cuda` | 3001→3000 | the CUDA variant with the GPU device reservation above (`capabilities: [gpu, video]`) and its own `falcon-cuda-data` volume so the two services never share a SQLite database. Profiled for the same reason `mosquitto` is: the default stack must come up on GPU-less machines. `docker compose --profile cuda up falcon-cuda …` |
 | `mediamtx` | `bluenviron/mediamtx:latest` | 8554 (RTSP), 1935 (RTMP), 8888 (HLS) | RTSP source to point cameras/ffmpeg at |
 | `dex` | `dexidp/dex:v2.40.0` | 5556 | OIDC provider |
 | `prometheus` | `prom/prometheus:latest` | 9090 | scrapes falcon `/metrics` |
@@ -244,7 +259,11 @@ One job on `ubuntu-latest` for pushes to `master` and pull requests:
 `cargo fmt --all --check`, `cargo clippy --workspace --all-targets`
 (**without** `-D warnings` — the workspace deliberately keeps hygiene lints
 at `warn`, root `Cargo.toml [workspace.lints]`; clippy's deny-by-default
-correctness lints still fail the build), then `cargo test --workspace`.
+correctness lints still fail the build), then
+`cargo check --workspace --all-features` — which proves on a CUDA-less
+runner that the `cuda`/`nvdec` features stay runtime-dlopen-only and never
+grow a link-time CUDA dependency ([cv/pipeline](../cv/pipeline.md) D8) —
+then `cargo test --workspace`.
 The toolchain comes from `rust-toolchain.toml`; `nasm` is installed for the
 openh264 source build; `Swatinem/rust-cache` caches the target dir.
 
@@ -334,11 +353,12 @@ openh264 source build; `Swatinem/rust-cache` caches the target dir.
   entry exists only to name the blocking dependency and is discharged by the
   same slice. V5 cannot land before it. This number is retained rather than
   reused so the ID stays stable.
-- **V7 — No CUDA image variant.** `deploy/Dockerfile` builds exactly one
-  runtime stage (`gcr.io/distroless/cc-debian12`); there is no
-  CUDA-runtime stage, no `-cuda` tag, no build target selecting between
-  them, and CI publishes a single image. NVDEC and the CUDA execution
-  provider consequently have no supported container path today.
-- **V8 — Compose has no GPU device reservation.** The `falcon` service in
-  `deploy/compose.yaml` requests no devices, so even with the CUDA variant
-  built by hand the dev stack cannot reach a GPU.
+- *(V7 was discharged by S62: `deploy/Dockerfile` now carries the
+  `builder-cuda`/`runtime-cuda` stages selected by
+  `--target runtime-cuda`, with the distroless CPU stage remaining the
+  default target. CI still publishes no image of either flavour — image
+  publishing was never part of this register's claim. Number retired,
+  never reused.)*
+- *(V8 was discharged by S62: the `falcon-cuda` compose service (profile
+  `cuda`) carries the pinned `driver: nvidia` device reservation with
+  `capabilities: [gpu, video]`. Number retired, never reused.)*
