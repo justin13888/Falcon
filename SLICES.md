@@ -602,16 +602,16 @@ operator uses directly.
 - **Verify:** Image builds and serves the bundle; deep links resolve through the SPA fallback; PKCE login against the compose dex issuer yields a working token; no new server route parses an authorization code.
 
 ### S72: Frontend — live grid, playback timeline, event feeds
-- [ ] **Docs:** server/ops-ui.md V3, V9, V10
+- [x] **Docs:** server/ops-ui.md V3, V9, V10
 - **Files:** `falcon-server/ui/**`
-- **Change:** Live camera grid with per-camera HLS playback, the playback timeline with scrubbing, seeking, and range export against `playbackTimeline` and the VOD route, the audio event feed alongside the existing detection feed, and the `cv:decode` chip in the readiness strip.
+- **Change:** Live camera grid with per-camera HLS playback, the playback timeline with scrubbing, seeking, and range export against `playbackTimeline` and the VOD route, the audio event feed alongside the existing detection feed, and the `cv:decode` chip in the readiness strip. Landed as the routed views (`src/lib/router.ts`, `views/PlaybackView.svelte`, the generalized `EventFeed`) with the timeline math — page merging, server-tolerance gap recomputation, wall-clock↔media-offset mapping, VOD range/URL helpers — as vitest-covered pure logic in `src/lib/timeline.ts`; the `cv:decode` chip sources from `systemHealth` (the readiness payload carries database/storage/disk only).
 - **Depends on:** S69, S71
-- **Verify:** Manual and Playwright coverage — scrub across a recording boundary, seek into retention-deleted range and see a gap rather than an error, export a range, receive live detection and audio events over the subscription.
+- **Verify:** Manual and Playwright coverage — scrub across a recording boundary, seek into retention-deleted range and see a gap rather than an error, export a range, receive live detection and audio events over the subscription. (Vitest covers the timeline math including gap seeks and boundary handling; live-browser/Playwright verification remains outstanding.)
 
 ### S73: Frontend — camera administration and face management
-- [ ] **Docs:** server/ops-ui.md V4, V5
+- [x] **Docs:** server/ops-ui.md V4, V5
 - **Files:** `falcon-server/ui/**`
-- **Change:** Add, edit, and remove cameras through the existing GraphQL mutations, taking effect immediately via S70; enroll and delete face identities and review matches.
+- **Change:** Add, edit, and remove cameras through the existing GraphQL mutations, taking effect immediately via S70; enroll and delete face identities and review matches. Landed as `views/CamerasView.svelte` (forms mirroring `AddCameraInput`/`UpdateCameraInput`, errors surfaced by `code`, per-camera state/`ptzSupported`/`zonesSource`, admin-gated off `{ me { roles } }`) and `views/FacesView.svelte` — enrollment is a validated JSON-paste of the embedding vector because `EnrollFaceInput` takes embeddings and no image route exists; match review follows the `faceMatches` subscription (the schema has no historical match query).
 - **Depends on:** S70, S71
 - **Verify:** A camera added through the UI records without a restart; a face enrolled through the UI is matched by the running matcher after its refresh interval.
 
@@ -623,9 +623,9 @@ operator uses directly.
 - **Verify:** Against real ONVIF hardware and a recorded-fixture test — discovery finds a camera, stream URIs resolve, device information is retrieved; malformed SOAP responses fail cleanly rather than panicking.
 
 ### S75: PTZ
-- [ ] **Docs:** api/graphql.md V8, server/ops-ui.md V7
+- [x] **Docs:** api/graphql.md V8, server/ops-ui.md V7
 - **Files:** `falcon-api/src/schema.rs`, `falcon-stream/src/onvif/`, `falcon-server/ui/**`
-- **Change:** Implement the designed PTZ mutation surface — continuous move, stop, absolute and relative move, preset recall — backed by the ONVIF PTZ service and gated on admin authorization, plus the frontend controls that drive it. Cameras without PTZ report the capability as absent rather than failing on use. **[backend landed — 5da9320:** `ptzPresets` + the five mutations over a `PtzBackend` trait in `GraphQLContext`, `OnvifPtzBackend` with the config-only `cameras.*.onvif_url` endpoint source (stream/onvif.md D7 resolved), `Camera.ptzSupported`; api/graphql.md V8 discharged, ops-ui.md V7 narrowed to the UI controls, which remain with S71's frontend stack.**]**
+- **Change:** Implement the designed PTZ mutation surface — continuous move, stop, absolute and relative move, preset recall — backed by the ONVIF PTZ service and gated on admin authorization, plus the frontend controls that drive it. Cameras without PTZ report the capability as absent rather than failing on use. **[backend landed — 5da9320:** `ptzPresets` + the five mutations over a `PtzBackend` trait in `GraphQLContext`, `OnvifPtzBackend` with the config-only `cameras.*.onvif_url` endpoint source (stream/onvif.md D7 resolved), `Camera.ptzSupported`; api/graphql.md V8 discharged, ops-ui.md V7 narrowed to the UI controls.**]** **[UI landed:** `components/PtzControls.svelte` on the camera-detail view — press-and-hold arrows/zoom → `ptzContinuousMove` with a 5 s deadman, release (and unmount mid-hold) → `ptzStop`, preset list via `ptzPresets`/`ptzGotoPreset`; hidden entirely for non-PTZ cameras and non-admins; `ptzAbsoluteMove`/`ptzRelativeMove` stay API-only (no UI gesture binds them, ops-ui.md PTZ). V7 discharged.**]**
 - **Depends on:** S74, S71
 - **Verify:** Against PTZ hardware — each mutation moves the camera as specified and `stop` halts it; a non-PTZ camera advertises no capability and its mutations are rejected with a clear error, not a timeout.
 
@@ -637,9 +637,9 @@ operator uses directly.
 - **Verify:** The subcommand emits schema-valid JSON against real hardware; hashing is stable and non-reversible; a camera that answers RTSP but not ONVIF produces a clearly incomplete report rather than a plausible-looking one. (Hermetic verification landed: schema-validity tests for complete and incomplete reports, known-answer hash vectors, probe tests against synthetic/scripted ingest and mock ONVIF; the real-hardware run is the community evidence loop, stream/onvif.md A3.)
 
 ### S77: Motion zone editor and zone mutations
-- [ ] **Docs:** server/ops-ui.md V6
+- [x] **Docs:** server/ops-ui.md V6
 - **Files:** `falcon-api/src/schema.rs`, `falcon-server/ui/**`, `falcon-core/src/config.rs`
-- **Change:** GraphQL zone mutations plus the frontend polygon editor drawn over a camera's frame. Last capability in the phase by design: zones are configuration-managed until this lands (api/graphql.md D8), so the editor cannot precede the mutations. **[backend landed — ebf9f06:** `Camera.zones`/`zonesSource` + `setCameraZones`/`clearCameraZones` with falcon-core's pinned validation, persisted as the `cameras.zones_json` override (migration 0006; non-NULL beats config — the pinned precedence rule) and applied to the running camera via `camera_zones_changed`/`rebuild_current`; ops-ui.md V6 narrowed to the polygon editor canvas, which remains.**]**
+- **Change:** GraphQL zone mutations plus the frontend polygon editor drawn over a camera's frame. Last capability in the phase by design: zones are configuration-managed until this lands (api/graphql.md D8), so the editor cannot precede the mutations. **[backend landed — ebf9f06:** `Camera.zones`/`zonesSource` + `setCameraZones`/`clearCameraZones` with falcon-core's pinned validation, persisted as the `cameras.zones_json` override (migration 0006; non-NULL beats config — the pinned precedence rule) and applied to the running camera via `camera_zones_changed`/`rebuild_current`; ops-ui.md V6 narrowed to the polygon editor canvas.**]** **[UI landed:** `components/ZoneEditor.svelte`, a hand-rolled SVG overlay on the camera-detail live player — click-to-draw, close-at-first-vertex, draggable vertices, per-zone name/sensitivity, normalized [0,1] state submitted verbatim through `setCameraZones`, `clearCameraZones` "return to config", `zonesSource` shown with an overwrite warning; the pinned validation messages are mirrored client-side (`src/lib/zones.ts`, vitest-covered) and the server's surface inline. V6 discharged.**]**
 - **Depends on:** S65, S71
 - **Verify:** A zone drawn in the UI persists, takes effect on the running camera without a restart, and produces the same gating behavior as the equivalent configuration file entry.
 

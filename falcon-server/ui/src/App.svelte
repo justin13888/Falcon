@@ -1,18 +1,40 @@
 <script lang="ts">
-  // App shell: header (title, readiness chips, auth state) + the live grid
-  // and detection feed. Data sections mount only once the auth store settles
-  // (`disabled` under dev-noauth, `authenticated` after PKCE) so their
-  // seed queries carry a token when one is required (ops-ui.md).
+  // App shell: header (title, nav, readiness chips, auth state) + the routed
+  // view. Data sections mount only once the auth store settles (`disabled`
+  // under dev-noauth, `authenticated` after PKCE) so their seed queries carry
+  // a token when one is required (ops-ui.md). Routing is the hand-rolled
+  // history router in lib/router.ts — every path resolves on hard reload via
+  // the server's SPA fallback.
   import { auth, login, logout } from "./lib/auth";
-  import CameraGrid from "./components/CameraGrid.svelte";
-  import EventFeed from "./components/EventFeed.svelte";
+  import { refreshMe } from "./lib/me";
+  import { link, route } from "./lib/router";
   import ReadinessStrip from "./components/ReadinessStrip.svelte";
+  import CameraDetailView from "./views/CameraDetailView.svelte";
+  import CamerasView from "./views/CamerasView.svelte";
+  import DashboardView from "./views/DashboardView.svelte";
+  import FacesView from "./views/FacesView.svelte";
+  import PlaybackView from "./views/PlaybackView.svelte";
 
   const ready = $derived($auth.phase === "authenticated" || $auth.phase === "disabled");
+
+  $effect(() => {
+    if (ready) void refreshMe();
+  });
 </script>
 
 <header>
   <h1>Falcon <span class="dim">ops</span></h1>
+  <nav>
+    <a href="/ui" onclick={link} class={$route.view === "dashboard" ? "active" : ""}>Live</a>
+    <a
+      href="/ui/cameras"
+      onclick={link}
+      class={$route.view === "cameras" || $route.view === "camera" ? "active" : ""}
+    >
+      Cameras
+    </a>
+    <a href="/ui/faces" onclick={link} class={$route.view === "faces" ? "active" : ""}>Faces</a>
+  </nav>
   <ReadinessStrip />
   <div class="auth">
     {#if $auth.phase === "disabled"}
@@ -33,8 +55,17 @@
 
 <main>
   {#if ready}
-    <CameraGrid />
-    <EventFeed />
+    {#if $route.view === "dashboard"}
+      <DashboardView />
+    {:else if $route.view === "playback"}
+      <PlaybackView cameraId={$route.cameraId} />
+    {:else if $route.view === "cameras"}
+      <CamerasView />
+    {:else if $route.view === "camera"}
+      <CameraDetailView cameraId={$route.cameraId} />
+    {:else if $route.view === "faces"}
+      <FacesView />
+    {/if}
   {:else if $auth.phase === "unauthenticated"}
     <p class="dim">Sign in with your identity provider to view cameras and events.</p>
   {/if}
@@ -48,6 +79,23 @@
     padding: 0.6rem 1rem;
     background: var(--panel);
     flex-wrap: wrap;
+  }
+  nav {
+    display: flex;
+    gap: 0.7rem;
+  }
+  nav a {
+    color: var(--dim);
+    text-decoration: none;
+    padding: 0.1rem 0.2rem;
+    border-bottom: 2px solid transparent;
+  }
+  nav a:hover {
+    color: var(--text);
+  }
+  nav a.active {
+    color: var(--text);
+    border-bottom-color: var(--accent);
   }
   .auth {
     margin-left: auto;
@@ -78,5 +126,6 @@
     padding: 1rem;
     display: grid;
     gap: 1.5rem;
+    align-content: start;
   }
 </style>

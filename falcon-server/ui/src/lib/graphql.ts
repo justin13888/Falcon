@@ -7,6 +7,22 @@
 
 import { onUnauthorized, token } from "./auth";
 
+/**
+ * A GraphQL field error with its `extensions.code` (`NOT_FOUND`,
+ * `BAD_REQUEST`, `FORBIDDEN`, …) so forms can surface mutation errors by
+ * code rather than a generic failure toast (ops-ui.md "Camera
+ * administration").
+ */
+export class GqlError extends Error {
+  readonly code: string | null;
+
+  constructor(message: string, code: string | null) {
+    super(message);
+    this.name = "GqlError";
+    this.code = code;
+  }
+}
+
 export async function gql<T>(query: string, variables?: Record<string, unknown>): Promise<T> {
   const headers: Record<string, string> = { "content-type": "application/json" };
   const bearer = token();
@@ -20,10 +36,20 @@ export async function gql<T>(query: string, variables?: Record<string, unknown>)
     onUnauthorized();
     throw new Error("unauthorized");
   }
-  const body = (await resp.json()) as { data?: T; errors?: { message: string }[] };
-  if (body.errors?.length) throw new Error(body.errors[0]?.message ?? "graphql error");
+  const body = (await resp.json()) as {
+    data?: T;
+    errors?: { message: string; extensions?: { code?: string } }[];
+  };
+  const first = body.errors?.[0];
+  if (first) throw new GqlError(first.message, first.extensions?.code ?? null);
   if (body.data === undefined) throw new Error("graphql response carried no data");
   return body.data;
+}
+
+/** Render an error for inline display, prefixing the GraphQL error code. */
+export function describeError(e: unknown): string {
+  if (e instanceof GqlError && e.code) return `${e.code}: ${e.message}`;
+  return e instanceof Error ? e.message : String(e);
 }
 
 export type SubscriptionStatus = "connecting" | "live" | "retrying";
