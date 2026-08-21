@@ -17,24 +17,25 @@ implementation), the master-key sources (`KeyVault`), and the transparent
 ### Cipher and wire format
 
 Cipher: **XChaCha20-Poly1305** (`ChaCha20Encryption`,
-`encryption.rs:39-50`). Sealed payload layout, pinned
-(`encryption.rs:1-10`, assembled at `encryption.rs:96-100`):
+`encryption.rs:40-51`). Sealed payload layout, pinned
+(`encryption.rs:1-10`, assembled at `encryption.rs:105-109`):
 
 ```
 [ 24-byte XChaCha20 nonce ][ ciphertext ][ 16-byte Poly1305 tag ]
 ```
 
-`NONCE_LEN = 24`, `TAG_LEN = 16` (`encryption.rs:48-49`); minimum valid
+`NONCE_LEN = 24`, `TAG_LEN = 16` (`encryption.rs:49-50`); minimum valid
 sealed length is therefore 40 bytes — anything shorter is
 `EncryptionError::PayloadTooShort { got, need: 40 }`
-(`encryption.rs:104-111`). A **fresh random nonce** is drawn from
-`rand::thread_rng()` on every seal (`encryption.rs:88-89`); the test suite
-asserts nonce uniqueness across calls (`encryption.rs:194-199`).
+(`encryption.rs:114-120`). A **fresh random nonce** is drawn from
+`rand::thread_rng()` on every seal (`encryption.rs:97-98`); the test suite
+asserts nonce uniqueness across calls (`encryption.rs:202-208`).
 
 ### Per-segment subkey derivation
 
 The master key never directly encrypts data. Each seal/open derives a
-32-byte subkey (`derive_subkey`, `encryption.rs:60-74`):
+32-byte subkey (`derive_subkey`, `encryption.rs:61-83`), returned as
+`Zeroizing<[u8; 32]>` so the intermediate copy is wiped on drop (D6):
 
 ```
 subkey = HKDF-SHA-256(
@@ -45,7 +46,7 @@ subkey = HKDF-SHA-256(
 ```
 
 The literal info prefix is `HKDF_INFO_V1 = b"falcon-segment-encryption-v1"`
-(`encryption.rs:50`). Consequences: nonce-reuse risk is bounded per subkey
+(`encryption.rs:51`). Consequences: nonce-reuse risk is bounded per subkey
 rather than across the dataset, and the master key is read once per segment
 (`encryption.rs:5-10`).
 
@@ -70,23 +71,29 @@ different key breaks authentication (`encrypted.rs:1-4`, proven by the
 `SecretKey(pub Box<[u8; 32]>)` (`key_vault.rs:14-15`):
 
 - `from_slice` rejects anything but exactly 32 bytes with
-  `EncryptionError::InvalidKeyLength { got }` (`key_vault.rs:19-26`).
-- **Zeroized on drop** via `zeroize` (`key_vault.rs:34-38`).
+  `EncryptionError::InvalidKeyLength { got }`, and zeroizes its
+  intermediate stack buffer before returning (`key_vault.rs:18-33`).
+- **Zeroized on drop** via `zeroize` (`key_vault.rs:39-43`).
 - `Debug` is redacted — prints only the length, never bytes
-  (`key_vault.rs:40-46`).
+  (`key_vault.rs:45-51`).
+
+D6 covers intermediate copies too: both vaults zeroize the raw material
+they read (the env var's base64 text and decoded bytes, the file's
+contents) whether or not key construction succeeds, and the per-segment
+subkeys derived in `encryption.rs` are `Zeroizing`-wrapped.
 
 ### Key vaults
 
 `KeyVault::current_key()` may re-fetch on every call; callers cache as
-needed (`key_vault.rs:49-55`).
+needed (`key_vault.rs:53-60`).
 
 | Vault | Source | Encoding |
 |---|---|---|
-| `EnvKeyVault` (`key_vault.rs:58-79`) | process env var; config default var name is `FALCON_MASTER_KEY` (`falcon-core/src/config.rs:258-264`) | **base64** (standard alphabet), value trimmed before decode (`key_vault.rs:74-76`) |
-| `FileKeyVault` (`key_vault.rs:84-103`) | file on disk | **raw 32 bytes**, no base64 — files are typically made with `dd if=/dev/urandom bs=32 count=1` (`key_vault.rs:81-83`) |
+| `EnvKeyVault` (`key_vault.rs:63-91`) | process env var; config default var name is `FALCON_MASTER_KEY` (`falcon-core/src/config.rs:258-264`) | **base64** (standard alphabet), value trimmed before decode (`key_vault.rs:78-81`) |
+| `FileKeyVault` (`key_vault.rs:96-119`) | file on disk | **raw 32 bytes**, no base64 — files are typically made with `dd if=/dev/urandom bs=32 count=1` (`key_vault.rs:93-95`) |
 
 `key_vault::build(&KeyVaultConfig) -> Arc<dyn KeyVault>` maps
-`Env { var }` / `File { path }` to the two impls (`key_vault.rs:106-111`).
+`Env { var }` / `File { path }` to the two impls (`key_vault.rs:122-127`).
 All vault failures surface as `EncryptionError::KeyVault(String)`.
 
 ### `EncryptedStorage` decorator

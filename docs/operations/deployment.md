@@ -226,7 +226,7 @@ the selection after deploy via `falcon_cv_decode_backend_active{backend="nvdec"}
 **Log filtering is config, not environment:** the filter comes solely from
 `observability.log_filter` (default `"info,falcon=debug"`); `RUST_LOG` is
 never read — `EnvFilter::try_new(config)` is used, not `from_env`
-(`falcon-core/src/observability.rs:66`, `:111-116`;
+(`falcon-core/src/observability.rs:75`, `:122-127`;
 [core/observability](../core/observability.md)). The image therefore sets
 no `RUST_LOG`; verbosity is overridden per-environment via
 `FALCON_OBSERVABILITY__LOG_FILTER`.

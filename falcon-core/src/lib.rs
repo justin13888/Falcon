@@ -1,8 +1,9 @@
 //! Falcon shared foundations: errors, IDs, clocks, configuration,
 //! observability, graceful shutdown, and the in-process event bus.
 //!
-//! Other crates in the workspace depend on `falcon-core` and nothing else
-//! from this repo. Keep this crate small and free of integration concerns
+//! The layering rule (docs/architecture.md): every crate in the workspace
+//! may depend on `falcon-core`; `falcon-core` depends on nothing in the
+//! workspace. Keep this crate small and free of integration concerns
 //! (no database driver, no HTTP server, no ONNX runtime).
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
@@ -33,3 +34,8 @@ pub use ids::{
 };
 pub use observability::{MetricsHandle, ObservabilityGuard, init, init_minimal};
 pub use shutdown::{GracefulShutdown, await_with_timeout, spawn_supervised, spawn_supervised_unit};
+
+#[cfg(any(test, feature = "mocks"))]
+pub use clock::MockClock;
+#[cfg(any(test, feature = "mocks"))]
+pub use event_bus::MockEventBus;

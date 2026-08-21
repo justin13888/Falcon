@@ -488,6 +488,127 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn get_by_storage_key_round_trips_and_misses_as_none() {
+        let (pool, cid, rid) = setup().await;
+        let repo = SqlxSegmentRepo::new(pool);
+        let seg = make_segment(rid, cid, 0, Utc::now());
+        repo.insert(&seg).await.unwrap();
+        let got = repo.get_by_storage_key(&seg.storage_key).await.unwrap();
+        assert_eq!(got, Some(seg));
+        assert!(
+            repo.get_by_storage_key("cameras/none/nope.m4s")
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    /// `list_oldest_ended` feeds the emergency eviction: segments of ACTIVE
+    /// recordings are structurally excluded via the recordings join, even
+    /// when they are the oldest rows; survivors come back oldest first.
+    #[tokio::test]
+    async fn list_oldest_ended_excludes_active_recordings() {
+        let (pool, cid, active_rid) = setup().await;
+        let repo = SqlxSegmentRepo::new(pool.clone());
+        let rec_repo = SqlxRecordingRepo::new(pool);
+        let ended = rec_repo.start(cid, Utc::now()).await.unwrap();
+        rec_repo
+            .end(
+                ended.id,
+                Utc::now(),
+                crate::types::RecordingStatus::Completed,
+            )
+            .await
+            .unwrap();
+
+        let now = Utc::now();
+        // The ACTIVE recording owns the oldest segment of all.
+        repo.insert(&make_segment(active_rid, cid, 0, now - Duration::days(10)))
+            .await
+            .unwrap();
+        repo.insert(&make_segment(ended.id, cid, 1, now - Duration::days(2)))
+            .await
+            .unwrap();
+        repo.insert(&make_segment(ended.id, cid, 2, now - Duration::days(5)))
+            .await
+            .unwrap();
+
+        let oldest = repo.list_oldest_ended(10).await.unwrap();
+        assert_eq!(
+            oldest.iter().map(|s| s.sequence).collect::<Vec<_>>(),
+            vec![2, 1],
+            "only ended-recording segments, oldest first"
+        );
+        assert!(oldest.iter().all(|s| s.recording_id == ended.id));
+    }
+
+    /// The window is half-open: `started_at >= from AND started_at < to`.
+    #[tokio::test]
+    async fn list_for_camera_in_window_is_half_open() {
+        let (pool, cid, rid) = setup().await;
+        let repo = SqlxSegmentRepo::new(pool);
+        let t0 = Utc::now();
+        for i in 0..3u64 {
+            repo.insert(&make_segment(rid, cid, i, t0 + Duration::seconds(i as i64)))
+                .await
+                .unwrap();
+        }
+        let window = SegmentWindow {
+            from: t0,
+            to: t0 + Duration::seconds(2),
+        };
+        let listed = repo
+            .list_for_camera_in_window(cid, window, 10)
+            .await
+            .unwrap();
+        assert_eq!(
+            listed.iter().map(|s| s.sequence).collect::<Vec<_>>(),
+            vec![0, 1],
+            "from is inclusive, to is exclusive"
+        );
+    }
+
+    #[tokio::test]
+    async fn duplicate_storage_key_maps_to_conflict() {
+        let (pool, cid, rid) = setup().await;
+        let repo = SqlxSegmentRepo::new(pool);
+        let seg = make_segment(rid, cid, 0, Utc::now());
+        repo.insert(&seg).await.unwrap();
+        // Fresh id and sequence, same storage_key: the storage_key UNIQUE
+        // constraint must surface as the typed Conflict.
+        let mut dup = make_segment(rid, cid, 1, Utc::now());
+        dup.storage_key = seg.storage_key.clone();
+        let err = repo.insert(&dup).await.unwrap_err();
+        assert!(
+            matches!(&err, DbError::Conflict { entity: "segment", key } if *key == seg.storage_key),
+            "got {err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn duplicate_recording_sequence_maps_to_conflict() {
+        let (pool, cid, rid) = setup().await;
+        let repo = SqlxSegmentRepo::new(pool);
+        repo.insert(&make_segment(rid, cid, 0, Utc::now()))
+            .await
+            .unwrap();
+        // Fresh id and storage_key, same (recording_id, sequence).
+        let mut dup = make_segment(rid, cid, 0, Utc::now());
+        dup.storage_key = format!("{cid}/other-key.m4s");
+        let err = repo.insert(&dup).await.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                DbError::Conflict {
+                    entity: "segment",
+                    ..
+                }
+            ),
+            "got {err:?}"
+        );
+    }
+
+    #[tokio::test]
     async fn delete_by_storage_key_removes_row() {
         let (pool, cid, rid) = setup().await;
         let repo = SqlxSegmentRepo::new(pool);

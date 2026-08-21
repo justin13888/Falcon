@@ -34,9 +34,29 @@ impl OpendalStorage {
     /// auto-created on first write. Writes are NOT fsynced — see
     /// [`filesystem_durable`](Self::filesystem_durable) for the production
     /// (`storage.fsync_on_write`) variant.
+    ///
+    /// The root must be valid UTF-8: opendal's `Fs` service takes its root as
+    /// a `String`, so a non-UTF-8 root cannot be represented faithfully — a
+    /// lossy conversion would silently write under a different directory than
+    /// the durable variant's fsync path uses. Non-UTF-8 roots are rejected
+    /// loudly here so both paths derive from the same canonical
+    /// representation (storage/backends.md).
     pub fn filesystem(root: impl AsRef<Path>) -> Result<Self, StorageError> {
-        let root_str = root.as_ref().to_string_lossy().into_owned();
-        let builder = Fs::default().root(&root_str);
+        let root = root.as_ref();
+        let Some(root_str) = root.to_str() else {
+            return Err(StorageError::Backend {
+                backend: "fs".into(),
+                source: BackendError::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!(
+                        "filesystem root {} is not valid UTF-8; \
+                         opendal requires a UTF-8 root path",
+                        root.display()
+                    ),
+                )),
+            });
+        };
+        let builder = Fs::default().root(root_str);
         let op = Operator::new(builder)
             .map_err(BackendError::OpenDal)
             .map_err(|e| StorageError::Backend {
@@ -53,7 +73,9 @@ impl OpendalStorage {
 
     /// Filesystem-backed storage whose `put` fsyncs the file and its parent
     /// directory after close, so a completed write survives power loss
-    /// (`storage.fsync_on_write`, storage/backends.md).
+    /// (`storage.fsync_on_write`, storage/backends.md). Inherits
+    /// [`filesystem`](Self::filesystem)'s UTF-8 root requirement, so the
+    /// fsync path and opendal's write path always name the same directory.
     pub fn filesystem_durable(root: impl AsRef<Path>) -> Result<Self, StorageError> {
         let mut this = Self::filesystem(root.as_ref())?;
         this.fsync_root = Some(root.as_ref().to_path_buf());
@@ -405,6 +427,31 @@ mod tests {
         let s = OpendalStorage::memory().unwrap();
         round_trip(&s).await;
         assert_eq!(s.name(), "memory");
+    }
+
+    /// opendal's `Fs` root is a `String`, so a non-UTF-8 root cannot be
+    /// represented faithfully — a lossy conversion would make the write path
+    /// and the durable variant's fsync path diverge. Both constructors must
+    /// reject such roots loudly at construction (storage/backends.md).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn non_utf8_root_is_rejected_at_construction() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp
+            .path()
+            .join(std::ffi::OsStr::from_bytes(b"seg\xFFments"));
+        for result in [
+            OpendalStorage::filesystem(&root),
+            OpendalStorage::filesystem_durable(&root),
+        ] {
+            let err = result.unwrap_err();
+            assert!(matches!(err, StorageError::Backend { .. }), "got {err:?}");
+            assert!(
+                err.to_string().contains("UTF-8"),
+                "error should name the constraint, got: {err}"
+            );
+        }
     }
 
     #[tokio::test]

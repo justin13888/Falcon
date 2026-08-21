@@ -32,22 +32,22 @@ fixture crate.
   (`falcon-api/Cargo.toml` dev-deps). Production builds never compile
   mockall.
 - **In-memory SQLite.** `Pool::connect_in_memory_for_tests()`
-  (`falcon-db/src/pool.rs:70`) returns a migrated in-memory database;
+  (`falcon-db/src/pool.rs:100`) returns a migrated in-memory database;
   every repository/integration test uses it — no test touches disk unless
   it is specifically a filesystem-backend test.
 - **In-memory object storage.** `OpendalStorage::memory()`
-  (`falcon-storage/src/backend.rs:46`) is the storage backend for tests;
+  (`falcon-storage/src/backend.rs:87`) is the storage backend for tests;
   combined with the in-memory pool, a full record-to-query pipeline runs
   in milliseconds with zero external services.
 - **Config tests under `figment::Jail`** so `FALCON_*` env vars never
-  leak between tests (`falcon-core/src/config.rs:527-530`).
+  leak between tests (`falcon-core/src/config.rs:806-808`).
 - **Deterministic time** via `#[tokio::test(start_paused = true)]` for
   sleep-driven logic (`falcon-core/src/clock.rs:59-66`) and the `Clock`
   trait for injecting test clocks
   ([core/ids-and-time](../core/ids-and-time.md)).
-- **Workspace test dependencies** (`Cargo.toml:97-103`): `mockall 0.13`,
-  `proptest 1`, `tempfile 3`, `wiremock 0.6`, `assert_matches 1`,
-  `tokio-test 0.4`.
+- **Workspace test dependencies** (`Cargo.toml:101-107`): `mockall 0.13`,
+  `criterion 0.7`, `proptest 1`, `tempfile 3`, `wiremock 0.6`,
+  `assert_matches 1`.
 
 ### Integration tests (`falcon-api/tests/`)
 

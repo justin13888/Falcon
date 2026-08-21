@@ -808,27 +808,39 @@ mod humantime_serde_compat {
             return rest
                 .trim()
                 .parse::<u64>()
-                .map(|m| Duration::from_secs(m * 60))
-                .map_err(|e| format!("invalid minutes in {s:?}: {e}"));
+                .map_err(|e| format!("invalid minutes in {s:?}: {e}"))
+                .and_then(|m| checked_secs(m, 60, s))
+                .map(Duration::from_secs);
         }
         if let Some(rest) = s.strip_suffix('h') {
             return rest
                 .trim()
                 .parse::<u64>()
-                .map(|h| Duration::from_secs(h * 3_600))
-                .map_err(|e| format!("invalid hours in {s:?}: {e}"));
+                .map_err(|e| format!("invalid hours in {s:?}: {e}"))
+                .and_then(|h| checked_secs(h, 3_600, s))
+                .map(Duration::from_secs);
         }
         if let Some(rest) = s.strip_suffix('d') {
             return rest
                 .trim()
                 .parse::<u64>()
-                .map(|d| Duration::from_secs(d * 86_400))
-                .map_err(|e| format!("invalid days in {s:?}: {e}"));
+                .map_err(|e| format!("invalid days in {s:?}: {e}"))
+                .and_then(|d| checked_secs(d, 86_400, s))
+                .map(Duration::from_secs);
         }
         // Fall back to plain integer seconds.
         s.parse::<u64>()
             .map(Duration::from_secs)
             .map_err(|e| format!("invalid duration {s:?}: {e}"))
+    }
+
+    /// `value * unit_secs` with overflow reported as a malformed-duration
+    /// error (the same path as any other unparseable string) rather than an
+    /// arithmetic panic/wrap.
+    fn checked_secs(value: u64, unit_secs: u64, input: &str) -> Result<u64, String> {
+        value
+            .checked_mul(unit_secs)
+            .ok_or_else(|| format!("duration {input:?} overflows the representable range"))
     }
 }
 
@@ -1068,6 +1080,29 @@ mod tests {
             };
             assert!(camera.validate().is_err(), "{url} must be rejected");
         }
+    }
+
+    /// A unit multiplier that overflows `u64` seconds must surface as a clean
+    /// `ConfigError::Parse` (the malformed-duration path), never as an
+    /// arithmetic overflow panic/wrap.
+    #[test]
+    fn absurd_duration_multiplier_is_clean_parse_error() {
+        Jail::expect_with(|jail| {
+            // 1e19 fits in u64, but * 60 does not.
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [storage]
+                    fallback_budget = "10000000000000000000m"
+                "#,
+            )?;
+            let err = FalconConfig::load(Some(Path::new("config.toml"))).unwrap_err();
+            assert!(
+                matches!(err, ConfigError::Parse(_)),
+                "expected parse error, got {err:?}"
+            );
+            Ok(())
+        });
     }
 
     #[test]

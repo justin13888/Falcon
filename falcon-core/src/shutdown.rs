@@ -70,9 +70,13 @@ impl Default for GracefulShutdown {
     }
 }
 
-/// Spawn `fut` under a `tracing` span named after `name`. If the task panics
-/// or returns an `Err`, the root shutdown is tripped so the rest of the
-/// system can wind down rather than running on with a dead subsystem.
+/// Spawn `fut` under a `tracing` span named after `name`. If the task
+/// returns an `Err` — or returns `Ok` while shutdown is not already in
+/// progress — the root shutdown is tripped so the rest of the system can
+/// wind down rather than running on with a dead subsystem. A panic does
+/// **not** trip the root: the task aborts before the watcher reaches its
+/// match arm; the backstop is `panic = "abort"` in release profiles
+/// (docs/core/shutdown.md).
 ///
 /// `fut` is expected to honor `shutdown.child_token()` itself; the caller is
 /// also responsible for putting that token where it's needed.
@@ -112,8 +116,9 @@ where
 }
 
 /// Same as [`spawn_supervised`] but for tasks that return `()` rather than
-/// `Result<_, _>`. Panics still trip shutdown (the task aborts and tokio
-/// reports it).
+/// `Result<_, _>`. As there, a panic aborts the task without tripping the
+/// root shutdown — only a return before shutdown does; release builds rely
+/// on `panic = "abort"` (docs/core/shutdown.md).
 #[track_caller]
 pub fn spawn_supervised_unit<F>(
     name: &'static str,

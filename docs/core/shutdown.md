@@ -40,14 +40,14 @@ pub fn spawn_supervised<F, T, E>(name: &'static str, shutdown: GracefulShutdown,
 where F: Future<Output = Result<T, E>> + Send + 'static, E: Display + …
 ```
 
-(`falcon-core/src/shutdown.rs:79-112`.) Spawns `fut` on tokio inside a
+(`falcon-core/src/shutdown.rs:83-116`.) Spawns `fut` on tokio inside a
 `tracing` span `supervised{task = name}` and watches its outcome:
 
 - **`Err(e)`** → logs `error!` and calls `shutdown.trigger()`,
-  unconditionally (`falcon-core/src/shutdown.rs:104-107`).
+  unconditionally (`falcon-core/src/shutdown.rs:108-111`).
 - **`Ok(_)`** → if shutdown is *not* already in progress, logs `warn!`
   ("exited Ok unexpectedly") and trips shutdown
-  (`falcon-core/src/shutdown.rs:96-103`). A clean exit during shutdown is
+  (`falcon-core/src/shutdown.rs:99-107`). A clean exit during shutdown is
   the expected wind-down and trips nothing.
 - **Panic** → the task aborts; the spawned watcher never reaches its match
   arm, so the panic itself does not trigger the root — the process-level
@@ -55,7 +55,7 @@ where F: Future<Output = Result<T, E>> + Send + 'static, E: Display + …
   `Cargo.toml:142`), which kills the whole process. In dev builds a panic
   in a supervised task is observed only through its `JoinHandle`.
 
-`spawn_supervised_unit` (`falcon-core/src/shutdown.rs:118-141`) is the same
+`spawn_supervised_unit` (`falcon-core/src/shutdown.rs:123-146`) is the same
 contract for futures returning `()`: any return before shutdown is
 "unexpected exit", `warn!` + `trigger()`.
 
@@ -76,7 +76,7 @@ pub async fn await_with_timeout(joins: impl IntoIterator<Item = JoinHandle<()>>,
                                 timeout: Duration) -> usize
 ```
 
-(`falcon-core/src/shutdown.rs:146-171`.) After `trigger()`, the caller
+(`falcon-core/src/shutdown.rs:151-176`.) After `trigger()`, the caller
 gathers its `JoinHandle`s and waits up to `timeout` for all of them.
 Returns the number of tasks still pending: `0` when everything joined
 (join errors, i.e. panicked tasks, are logged but still count as finished);
