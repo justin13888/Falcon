@@ -269,7 +269,7 @@ Catalogued in [core/observability.md](../core/observability.md).
 | `IntegrityFailed { path, expected, actual }` | `ModelStore::ensure` on SHA-256 mismatch |
 | `Ort(ort::Error)` | ORT session build/run ([detection.md](detection.md), [face.md](face.md)) |
 | `Image(image::ImageError)` | reserved for image codec failures; currently unraised |
-| `InvalidDimensions { width, height }` | reserved; currently unraised |
+| `InvalidDimensions { width, height }` | `image_ops` tensorizers on input exceeding the target side ([detection.md](detection.md) shared preprocessing) |
 | `NalDecode(&'static str)` | keyframe decoding (`OpenH264Decoder`) |
 | `Scheduler(String)` | catch-all: blocking-task panics, unexpected model output shapes |
 | `Database(DbError)` | repo calls from the scheduler |
