@@ -743,7 +743,8 @@ mod tests {
             .with_frame_interval(Duration::from_micros(500))
             .with_total_frames(1);
         let (params, _stream) = ingest.start().await.unwrap();
-        let framerate = params.framerate.expect("framerate advertised");
+        // Framerate must be advertised for a positive interval.
+        let framerate = params.framerate.unwrap();
         assert!(
             framerate.is_finite() && framerate > 0.0,
             "sub-ms interval must yield a finite positive framerate, got {framerate}"

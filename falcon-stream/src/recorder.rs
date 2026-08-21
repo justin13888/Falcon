@@ -839,12 +839,13 @@ mod tests {
         // Bound the whole run so a cancellation regression FAILS the test
         // instead of wedging it (the synthetic stream would otherwise feed
         // 10k frames for ~50s).
+        // The timeout Err means the recorder did not return promptly.
         let _ = tokio::time::timeout(
             Duration::from_secs(10),
             recorder.run(params, stream, cancel),
         )
         .await
-        .expect("recorder must return promptly after cancellation")
+        .unwrap()
         .unwrap();
     }
 }

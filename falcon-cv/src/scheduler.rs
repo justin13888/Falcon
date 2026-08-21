@@ -335,10 +335,10 @@ impl DetectionScheduler {
             let now = Instant::now();
             let should_emit = {
                 let guard = self.last_emit.lock();
-                match guard.get(&key).copied() {
-                    Some(last) if now.duration_since(last) < self.config.event_debounce => false,
-                    _ => true,
-                }
+                !matches!(
+                    guard.get(&key).copied(),
+                    Some(last) if now.duration_since(last) < self.config.event_debounce
+                )
             };
             if !should_emit {
                 continue;

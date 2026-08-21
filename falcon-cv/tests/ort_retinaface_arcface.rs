@@ -19,6 +19,8 @@
 //! is required for the end-to-end detect→embed→match test; the load/shape
 //! tests run on a synthetic frame.
 
+#![allow(clippy::expect_used, clippy::print_stderr)]
+
 use falcon_cv::{
     ArcFaceConfig, FaceDetector, FaceEmbedder, ModelStore, OrtArcFaceEmbedder,
     OrtRetinaFaceDetector, RetinaFaceConfig, cosine_similarity,
