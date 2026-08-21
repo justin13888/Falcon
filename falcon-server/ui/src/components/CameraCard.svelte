@@ -8,6 +8,7 @@
   // anywhere in this tree.
   import { onMount } from "svelte";
 
+  import { link } from "../lib/router";
   import type { Camera } from "./CameraGrid.svelte";
 
   let { camera }: { camera: Camera } = $props();
@@ -35,7 +36,8 @@
   <!-- svelte-ignore a11y_media_has_caption -- live surveillance streams carry no captions -->
   <video bind:this={video} muted autoplay playsinline controls></video>
   <div class="meta">
-    <span class="name">{camera.name}</span>
+    <a class="name" href={`/ui/cameras/${camera.id}`} onclick={link}>{camera.name}</a>
+    <a class="dim" href={`/ui/playback/${camera.id}`} onclick={link}>playback</a>
     <span class="state {camera.state.toLowerCase()}" title={camera.stateDetail ?? ""}>
       {camera.state.toLowerCase()}
     </span>
@@ -65,6 +67,17 @@
   }
   .name {
     font-weight: 600;
+    color: var(--text);
+    text-decoration: none;
+  }
+  .name:hover {
+    color: var(--accent);
+  }
+  a.dim {
+    text-decoration: none;
+  }
+  a.dim:hover {
+    color: var(--accent);
   }
   .state {
     margin-left: auto;

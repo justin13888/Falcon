@@ -1,13 +1,15 @@
 <script lang="ts">
-  // Detection feed: seeded with `detectionEvents(limit: 20)`, then follows
-  // the graphql-transport-ws subscription, newest first, capped at 50 rows
-  // (ops-ui.md "Live camera grid"; missed events are recoverable because
-  // events are DB rows first, api/graphql.md A2).
+  // Live event feed, shared by detections and audio events (ops-ui.md "Live
+  // camera grid"): seeded with `{field}(limit: 20)`, then follows the
+  // graphql-transport-ws subscription, newest first, capped at 50 rows.
+  // Missed events are recoverable because events are DB rows first
+  // (api/graphql.md A2). `audioEvents` rows appear only when the audio
+  // subsystem is enabled (cv/audio.md); an empty stream is not an error.
   import { onMount } from "svelte";
 
   import { gql, subscribe, type SubscriptionStatus } from "../lib/graphql";
 
-  interface DetectionEvent {
+  interface FeedEvent {
     id: string;
     cameraId: string;
     occurredAt: string;
@@ -15,28 +17,37 @@
     confidence: number;
   }
 
+  let {
+    field = "detectionEvents",
+    title = "Detections",
+    emptyNote = "no events yet",
+  }: {
+    field?: "detectionEvents" | "audioEvents";
+    title?: string;
+    emptyNote?: string;
+  } = $props();
+
   const EVENT_FIELDS = "id cameraId occurredAt label confidence";
   const MAX_ROWS = 50;
 
-  let events = $state<DetectionEvent[]>([]);
+  let events = $state<FeedEvent[]>([]);
   let status = $state<SubscriptionStatus>("connecting");
   let error = $state<string | null>(null);
 
   onMount(() => {
-    void gql<{ detectionEvents: DetectionEvent[] }>(
-      `{ detectionEvents(limit: 20) { ${EVENT_FIELDS} } }`,
-    )
+    void gql<Record<string, FeedEvent[]>>(`{ ${field}(limit: 20) { ${EVENT_FIELDS} } }`)
       .then((data) => {
-        events = [...events, ...data.detectionEvents].slice(0, MAX_ROWS);
+        events = [...events, ...(data[field] ?? [])].slice(0, MAX_ROWS);
       })
       .catch((e: unknown) => {
         error = e instanceof Error ? e.message : String(e);
       });
 
-    return subscribe<{ detectionEvents: DetectionEvent }>(
-      `subscription { detectionEvents { ${EVENT_FIELDS} } }`,
+    return subscribe<Record<string, FeedEvent>>(
+      `subscription { ${field} { ${EVENT_FIELDS} } }`,
       (data) => {
-        events = [data.detectionEvents, ...events].slice(0, MAX_ROWS);
+        const evt = data[field];
+        if (evt) events = [evt, ...events].slice(0, MAX_ROWS);
       },
       (s) => {
         status = s;
@@ -50,10 +61,13 @@
 </script>
 
 <section>
-  <h2>Detections <span class="dim">{statusLabel}</span></h2>
+  <h2>{title} <span class="dim">{statusLabel}</span></h2>
   <ul>
     {#if error !== null}
       <li class="error">{error}</li>
+    {/if}
+    {#if error === null && events.length === 0}
+      <li class="dim">{emptyNote}</li>
     {/if}
     {#each events as evt (evt.id)}
       <li>

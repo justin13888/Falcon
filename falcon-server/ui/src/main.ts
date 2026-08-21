@@ -1,6 +1,6 @@
-// Entry point. Routing is deliberately tiny (ops-ui.md): every path under
-// /ui serves this same shell via the server's SPA fallback, and the only
-// path with special meaning today is /ui/auth/callback — the PKCE redirect
+// Entry point. Every path under /ui serves this same shell via the server's
+// SPA fallback; client-side routing lives in lib/router.ts. The one path
+// handled before the app mounts is /ui/auth/callback — the PKCE redirect
 // target, a static route no axum handler parses (api/auth.md D5).
 import { mount } from "svelte";
 

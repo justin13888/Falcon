@@ -33,9 +33,12 @@ served from `/ui/assets/*` with hashed filenames and
 is served with `Cache-Control: no-cache`.
 
 The router installs an **SPA fallback**: any unmatched `GET /ui/*` returns
-the app shell with `200`, so client-side routes (`/ui/cameras/{id}`,
-`/ui/playback/{id}`, `/ui/faces`, `/ui/settings`, and critically
-`/ui/auth/callback`) resolve on a hard reload. The fallback covers `/ui`
+the app shell with `200`, so client-side routes (`/ui/cameras`,
+`/ui/cameras/{id}`, `/ui/playback/{id}`, `/ui/faces`, and critically
+`/ui/auth/callback`) resolve on a hard reload. Client-side routing is the
+hand-rolled history-API router in `src/lib/router.ts` — a five-entry route
+table needs no dependency; unknown paths under `/ui` render the dashboard
+rather than a blank page. The fallback covers `/ui`
 and below only — it never shadows `/graphql`, `/streams/*`, `/health/*`, or
 `/metrics`.
 
@@ -78,7 +81,10 @@ interpolated `stateDetail` into `innerHTML`, which this port removed.
 
 Build commands, from `falcon-server/ui/`: `npm ci` (locked install),
 `npm run check` (svelte-check, warnings fail), `npm test` (vitest unit
-tests for the PKCE helpers), `npm run build` (production `dist/`).
+tests for the pure logic: the PKCE helpers, the timeline math in
+`src/lib/timeline.ts`, the zone-editor geometry/validation in
+`src/lib/zones.ts`, and the route table), `npm run build` (production
+`dist/`).
 
 The production `dist/` is **committed to the repository**, so `cargo build`
 — locally, in CI, and in the Dockerfile — needs no node toolchain at all;
@@ -129,9 +135,14 @@ grid; one muted, autoplaying `<video>` per camera on
 `/streams/{id}/master.m3u8` (relative URLs — same origin through any
 reverse proxy, A1). Cameras in a non-`streaming` state render their
 `stateDetail` in place of a player rather than an endlessly retrying
-element. A readiness strip polls `/health/ready` every 5 s and renders one
-chip per check (`database`, `storage`, `disk`, `cv:decode`
-([../cv/pipeline.md](../cv/pipeline.md)), failure detail in the tooltip.
+element; each tile links to the camera's detail and playback views. A
+readiness strip polls every 5 s and renders one chip per check —
+`database`, `storage`, `disk` from `/health/ready`, plus `cv:decode`
+([../cv/pipeline.md](../cv/pipeline.md)) from the newest matching
+`systemHealth` row (the readiness probe covers process dependencies;
+decode-backend health is published to the bus and persisted as system
+events, so the chip polls the GraphQL surface once the auth store settles
+and is simply absent until a row exists) — failure detail in the tooltip.
 
 A live **event feed** seeds with `{ detectionEvents(limit: 20) { … } }` and
 `{ audioEvents(limit: 20) { … } }`, then follows the
@@ -159,27 +170,40 @@ recordings, their segments, and computed gaps:
   playlist — `playbackTimeline`'s `vodPlaylistUrl`, which resolves to
   `GET /streams/{camera_id}/vod.m3u8?start=<RFC3339>&end=<RFC3339>`
   ([../stream/hls.md](../stream/hls.md)) — and hands it to the same hls.js
-  player the live grid uses.
-- **Range export** downloads the selected window. The UI enforces the
-  route's `VOD_MAX_SPAN` (**6 hours**) client-side by refusing to select a
-  longer range, so the operator never discovers the limit as a server
-  error mid-export; a longer export is walked as consecutive in-bound
-  ranges.
+  player the live grid uses. The VOD media timeline is contiguous (gaps are
+  simply absent from the playlist), so the UI maps wall-clock instants to
+  media offsets by summing segment durations (`src/lib/timeline.ts`); a
+  seek into a hole shows a **gap indicator** and jumps to the next footage
+  — never an error.
+- **Range export** is a drag-selection on the bar that yields the VOD
+  playlist URL for the selected sub-range as a **plain same-origin link**
+  (open or copy) — the `start`/`end` parameters rewritten as Z-suffixed
+  RFC 3339 (`src/lib/timeline.ts`). The UI enforces the route's
+  `VOD_MAX_SPAN` (**6 hours**) client-side — on the window picker and the
+  selection alike — by refusing a longer range, so the operator never
+  discovers the limit as a server error mid-export; a longer export is
+  performed as consecutive in-bound windows.
 
-Zoom levels are client-side view state; every zoom re-queries
-`playbackTimeline` for the visible window rather than fetching all of
-retention up front.
+The visible window is client-side view state (picker plus presets); every
+window change re-queries `playbackTimeline` rather than fetching all of
+retention up front, paging with the shared `limit`/`offset` policy until
+`hasMore` clears. Gaps are recomputed over the merged pages with the
+server's own 1.0 s tolerance (`src/lib/timeline.ts`) — per-page server
+gaps would double-count page seams once more than one page is merged.
 
 ### Camera administration
 
 Add, edit, and remove cameras through the existing `addCamera` /
-`updateCamera` / `removeCamera` mutations — no new API surface. The form
-mirrors the GraphQL input types (name, URL, transport, per-camera
-detection/face/motion/retention settings) and surfaces mutation errors by
+`updateCamera` / `removeCamera` mutations — no new API surface. The forms
+mirror the GraphQL input types exactly (`AddCameraInput`: name, URL,
+transport; `UpdateCameraInput`: name, URL — per-camera
+detection/face/motion/retention settings stay config-owned,
+[../configuration.md](../configuration.md)) and surface mutation errors by
 `code` (`NOT_FOUND`, `BAD_REQUEST`) rather than a generic failure toast.
-These mutations are **admin**-gated; a `user`-scoped token gets the views
-without the forms, driven off the claims in its own token — the UI hides
-what the server would refuse, and the server still refuses it.
+The camera table also shows each camera's state, `ptzSupported`, and
+`zonesSource`. These mutations are **admin**-gated; a `user`-scoped token
+gets the views without the forms, driven off `{ me { roles } }` — the UI
+hides what the server would refuse, and the server still refuses it.
 
 A camera created here takes effect **live**, without a restart; the
 supervisor/assembler/CV lifecycle that makes this true is designed in
@@ -188,39 +212,55 @@ supervisor/assembler/CV lifecycle that makes this true is designed in
 ### Face management
 
 Enrollment (`enrollFace`), identity deletion (`deleteFaceIdentity`), and
-match review over the `faceIdentities` / face-match surfaces
-([../cv/face.md](../cv/face.md)). Enrollment uploads a crop; review lists
-recent matches per identity with their similarity scores so an operator can
-spot a mis-enrolled reference image. Both mutations are admin-gated and
-audited server-side.
+match review over the `faceIdentities` / `faceMatches` surfaces
+([../cv/face.md](../cv/face.md)). `EnrollFaceInput` takes a raw embedding
+vector ([../api/graphql.md](../api/graphql.md)) — there is no image-upload
+route and the UI invents none — so enrollment is a **validated JSON-paste**
+of that vector (a non-empty array of finite numbers; for the ArcFace
+pipeline, 512 floats) with an explanatory note that the operator's
+enrollment tooling produces it, plus a name and an optional existing
+identity to attach to. Match review follows the `faceMatches`
+subscription live, newest first with similarity scores, so an operator can
+spot a mis-enrolled reference; the schema exposes no historical face-match
+query, and the view says so rather than pretending the feed is complete.
+Both mutations are admin-gated and audited server-side.
 
 ### Motion zone editing
 
-A polygon editor overlaid on a still frame from the camera: the operator
-draws the regions the motion gate ([../stream/recording.md](../stream/recording.md),
-`LumaDeltaGate`) evaluates, per camera.
-
-**This is the last capability to arrive.** The API half is live (S77
-backend): `Camera.zones` / `Camera.zonesSource` for reading, and
-`setCameraZones` / `clearCameraZones` for writing, validated with the
-config loader's own zone rules and applied to the running camera without
-a restart ([../api/graphql.md](../api/graphql.md) zone administration).
-The editor draws the effective zones, warns via `zonesSource` before
-overwriting config-managed zones, and offers "return to config" through
-`clearCameraZones`.
+A hand-rolled SVG polygon editor overlaid on the camera's **live frame**
+(the camera-detail player — the live stream is the always-available frame
+source, no capture route needed): the operator draws the regions the
+motion gate ([../stream/recording.md](../stream/recording.md),
+`LumaDeltaGate`) evaluates, per camera. Vertices are placed by clicking,
+a polygon closes near its first vertex, existing vertices drag, and each
+zone carries a name and optional per-zone sensitivity. State is held in
+**normalized [0, 1] coordinates, origin top-left** — exactly the config
+file's representation — so what `setCameraZones` submits is
+field-for-field a `[[cameras.X.zones]]` entry
+([../api/graphql.md](../api/graphql.md) zone administration). The editor
+mirrors the pinned validation rules client-side (`src/lib/zones.ts`, same
+messages) as a first line, and surfaces the server's `BAD_REQUEST`
+messages — including the empty-mask rasterization error only the server
+can compute — inline. It draws the effective zones, shows
+`Camera.zonesSource`, warns before a save overwrites config-managed
+zones, and offers "return to config" through `clearCameraZones`.
 
 ### PTZ controls
 
-For cameras that support it: pan/tilt/zoom via `ptzContinuousMove` (held
-button, `ptzStop` on release), `ptzAbsoluteMove` / `ptzRelativeMove` for
-click-to-center, and a preset list from `ptzPresets` recalled with
-`ptzGotoPreset` ([../api/graphql.md](../api/graphql.md) D9). Controls are
-rendered only for cameras whose PTZ capability the API reports
-(`Camera.ptzSupported`), and are admin-gated like the mutations behind
-them. **PTZ requires ONVIF Profile S**
-([../architecture.md](../architecture.md) D7); the mutations and the
-capability field are live (S75 backend) — the remaining work here is the
-control surface itself (V7).
+For cameras that support it, the camera-detail view renders a control
+cluster: pan/tilt arrows and zoom via `ptzContinuousMove` on
+press-and-hold (half-speed velocity, pan and tilt always supplied
+together per the ONVIF `PanTilt` element, a 5 s `timeoutSeconds` deadman)
+with `ptzStop` on release — including on component unmount mid-hold, so a
+navigation never leaves a camera moving — and a preset list from
+`ptzPresets` recalled with `ptzGotoPreset`
+([../api/graphql.md](../api/graphql.md) D9). `ptzAbsoluteMove` /
+`ptzRelativeMove` remain API-surface for external clients; no UI gesture
+binds them yet (click-to-center is a candidate refinement, not a pinned
+behavior). Controls are rendered only for cameras whose PTZ capability the
+API reports (`Camera.ptzSupported`) — hidden entirely otherwise — and are
+admin-gated like the mutations behind them. **PTZ requires ONVIF
+Profile S** ([../architecture.md](../architecture.md) D7).
 
 ### Auth: browser PKCE
 
@@ -342,32 +382,9 @@ entirely and every request goes out unauthenticated. `/health/ready` and
 
 ## Current deviations
 
-- **V3 — No playback timeline.** The page has no historical view, no scrub
-  bar, no seek, and no range export. Blocked on `playbackTimeline`
-  ([../api/graphql.md](../api/graphql.md)) and the `vod.m3u8` route
-  ([../stream/hls.md](../stream/hls.md) V5), neither of which exists.
-- **V4 — No camera administration.** `addCamera`/`updateCamera`/
-  `removeCamera` exist in the schema but have no UI; cameras are managed by
-  editing the config file.
-- **V5 — No face management.** No enrollment form, no identity list, no
-  match review; `enrollFace`/`deleteFaceIdentity` are GraphQL-only.
-- **V6 — No motion zone editor (UI only).** The API half landed with the
-  S77 backend: zone read/write mutations with config-grade validation and
-  live effect on the running camera
-  ([../api/graphql.md](../api/graphql.md) zone administration). What
-  remains is the polygon editor canvas this section describes — drawing
-  over a still frame and submitting through `setCameraZones`.
-- **V7 — No PTZ controls (UI only).** The API half landed with the S75
-  backend: `ptzPresets`, the five PTZ mutations, and `Camera.ptzSupported`
-  are live over the ONVIF client
-  ([../api/graphql.md](../api/graphql.md) PTZ,
-  [../stream/onvif.md](../stream/onvif.md)). What remains is exactly the
-  frontend control surface this section describes — held buttons,
-  click-to-center, the preset list — rendered only for cameras whose
-  `ptzSupported` is true.
-- **V9 — No audio event feed.** The detection feed is object-detection
-  only; `audioEvents` has no query, subscription, or UI presence
-  ([../cv/audio.md](../cv/audio.md)).
-- **V10 — The readiness strip shows three chips.** `cv:decode`
-  ([../cv/pipeline.md](../cv/pipeline.md)) is not among the readiness
-  components rendered, because the component does not exist yet.
+None. The frontend views this document designs — live grid, playback
+timeline with export, event feeds, camera administration, face
+management, the motion zone editor, and PTZ controls — all exist as
+described (S71–S77). Playwright/browser end-to-end coverage of the UI
+remains an open verification gap tracked by the slices, not a design
+deviation.
