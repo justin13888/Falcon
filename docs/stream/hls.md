@@ -348,7 +348,11 @@ window only needs to know *which* recording — which it already tracks per
 entry — not how the recorder spells its storage keys. `init.m4s` (no param)
 resolves the current recording; `init.m4s?rec=<id>` resolves that specific
 recording (the per-recording MAP after a switch); an unknown/unparseable id
-→ 404. The old `rsplit_once("/seg-")` derivation survives only as a fallback
+→ 404. **Camera ownership is checked on the row, exactly as on the segment
+path (D8):** a recording belonging to a different camera than the route
+names is a 404 — one camera's URL space must never serve another camera's
+bytes, least of all its decoder configuration. The old
+`rsplit_once("/seg-")` derivation survives only as a fallback
 for legacy pre-0004 rows whose `init_storage_key` is `NULL`, keyed off a
 window entry belonging to **that** recording (the oldest entry for the
 current recording). When no window entry of the requested recording exists —
