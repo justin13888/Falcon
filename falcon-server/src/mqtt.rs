@@ -310,7 +310,7 @@ fn enqueue(client: &AsyncClient, msg: MqttMessage) {
 
 /// What the dedicated eventloop task reports back to the publisher's select
 /// loop over a small mpsc: connection established (re-announce availability
-/// + discovery), a QoS 1 publish acknowledged (lets the graceful goodbye
+/// and discovery), a QoS 1 publish acknowledged (lets the graceful goodbye
 /// wait for its flush), or a connection error (connectivity tracking for
 /// the teardown path — backoff happens inside the eventloop task).
 #[derive(Debug, Clone, Copy)]

@@ -57,6 +57,9 @@ struct ResolvedPtz {
 /// PTZ-less (no PTZ XAddr / no PTZ-capable profile) — re-asking would only
 /// re-discover the same refusal. Transport-class failures never become a
 /// `Resolution`; they surface as the initializer's error and stay uncached.
+// One instance lives per configured camera inside a `OnceCell`; the size
+// spread between variants is irrelevant at that population.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 enum Resolution {
     Ready(ResolvedPtz),
