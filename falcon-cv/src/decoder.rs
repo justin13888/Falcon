@@ -27,11 +27,49 @@ use image::DynamicImage;
 
 use crate::error::CvError;
 
+/// Video codec of a keyframe access unit.
+///
+/// Mirrors `falcon_stream::VideoCodec` exactly like `SchedulerKeyframe`
+/// mirrors `KeyframeNotice` (cv/pipeline.md D1): `falcon-cv` never depends
+/// on `falcon-stream`, so the composition root maps one enum to the other.
+/// The match there is exhaustive, so a new stream-side codec is a compile
+/// error here rather than a silently misrouted keyframe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum KeyframeCodec {
+    H264,
+    H265,
+}
+
+impl KeyframeCodec {
+    /// Stable lowercase name for logs and metric labels (matches the
+    /// stream-side `VideoCodec::as_str`).
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::H264 => "h264",
+            Self::H265 => "h265",
+        }
+    }
+}
+
+impl std::fmt::Display for KeyframeCodec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 #[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
 #[async_trait]
 pub trait KeyframeDecoder: Send + Sync + 'static {
     /// Decode a single Annex-B NAL access unit into an RGB image.
     async fn decode(&self, keyframe: &[u8]) -> Result<DynamicImage, CvError>;
+
+    /// Whether this backend can decode `codec` **at all** (cv/pipeline.md
+    /// "Codec capability", D7). The scheduler consults this before every
+    /// decode: a keyframe in an unsupported codec never reaches
+    /// [`decode`](Self::decode), is never counted as a decode failure, and
+    /// excludes its camera from analysis loudly, exactly once.
+    fn supports(&self, codec: KeyframeCodec) -> bool;
 
     /// Stable name for metrics.
     fn name(&self) -> &'static str;
@@ -79,6 +117,10 @@ impl KeyframeDecoder for TimedDecoder {
         let result = self.inner.decode(keyframe).await;
         record_decode_seconds(self.inner.name(), start.elapsed());
         result
+    }
+
+    fn supports(&self, codec: KeyframeCodec) -> bool {
+        self.inner.supports(codec)
     }
 
     fn name(&self) -> &'static str {
@@ -149,6 +191,15 @@ impl KeyframeDecoder for OpenH264Decoder {
             .map_err(|e| CvError::Scheduler(format!("keyframe decode task panicked: {e}")))?
     }
 
+    /// `openh264` decodes H.264 only — and per cv/pipeline.md D7 that is
+    /// now **by design**, not a gap: there is no CPU HEVC decode path in
+    /// Falcon. An H.265 camera on this backend is excluded from analysis
+    /// by the scheduler's codec gate (loudly, once), never fed to
+    /// `decode`.
+    fn supports(&self, codec: KeyframeCodec) -> bool {
+        matches!(codec, KeyframeCodec::H264)
+    }
+
     fn name(&self) -> &'static str {
         "openh264"
     }
@@ -188,6 +239,11 @@ impl Default for ConstantDecoder {
 impl KeyframeDecoder for ConstantDecoder {
     async fn decode(&self, _keyframe: &[u8]) -> Result<DynamicImage, CvError> {
         Ok(self.image.clone())
+    }
+    /// The test decoder "decodes" every codec — tests that exercise the
+    /// codec gate use a codec-restricted double instead.
+    fn supports(&self, _codec: KeyframeCodec) -> bool {
+        true
     }
     fn name(&self) -> &'static str {
         "constant"

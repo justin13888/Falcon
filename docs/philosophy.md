@@ -69,20 +69,25 @@ Corollaries: `unsafe_code = "forbid"` workspace-wide (a dependency that
 demands unsafe glue is suspect), and no dependency is added for a single
 call site that std can serve.
 
-> **T2 is under active pressure and this is recorded, not hidden.**
-> H.265 is now a first-class codec, and there is **no mature pure-Rust
-> HEVC decoder**. A CPU H.265 decode fallback therefore likely requires
-> FFI to ffmpeg or libde265 — C code, build complexity, and `unsafe`
-> glue, which is precisely what this tenet's case law has so far
-> refused. [cv/pipeline](cv/pipeline.md) D7 records this as an
-> **explicitly open decision** with three candidates (ffmpeg FFI,
-> libde265 FFI, NVDEC-only HEVC with no CPU fallback) and does not
-> pre-decide among them. Neither does this document. The rule is the
-> commitment: **whichever way D7 resolves, T2 is amended openly in the
-> same PR** — if FFI is taken, this tenet states which crate, why the
-> domain qualified as hard, and what the `unsafe_code` exception is
-> scoped to; if the no-fallback option is taken, the tenet holds and the
-> capability gap is documented instead. What is not permitted is the
+> **T2 held under pressure, and the outcome is case law (S63).** H.265
+> became a first-class codec while there is **no mature pure-Rust HEVC
+> decoder**, so a CPU HEVC decode fallback would have required FFI to
+> ffmpeg or libde265 — C code, build complexity, and `unsafe` glue,
+> precisely what this tenet's case law refuses.
+> [cv/pipeline](cv/pipeline.md) D7 resolved it by **taking no dependency
+> at all**: HEVC analysis is NVDEC-only, both in-process FFI candidates
+> are rejected there on their own terms (argued separately from the old
+> ffmpeg-*subprocess* rejections, which they do not disturb), and on a
+> CPU-only deployment an H.265 camera records and streams but is loudly
+> excluded from CV analysis — the capability gap is documented
+> ([feature-inventory](feature-inventory.md)) instead of the tenet being
+> weakened. Per the rule this note itself pinned, the no-FFI resolution
+> means **T2 stands unamended**. The commitment carries forward to the
+> next collision — the nvcuvid decode-session binding
+> ([cv/pipeline](cv/pipeline.md) D8, V4) is scheduled through the same
+> ceremony: if FFI or `unsafe` is ever taken, this tenet states which
+> crate, why the domain qualified as hard, and what the `unsafe_code`
+> exception is scoped to, in the same PR. What is not permitted is the
 > tenet quietly ceasing to describe the workspace.
 
 ### T3 — Right tool, pinned once
@@ -105,6 +110,7 @@ and commits. The standing choices:
 | `zeroize`-backed `SecretKey` | `secrecy` | [storage/encryption](storage/encryption.md) D8 |
 | Plain HLS for live latency; LL-HLS planned and tracked, but explicitly not this design generation | WebRTC, LL-DASH | [stream/hls](stream/hls.md) D1, D5 |
 | NVDEC-primary decode backend with CPU fallback, for analysis only | CPU-only decode; any encoder | [cv/pipeline](cv/pipeline.md) D6 |
+| HEVC analysis NVDEC-only; no CPU H.265 decode path | ffmpeg FFI, libde265 FFI (each argued in-process, on its own terms) | [cv/pipeline](cv/pipeline.md) D7 |
 
 **Hardware decode does not reopen the no-transcoding rule.** The decode
 backend abstraction (NVDEC primary, CPU fallback) is a standing tool

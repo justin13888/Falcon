@@ -336,6 +336,10 @@ async fn supervised_camera_feeds_scheduler_and_persists_detections() {
     let sched_handle = tokio::spawn(async move {
         let mapped = keyframe_bus.subscribe().map(|n| SchedulerKeyframe {
             camera_id: n.camera_id,
+            codec: match n.codec {
+                falcon_stream::VideoCodec::H264 => falcon_cv::KeyframeCodec::H264,
+                falcon_stream::VideoCodec::H265 => falcon_cv::KeyframeCodec::H265,
+            },
             payload: n.payload,
             pts: n.pts,
         });
@@ -451,6 +455,7 @@ async fn detection_subscription_id_matches_row_and_acknowledges() {
         tokio::time::sleep(Duration::from_millis(50)).await;
         let keyframes = futures::stream::iter(vec![SchedulerKeyframe {
             camera_id,
+            codec: falcon_cv::KeyframeCodec::H264,
             payload: bytes::Bytes::from_static(b"key"),
             pts: Duration::ZERO,
         }]);

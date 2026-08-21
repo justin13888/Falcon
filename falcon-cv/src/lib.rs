@@ -25,7 +25,7 @@ pub use decoder::backend::{
 pub use decoder::nvdec::{
     NvdecDecoder, NvdecEngine, NvdecProbe, NvdecProbeError, NvdecProbeStage, RuntimeNvdecProbe,
 };
-pub use decoder::{KeyframeDecoder, OpenH264Decoder, TimedDecoder};
+pub use decoder::{KeyframeCodec, KeyframeDecoder, OpenH264Decoder, TimedDecoder};
 pub use deferred::{DeferredWrite, DeferredWriteQueue};
 pub use detector::{BoundingBox, Detection, ObjectDetector, StubObjectDetector};
 pub use error::CvError;

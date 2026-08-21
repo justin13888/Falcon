@@ -3,6 +3,9 @@
 //! Subscribes to a `KeyframeNotice` stream coming from `falcon-stream`'s
 //! `KeyframeBroadcaster`. For each keyframe:
 //!
+//! 0. Codec gate (cv/pipeline.md D7): if the active backend cannot decode
+//!    the keyframe's codec at all, exclude the camera loudly — once — and
+//!    skip; never a per-keyframe decode failure.
 //! 1. Decode the NAL into pixels via a [`KeyframeDecoder`] — **every**
 //!    keyframe, before any sampling ([stream/keyframes] "Two consumers").
 //! 2. Hand the decoded image to the motion-gate sink unconditionally.
@@ -32,7 +35,7 @@ use parking_lot::Mutex;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, instrument, warn};
 
-use crate::decoder::KeyframeDecoder;
+use crate::decoder::{KeyframeCodec, KeyframeDecoder};
 use crate::deferred::{DeferredWrite, DeferredWriteQueue};
 use crate::detector::{Detection, ObjectDetector};
 use crate::error::CvError;
@@ -89,6 +92,12 @@ impl Default for SchedulerConfig {
 #[derive(Debug, Clone)]
 pub struct SchedulerKeyframe {
     pub camera_id: CameraId,
+    /// The access unit's video codec, mirrored from the notice's
+    /// `VideoCodec` (cv/pipeline.md D1). Consulted against
+    /// `KeyframeDecoder::supports` BEFORE decode — the codec gate (D7): a
+    /// camera whose codec the active backend cannot decode is excluded
+    /// from analysis loudly, once, instead of failing every keyframe.
+    pub codec: KeyframeCodec,
     pub payload: bytes::Bytes,
     /// The keyframe's presentation timestamp (media time). Forwarded to the
     /// motion-gate sink, whose verdict rendezvous and cooldown run on PTS
@@ -134,6 +143,13 @@ pub struct DetectionScheduler {
     /// corruption) degrades at `decode_failure_threshold`; the first
     /// successful decode recovers it.
     decode_health: Mutex<HashMap<CameraId, DecodeHealth>>,
+    /// Cameras excluded from analysis by the codec gate (cv/pipeline.md
+    /// "Codec capability", D7): the active backend cannot decode their
+    /// codec at all (H.265 on the CPU backend). Each entry holds the
+    /// `cv:camera:{id}` signal degraded exactly once at exclusion; the
+    /// entry recovers (and is removed) only if the camera later delivers a
+    /// supported codec — the backend itself never changes in-process (A5).
+    codec_exclusions: Mutex<HashMap<CameraId, Arc<HealthSignal>>>,
     /// When present, detection/face rows whose insert fails are queued here
     /// for bounded best-effort retry instead of being lost
     /// (cv/pipeline.md deferred writes). Without a queue, insert failures
@@ -188,6 +204,7 @@ impl DetectionScheduler {
             last_emit: Mutex::new(HashMap::new()),
             last_processed: Mutex::new(HashMap::new()),
             decode_health: Mutex::new(HashMap::new()),
+            codec_exclusions: Mutex::new(HashMap::new()),
             deferred: None,
             motion_sink: None,
         }
@@ -206,6 +223,65 @@ impl DetectionScheduler {
     pub fn with_motion_sink(mut self, sink: Arc<dyn DecodedKeyframeSink>) -> Self {
         self.motion_sink = Some(sink);
         self
+    }
+
+    /// Codec gate (cv/pipeline.md "Codec capability", D7): a keyframe whose
+    /// codec the active backend cannot decode at all. NOT a decode failure —
+    /// it never reaches the decoder, never counts toward
+    /// `detection.decode_failure_threshold`, and never increments
+    /// `falcon_cv_keyframe_errors_total`. The first such keyframe excludes
+    /// the camera loudly: one `WARN` naming the camera, the codec, the
+    /// backend, and the remedy, plus a single `cv:camera:{id}` degradation.
+    /// Every subsequent keyframe is skipped silently and only counted
+    /// (`falcon_cv_unsupported_codec_keyframes_total{camera, codec}`).
+    fn note_unsupported_codec(&self, camera_id: CameraId, codec: KeyframeCodec) {
+        counter!("falcon_cv_unsupported_codec_keyframes_total",
+            "camera" => camera_id.to_string(),
+            "codec" => codec.as_str())
+        .increment(1);
+        let mut guard = self.codec_exclusions.lock();
+        if guard.contains_key(&camera_id) {
+            // Already excluded: silent skip — one WARN per camera, never a
+            // per-keyframe storm.
+            return;
+        }
+        let backend = self.decoder.name();
+        warn!(
+            camera_id = %camera_id,
+            codec = codec.as_str(),
+            backend,
+            "camera excluded from CV analysis: the active decode backend cannot decode this \
+             codec. The camera still records and streams (passthrough is codec-agnostic), but \
+             it will produce no detections or face matches, and a motion-gated camera's gate \
+             is starved and will never trigger recording. Remedy: an NVDEC-capable GPU — run \
+             the CUDA image and set `decode.backend` (cv/pipeline.md D7); a backend change \
+             requires a restart"
+        );
+        let signal = Arc::new(HealthSignal::new(
+            format!("cv:camera:{camera_id}"),
+            self.event_bus.clone(),
+        ));
+        signal.degrade(format!(
+            "keyframe codec {codec} is unsupported by decode backend `{backend}`; camera \
+             excluded from CV analysis — an NVDEC-capable GPU is required for {codec} \
+             (decode.backend, cv/pipeline.md D7)"
+        ));
+        guard.insert(camera_id, signal);
+    }
+
+    /// A supported-codec keyframe arrived for `camera_id`: if the camera was
+    /// excluded by the codec gate (e.g. it was since reconfigured from
+    /// H.265 to H.264), recover its `cv:camera:{id}` component and resume
+    /// analysis. The active backend never changes in-process (A5), so this
+    /// is the only in-process path out of an exclusion.
+    fn note_codec_supported(&self, camera_id: CameraId) {
+        let mut guard = self.codec_exclusions.lock();
+        if let Some(signal) = guard.remove(&camera_id) {
+            signal.recover(
+                "camera now delivers a codec the active decode backend supports; \
+                 CV analysis resumed",
+            );
+        }
     }
 
     /// Record a keyframe-decode failure for `camera_id`; at
@@ -330,6 +406,16 @@ impl DetectionScheduler {
     #[instrument(skip(self, kf), fields(camera_id = %kf.camera_id, bytes = kf.payload.len()))]
     async fn handle_one(&self, kf: &SchedulerKeyframe) -> Result<(), CvError> {
         let started = std::time::Instant::now();
+        // Codec gate (cv/pipeline.md "Codec capability", D7) — ahead of
+        // decode: a codec the backend cannot decode at all is a deployment
+        // property (H.265 camera on the CPU backend), not a per-keyframe
+        // failure. Excluded loudly once, then skipped silently; returning
+        // Ok keeps it out of every failure counter.
+        if !self.decoder.supports(kf.codec) {
+            self.note_unsupported_codec(kf.camera_id, kf.codec);
+            return Ok(());
+        }
+        self.note_codec_supported(kf.camera_id);
         // Decode-then-throttle (cv/pipeline.md Design, [stream/keyframes]
         // "Two consumers"): EVERY keyframe is decoded exactly once, the
         // image is handed to the motion sink unconditionally, and only then
@@ -606,6 +692,7 @@ mod tests {
         let camera_id = CameraId::new();
         let keyframes = stream::iter(vec![SchedulerKeyframe {
             camera_id,
+            codec: KeyframeCodec::H264,
             payload: bytes::Bytes::from_static(b"key"),
             pts: Duration::ZERO,
         }]);
@@ -648,16 +735,19 @@ mod tests {
         let keyframes = stream::iter(vec![
             SchedulerKeyframe {
                 camera_id,
+                codec: KeyframeCodec::H264,
                 payload: bytes::Bytes::from_static(b"a"),
                 pts: Duration::ZERO,
             },
             SchedulerKeyframe {
                 camera_id,
+                codec: KeyframeCodec::H264,
                 payload: bytes::Bytes::from_static(b"b"),
                 pts: Duration::ZERO,
             },
             SchedulerKeyframe {
                 camera_id,
+                codec: KeyframeCodec::H264,
                 payload: bytes::Bytes::from_static(b"c"),
                 pts: Duration::ZERO,
             },
@@ -740,6 +830,7 @@ mod tests {
         let camera_id = CameraId::new();
         let keyframes = stream::iter(vec![SchedulerKeyframe {
             camera_id,
+            codec: KeyframeCodec::H264,
             payload: bytes::Bytes::from_static(b"k"),
             pts: Duration::ZERO,
         }]);
@@ -787,6 +878,9 @@ mod tests {
                 Ok(DynamicImage::new_rgb8(4, 4))
             }
         }
+        fn supports(&self, _codec: KeyframeCodec) -> bool {
+            true
+        }
         fn name(&self) -> &'static str {
             "flaky"
         }
@@ -830,6 +924,7 @@ mod tests {
         // 2 successes (one Up at the first).
         let keyframes = stream::iter((0..7).map(move |_| SchedulerKeyframe {
             camera_id,
+            codec: KeyframeCodec::H264,
             payload: bytes::Bytes::from_static(b"k"),
             pts: Duration::ZERO,
         }));
@@ -954,6 +1049,7 @@ mod tests {
         let camera_id = CameraId::new();
         let keyframes = stream::iter((0..2).map(move |_| SchedulerKeyframe {
             camera_id,
+            codec: KeyframeCodec::H264,
             payload: bytes::Bytes::from_static(b"k"),
             pts: Duration::ZERO,
         }));
@@ -1019,6 +1115,7 @@ mod tests {
         // those ≥500µs after the last processed one may run inference.
         let keyframes = stream::iter((0..10).map(move |_| SchedulerKeyframe {
             camera_id,
+            codec: KeyframeCodec::H264,
             payload: bytes::Bytes::from_static(b"k"),
             pts: Duration::ZERO,
         }));
@@ -1070,6 +1167,7 @@ mod tests {
         let camera_id = CameraId::new();
         let keyframes = stream::iter((0..10).map(move |_| SchedulerKeyframe {
             camera_id,
+            codec: KeyframeCodec::H264,
             payload: bytes::Bytes::from_static(b"k"),
             pts: Duration::ZERO,
         }));
@@ -1135,6 +1233,7 @@ mod tests {
         // A 100ms GOP: media timestamps 0, 100, ..., 900ms.
         let keyframes = stream::iter((0..10u64).map(move |i| SchedulerKeyframe {
             camera_id,
+            codec: KeyframeCodec::H264,
             payload: bytes::Bytes::from_static(b"k"),
             pts: Duration::from_millis(i * 100),
         }));
@@ -1161,6 +1260,271 @@ mod tests {
         assert!(
             (1..=3).contains(&inferences),
             "inference must stay throttled to 1..=3 of the 10 keyframes, got {inferences}"
+        );
+    }
+
+    /// H.264-only decoder double for the codec gate (mirrors the production
+    /// CPU backend's capability): counts decode calls and always succeeds,
+    /// so any decode attempt on an unsupported-codec keyframe is visible as
+    /// a nonzero count.
+    struct H264OnlyDecoder {
+        decodes: std::sync::atomic::AtomicUsize,
+    }
+
+    impl H264OnlyDecoder {
+        fn new() -> Self {
+            Self {
+                decodes: std::sync::atomic::AtomicUsize::new(0),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl KeyframeDecoder for H264OnlyDecoder {
+        async fn decode(&self, _payload: &[u8]) -> Result<DynamicImage, CvError> {
+            self.decodes
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(DynamicImage::new_rgb8(4, 4))
+        }
+        fn supports(&self, codec: KeyframeCodec) -> bool {
+            matches!(codec, KeyframeCodec::H264)
+        }
+        fn name(&self) -> &'static str {
+            "h264only"
+        }
+    }
+
+    /// S63 codec gate (cv/pipeline.md D7): a burst of H.265 keyframes
+    /// against the CPU backend excludes the camera exactly once — one
+    /// `cv:camera:{id}` Degraded event, zero decode attempts, zero
+    /// decode-failure accounting — and H.264 keyframes from the same
+    /// camera afterwards recover the component and run analysis normally.
+    /// No per-keyframe failure storm: `decode_failure_threshold` is set
+    /// BELOW the number of H.265 keyframes, so if the gate misrouted them
+    /// into the decode-failure path this test would see extra events.
+    #[tokio::test]
+    async fn hevc_on_cpu_backend_is_excluded_once_then_h264_recovers() {
+        use falcon_core::{HealthStatus, SystemHealthEvent};
+
+        let decoder = Arc::new(H264OnlyDecoder::new());
+        let detector = Arc::new(CountingDetector::default());
+        let inference_calls = detector.calls.clone();
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(64));
+        let mut sub = bus.subscribe();
+        let scheduler = DetectionScheduler::new(
+            SchedulerConfig {
+                sample_interval: Duration::ZERO,
+                event_debounce: Duration::ZERO,
+                min_confidence: 0.5,
+                face_enabled: false,
+                max_faces_per_frame: 4,
+                // Below the H.265 keyframe count: misrouting the gate into
+                // the decode-failure path would degrade via that path too.
+                decode_failure_threshold: 3,
+            },
+            decoder.clone(),
+            detector,
+            None,
+            None,
+            None,
+            Arc::new(SqlxDetectionRepo::new(pool.clone())),
+            Arc::new(SqlxFaceRepo::new(pool)),
+            bus.clone(),
+            WallClock::shared(),
+        );
+
+        let camera_id = CameraId::new();
+        // 5 H.265 keyframes (excluded at the first), then 2 H.264 (analysis
+        // resumes at the first — the camera was "reconfigured").
+        let keyframes = stream::iter(
+            (0..5)
+                .map(|_| KeyframeCodec::H265)
+                .chain((0..2).map(|_| KeyframeCodec::H264))
+                .map(move |codec| SchedulerKeyframe {
+                    camera_id,
+                    codec,
+                    payload: bytes::Bytes::from_static(b"k"),
+                    pts: Duration::ZERO,
+                })
+                .collect::<Vec<_>>(),
+        );
+        scheduler
+            .run(keyframes, CancellationToken::new())
+            .await
+            .unwrap();
+
+        assert_eq!(
+            decoder.decodes.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "H.265 keyframes must never reach the decoder; only the 2 H.264 ones decode"
+        );
+        assert_eq!(
+            inference_calls.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "analysis must resume for the H.264 keyframes"
+        );
+
+        let mut statuses = Vec::new();
+        while let Ok(Some(evt)) = tokio::time::timeout(
+            Duration::from_millis(20),
+            tokio_stream::StreamExt::next(&mut sub),
+        )
+        .await
+        {
+            if let EventPayload::SystemHealth(SystemHealthEvent {
+                component, status, ..
+            }) = evt.payload
+            {
+                assert_eq!(component, format!("cv:camera:{camera_id}"));
+                statuses.push(status);
+            }
+        }
+        assert_eq!(
+            statuses,
+            vec![HealthStatus::Degraded, HealthStatus::Up],
+            "exactly one exclusion Degraded (5 H.265 keyframes, no storm) and one \
+             recovery Up when the camera delivered H.264"
+        );
+    }
+
+    /// S63: an H.264 camera on the CPU backend is byte-for-byte unaffected
+    /// by the codec gate — no exclusion event, every keyframe decoded.
+    #[tokio::test]
+    async fn h264_on_cpu_backend_is_unaffected_by_the_codec_gate() {
+        let decoder = Arc::new(H264OnlyDecoder::new());
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(64));
+        let mut sub = bus.subscribe();
+        let scheduler = DetectionScheduler::new(
+            SchedulerConfig {
+                sample_interval: Duration::ZERO,
+                event_debounce: Duration::ZERO,
+                min_confidence: 0.5,
+                face_enabled: false,
+                max_faces_per_frame: 4,
+                decode_failure_threshold: 3,
+            },
+            decoder.clone(),
+            Arc::new(StubObjectDetector::new(vec![])),
+            None,
+            None,
+            None,
+            Arc::new(SqlxDetectionRepo::new(pool.clone())),
+            Arc::new(SqlxFaceRepo::new(pool)),
+            bus.clone(),
+            WallClock::shared(),
+        );
+        let camera_id = CameraId::new();
+        let keyframes = stream::iter((0..4).map(move |_| SchedulerKeyframe {
+            camera_id,
+            codec: KeyframeCodec::H264,
+            payload: bytes::Bytes::from_static(b"k"),
+            pts: Duration::ZERO,
+        }));
+        scheduler
+            .run(keyframes, CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(
+            decoder.decodes.load(std::sync::atomic::Ordering::SeqCst),
+            4,
+            "every H.264 keyframe decodes"
+        );
+        let evt = tokio::time::timeout(
+            Duration::from_millis(20),
+            tokio_stream::StreamExt::next(&mut sub),
+        )
+        .await;
+        assert!(
+            evt.is_err(),
+            "no health event may be published for a fully supported camera"
+        );
+    }
+
+    /// S63: every codec-gate skip is counted
+    /// (`falcon_cv_unsupported_codec_keyframes_total{camera, codec}`,
+    /// core/observability.md), while the `cv:camera:{id}` degradation fires
+    /// exactly once — ongoing exclusion is visible from metrics alone, but
+    /// never a per-keyframe event storm.
+    #[tokio::test]
+    async fn unsupported_codec_skips_are_counted_but_degrade_once() {
+        use metrics_util::debugging::{DebugValue, DebuggingRecorder};
+
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(64));
+        let mut sub = bus.subscribe();
+        let scheduler = DetectionScheduler::new(
+            SchedulerConfig {
+                sample_interval: Duration::ZERO,
+                event_debounce: Duration::ZERO,
+                min_confidence: 0.5,
+                face_enabled: false,
+                max_faces_per_frame: 4,
+                decode_failure_threshold: 3,
+            },
+            Arc::new(H264OnlyDecoder::new()),
+            Arc::new(StubObjectDetector::new(vec![])),
+            None,
+            None,
+            None,
+            Arc::new(SqlxDetectionRepo::new(pool.clone())),
+            Arc::new(SqlxFaceRepo::new(pool)),
+            bus.clone(),
+            WallClock::shared(),
+        );
+        let camera_id = CameraId::new();
+
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        metrics::with_local_recorder(&recorder, || {
+            scheduler.note_unsupported_codec(camera_id, KeyframeCodec::H265);
+            scheduler.note_unsupported_codec(camera_id, KeyframeCodec::H265);
+            scheduler.note_unsupported_codec(camera_id, KeyframeCodec::H265);
+        });
+
+        let counters: Vec<(String, String, u64)> = snapshotter
+            .snapshot()
+            .into_vec()
+            .into_iter()
+            .filter_map(|(key, _unit, _desc, value)| {
+                let (kind, key) = key.into_parts();
+                if kind != metrics_util::MetricKind::Counter
+                    || key.name() != "falcon_cv_unsupported_codec_keyframes_total"
+                {
+                    return None;
+                }
+                let label = |name: &str| {
+                    key.labels()
+                        .find(|l| l.key() == name)
+                        .map(|l| l.value().to_owned())
+                };
+                match value {
+                    DebugValue::Counter(v) => Some((label("camera")?, label("codec")?, v)),
+                    _ => None,
+                }
+            })
+            .collect();
+        assert_eq!(
+            counters,
+            vec![(camera_id.to_string(), "h265".to_owned(), 3)],
+            "every skip counts, labelled by camera and codec"
+        );
+
+        let mut health_events = 0;
+        while let Ok(Some(evt)) = tokio::time::timeout(
+            Duration::from_millis(20),
+            tokio_stream::StreamExt::next(&mut sub),
+        )
+        .await
+        {
+            if matches!(evt.payload, EventPayload::SystemHealth(_)) {
+                health_events += 1;
+            }
+        }
+        assert_eq!(
+            health_events, 1,
+            "three skips, exactly one Degraded event — never an event per keyframe"
         );
     }
 
@@ -1199,6 +1563,7 @@ mod tests {
         let camera_id = CameraId::new();
         let keyframes = stream::iter((0..2u64).map(move |i| SchedulerKeyframe {
             camera_id,
+            codec: KeyframeCodec::H264,
             payload: bytes::Bytes::from_static(b"k"),
             pts: Duration::from_millis(i * 100),
         }));

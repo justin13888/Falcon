@@ -46,7 +46,7 @@ The review covers the repository as of 2026-08-15.
 | Historical playback | **Implemented** | Time-range VOD HLS playlists over stored recordings (`vod.m3u8?start=&end=`, max 6 h span, retention gaps are gaps not errors) plus the `playbackTimeline` GraphQL query returning recording boundaries, per-segment timing, and gaps ([HLS design](stream/hls.md), [schema](api/graphql.md)). The scrubbable timeline UI itself ships with the frontend ([ops UI](server/ops-ui.md) V3). |
 | LL-HLS | **Planned, not this generation** | Planned and tracked, but explicitly not this design generation; plain HLS is the pinned live-latency choice ([HLS decision D1](stream/hls.md), [philosophy T3](philosophy.md)). |
 | HLS discontinuities | **Implemented** | Recording switches emit `#EXT-X-DISCONTINUITY` + a per-recording `#EXT-X-MAP` (`init.m4s?rec=<id>`), with `#EXT-X-DISCONTINUITY-SEQUENCE` tracking boundaries that leave the live window ([HLS design](stream/hls.md)). |
-| H.265 (HEVC) video | **Partial** | Ingest and passthrough remux are implemented: RFC 7798 depacketization with VPS/SPS/PPS and IRAP keyframes (S60), `hvc1`/`hvcC` init segments with HEVC SPS dimension/conformance-window parsing, and `hvc1.*` HLS codec strings with a pinned fallback (S61) ([stream/ingest](stream/ingest.md), [stream/recording](stream/recording.md), [stream/hls](stream/hls.md)). CV decode of HEVC keyframes is still pending ([cv/pipeline](cv/pipeline.md) V5), so motion gating v2 and detection do not yet run on H.265 cameras. Passthrough only — the no-transcoding rule is not reopened. |
+| H.265 (HEVC) video | **Partial** | Ingest and passthrough remux are implemented: RFC 7798 depacketization with VPS/SPS/PPS and IRAP keyframes (S60), `hvc1`/`hvcC` init segments with HEVC SPS dimension/conformance-window parsing, and `hvc1.*` HLS codec strings with a pinned fallback (S61) ([stream/ingest](stream/ingest.md), [stream/recording](stream/recording.md), [stream/hls](stream/hls.md)). CV **analysis** of HEVC is GPU-only *by design* (S63, [cv/pipeline](cv/pipeline.md) D7): a CPU H.265 decode path is deliberately absent, so on a CPU-only deployment an H.265 camera records and streams but is excluded from detection, face recognition, and motion gating v2 — loudly, once per camera (WARN + `cv:camera:{id}` degradation + a skip counter), never a per-frame failure storm. GPU HEVC analysis is declared on the NVDEC seam and pending the nvcuvid session engine ([cv/pipeline](cv/pipeline.md) V4). Passthrough only — the no-transcoding rule is not reopened. |
 | Audio recording | **Partial** | RTSP audio demux (AAC per RFC 3640, G.711 µ-law/A-law) and a passthrough second fMP4 track — `mp4a`/`esds`, `Opus`/`dOps`, `ulaw`/`alaw` sample entries, video-authoritative segment cuts, ffprobe-validated A/V sync — shipped with S67 ([stream/ingest](stream/ingest.md), [stream/recording](stream/recording.md)). Behind the ingest's `with_audio` opt-in; the `audio.enabled` config wiring and the classification pipeline land with S68. Opus ingest waits on a retina RFC 7587 depacketizer (the muxer side is ready). |
 | Two-way talk / intercom | **Not implemented** | No talkback or audio-out path exists or is designed. |
 | Per-camera retention | **Implemented** | Hourly sweeper, 0 days meaning keep forever, storage-first deletion, retry through retained DB rows, and a shared 200-segment pass cap (`falcon-stream/src/retention.rs`). |
@@ -135,8 +135,11 @@ The repository explicitly commits to the following future features. Each is
 **Planned** above — designed and owned by a document, but with no runtime
 path today:
 
-1. H.265 (HEVC) decode for CV on both backends (ingest and passthrough
-   remux shipped with S60/S61; [cv/pipeline](cv/pipeline.md) V5).
+1. H.265 (HEVC) analysis on the GPU backend (ingest and passthrough remux
+   shipped with S60/S61; the codec gate and NVDEC's HEVC capability
+   declaration shipped with S63, and a CPU HEVC decode path is a
+   **by-design non-goal**, [cv/pipeline](cv/pipeline.md) D7 — what remains
+   is the nvcuvid session engine, [cv/pipeline](cv/pipeline.md) V4/D8).
 2. Hardware-accelerated keyframe decode (NVDEC primary, CPU fallback).
 3. Audio: RTSP demux and audio in recordings shipped with S67 (opt-in);
    sound-event classification with audio-triggered recording — optional

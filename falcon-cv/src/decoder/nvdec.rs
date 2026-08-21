@@ -19,7 +19,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use image::DynamicImage;
 
-use super::KeyframeDecoder;
+use super::{KeyframeCodec, KeyframeDecoder};
 use crate::error::CvError;
 
 /// A live NVDEC decode engine, produced only by a successful
@@ -287,6 +287,19 @@ impl KeyframeDecoder for NvdecDecoder {
         tokio::task::spawn_blocking(move || engine.decode_keyframe(&packet))
             .await
             .map_err(|e| CvError::Scheduler(format!("nvdec decode task panicked: {e}")))?
+    }
+
+    /// NVDEC decodes both H.264 and H.265 (the pinned codec-coverage table
+    /// in cv/pipeline.md). This is a **capability declaration on the
+    /// engine seam** (D7): an `NvdecDecoder` exists only downstream of a
+    /// successful probe, and the probe cannot succeed until the nvcuvid
+    /// session engine lands (V4/D8) — so declaring HEVC here lights up the
+    /// GPU HEVC-analysis path the moment that engine ships, with no
+    /// scheduler change.
+    fn supports(&self, codec: KeyframeCodec) -> bool {
+        match codec {
+            KeyframeCodec::H264 | KeyframeCodec::H265 => true,
+        }
     }
 
     fn name(&self) -> &'static str {
