@@ -90,16 +90,31 @@ topics.
 ### The publisher task
 
 `run_publisher` (`falcon-server/src/mqtt.rs`) is one supervised task
-([wiring.md](wiring.md)) owning a `rumqttc::AsyncClient` + event loop:
+([wiring.md](wiring.md)) owning a `rumqttc::AsyncClient`; it spawns the
+event loop into a **dedicated child task** (`run_eventloop`, joined on
+exit) that polls exclusively:
 
+- **Two tasks, deliberately.** `eventloop.poll()` is not cancel-safe as a
+  `select!` branch — rumqttc clears its write buffer only after the whole
+  frame is written, so a poll cancelled mid-write by another arm winning
+  the race would re-transmit a partial frame and corrupt the MQTT stream.
+  The eventloop task therefore owns polling with nothing racing it, and
+  reports ConnAck / PubAck / connection errors back over a small mpsc; the
+  publisher's select loop keeps the cancel-safe arms — cancellation, the
+  event bus, the camera watch, and that status channel — and owns the
+  client.
 - **Availability**: Last Will `offline` (retained); `online` published on
-  every ConnAck; best-effort `offline` on graceful stop.
-- **Reconnection lives inside the task** — broker flaps are expected
-  operation, exactly like camera flaps (architecture D5): connection
-  errors log, back off 5 s, and retry; only cancellation (or bus close)
-  ends the task. An unreachable broker never affects recording, health,
-  or shutdown — pinned by the smoke-test variant that boots with
-  `mqtt.broker` pointing at a dead port.
+  every ConnAck; **best-effort `offline` on graceful stop** — while the
+  connection is live the eventloop task keeps polling through a short
+  bounded window (2 s, ended early by the broker's ack) so the goodbye
+  actually reaches the wire; with no live connection the wait is skipped
+  entirely and the Last Will speaks instead.
+- **Reconnection lives inside the eventloop task** — broker flaps are
+  expected operation, exactly like camera flaps (architecture D5):
+  connection errors log, back off 5 s, and retry; only cancellation (or
+  bus close) ends the publisher. An unreachable broker never affects
+  recording, health, or shutdown — pinned by the smoke-test variant that
+  boots with `mqtt.broker` pointing at a dead port.
 - **Backpressure**: the client channel holds 64 in-flight publishes;
   enqueue failure drops the event with a debug log (the bus is already
   best-effort — completeness lives in the database, not the bridge).
