@@ -51,6 +51,12 @@ serves tests and CLI subcommands (`migrate`,
 `falcon-server/src/main.rs:52`): compact fmt layer + Prometheus recorder,
 never OTLP — so it stays callable with no runtime at all.
 
+`init_minimal_stderr(filter: &str)` is `init_minimal` with the fmt layer
+writing to **stderr**, for subcommands whose stdout is reserved for
+machine-readable output — `falcon camera-test`'s JSON report
+([../server/runtime.md](../server/runtime.md) A3) pipes cleanly while its
+logs stay visible.
+
 ### `ObservabilityGuard`
 
 Both constructors return an `ObservabilityGuard`

@@ -17,10 +17,14 @@ corresponding report in its merge commit is removed.
 
 ## Status
 
-**There are no verified entries yet.** The program is blocked on the ONVIF
-client and the `falcon camera-test` subcommand
-([camera-compatibility.md](../operations/camera-compatibility.md) V1–V3);
-submissions open when those land. The single row below is an
+**There are no verified entries yet — and submissions are open.** The
+tooling side is complete: the ONVIF client, the `falcon camera-test`
+subcommand, the `falcon-camera-report/v1` schema, and the
+`--verify` validator all exist
+([camera-compatibility.md](../operations/camera-compatibility.md),
+[../server/runtime.md](../server/runtime.md)). Rows appear only as
+reports from real hardware are submitted and reviewed; none are seeded
+from datasheets or simulations. The single row below is an
 **illustrative example showing the column format — it is not a real
 device and no such camera has been tested.**
 
@@ -64,8 +68,12 @@ than they look like they do:
 
 ## Current deviations
 
-- **V1 — The table has no real entries.** Blocked on ONVIF and
-  `falcon camera-test`
-  ([camera-compatibility.md](../operations/camera-compatibility.md)
-  V1–V3). The example row is a format placeholder and must be deleted
-  when the first verified submission merges.
+- **V1 — The table has no real entries.** No longer blocked on tooling:
+  `falcon camera-test` and the report schema landed with S76
+  ([camera-compatibility.md](../operations/camera-compatibility.md) V4 is
+  the same residual, seen from the program side), and submissions are
+  open. The table stays empty until the first report from a genuinely
+  tested physical camera merges — entries are never fabricated, so this
+  deviation is discharged by community hardware evidence, not by code.
+  The example row is a format placeholder and must be deleted when the
+  first verified submission merges.

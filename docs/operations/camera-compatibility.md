@@ -209,7 +209,9 @@ Falcon holds, which the submitter also controls, which attests nothing.
    broke, PTZ behavior, whether the camera needed a non-default
    `CameraConfig` setting.
 
-What a reviewer checks:
+What a reviewer checks (the first three are automated — run
+`falcon camera-test --verify <report.json>` over the pasted JSON,
+[../server/runtime.md](../server/runtime.md)):
 
 - `schema` is a recognized version and every required field is present.
 - The ONVIF block is populated — a report with `onvif.reachable: false`
@@ -229,15 +231,20 @@ someone ran the tool and what it said.
 
 ### Dependency: ONVIF
 
-**The program cannot start until `camera-test` ships.** The first link in
-the chain exists: Falcon's ONVIF Profile S client
+**The program could not start until `camera-test` shipped.** The chain is
+now complete: Falcon's ONVIF Profile S client
 ([../stream/onvif.md](../stream/onvif.md)) implements
 `GetDeviceInformation` — the load-bearing element of both the report
-(every `device.*` field) and the anti-fraud story (rule 2). A version of
-`camera-test` that asked the submitter to type in manufacturer and model
-would produce a list of self-reported claims, which is what the program
-exists to replace. Sequence: ONVIF client (done) → `camera-test`
-subcommand (V2) → open submissions.
+(every `device.*` field) and the anti-fraud story (rule 2) — and
+`falcon camera-test` ([../server/runtime.md](../server/runtime.md))
+consumes it through the probe library
+([../stream/probe.md](../stream/probe.md)). A version of `camera-test`
+that asked the submitter to type in manufacturer and model would have
+produced a list of self-reported claims, which is what the program exists
+to replace; that version was never built. Sequence: ONVIF client (done) →
+`camera-test` subcommand (done) → **submissions are open.** What no
+tooling supplies is the hardware itself: the table fills only as reports
+from real cameras arrive (V4).
 
 ## Decisions
 
@@ -285,22 +292,20 @@ subcommand (V2) → open submissions.
   of the identity of an entry, not a footnote.
 - **A3** — Community submission volume is low (single-digit rows per
   month), so human review per submission is affordable and no automated
-  validation service is needed. The consistency rules are a reviewer
-  checklist, not a CI job.
+  validation *service* is needed. The mechanical half of the checklist —
+  schema exactness, the rule-4 arithmetic, the redaction invariants — is
+  automated as `falcon camera-test --verify`
+  ([../server/runtime.md](../server/runtime.md)), which the reviewer runs
+  over the pasted JSON; the judgment half (does the row match the JSON,
+  are warnings reflected in the notes) stays human.
 
 ## Current deviations
 
-- **V2 — No `falcon camera-test` subcommand.** The CLI exposes `serve`,
-  `migrate`, `config-validate`, and `generate-key` only
-  ([../server/runtime.md](../server/runtime.md)); there is no probe verb
-  and no report emitter.
-- **V3 — The `falcon-camera-report/v1` schema is unimplemented.** No
-  serializer, no serial-hash function, no redaction of
-  `onvif.device_service`, and no `result.warnings` generation exist.
-- **V4 — The tested-camera table is empty.**
-  [../cameras/tested.md](../cameras/tested.md) contains headers and one
-  clearly-marked illustrative row and no real entries; submissions cannot
-  open until V2–V3 close.
-- **V5 — The consistency rules are unautomated.** Anti-fraud rule 4 is a
-  human checklist. A validator (a `--verify` mode over a submitted JSON,
-  or a CI check on the PR) is plausible future work and does not exist.
+- **V4 — The tested-camera table is empty.** No longer a tooling gap: the
+  ONVIF client, `falcon camera-test`, the report schema, and the
+  `--verify` validator all exist (S74/S76) and **submissions are open**.
+  What remains missing is the data itself —
+  [../cameras/tested.md](../cameras/tested.md) still contains only its
+  clearly-marked illustrative row, because no report from real hardware
+  has been submitted yet and rows are never fabricated (D1). Discharged by
+  the first merged community submission, not by any code change.

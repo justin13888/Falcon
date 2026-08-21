@@ -34,6 +34,12 @@ pub struct MediaProfile {
     /// `None` means PTZ operations on this profile will be refused by the
     /// device.
     pub ptz_configuration_token: Option<String>,
+    /// The `AudioEncoderConfiguration/Encoding` value (`AAC`, `G711`,
+    /// `G726`), when the profile carries an audio encoder. `None` means the
+    /// profile is video-only. Consumed by the compatibility report's
+    /// `onvif.audio` / `onvif.audio_codec` fields
+    /// (operations/camera-compatibility.md).
+    pub audio_encoding: Option<String>,
 }
 
 /// Parse a `GetProfilesResponse`. A device with no profiles yields an empty
@@ -56,10 +62,16 @@ pub(crate) fn parse_profiles(doc: &XmlNode) -> Result<Vec<MediaProfile>, OnvifEr
             .child("PTZConfiguration")
             .and_then(|p| p.attr("token"))
             .map(str::to_string);
+        let audio_encoding = node
+            .child("AudioEncoderConfiguration")
+            .and_then(|a| a.child("Encoding"))
+            .map(|e| e.text().to_string())
+            .filter(|text| !text.is_empty());
         profiles.push(MediaProfile {
             token,
             name,
             ptz_configuration_token,
+            audio_encoding,
         });
     }
     Ok(profiles)
@@ -97,6 +109,11 @@ mod tests {
         <tt:PTZConfiguration token="PTZ_1">
           <tt:Name>ptz0</tt:Name>
         </tt:PTZConfiguration>
+        <tt:AudioEncoderConfiguration token="AudioEncoder_1">
+          <tt:Name>audio0</tt:Name>
+          <tt:Encoding>AAC</tt:Encoding>
+          <tt:Bitrate>64</tt:Bitrate>
+        </tt:AudioEncoderConfiguration>
       </trt:Profiles>
       <trt:Profiles token="Profile_2" fixed="true">
         <tt:Name>subStream</tt:Name>
@@ -116,11 +133,13 @@ mod tests {
                     token: "Profile_1".into(),
                     name: "mainStream".into(),
                     ptz_configuration_token: Some("PTZ_1".into()),
+                    audio_encoding: Some("AAC".into()),
                 },
                 MediaProfile {
                     token: "Profile_2".into(),
                     name: "subStream".into(),
                     ptz_configuration_token: None,
+                    audio_encoding: None,
                 },
             ]
         );

@@ -45,6 +45,9 @@ url = { workspace = true }
 reqwest = { workspace = true, features = ["rustls-tls"] }
 base64 = { workspace = true }
 rand = { workspace = true }
+# camera-test report v1: serial hashing (sha2 + hex, camera-compatibility.md D2)
+sha2 = { workspace = true }
+hex = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

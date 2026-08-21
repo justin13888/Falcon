@@ -13,6 +13,10 @@ pub(crate) const GET_DEVICE_INFORMATION: &str =
 /// Request body for `GetCapabilities` (all categories).
 pub(crate) const GET_CAPABILITIES: &str = r#"<tds:GetCapabilities xmlns:tds="http://www.onvif.org/ver10/device/wsdl"><tds:Category>All</tds:Category></tds:GetCapabilities>"#;
 
+/// Request body for `GetScopes`.
+pub(crate) const GET_SCOPES: &str =
+    r#"<tds:GetScopes xmlns:tds="http://www.onvif.org/ver10/device/wsdl"/>"#;
+
 /// The `GetDeviceInformation` response: the fields the compatibility report
 /// publishes (operations/camera-compatibility.md — manufacturer, model,
 /// firmware, hardware id in cleartext; the serial is hashed downstream and
@@ -70,6 +74,20 @@ pub(crate) fn parse_capabilities(doc: &XmlNode) -> Result<Capabilities, OnvifErr
         ptz_xaddr: service_xaddr(caps, "PTZ")?,
         events_xaddr: service_xaddr(caps, "Events")?,
     })
+}
+
+/// Parse a `GetScopesResponse` into its scope URIs (each `Scopes/ScopeItem`
+/// text, e.g. `onvif://www.onvif.org/Profile/Streaming`). Empty or absent
+/// items are skipped: a device with sparse scopes is common and not
+/// malformed.
+pub(crate) fn parse_scopes(doc: &XmlNode) -> Result<Vec<String>, OnvifError> {
+    let response = doc.require("GetScopesResponse")?;
+    Ok(response
+        .children_named("Scopes")
+        .filter_map(|node| node.child("ScopeItem"))
+        .map(|item| item.text().to_string())
+        .filter(|text| !text.is_empty())
+        .collect())
 }
 
 fn service_xaddr(caps: &XmlNode, service: &str) -> Result<Option<Url>, OnvifError> {
@@ -137,6 +155,60 @@ mod tests {
         )
         .unwrap();
         assert_matches!(parse_device_information(&doc), Err(OnvifError::Parse(_)));
+    }
+
+    #[test]
+    fn parses_scopes_fixture() {
+        let doc = parse_response(
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<SOAP-ENV:Envelope xmlns:SOAP-ENV="http://www.w3.org/2003/05/soap-envelope"
+                   xmlns:tds="http://www.onvif.org/ver10/device/wsdl"
+                   xmlns:tt="http://www.onvif.org/ver10/schema">
+  <SOAP-ENV:Body>
+    <tds:GetScopesResponse>
+      <tds:Scopes>
+        <tt:ScopeDef>Fixed</tt:ScopeDef>
+        <tt:ScopeItem>onvif://www.onvif.org/Profile/Streaming</tt:ScopeItem>
+      </tds:Scopes>
+      <tds:Scopes>
+        <tt:ScopeDef>Fixed</tt:ScopeDef>
+        <tt:ScopeItem>onvif://www.onvif.org/Profile/T</tt:ScopeItem>
+      </tds:Scopes>
+      <tds:Scopes>
+        <tt:ScopeDef>Configurable</tt:ScopeDef>
+        <tt:ScopeItem>onvif://www.onvif.org/name/EC-2000</tt:ScopeItem>
+      </tds:Scopes>
+    </tds:GetScopesResponse>
+  </SOAP-ENV:Body>
+</SOAP-ENV:Envelope>"#,
+        )
+        .unwrap();
+        assert_eq!(
+            parse_scopes(&doc).unwrap(),
+            vec![
+                "onvif://www.onvif.org/Profile/Streaming".to_string(),
+                "onvif://www.onvif.org/Profile/T".to_string(),
+                "onvif://www.onvif.org/name/EC-2000".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn scopes_tolerate_empty_and_missing_items() {
+        let doc = parse_response(
+            b"<Envelope><Body><GetScopesResponse>\
+              <Scopes><ScopeDef>Fixed</ScopeDef></Scopes>\
+              <Scopes><ScopeItem></ScopeItem></Scopes>\
+              </GetScopesResponse></Body></Envelope>",
+        )
+        .unwrap();
+        assert_eq!(parse_scopes(&doc).unwrap(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn scopes_without_response_element_is_malformed() {
+        let doc = parse_response(b"<Envelope><Body><Other/></Body></Envelope>").unwrap();
+        assert_matches!(parse_scopes(&doc), Err(OnvifError::Parse(_)));
     }
 
     #[test]

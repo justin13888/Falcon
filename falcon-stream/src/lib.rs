@@ -12,6 +12,7 @@ pub mod muxer;
 pub mod onvif;
 pub mod orphan;
 pub mod pipeline;
+pub mod probe;
 pub mod recorder;
 pub mod retention;
 pub mod supervisor;
@@ -32,6 +33,9 @@ pub use muxer::{
 pub use onvif::{OnvifClient, OnvifError};
 pub use orphan::{OrphanConfig, OrphanSweeper};
 pub use pipeline::tee_keyframes;
+pub use probe::{
+    OnvifObservation, ParameterSetsLocation, StreamObservation, probe_onvif, probe_stream,
+};
 pub use recorder::{Recorder, RecorderConfig};
 pub use retention::{CameraRetention, EvictionConfig, RetentionConfig, RetentionSweeper};
 pub use supervisor::{BackoffConfig, CameraSupervisor, SupervisorConfig};

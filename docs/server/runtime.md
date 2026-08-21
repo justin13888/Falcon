@@ -1,6 +1,6 @@
 # Server runtime: CLI, entrypoint, signals
 
-**Owns:** `falcon-server/src/main.rs`, `falcon-server/src/cli.rs`, `falcon-server/src/signal.rs`
+**Owns:** `falcon-server/src/main.rs`, `falcon-server/src/cli.rs`, `falcon-server/src/signal.rs`, `falcon-server/src/camera_test.rs`, `falcon-server/src/camera_test/*.rs`
 **Related:** [server/wiring](wiring.md), [configuration](../configuration.md), [core/observability](../core/observability.md), [core/shutdown](../core/shutdown.md), [operations/deployment](../operations/deployment.md)
 
 ## Purpose
@@ -29,7 +29,7 @@ Subcommands (`cli.rs:24-49`; clap renders variants kebab-case):
 | `migrate` | load config, connect pool, apply embedded migrations, exit (`main.rs:50-61`) | **current-thread** (`main.rs:53-55`) | `init_minimal(&cfg.observability.log_filter)` (`main.rs:52`) |
 | `config-validate` | load + validate config, print `config OK ({n} cameras, bind {bind})` (`main.rs:63-71`) | none | none |
 | `generate-key` | print a base64 (standard alphabet) random 32-byte master key to stdout (`main.rs:73-78`); pairs with the `env` key vault ([storage/encryption](../storage/encryption.md)) | none | none |
-| `camera-test` | probe one camera and print a structured JSON compatibility report to stdout (below) | **current-thread** | `init_minimal(&cfg.observability.log_filter)` |
+| `camera-test` | probe one camera and print a structured JSON compatibility report to stdout (below) | **current-thread** | `init_minimal_stderr(&cfg.observability.log_filter)` — logs to **stderr** so the stdout report pipes cleanly (A3) |
 | `healthcheck` | HTTP GET the server's own `/health/live`; exit `0` when live, nonzero otherwise (below, `main.rs:87-123`) | **current-thread** (`main.rs:113-115`) | none |
 
 Process-wide setup: `color_eyre::install()` runs first for all commands
@@ -56,19 +56,28 @@ falcon camera-test --url rtsp://user:pass@10.0.0.5:554/Streaming/Channels/101 \
                    [--onvif http://10.0.0.5/onvif/device_service] \
                    [--onvif-user admin --onvif-password-env FALCON_ONVIF_PASSWORD] \
                    [--no-onvif] [--redact/--no-redact] [--output report.json]
+falcon camera-test --verify report.json
 ```
 
 | Argument / flag | Default | Meaning |
 |---|---|---|
-| `--url <rtsp url>` | — | the stream to probe. Mutually exclusive with `--camera` |
-| `--camera <id>` | — | probe a camera already declared in the config file, reusing its url and transport |
-| `--transport <tcp\|udp>` | `tcp` | RTSP lower transport, matching `cameras.*.transport` ([configuration](../configuration.md)) |
+| `--url <rtsp url>` | — | the stream to probe. Inline `user:pass@` credentials are honored and stripped before the report is assembled (retina refuses userinfo URLs, and nothing site-identifying may reach the report). Mutually exclusive with `--camera`. A `synthetic://` URL selects the synthetic ingest ([server/wiring](wiring.md) matrix) — a hardware-free way to exercise the full report pipeline |
+| `--camera <label>` | — | probe a camera already declared in the config file (by its `[cameras.<label>]` label), reusing its url, transport, and `username`/`password_env` credentials (for both RTSP and ONVIF — the two are configured identically, [stream/onvif](../stream/onvif.md) D3) |
+| `--transport <tcp\|udp>` | `tcp` | RTSP lower transport for `--url` probes, matching `cameras.*.transport` ([configuration](../configuration.md)) |
 | `--timeout <seconds>` | `15` | overall deadline for the whole probe |
 | `--onvif <device service url>` | derived from the RTSP host (`http://{host}/onvif/device_service`) | ONVIF endpoint for `GetDeviceInformation` |
 | `--onvif-user <name>` | — | ONVIF credentials; the password is env-indirect via `--onvif-password-env` ([configuration](../configuration.md) D5), never a CLI argument (process listings are world-readable) |
 | `--no-onvif` | off | skip the ONVIF half; report RTSP findings only |
-| `--redact` / `--no-redact` | `--redact` | strip credentials, host, and serial from the report before printing. On by default: the report's purpose is public submission |
+| `--redact` / `--no-redact` | `--redact` | strip the ONVIF host from the report before printing (`onvif.device_service` becomes `scheme://<redacted>{path}`). On by default: the report's purpose is public submission. **Serials are hashed unconditionally** — `--no-redact` never reveals them ([camera compatibility](../operations/camera-compatibility.md) D2) |
 | `--output <path>` | stdout | write the report to a file instead |
+| `--verify <path>` | — | validate an existing report instead of probing: schema exactness (unknown or missing fields are rejected — anti-fraud rule 1), the cross-field consistency rules (rule 4), and the redaction/privacy invariants. Exit `0` when clean, `1` with the violations on stderr. This is the automated half of the reviewer checklist ([camera compatibility](../operations/camera-compatibility.md)) |
+
+`--config` is only *required* for `--camera`: a `--url` probe builds no
+server stack, so when no config file is named and the defaults + `FALCON_*`
+overlay do not validate as a full server config, the probe proceeds on
+built-in `[ingest]` defaults (with a stderr notice) rather than demanding
+`auth`/storage settings it will never use. An explicitly passed `--config`
+must always load and validate.
 
 What it probes:
 
@@ -92,14 +101,25 @@ Exit codes:
 
 | Code | Meaning |
 |---|---|
-| `0` | probe succeeded; a report was emitted |
-| `1` | usage or configuration error (bad arguments, unreadable config, unresolvable `--camera`) — no report |
+| `0` | probe succeeded; a report was emitted (or `--verify` passed) |
+| `1` | usage or configuration error (bad arguments, unreadable config, unresolvable `--camera`, a `--verify` failure) — no report |
 | `2` | RTSP probe failed (connect refused, DESCRIBE rejected, auth failure, timeout) — no report |
 | `3` | RTSP succeeded but ONVIF failed or was skipped — **a partial report is still emitted on stdout**, because an RTSP-only report is useful and many working cameras have no reachable ONVIF service |
 
 Exit code `3` with output is deliberate: the operator gets the data,
 the wrapper script sees the degradation, and neither has to parse the
-report to learn which happened.
+report to learn which happened. One caveat shared with every subcommand:
+flags malformed enough to be rejected by the argument parser itself exit
+with clap's own convention (`2`) before any probe runs — a wrapper that
+must distinguish can rely on the absence of stdout output plus the usage
+message on stderr.
+
+Internally the subcommand is a thin driver
+(`falcon-server/src/camera_test.rs`) over the probe library
+([stream/probe](../stream/probe.md)); the report document, the serial-hash
+construction, and the `--verify` rules live in
+`camera_test/report.rs` / `camera_test/verify.rs` and are specified by
+[camera compatibility](../operations/camera-compatibility.md).
 
 Like `migrate`, `camera-test` runs on the **current-thread** runtime (D2).
 It is a single sequential probe of a single camera — one RTSP session, then
@@ -244,12 +264,4 @@ Default features: none.
 
 ## Current deviations
 
-- **V2 — `camera-test` does not exist.** The CLI has four subcommands
-  (`serve`, `migrate`, `config-validate`, `generate-key`); there is no
-  probe, no report emission, and no `--onvif*` surface. The RTSP half is
-  implementable today against the existing retina ingest, and the ONVIF
-  half's dependency is now met: the ONVIF Profile S client exists as a
-  library ([stream/onvif](../stream/onvif.md), [architecture](../architecture.md)
-  D7) — the subcommand has only to consume it. The report format it must
-  emit is likewise pending
-  ([camera compatibility](../operations/camera-compatibility.md)).
+None.

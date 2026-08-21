@@ -189,6 +189,13 @@ pub struct RetinaCameraIngest {
     /// Name of the env var holding the password (the password never sits in
     /// config); resolved at `start` time.
     password_env: Option<String>,
+    /// Password provided directly instead of via `password_env`. Only set by
+    /// [`with_inline_credentials`](Self::with_inline_credentials) — the
+    /// `falcon camera-test` path, whose documented `--url` form carries
+    /// inline credentials the operator already typed on the command line
+    /// (server/runtime.md). Config-driven ingest never uses this: the
+    /// config's env-indirect scheme stands (configuration.md D5).
+    inline_password: Option<String>,
     transport: RtspTransport,
     /// Timeouts + invalid-frame budget ([configuration] `[ingest]`).
     ingest_cfg: IngestConfig,
@@ -204,6 +211,7 @@ impl RetinaCameraIngest {
             url: config.url.clone(),
             username: config.username.clone(),
             password_env: config.password_env.clone(),
+            inline_password: None,
             transport: config.transport,
             ingest_cfg: IngestConfig::default(),
         }
@@ -217,10 +225,35 @@ impl RetinaCameraIngest {
         self
     }
 
+    /// Authenticate with a directly supplied password instead of the
+    /// env-indirect `password_env` scheme. This exists for `falcon
+    /// camera-test`, whose `--url rtsp://user:pass@…` form carries
+    /// credentials inline (server/runtime.md) — retina rejects userinfo in
+    /// the URL itself, so the CLI strips and passes them here. Overrides any
+    /// `username`/`password_env` captured from config.
+    #[must_use]
+    pub fn with_inline_credentials(
+        mut self,
+        username: impl Into<String>,
+        password: impl Into<String>,
+    ) -> Self {
+        self.username = Some(username.into());
+        self.inline_password = Some(password.into());
+        self.password_env = None;
+        self
+    }
+
     /// Resolve credentials, reading the password from the env var named by
-    /// `password_env`. `Ok(None)` means anonymous. A missing/unreadable env var
-    /// is a `StreamError::Ingest` (stream/ingest.md: credentials at `start`).
+    /// `password_env` (or taking an inline password verbatim). `Ok(None)`
+    /// means anonymous. A missing/unreadable env var is a
+    /// `StreamError::Ingest` (stream/ingest.md: credentials at `start`).
     fn resolve_credentials(&self) -> Result<Option<Credentials>, StreamError> {
+        if let (Some(username), Some(password)) = (&self.username, &self.inline_password) {
+            return Ok(Some(Credentials {
+                username: username.clone(),
+                password: password.clone(),
+            }));
+        }
         build_credentials(
             self.username.as_deref(),
             self.password_env.as_deref(),

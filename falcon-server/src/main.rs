@@ -3,6 +3,7 @@
 #![allow(clippy::print_stdout)] // CLI subcommands need to print to stdout.
 
 mod camera_registry;
+mod camera_test;
 mod cli;
 mod mqtt;
 mod signal;
@@ -27,6 +28,7 @@ fn main() -> Result<()> {
         Command::ConfigValidate => run_config_validate(args.config),
         Command::GenerateKey => run_generate_key(),
         Command::Healthcheck { url, timeout } => run_healthcheck(args.config, url, timeout),
+        Command::CameraTest(camera_test_args) => camera_test::run(args.config, camera_test_args),
     }
 }
 

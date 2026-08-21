@@ -104,6 +104,7 @@ Owns line. This table is the authoritative map.
 | [stream/retention.md](stream/retention.md) | `falcon-stream/src/retention.rs`, `falcon-stream/src/orphan.rs` |
 | [stream/supervision.md](stream/supervision.md) | `falcon-stream/src/supervisor.rs` |
 | [stream/onvif.md](stream/onvif.md) | `falcon-stream/src/onvif.rs`, `falcon-stream/src/onvif/*.rs` |
+| [stream/probe.md](stream/probe.md) | `falcon-stream/src/probe.rs`, `falcon-stream/src/probe/*.rs` |
 | [cv/pipeline.md](cv/pipeline.md) | `falcon-cv/src/scheduler.rs`, `falcon-cv/src/decoder.rs`, `falcon-cv/src/deferred.rs`, `falcon-cv/src/error.rs` |
 | [cv/detection.md](cv/detection.md) | `falcon-cv/src/detector.rs`, `falcon-cv/src/ort_yolo.rs`, `falcon-cv/src/coco.rs`, `falcon-cv/src/image_ops.rs` |
 | [cv/face.md](cv/face.md) | `falcon-cv/src/face.rs`, `falcon-cv/src/ort_arcface.rs`, `falcon-cv/src/matcher.rs` |
@@ -115,7 +116,7 @@ Owns line. This table is the authoritative map.
 | [server/wiring.md](server/wiring.md) | `falcon-server/src/wiring.rs` |
 | [server/ops-ui.md](server/ops-ui.md) | `falcon-server/src/ui.rs`, `falcon-server/ui/**` (the Vite + Svelte + TypeScript frontend source tree with its npm `package-lock.json`, the SHA-256-pinned vendored assets under `falcon-server/ui/vendor/`, and the committed, embedded build output under `falcon-server/ui/dist/`) |
 | [server/mqtt.md](server/mqtt.md) | `falcon-server/src/mqtt.rs` |
-| [server/runtime.md](server/runtime.md) | `falcon-server/src/main.rs`, `falcon-server/src/cli.rs`, `falcon-server/src/signal.rs` |
+| [server/runtime.md](server/runtime.md) | `falcon-server/src/main.rs`, `falcon-server/src/cli.rs`, `falcon-server/src/signal.rs`, `falcon-server/src/camera_test.rs`, `falcon-server/src/camera_test/*.rs` |
 | [operations/deployment.md](operations/deployment.md) | `deploy/Dockerfile`, `deploy/compose.yaml`, `deploy/dex.yaml`, `deploy/prometheus.yaml`, `deploy/prometheus-rules.yaml`, `deploy/otel-collector.yaml`, root `Cargo.toml` (profiles/lints/deps), `rust-toolchain.toml`, `.cargo/config.toml`, `.github/workflows/ci.yml`, `mise.toml` |
 | [operations/testing.md](operations/testing.md) | `testkit/src/lib.rs`, `falcon-api/tests/*.rs`, `falcon-server/tests/*.rs`, `falcon-stream/src/test_helpers.rs` + workspace testing conventions |
 | [operations/reverse-proxy.md](operations/reverse-proxy.md) | `deploy/nginx/*` (the shipped canonical nginx configuration) + operator guidance: reverse-proxy configurations |
