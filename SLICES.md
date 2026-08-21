@@ -515,7 +515,7 @@ depends on parts of it but the two can overlap.
 - **Verify:** `cargo test -p falcon-stream` against recorded HEVC RTSP fixtures — parameter sets parsed, IRAP access units flagged as keyframes, dimensions and framerate extracted; an H.264 camera is byte-identically unaffected.
 
 ### S61: H.265 passthrough remux and HEVC codec strings
-- [ ] **Docs:** stream/recording.md V4, stream/hls.md V4
+- [x] **Docs:** stream/recording.md V4, stream/hls.md V4
 - **Files:** `falcon-stream/src/muxer.rs`, `falcon-stream/src/hls.rs`
 - **Change:** `hvcC` init-segment construction alongside the existing `avcC` path, Annex-B to length-prefixed conversion for HEVC NAL units, and `hvc1.*` codec-string derivation from the init segment with a pinned HEVC fallback constant. Passthrough only — **no transcoding is introduced here or anywhere else** (recording.md D6 stands unamended).
 - **Depends on:** S60

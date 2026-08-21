@@ -99,15 +99,21 @@ served ([recording.md](recording.md)):
 
   1. `general_profile_space` as `''`/`'A'`/`'B'`/`'C'` for 0/1/2/3,
      immediately followed by `general_profile_idc` in **decimal**;
-  2. `general_profile_compatibility_flags` as **lowercase hex with
+  2. `general_profile_compatibility_flags` as **uppercase hex with
      leading zeros omitted**, written from the **bit-reversed** 32-bit
      value (Annex E.3 reverses the bit order relative to the bitstream);
   3. `'L'` when `general_tier_flag == 0`, `'H'` when 1, immediately
      followed by `general_level_idc` in **decimal** (which is 30 × the
      level number, so level 4.1 is `L123`);
-  4. the six `general_constraint_indicator_flags` bytes, each lowercase
-     hex, dot-separated, with **trailing zero bytes omitted entirely**
-     (the common case leaves exactly one byte).
+  4. the six `general_constraint_indicator_flags` bytes, each as
+     two-digit **uppercase hex**, dot-separated, with **trailing zero
+     bytes omitted entirely** (the common case leaves exactly one byte;
+     an all-intra x265 encode leaves two, e.g. `.9F.A8`).
+
+  Hex fields are uppercase, matching the spec's examples and the pinned
+  fallback constant below. (An earlier revision of this document said
+  "lowercase" while its own examples were uppercase; uppercase is the
+  resolution. RFC 6381 treats codec strings case-insensitively.)
 
   Main profile, main tier, level 3.1, `progressive_source` set therefore
   yields **`hvc1.1.6.L93.B0`**; Main 10, level 5.1 yields
@@ -124,13 +130,20 @@ If no init segment is available yet (or a legacy non-fMP4 recording can't be
 parsed), a conservative fallback variant is advertised at 2 Mbit/s, whose
 codec string depends on what is known about the stream:
 `avc1.42001f` (H.264 baseline, level 3.1) when the codec is H.264 or
-unknown, and **`hvc1.1.6.L93.B0`** (HEVC Main, main tier, level 3.1) when
-`StreamParameters.video_codec` is `H265` but no parsable `hvcC` is
-available. Unknown never falls back to an HEVC string — advertising HEVC
-to a client that cannot decode it is worse than advertising H.264 to one
-that can.
+unknown, and **`hvc1.1.6.L93.B0`** (HEVC Main, main tier, level 3.1,
+`HEVC_FALLBACK_CODEC` in `hls.rs`) when the stream is *known* to be H.265
+but no parsable `hvcC` is available. "Known" is decided from the init
+segment itself — its sample entry is `hvc1` (`init_video_codec`,
+`muxer.rs`) — never from camera config, keeping the assembler a pure
+consumer of the served bytes; the muxer's unparsable-SPS placeholder (a
+zeroed profile_tier_level in the `hvcC`) is rejected by
+`hevc_codec_string` precisely so this fallback engages instead of the lie
+`hvc1.0.0.L0`. Unknown never falls back to an HEVC string — advertising
+HEVC to a client that cannot decode it is worse than advertising H.264 to
+one that can.
 `codec_info_from_init` / `codec_info_from_params` / `avc_codec_string` /
-`hevc_codec_string` (`falcon-stream/src/muxer.rs`) implement the rules;
+`hevc_codec_string` / `init_video_codec` (`falcon-stream/src/muxer.rs`,
+HEVC specifics in `muxer/hevc.rs`) implement the rules;
 `codec_info_from_init` dispatches on the sample entry's four-character
 code (`avc1` vs `hvc1`), so the assembler stays a pure consumer of the
 bytes actually served and never needs the camera config to know the codec.
@@ -478,9 +491,4 @@ Catalogued in [../core/observability.md](../core/observability.md).
 
 ## Current deviations
 
-- **V4** — HEVC codec strings are not derived. `codec_info_from_init`
-  parses `avc1`/`avcC` only; there is no `hvc1` sample-entry dispatch, no
-  `hevc_codec_string`, and no HEVC fallback constant. An H.265 stream
-  would be advertised with the `avc1.42001f` fallback and refused by
-  compliant players — moot today, since no H.265 init segment can be
-  produced ([recording.md](recording.md) V4).
+None.

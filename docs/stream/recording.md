@@ -314,11 +314,23 @@ nothing in the H.265 or audio design below relaxes it.
     `bit_depth_chroma_minus8` — are read from the SPS's
     `profile_tier_level` structure, not guessed.
     `lengthSizeMinusOne = 3` (4-byte NAL lengths, matching the H.264
-    path). The three parameter sets are emitted as **three arrays** in
-    `numOfArrays` order VPS (32), SPS (33), PPS (34), each with
-    `array_completeness = 1` since `hvc1` (not `hev1`) promises no
-    in-band parameter sets. Selection is deliberate: `hvc1` is what
-    Safari and hls.js require for fMP4 HLS.
+    path). The record's remaining fields are pinned to "unknown/
+    unspecified": `min_spatial_segmentation_idc = 0`,
+    `parallelismType = 0`, `avgFrameRate = 0`, `constantFrameRate = 0`;
+    `numTemporalLayers` and `temporalIdNested` come from the SPS
+    (`sps_max_sub_layers_minus1 + 1`, `sps_temporal_id_nesting_flag`).
+    An **unparsable SPS** zeroes the profile_tier_level fields rather
+    than failing the mux (garbage in, valid boxes out); the codec-string
+    derivation in [hls.md](hls.md) rejects that placeholder so the lie
+    `hvc1.0.0.L0` is never advertised. The parameter sets are emitted as
+    **one array per non-empty class** — three for a complete
+    configuration — in `numOfArrays` order VPS (32), SPS (33), PPS (34),
+    each with `array_completeness = 1` since `hvc1` (not `hev1`) promises
+    no in-band parameter sets. Selection is deliberate: `hvc1` is what
+    Safari and hls.js require for fMP4 HLS. The H.265 `ftyp` advertises
+    no codec brand (`isom`/`iso5`/`iso6`/`mp41` only — ISO/IEC 14496-15
+    defines no `hvc1` *file brand*; the fourcc is a sample entry), where
+    the H.264 path keeps its `avc1` structural brand.
   - The sample-entry choice follows `StreamParameters.video_codec`;
     `codec_info_from_init` in [hls.md](hls.md) reads it back out.
 - **Media segment** = optional `styp` + `moof` + `mdat`.
@@ -341,9 +353,13 @@ nothing in the H.265 or audio design below relaxes it.
     payloads, so the identical routine serves H.264 (AVCC) and H.265
     (HVCC). Only the *filtering* differs — on the H.265 path the
     parameter-set NALs (types 32/33/34) and AUD (35) are dropped from
-    `mdat` because `hvc1` places them in the `hvcC` instead, mirroring how
-    the H.264 path drops SPS/PPS/AUD. No bit of the slice data is
-    touched on either codec.
+    `mdat` because `hvc1` with `array_completeness = 1` promises they
+    live only in the `hvcC`. The H.264 path filters **nothing**: in-band
+    SPS/PPS repeats stay in `mdat` byte-for-byte (players tolerate them
+    under `avc1` in practice), and its output is pinned **byte-identical**
+    to the pre-H.265 muxer by a checked-in golden regression test
+    (`muxer.rs` `h264_output_is_byte_identical_to_pre_hevc_golden`). No
+    bit of the slice data is touched on either codec.
 - `content_type()` = `"video/mp4"`, `name()` = `"fmp4"`.
 
 ### Audio track
@@ -433,8 +449,9 @@ type (`application/octet-stream`) and is never wired into production.
   every target client decodes H.264 natively. Consequences: hardware
   encode/decode integration is out of scope permanently (the only GPU use
   is optional CUDA for ONNX inference, [../cv/detection.md](../cv/detection.md)
-  D6/A2), and codec support grows by *passthrough* only — H.265 remux is
-  tracked as [#3](https://github.com/justin13888/Falcon/issues/3).
+  D6/A2), and codec support grows by *passthrough* only — H.265 remux
+  ([#3](https://github.com/justin13888/Falcon/issues/3)) shipped exactly
+  that way (S61).
   Rejected: transcode-to-proxy-stream pipelines (Frigate-style ffmpeg
   fan-out) and GPU-accelerated re-encode.
 
@@ -519,15 +536,6 @@ type (`application/octet-stream`) and is never wired into production.
 
 ## Current deviations
 
-- **V4** — H.265 remux is not implemented. `Mp4SegmentMuxer` builds
-  `avc1`/`avcC` unconditionally and has no `hvc1`/`hvcC` path; the
-  Annex-B→length-prefix conversion is not generalized to drop H.265
-  parameter-set NAL types. H.265 *ingest* is implemented (S60), so an
-  H.265 camera now reaches this muxer and gets an `avcC` init segment
-  built from HEVC NALs — recordable but not playable; this deviation is
-  the remaining blocker for end-to-end H.265 and is discharged by S61.
-  Tracked upstream as
-  [#3](https://github.com/justin13888/Falcon/issues/3).
 - **V5** — `LumaDeltaGate` does not exist. `motion_gating = true` selects
   `PayloadDeltaGate`, which this document now designates a dev/test
   stand-in; production motion gating is therefore payload-size

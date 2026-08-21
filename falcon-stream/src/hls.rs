@@ -41,10 +41,17 @@ use crate::error::StreamError;
 
 /// Codec advertised in the master playlist when no init segment is available
 /// yet or it cannot be parsed. H.264 baseline, level 3.1 — the safe common
-/// denominator most players accept.
+/// denominator most players accept. An *unknown* codec always falls back
+/// here, never to [`HEVC_FALLBACK_CODEC`]: advertising HEVC to a client that
+/// cannot decode it is worse than advertising H.264 to one that can
+/// (stream/hls.md D7).
 const FALLBACK_CODEC: &str = "avc1.42001f";
-/// Bandwidth advertised alongside [`FALLBACK_CODEC`] when the real resolution
-/// is unknown.
+/// Codec advertised when the init segment is *known* to be HEVC (its sample
+/// entry is `hvc1`) but its `hvcC` is unparsable: HEVC Main profile, main
+/// tier, level 3.1 (stream/hls.md, pinned fallback constant).
+const HEVC_FALLBACK_CODEC: &str = "hvc1.1.6.L93.B0";
+/// Bandwidth advertised alongside the fallback codec strings when the real
+/// resolution is unknown.
 const FALLBACK_BANDWIDTH: u64 = 2_000_000;
 /// Maximum `end − start` span a single VOD playlist may cover, in seconds
 /// (6 hours — stream/hls.md "Maximum span"). A request exceeding it is a 400
@@ -254,6 +261,15 @@ impl HlsAssembler {
         let (codec, bandwidth) = match self.init_bytes().await {
             Ok(Some(init)) => match crate::muxer::codec_info_from_init(&init) {
                 Some(info) => (info.codec.clone(), info.bandwidth()),
+                // The HEVC fallback is used only when the stream is KNOWN to
+                // be H.265 (the init's sample entry is hvc1) and the hvcC is
+                // unparsable; anything else falls back to H.264
+                // (stream/hls.md D7).
+                None if crate::muxer::init_video_codec(&init)
+                    == Some(crate::frame::VideoCodec::H265) =>
+                {
+                    (HEVC_FALLBACK_CODEC.to_string(), FALLBACK_BANDWIDTH)
+                }
                 None => (FALLBACK_CODEC.to_string(), FALLBACK_BANDWIDTH),
             },
             _ => (FALLBACK_CODEC.to_string(), FALLBACK_BANDWIDTH),
@@ -1966,6 +1982,113 @@ mod tests {
                 .unwrap()
                 .is_none(),
             "must not serve another recording's init segment"
+        );
+    }
+
+    // ---- HEVC codec strings in the master playlist (S61) ----
+
+    /// Assembler whose current recording's init segment is exactly `init`.
+    async fn assembler_with_init(init: Bytes) -> Arc<HlsAssembler> {
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let cams = SqlxCameraRepo::new(pool.clone());
+        let camera_id = CameraId::new();
+        insert_camera(&cams, camera_id).await;
+        let recordings: Arc<dyn RecordingRepo> = Arc::new(SqlxRecordingRepo::new(pool.clone()));
+        let rec = recordings.start(camera_id, Utc::now()).await.unwrap();
+        let segments: Arc<dyn SegmentRepo> = Arc::new(SqlxSegmentRepo::new(pool.clone()));
+        let storage: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
+        let seg_key = format!(
+            "cameras/{camera_id}/segments/recording-{}/seg-00000000.m4s",
+            rec.id
+        );
+        segments
+            .insert(&make_segment(camera_id, rec.id, 0, seg_key))
+            .await
+            .unwrap();
+        let init_key = format!("cameras/{camera_id}/segments/recording-{}/init.m4s", rec.id);
+        storage
+            .put(
+                &StorageKey::new(init_key.clone()).unwrap(),
+                init,
+                ContentType::new("video/mp4"),
+            )
+            .await
+            .unwrap();
+        recordings.set_init_key(rec.id, &init_key).await.unwrap();
+        let assembler = Arc::new(HlsAssembler::new(
+            camera_id, storage, segments, recordings, 2, 4,
+        ));
+        assembler.bootstrap().await.unwrap();
+        assembler
+    }
+
+    fn h265_annexb(nal: &[u8]) -> Bytes {
+        let mut out = vec![0u8, 0, 0, 1];
+        out.extend_from_slice(nal);
+        Bytes::from(out)
+    }
+
+    #[tokio::test]
+    async fn master_playlist_derives_hevc_codec_from_init() {
+        use crate::muxer::{Mp4SegmentMuxer, SegmentMuxer as _};
+        use crate::test_helpers::h265 as ps;
+        // A real HEVC init segment built by the production muxer.
+        let params = crate::frame::StreamParameters {
+            video_codec: Some(crate::frame::VideoCodec::H265),
+            sps: vec![h265_annexb(&ps::SPS)],
+            pps: vec![h265_annexb(&ps::PPS)],
+            vps: vec![h265_annexb(&ps::VPS)],
+            width: None,
+            height: None,
+            framerate: Some(30.0),
+        };
+        let init = Mp4SegmentMuxer::new().init_segment(&params).await.unwrap();
+        let assembler = assembler_with_init(init).await;
+        let master = assembler.master_playlist().await;
+        // CODECS from the hvcC (Main, main tier, level 2.0, x265 constraint
+        // byte 0x90); BANDWIDTH is the floored resolution estimate, not
+        // halved for HEVC (stream/hls.md).
+        assert!(
+            master.contains("BANDWIDTH=500000,CODECS=\"hvc1.1.6.L60.90\""),
+            "unexpected master playlist:\n{master}"
+        );
+    }
+
+    #[tokio::test]
+    async fn master_playlist_uses_hevc_fallback_for_unparsable_hvcc() {
+        use crate::muxer::{Mp4SegmentMuxer, SegmentMuxer as _};
+        // A garbage SPS produces an init whose sample entry is hvc1 but whose
+        // hvcC carries the zeroed placeholder PTL: the stream is KNOWN to be
+        // HEVC, so the pinned HEVC fallback constant is advertised —
+        // never avc1, and never the "hvc1.0.0.L0" lie (stream/hls.md D7).
+        let params = crate::frame::StreamParameters {
+            video_codec: Some(crate::frame::VideoCodec::H265),
+            sps: vec![h265_annexb(&[0x42, 0x01])],
+            pps: vec![],
+            vps: vec![],
+            width: Some(1280),
+            height: Some(720),
+            framerate: None,
+        };
+        let init = Mp4SegmentMuxer::new().init_segment(&params).await.unwrap();
+        let assembler = assembler_with_init(init).await;
+        let master = assembler.master_playlist().await;
+        assert!(
+            master.contains("CODECS=\"hvc1.1.6.L93.B0\""),
+            "expected the pinned HEVC fallback:\n{master}"
+        );
+        assert!(!master.contains("avc1"), "must not advertise H.264");
+    }
+
+    #[tokio::test]
+    async fn master_playlist_falls_back_to_h264_when_init_is_garbage() {
+        // Unknown codec (unparsable init) must advertise the H.264 fallback,
+        // never HEVC (stream/hls.md D7).
+        let assembler = assembler_with_init(Bytes::from_static(b"not an mp4")).await;
+        let master = assembler.master_playlist().await;
+        assert!(
+            master.contains("BANDWIDTH=2000000,CODECS=\"avc1.42001f\""),
+            "unexpected master playlist:\n{master}"
         );
     }
 }

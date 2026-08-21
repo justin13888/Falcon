@@ -285,8 +285,9 @@ All of `falcon-stream` shares one error enum
 - **D1 — Annex-B access units at the trait boundary.** Every ingest
   yields whole Annex-B access units, whatever the wire format was. One
   canonical form keeps the recorder, tee, muxer, and CV decoder free of
-  per-transport parsing; the fMP4 muxer does the single Annex-B→AVCC
-  conversion at the edge ([recording.md](recording.md) D-numbers).
+  per-transport parsing; the fMP4 muxer does the single
+  Annex-B→length-prefixed (AVCC/HVCC) conversion at the edge
+  ([recording.md](recording.md) D-numbers).
   Rejected: passing raw RTP or length-prefixed NALs through and letting
   each consumer normalize.
 - **D2 — `retina` for RTSP, in-process.** Pure-Rust RTSP/RTP client, no

@@ -6,9 +6,11 @@
 //! - [`Mp4SegmentMuxer`] is the production implementation: it emits valid
 //!   fragmented ISO-BMFF (fMP4) in-process — no `ffmpeg`, no external
 //!   process, no transcoding (see stream/recording.md D3). The init
-//!   segment is `ftyp + moov` with an `avcC` built from the stream's
-//!   SPS/PPS; each media segment is `styp + moof + mdat` with the
-//!   Annex-B access units repackaged as 4-byte length-prefixed AVCC NALs.
+//!   segment is `ftyp + moov` with an `avcC` (H.264) or `hvcC` (H.265)
+//!   built from the stream's parameter sets, dispatched on
+//!   `StreamParameters.video_codec`; each media segment is
+//!   `styp + moof + mdat` with the Annex-B access units repackaged as
+//!   4-byte length-prefixed NALs (AVCC/HVCC form).
 //! - [`ConcatSegmentMuxer`] is a **test fixture** that simply concatenates
 //!   NAL bytes. Its output is not a playable container, so it declares an
 //!   honest `application/octet-stream` content type and is only used where
@@ -22,7 +24,11 @@ use async_trait::async_trait;
 use bytes::Bytes;
 
 use crate::error::StreamError;
-use crate::frame::{MediaFrame, StreamParameters};
+use crate::frame::{FrameKind, MediaFrame, StreamParameters, VideoCodec};
+
+mod hevc;
+
+pub use hevc::hevc_codec_string;
 
 /// Build a serializable segment payload from an ordered batch of frames.
 #[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
@@ -174,32 +180,75 @@ impl SegmentMuxer for Mp4SegmentMuxer {
 // Init segment: ftyp + moov
 // ---------------------------------------------------------------------------
 
+/// Video sample description for the init segment's `stsd`: which sample
+/// entry (`avc1`/`hvc1`) is written and from which parameter sets
+/// (stream/recording.md "fMP4 muxing"). Parameter-set slices are bare NALs
+/// (start codes stripped).
+enum VideoSampleDesc<'a> {
+    Avc {
+        sps: &'a [&'a [u8]],
+        pps: &'a [&'a [u8]],
+    },
+    Hevc {
+        vps: &'a [&'a [u8]],
+        sps: &'a [&'a [u8]],
+        pps: &'a [&'a [u8]],
+    },
+}
+
 fn build_init_segment(params: &StreamParameters) -> Vec<u8> {
     let mut buf = Vec::with_capacity(1024);
-    write_ftyp(&mut buf);
 
     let sps: Vec<&[u8]> = params.sps.iter().map(|n| strip_start_code(n)).collect();
     let pps: Vec<&[u8]> = params.pps.iter().map(|n| strip_start_code(n)).collect();
-    let (width, height) = track_dimensions(params, &sps);
 
-    write_moov(&mut buf, &sps, &pps, width, height);
+    // Dispatch on the recording's codec (stream/recording.md Design: "the
+    // sample-entry choice follows `StreamParameters.video_codec`"). Anything
+    // that is not explicitly H.265 takes the H.264 path unchanged.
+    if params.video_codec == Some(VideoCodec::H265) {
+        let vps: Vec<&[u8]> = params.vps.iter().map(|n| strip_start_code(n)).collect();
+        let (width, height) = hevc::track_dimensions_hevc(params, &sps);
+        write_ftyp(&mut buf, None);
+        let desc = VideoSampleDesc::Hevc {
+            vps: &vps,
+            sps: &sps,
+            pps: &pps,
+        };
+        write_moov(&mut buf, &desc, width, height);
+    } else {
+        let (width, height) = track_dimensions(params, &sps);
+        write_ftyp(&mut buf, Some(b"avc1"));
+        let desc = VideoSampleDesc::Avc {
+            sps: &sps,
+            pps: &pps,
+        };
+        write_moov(&mut buf, &desc, width, height);
+    }
     buf
 }
 
-fn write_ftyp(buf: &mut Vec<u8>) {
+/// `ftyp`. The H.264 path advertises the `avc1` structural brand; the H.265
+/// path advertises no codec brand (ISO/IEC 14496-15 defines no `hvc1` file
+/// brand — the fourcc is a sample entry, not a brand) and relies on the
+/// codec-independent `isom`/`iso5`/`iso6`/`mp41` set.
+fn write_ftyp(buf: &mut Vec<u8>, codec_brand: Option<&[u8; 4]>) {
     let start = open_box(buf, b"ftyp");
     buf.extend_from_slice(b"isom"); // major_brand
     buf.extend_from_slice(&512u32.to_be_bytes()); // minor_version
-    for brand in [b"isom", b"iso5", b"iso6", b"avc1", b"mp41"] {
+    buf.extend_from_slice(b"isom");
+    buf.extend_from_slice(b"iso5");
+    buf.extend_from_slice(b"iso6");
+    if let Some(brand) = codec_brand {
         buf.extend_from_slice(brand);
     }
+    buf.extend_from_slice(b"mp41");
     close_box(buf, start);
 }
 
-fn write_moov(buf: &mut Vec<u8>, sps: &[&[u8]], pps: &[&[u8]], width: u32, height: u32) {
+fn write_moov(buf: &mut Vec<u8>, desc: &VideoSampleDesc<'_>, width: u32, height: u32) {
     let start = open_box(buf, b"moov");
     write_mvhd(buf);
-    write_trak(buf, sps, pps, width, height);
+    write_trak(buf, desc, width, height);
     write_mvex(buf);
     close_box(buf, start);
 }
@@ -221,10 +270,10 @@ fn write_mvhd(buf: &mut Vec<u8>) {
     close_box(buf, start);
 }
 
-fn write_trak(buf: &mut Vec<u8>, sps: &[&[u8]], pps: &[&[u8]], width: u32, height: u32) {
+fn write_trak(buf: &mut Vec<u8>, desc: &VideoSampleDesc<'_>, width: u32, height: u32) {
     let start = open_box(buf, b"trak");
     write_tkhd(buf, width, height);
-    write_mdia(buf, sps, pps, width, height);
+    write_mdia(buf, desc, width, height);
     close_box(buf, start);
 }
 
@@ -248,11 +297,11 @@ fn write_tkhd(buf: &mut Vec<u8>, width: u32, height: u32) {
     close_box(buf, start);
 }
 
-fn write_mdia(buf: &mut Vec<u8>, sps: &[&[u8]], pps: &[&[u8]], width: u32, height: u32) {
+fn write_mdia(buf: &mut Vec<u8>, desc: &VideoSampleDesc<'_>, width: u32, height: u32) {
     let start = open_box(buf, b"mdia");
     write_mdhd(buf);
     write_hdlr(buf);
-    write_minf(buf, sps, pps, width, height);
+    write_minf(buf, desc, width, height);
     close_box(buf, start);
 }
 
@@ -278,7 +327,7 @@ fn write_hdlr(buf: &mut Vec<u8>) {
     close_box(buf, start);
 }
 
-fn write_minf(buf: &mut Vec<u8>, sps: &[&[u8]], pps: &[&[u8]], width: u32, height: u32) {
+fn write_minf(buf: &mut Vec<u8>, desc: &VideoSampleDesc<'_>, width: u32, height: u32) {
     let start = open_box(buf, b"minf");
     // vmhd
     let vmhd = open_box(buf, b"vmhd");
@@ -296,13 +345,13 @@ fn write_minf(buf: &mut Vec<u8>, sps: &[&[u8]], pps: &[&[u8]], width: u32, heigh
     close_box(buf, dref);
     close_box(buf, dinf);
     // stbl
-    write_stbl(buf, sps, pps, width, height);
+    write_stbl(buf, desc, width, height);
     close_box(buf, start);
 }
 
-fn write_stbl(buf: &mut Vec<u8>, sps: &[&[u8]], pps: &[&[u8]], width: u32, height: u32) {
+fn write_stbl(buf: &mut Vec<u8>, desc: &VideoSampleDesc<'_>, width: u32, height: u32) {
     let start = open_box(buf, b"stbl");
-    write_stsd(buf, sps, pps, width, height);
+    write_stsd(buf, desc, width, height);
     // Empty sample tables — samples live in the fragments.
     write_full_box_with(buf, b"stts", &0u32.to_be_bytes()); // entry_count 0
     write_full_box_with(buf, b"stsc", &0u32.to_be_bytes());
@@ -312,16 +361,43 @@ fn write_stbl(buf: &mut Vec<u8>, sps: &[&[u8]], pps: &[&[u8]], width: u32, heigh
     close_box(buf, start);
 }
 
-fn write_stsd(buf: &mut Vec<u8>, sps: &[&[u8]], pps: &[&[u8]], width: u32, height: u32) {
+fn write_stsd(buf: &mut Vec<u8>, desc: &VideoSampleDesc<'_>, width: u32, height: u32) {
     let start = open_box(buf, b"stsd");
     buf.extend_from_slice(&[0, 0, 0, 0]); // version + flags
     buf.extend_from_slice(&1u32.to_be_bytes()); // entry_count
-    write_avc1(buf, sps, pps, width, height);
+    match desc {
+        VideoSampleDesc::Avc { sps, pps } => write_avc1(buf, sps, pps, width, height),
+        VideoSampleDesc::Hevc { vps, sps, pps } => write_hvc1(buf, vps, sps, pps, width, height),
+    }
     close_box(buf, start);
 }
 
 fn write_avc1(buf: &mut Vec<u8>, sps: &[&[u8]], pps: &[&[u8]], width: u32, height: u32) {
-    let start = open_box(buf, b"avc1");
+    let start = open_visual_sample_entry(buf, b"avc1", width, height);
+    write_avcc(buf, sps, pps);
+    close_box(buf, start);
+}
+
+/// `hvc1` sample entry embedding an `hvcC` (stream/recording.md D10: `hvc1`,
+/// not `hev1` — parameter sets live only in the `hvcC`).
+fn write_hvc1(
+    buf: &mut Vec<u8>,
+    vps: &[&[u8]],
+    sps: &[&[u8]],
+    pps: &[&[u8]],
+    width: u32,
+    height: u32,
+) {
+    let start = open_visual_sample_entry(buf, b"hvc1", width, height);
+    hevc::write_hvcc(buf, vps, sps, pps);
+    close_box(buf, start);
+}
+
+/// Open a VisualSampleEntry box (ISO 14496-12 §12.1.3) and write its fixed
+/// 78-byte header; the caller appends the codec configuration box and closes
+/// the box. Identical for `avc1` and `hvc1`.
+fn open_visual_sample_entry(buf: &mut Vec<u8>, fourcc: &[u8; 4], width: u32, height: u32) -> usize {
+    let start = open_box(buf, fourcc);
     // SampleEntry
     buf.extend_from_slice(&[0u8; 6]); // reserved
     buf.extend_from_slice(&1u16.to_be_bytes()); // data_reference_index
@@ -338,8 +414,7 @@ fn write_avc1(buf: &mut Vec<u8>, sps: &[&[u8]], pps: &[&[u8]], width: u32, heigh
     buf.extend_from_slice(&[0u8; 32]); // compressorname (empty, length-prefixed)
     buf.extend_from_slice(&0x0018u16.to_be_bytes()); // depth
     buf.extend_from_slice(&0xffffu16.to_be_bytes()); // pre_defined = -1
-    write_avcc(buf, sps, pps);
-    close_box(buf, start);
+    start
 }
 
 fn write_avcc(buf: &mut Vec<u8>, sps: &[&[u8]], pps: &[&[u8]]) {
@@ -441,8 +516,16 @@ fn build_samples(frames: &[MediaFrame], seg_duration: Duration) -> Vec<Sample> {
                 if d > 0 { d } else { FALLBACK_SAMPLE_DURATION }
             };
             let composition_offset = (ticks_90k(f.pts) as i64 - ticks_90k(f.dts) as i64) as i32;
+            // Codec dispatch per frame: H.265 access units additionally drop
+            // parameter-set and AUD NALs from mdat (hvc1 places the sets in
+            // the hvcC, stream/recording.md D10); everything else takes the
+            // H.264 conversion unchanged.
+            let data = match f.kind {
+                FrameKind::Video(VideoCodec::H265) => annexb_to_hvcc(&f.payload),
+                _ => annexb_to_avcc(&f.payload),
+            };
             Sample {
-                data: annexb_to_avcc(&f.payload),
+                data,
                 duration,
                 is_keyframe: f.is_keyframe,
                 composition_offset,
@@ -557,21 +640,38 @@ fn write_unity_matrix(buf: &mut Vec<u8>) {
 }
 
 // ---------------------------------------------------------------------------
-// Annex-B <-> AVCC repackaging
+// Annex-B <-> length-prefixed (AVCC/HVCC) repackaging
 // ---------------------------------------------------------------------------
 
 /// Repackage one Annex-B access unit into AVCC (4-byte big-endian
-/// length-prefixed) form. Handles both 3- and 4-byte start codes and
-/// multi-NAL access units. Empty NALs are skipped; input with no start code
-/// is treated as a single NAL. Never panics (stream/recording.md: garbage
-/// in, valid boxes out).
+/// length-prefixed) form. Every NAL is kept — the H.264 path never filters
+/// (stream/recording.md Design).
 fn annexb_to_avcc(au: &[u8]) -> Vec<u8> {
+    annexb_to_length_prefixed(au, |_| true)
+}
+
+/// Repackage one Annex-B H.265 access unit into HVCC form, dropping
+/// VPS/SPS/PPS (32/33/34) and AUD (35) NALs: the `hvc1` sample entry
+/// promises the parameter sets live only in the `hvcC`
+/// (stream/recording.md D10). Slice data is untouched.
+fn annexb_to_hvcc(au: &[u8]) -> Vec<u8> {
+    annexb_to_length_prefixed(au, |nal| !hevc::is_hevc_config_nal(nal))
+}
+
+/// Walk the Annex-B start codes of one access unit and rewrite each kept NAL
+/// as a 4-byte big-endian length prefix + NAL bytes. The walk is
+/// codec-independent — it never interprets NAL payloads beyond the caller's
+/// `keep` filter. Handles both 3- and 4-byte start codes and multi-NAL
+/// access units. Empty NALs are skipped; input with no start code is treated
+/// as a single NAL. Never panics (stream/recording.md: garbage in, valid
+/// boxes out).
+fn annexb_to_length_prefixed(au: &[u8], keep: impl Fn(&[u8]) -> bool) -> Vec<u8> {
     let mut out = Vec::with_capacity(au.len() + 8);
     let mut nal_start = match find_start_code(au, 0) {
         Some((_, after)) => after,
         // No start code: treat the whole payload as one NAL.
         None => {
-            if !au.is_empty() {
+            if !au.is_empty() && keep(au) {
                 out.extend_from_slice(&(au.len() as u32).to_be_bytes());
                 out.extend_from_slice(au);
             }
@@ -591,7 +691,7 @@ fn annexb_to_avcc(au: &[u8]) -> Vec<u8> {
             end -= 1;
         }
         let nal = &au[nal_start..end];
-        if !nal.is_empty() {
+        if !nal.is_empty() && keep(nal) {
             out.extend_from_slice(&(nal.len() as u32).to_be_bytes());
             out.extend_from_slice(nal);
         }
@@ -669,14 +769,23 @@ pub fn avc_codec_string(sps_annexb: &[u8]) -> Option<String> {
     Some(format!("avc1.{:02x}{:02x}{:02x}", sps[1], sps[2], sps[3]))
 }
 
-/// Derive codec + resolution from stream parameters. Total: falls back to
-/// parsed SPS dimensions, then to a default resolution, and to a synthetic
-/// codec string when the SPS is unusable.
+/// Derive codec + resolution from stream parameters, dispatching on
+/// `video_codec` exactly as the muxer does. Total: falls back to parsed SPS
+/// dimensions, then to a default resolution; returns `None` when the SPS is
+/// unusable for a codec string.
 #[must_use]
 pub fn codec_info_from_params(params: &StreamParameters) -> Option<StreamCodecInfo> {
-    let sps0 = params.sps.first()?;
-    let codec = avc_codec_string(sps0)?;
     let sps: Vec<&[u8]> = params.sps.iter().map(|n| strip_start_code(n)).collect();
+    if params.video_codec == Some(VideoCodec::H265) {
+        let codec = hevc::hevc_codec_string_from_sps(sps.first()?)?;
+        let (width, height) = hevc::track_dimensions_hevc(params, &sps);
+        return Some(StreamCodecInfo {
+            codec,
+            width,
+            height,
+        });
+    }
+    let codec = avc_codec_string(params.sps.first()?)?;
     let (width, height) = track_dimensions(params, &sps);
     Some(StreamCodecInfo {
         codec,
@@ -685,12 +794,9 @@ pub fn codec_info_from_params(params: &StreamParameters) -> Option<StreamCodecIn
     })
 }
 
-/// Derive codec + resolution from an fMP4 init segment produced by
-/// [`Mp4SegmentMuxer`]. Walks `moov > trak > mdia > minf > stbl > stsd >
-/// avc1 > avcC` to read profile/compat/level and the sample-entry
-/// dimensions. Returns `None` on any structural surprise.
-#[must_use]
-pub fn codec_info_from_init(init: &[u8]) -> Option<StreamCodecInfo> {
+/// Walk `moov > trak > mdia > minf > stbl > stsd` of an fMP4 init segment
+/// and return the sample-entry list (past the stsd FullBox header).
+fn stsd_entries(init: &[u8]) -> Option<&[u8]> {
     let moov = find_child(init, b"moov")?;
     let trak = find_child(moov, b"trak")?;
     let mdia = find_child(trak, b"mdia")?;
@@ -698,19 +804,57 @@ pub fn codec_info_from_init(init: &[u8]) -> Option<StreamCodecInfo> {
     let stbl = find_child(minf, b"stbl")?;
     let stsd = find_child(stbl, b"stsd")?;
     // stsd is a FullBox with an entry_count before its child sample entries.
-    let stsd_children = stsd.get(8..)?;
-    let avc1 = find_child(stsd_children, b"avc1")?;
-    // avc1: 78 bytes of sample-entry header precede the child boxes; width
-    // and height are u16s at offsets 24 and 26.
-    let width = u16::from_be_bytes([*avc1.get(24)?, *avc1.get(25)?]);
-    let height = u16::from_be_bytes([*avc1.get(26)?, *avc1.get(27)?]);
-    let avc1_children = avc1.get(78..)?;
-    let avcc = find_child(avc1_children, b"avcC")?;
-    let profile = *avcc.get(1)?;
-    let compat = *avcc.get(2)?;
-    let level = *avcc.get(3)?;
+    stsd.get(8..)
+}
+
+/// The video codec an fMP4 init segment declares, by its sample entry's
+/// four-character code (`avc1` → H.264, `hvc1` → H.265). Used by the HLS
+/// fallback selection (stream/hls.md D7): only a stream *known* to be HEVC
+/// may fall back to the HEVC codec string.
+#[must_use]
+pub fn init_video_codec(init: &[u8]) -> Option<VideoCodec> {
+    let entries = stsd_entries(init)?;
+    if find_child(entries, b"avc1").is_some() {
+        Some(VideoCodec::H264)
+    } else if find_child(entries, b"hvc1").is_some() {
+        Some(VideoCodec::H265)
+    } else {
+        None
+    }
+}
+
+/// Derive codec + resolution from an fMP4 init segment produced by
+/// [`Mp4SegmentMuxer`], dispatching on the sample entry's four-character
+/// code (`avc1` → `avcC`, `hvc1` → `hvcC`; stream/hls.md D7). Returns
+/// `None` on any structural surprise.
+#[must_use]
+pub fn codec_info_from_init(init: &[u8]) -> Option<StreamCodecInfo> {
+    let entries = stsd_entries(init)?;
+    if let Some(avc1) = find_child(entries, b"avc1") {
+        // avc1: 78 bytes of sample-entry header precede the child boxes;
+        // width and height are u16s at offsets 24 and 26.
+        let width = u16::from_be_bytes([*avc1.get(24)?, *avc1.get(25)?]);
+        let height = u16::from_be_bytes([*avc1.get(26)?, *avc1.get(27)?]);
+        let avc1_children = avc1.get(78..)?;
+        let avcc = find_child(avc1_children, b"avcC")?;
+        let profile = *avcc.get(1)?;
+        let compat = *avcc.get(2)?;
+        let level = *avcc.get(3)?;
+        return Some(StreamCodecInfo {
+            codec: format!("avc1.{profile:02x}{compat:02x}{level:02x}"),
+            width: u32::from(width),
+            height: u32::from(height),
+        });
+    }
+    // hvc1: same VisualSampleEntry layout, hvcC child.
+    let hvc1 = find_child(entries, b"hvc1")?;
+    let width = u16::from_be_bytes([*hvc1.get(24)?, *hvc1.get(25)?]);
+    let height = u16::from_be_bytes([*hvc1.get(26)?, *hvc1.get(27)?]);
+    let hvc1_children = hvc1.get(78..)?;
+    let hvcc = find_child(hvc1_children, b"hvcC")?;
+    let codec = hevc_codec_string(hvcc)?;
     Some(StreamCodecInfo {
-        codec: format!("avc1.{profile:02x}{compat:02x}{level:02x}"),
+        codec,
         width: u32::from(width),
         height: u32::from(height),
     })
@@ -842,7 +986,8 @@ fn parse_sps_dimensions(sps: &[u8]) -> Option<(u32, u32)> {
     Some((width, height))
 }
 
-/// Remove H.264 emulation-prevention bytes (`00 00 03` -> `00 00`).
+/// Remove emulation-prevention bytes (`00 00 03` -> `00 00`) from an RBSP.
+/// H.264 and H.265 share the byte pattern, so one routine serves both.
 fn remove_emulation_prevention(data: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(data.len());
     let mut zeros = 0u8;
@@ -1341,6 +1486,260 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(seg.as_ref(), &[10, 20, 30, 40, 50]);
+    }
+
+    // ---- H.264 byte-identity regression (S61) ----
+    //
+    // Golden bytes generated from the muxer BEFORE the H.265 dispatch was
+    // introduced (commit 66988d2, the S60 integration branch): the H.264
+    // path must remain byte-identical forever. Inputs mirror the ffprobe
+    // integration fixture: the genuine 640x480 SPS/PPS, one keyframe AU
+    // (SPS+PPS+IDR) at 0 ms, one inter AU at 33 ms, and a second segment at
+    // 2000 ms exercising the tfdt rebase.
+    const GOLDEN_H264_INIT: &str = "000000246674797069736f6d0000020069736f6d69736f3569736f36617663316d703431000002776d6f6f760000006c6d766864000000000000000000000000000003e8000000000001000001000000000000000000000000010000000000000000000000000000000100000000000000000000000000004000000000000000000000000000000000000000000000000000000000000002000001db7472616b0000005c746b6864000000070000000000000000000000010000000000000000000000000000000000000000000000000001000000000000000000000000000000010000000000000000000000000000400000000280000001e00000000001776d646961000000206d64686400000000000000000000000000015f900000000055c400000000002d68646c72000000000000000076696465000000000000000000000000566964656f48616e646c657200000001226d696e6600000014766d68640000000100000000000000000000002464696e660000001c6472656600000000000000010000000c75726c2000000001000000e27374626c000000967374736400000000000000010000008661766331000000000000000100000000000000000000000000000000028001e0004800000048000000000000000100000000000000000000000000000000000000000000000000000000000000000018ffff00000030617663430142c01fffe100186742c01fd900a03db0110000030001000003003c0f18324801000568cb83cb200000001073747473000000000000000000000010737473630000000000000000000000147374737a000000000000000000000000000000107374636f0000000000000000000000286d7665780000002074726578000000000000000100000001000000000000000000000000";
+    const GOLDEN_H264_SEG0: &str = "00000014737479706d736468000000006d736468000000786d6f6f66000000106d66686400000000000000010000006074726166000000107466686400020000000000010000001474666474010000000000000000000000000000347472756e01000f01000000020000008000000b9a0000002e020000000000000000000b9a0000000801010000000000000000003e6d646174000000186742c01fd900a03db0110000030001000003003c0f1832480000000568cb83cb2000000005658884001000000004419a0020";
+    const GOLDEN_H264_SEG1: &str = "00000014737479706d736468000000006d736468000000786d6f6f66000000106d6668640000000000000002000000607472616600000010746668640002000000000001000000147466647401000000000000000002bf20000000347472756e01000f01000000020000008000000b9a0000002e020000000000000000000b9a0000000801010000000000000000003e6d646174000000186742c01fd900a03db0110000030001000003003c0f1832480000000568cb83cb2000000005658884001000000004419a0020";
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    #[tokio::test]
+    async fn h264_output_is_byte_identical_to_pre_hevc_golden() {
+        // The exact fixture the goldens were generated from.
+        const SPS: &[u8] = &[
+            0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xc0, 0x1f, 0xd9, 0x00, 0xa0, 0x3d, 0xb0, 0x11,
+            0x00, 0x00, 0x03, 0x00, 0x01, 0x00, 0x00, 0x03, 0x00, 0x3c, 0x0f, 0x18, 0x32, 0x48,
+        ];
+        const PPS: &[u8] = &[0x00, 0x00, 0x00, 0x01, 0x68, 0xcb, 0x83, 0xcb, 0x20];
+        let params = StreamParameters {
+            video_codec: Some(VideoCodec::H264),
+            sps: vec![Bytes::copy_from_slice(SPS)],
+            pps: vec![Bytes::copy_from_slice(PPS)],
+            vps: vec![],
+            width: Some(640),
+            height: Some(480),
+            framerate: Some(30.0),
+        };
+        let muxer = Mp4SegmentMuxer::new();
+        let init = muxer.init_segment(&params).await.unwrap();
+        assert_eq!(hex(&init), GOLDEN_H264_INIT, "init segment drifted");
+
+        let mut idr = Vec::new();
+        idr.extend_from_slice(SPS);
+        idr.extend_from_slice(PPS);
+        idr.extend_from_slice(&[0, 0, 0, 1, 0x65, 0x88, 0x84, 0x00, 0x10]);
+        let inter = [0, 0, 0, 1, 0x41, 0x9a, 0x00, 0x20];
+        let seg0 = muxer
+            .build_segment(
+                &params,
+                &[frame_at(&idr, true, 0, 0), frame_at(&inter, false, 33, 33)],
+                Duration::from_millis(66),
+            )
+            .await
+            .unwrap();
+        assert_eq!(hex(&seg0), GOLDEN_H264_SEG0, "media segment drifted");
+        let seg1 = muxer
+            .build_segment(
+                &params,
+                &[
+                    frame_at(&idr, true, 2000, 2000),
+                    frame_at(&inter, false, 2033, 2033),
+                ],
+                Duration::from_millis(66),
+            )
+            .await
+            .unwrap();
+        assert_eq!(hex(&seg1), GOLDEN_H264_SEG1, "second segment drifted");
+    }
+
+    #[tokio::test]
+    async fn unknown_codec_takes_the_h264_path_byte_identically() {
+        // video_codec: None (e.g. a partially-populated synthetic stream)
+        // must not select the HEVC path.
+        let mut params = h264_params();
+        params.video_codec = None;
+        let with_codec = Mp4SegmentMuxer::new()
+            .init_segment(&h264_params())
+            .await
+            .unwrap();
+        let without = Mp4SegmentMuxer::new().init_segment(&params).await.unwrap();
+        assert_eq!(with_codec, without);
+    }
+
+    // ---- H.265 (S61) ----
+
+    fn annexb(nal: &[u8]) -> Bytes {
+        let mut out = Vec::with_capacity(nal.len() + 4);
+        out.extend_from_slice(&[0, 0, 0, 1]);
+        out.extend_from_slice(nal);
+        Bytes::from(out)
+    }
+
+    fn h265_params() -> StreamParameters {
+        use crate::test_helpers::h265 as ps;
+        StreamParameters {
+            video_codec: Some(VideoCodec::H265),
+            sps: vec![annexb(&ps::SPS)],
+            pps: vec![annexb(&ps::PPS)],
+            vps: vec![annexb(&ps::VPS)],
+            // Left unset so the muxer must derive 320x240 from the SPS.
+            width: None,
+            height: None,
+            framerate: Some(30.0),
+        }
+    }
+
+    fn h265_frame(payload: &[u8], is_key: bool, ms: u64) -> MediaFrame {
+        MediaFrame {
+            payload: Bytes::copy_from_slice(payload),
+            kind: FrameKind::Video(VideoCodec::H265),
+            pts: Duration::from_millis(ms),
+            dts: Duration::from_millis(ms),
+            is_keyframe: is_key,
+            received_at: Utc::now(),
+        }
+    }
+
+    #[test]
+    fn hevc_init_carries_hvc1_with_structured_hvcc() {
+        use crate::test_helpers::h265 as ps;
+        let init = build_init_segment(&h265_params());
+        let boxes = top_level_boxes(&init); // asserts exact tiling
+        assert_eq!(boxes[0].0, *b"ftyp");
+        // No avc1 brand on the HEVC path.
+        assert!(!boxes[0].1.chunks(4).any(|b| b == b"avc1"));
+        assert_eq!(boxes[1].0, *b"moov");
+
+        let entries = stsd_entries(&init).unwrap();
+        assert!(find_child(entries, b"avc1").is_none());
+        let hvc1 = find_child(entries, b"hvc1").unwrap();
+        // Sample-entry dimensions derived from the SPS (320x240).
+        assert_eq!(u16::from_be_bytes([hvc1[24], hvc1[25]]), 320);
+        assert_eq!(u16::from_be_bytes([hvc1[26], hvc1[27]]), 240);
+        let hvcc = find_child(&hvc1[78..], b"hvcC").unwrap();
+
+        // HEVCDecoderConfigurationRecord layout (ISO 14496-15 §8.3.3.1).
+        assert_eq!(hvcc[0], 1, "configurationVersion");
+        assert_eq!(hvcc[1], 0x01, "space 0, main tier, profile_idc 1");
+        assert_eq!(&hvcc[2..6], &[0x60, 0, 0, 0], "compatibility flags");
+        assert_eq!(&hvcc[6..12], &[0x90, 0, 0, 0, 0, 0], "constraint flags");
+        assert_eq!(hvcc[12], 60, "general_level_idc");
+        assert_eq!(hvcc[16] & 0x03, 1, "chroma_format_idc 4:2:0");
+        assert_eq!(hvcc[21] & 0x03, 3, "lengthSizeMinusOne = 3");
+        assert_eq!(hvcc[22], 3, "numOfArrays");
+        // Array 1: VPS (type 32), completeness set, 1 NAL of the right size.
+        let mut i = 23;
+        for (expect_type, expect_nal) in
+            [(32u8, &ps::VPS[..]), (33, &ps::SPS[..]), (34, &ps::PPS[..])]
+        {
+            assert_eq!(hvcc[i] & 0x3f, expect_type);
+            assert_eq!(hvcc[i] & 0x80, 0x80, "array_completeness (hvc1, D10)");
+            assert_eq!(u16::from_be_bytes([hvcc[i + 1], hvcc[i + 2]]), 1);
+            let len = u16::from_be_bytes([hvcc[i + 3], hvcc[i + 4]]) as usize;
+            assert_eq!(&hvcc[i + 5..i + 5 + len], expect_nal, "NAL bytes verbatim");
+            i += 5 + len;
+        }
+        assert_eq!(i, hvcc.len(), "arrays tile the record exactly");
+    }
+
+    #[test]
+    fn hevc_codec_info_roundtrips_through_init_segment() {
+        let params = h265_params();
+        let info = codec_info_from_params(&params).unwrap();
+        assert_eq!(info.codec, "hvc1.1.6.L60.90");
+        assert_eq!((info.width, info.height), (320, 240));
+
+        let init = build_init_segment(&params);
+        assert_eq!(init_video_codec(&init), Some(VideoCodec::H265));
+        let from_init = codec_info_from_init(&init).unwrap();
+        assert_eq!(from_init.codec, "hvc1.1.6.L60.90");
+        assert_eq!((from_init.width, from_init.height), (320, 240));
+        // The bandwidth rule is NOT halved for HEVC (stream/hls.md): floored
+        // resolution-based estimate.
+        assert_eq!(from_init.bandwidth(), 500_000);
+    }
+
+    #[test]
+    fn hevc_unparsable_sps_yields_no_codec_info_but_hvc1_entry() {
+        // Garbage SPS: the init still carries an hvc1 entry (so HLS can pick
+        // the pinned HEVC fallback constant) but no codec string is derived —
+        // "hvc1.0.0.L0" would be a lie (stream/hls.md D7).
+        let params = StreamParameters {
+            video_codec: Some(VideoCodec::H265),
+            sps: vec![annexb(&[0x42, 0x01])],
+            pps: vec![annexb(&crate::test_helpers::h265::PPS)],
+            vps: vec![annexb(&crate::test_helpers::h265::VPS)],
+            width: Some(640),
+            height: Some(360),
+            framerate: None,
+        };
+        let init = build_init_segment(&params);
+        top_level_boxes(&init); // still well-formed boxes
+        assert_eq!(init_video_codec(&init), Some(VideoCodec::H265));
+        assert_eq!(codec_info_from_init(&init), None);
+    }
+
+    #[test]
+    fn hevc_mdat_drops_parameter_sets_and_aud_keeps_slices() {
+        use crate::test_helpers::h265 as ps;
+        // Access unit: AUD + VPS + SPS + PPS + prefix SEI + IDR head. Only
+        // the SEI and the slice may reach mdat (recording.md D10); their
+        // bytes are untouched.
+        let mut au = Vec::new();
+        for nal in [
+            &[0x46, 0x01, 0x50][..], // AUD (type 35)
+            &ps::VPS[..],
+            &ps::SPS[..],
+            &ps::PPS[..],
+            &[0x4e, 0x01, 0xaa, 0x80][..], // prefix SEI (type 39)
+            &ps::IDR_HEAD[..],
+        ] {
+            au.extend_from_slice(&[0, 0, 0, 1]);
+            au.extend_from_slice(nal);
+        }
+        let out = annexb_to_hvcc(&au);
+        let mut expected = Vec::new();
+        expected.extend_from_slice(&4u32.to_be_bytes());
+        expected.extend_from_slice(&[0x4e, 0x01, 0xaa, 0x80]);
+        expected.extend_from_slice(&(ps::IDR_HEAD.len() as u32).to_be_bytes());
+        expected.extend_from_slice(&ps::IDR_HEAD);
+        assert_eq!(out, expected);
+
+        // The same AU through the H.264 conversion keeps every NAL — the
+        // filter is H.265-only.
+        let unfiltered = annexb_to_avcc(&au);
+        assert!(unfiltered.len() > out.len());
+    }
+
+    #[tokio::test]
+    async fn hevc_media_segment_is_wellformed_and_filtered() {
+        use crate::test_helpers::h265 as ps;
+        let muxer = Mp4SegmentMuxer::new();
+        let params = h265_params();
+        let _ = muxer.init_segment(&params).await.unwrap();
+        let mut idr_au = Vec::new();
+        for nal in [&ps::VPS[..], &ps::SPS[..], &ps::PPS[..], &ps::IDR_HEAD[..]] {
+            idr_au.extend_from_slice(&[0, 0, 0, 1]);
+            idr_au.extend_from_slice(nal);
+        }
+        let seg = muxer
+            .build_segment(
+                &params,
+                &[h265_frame(&idr_au, true, 0)],
+                Duration::from_millis(33),
+            )
+            .await
+            .unwrap();
+        let boxes = top_level_boxes(&seg);
+        assert_eq!(boxes[0].0, *b"styp");
+        assert_eq!(boxes[1].0, *b"moof");
+        assert_eq!(boxes[2].0, *b"mdat");
+        // mdat: exactly the length-prefixed IDR head, parameter sets gone.
+        let mut expected = Vec::new();
+        expected.extend_from_slice(&(ps::IDR_HEAD.len() as u32).to_be_bytes());
+        expected.extend_from_slice(&ps::IDR_HEAD);
+        assert_eq!(boxes[2].1, &expected[..]);
     }
 
     #[test]
