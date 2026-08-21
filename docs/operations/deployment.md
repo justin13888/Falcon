@@ -250,12 +250,17 @@ A dev/integration stack, not a production reference (D2):
 ### Auxiliary configs
 
 - **dex** (`deploy/dex.yaml`): issuer `http://dex:5556/dex`, in-memory
-  storage, static password `admin@falcon.local` / `admin`. Target client
-  setup: Falcon is a pure resource server ([api/auth](../api/auth.md) D1),
-  so the example static client `falcon-web` (public) is configured for
-  **device flow or an SPA redirect to a documented client app** — never a
-  redirect into Falcon itself — with a comment in the file saying exactly
-  that.
+  storage, static password `admin@falcon.local` / `admin`
+  (`enablePasswordDB: true` — dex refuses to start with `staticPasswords`
+  but without the flag). Client setup: Falcon is a pure resource server
+  ([api/auth](../api/auth.md) D1/D5), so the public client `falcon-web`
+  serves the frontend's **browser PKCE flow** (redirect URIs
+  `http://localhost:3000/ui/auth/callback` — the SPA-fallback-served
+  static route, never a Rust handler) and the **device flow** for
+  CLIs/scripts; `web.allowedOrigins` allows the browser's cross-origin
+  token exchange. For browser login from the host, `dex` must resolve to
+  `127.0.0.1` (hosts-file entry; port 5556 is published) because the
+  issuer URL is `http://dex:5556/dex` inside and outside the token.
 - **prometheus** (`deploy/prometheus.yaml`): global `scrape_interval:
   15s`, one job `falcon`, target `falcon:3000`, `metrics_path: /metrics`
   (unauthenticated by design, [api/http](../api/http.md) A2).
@@ -270,13 +275,18 @@ A dev/integration stack, not a production reference (D2):
 
 ### Continuous integration (`.github/workflows/ci.yml`)
 
-One job on `ubuntu-latest` for pushes to `master` and pull requests:
-`cargo fmt --all --check`, `cargo clippy --workspace --all-targets`
-(**without** `-D warnings` — the workspace deliberately keeps hygiene lints
-at `warn`, root `Cargo.toml [workspace.lints]`; clippy's deny-by-default
-correctness lints still fail the build), then `cargo test --workspace`.
-The toolchain comes from `rust-toolchain.toml`; `nasm` is installed for the
-openh264 source build; `Swatinem/rust-cache` caches the target dir.
+Two jobs on `ubuntu-latest` for pushes to `master` and pull requests.
+`check`: `cargo fmt --all --check`, `cargo clippy --workspace
+--all-targets` (**without** `-D warnings` — the workspace deliberately
+keeps hygiene lints at `warn`, root `Cargo.toml [workspace.lints]`;
+clippy's deny-by-default correctness lints still fail the build), then
+`cargo test --workspace`. The toolchain comes from `rust-toolchain.toml`;
+`nasm` is installed for the openh264 source build; `Swatinem/rust-cache`
+caches the target dir. `ui`: Node 22, `npm ci` / `npm run check` /
+`npm test` / `npm run build` in `falcon-server/ui`, then the
+**committed-dist drift guard** — the rebuild must reproduce
+`falcon-server/ui/dist` byte-for-byte or the job fails
+([server/ops-ui](../server/ops-ui.md) Build and embedding).
 
 ## Decisions
 

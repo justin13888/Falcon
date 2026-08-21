@@ -1,6 +1,6 @@
 # Web frontend
 
-**Owns:** `falcon-server/src/ui.rs`, `falcon-server/ui/**` (the Vite + Svelte + TypeScript source tree: `package.json`, `pnpm-lock.yaml`, `vite.config.ts`, `svelte.config.js`, `tsconfig.json`, `index.html`, `src/**`, `static/**`), `falcon-server/ui/vendor/hls.min.js`, `falcon-server/ui/dist/**` (build output, embedded)
+**Owns:** `falcon-server/src/ui.rs`, `falcon-server/ui/**` (the Vite + Svelte + TypeScript source tree: `package.json`, `package-lock.json`, `vite.config.ts`, `svelte.config.js`, `tsconfig.json`, `index.html`, `src/**`), `falcon-server/ui/vendor/hls.min.js`, `falcon-server/ui/dist/**` (build output, **committed** and embedded)
 **Related:** [../architecture.md](../architecture.md) (D8 — client-surface scope), [../api/http.md](../api/http.md) (route gating D3, auth flow), [../api/auth.md](../api/auth.md) (resource-server model, browser PKCE), [../api/graphql.md](../api/graphql.md) (`playbackTimeline`, camera/face/PTZ mutations, D8 on zones), [../stream/hls.md](../stream/hls.md) (live and VOD playlists), [wiring.md](wiring.md) (mount), [../configuration.md](../configuration.md) (`server.enable_ui`)
 
 ## Purpose
@@ -43,24 +43,54 @@ The router is merged by the composition root only when `server.enable_ui`
 (default `true`); disabled means the routes are not mounted at all — 404,
 not 403 ([../api/http.md](../api/http.md) D3).
 
+**Static frontend configuration** rides the shell: `index.html` carries a
+`<meta name="falcon-config" content="__FALCON_UI_CONFIG__">` placeholder
+that `ui_router()` substitutes once at construction with HTML-escaped JSON —
+`authEnabled` (= `auth.enabled`), `issuer`, `audience`, and `clientId`
+(= `auth.browser_client_id`). That is everything the browser PKCE flow
+needs and none of it is secret. An unsubstituted placeholder (the `vite dev`
+server) makes the app assume dev-noauth rather than crash.
+
+**Content-Security-Policy.** Every shell response carries a CSP header
+built by `content_security_policy()` (`falcon-server/src/ui.rs`): self-only
+baseline — no CDN, no external host, no `unsafe-inline`, matching the
+vendored-asset discipline — plus exactly three load-bearing additions:
+`worker-src`/`media-src blob:` (hls.js spawns its demuxer worker from a
+blob URL and attaches MediaSource as a blob: media URL), `connect-src ws:
+wss:` (the same-origin GraphQL WebSocket; older UAs do not cover ws under
+`'self'`), and — only when auth is enabled with an issuer configured — the
+issuer's origin in `connect-src` (discovery + token exchange run from the
+browser) and `frame-src` (the `prompt=none` silent-renew iframe). Svelte's
+compiled styles land in the hashed `.css` asset, so nothing needs inline
+style allowances; Svelte's default text escaping (and a no-`{@html}` rule
+in this tree) is the XSS posture the CSP backstops — the pre-Svelte page
+interpolated `stateDetail` into `innerHTML`, which this port removed.
+
 ### Build and embedding
 
 | Layer | Choice |
 |---|---|
-| Bundler | **Vite** |
+| Bundler | **Vite** (`base: '/ui/'`, `publicDir: 'vendor'`) |
 | Framework | **Svelte** |
 | Language | **TypeScript** (`strict`) |
-| Package manager | pnpm, lockfile committed |
-| Output | static ES modules + CSS in `falcon-server/ui/dist`, embedded via `include_dir!` |
+| Package manager | npm (Node 22), exact-pinned versions, `package-lock.json` committed |
+| Output | static ES modules + CSS in `falcon-server/ui/dist`, **committed**, embedded via `include_dir!` (+ `include_str!` for the shell, so a missing `dist/index.html` is a compile error) |
 
-The build runs at **container-image build time**, in a node stage of the
-multi-stage `Dockerfile` whose `dist` output is copied into the Rust build
-stage before `cargo build`. The published artifact is still one binary with
-no external services: embedding, not serving from disk, is what preserves
-that property ([../philosophy.md](../philosophy.md) T2). A `cargo build`
-against a pre-existing `dist/` needs no node toolchain; `dist/` is a
-build-output directory, and a checked-in placeholder keeps `include_dir!`
-compiling for contributors who only touch Rust.
+Build commands, from `falcon-server/ui/`: `npm ci` (locked install),
+`npm run check` (svelte-check, warnings fail), `npm test` (vitest unit
+tests for the PKCE helpers), `npm run build` (production `dist/`).
+
+The production `dist/` is **committed to the repository**, so `cargo build`
+— locally, in CI, and in the Dockerfile — needs no node toolchain at all;
+the Dockerfile deliberately has **no node stage**. The published artifact is
+still one binary with no external services: embedding, not serving from
+disk, is what preserves that property
+([../philosophy.md](../philosophy.md) T2). The hazard of committed build
+output — dist silently drifting from source — is closed by CI: the `ui` job
+(`.github/workflows/ci.yml`) reinstalls from the lockfile, rebuilds, and
+fails on any diff under `dist/` (including untracked additions, via
+`git add -N`). That drift guard is the enforcement mechanism for this
+design; touching `src/**` without recommitting `dist/` cannot merge.
 
 **Svelte is chosen on output size.** Falcon runs on modest hardware and
 serves its own frontend over the operator's LAN — often the same box that
@@ -80,8 +110,10 @@ minified build from
 `https://cdn.jsdelivr.net/npm/hls.js@1.6.16/dist/hls.min.js` (Apache-2.0),
 SHA-256
 `442f599c34f103c3355b375a23bdff560592d7117d09a8c847242ea3de2d40e0`.
-It is vendored into the repo and bundled by Vite from the local path — it
-is never fetched from a registry at build time and never from a CDN at
+It is vendored into the repo and copied **byte-identical** into `dist/` by
+the build (Vite `publicDir`), loaded as a classic script exposing
+`window.Hls` — so the shipped file still hashes to the pin above. It is
+never fetched from a registry at build time and never from a CDN at
 runtime, because surveillance servers are routinely LAN-only or air-gapped.
 Upgrading it means replacing the file and updating this pin in the same PR.
 **Every** vendored third-party asset added later carries the same
@@ -210,8 +242,19 @@ the SPA fallback exists to hold.
 The frontend needs three pieces of static configuration to start the flow —
 `auth.issuer`, `auth.audience`, and the public browser client id
 (`auth.browser_client_id`, default `"falcon-web"`) — served as part of the
-app shell. It does not ask Falcon for issuer metadata; it fetches
+app shell via the `falcon-config` meta tag (Serving, above). It does not
+ask Falcon for issuer metadata; it fetches
 `{auth.issuer}/.well-known/openid-configuration` itself.
+
+Silent renewal runs the `prompt=none` authorization request in a hidden
+iframe whose callback load posts `code`/`state` back to the opener via
+same-origin `postMessage`; the renewal's verifier and state never leave
+JavaScript memory. Interactive login is the only path that stages
+`code_verifier`/`state`/`nonce` in `sessionStorage`, for the redirect
+round-trip only, removed on completion ([../api/auth.md](../api/auth.md)).
+The bearer sent to Falcon is the access token when the issuer mints JWT
+access tokens (dex does), else the ID token — whichever JWT carries the
+configured audience.
 
 Under `dev-noauth` (`auth.enabled = false`) the login flow is skipped
 entirely and every request goes out unauthenticated. `/health/ready` and
@@ -235,8 +278,8 @@ entirely and every request goes out unauthenticated. `/health/ready` and
   so a workspace member would wrap a build output in a crate for no
   isolation benefit. The Rust side has no logic worth testing apart from
   the server that mounts it.
-- **D4 — Vite + Svelte + TypeScript, built at image-build time and
-  embedded.** A real operator UI — timeline scrubbing, polygon editing,
+- **D4 — Vite + Svelte + TypeScript, with the production `dist/` committed
+  and embedded.** A real operator UI — timeline scrubbing, polygon editing,
   live subscriptions, admin forms — is beyond what hand-written DOM code
   maintains well, so the framework-free constraint is retired
   deliberately, not drifted past. Svelte is selected on **shipped bytes**:
@@ -244,9 +287,16 @@ entirely and every request goes out unauthenticated. `/health/ready` and
   serving the bundle is the same modest box decoding the streams. The
   build is embedded rather than served from a volume so the single-binary,
   zero-external-services property survives ([../philosophy.md](../philosophy.md)
-  T2). Rejected: React/Vue (heavier baseline for no needed capability);
-  SSR frameworks (a node process in the deployment); serving `dist/` from
-  disk (a second artifact to ship and version-match).
+  T2), and the built `dist/` is **committed** so `cargo build` — and the
+  Dockerfile, which gains no node stage — never needs a node toolchain;
+  the CI drift guard (Build and embedding, above) is what keeps a
+  committed build output honest. Rejected: React/Vue (heavier baseline for
+  no needed capability); SSR frameworks (a node process in the
+  deployment); serving `dist/` from disk (a second artifact to ship and
+  version-match); a node stage in the Dockerfile rebuilding `dist/` per
+  image (couples every Rust-only build to a node toolchain and makes the
+  shipped bundle unreviewable — the committed output is exactly what CI
+  verified).
 - **D5 — Browser PKCE, with the callback served by the SPA fallback.** The
   frontend is a public OAuth client; Falcon gains no OAuth machinery — no
   callback handler, no token endpoint, no session store, no user table.
@@ -282,20 +332,13 @@ entirely and every request goes out unauthenticated. `/health/ready` and
 - **A3** — Target browsers are current evergreen desktop and mobile
   browsers with MSE (or native HLS on Safari/iOS). No IE, no polyfill
   budget; the build targets baseline-modern ES.
-- **A4** — The container image build has a node toolchain available; the
-  Rust build alone does not, and consumes a pre-built `dist/`.
+- **A4** — A node toolchain (Node 22 + npm) is needed only to *regenerate*
+  `dist/` after frontend changes; every `cargo build` — developer, CI, and
+  Dockerfile alike — consumes the committed `dist/` and needs no node at
+  all.
 
 ## Current deviations
 
-- **V1 — There is no build pipeline, no Svelte, and no bundler.** The
-  shipped UI is four hand-written, compiled-in assets (`index.html`,
-  `app.js`, `style.css`, `hls.min.js`) served by `ui_router()` via
-  `include_str!`/`include_bytes!` at fixed routes. There is no
-  `package.json`, no Vite config, no `dist/`, no `include_dir!`, and no
-  node stage in the Dockerfile.
-- **V2 — There is no SPA fallback.** `ui_router()` matches four exact
-  paths; any other `/ui/*` request is a 404. Client-side routing and the
-  `/ui/auth/callback` route both depend on this.
 - **V3 — No playback timeline.** The page has no historical view, no scrub
   bar, no seek, and no range export. Blocked on `playbackTimeline`
   ([../api/graphql.md](../api/graphql.md)) and the `vod.m3u8` route
@@ -312,12 +355,6 @@ entirely and every request goes out unauthenticated. `/health/ready` and
   Profile S client they will drive now exists
   ([../stream/onvif.md](../stream/onvif.md),
   [../architecture.md](../architecture.md) D7).
-- **V8 — No PKCE login; the browser path is paste-the-token.** The
-  operator pastes a bearer token obtained out-of-band into a header field,
-  held in `sessionStorage`. Discharging this needs the auth store, the
-  `/ui/auth/callback` static route (V2), silent renewal, and
-  `auth.browser_client_id` in config
-  ([../api/auth.md](../api/auth.md) V3).
 - **V9 — No audio event feed.** The detection feed is object-detection
   only; `audioEvents` has no query, subscription, or UI presence
   ([../cv/audio.md](../cv/audio.md)).

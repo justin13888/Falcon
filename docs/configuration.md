@@ -361,9 +361,6 @@ parameters the cadence is one keyframe per target segment duration
     `trigger_classes`, `trigger_cooldown`. No `AudioConfig` struct exists,
     no RTSP audio stream is SETUP, and no classifier consumes any of them
     ([cv/audio](cv/audio.md), [stream/ingest](stream/ingest.md) V5).
-  - `auth.browser_client_id` — no browser PKCE login flow and no static
-    frontend config endpoint serves it ([server/ops-ui](server/ops-ui.md),
-    [api/auth](api/auth.md)).
   - `cameras.<label>.motion_sensitivity`, `motion_luma_threshold`,
     `motion_cooldown_seconds`, and `zones` (with `zones[].name`,
     `zones[].polygon`, `zones[].sensitivity`) — `CameraConfig` carries
