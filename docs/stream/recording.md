@@ -68,7 +68,14 @@ were wrapped in an init that described the old ones. The recorder now
 **rolls over to a fresh recording** at the changed keyframe, keeping the
 one-init-per-recording model (migration 0004) true:
 
-1. drain + emit the buffered segment into the current recording;
+1. drain + emit the buffered segment into the current recording
+   (`SegmentBuffer::drain_before`): the video drains wholesale (it all
+   precedes the changed keyframe in stream order), and buffered **audio is
+   partitioned at the rollover keyframe's PTS** exactly like a normal cut
+   — frames with `pts <` the boundary ride out with the old recording's
+   final segment, frames at/past it stay buffered for the new recording's
+   first segment ("Audio track": an audio frame belongs to the segment
+   containing its `pts`);
 2. `RecordingRepo::end(rid, now, Completed)`;
 3. adopt the in-band SPS/PPS into `params`, clearing `width`/`height` so
    the muxer re-derives them from the new SPS (`track_dimensions`);
@@ -77,6 +84,14 @@ one-init-per-recording model (migration 0004) true:
    restart `sequence` at 0;
 5. count `falcon_recorder_param_rollovers_total{camera}` and `info!` both
    recording ids.
+
+A failure between steps 2 and 4 (the successor's `start` or init upload)
+propagates to `run`'s finalization like any other error, with one
+carve-out: the old recording was already honestly ended `Completed` in
+step 2, and the finalization **must not re-end it `Failed`** — the
+recorder tracks the ended-without-successor window and skips the final
+`end` inside it. A failure after step 4's `start` finalizes the NEW
+(active) recording `Failed`, as usual.
 
 The RTSP session is never touched — only the recording rolls. HLS follows
 automatically via its recording-switch handling ([hls.md](hls.md)): the
