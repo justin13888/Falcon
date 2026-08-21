@@ -16,14 +16,15 @@ This is the durable half of dataflow 1 in
 
 ### Recorder lifecycle
 
-`Recorder::run(params, frames, cancel)` (`falcon-stream/src/recorder.rs:99-177`)
+`Recorder::run(params, frames, cancel)` (`falcon-stream/src/recorder.rs:103-160`,
+frame loop in `record_frames`, `recorder.rs:166-244`)
 executes one *recording* — one supervisor connection attempt maps to one
 recording row:
 
 1. `RecordingRepo::start(camera_id, now)` creates the row and yields the
-   `RecordingId` (`recorder.rs:107-113`).
+   `RecordingId` (`recorder.rs:112-117`).
 2. `muxer.init_segment(&params)` is built and, if non-empty, uploaded to
-   `{key_prefix}/recording-{rid}/init.m4s` (`recorder.rs:115-118, 179-195`).
+   `{key_prefix}/recording-{rid}/init.m4s` (`recorder.rs:177-181, 294-313`).
 3. **Frame loop** — a `tokio::select!` with `biased;` polling
    cancellation *first* so shutdown wins over a busy stream
    (`recorder.rs`). Per frame:
@@ -40,15 +41,19 @@ recording row:
      configuration (resolution/profile switch) triggers
      `rollover_recording` — see below;
    - the motion gate is consulted; `Skip` drops the frame and increments
-     `falcon_recorder_frames_skipped_total` (`recorder.rs:141-144`);
+     `falcon_recorder_frames_skipped_total` (`recorder.rs:221-224`);
    - recorded frames increment `falcon_recorder_frames_recorded_total` and are
      pushed into the `SegmentBuffer`; a returned cut is emitted with the
-     next sequence number (`recorder.rs:146-151`).
-   Stream end breaks `Ok`; a stream error breaks `Err`.
+     next sequence number (`recorder.rs:226-231`).
+   Stream end returns `Ok`; a stream error returns `Err`.
 4. **Final flush** — whatever the buffer holds is emitted as a last
-   segment; flush failure only warns (`recorder.rs:158-167`).
+   segment; flush failure only warns (`recorder.rs:141-150`).
 5. `RecordingRepo::end(rid, now, status)` with `Completed` on clean
-   exit/cancellation, `Failed` on stream error (`recorder.rs:169-175`).
+   exit/cancellation, `Failed` on any error (`recorder.rs:152-157`).
+   Steps 2–3 funnel through `record_frames`, so **every** exit path —
+   including motion-gate (D5), muxer, storage, DB, and rollover failures —
+   reaches steps 4–5; a recording row can never be leaked `active`
+   (an active row is invisible to retention's `list_oldest_ended`).
 
 ### Parameter rollover (`rollover_recording`)
 
@@ -80,63 +85,63 @@ with a correct init segment.
 
 ### Cut policy (pinned)
 
-`SegmentBuffer::push` (`recorder.rs:302-364`) decides cuts. **Elapsed time
+`SegmentBuffer::push` (`recorder.rs:421-483`) decides cuts. **Elapsed time
 is PTS delta, not wall clock**: `elapsed = frame.pts − first_pts`
-(`recorder.rs:310-314`; D2).
+(`recorder.rs:428-433`; D2).
 
 - **Keyframe cut:** once `elapsed >= target_segment_duration` *and* the
   incoming frame is a keyframe, cut **before** that keyframe: the buffered
   frames become the segment, and the buffer is re-seeded with the keyframe
-  so the next segment starts on it (`recorder.rs:316-338`).
+  so the next segment starts on it (`recorder.rs:435-457`).
 - **Hard cut:** if `elapsed >= max_segment_duration`, cut anyway (segment
   will not start on a keyframe) and log a `warn!`
-  (`recorder.rs:340-360`). Safety net against streams that stop producing
+  (`recorder.rs:459-479`). Safety net against streams that stop producing
   keyframes.
 
-`RecorderConfig` (`recorder.rs:27-49`):
+`RecorderConfig` (`recorder.rs:27-54`):
 
 | Field | Default (`defaults_for_camera`) |
 |---|---|
-| `target_segment_duration` | 2 s (`recorder.rs:45`) — wiring overrides with `cameras.*.segment_duration_seconds` (`falcon-server/src/wiring.rs:128-132`) |
-| `max_segment_duration` | 8 s (`recorder.rs:46`) |
-| `key_prefix` | `cameras/{camera_id}/segments` (`recorder.rs:47`) |
+| `target_segment_duration` | 2 s (`recorder.rs:49`) — wiring overrides with `cameras.*.segment_duration_seconds` (`falcon-server/src/wiring.rs:543-549`) |
+| `max_segment_duration` | 8 s (`recorder.rs:50`) |
+| `key_prefix` | `cameras/{camera_id}/segments` (`recorder.rs:51`) |
 
 ### Segment emission ordering (pinned)
 
-`emit_segment` (`recorder.rs:197-264`) performs, strictly in order:
+`emit_segment` (`recorder.rs:316-383`) performs, strictly in order:
 
 1. `muxer.build_segment(params, frames, duration)`;
 2. `storage.put` at `{key_prefix}/recording-{rid}/seg-{seq:08}.m4s`
-   (`recorder.rs:210-220`) — the key scheme is owned by
+   (`recorder.rs:329-343`) — the key scheme is owned by
    [../storage/interface.md](../storage/interface.md); recording
    `falcon_recorder_segment_upload_seconds` (histogram, label `muxer`);
 3. `SegmentRepo::insert` of the `Segment` row (sequence, `started_at`,
    `duration_seconds`, `size_bytes`, `storage_key`, `content_type`,
-   `is_keyframe_aligned`) (`recorder.rs:226-238`);
-4. publish `EventPayload::SegmentWritten` on the bus (`recorder.rs:240-251`)
+   `is_keyframe_aligned`) (`recorder.rs:345-357`);
+4. publish `EventPayload::SegmentWritten` on the bus (`recorder.rs:359-371`)
    and increment `falcon_recorder_segments_total` (label `camera`).
 
 **Bytes → row → event** is a decision (D1), not an accident.
 
 Metrics catalog entries: `falcon_recorder_frames_skipped_total`,
-`falcon_recorder_frames_recorded_total` (`recorder.rs:142, 146`),
-`falcon_recorder_segment_upload_seconds` (`recorder.rs:222-224`),
-`falcon_recorder_segments_total` (`recorder.rs:253-255`) — see
+`falcon_recorder_frames_recorded_total` (`recorder.rs:222, 226`),
+`falcon_recorder_segment_upload_seconds` (`recorder.rs:341-343`),
+`falcon_recorder_segments_total` (`recorder.rs:372-374`) — see
 [../core/observability.md](../core/observability.md).
 
 ### Motion gating
 
-`MotionGate` (`falcon-stream/src/motion.rs:23-29`): `decide(&MediaFrame) ->
+`MotionGate` (`falcon-stream/src/motion.rs:25-30`): `decide(&MediaFrame) ->
 MotionDecision::{Record, Skip}` plus a stable `name()`. The trait shape is
 unchanged. Implementations:
 
-- `AlwaysRecord` (`motion.rs:32-43`) — the neutral gate, `name =
+- `AlwaysRecord` (`motion.rs:33-46`) — the neutral gate, `name =
   "always_record"`. Selected by `cameras.<label>.motion_gating = false`.
   Continuous recording is a legitimate production configuration, not a
   degraded mode.
 - `LumaDeltaGate` — **the production gate**, `name = "luma_delta"`.
   Selected by `cameras.<label>.motion_gating = true`. Pinned below.
-- `PayloadDeltaGate::new(delta_bytes)` (`motion.rs:54-84`) — records a
+- `PayloadDeltaGate::new(delta_bytes)` (`motion.rs:55-89`) — records a
   frame iff `|len − prev_len| >= delta_bytes`; `name = "payload_delta"`.
   **Retired to a dev/test stand-in.** It approximates "something changed"
   only because keyframes and inter-frames differ in size, which is a
@@ -276,7 +281,7 @@ camera's zone masks and thresholds, `false` → `AlwaysRecord`.
 
 ### fMP4 muxing — `SegmentMuxer` and `Mp4SegmentMuxer`
 
-The trait (`falcon-stream/src/muxer.rs:23-46`): `init_segment(&params)`,
+The trait (`falcon-stream/src/muxer.rs:30-51`): `init_segment(&params)`,
 `build_segment(&params, &frames, duration)`, `content_type()`, `name()`.
 The recorder uses one muxer's `content_type()` for both init and media
 uploads.
@@ -392,7 +397,7 @@ type (`application/octet-stream`) and is never wired into production.
   bytes, never a dangling row (see [retention.md](retention.md) and
   [../db/schema.md](../db/schema.md) for tolerance of the converse).
 - **D2 — Segment timing from PTS, not wall clock.** `elapsed` is
-  `frame.pts − first_pts` (`recorder.rs:310-314`), so segment durations
+  `frame.pts − first_pts` (`recorder.rs:428-433`), so segment durations
   reflect media time and stay correct under ingest jitter, test clocks,
   and faster-than-realtime synthetic streams. Rejected: `received_at`
   deltas (jitter-coupled, breaks deterministic tests).
@@ -407,7 +412,7 @@ type (`application/octet-stream`) and is never wired into production.
   `#EXT-X-INDEPENDENT-SEGMENTS` in [hls.md](hls.md) honest and lets
   players start decoding at any segment boundary.
 - **D5 — Motion gate failures are recording failures.** `decide` returns
-  `Result`, and an error propagates out of the frame loop (`recorder.rs:141`)
+  `Result`, and an error propagates out of the frame loop (`recorder.rs:221`)
   ending the recording as `Failed`; the supervisor restarts. A gate must
   not silently fail open or closed.
 - **D7 — Parameter change rolls the recording, not the muxer state.** The
@@ -489,10 +494,10 @@ type (`application/octet-stream`) and is never wired into production.
   init segments.
 - **A3** — Segment batches are small enough (~2 s of video) to buffer
   wholly in memory before muxing (`SegmentBuffer` pre-allocates 120
-  frames, `recorder.rs:295`).
+  frames, `recorder.rs:414`).
 - **A4** — **Audio is in scope for the recorder.** (This assumption
   previously stated the opposite — that non-video frames are dropped —
-  and is reversed here; the drop at `recorder.rs:140` is now a deviation,
+  and is reversed here; the drop at `recorder.rs:200` is now a deviation,
   V7, not a design property.) A camera's audio is recorded alongside its
   video as a second fMP4 track, passthrough only, and audio frames arrive
   on the same `FrameStream` as video ([ingest.md](ingest.md) A6). The
@@ -532,7 +537,7 @@ type (`application/octet-stream`) and is never wired into production.
   no per-zone thresholds are implemented, and the whole frame is
   unconditionally the evaluated region.
 - **V7** — The audio track is not muxed. The frame loop drops every
-  non-video frame (`recorder.rs:140`) and `Mp4SegmentMuxer` emits exactly
+  non-video frame (`recorder.rs:200`) and `Mp4SegmentMuxer` emits exactly
   one `trak`; there is no audio buffer, no second `traf`, and no
   `mp4a`/`Opus`/`ulaw` sample entry. No audio frame is produced by any
   ingest today either ([ingest.md](ingest.md) V5).

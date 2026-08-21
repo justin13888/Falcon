@@ -15,20 +15,20 @@ the segments table — it holds no coupling to the recorder.
 
 ### Routes
 
-`HlsRegistry::router()` mounts (`falcon-stream/src/hls.rs:299-309`):
+`HlsRegistry::router()` mounts (`falcon-stream/src/hls.rs:466-476`):
 
 | Route | Handler returns | Content-Type | Cache-Control |
 |---|---|---|---|
-| `GET /streams/{camera_id}/master.m3u8` | master playlist | `application/vnd.apple.mpegurl` | `no-cache` (`hls.rs:322-326`) |
-| `GET /streams/{camera_id}/playlist.m3u8` | live media playlist | `application/vnd.apple.mpegurl` | `no-cache` (`hls.rs:340-344`) |
+| `GET /streams/{camera_id}/master.m3u8` | master playlist | `application/vnd.apple.mpegurl` | `no-cache` (`hls.rs:490-491`) |
+| `GET /streams/{camera_id}/playlist.m3u8` | live media playlist | `application/vnd.apple.mpegurl` | `no-cache` (`hls.rs:508-509`) |
 | `GET /streams/{camera_id}/vod.m3u8?start=<RFC3339>&end=<RFC3339>` | time-range VOD playlist | `application/vnd.apple.mpegurl` | `max-age=60` |
-| `GET /streams/{camera_id}/init.m4s[?rec=<recording_id>]` | init segment bytes | `video/mp4` | `max-age=86400` (`hls.rs:357-361`) |
-| `GET /streams/{camera_id}/segments/{filename}?rec=<recording_id>` | segment bytes | `video/iso.segment` | `max-age=3600` (`hls.rs:386-390`) |
+| `GET /streams/{camera_id}/init.m4s[?rec=<recording_id>]` | init segment bytes | `video/mp4` | `max-age=86400` (`hls.rs:546-547`) |
+| `GET /streams/{camera_id}/segments/{filename}?rec=<recording_id>` | segment bytes | `video/iso.segment` | `max-age=3600` (`hls.rs:592-593`) |
 
 axum 0.8 disallows a literal suffix after a path parameter, so the
 segment route captures `{filename}` and the handler parses the
 `<sequence>.m4s` shape itself, 404ing anything else
-(`hls.rs:296-298, 378-382`). The `rec` query parameter is **required**
+(`hls.rs:462-465, 576-580`). The `rec` query parameter is **required**
 on the segment route: sequences restart at 0 per recording, so a bare
 sequence does not name a segment (D8) — a request without `rec`, with an
 unparseable `rec`, or naming a `(recording, sequence)` pair that does not
@@ -36,12 +36,12 @@ resolve is a 404. Unknown camera → 404; storage/DB failure → 500.
 
 ### `HlsAssembler` and the window
 
-One assembler per camera (`hls.rs:37-45`), holding `camera_id`,
+One assembler per camera (`hls.rs:49-58`), holding `camera_id`,
 `target_duration_seconds`, `window_size`, the `Storage`, the
 `SegmentRepo`, and an `ArcSwap<WindowState>` (lock-free snapshot swap).
 Wiring constructs it with `target_duration_seconds =
 ceil(cameras.*.segment_duration_seconds)` and **window size 12**
-(`falcon-server/src/wiring.rs:91-97`).
+(`falcon-server/src/wiring.rs:501-508`).
 
 Each `WindowEntry` carries its own `recording_id`, `sequence`,
 `duration_seconds`, and `storage_key`. Because segment sequences **restart
@@ -54,13 +54,13 @@ recordings after a switch). `WindowState` also carries a
 of entries evicted from the front of the window since the window state was
 created. Both only ever increase within a process (D8).
 
-- **Bootstrap** (`hls.rs:100-125`): `SegmentRepo::list_recent_for_camera`
+- **Bootstrap** (`hls.rs:135-172`): `SegmentRepo::list_recent_for_camera`
   fills the window, preserving each segment's `recording_id`; entries are
   sorted `(recording_id, sequence)`; the newest segment's `recording_id`
   becomes "current" and both `discontinuity_sequence` and
   `media_sequence_base` start at 0 (any recording boundaries in the window
   have not yet slid out, and nothing has been evicted yet). Idempotent.
-- **`ingest_event`** (`hls.rs:128-149`): ignores other cameras; appends the
+- **`ingest_event`** (`hls.rs:175-219`): ignores other cameras; appends the
   entry (carrying the event's `recording_id`), sorts by
   `(recording_id, sequence)`, then truncates from the front to
   `window_size`; the event's `recording_id` becomes current. Every entry
@@ -68,7 +68,7 @@ created. Both only ever increase within a process (D8).
   recording-switch boundary that slides out of the front (a dropped entry
   whose `recording_id` differs from the entry that follows it) increments
   `discontinuity_sequence`. Fed by a per-camera task subscribed to the event
-  bus (`falcon-server/src/wiring.rs:103-113`).
+  bus (`falcon-server/src/wiring.rs:513-532`).
 
 ### Playlists (pinned formats)
 
@@ -300,11 +300,11 @@ which owns exposing segment time ranges and gaps to the frontend and is
 
 ### Segment fetch and the DB fallback
 
-`segment_bytes(recording_id, sequence)` (`hls.rs:191-216`) resolves the
+`segment_bytes(recording_id, sequence)` (`hls.rs:314-343`) resolves the
 exact `(recording_id, sequence)` pair to a storage key — first from the
 live window, then, on a miss, by scanning
 `list_recent_for_camera(camera_id, 1024)` for that same pair — **the
-fallback is capped at the most recent 1024 segments** (`hls.rs:218-227`),
+fallback is capped at the most recent 1024 segments** (`hls.rs:345-358`),
 so a viewer paused further behind than that (~34 min at 2 s segments) gets
 404, not a DB-wide scan (D3). No match on the pair → 404; there is no
 bare-sequence resolution (D8). `StorageError::NotFound` maps to 404.
