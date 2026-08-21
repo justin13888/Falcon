@@ -1,0 +1,365 @@
+#![allow(clippy::unwrap_used)]
+
+use std::time::Duration;
+
+use bytes::Bytes;
+use chrono::Utc;
+use image::{DynamicImage, GrayImage};
+
+use super::*;
+use crate::frame::{FrameKind, VideoCodec};
+
+fn frame(size: usize) -> MediaFrame {
+    MediaFrame {
+        payload: Bytes::from(vec![0u8; size]),
+        kind: FrameKind::Video(VideoCodec::H264),
+        pts: Duration::ZERO,
+        dts: Duration::ZERO,
+        is_keyframe: false,
+        received_at: Utc::now(),
+    }
+}
+
+#[tokio::test]
+async fn always_record_returns_record() {
+    let g = AlwaysRecord;
+    assert_eq!(g.decide(&frame(10)).await.unwrap(), MotionDecision::Record);
+}
+
+#[tokio::test]
+async fn payload_delta_skips_steady_state() {
+    let g = PayloadDeltaGate::new(50);
+    // first frame seeds; second is the same size -> skip
+    assert_eq!(g.decide(&frame(100)).await.unwrap(), MotionDecision::Record); // first vs 0 -> 100 delta
+    assert_eq!(g.decide(&frame(100)).await.unwrap(), MotionDecision::Skip);
+    assert_eq!(g.decide(&frame(200)).await.unwrap(), MotionDecision::Record); // 100 delta
+}
+
+// ---------------------------------------------------------------------------
+// LumaDeltaGate ([stream/recording] `LumaDeltaGate` design; S64 Verify line)
+// ---------------------------------------------------------------------------
+
+/// A keyframe at `pts` seconds (payload content is irrelevant to the gate).
+fn keyframe_at(pts_secs: f64) -> MediaFrame {
+    MediaFrame {
+        payload: Bytes::from_static(b"kf"),
+        kind: FrameKind::Video(VideoCodec::H264),
+        pts: Duration::from_secs_f64(pts_secs),
+        dts: Duration::from_secs_f64(pts_secs),
+        is_keyframe: true,
+        received_at: Utc::now(),
+    }
+}
+
+fn inter_frame_at(pts_secs: f64) -> MediaFrame {
+    MediaFrame {
+        is_keyframe: false,
+        ..keyframe_at(pts_secs)
+    }
+}
+
+/// A flat 320x180 (exact analysis resolution, 16:9) luma image.
+fn flat(luma: u8) -> DynamicImage {
+    DynamicImage::ImageLuma8(GrayImage::from_pixel(320, 180, image::Luma([luma])))
+}
+
+/// A flat image with a `w` x `h` block of `block_luma` at (40, 40): localized,
+/// structure-destroying change — a stand-in for a subject entering the frame.
+fn with_block(base_luma: u8, block_luma: u8, w: u32, h: u32) -> DynamicImage {
+    DynamicImage::ImageLuma8(GrayImage::from_fn(320, 180, |x, y| {
+        if (40..40 + w).contains(&x) && (40..40 + h).contains(&y) {
+            image::Luma([block_luma])
+        } else {
+            image::Luma([base_luma])
+        }
+    }))
+}
+
+/// A horizontally textured image (structure survives illumination shifts).
+fn textured(offset: u8) -> DynamicImage {
+    DynamicImage::ImageLuma8(GrayImage::from_fn(320, 180, |x, _y| {
+        image::Luma([((x % 32) * 4) as u8 + offset])
+    }))
+}
+
+fn gate() -> LumaDeltaGate {
+    LumaDeltaGate::new(falcon_core::CameraId::new(), LumaDeltaConfig::default())
+}
+
+/// Feed a keyframe's analysis and decide it, in the observe-then-decide
+/// order the wiring produces when the CV feed keeps up.
+async fn observe_and_decide(
+    g: &LumaDeltaGate,
+    pts_secs: f64,
+    image: &DynamicImage,
+) -> MotionDecision {
+    let f = keyframe_at(pts_secs);
+    g.observe_keyframe(f.pts, image);
+    g.decide(&f).await.unwrap()
+}
+
+/// Documented thresholds: a block covering ~5.5% of the frame with a luma
+/// delta of 100 fires the 2% sensitivity, survives SSIM refinement, and arms
+/// the gate; the flat baseline before it does not.
+#[tokio::test]
+async fn structural_change_at_documented_thresholds_triggers() {
+    let g = gate();
+    // First keyframe seeds the baseline: no verdict change, still Idle.
+    assert_eq!(
+        observe_and_decide(&g, 0.0, &flat(100)).await,
+        MotionDecision::Skip
+    );
+    // Identical scene: still Idle.
+    assert_eq!(
+        observe_and_decide(&g, 2.0, &flat(100)).await,
+        MotionDecision::Skip
+    );
+    // 80x40 block = 3 200 px of 57 600 = 5.6% >= 2%, delta 100 >= 12,
+    // flat->flat block windows score SSIM ~0.80 < 0.90: confirmed.
+    assert_eq!(
+        observe_and_decide(&g, 4.0, &with_block(100, 200, 80, 40)).await,
+        MotionDecision::Record
+    );
+}
+
+/// A per-pixel delta below `motion_luma_threshold` (12) is sensor noise and
+/// never counts, however many pixels it covers.
+#[tokio::test]
+async fn sub_threshold_luma_delta_is_ignored() {
+    let g = gate();
+    assert_eq!(
+        observe_and_decide(&g, 0.0, &flat(100)).await,
+        MotionDecision::Skip
+    );
+    assert_eq!(
+        observe_and_decide(&g, 2.0, &flat(108)).await,
+        MotionDecision::Skip
+    );
+}
+
+/// A change covering less than `motion_sensitivity` (2%) of the frame does
+/// not arm the gate from Idle.
+#[tokio::test]
+async fn sub_sensitivity_area_does_not_trigger() {
+    let g = gate();
+    assert_eq!(
+        observe_and_decide(&g, 0.0, &flat(100)).await,
+        MotionDecision::Skip
+    );
+    // 36x24 block = 864 px = 1.5% < 2%.
+    assert_eq!(
+        observe_and_decide(&g, 2.0, &with_block(100, 200, 36, 24)).await,
+        MotionDecision::Skip
+    );
+}
+
+/// A global illumination step (every pixel shifts, structure preserved)
+/// passes the luma-delta candidate test but is rejected by SSIM refinement —
+/// the false positive class the refinement exists for.
+#[tokio::test]
+async fn global_illumination_step_is_rejected_by_ssim() {
+    let g = gate();
+    assert_eq!(
+        observe_and_decide(&g, 0.0, &textured(64)).await,
+        MotionDecision::Skip
+    );
+    // +40 everywhere: 100% of pixels changed (>= 2%), but local structure is
+    // intact, so mean SSIM stays >= 0.90 and the candidate is rejected.
+    assert_eq!(
+        observe_and_decide(&g, 2.0, &textured(104)).await,
+        MotionDecision::Skip
+    );
+}
+
+/// Cooldown: the gate releases only after `motion_cooldown_seconds` (10s) of
+/// media time with no confirmed trigger, and a subject who pauses briefly
+/// does not flap recording off and on (hysteresis).
+#[tokio::test]
+async fn cooldown_releases_after_media_time_and_prevents_flapping() {
+    let g = gate();
+    observe_and_decide(&g, 0.0, &flat(100)).await;
+    // Arm at t=2.
+    assert_eq!(
+        observe_and_decide(&g, 2.0, &with_block(100, 200, 80, 40)).await,
+        MotionDecision::Record
+    );
+    // Static scene again; 4s < 10s cooldown: still recording (no flap).
+    assert_eq!(
+        observe_and_decide(&g, 4.0, &with_block(100, 200, 80, 40)).await,
+        MotionDecision::Record
+    );
+    assert_eq!(
+        observe_and_decide(&g, 6.0, &with_block(100, 200, 80, 40)).await,
+        MotionDecision::Record
+    );
+    // Motion resumes at t=8: cooldown restarts from 8.
+    assert_eq!(
+        observe_and_decide(&g, 8.0, &flat(100)).await,
+        MotionDecision::Record
+    );
+    // t=17.9 is 9.9s after the t=8 trigger: still armed.
+    assert_eq!(
+        observe_and_decide(&g, 17.9, &flat(100)).await,
+        MotionDecision::Record
+    );
+    // t=18.1 is >= 10s after the last confirmed trigger: released.
+    assert_eq!(
+        observe_and_decide(&g, 18.1, &flat(100)).await,
+        MotionDecision::Skip
+    );
+}
+
+/// Wait — the t=8 observe above sees flat(100) against a block baseline,
+/// which *is* a confirmed structural change (the subject leaving). That is
+/// deliberate: motion is symmetric. This test pins the asymmetric hysteresis
+/// instead: while Active the sensitivity halves, so sustained weak motion
+/// (1.5%: below the 2% arming bar, above the 1% holding bar) keeps the gate
+/// armed but can never arm it from Idle.
+#[tokio::test]
+async fn weak_motion_holds_the_gate_but_cannot_arm_it() {
+    let weak_a = with_block(100, 200, 36, 24); // 1.5% of the frame
+    let weak_b = flat(100);
+
+    // From Idle: alternating weak frames never arm.
+    let g = gate();
+    observe_and_decide(&g, 0.0, &weak_b).await;
+    assert_eq!(
+        observe_and_decide(&g, 2.0, &weak_a).await,
+        MotionDecision::Skip
+    );
+    assert_eq!(
+        observe_and_decide(&g, 4.0, &weak_b).await,
+        MotionDecision::Skip
+    );
+
+    // From Active: the same weak alternation keeps refreshing the cooldown
+    // far past the 10s window.
+    let g = gate();
+    observe_and_decide(&g, 0.0, &flat(100)).await;
+    assert_eq!(
+        observe_and_decide(&g, 2.0, &with_block(100, 200, 80, 40)).await,
+        MotionDecision::Record
+    );
+    let mut pts = 4.0;
+    for i in 0..10 {
+        let img = if i % 2 == 0 { &weak_b } else { &weak_a };
+        assert_eq!(
+            observe_and_decide(&g, pts, img).await,
+            MotionDecision::Record,
+            "weak motion at t={pts} must hold the gate open"
+        );
+        pts += 2.0;
+    }
+}
+
+/// The trigger is retroactive to the triggering keyframe: decide() on the
+/// keyframe waits for that keyframe's own analysis, so the IDR that carries
+/// the motion is recorded (skipping it would poison the whole GOP).
+#[tokio::test]
+async fn decide_waits_for_the_keyframes_own_analysis() {
+    let g = std::sync::Arc::new(gate());
+    g.observe_keyframe(Duration::ZERO, &flat(100));
+
+    let g2 = g.clone();
+    let handle = tokio::spawn(async move { g2.decide(&keyframe_at(2.0)).await.unwrap() });
+    // Let decide() start waiting, then land the analysis with the trigger.
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    g.observe_keyframe(Duration::from_secs(2), &with_block(100, 200, 80, 40));
+    assert_eq!(handle.await.unwrap(), MotionDecision::Record);
+}
+
+/// When no analysis arrives (CV feed stalled or the keyframe was dropped
+/// from the ring), decide() holds the last verdict after the bounded wait
+/// instead of stalling recording.
+#[tokio::test]
+async fn decide_times_out_and_holds_last_verdict() {
+    tokio::time::pause();
+    let g = gate();
+    // Arm the gate first so "last verdict" is observable as Record.
+    observe_and_decide(&g, 0.0, &flat(100)).await;
+    observe_and_decide(&g, 2.0, &with_block(100, 200, 80, 40)).await;
+    // No analysis for t=4 ever arrives; auto-advanced time trips the
+    // VERDICT_WAIT_TIMEOUT and the armed verdict holds.
+    let verdict = g.decide(&keyframe_at(4.0)).await.unwrap();
+    assert_eq!(verdict, MotionDecision::Record);
+}
+
+/// Between keyframes the gate holds its last verdict for every inter-frame,
+/// in both states.
+#[tokio::test]
+async fn inter_frames_hold_the_last_verdict() {
+    let g = gate();
+    observe_and_decide(&g, 0.0, &flat(100)).await;
+    assert_eq!(
+        g.decide(&inter_frame_at(0.5)).await.unwrap(),
+        MotionDecision::Skip
+    );
+    observe_and_decide(&g, 2.0, &with_block(100, 200, 80, 40)).await;
+    assert_eq!(
+        g.decide(&inter_frame_at(2.5)).await.unwrap(),
+        MotionDecision::Record
+    );
+}
+
+/// A PTS regression (reconnect / fresh media timeline) re-seeds the baseline
+/// and restarts the cooldown on the new timeline instead of wedging the
+/// state machine against stale timestamps.
+#[tokio::test]
+async fn pts_regression_resets_the_timeline() {
+    let g = gate();
+    observe_and_decide(&g, 0.0, &flat(100)).await;
+    assert_eq!(
+        observe_and_decide(&g, 100.0, &with_block(100, 200, 80, 40)).await,
+        MotionDecision::Record
+    );
+    // Timeline restarts near zero (reconnect). The first keyframe re-seeds
+    // the baseline (no diff across timelines) and the gate stays armed...
+    assert_eq!(
+        observe_and_decide(&g, 0.5, &flat(100)).await,
+        MotionDecision::Record
+    );
+    // ...until cooldown elapses on the NEW timeline (0.5 + 10 = 10.5).
+    assert_eq!(
+        observe_and_decide(&g, 2.5, &flat(100)).await,
+        MotionDecision::Record
+    );
+    assert_eq!(
+        observe_and_decide(&g, 11.0, &flat(100)).await,
+        MotionDecision::Skip
+    );
+}
+
+/// Non-16:9 sources are letterbox-fit: only in-frame pixels count, so a
+/// full-frame change on a square source still reads as 100% of the analysis
+/// area and triggers.
+#[tokio::test]
+async fn non_16_9_source_counts_only_in_frame_pixels() {
+    let g = gate();
+    let square_a = DynamicImage::ImageLuma8(GrayImage::from_pixel(200, 200, image::Luma([100])));
+    let square_b = DynamicImage::ImageLuma8(GrayImage::from_fn(200, 200, |x, y| {
+        // Structural change: checkerboard replaces flat.
+        image::Luma([if (x / 8 + y / 8) % 2 == 0 { 30 } else { 220 }])
+    }));
+    assert_eq!(
+        observe_and_decide(&g, 0.0, &square_a).await,
+        MotionDecision::Skip
+    );
+    assert_eq!(
+        observe_and_decide(&g, 2.0, &square_b).await,
+        MotionDecision::Record
+    );
+}
+
+/// A resolution change (parameter rollover) re-seeds the baseline rather
+/// than diffing buffers of different shapes.
+#[tokio::test]
+async fn resolution_change_reseeds_baseline() {
+    let g = gate();
+    observe_and_decide(&g, 0.0, &flat(100)).await;
+    let small = DynamicImage::ImageLuma8(GrayImage::from_pixel(160, 90, image::Luma([220])));
+    // Different analysis dimensions: no diff, no trigger, fresh baseline.
+    assert_eq!(
+        observe_and_decide(&g, 2.0, &small).await,
+        MotionDecision::Skip
+    );
+}

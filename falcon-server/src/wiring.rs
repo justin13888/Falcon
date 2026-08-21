@@ -28,8 +28,8 @@ use falcon_storage::{
     StorageError, build_key_vault,
 };
 use falcon_stream::{
-    AlwaysRecord, CameraIngest, CameraRetention, HlsRegistry, MotionGate, PayloadDeltaGate,
-    RetentionConfig, RetentionSweeper, RetinaCameraIngest, SyntheticCameraIngest,
+    AlwaysRecord, CameraIngest, CameraRetention, HlsRegistry, LumaDeltaConfig, LumaDeltaGate,
+    MotionGate, RetentionConfig, RetentionSweeper, RetinaCameraIngest, SyntheticCameraIngest,
 };
 use futures::StreamExt as _;
 use tower_http::trace::TraceLayer;
@@ -92,13 +92,6 @@ fn resolve_public_origin(server: &ServerConfig) -> Result<Url, WiringError> {
     })
 }
 
-/// Payload-size delta (bytes) above which [`PayloadDeltaGate`] treats a frame
-/// as motion. Keyframes are markedly larger than inter-frames, so this
-/// threshold separates them in the synthetic / low-motion path. The
-/// SSIM-grade gate is future work behind the same trait
-/// ([stream/recording](../../docs/stream/recording.md) Design).
-const MOTION_GATE_DELTA_BYTES: u32 = 512;
-
 /// Interval between periodic face-matcher index refreshes — the safety net for
 /// out-of-band enrollment DB edits (direct SQL, backup restores) that bypass
 /// the GraphQL mutations (cv/face.md Design, [server/wiring] matrix). The
@@ -127,13 +120,67 @@ const CV_KEYFRAME_QUEUE_CAPACITY: usize = 16;
 /// Select a camera's motion gate from its `cameras.*.motion_gating` flag
 /// ([stream/recording](../../docs/stream/recording.md) Design,
 /// [server/wiring](../../docs/server/wiring.md) matrix): `true` selects the
-/// `PayloadDeltaGate` stand-in, `false` the neutral `AlwaysRecord`. Pure so it
-/// is unit-testable without standing up the whole camera chain.
-pub(crate) fn select_motion_gate(motion_gating: bool) -> Arc<dyn MotionGate> {
-    if motion_gating {
-        Arc::new(PayloadDeltaGate::new(MOTION_GATE_DELTA_BYTES))
+/// production `LumaDeltaGate` built from the camera's `motion_*` thresholds,
+/// `false` the neutral `AlwaysRecord` (continuous recording — a legitimate
+/// production configuration, not a degraded mode). `PayloadDeltaGate` is a
+/// dev/test stand-in and is never selected here. Pure so it is unit-testable
+/// without standing up the whole camera chain.
+///
+/// The second element is the same luma gate as a concrete handle for the
+/// decoded-keyframe feed ([`MotionGateDirectory`]); `None` for
+/// `AlwaysRecord`, which consumes no frames.
+pub(crate) fn select_motion_gate(
+    cfg: &CameraConfig,
+) -> (Arc<dyn MotionGate>, Option<Arc<LumaDeltaGate>>) {
+    if cfg.motion_gating {
+        let gate = Arc::new(LumaDeltaGate::new(
+            cfg.id,
+            LumaDeltaConfig {
+                sensitivity: cfg.motion_sensitivity,
+                luma_threshold: cfg.motion_luma_threshold,
+                cooldown: std::time::Duration::from_secs_f64(cfg.motion_cooldown_seconds),
+            },
+        ));
+        (gate.clone(), Some(gate))
     } else {
-        Arc::new(AlwaysRecord)
+        (Arc::new(AlwaysRecord), None)
+    }
+}
+
+/// Live map from camera to its `LumaDeltaGate`, bridging the CV scheduler's
+/// decoded-keyframe feed (falcon-cv's [`falcon_cv::DecodedKeyframeSink`],
+/// which deliberately knows nothing of `falcon-stream`) to the per-camera
+/// gates the recorders consult ([stream/recording] D8,
+/// [stream/keyframes] "Two consumers"). The camera registry inserts a gate
+/// when it starts a `motion_gating = true` chain and removes it on stop, so
+/// runtime add/rebuild/remove keep the feed correct.
+#[derive(Debug, Default)]
+pub(crate) struct MotionGateDirectory {
+    gates:
+        parking_lot::RwLock<std::collections::HashMap<falcon_core::CameraId, Arc<LumaDeltaGate>>>,
+}
+
+impl MotionGateDirectory {
+    pub(crate) fn insert(&self, camera_id: falcon_core::CameraId, gate: Arc<LumaDeltaGate>) {
+        self.gates.write().insert(camera_id, gate);
+    }
+
+    pub(crate) fn remove(&self, camera_id: falcon_core::CameraId) {
+        self.gates.write().remove(&camera_id);
+    }
+}
+
+impl falcon_cv::DecodedKeyframeSink for MotionGateDirectory {
+    fn keyframe_decoded(
+        &self,
+        camera_id: falcon_core::CameraId,
+        pts: std::time::Duration,
+        image: &image::DynamicImage,
+    ) {
+        let gate = self.gates.read().get(&camera_id).cloned();
+        if let Some(gate) = gate {
+            gate.observe_keyframe(pts, image);
+        }
     }
 }
 
@@ -484,10 +531,15 @@ pub(crate) async fn run_server(
 
     // CV keyframe feed: one bounded channel from the per-camera forwarders
     // into the scheduler, created up front so cameras added at runtime can
-    // join it ([server/wiring] runtime lifecycle). `None` when neither
-    // detection nor face recognition is enabled — no scheduler ever runs.
+    // join it ([server/wiring] runtime lifecycle). `None` when nothing
+    // consumes decoded keyframes — no scheduler ever runs. Motion gating is
+    // a consumer ([stream/keyframes] "Two consumers"): a `motion_gating =
+    // true` camera needs its keyframes decoded even with detection and face
+    // recognition both off, so the scheduler still runs (with the inert stub
+    // detector) as the decode pump feeding the gates.
     let detection_active = object_detector.is_some();
-    let cv_active = detection_active || config.face.enabled;
+    let motion_gating_active = config.cameras.values().any(|c| c.motion_gating);
+    let cv_active = detection_active || config.face.enabled || motion_gating_active;
     let (cv_tx, cv_rx) = if cv_active {
         let (tx, rx) = tokio::sync::mpsc::channel::<SchedulerKeyframe>(CV_KEYFRAME_QUEUE_CAPACITY);
         (Some(tx), Some(rx))
@@ -504,6 +556,12 @@ pub(crate) async fn run_server(
         (None, None)
     };
 
+    // Per-camera motion gates, bridged to the CV scheduler's decoded-keyframe
+    // feed ([stream/recording] D8): the registry populates it per
+    // `motion_gating = true` chain, the scheduler feeds it via
+    // `with_motion_sink` below.
+    let motion_gates = Arc::new(MotionGateDirectory::default());
+
     // The runtime camera registry ([server/wiring] runtime lifecycle): boot
     // populates it below; afterwards it is the single mutation point, driven
     // by the GraphQL camera mutations through `RegistryCameraLifecycle`.
@@ -519,6 +577,7 @@ pub(crate) async fn run_server(
             cv_keyframes: cv_tx,
             detection_active,
             face_active: config.face.enabled,
+            motion_gates: motion_gates.clone(),
             camera_set: camera_set_tx,
         });
 
@@ -701,14 +760,16 @@ pub(crate) async fn run_server(
         None
     };
 
-    // CV scheduler — consumes keyframes from the registry's forwarder channel
-    // and drives object detection and/or the face pipeline. Spawned when
-    // *either* object detection or face recognition is enabled
-    // ([server/wiring] matrix): only with both `detection.enabled = false`
-    // and `face.enabled = false` is no camera teed and the scheduler never
-    // started. When detection is off but faces are on, object detection is an
-    // inert `StubObjectDetector` so the same scheduler still runs the face
-    // stack on teed keyframes.
+    // CV scheduler — consumes keyframes from the registry's forwarder
+    // channel, decodes every one exactly once, feeds the decoded image to
+    // the motion gates unconditionally, and only then lets
+    // `detection.interval` throttle inference (decode-then-throttle,
+    // [stream/keyframes] "Two consumers"). Spawned when object detection,
+    // face recognition, or per-camera motion gating needs decoded keyframes
+    // ([server/wiring] matrix): only with all three off is no camera teed
+    // and the scheduler never started. When detection is off, object
+    // detection is an inert `StubObjectDetector` so the same scheduler still
+    // drives the face stack and/or the motion-gate decode pump.
     let cv_handle = if let Some(mut cv_rx) = cv_rx {
         let detector = object_detector.unwrap_or_else(|| {
             Arc::new(StubObjectDetector::new(vec![])) as Arc<dyn ObjectDetector>
@@ -746,7 +807,10 @@ pub(crate) async fn run_server(
                 event_bus.clone(),
                 clock,
             )
-            .with_deferred_queue(deferred_queue),
+            .with_deferred_queue(deferred_queue)
+            // Decoded keyframes flow to the per-camera luma gates BEFORE the
+            // sampling throttle ([stream/recording] D8).
+            .with_motion_sink(motion_gates.clone()),
         );
         let scheduler_for_task = scheduler.clone();
         // Consume the registry's keyframe channel. The registry holds the
@@ -1350,16 +1414,51 @@ mod tests {
     }
 
     #[test]
-    fn motion_gating_on_selects_payload_delta_gate() {
-        // `cameras.*.motion_gating = true` must select the PayloadDeltaGate
-        // stand-in ([stream/recording] Design, [server/wiring] matrix).
-        assert_eq!(select_motion_gate(true).name(), "payload_delta");
+    fn motion_gating_on_selects_luma_delta_gate() {
+        // `cameras.*.motion_gating = true` selects the production
+        // `LumaDeltaGate` built from the camera's thresholds; the
+        // `PayloadDeltaGate` stand-in is never reachable from config
+        // ([stream/recording] Design, [server/wiring] matrix).
+        let cfg = testkit::synthetic_camera_config(falcon_core::CameraId::new());
+        let cfg = falcon_core::CameraConfig {
+            motion_gating: true,
+            ..cfg
+        };
+        let (gate, luma) = select_motion_gate(&cfg);
+        assert_eq!(gate.name(), "luma_delta");
+        assert!(
+            luma.is_some(),
+            "the concrete luma handle must exist for the decoded-keyframe feed"
+        );
     }
 
     #[test]
     fn motion_gating_off_selects_always_record() {
         // `false` selects the neutral gate, so recording is unconditional.
-        assert_eq!(select_motion_gate(false).name(), "always_record");
+        let cfg = testkit::synthetic_camera_config(falcon_core::CameraId::new());
+        let (gate, luma) = select_motion_gate(&cfg);
+        assert_eq!(gate.name(), "always_record");
+        assert!(luma.is_none(), "AlwaysRecord consumes no decoded keyframes");
+    }
+
+    /// S64: the `MotionGateDirectory` sink routes a decoded keyframe to the
+    /// right camera's gate and ignores cameras with no registered gate.
+    #[test]
+    fn motion_gate_directory_routes_by_camera() {
+        use falcon_cv::DecodedKeyframeSink as _;
+
+        let dir = MotionGateDirectory::default();
+        let gated = falcon_core::CameraId::new();
+        let ungated = falcon_core::CameraId::new();
+        let gate = Arc::new(LumaDeltaGate::new(gated, LumaDeltaConfig::default()));
+        dir.insert(gated, gate);
+        let image = image::DynamicImage::new_luma8(320, 180);
+        // Neither call may panic; the gated camera's gate absorbs the frame,
+        // the ungated camera is a no-op.
+        dir.keyframe_decoded(gated, std::time::Duration::ZERO, &image);
+        dir.keyframe_decoded(ungated, std::time::Duration::ZERO, &image);
+        dir.remove(gated);
+        dir.keyframe_decoded(gated, std::time::Duration::from_secs(2), &image);
     }
 
     #[test]

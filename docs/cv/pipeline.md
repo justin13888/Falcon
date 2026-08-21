@@ -17,69 +17,88 @@ taxonomy shared by all of `falcon-cv`.
 ### Input: `SchedulerKeyframe`
 
 The scheduler is driven by any `Stream<Item = SchedulerKeyframe>`
-(`scheduler.rs:218`). `SchedulerKeyframe` (`scheduler.rs:84`) carries
-`camera_id: CameraId` and `payload: bytes::Bytes` (an Annex-B framed access
-unit). It deliberately **mirrors** the essential fields of
+(`scheduler.rs`). `SchedulerKeyframe` carries
+`camera_id: CameraId`, `payload: bytes::Bytes` (an Annex-B framed access
+unit), and `pts: Duration` (the keyframe's media timestamp, forwarded to
+the motion-gate sink). It deliberately **mirrors** the essential fields of
 `falcon_stream::KeyframeNotice` rather than importing it (see D1); the
 composition root maps one to the other
-(`falcon-server/src/wiring.rs:753`).
+(`falcon-server/src/camera_registry.rs`, the CV keyframe forwarder).
 
 ### Per-keyframe flow
 
 ```
 SchedulerKeyframe
-   │ 1. sampling throttle: per-camera min interval (detection.interval)   ── skip if too soon
    ▼
-KeyframeDecoder::decode  ──▶ DynamicImage (RGB)
-   │ 2. ObjectDetector::detect                                            ── falcon_cv_detect_seconds
+1. KeyframeDecoder::decode  ──▶ DynamicImage (RGB)      ── EVERY keyframe, never throttled
+   │ 2. DecodedKeyframeSink::keyframe_decoded            ── motion-gate feed, unconditional
+   │ 3. sampling throttle: per-camera min interval (detection.interval) ── skips INFERENCE if too soon
+   ▼
+4. ObjectDetector::detect                                ── falcon_cv_detect_seconds
    ▼
 detections
-   │ 3. drop confidence < min_confidence
-   │ 4. per-(camera, label) debounce (monotonic Instant)                  ── skip if within event_debounce
+   │ 5. drop confidence < min_confidence
+   │ 6. per-(camera, label) debounce (monotonic Instant) ── skip if within event_debounce
    ▼
-   5. DetectionRepo::insert(DetectionEventRow)   THEN
-   6. EventBus::publish(DetectionEvent)                                   ── falcon_cv_detection_events_total
+   7. DetectionRepo::insert(DetectionEventRow)   THEN
+   8. EventBus::publish(DetectionEvent)                  ── falcon_cv_detection_events_total
    │
    ▼ (if face_enabled)
-   7. FaceDetector::detect_faces → take(max_faces_per_frame)
+   9. FaceDetector::detect_faces → take(max_faces_per_frame)
       → crop (clamped to image bounds) → FaceEmbedder::embed
       → FaceMatcher::match_face
-      → FaceRepo::record_match THEN publish FaceMatchEvent                ── falcon_cv_face_matches_total
+      → FaceRepo::record_match THEN publish FaceMatchEvent ── falcon_cv_face_matches_total
 ```
 
-All steps below are implemented, including the step-1 sampling throttle.
+**Decode-then-throttle is pinned ordering, not an accident**
+([../stream/keyframes.md](../stream/keyframes.md) "Two consumers"): every
+keyframe is decoded exactly once and handed to the motion-gate sink before
+the sampling throttle runs, so `detection.interval` gates *inference
+only*. The gate must see every keyframe or it silently misses motion on
+short-GOP cameras; inference need not. All steps below are implemented.
 Details:
 
-- **Sampling throttle (step 1).** `SchedulerConfig::sample_interval: Duration`
+- **Decode (step 1).** `KeyframeDecoder::decode(&[u8]) -> DynamicImage`
+  (`decoder.rs`). See "Decoders" below. Runs for **every** keyframe the
+  stream delivers; a decode failure counts toward the per-camera
+  degradation below and skips the remaining steps (the sink never sees a
+  failed decode).
+- **Motion-gate feed (step 2).** The decoded image goes to the installed
+  `DecodedKeyframeSink` (`scheduler.rs`, `with_motion_sink`) — in
+  production the `MotionGateDirectory` bridging to each camera's
+  `LumaDeltaGate` ([../server/wiring.md](../server/wiring.md),
+  [../stream/recording.md](../stream/recording.md) D8). The trait lives in
+  `falcon-cv` and is mirrored rather than importing stream types, exactly
+  like `SchedulerKeyframe` (D1); `SchedulerKeyframe` carries the
+  keyframe's `pts` for the gate's media-time state machine.
+- **Sampling throttle (step 3).** `SchedulerConfig::sample_interval: Duration`
   is populated from the `detection.interval` config key (default 500 ms,
-  `falcon-core/src/config.rs:502`). The scheduler keeps a per-camera
-  `HashMap<CameraId, DateTime<Utc>>` of the last *processed* keyframe's time —
-  taken from the injected `Clock` — and drops any keyframe arriving within
-  `sample_interval` of it, **before** decode and inference, so a skipped
-  keyframe costs nothing (`DetectionScheduler::should_process`). A skipped
+  `falcon-core/src/config.rs`). The scheduler keeps a per-camera
+  `HashMap<CameraId, DateTime<Utc>>` of the last *inferred* keyframe's time —
+  taken from the injected `Clock` — and drops from inference any keyframe
+  arriving within `sample_interval` of it
+  (`DetectionScheduler::should_process`). A skipped
   keyframe never advances the window, so a steady feed is sampled at roughly
   one keyframe per `sample_interval` per camera; `sample_interval = 0` disables
   the throttle. The throttle bounds inference cost per camera; the debounce
-  (step 4) separately bounds event *emission* after inference. The two are
+  (step 6) separately bounds event *emission* after inference. The two are
   independent controls. The throttle reads the injected `Clock` rather than a
   raw `Instant` so it is deterministically testable (see D3).
-- **Decode (step 2).** `KeyframeDecoder::decode(&[u8]) -> DynamicImage`
-  (`decoder.rs`). See "Decoders" below.
-- **Confidence filter (step 3).** Detections below
-  `SchedulerConfig::min_confidence` are dropped (`scheduler.rs:331`).
-- **Debounce (step 4).** A `parking_lot::Mutex<HashMap<(CameraId, String),
+- **Confidence filter (step 5).** Detections below
+  `SchedulerConfig::min_confidence` are dropped (`scheduler.rs`).
+- **Debounce (step 6).** A `parking_lot::Mutex<HashMap<(CameraId, String),
   Instant>>` (`scheduler.rs:100`) records the last emission per (camera, label).
   A detection within `event_debounce` of the previous emission for the same
   key is dropped (`scheduler.rs:334-347`); otherwise the event proceeds and
   the entry is updated once the row is persisted or deferred-enqueued —
   the entry records the last *emission*, so a failed, unqueued insert never
   arms it (`scheduler.rs:357-373`). Monotonic `Instant`, not wall clock.
-- **Persist-then-publish (steps 5–6).** The `DetectionEventRow` is inserted
-  (`scheduler.rs:357`) *before* the `DetectionEvent` is published on the bus
-  (`scheduler.rs:380`) — see D2. `occurred_at` comes from the injected `Clock`
-  (`scheduler.rs:351`); `recording_id`/`segment_id` are `None` (keyframes are
+- **Persist-then-publish (steps 7–8).** The `DetectionEventRow` is inserted
+  *before* the `DetectionEvent` is published on the bus — see D2.
+  `occurred_at` comes from the injected `Clock`;
+  `recording_id`/`segment_id` are `None` (keyframes are
   not currently correlated to segments).
-- **Face pipeline (step 7).** Runs only when `face_enabled` and all three of
+- **Face pipeline (step 9).** Runs only when `face_enabled` and all three of
   detector/embedder/matcher were supplied (`scheduler.rs:404`). At most
   `max_faces_per_frame` faces are processed (`scheduler.rs:411`). The face
   crop clamps the bbox to image bounds and falls back to the whole image if
@@ -214,8 +233,14 @@ Pinned codec coverage, subject to GPU generation:
 A codec the probed device cannot decode is treated the same as a failed probe
 for that camera's stream: the WARN names the codec and the decoder used
 instead. Decode concurrency is bounded by the GPU's NVDEC session limit;
-consumer cards cap decode sessions, so at high camera counts the scheduler's
-sampling throttle (`detection.interval`) is what keeps demand under that cap.
+consumer cards cap decode sessions. Since S64 the sampling throttle no
+longer shields decode (every delivered keyframe is decoded, only inference
+is sampled — the motion gate requires it), so decode demand scales with
+the aggregate keyframe rate: at realistic 0.5–1 Hz GOPs
+([../stream/keyframes.md](../stream/keyframes.md) A2) the ~50-camera
+target stays within session limits, and the safety valve under overload is
+the keyframe rings dropping oldest — loud, per camera — never a stalled
+recorder.
 
 #### `OpenH264Decoder` (production, CPU)
 
@@ -310,7 +335,9 @@ Catalogued in [core/observability.md](../core/observability.md).
   means a subscriber can always re-read what it saw on the bus
   (`scheduler.rs:357-391`; instance of architecture D4).
 - **D3 — Two independent rate controls.** The sampling throttle
-  (`detection.interval`, pre-decode) bounds *compute*; the per-(camera, label)
+  (`detection.interval`, post-decode / pre-inference — decode itself is
+  never throttled, [../stream/keyframes.md](../stream/keyframes.md))
+  bounds *inference* compute; the per-(camera, label)
   debounce (`detection.event_debounce`, post-inference) bounds *event noise*.
   Debounce alone cannot save CPU because it runs after inference
   (`scheduler.rs:51-55`); throttle alone cannot deduplicate a person standing

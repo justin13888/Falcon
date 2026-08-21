@@ -95,6 +95,8 @@ implementation names, `label` is a COCO class, `result` is the enum below.
 | `falcon_recorder_segment_upload_seconds` | histogram | `muxer` | `falcon-stream/src/recorder.rs:222` |
 | `falcon_recorder_segments_total` | counter | `camera` | `falcon-stream/src/recorder.rs:253` |
 | `falcon_recorder_param_rollovers_total` | counter | `camera` | `falcon-stream/src/recorder.rs` (`rollover_recording` — mid-stream SPS/PPS change rolled to a fresh recording, [stream/recording](../stream/recording.md)) |
+| `falcon_motion_state_transitions_total` | counter | `camera`, `to` ∈ {`active`, `idle`} | `falcon-stream/src/motion.rs` (`LumaDeltaGate::observe_keyframe` — gate armed / released, [stream/recording](../stream/recording.md) cooldown & hysteresis) |
+| `falcon_motion_changed_fraction` | gauge | `camera`, `zone` (`"frame"` until motion zones land) | `falcon-stream/src/motion.rs` (`LumaDeltaGate::observe_keyframe` — per-keyframe changed-pixel fraction, [stream/recording](../stream/recording.md)) |
 | `falcon_camera_restarts_total` | counter | `camera` | `falcon-stream/src/supervisor.rs:158` |
 | `falcon_keyframes_lagged_total` | counter | `camera` (absent on unlabelled broadcasters) | `falcon-stream/src/keyframe.rs` (`subscribe` lag adapter, incremented by the lost count; sustained lag also degrades `cv:keyframes:{id}`, [stream/keyframes](../stream/keyframes.md)) |
 | `falcon_ingest_timeouts_total` | counter | `camera`, `phase` ∈ {`describe`, `setup`, `play`, `read`} | `falcon-stream/src/ingest.rs` (`timeout_error` — `[ingest]` timeout expiries, [stream/ingest](../stream/ingest.md)) |

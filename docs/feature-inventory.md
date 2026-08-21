@@ -38,8 +38,8 @@ The review covers the repository as of 2026-08-15.
 | HTTP/MJPEG camera ingest | **Not implemented by design** | A pinned non-goal ([ingest decision D7](stream/ingest.md)). Configuration accepts only `rtsp://` and `synthetic://` URLs and rejects everything else at load, so unsupported schemes fail startup instead of silently selecting the synthetic source ([configuration](configuration.md)). |
 | Continuous fMP4 recording | **Implemented** | Native, no-transcode H.264 fMP4 muxing with init segments and keyframe-aligned media fragments; bytes are made durable before the DB row and event are emitted (`falcon-stream/src/recorder.rs`, `falcon-stream/src/muxer.rs`). |
 | Keyframe-aware segment cutting | **Implemented** | Per-camera target duration, eight-second hard-cut ceiling, final flush, and PTS-based timing ([recording design](stream/recording.md)). |
-| Motion-gated recording | **Partial** | The selectable gate compares encoded payload lengths (`PayloadDeltaGate`) (`falcon-stream/src/motion.rs`, `falcon-server/src/wiring.rs`). |
-| Motion gating v2 | **Planned** | Decoded-keyframe luma delta with SSIM refinement, replacing the `PayloadDeltaGate` stand-in, with per-camera thresholds and cooldown ([stream/recording](stream/recording.md), [configuration](configuration.md)). |
+| Motion-gated recording | **Implemented** | `motion_gating = true` selects `LumaDeltaGate`: downscaled decoded-keyframe luma delta with SSIM refinement, cooldown hysteresis, and per-camera `motion_sensitivity` / `motion_luma_threshold` / `motion_cooldown_seconds` thresholds; the gate rides the CV pipeline's one decode per keyframe, upstream of the inference sampling throttle (`falcon-stream/src/motion.rs`, `falcon-server/src/wiring.rs`; [stream/recording](stream/recording.md), [stream/keyframes](stream/keyframes.md)). |
+| Motion gating v2 | **Implemented** | Landed as the production gate above (S64); `PayloadDeltaGate` is retired to a dev/test stand-in no configuration value reaches ([stream/recording](stream/recording.md), [configuration](configuration.md)). |
 | Polygon motion zones | **Planned** | Named per-camera polygons in normalized coordinates with per-zone sensitivity; empty list means the whole frame. A polygon rasterizing to an empty mask at the 320x180 analysis resolution is a load error ([configuration](configuration.md), [stream/recording](stream/recording.md)). |
 | Plain live HLS | **Implemented** | HLS v6 master/media playlists, init segment and `.m4s` routes, 12-segment live window, database bootstrap, event updates, and storage fallback (`falcon-stream/src/hls.rs`). |
 | Recording playback API | **Partial** | Metadata, raw HLS segment routes, time-range VOD playlists, and the `playbackTimeline` query exist; the user-facing timeline UI and range-export workflow are frontend work ([ops UI](server/ops-ui.md) V3). |
@@ -140,8 +140,8 @@ path today:
 2. Hardware-accelerated keyframe decode (NVDEC primary, CPU fallback).
 3. Audio: RTSP demux, audio in recordings, and sound-event classification
    with audio-triggered recording — optional and off by default.
-4. Motion gating v2 (decoded luma delta with SSIM refinement) and per-camera
-   polygon motion zones.
+4. Motion gating v2 (decoded luma delta with SSIM refinement — landed, S64)
+   and per-camera polygon motion zones (still forward work, S65).
 5. Five-point landmark face alignment.
 6. The first-party web NVR frontend, including browser PKCE login.
 7. PTZ mutations, wiring the now-present ONVIF client to GraphQL.
@@ -166,7 +166,7 @@ non-goals, as is notification delivery.
   under disk pressure, and HLS discontinuity handling. Each is recorded as
   **Implemented** in the tables above.
 - Remaining forward work is no longer robustness repair but new capability:
-  H.265 and audio, the decode backend abstraction, motion gating v2 with
+  H.265 and audio, the decode backend abstraction, motion
   zones, the web NVR frontend with browser login, historical playback and
   PTZ, and the packaging/compatibility work (CUDA image, `camera-test`). These are carried by the post-Phase-6 slices — SLICES.md
   Phases 7–9 — and each is registered as a deviation in the document that

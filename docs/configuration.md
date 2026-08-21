@@ -362,9 +362,10 @@ parameters the cadence is one keyframe per target segment duration
     `trigger_classes`, `trigger_cooldown`. No `AudioConfig` struct exists,
     no RTSP audio stream is SETUP, and no classifier consumes any of them
     ([cv/audio](cv/audio.md), [stream/ingest](stream/ingest.md) V5).
-  - `cameras.<label>.motion_sensitivity`, `motion_luma_threshold`,
-    `motion_cooldown_seconds`, and `zones` (with `zones[].name`,
-    `zones[].polygon`, `zones[].sensitivity`) — `CameraConfig` carries
-    none of these fields, the production gate is still the encoded-payload
-    stand-in, and no polygon rasterization or empty-mask load check exists
-    ([stream/recording](stream/recording.md) V6).
+  - `cameras.<label>.zones` (with `zones[].name`, `zones[].polygon`,
+    `zones[].sensitivity`) — `CameraConfig` has no `zones` field, and no
+    polygon rasterization or empty-mask load check exists
+    ([stream/recording](stream/recording.md) V6). (The scalar
+    `motion_sensitivity`, `motion_luma_threshold`, and
+    `motion_cooldown_seconds` keys were struck by S64 — `LumaDeltaGate`
+    consumes all three.)

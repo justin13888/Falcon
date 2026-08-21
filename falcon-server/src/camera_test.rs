@@ -200,6 +200,9 @@ fn resolve_target(cfg: &FalconConfig, args: &CameraTestArgs) -> Result<ProbeTarg
                 segment_duration_seconds: 2.0,
                 retention_days: 0,
                 motion_gating: false,
+                motion_sensitivity: 0.02,
+                motion_luma_threshold: 12,
+                motion_cooldown_seconds: 10.0,
                 detection_enabled: false,
                 face_enabled: false,
             };

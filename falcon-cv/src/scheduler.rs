@@ -3,12 +3,16 @@
 //! Subscribes to a `KeyframeNotice` stream coming from `falcon-stream`'s
 //! `KeyframeBroadcaster`. For each keyframe:
 //!
-//! 1. Decode the NAL into pixels via a [`KeyframeDecoder`].
-//! 2. Run object detection.
-//! 3. For each detection, debounce per (camera, label) and (if novel)
+//! 1. Decode the NAL into pixels via a [`KeyframeDecoder`] — **every**
+//!    keyframe, before any sampling ([stream/keyframes] "Two consumers").
+//! 2. Hand the decoded image to the motion-gate sink unconditionally.
+//! 3. Apply the sampling throttle (`detection.interval`) — it gates
+//!    *inference only*, never decode and never the motion gate.
+//! 4. Run object detection.
+//! 5. For each detection, debounce per (camera, label) and (if novel)
 //!    persist a `DetectionEventRow` and publish a `DetectionEvent` on the
 //!    bus.
-//! 4. If face recognition is enabled, run the face detector + embedder +
+//! 6. If face recognition is enabled, run the face detector + embedder +
 //!    matcher and emit `FaceMatchEvent`s for each successful match.
 
 use std::collections::HashMap;
@@ -41,12 +45,14 @@ const DEFERRED_FLUSH_INTERVAL: Duration = Duration::from_secs(5);
 /// Configuration for the scheduler.
 #[derive(Debug, Clone)]
 pub struct SchedulerConfig {
-    /// Per-camera minimum spacing between *processed* keyframes
-    /// (`detection.interval`). A keyframe arriving within this window of the
-    /// last processed one for the same camera is dropped BEFORE decode and
-    /// inference, so a skipped keyframe costs nothing. Bounds inference cost;
-    /// `Duration::ZERO` disables the throttle. Independent of `event_debounce`
-    /// (which gates event *emission* after inference).
+    /// Per-camera minimum spacing between keyframes submitted to *inference*
+    /// (`detection.interval`). Applies AFTER decode: every keyframe is
+    /// decoded and handed to the motion-gate sink, and only then does the
+    /// throttle decide whether the same image also runs inference — the gate
+    /// must see every keyframe or it misses motion on short-GOP cameras;
+    /// inference need not ([stream/keyframes] "Two consumers"). Bounds
+    /// inference cost; `Duration::ZERO` disables the throttle. Independent of
+    /// `event_debounce` (which gates event *emission* after inference).
     pub sample_interval: Duration,
     /// Skip detection runs that arrive within this window of the previous
     /// emission for the same (camera, label). Applies AFTER inference; the
@@ -84,6 +90,25 @@ impl Default for SchedulerConfig {
 pub struct SchedulerKeyframe {
     pub camera_id: CameraId,
     pub payload: bytes::Bytes,
+    /// The keyframe's presentation timestamp (media time). Forwarded to the
+    /// motion-gate sink, whose verdict rendezvous and cooldown run on PTS
+    /// ([stream/recording] `LumaDeltaGate`). Not consulted by inference.
+    pub pts: Duration,
+}
+
+/// Consumer of every decoded keyframe, upstream of the sampling throttle.
+///
+/// The production implementation adapts the per-camera `LumaDeltaGate`
+/// ([stream/recording] D8): the gate never decodes its own keyframes, it
+/// rides the one decode this scheduler already performs. Defined here (and
+/// mirrored, like [`SchedulerKeyframe`]) so `falcon-cv` keeps zero
+/// dependency on `falcon-stream`; the composition root bridges the two.
+pub trait DecodedKeyframeSink: Send + Sync + 'static {
+    /// Called for **every successfully decoded** keyframe, before the
+    /// sampling throttle. Runs on the scheduler task: implementations must
+    /// stay cheap (the luma gate's analysis is sub-millisecond at the fixed
+    /// 320x180 analysis resolution).
+    fn keyframe_decoded(&self, camera_id: CameraId, pts: Duration, image: &DynamicImage);
 }
 
 pub struct DetectionScheduler {
@@ -99,9 +124,9 @@ pub struct DetectionScheduler {
     clock: Arc<dyn Clock>,
     last_emit: Mutex<HashMap<(CameraId, String), Instant>>,
     /// Wall-clock time (from the injected `Clock`) of the last keyframe that
-    /// passed the sampling throttle, per camera. Drives the pre-decode
-    /// `sample_interval` throttle. Uses the `Clock` — not a raw `Instant` —
-    /// so the throttle is deterministically testable.
+    /// passed the sampling throttle, per camera. Drives the post-decode,
+    /// pre-inference `sample_interval` throttle. Uses the `Clock` — not a
+    /// raw `Instant` — so the throttle is deterministically testable.
     last_processed: Mutex<HashMap<CameraId, DateTime<Utc>>>,
     /// Per-camera consecutive decode-failure tracking backing the
     /// `cv:camera:{id}` health component (core/event-bus.md): a camera whose
@@ -114,6 +139,10 @@ pub struct DetectionScheduler {
     /// (cv/pipeline.md deferred writes). Without a queue, insert failures
     /// propagate as before (logged + counted, row lost).
     deferred: Option<Arc<DeferredWriteQueue>>,
+    /// When present, every successfully decoded keyframe is handed here
+    /// BEFORE the sampling throttle ([stream/keyframes] "Two consumers") —
+    /// the motion gate's feed.
+    motion_sink: Option<Arc<dyn DecodedKeyframeSink>>,
 }
 
 struct DecodeHealth {
@@ -160,6 +189,7 @@ impl DetectionScheduler {
             last_processed: Mutex::new(HashMap::new()),
             decode_health: Mutex::new(HashMap::new()),
             deferred: None,
+            motion_sink: None,
         }
     }
 
@@ -167,6 +197,14 @@ impl DetectionScheduler {
     #[must_use]
     pub fn with_deferred_queue(mut self, queue: Arc<DeferredWriteQueue>) -> Self {
         self.deferred = Some(queue);
+        self
+    }
+
+    /// Install the decoded-keyframe sink feeding the motion gates
+    /// ([stream/recording] D8, [stream/keyframes] "Two consumers").
+    #[must_use]
+    pub fn with_motion_sink(mut self, sink: Arc<dyn DecodedKeyframeSink>) -> Self {
+        self.motion_sink = Some(sink);
         self
     }
 
@@ -253,10 +291,12 @@ impl DetectionScheduler {
         }
     }
 
-    /// Sampling throttle (cv/pipeline.md Design step 1): drop a keyframe that
-    /// arrives within `sample_interval` of the last *processed* keyframe for
-    /// the same camera. Returns `true` and records `now` as the new
-    /// last-processed time when the keyframe should be processed; returns
+    /// Sampling throttle (cv/pipeline.md Design step 3): drop from
+    /// *inference* a keyframe that arrives within `sample_interval` of the
+    /// last inferred keyframe for the same camera. Runs AFTER decode and
+    /// after the motion sink — it gates inference only ([stream/keyframes]
+    /// "Two consumers"). Returns `true` and records `now` as the new
+    /// last-inferred time when the keyframe should run inference; returns
     /// `false` (leaving the map untouched) when it should be skipped. A
     /// skipped keyframe never advances the window, so a steady stream is
     /// sampled at roughly one keyframe per `sample_interval` per camera.
@@ -289,14 +329,14 @@ impl DetectionScheduler {
 
     #[instrument(skip(self, kf), fields(camera_id = %kf.camera_id, bytes = kf.payload.len()))]
     async fn handle_one(&self, kf: &SchedulerKeyframe) -> Result<(), CvError> {
-        // Pre-decode sampling throttle: a keyframe within `sample_interval` of
-        // the last processed one for this camera is dropped before any decode
-        // or inference cost is paid (cv/pipeline.md Design step 1).
-        if !self.should_process(kf.camera_id, self.clock.now()) {
-            debug!(camera_id = %kf.camera_id, "keyframe dropped by sampling throttle");
-            return Ok(());
-        }
         let started = std::time::Instant::now();
+        // Decode-then-throttle (cv/pipeline.md Design, [stream/keyframes]
+        // "Two consumers"): EVERY keyframe is decoded exactly once, the
+        // image is handed to the motion sink unconditionally, and only then
+        // does the sampling throttle gate inference. Throttling before the
+        // decode would starve the motion gate of the keyframes between
+        // samples — invisible at 0.5-1 Hz keyframe rates, motion-missing on
+        // short-GOP cameras.
         let image = match self.decoder.decode(&kf.payload).await {
             Ok(image) => {
                 self.note_decode_success(kf.camera_id);
@@ -307,6 +347,15 @@ impl DetectionScheduler {
                 return Err(e);
             }
         };
+        if let Some(sink) = &self.motion_sink {
+            sink.keyframe_decoded(kf.camera_id, kf.pts, &image);
+        }
+        // Sampling throttle: gates inference only, never decode and never
+        // the motion sink above.
+        if !self.should_process(kf.camera_id, self.clock.now()) {
+            debug!(camera_id = %kf.camera_id, "keyframe dropped from inference by sampling throttle");
+            return Ok(());
+        }
         let detect_started = std::time::Instant::now();
         let detections = self.detector.detect(image.clone()).await?;
         histogram!("falcon_cv_detect_seconds", "detector" => self.detector.name())
@@ -369,7 +418,7 @@ impl DetectionScheduler {
             // Arm the debounce only now — after the row was persisted (or
             // enqueued for deferred retry, which still publishes below). The
             // `last_emit` entry records the last EMISSION (cv/pipeline.md
-            // step 4), so a failed, unqueued insert must not arm it.
+            // step 6), so a failed, unqueued insert must not arm it.
             self.last_emit.lock().insert(key, now);
             // Publish the envelope with the persisted row's identity so a
             // subscriber's Event.id matches the DB row (correlation /
@@ -558,6 +607,7 @@ mod tests {
         let keyframes = stream::iter(vec![SchedulerKeyframe {
             camera_id,
             payload: bytes::Bytes::from_static(b"key"),
+            pts: Duration::ZERO,
         }]);
         let cancel = CancellationToken::new();
         let cancel_clone = cancel.clone();
@@ -599,14 +649,17 @@ mod tests {
             SchedulerKeyframe {
                 camera_id,
                 payload: bytes::Bytes::from_static(b"a"),
+                pts: Duration::ZERO,
             },
             SchedulerKeyframe {
                 camera_id,
                 payload: bytes::Bytes::from_static(b"b"),
+                pts: Duration::ZERO,
             },
             SchedulerKeyframe {
                 camera_id,
                 payload: bytes::Bytes::from_static(b"c"),
+                pts: Duration::ZERO,
             },
         ]);
         let cancel = CancellationToken::new();
@@ -688,6 +741,7 @@ mod tests {
         let keyframes = stream::iter(vec![SchedulerKeyframe {
             camera_id,
             payload: bytes::Bytes::from_static(b"k"),
+            pts: Duration::ZERO,
         }]);
         let cancel = CancellationToken::new();
         let cancel_clone = cancel.clone();
@@ -777,6 +831,7 @@ mod tests {
         let keyframes = stream::iter((0..7).map(move |_| SchedulerKeyframe {
             camera_id,
             payload: bytes::Bytes::from_static(b"k"),
+            pts: Duration::ZERO,
         }));
         scheduler
             .run(keyframes, CancellationToken::new())
@@ -851,7 +906,7 @@ mod tests {
         }
     }
 
-    /// cv/pipeline.md step 4: the `last_emit` debounce entry records the last
+    /// cv/pipeline.md step 6: the `last_emit` debounce entry records the last
     /// EMISSION. A failed insert with no deferred queue emits nothing, so it
     /// must not arm the debounce — otherwise one DB hiccup suppresses the
     /// next detection for the whole window despite nothing being persisted
@@ -900,6 +955,7 @@ mod tests {
         let keyframes = stream::iter((0..2).map(move |_| SchedulerKeyframe {
             camera_id,
             payload: bytes::Bytes::from_static(b"k"),
+            pts: Duration::ZERO,
         }));
         scheduler
             .run(keyframes, CancellationToken::new())
@@ -964,6 +1020,7 @@ mod tests {
         let keyframes = stream::iter((0..10).map(move |_| SchedulerKeyframe {
             camera_id,
             payload: bytes::Bytes::from_static(b"k"),
+            pts: Duration::ZERO,
         }));
         scheduler
             .run(keyframes, CancellationToken::new())
@@ -979,7 +1036,7 @@ mod tests {
 
     /// S18 verification (SLICES.md): 10 keyframes spanning ~1s at a 500ms
     /// `sample_interval` yield at most 3 inferences. Uses `StepClock` so the
-    /// per-camera pre-decode throttle is exercised deterministically without
+    /// per-camera pre-inference throttle is exercised deterministically without
     /// real time. With the empty-detection detector the scheduler calls
     /// `clock.now()` exactly once per keyframe (the throttle), so the 10
     /// keyframes land at t = 0,100,…,900ms and only those ≥500ms apart from
@@ -1014,6 +1071,7 @@ mod tests {
         let keyframes = stream::iter((0..10).map(move |_| SchedulerKeyframe {
             camera_id,
             payload: bytes::Bytes::from_static(b"k"),
+            pts: Duration::ZERO,
         }));
         // Stream ends after 10 items, so run returns without cancellation.
         scheduler
@@ -1025,6 +1083,135 @@ mod tests {
         assert!(
             (1..=3).contains(&inferences),
             "expected 1..=3 inferences for 10 keyframes at 500ms interval, got {inferences}"
+        );
+    }
+
+    /// Records every (camera, pts) handed to the motion sink.
+    #[derive(Default)]
+    struct RecordingSink {
+        seen: parking_lot::Mutex<Vec<(CameraId, Duration)>>,
+    }
+
+    impl DecodedKeyframeSink for RecordingSink {
+        fn keyframe_decoded(&self, camera_id: CameraId, pts: Duration, _image: &DynamicImage) {
+            self.seen.lock().push((camera_id, pts));
+        }
+    }
+
+    /// S64 short-GOP fixture ([stream/keyframes] "Two consumers"): keyframes
+    /// every 100ms against a 500ms `detection.interval`. The motion sink must
+    /// see EVERY keyframe (decode-then-throttle) while inference stays
+    /// throttled to 1..=3 runs — the exact ordering that would silently miss
+    /// motion if the throttle sat in front of the decode.
+    #[tokio::test]
+    async fn short_gop_gate_sees_every_keyframe_while_inference_is_throttled() {
+        let detector = Arc::new(CountingDetector::default());
+        let calls = detector.calls.clone();
+        let sink = Arc::new(RecordingSink::default());
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(64));
+        let scheduler = DetectionScheduler::new(
+            SchedulerConfig {
+                sample_interval: Duration::from_millis(500),
+                event_debounce: Duration::ZERO,
+                min_confidence: 0.5,
+                face_enabled: false,
+                max_faces_per_frame: 4,
+                decode_failure_threshold: 10,
+            },
+            Arc::new(ConstantDecoder::default()),
+            detector,
+            None,
+            None,
+            None,
+            Arc::new(SqlxDetectionRepo::new(pool.clone())),
+            Arc::new(SqlxFaceRepo::new(pool)),
+            bus,
+            Arc::new(StepClock::new(100)),
+        )
+        .with_motion_sink(sink.clone());
+
+        let camera_id = CameraId::new();
+        // A 100ms GOP: media timestamps 0, 100, ..., 900ms.
+        let keyframes = stream::iter((0..10u64).map(move |i| SchedulerKeyframe {
+            camera_id,
+            payload: bytes::Bytes::from_static(b"k"),
+            pts: Duration::from_millis(i * 100),
+        }));
+        scheduler
+            .run(keyframes, CancellationToken::new())
+            .await
+            .unwrap();
+
+        let seen = sink.seen.lock();
+        assert_eq!(
+            seen.len(),
+            10,
+            "the motion sink must see every keyframe, got {}",
+            seen.len()
+        );
+        let expected: Vec<(CameraId, Duration)> = (0..10u64)
+            .map(|i| (camera_id, Duration::from_millis(i * 100)))
+            .collect();
+        assert_eq!(
+            *seen, expected,
+            "sink must see keyframes in order with their PTS"
+        );
+        let inferences = calls.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(
+            (1..=3).contains(&inferences),
+            "inference must stay throttled to 1..=3 of the 10 keyframes, got {inferences}"
+        );
+    }
+
+    /// A keyframe that fails to decode never reaches the motion sink: the
+    /// gate diffs decoded pixels, and a decode failure is handled by the
+    /// existing per-camera degradation path instead.
+    #[tokio::test]
+    async fn decode_failure_does_not_reach_the_motion_sink() {
+        let sink = Arc::new(RecordingSink::default());
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(64));
+        let scheduler = DetectionScheduler::new(
+            SchedulerConfig {
+                sample_interval: Duration::ZERO,
+                event_debounce: Duration::ZERO,
+                min_confidence: 0.5,
+                face_enabled: false,
+                max_faces_per_frame: 4,
+                decode_failure_threshold: 0,
+            },
+            Arc::new(FlakyDecoder {
+                fail_first: 1,
+                calls: std::sync::atomic::AtomicUsize::new(0),
+            }),
+            Arc::new(StubObjectDetector::new(vec![])),
+            None,
+            None,
+            None,
+            Arc::new(SqlxDetectionRepo::new(pool.clone())),
+            Arc::new(SqlxFaceRepo::new(pool)),
+            bus,
+            WallClock::shared(),
+        )
+        .with_motion_sink(sink.clone());
+
+        let camera_id = CameraId::new();
+        let keyframes = stream::iter((0..2u64).map(move |i| SchedulerKeyframe {
+            camera_id,
+            payload: bytes::Bytes::from_static(b"k"),
+            pts: Duration::from_millis(i * 100),
+        }));
+        scheduler
+            .run(keyframes, CancellationToken::new())
+            .await
+            .unwrap();
+
+        let seen = sink.seen.lock();
+        assert_eq!(
+            *seen,
+            vec![(camera_id, Duration::from_millis(100))],
+            "only the successfully decoded keyframe reaches the sink"
         );
     }
 }

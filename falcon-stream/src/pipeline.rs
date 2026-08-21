@@ -32,6 +32,7 @@ pub fn tee_keyframes(
                             camera_id,
                             codec,
                             payload: frame.payload.clone(),
+                            pts: frame.pts,
                             received_at: frame.received_at,
                             params: params.clone(),
                         });

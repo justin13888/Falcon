@@ -131,17 +131,18 @@ Metrics catalog entries: `falcon_recorder_frames_skipped_total`,
 
 ### Motion gating
 
-`MotionGate` (`falcon-stream/src/motion.rs:25-30`): `decide(&MediaFrame) ->
+`MotionGate` (`falcon-stream/src/motion.rs:38-43`): `decide(&MediaFrame) ->
 MotionDecision::{Record, Skip}` plus a stable `name()`. The trait shape is
 unchanged. Implementations:
 
-- `AlwaysRecord` (`motion.rs:33-46`) — the neutral gate, `name =
+- `AlwaysRecord` (`motion.rs:46`) — the neutral gate, `name =
   "always_record"`. Selected by `cameras.<label>.motion_gating = false`.
   Continuous recording is a legitimate production configuration, not a
   degraded mode.
-- `LumaDeltaGate` — **the production gate**, `name = "luma_delta"`.
-  Selected by `cameras.<label>.motion_gating = true`. Pinned below.
-- `PayloadDeltaGate::new(delta_bytes)` (`motion.rs:55-89`) — records a
+- `LumaDeltaGate` (`motion.rs:177`) — **the production gate**, `name =
+  "luma_delta"`. Selected by `cameras.<label>.motion_gating = true`.
+  Pinned below.
+- `PayloadDeltaGate::new(delta_bytes)` (`motion.rs:68-97`) — records a
   frame iff `|len − prev_len| >= delta_bytes`; `name = "payload_delta"`.
   **Retired to a dev/test stand-in.** It approximates "something changed"
   only because keyframes and inter-frames differ in size, which is a
@@ -154,27 +155,34 @@ unchanged. Implementations:
 
 #### `LumaDeltaGate` — downscaled luma delta with SSIM refinement
 
-The gate runs on **decoded keyframes**, and specifically on the keyframes
-the CV pipeline already decodes ([../cv/pipeline.md](../cv/pipeline.md),
-[keyframes.md](keyframes.md)): the gate subscribes to the same keyframe
-tee and reads the decoder's `DynamicImage` output rather than invoking
-`KeyframeDecoder` itself. **No additional decode cost is incurred** — this
-is the whole reason the design decodes keyframes rather than every frame,
-and it is why the gate's decision granularity is one keyframe, not one
-frame (D8). Between keyframes the gate holds its last verdict; because the
-recorder cuts on keyframe boundaries (D4), a verdict change always lands
-on a segment boundary and never splits a segment.
+The gate (`falcon-stream/src/motion.rs`, analysis in `motion/luma.rs`)
+runs on **decoded keyframes**, and specifically on the keyframes the CV
+pipeline already decodes ([../cv/pipeline.md](../cv/pipeline.md),
+[keyframes.md](keyframes.md)): the scheduler decodes every keyframe once
+— upstream of its sampling throttle — and hands the `DynamicImage` to
+`LumaDeltaGate::observe_keyframe(pts, image)` through the
+`DecodedKeyframeSink` bridge ([../server/wiring.md](../server/wiring.md)
+`MotionGateDirectory`); the gate never invokes `KeyframeDecoder` itself.
+**No additional decode cost is incurred** — this is the whole reason the
+design decodes keyframes rather than every frame, and it is why the gate's
+decision granularity is one keyframe, not one frame (D8). Between
+keyframes the gate holds its last verdict; because the recorder cuts on
+keyframe boundaries (D4), a verdict change always lands on a segment
+boundary and never splits a segment.
 
 Pipeline per decoded keyframe:
 
 1. **Downscale to luma.** Convert to 8-bit luma and box-filter down to a
    fixed **320 × 180** working buffer (16:9; non-16:9 sources are scaled
-   to fit and letterboxed with pixels marked out-of-frame and excluded
-   from all counts). 320 × 180 = 57 600 samples is small enough that the
-   whole comparison is sub-millisecond and large enough that a person at
-   20 m still spans several pixels. The buffer size is fixed, not derived
-   from source resolution, so a 4 K camera and a 720p camera share one
-   threshold scale.
+   to fit, and the buffer holds only in-frame pixels, so letterbox padding
+   never enters any count; a source already smaller than 320 × 180 is
+   analyzed at its native size rather than upscaled — thresholds are
+   fractional, so the smaller denominator is equivalent). 320 × 180 =
+   57 600 samples is small enough that the whole comparison is
+   sub-millisecond and large enough that a person at 20 m still spans
+   several pixels. The buffer size is fixed, not derived from source
+   resolution, so a 4 K camera and a 720p camera share one threshold
+   scale.
 2. **Per-pixel delta.** Against the previously *retained* working buffer,
    count pixels whose absolute luma difference is
    `>= motion_luma_threshold` (default **12** of 0..255 — above sensor
@@ -189,12 +197,17 @@ Pipeline per decoded keyframe:
 5. **SSIM refinement.** A raw luma delta fires on global illumination
    steps — a light switching on, a cloud, an IR-cut filter flip — which
    are exactly the false positives that fill a disk. Candidates are
-   confirmed by computing SSIM over **8 × 8 windows restricted to the
-   firing zones**; the candidate is confirmed only if
-   `mean_ssim < 0.90`. A uniform brightness shift preserves local
-   structure and scores near 1.0, so it is rejected; a person entering the
-   frame destroys local structure and scores far below. SSIM is computed
-   only on candidates, so the steady-state cost is step 2 alone.
+   confirmed by computing SSIM over the **8 × 8 windows, restricted to the
+   firing zones, that contain at least one changed pixel**; the candidate
+   is confirmed only if `mean_ssim < 0.90`. A uniform brightness shift
+   changes *every* window while preserving local structure (each scores
+   near 1.0), so it is rejected; a subject destroys local structure
+   exactly in the windows it touches, which score far below. Restricting
+   the mean to changed windows is load-bearing: averaged over *all* of a
+   zone's windows, a person spanning 2 % of the frame would be diluted by
+   the untouched 98 % to a mean near 1.0 and the gate would never confirm
+   localized motion. SSIM is computed only on candidates, so the
+   steady-state cost is step 2 alone.
 6. **Retain.** The working buffer is retained as the new baseline **on
    every keyframe**, confirmed or not, so slow scene evolution (sun angle,
    parked cars) is absorbed rather than accumulating into a spurious
@@ -205,7 +218,17 @@ subject who pauses. The gate is a two-state machine:
 
 - `Idle → Active` on a **confirmed** trigger. The transition is
   retroactive to the current keyframe, so the segment containing the
-  triggering keyframe is recorded whole.
+  triggering keyframe is recorded whole. Mechanically this is a
+  **rendezvous**: the analysis runs on the CV feed, asynchronous to the
+  recorder, so `decide` on a video keyframe waits — bounded by
+  `VERDICT_WAIT_TIMEOUT` (**250 ms**, `motion.rs`) — until the analysis
+  has covered that keyframe's PTS before answering. Skipping the IDR
+  while its verdict was in flight would leave the rest of the GOP
+  undecodable, so the wait is what makes retroactivity real; the bound
+  keeps recording from being hostage to a stalled CV feed
+  ([keyframes.md](keyframes.md) D1) — on timeout (analysis lagging, or
+  the keyframe dropped from the ring) the gate holds its last verdict.
+  Inter-frames never wait.
 - `Active → Idle` only after `motion_cooldown_seconds` (default **10.0**)
   of *media time* — PTS delta, matching D2, never wall clock — has passed
   with no confirmed trigger. Every confirmed trigger restarts the
@@ -215,10 +238,19 @@ subject who pauses. The gate is a two-state machine:
   holds recording open. This asymmetry — hard to arm, easy to stay
   armed — is the hysteresis.
 
+A **PTS regression** (reconnect within one supervisor chain, so the same
+gate instance sees a fresh media timeline) re-seeds the baseline — the two
+timelines' frames must not be diffed — and, when `Active`, restarts the
+cooldown window at the new timeline's first analyzed PTS, so a stale
+`last_confirmed` PTS from the old timeline can neither wedge the gate open
+nor snap it shut.
+
 `MotionDecision::Record` is returned for every frame while `Active`,
 including inter-frames the gate never examined; `Skip` for every frame
-while `Idle`. Metric: `falcon_motion_state_transitions_total{camera,to}`,
-and `falcon_motion_changed_fraction{camera,zone}` as a gauge.
+while `Idle`. Metric: `falcon_motion_state_transitions_total{camera,to}`
+(`to ∈ {active, idle}`), and `falcon_motion_changed_fraction{camera,zone}`
+as a gauge — until motion zones land (V6), the implicit whole-frame zone
+is labelled `zone="frame"`.
 
 #### Per-camera polygon zones
 
@@ -277,7 +309,8 @@ sensitivity = 0.04                 # smaller region, less tolerant of noise
 
 Wiring (`falcon-server/src/wiring.rs` `select_motion_gate`) maps
 `cameras.<label>.motion_gating`: `true` → `LumaDeltaGate` built from the
-camera's zone masks and thresholds, `false` → `AlwaysRecord`.
+camera's thresholds (and, once V6 lands, its zone masks), `false` →
+`AlwaysRecord`.
 
 ### fMP4 muxing — `SegmentMuxer` and `Mp4SegmentMuxer`
 
@@ -527,25 +560,26 @@ type (`application/octet-stream`) and is never wired into production.
   PTS comparison alone without a second clock or a correlation step.
 - **A6** — A decoded keyframe is available to the motion gate whenever
   `motion_gating = true`, at a rate at least equal to the recorder's
-  keyframe rate. If CV sampling
-  ([../cv/pipeline.md](../cv/pipeline.md) `sample_interval`) drops
-  keyframes the gate would otherwise have seen, the gate still receives
-  every keyframe: the gate taps the keyframe tee, not the CV scheduler's
-  post-sampling output, and only reuses the decode when the scheduler
-  performed one.
+  keyframe rate (less broadcast-ring loss, which the gate tolerates and
+  which is counted and health-signalled,
+  [keyframes.md](keyframes.md)). CV sampling
+  ([../cv/pipeline.md](../cv/pipeline.md) `sample_interval`) can never
+  starve the gate: the scheduler decodes **before** it samples, so the
+  throttle gates inference only, and the gate is fed from the pre-throttle
+  decode of every delivered keyframe. A `motion_gating = true` camera is
+  therefore always teed, and the scheduler runs (as the decode pump, with
+  the inert stub detector) even when detection and face recognition are
+  both disabled ([../server/wiring.md](../server/wiring.md)).
 
 ## Current deviations
 
-- **V5** — `LumaDeltaGate` does not exist. `motion_gating = true` selects
-  `PayloadDeltaGate`, which this document now designates a dev/test
-  stand-in; production motion gating is therefore payload-size
-  heuristics, not scene analysis. Until the gate lands, `motion_gating =
-  false` (continuous recording) is the honest production setting.
-- **V6** — Motion zones do not exist. `CameraConfig` has no `zones`,
-  `motion_sensitivity`, `motion_luma_threshold`, or
-  `motion_cooldown_seconds` field; no polygon rasterization, no mask, and
-  no per-zone thresholds are implemented, and the whole frame is
-  unconditionally the evaluated region.
+- **V6** — Motion zones do not exist. `CameraConfig` has no `zones` field
+  (the scalar `motion_sensitivity`, `motion_luma_threshold`, and
+  `motion_cooldown_seconds` keys landed with S64 and are live); no polygon
+  rasterization, no mask, and no per-zone thresholds are implemented, and
+  the whole frame is unconditionally the evaluated region — one implicit
+  zone at `motion_sensitivity`, reported under the `zone="frame"` metric
+  label.
 - **V7** — The audio track is not muxed. The frame loop drops every
   non-video frame (`recorder.rs:200`) and `Mp4SegmentMuxer` emits exactly
   one `trak`; there is no audio buffer, no second `traf`, and no

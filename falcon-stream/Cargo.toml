@@ -28,6 +28,9 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 metrics = { workspace = true }
 parking_lot = { workspace = true }
+# LumaDeltaGate consumes the CV pipeline's decoded keyframes (DynamicImage)
+# for luma-delta motion analysis (stream/recording.md D8).
+image = { workspace = true }
 dashmap = { workspace = true }
 arc-swap = { workspace = true }
 url = { workspace = true }

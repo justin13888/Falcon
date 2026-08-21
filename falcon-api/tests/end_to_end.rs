@@ -333,6 +333,7 @@ async fn supervised_camera_feeds_scheduler_and_persists_detections() {
         let mapped = keyframe_bus.subscribe().map(|n| SchedulerKeyframe {
             camera_id: n.camera_id,
             payload: n.payload,
+            pts: n.pts,
         });
         tokio::pin!(mapped);
         scheduler.run(&mut mapped, sched_cancel_task).await
@@ -445,6 +446,7 @@ async fn detection_subscription_id_matches_row_and_acknowledges() {
         let keyframes = futures::stream::iter(vec![SchedulerKeyframe {
             camera_id,
             payload: bytes::Bytes::from_static(b"key"),
+            pts: Duration::ZERO,
         }]);
         scheduler
             .run(keyframes, CancellationToken::new())

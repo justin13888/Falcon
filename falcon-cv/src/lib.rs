@@ -37,7 +37,7 @@ pub use model_store::{ModelHandle, ModelStore};
 pub use ort_arcface::{ArcFaceConfig, OrtArcFaceEmbedder};
 pub use ort_retinaface::{OrtRetinaFaceDetector, RetinaFaceConfig};
 pub use ort_yolo::{OrtYoloDetector, YoloConfig};
-pub use scheduler::{DetectionScheduler, SchedulerConfig, SchedulerKeyframe};
+pub use scheduler::{DecodedKeyframeSink, DetectionScheduler, SchedulerConfig, SchedulerKeyframe};
 
 #[cfg(any(test, feature = "mocks"))]
 pub use decoder::{ConstantDecoder, MockKeyframeDecoder};
