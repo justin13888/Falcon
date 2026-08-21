@@ -185,8 +185,10 @@ observability init, and `GracefulShutdown`; `falcon-storage` exports
 domain row types, repository traits and their `Sqlx*` impls, and the
 `Repositories` bundle; `falcon-stream` exports the ingest/muxer/motion
 traits and impls, `Recorder`, `CameraSupervisor`, `RetentionSweeper`,
-`KeyframeBroadcaster`, HLS types, and the ONVIF client
-(`OnvifClient`, `OnvifError`, `onvif::discovery`); `falcon-cv` exports the five CV traits,
+`KeyframeBroadcaster`, HLS types, the ONVIF client
+(`OnvifClient`, `OnvifError`, `onvif::discovery`), and the compatibility
+probe (`probe_stream`/`probe_onvif` + observation types,
+[stream/probe.md](stream/probe.md)); `falcon-cv` exports the five CV traits,
 their ORT and stub impls, and `DetectionScheduler`; `falcon-api` exports
 `build_schema`-adjacent types, `api_router`, `ApiState`, the verifiers.
 Additions to a public surface belong to the doc that owns the module being

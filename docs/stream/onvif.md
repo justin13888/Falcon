@@ -8,9 +8,10 @@
 The ONVIF Profile S client is how Falcon talks to cameras about anything
 other than media frames: discovering them, resolving stream URIs, reading
 device identity, and driving PTZ. It is a typed library with no wiring into
-the recording pipeline — the PTZ mutations ([../api/graphql.md](../api/graphql.md))
-and `falcon camera-test` ([../server/runtime.md](../server/runtime.md))
-consume it in their own slices.
+the recording pipeline — `falcon camera-test` consumes it through the
+compatibility probe ([probe.md](probe.md),
+[../server/runtime.md](../server/runtime.md)); the PTZ mutations
+([../api/graphql.md](../api/graphql.md)) consume it in their own slice.
 
 ## Design
 
@@ -22,7 +23,7 @@ consume it in their own slices.
 | `onvif/client.rs` | `OnvifClient`: endpoints, credentials, the HTTP/SOAP request cycle |
 | `onvif/soap.rs` | envelope templates, WS-UsernameToken digest, quick-xml response tree, fault extraction |
 | `onvif/discovery.rs` | WS-Discovery probe (SOAP-over-UDP), `DiscoveredDevice` |
-| `onvif/device.rs` | Device service: `GetDeviceInformation`, `GetCapabilities` |
+| `onvif/device.rs` | Device service: `GetDeviceInformation`, `GetCapabilities`, `GetScopes` |
 | `onvif/media.rs` | Media service: `GetProfiles`, `GetStreamUri` |
 | `onvif/ptz.rs` | PTZ service: moves, stop, presets; `PtzVector`/`PanTilt`/`PtzPreset` |
 | `onvif/error.rs` | `OnvifError` |
@@ -54,7 +55,8 @@ Operations, all SOAP 1.2 POSTs with
 |---|---|
 | `get_device_information` | `tds:GetDeviceInformation` (`…/ver10/device/wsdl`) |
 | `get_capabilities` | `tds:GetCapabilities` category `All` |
-| `get_profiles` | `trt:GetProfiles` (`…/ver10/media/wsdl`) |
+| `get_scopes` | `tds:GetScopes` — the device's scope URIs; the `Profile/…` scopes feed the compatibility report's `onvif.profiles` ([probe.md](probe.md)) |
+| `get_profiles` | `trt:GetProfiles` (`…/ver10/media/wsdl`); each `MediaProfile` carries its token, name, PTZ-configuration token, and `AudioEncoderConfiguration/Encoding` when the profile has audio |
 | `get_stream_uri` | `trt:GetStreamUri`, pinned `RTP-Unicast`/`RTSP` — Profile S delivers media over RTSP (ingest.md D7); TCP-vs-UDP RTP is then the RTSP session's business (`cameras.*.transport`) |
 | `continuous_move` | `tptz:ContinuousMove` (`…/ver20/ptz/wsdl`), optional `xs:duration` deadman timeout |
 | `stop` | `tptz:Stop` with pan/tilt and zoom booleans |
@@ -216,11 +218,12 @@ lookup rather than mutating process environment.
   ([../operations/host-setup.md](../operations/host-setup.md)).
 - **A3** — **Real-hardware verification is outstanding.** S74 was built
   and tested entirely against recorded fixtures, mock HTTP, and local UDP
-  sockets (no ONVIF hardware in the development environment). The
+  sockets (no ONVIF hardware in the development environment). The designed
+  evidence loop now exists end to end — `camera-test` (S76) and the
   compatibility program ([../operations/camera-compatibility.md](../operations/camera-compatibility.md))
-  and `camera-test` (S76) are the designed evidence loop; until reports
-  from real devices exist, camera quirk tolerance (D2, D5's dialect bet,
-  fault-shape coverage) rests on spec conformance and fixture realism.
+  are live and accepting submissions — but until reports from real devices
+  arrive, camera quirk tolerance (D2, D5's dialect bet, fault-shape
+  coverage) rests on spec conformance and fixture realism.
 
 ## Current deviations
 

@@ -31,5 +31,7 @@ pub use ids::{
     CameraId, EventId, FaceEnrollmentId, FaceIdentityId, IdParseError, RecordingId, SegmentId,
     UserId,
 };
-pub use observability::{MetricsHandle, ObservabilityGuard, init, init_minimal};
+pub use observability::{
+    MetricsHandle, ObservabilityGuard, init, init_minimal, init_minimal_stderr,
+};
 pub use shutdown::{GracefulShutdown, await_with_timeout, spawn_supervised, spawn_supervised_unit};

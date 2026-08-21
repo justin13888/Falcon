@@ -108,6 +108,31 @@ pub fn init_minimal(filter: &str) -> Result<ObservabilityGuard, ObservabilityErr
     })
 }
 
+/// [`init_minimal`], with the fmt layer writing to **stderr** instead of
+/// stdout. For CLI subcommands whose stdout is reserved for machine-readable
+/// output (`falcon camera-test`'s JSON report — server/runtime.md A3): logs
+/// stay visible without corrupting a piped report.
+pub fn init_minimal_stderr(filter: &str) -> Result<ObservabilityGuard, ObservabilityError> {
+    let filter = build_filter(filter)?;
+    let fmt_layer = fmt::layer()
+        .with_target(true)
+        .with_thread_ids(false)
+        .with_writer(std::io::stderr)
+        .compact();
+    tracing_subscriber::registry()
+        .with(filter)
+        .with(fmt_layer)
+        .try_init()
+        .map_err(|e| ObservabilityError::Subscriber(e.to_string()))?;
+    let metrics = PrometheusBuilder::new()
+        .install_recorder()
+        .map_err(|e| ObservabilityError::Prometheus(e.to_string()))?;
+    Ok(ObservabilityGuard {
+        otlp_enabled: false,
+        metrics,
+    })
+}
+
 fn build_filter(input: &str) -> Result<EnvFilter, ObservabilityError> {
     EnvFilter::try_new(input).map_err(|source| ObservabilityError::InvalidFilter {
         filter: input.to_string(),

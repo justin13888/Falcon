@@ -2,7 +2,8 @@
 
 use std::path::PathBuf;
 
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use url::Url;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -22,6 +23,10 @@ pub(crate) struct Cli {
 }
 
 #[derive(Debug, Subcommand)]
+// `CameraTest` carries a full flag struct while the unit variants carry
+// nothing; the enum is parsed exactly once per process, and boxing the
+// variant fights clap's derive for no runtime benefit.
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum Command {
     /// Start the HTTP / GraphQL / HLS server.
     Serve,
@@ -46,4 +51,100 @@ pub(crate) enum Command {
         #[arg(long, default_value_t = 2)]
         timeout: u64,
     },
+    /// Probe one camera — RTSP stream characteristics plus ONVIF device
+    /// identity — and print a `falcon-camera-report/v1` JSON document to
+    /// stdout for the community compatibility program
+    /// (docs/operations/camera-compatibility.md). `--verify` instead
+    /// validates an existing report against the schema and consistency
+    /// rules.
+    CameraTest(CameraTestArgs),
+}
+
+/// Arguments for `falcon camera-test` (server/runtime.md).
+#[derive(Debug, Args)]
+pub(crate) struct CameraTestArgs {
+    /// The RTSP stream to probe. Inline `user:pass@` credentials are
+    /// honored and stripped before the report is assembled. Mutually
+    /// exclusive with `--camera`.
+    #[arg(long, conflicts_with_all = ["camera", "verify"])]
+    pub url: Option<Url>,
+
+    /// Probe a camera already declared in the config file (by its
+    /// `[cameras.<label>]` label), reusing its URL, credentials, and
+    /// transport.
+    #[arg(long, conflicts_with = "verify")]
+    pub camera: Option<String>,
+
+    /// RTSP lower transport, matching `cameras.*.transport`.
+    #[arg(long, value_enum, default_value_t = TransportArg::Tcp)]
+    pub transport: TransportArg,
+
+    /// Overall deadline for the whole probe, in seconds.
+    #[arg(long, default_value_t = 15)]
+    pub timeout: u64,
+
+    /// ONVIF device-service URL for `GetDeviceInformation`; defaults to
+    /// `http://{rtsp host}/onvif/device_service`.
+    #[arg(long)]
+    pub onvif: Option<Url>,
+
+    /// ONVIF username. The password is env-indirect via
+    /// `--onvif-password-env` — never a CLI argument (process listings are
+    /// world-readable).
+    #[arg(long, requires = "onvif_password_env")]
+    pub onvif_user: Option<String>,
+
+    /// Name of the environment variable holding the ONVIF password.
+    #[arg(long, requires = "onvif_user")]
+    pub onvif_password_env: Option<String>,
+
+    /// Skip the ONVIF half; emit an RTSP-only (incomplete) report and exit 3.
+    #[arg(long)]
+    pub no_onvif: bool,
+
+    /// Redact site-identifying data (the ONVIF host) from the report. On by
+    /// default: the report's purpose is public submission. Serials are
+    /// hashed unconditionally — `--no-redact` never reveals them.
+    #[arg(long, overrides_with = "no_redact")]
+    pub redact: bool,
+
+    /// Keep the ONVIF device-service host in the report (local diagnostics
+    /// only — never submit an unredacted report).
+    #[arg(long, overrides_with = "redact")]
+    pub no_redact: bool,
+
+    /// Write the report to a file instead of stdout.
+    #[arg(long)]
+    pub output: Option<PathBuf>,
+
+    /// Validate an existing report JSON against the
+    /// `falcon-camera-report/v1` schema and the consistency rules
+    /// (camera-compatibility.md anti-fraud rule 4); no probe is run. Exits
+    /// nonzero when the report fails.
+    #[arg(long)]
+    pub verify: Option<PathBuf>,
+}
+
+impl CameraTestArgs {
+    /// Effective redaction: on unless `--no-redact` was passed.
+    #[must_use]
+    pub(crate) fn redact_effective(&self) -> bool {
+        !self.no_redact
+    }
+}
+
+/// `--transport` values, mirroring `falcon_core::RtspTransport`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum TransportArg {
+    Tcp,
+    Udp,
+}
+
+impl From<TransportArg> for falcon_core::RtspTransport {
+    fn from(value: TransportArg) -> Self {
+        match value {
+            TransportArg::Tcp => Self::Tcp,
+            TransportArg::Udp => Self::Udp,
+        }
+    }
 }

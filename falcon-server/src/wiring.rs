@@ -179,7 +179,7 @@ fn synthetic_cadence(cam_cfg: &CameraConfig) -> (u32, std::time::Duration) {
 /// the production `RetinaCameraIngest`; `synthetic://` cameras get the
 /// `SyntheticCameraIngest` with [`synthetic_cadence`]; anything else is a
 /// defensive error (unreachable past config validation).
-fn build_camera_ingest(
+pub(crate) fn build_camera_ingest(
     cam_cfg: &CameraConfig,
     ingest_cfg: &falcon_core::IngestConfig,
 ) -> Result<Arc<dyn CameraIngest>, WiringError> {

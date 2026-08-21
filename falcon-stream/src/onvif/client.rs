@@ -150,6 +150,16 @@ impl OnvifClient {
         device::parse_capabilities(&doc)
     }
 
+    /// ONVIF Device `GetScopes`: the device's scope URIs (e.g.
+    /// `onvif://www.onvif.org/Profile/Streaming`). The `Profile/…` scopes are
+    /// how a device declares which ONVIF profiles it conforms to — the
+    /// compatibility report's `onvif.profiles` source
+    /// (operations/camera-compatibility.md).
+    pub async fn get_scopes(&self) -> Result<Vec<String>, OnvifError> {
+        let doc = self.call(Service::Device, device::GET_SCOPES).await?;
+        device::parse_scopes(&doc)
+    }
+
     /// Fetch `GetCapabilities` and retarget this client's Media/PTZ requests
     /// at the advertised XAddrs. Returns the capabilities for inspection
     /// (e.g. `ptz_xaddr: None` means the device has no PTZ service).
