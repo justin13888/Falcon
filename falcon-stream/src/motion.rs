@@ -237,8 +237,10 @@ struct GateState {
     /// `Instant::now()` is before it, `decide` returns `Record`
     /// unconditionally. `None` = no override. Wall-clock monotonic time, not
     /// media time — the sound event that arms it carries no PTS on this
-    /// camera's media timeline.
-    forced_open_until: Option<std::time::Instant>,
+    /// camera's media timeline. `tokio::time::Instant` (identical to a std
+    /// `Instant` in production) so tests drive the window on the paused
+    /// virtual clock instead of racing real sleeps.
+    forced_open_until: Option<tokio::time::Instant>,
     /// Fail-open latch ([stream/recording] D11): `true` once the gate has
     /// concluded its analysis feed can never (or does never) deliver a
     /// verdict — the camera's codec is un-analyzable on the selected decode
@@ -510,7 +512,7 @@ impl LumaDeltaGate {
     /// expires the gate returns to its normal visual decision with no state
     /// carried over — the luma analysis kept running throughout.
     pub fn force_open(&self, cooldown: Duration) {
-        let until = std::time::Instant::now() + cooldown;
+        let until = tokio::time::Instant::now() + cooldown;
         self.state.lock().forced_open_until = Some(until);
         debug!(camera = %self.camera, cooldown_ms = cooldown.as_millis(),
             "motion gate forced open by sound event");
@@ -521,7 +523,7 @@ impl LumaDeltaGate {
         self.state
             .lock()
             .forced_open_until
-            .is_some_and(|until| std::time::Instant::now() < until)
+            .is_some_and(|until| tokio::time::Instant::now() < until)
     }
 
     fn verdict(&self) -> MotionDecision {
