@@ -1,6 +1,6 @@
 # Testing
 
-**Owns:** `testkit/src/lib.rs`, `falcon-api/tests/*.rs`, `falcon-server/tests/*.rs`, `falcon-stream/src/test_helpers.rs` + workspace testing conventions
+**Owns:** `testkit/src/*.rs`, `falcon-api/tests/*.rs`, `falcon-server/tests/*.rs`, `falcon-stream/tests/*.rs`, `falcon-stream/src/test_helpers.rs` + workspace testing conventions
 **Related:** [architecture](../architecture.md), [operations/deployment](deployment.md), [core/ids-and-time](../core/ids-and-time.md), [db/repositories](../db/repositories.md), [storage/backends](../storage/backends.md), [api/graphql](../api/graphql.md), [api/auth](../api/auth.md)
 
 ## Purpose

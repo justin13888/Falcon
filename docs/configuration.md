@@ -1,6 +1,6 @@
 # Configuration
 
-**Owns:** `falcon-core/src/config.rs`, `deploy/falcon.example.toml`
+**Owns:** `falcon-core/src/config.rs`, `falcon-core/src/zones.rs`, `deploy/falcon.example.toml`
 **Related:** [architecture](architecture.md), [core/errors](core/errors.md), [storage/encryption](storage/encryption.md), [api/auth](api/auth.md), [api/http](api/http.md), [server/wiring](server/wiring.md), [server/runtime](server/runtime.md), [cv/pipeline](cv/pipeline.md), [cv/audio](cv/audio.md), [stream/recording](stream/recording.md)
 
 ## Purpose
@@ -37,7 +37,7 @@ does not descend into map values), surfacing the first failure with the
 offending camera key (`falcon-core/src/config.rs:67-81`). `load` also
 validates the encryption section via `EncryptionConfig::check()` and enforces
 the `auth.enabled ⇒ issuer + audience` rule below.
-`cargo run -- config validate` exercises exactly this path
+`cargo run -- config-validate` exercises exactly this path
 (`falcon-server/src/main.rs:63-71`).
 
 Every struct in the tree is `#[serde(deny_unknown_fields, default)]`
@@ -217,7 +217,7 @@ loaded, and every other key in the section is inert.
 | `confidence_threshold` | `0.60` | `[0.0, 1.0]` | minimum mapped-class score to emit a sound event |
 | `event_debounce` | `30s` | — | per (camera, class) debounce |
 | `trigger_recording` | `true` | — | let a sound event open the motion gate; inert while `enabled = false` |
-| `trigger_classes` | `["sharp_sound", "alarm", "glass_break"]` | — | classes that may trigger recording |
+| `trigger_classes` | `["sharp_sound", "alarm", "glass_break"]` | each entry ∈ {`sharp_sound`, `alarm`, `glass_break`, `speech`}; anything else is a load error naming the entry | classes that may trigger recording |
 | `trigger_cooldown` | `30s` | — | how long a triggering event holds the motion gate open |
 
 ### `[auth]` (`falcon-core/src/config.rs:355-388`)
@@ -350,9 +350,13 @@ parameters the cadence is one keyframe per target segment duration
 
 ## Assumptions
 
-- **A1** — Configuration is immutable for the process lifetime; there is no
-  reload. Changing a key means restarting the process
-  ([architecture](architecture.md) D5 makes restarts cheap).
+- **A1** — The configuration *file* is immutable for the process lifetime;
+  there is no reload, and changing a key means restarting the process
+  ([architecture](architecture.md) D5 makes restarts cheap). The deliberate
+  exception is the camera set: GraphQL camera mutations act live through
+  the runtime registry, and a persisted zone override can supersede
+  `cameras.*.zones` without a restart
+  ([server/wiring](server/wiring.md), [api/graphql](api/graphql.md)).
 - **A2** — The process environment is trusted: anyone able to set
   `FALCON_*` env vars is an operator.
 - **A3** — Defaults are development-oriented (`bind` on 3000, relative

@@ -3,7 +3,7 @@
 This inventory separates what Falcon does today from documented targets and
 known gaps. That distinction matters because the design documents describe the
 target system, while source code determines whether a feature is operational.
-The review covers the repository as of 2026-08-15.
+The review covers the repository as of 2026-08-21.
 
 ## Status key
 
@@ -19,14 +19,14 @@ The review covers the repository as of 2026-08-15.
 | Feature | Status | Concrete behavior and evidence |
 |---|---|---|
 | Single-binary server | **Implemented** | One multi-threaded Tokio process composes ingest, storage, metadata, CV, HLS, API, and background jobs (`falcon-server/src/main.rs`, `falcon-server/src/wiring.rs`; [architecture](architecture.md)). |
-| Operational CLI | **Implemented** | `serve`, `migrate`, `config-validate`, `generate-key`, and `healthcheck`, plus `--config`/`FALCON_CONFIG` (`falcon-server/src/cli.rs`). |
+| Operational CLI | **Implemented** | `serve`, `migrate`, `config-validate`, `generate-key`, `healthcheck`, and `camera-test` (the compatibility-report probe, [operations/camera-compatibility](operations/camera-compatibility.md)), plus `--config`/`FALCON_CONFIG` (`falcon-server/src/cli.rs`). |
 | Layered configuration | **Implemented** | Defaults, optional TOML, then `FALCON_` environment overrides with `__` nesting; unknown keys and invalid cross-field combinations fail startup ([configuration](configuration.md)). |
 | Secret indirection | **Implemented** | Camera passwords, S3 secrets, and the default encryption key are sourced indirectly from environment variables rather than stored in TOML ([configuration](configuration.md)). |
 | Live reconfiguration | **Not implemented** | The config *file* is immutable for the process lifetime; only camera pipelines change live, through the GraphQL mutations (`falcon-server/src/wiring.rs`). |
 | Runtime camera lifecycle | **Implemented** | Camera mutations start, rebuild, and tear down supervised chains live through the `CameraRegistry`; runtime-created cameras are restored from their DB rows at boot ([server/wiring](server/wiring.md), [stream/supervision](stream/supervision.md)). |
 | Hardware decode backend selection | **Implemented** | The `[decode] backend` key (`auto`/`nvdec`/`cpu`) with the staged startup NVDEC probe, loud CPU fallback (`WARN` + standing `cv:decode` degradation), `nvdec`-means-abort semantics, and the backend gauge/histogram ([configuration](configuration.md), [cv/pipeline](cv/pipeline.md) D6/D8, `falcon-cv/src/decoder/backend.rs`, `falcon-server/src/wiring.rs`). |
 | Container liveness healthcheck | **Implemented** | `falcon healthcheck` GETs the process's own `/health/live` (wildcard bind hosts rewritten to loopback, `--url`/`--timeout` overrides) and exits 0/nonzero; the distroless image and compose service declare it as an exec-form `HEALTHCHECK` ([server/runtime](server/runtime.md), `deploy/Dockerfile`, `deploy/compose.yaml`). It never probes `/health/ready` ([operations/deployment](operations/deployment.md) D5). |
-| CUDA image variant | **Planned** | A separate GPU-enabled image tag building the `cuda` feature with the runtime libraries provisioned ([operations/deployment](operations/deployment.md)). The shipped image is CPU-only. |
+| CUDA image variant | **Implemented** | The `runtime-cuda` Dockerfile target builds the `cuda` feature on an NVIDIA CUDA runtime base, and the compose `cuda` profile runs it with a GPU device reservation (`deploy/Dockerfile`, `deploy/compose.yaml`; [operations/deployment](operations/deployment.md)). Models and the ONNX Runtime CUDA libraries remain operator-provisioned, and no GPU run has been verified (see "CUDA inference" below). |
 
 ## Camera ingest, recording, and playback
 
@@ -47,7 +47,7 @@ The review covers the repository as of 2026-08-15.
 | LL-HLS | **Planned, not this generation** | Planned and tracked, but explicitly not this design generation; plain HLS is the pinned live-latency choice ([HLS decision D1](stream/hls.md), [philosophy T3](philosophy.md)). |
 | HLS discontinuities | **Implemented** | Recording switches emit `#EXT-X-DISCONTINUITY` + a per-recording `#EXT-X-MAP` (`init.m4s?rec=<id>`), with `#EXT-X-DISCONTINUITY-SEQUENCE` tracking boundaries that leave the live window ([HLS design](stream/hls.md)). |
 | H.265 (HEVC) video | **Partial** | Ingest and passthrough remux are implemented: RFC 7798 depacketization with VPS/SPS/PPS and IRAP keyframes (S60), `hvc1`/`hvcC` init segments with HEVC SPS dimension/conformance-window parsing, and `hvc1.*` HLS codec strings with a pinned fallback (S61) ([stream/ingest](stream/ingest.md), [stream/recording](stream/recording.md), [stream/hls](stream/hls.md)). CV **analysis** of HEVC is GPU-only *by design* (S63, [cv/pipeline](cv/pipeline.md) D7): a CPU H.265 decode path is deliberately absent, so on a CPU-only deployment an H.265 camera records and streams but is excluded from detection, face recognition, and motion gating v2 — loudly, once per camera (WARN + `cv:camera:{id}` degradation + a skip counter), never a per-frame failure storm. GPU HEVC analysis is declared on the NVDEC seam and pending the nvcuvid session engine ([cv/pipeline](cv/pipeline.md) V4). Passthrough only — the no-transcoding rule is not reopened. |
-| Audio recording | **Partial** | RTSP audio demux (AAC per RFC 3640, G.711 µ-law/A-law) and a passthrough second fMP4 track — `mp4a`/`esds`, `Opus`/`dOps`, `ulaw`/`alaw` sample entries, video-authoritative segment cuts, ffprobe-validated A/V sync — shipped with S67 ([stream/ingest](stream/ingest.md), [stream/recording](stream/recording.md)). Behind the ingest's `with_audio` opt-in; the `audio.enabled` config wiring and the classification pipeline land with S68. Opus ingest waits on a retina RFC 7587 depacketizer (the muxer side is ready). |
+| Audio recording | **Partial** | RTSP audio demux (AAC per RFC 3640, G.711 µ-law/A-law) and a passthrough second fMP4 track — `mp4a`/`esds`, `Opus`/`dOps`, `ulaw`/`alaw` sample entries, video-authoritative segment cuts, ffprobe-validated A/V sync — shipped with S67 ([stream/ingest](stream/ingest.md), [stream/recording](stream/recording.md)). Wired behind `audio.enabled` (**off by default**) since S68 — with it off nothing is demuxed. Opus ingest waits on a retina RFC 7587 depacketizer (the muxer side is ready). |
 | Two-way talk / intercom | **Not implemented** | No talkback or audio-out path exists or is designed. |
 | Per-camera retention | **Implemented** | Hourly sweeper, 0 days meaning keep forever, storage-first deletion, retry through retained DB rows, and a shared 200-segment pass cap (`falcon-stream/src/retention.rs`). |
 
@@ -70,7 +70,7 @@ The review covers the repository as of 2026-08-15.
 | Hardware video decoding | **Partial** | The NVDEC backend, probe, selection, observability, and CUDA image variant shipped, but the nvcuvid decode-session engine awaits a safe binding ([cv/pipeline](cv/pipeline.md) V4/D8), so every deployment still decodes on CPU OpenH264; VAAPI, Quick Sync, and VideoToolbox remain out of scope. |
 | CUDA inference | **Partial** | The Cargo `cuda` feature enables the ONNX Runtime CUDA provider, and the `runtime-cuda` image variant + compose `cuda` profile now build with it and reserve a GPU (`deploy/Dockerfile`, `deploy/compose.yaml`), but models/ONNX Runtime CUDA libraries are still not provisioned into the image and no GPU run has been verified. |
 | Other AI accelerators | **Not implemented** | No Coral/EdgeTPU, Hailo, OpenVINO, ROCm, Apple Neural Engine, RKNN, or remote detector integration exists. |
-| Sound-event classification | **Planned** | YAMNet-based classification of sharp sounds, alarms, glass break, and speech, with per-class debounce and audio-triggered recording that forces the motion gate open for a cooldown ([cv/audio](cv/audio.md)). The whole audio subsystem is optional and **off by default** (`audio.enabled = false`); no code path exists today. |
+| Sound-event classification | **Implemented, opt-in** | YAMNet ONNX classification of the four pinned classes (`sharp_sound`, `alarm`, `glass_break`, `speech`) with per-(camera, class) debounce, persisted `audio_events`, GraphQL query + subscription, MQTT publishing, and audio-triggered recording that forces the motion gate open for `trigger_cooldown` (`falcon-cv/src/audio.rs`, `falcon-cv/src/ort_yamnet.rs`; [cv/audio](cv/audio.md), [configuration](configuration.md)). The whole subsystem is **off by default** (`audio.enabled = false`), and an absent model file selects a warning stub classifier. |
 | Semantic search, generative descriptions, LPR, transcription | **Not implemented** | No embedding search, GenAI description, license-plate/OCR, or speech-to-text pipeline exists or is designed. |
 | `availableLabels` GraphQL query | **Not implemented** | Detectors expose `labels()` for logging/introspection only; there is no GraphQL surface for the label vocabulary and no documentation claims one (`falcon-api/src/schema.rs`). |
 
@@ -92,8 +92,8 @@ The review covers the repository as of 2026-08-15.
 | Notification delivery (email, push, webhooks) | **Not implemented by design** | A pinned architectural boundary, not a shortfall: Falcon emits events (GraphQL subscriptions, MQTT) and Home Assistant or another automation consumer owns delivery ([MQTT design](server/mqtt.md), [philosophy T1](philosophy.md)). The honest tradeoff: a user with no Home Assistant gets less out of Falcon than a Frigate user does, and that is an accepted cost of not rebuilding a notification stack inside an NVR. |
 | REST control API, ONVIF | **Partial** | An ONVIF Profile S client library now exists — WS-Discovery, `GetProfiles`/`GetStreamUri`, `GetDeviceInformation`, and the PTZ service calls ([stream/onvif](stream/onvif.md)) — consumed at runtime by the PTZ mutation backend (`cameras.*.onvif_url`) and by `falcon camera-test`; there is no general REST management surface beyond GraphQL/HLS/health/metrics/MQTT. |
 | PTZ control | **Partial** | The GraphQL surface is live: `ptzPresets` plus the five admin-gated mutations, backed by the ONVIF client through the per-camera `cameras.*.onvif_url` endpoint key, with `Camera.ptzSupported` as the capability signal ([schema](api/graphql.md) PTZ, [stream/onvif](stream/onvif.md)). The UI control cluster shipped with S75 — press-and-hold pan/tilt/zoom with stop-on-release and the preset list, rendered only for PTZ cameras ([ops UI](server/ops-ui.md) PTZ controls). Real-hardware verification ([operations/camera-compatibility](operations/camera-compatibility.md)) remains pending. |
-| Trusted-proxy client IP | **Planned** | `X-Forwarded-For` resolution against `server.trusted_proxies` (default empty, so the header is never honored), feeding auth-failure logs and admin-mutation audit entries ([api/http](api/http.md) D7, [configuration](configuration.md)). No `X-Forwarded-*` header is read today. |
-| Auth-failure logging and metrics | **Planned** | Structured logging of credential rejections with client IP plus a `falcon_auth_failures_total` counter ([api/auth](api/auth.md), [core/observability](core/observability.md) V4). |
+| Trusted-proxy client IP | **Implemented** | `X-Forwarded-For` is resolved against `server.trusted_proxies` (default empty, so the header is never honored; untrusted peers are the client, trusted hops are walked right-to-left), feeding auth-failure logs and admin-mutation audit entries (`falcon-api/src/routes.rs`; [api/http](api/http.md) D7, [configuration](configuration.md)). |
+| Auth-failure logging and metrics | **Implemented** | Structured logging of credential rejections with reason and resolved client IP, plus the `falcon_auth_failures_total{reason, transport}` counter (`falcon-api/src/auth.rs`; [api/auth](api/auth.md), [core/observability](core/observability.md)). |
 | First-party web NVR frontend | **Implemented** | A Vite + Svelte + TypeScript application embedded in the binary (committed `dist/`, SPA fallback, self-only CSP) with browser PKCE login (`auth.browser_client_id`) replacing paste-the-token ([ops UI](server/ops-ui.md)). All designed views shipped (S71–S77): live grid, playback timeline with export, detection and audio event feeds, camera administration, face management (embedding-paste enrollment, live match review), the motion zone editor, and PTZ controls. **Native mobile and desktop apps remain out of scope**, and GraphQL remains the only API. |
 | Ops UI today | **Implemented** | The Svelte frontend at `/ui` (vendored hls.js, PKCE or dev-noauth) provides readiness chips (database/storage/disk/`cv:decode`), camera status, live HLS view, detection and audio feeds, historical playback, camera/face administration, the zone editor, and PTZ when `server.enable_ui` is set (`falcon-server/src/ui.rs`; [ops UI](server/ops-ui.md)). |
 
@@ -126,32 +126,28 @@ The review covers the repository as of 2026-08-15.
 | Automated tests | **Implemented** | Unit/property tests, shared testkit, API/OIDC/pagination/end-to-end tests, ffprobe validation, optional real-model inference tests, and server smoke tests ([testing](operations/testing.md)). |
 | CI automation | **Implemented** | GitHub Actions CI (check/clippy/test) plus an informational nightly benchmark workflow (`.github/workflows/ci.yml`, `.github/workflows/bench.yml`; [deployment](operations/deployment.md)). No pre-commit configuration. |
 | Capacity planning | **Partial** | Criterion micro-benches and an end-to-end harness driving the release binary with baselines exist (`falcon-bench/`; [benchmarks](operations/benchmarks.md)), but no published CPU/RAM/GPU/disk sizing or camera-density table; architecture assumes units to low tens of cameras. |
-| Reliability targets | **Planned** | Numeric targets are pinned — crash-to-ready ≤ 30 s, and footage loss bounded to at most the one in-flight segment per camera — but the `crash-recovery` benchmark scenario that would assert them does not exist yet ([backup/restore](operations/backup-restore.md), [benchmarks](operations/benchmarks.md)). |
-| Camera compatibility program | **Planned** | A `falcon camera-test` subcommand emitting a structured JSON compatibility report, feeding a community tested-camera list ([server/runtime](server/runtime.md) V2, [operations/camera-compatibility](operations/camera-compatibility.md), [tested cameras](cameras/tested.md)). Neither the subcommand nor any populated row exists today. |
+| Reliability targets | **Implemented** | Numeric targets are pinned and measured: the `falcon-bench` `crash-recovery` scenario SIGKILLs the server under recording load and asserts crash-to-ready (measured far under the 30 s target) and the one-in-flight-segment loss bound against a committed baseline, and the power-loss side of the bound is closed by design with `synchronous=FULL` ([backup/restore](operations/backup-restore.md), [benchmarks](operations/benchmarks.md)). |
+| Camera compatibility program | **Partial** | The tooling shipped: `falcon camera-test` probes RTSP + ONVIF and emits the pinned `falcon-camera-report/v1` JSON (serials hashed, `--verify` validator), and submissions are open ([server/runtime](server/runtime.md), [operations/camera-compatibility](operations/camera-compatibility.md)). The tested-camera table itself still has no real entries — the residual is community hardware evidence, not code ([tested cameras](cameras/tested.md)). |
 
 ## Explicitly planned items
 
 The repository explicitly commits to the following future features. Each is
-**Planned** above — designed and owned by a document, but with no runtime
-path today:
+**Planned** above (or the planned residue of a **Partial** row) — designed
+and owned by a document, but with no runtime path today:
 
-1. H.265 (HEVC) analysis on the GPU backend (ingest and passthrough remux
-   shipped with S60/S61; the codec gate and NVDEC's HEVC capability
-   declaration shipped with S63, and a CPU HEVC decode path is a
-   **by-design non-goal**, [cv/pipeline](cv/pipeline.md) D7 — what remains
-   is the nvcuvid session engine, [cv/pipeline](cv/pipeline.md) V4/D8).
-2. Hardware-accelerated keyframe decode (NVDEC primary, CPU fallback).
-3. Audio: RTSP demux and audio in recordings shipped with S67 (opt-in);
-   sound-event classification with audio-triggered recording — optional
-   and off by default — remains (S68).
-4. Motion gating v2 (decoded luma delta with SSIM refinement — landed, S64)
-   and per-camera polygon motion zones (landed, S65).
-5. Five-point landmark face alignment.
-6. The first-party web NVR frontend, including browser PKCE login.
-7. PTZ mutations, wiring the now-present ONVIF client to GraphQL.
-8. A CUDA image variant.
-9. The camera compatibility program (`falcon camera-test` and the tested
-   camera list).
+1. The nvcuvid decode-session engine — the missing half of
+   hardware-accelerated keyframe decode, which also unlocks H.265 (HEVC)
+   analysis (GPU-only **by design**; a CPU HEVC decode path is a pinned
+   non-goal, [cv/pipeline](cv/pipeline.md) V4/D7/D8).
+2. Five-point landmark face alignment ([cv/face](cv/face.md) D4).
+3. LL-HLS — planned and tracked, explicitly not this design generation
+   ([HLS decision D1](stream/hls.md)).
+4. Opus audio ingest, waiting on a retina RFC 7587 depacketizer (the muxer
+   side is ready, [stream/ingest](stream/ingest.md)).
+5. A populated tested-camera table: the `camera-test` tooling shipped and
+   submissions are open; what remains is verified reports from real
+   hardware ([operations/camera-compatibility](operations/camera-compatibility.md),
+   [tested cameras](cameras/tested.md)).
 
 Everything else marked **Not implemented** above is a gap, an unspecified
 direction, or a deliberate boundary — not a committed roadmap item. Native
@@ -169,9 +165,21 @@ non-goals, as is notification delivery.
   filesystem segments, orphaned-object reconciliation, emergency eviction
   under disk pressure, and HLS discontinuity handling. Each is recorded as
   **Implemented** in the tables above.
-- Remaining forward work is no longer robustness repair but new capability:
-  H.265 and audio, the decode backend abstraction, the web NVR frontend
-  with browser login, historical playback and
-  PTZ, and the packaging/compatibility work (CUDA image, `camera-test`). These are carried by the post-Phase-6 slices — SLICES.md
-  Phases 7–9 — and each is registered as a deviation in the document that
-  owns it.
+- The capability program carried by SLICES.md Phases 7–9 (S54–S77) has
+  landed in full: hardening (healthcheck, reliability measurement,
+  `synchronous=FULL`, trusted proxies, auth-failure telemetry, rate-limit
+  proxy), H.265 ingest/remux/streaming, the decode-backend abstraction
+  with the NVDEC probe and the CUDA image, audio recording and sound-event
+  classification, motion gating v2 with polygon zones, historical
+  playback, runtime camera lifecycle, the first-party web frontend with
+  PKCE login, ONVIF/PTZ, and the `camera-test` compatibility tooling.
+  Each is recorded as **Implemented** (or honestly **Partial**) above.
+- What remains open is narrow and mostly evidence-shaped rather than
+  feature-shaped: the nvcuvid session engine
+  ([cv/pipeline](cv/pipeline.md) V4), fault-injection confirmation of the
+  power-loss story ([benchmarks](operations/benchmarks.md) V2),
+  real-hardware camera reports
+  ([operations/camera-compatibility](operations/camera-compatibility.md)
+  V4, [cameras/tested](cameras/tested.md) V1), and browser/Playwright
+  end-to-end coverage of the frontend (tracked by the slices, not a
+  design deviation).

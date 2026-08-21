@@ -1,6 +1,6 @@
 # Recorder, motion gating, and muxing
 
-**Owns:** `falcon-stream/src/recorder.rs`, `falcon-stream/src/motion.rs`, `falcon-stream/src/muxer.rs`
+**Owns:** `falcon-stream/src/recorder.rs`, `falcon-stream/src/motion.rs` (+ `motion/luma.rs`, `motion/tests.rs`), `falcon-stream/src/muxer.rs` (+ `muxer/hevc.rs`)
 **Related:** [ingest.md](ingest.md) (frame contract), [supervision.md](supervision.md) (drives `Recorder::run`), [hls.md](hls.md) (consumes segments), [../storage/interface.md](../storage/interface.md) (key scheme, `put`), [../db/repositories.md](../db/repositories.md) (`SegmentRepo`, `RecordingRepo`), [../core/event-bus.md](../core/event-bus.md) (`SegmentWritten`), [keyframes.md](keyframes.md) + [../cv/pipeline.md](../cv/pipeline.md) (decoded keyframes the motion gate reuses), [../cv/audio.md](../cv/audio.md) (sound-event classification), [../configuration.md](../configuration.md) (`cameras.<label>.zones`, motion thresholds), [../server/wiring.md](../server/wiring.md)
 
 ## Purpose

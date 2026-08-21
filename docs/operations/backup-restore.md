@@ -105,8 +105,10 @@ the committed baseline is
 
 The measured column is evidence about **process crash only** (SIGKILL —
 the kernel still flushes every completed write). Power-loss durability of
-the metadata plane remains unverified: A3/V3 stand, and neither number
-above may be quoted as a power-loss guarantee.
+the metadata plane holds by `synchronous=FULL` semantics (A3), not by
+measurement — the residual fault-injection confirmation is
+[benchmarks.md](benchmarks.md) V2 — and neither number above may be
+quoted as a power-loss guarantee.
 
 #### Measuring recording availability
 
