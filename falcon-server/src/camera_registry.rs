@@ -117,6 +117,12 @@ pub(crate) struct CameraRegistryDeps {
     /// `MotionGateDirectory`); `start` registers a gate per
     /// `motion_gating = true` chain, `stop` removes it.
     pub motion_gates: Arc<MotionGateDirectory>,
+    /// The step-7a decode backend's codec capability, handed to every
+    /// `LumaDeltaGate` so a camera whose stream codec the backend cannot
+    /// decode fails open — records continuously — instead of holding `Idle`
+    /// forever on a starved analysis feed ([stream/recording] D11,
+    /// [server/wiring] matrix "Motion gate" row).
+    pub analysis_capability: falcon_stream::AnalysisCapability,
     /// Feed into the audio analyzer's frame channel; `Some` iff
     /// `audio.enabled` ([cv/audio], [server/wiring] step 8). Its presence
     /// also switches on ingest audio demux (`RetinaCameraIngest::with_audio`)
@@ -223,7 +229,7 @@ impl CameraRegistry {
         ));
 
         let muxer = Arc::new(Mp4SegmentMuxer::new());
-        let (motion, luma_gate) = select_motion_gate(cfg);
+        let (motion, luma_gate) = select_motion_gate(cfg, &self.deps.analysis_capability);
         if let Some(gate) = luma_gate {
             // Wire the gate into the decoded-keyframe feed; the matching
             // `remove` lives in `stop`, so rebuilds re-register cleanly.
@@ -628,6 +634,12 @@ mod tests {
             detection_active: false,
             face_active: false,
             motion_gates: Arc::new(MotionGateDirectory::default()),
+            // Test chains run synthetic H.264 streams on the CPU backend's
+            // capability, so no gate ever fails open for codec reasons.
+            analysis_capability: falcon_stream::AnalysisCapability {
+                backend: "openh264".to_string(),
+                codecs: vec![VideoCodec::H264],
+            },
             audio_frames: None,
             camera_set,
         })

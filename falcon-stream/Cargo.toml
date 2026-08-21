@@ -54,6 +54,9 @@ tower = { workspace = true, features = ["util"] }
 tempfile = { workspace = true }
 wiremock = { workspace = true }
 mockall = { workspace = true }
+# Snapshotting recorder asserting the motion gate's fail-open latch emits
+# exactly one event ([stream/recording] D11).
+metrics-util = { workspace = true }
 assert_matches = { workspace = true }
 falcon-core = { workspace = true, features = ["mocks"] }
 falcon-storage = { workspace = true, features = ["mocks"] }

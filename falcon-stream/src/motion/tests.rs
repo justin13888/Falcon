@@ -675,3 +675,220 @@ async fn force_open_never_closes_an_active_gate() {
         "the visual Active state stands on its own"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Fail-open latch ([stream/recording] D11): a starved gated camera records.
+// ---------------------------------------------------------------------------
+
+/// An H.265 keyframe on a stream the analysis backend cannot decode.
+fn hevc_keyframe_at(pts_secs: f64) -> MediaFrame {
+    MediaFrame {
+        kind: FrameKind::Video(VideoCodec::H265),
+        ..keyframe_at(pts_secs)
+    }
+}
+
+fn cpu_capability() -> AnalysisCapability {
+    AnalysisCapability {
+        backend: "openh264".to_string(),
+        codecs: vec![VideoCodec::H264],
+    }
+}
+
+/// The defect this latch fixes: a gated camera whose analysis feed never
+/// delivers a single verdict held `Idle` forever and recorded nothing. After
+/// [`STARVATION_FAIL_OPEN_KEYFRAMES`] consecutive keyframe rendezvous
+/// timeouts with no verdict ever, the gate latches open and every frame —
+/// keyframe or inter-frame — records, permanently for the gate's lifetime.
+#[tokio::test(start_paused = true)]
+async fn starved_gate_latches_open_after_pinned_threshold_and_records() {
+    let g = gate();
+    // Every keyframe before the pinned threshold times out and holds the
+    // initial Idle verdict: the frames are skipped.
+    for i in 0..STARVATION_FAIL_OPEN_KEYFRAMES - 1 {
+        assert_eq!(
+            g.decide(&keyframe_at(f64::from(i) * 2.0)).await.unwrap(),
+            MotionDecision::Skip,
+            "keyframe {i} precedes the latch threshold"
+        );
+    }
+    // The Nth consecutive timeout latches the gate open.
+    assert_eq!(
+        g.decide(&keyframe_at(20.0)).await.unwrap(),
+        MotionDecision::Record,
+        "the {STARVATION_FAIL_OPEN_KEYFRAMES}th timeout latches fail-open"
+    );
+    // Latched: everything records, with no rendezvous wait, forever.
+    assert_eq!(
+        g.decide(&keyframe_at(22.0)).await.unwrap(),
+        MotionDecision::Record
+    );
+    assert_eq!(
+        g.decide(&inter_frame_at(22.5)).await.unwrap(),
+        MotionDecision::Record
+    );
+}
+
+/// A gate whose analysis feed has delivered even one verdict is lagging, not
+/// starved: rendezvous timeouts hold the last verdict (the pre-latch
+/// behavior) and never latch, no matter how many accumulate.
+#[tokio::test(start_paused = true)]
+async fn working_feed_is_unaffected_by_the_latch() {
+    let g = gate();
+    // One analyzed keyframe: the feed works; static scene, verdict Idle.
+    assert_eq!(
+        observe_and_decide(&g, 0.0, &flat(100)).await,
+        MotionDecision::Skip
+    );
+    // Far more than the threshold of subsequent rendezvous timeouts.
+    for i in 1..=(STARVATION_FAIL_OPEN_KEYFRAMES * 2) {
+        assert_eq!(
+            g.decide(&keyframe_at(f64::from(i) * 2.0)).await.unwrap(),
+            MotionDecision::Skip,
+            "a lagging (not starved) feed holds the last verdict at keyframe {i}"
+        );
+    }
+    // The gate still works normally: real motion arms it.
+    assert_eq!(
+        observe_and_decide(&g, 100.0, &with_block(100, 200, 80, 40)).await,
+        MotionDecision::Record
+    );
+}
+
+/// A stream codec the analysis backend cannot decode at all fails open on
+/// the **first** frame — the feed can never deliver a verdict, so waiting
+/// out the starvation threshold would only lose footage.
+#[tokio::test]
+async fn unanalyzable_codec_fails_open_on_the_first_frame() {
+    let g = LumaDeltaGate::new(falcon_core::CameraId::new(), LumaDeltaConfig::default())
+        .with_analysis_capability(cpu_capability());
+    // No analysis ever arrives; no timeout is waited either — the verdict is
+    // immediate (this test has no paused clock: a rendezvous wait would
+    // stall it for real).
+    assert_eq!(
+        g.decide(&hevc_keyframe_at(0.0)).await.unwrap(),
+        MotionDecision::Record
+    );
+    assert_eq!(
+        g.decide(&inter_frame_at(0.5)).await.unwrap(),
+        MotionDecision::Record,
+        "the codec latch is permanent, not per-frame"
+    );
+}
+
+/// A supported codec with the capability installed behaves exactly as
+/// before: the capability check is a no-op on analyzable streams.
+#[tokio::test]
+async fn analyzable_codec_with_capability_is_unaffected() {
+    let g = LumaDeltaGate::new(falcon_core::CameraId::new(), LumaDeltaConfig::default())
+        .with_analysis_capability(cpu_capability());
+    assert_eq!(
+        observe_and_decide(&g, 0.0, &flat(100)).await,
+        MotionDecision::Skip
+    );
+    assert_eq!(
+        observe_and_decide(&g, 2.0, &with_block(100, 200, 80, 40)).await,
+        MotionDecision::Record
+    );
+}
+
+/// The latch transition is edge-triggered: driving the gate far past the
+/// starvation threshold emits exactly ONE
+/// `falcon_motion_gate_fail_open_total` event (and, with it, one WARN — they
+/// are emitted together in the same transition).
+#[test]
+fn starvation_latch_emits_exactly_one_fail_open_event() {
+    use metrics_util::debugging::{DebugValue, DebuggingRecorder};
+
+    let recorder = DebuggingRecorder::new();
+    let snapshotter = recorder.snapshotter();
+    let camera_id = falcon_core::CameraId::new();
+    metrics::with_local_recorder(&recorder, || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let g = LumaDeltaGate::new(camera_id, LumaDeltaConfig::default());
+            for i in 0..STARVATION_FAIL_OPEN_KEYFRAMES * 3 {
+                let _ = g.decide(&keyframe_at(f64::from(i) * 2.0)).await.unwrap();
+            }
+        });
+    });
+
+    let events: Vec<(String, String, u64)> = snapshotter
+        .snapshot()
+        .into_vec()
+        .into_iter()
+        .filter_map(|(key, _unit, _desc, value)| {
+            let (kind, key) = key.into_parts();
+            if kind != metrics_util::MetricKind::Counter
+                || key.name() != "falcon_motion_gate_fail_open_total"
+            {
+                return None;
+            }
+            let label = |name: &str| {
+                key.labels()
+                    .find(|l| l.key() == name)
+                    .map(|l| l.value().to_owned())
+            };
+            match value {
+                DebugValue::Counter(v) => Some((label("camera")?, label("reason")?, v)),
+                _ => None,
+            }
+        })
+        .collect();
+    assert_eq!(
+        events,
+        vec![(camera_id.to_string(), "starvation".to_owned(), 1)],
+        "the latch fires exactly once, never per keyframe"
+    );
+}
+
+/// Same edge-trigger guarantee for the codec half of the latch.
+#[test]
+fn codec_latch_emits_exactly_one_fail_open_event() {
+    use metrics_util::debugging::{DebugValue, DebuggingRecorder};
+
+    let recorder = DebuggingRecorder::new();
+    let snapshotter = recorder.snapshotter();
+    let camera_id = falcon_core::CameraId::new();
+    metrics::with_local_recorder(&recorder, || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let g = LumaDeltaGate::new(camera_id, LumaDeltaConfig::default())
+                .with_analysis_capability(cpu_capability());
+            for i in 0..5 {
+                let _ = g.decide(&hevc_keyframe_at(f64::from(i))).await.unwrap();
+            }
+        });
+    });
+
+    let total: u64 = snapshotter
+        .snapshot()
+        .into_vec()
+        .into_iter()
+        .filter_map(|(key, _unit, _desc, value)| {
+            let (kind, key) = key.into_parts();
+            if kind != metrics_util::MetricKind::Counter
+                || key.name() != "falcon_motion_gate_fail_open_total"
+            {
+                return None;
+            }
+            assert!(
+                key.labels()
+                    .any(|l| l.key() == "reason" && l.value() == "unsupported_codec"),
+                "the codec latch reports reason=unsupported_codec"
+            );
+            match value {
+                DebugValue::Counter(v) => Some(v),
+                _ => None,
+            }
+        })
+        .sum();
+    assert_eq!(total, 1, "the codec latch fires exactly once");
+}

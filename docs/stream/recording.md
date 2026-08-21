@@ -257,6 +257,42 @@ as a gauge — one series per configured zone, labelled with the zone's
 `name`; a zoneless camera's implicit whole-frame zone is labelled
 `zone="frame"`.
 
+#### Fail-open starvation latch (D11)
+
+A gated camera whose analysis feed never delivers a **single** verdict
+would hold its initial `Idle` verdict forever and record *nothing* — the
+silent zero-footage failure a surveillance recorder must never exhibit.
+The gate therefore fails open, on two triggers (`motion.rs`, both
+edge-triggered — exactly one `WARN` and one
+`falcon_motion_gate_fail_open_total{camera, reason}` increment, plus the
+`cv:camera:{id}` degrade the scheduler's codec gate emits independently
+([../cv/pipeline.md](../cv/pipeline.md) "Codec capability")):
+
+- **Unsupported codec** (`reason="unsupported_codec"`): the composition
+  root hands every gate the selected decode backend's codec capability
+  (`AnalysisCapability`, built from `KeyframeDecoder::supports` — the
+  camera's codec is known only post-connect, so the check runs in
+  `decide` on the first frame, where the codec actually arrives). A frame
+  whose codec the backend cannot decode at all (today: H.265 on the CPU
+  backend, [../cv/pipeline.md](../cv/pipeline.md) D7) latches the gate
+  open immediately — no verdict can ever arrive, so waiting out the
+  starvation threshold would only lose the first keyframes' footage.
+- **Starvation** (`reason="starvation"`): after
+  `STARVATION_FAIL_OPEN_KEYFRAMES` (**10**, pinned in `motion.rs`)
+  consecutive video-keyframe rendezvous timeouts with **no analysis
+  verdict having ever arrived on this gate**, it latches open. This
+  covers every starvation cause — a decoder crash-loop, a
+  misconfigured/dead CV pipeline, a codec gap the capability seam missed
+  — not just the codec case. A gate that has ever received a verdict is
+  *lagging*, not starved: the hold-last-verdict timeout policy above
+  stands unchanged and nothing counts toward the latch.
+
+While latched, `decide` returns `Record` for every frame with no
+rendezvous wait. The latch is **one-way for the gate's lifetime**: a
+chain rebuild (`updateCamera`, zone mutations) or restart builds a fresh
+gate and re-evaluates. `observe_keyframe` keeps analyzing throughout, but
+its verdicts no longer gate recording on a latched camera.
+
 #### Audio-triggered force-open
 
 `LumaDeltaGate::force_open(cooldown)` (`motion.rs`) is the gate's one
@@ -361,7 +397,9 @@ sensitivity = 0.04                 # smaller region, less tolerant of noise
 Wiring (`falcon-server/src/wiring.rs` `select_motion_gate`) maps
 `cameras.<label>.motion_gating`: `true` → `LumaDeltaGate` built from the
 camera's thresholds and its zones (`resolve_motion_zones` fills each
-zone's inherited sensitivity), `false` → `AlwaysRecord`. Every chain build
+zone's inherited sensitivity) plus the selected decode backend's
+`AnalysisCapability` (the fail-open latch's codec input, D11), `false` →
+`AlwaysRecord`. Every chain build
 first resolves the effective zone list through the registry's one merge
 point (`config_with_zone_override`, [../server/wiring.md](../server/wiring.md)):
 the DB override when set, the base config's zones otherwise. A camera
@@ -625,6 +663,34 @@ type (`application/octet-stream`) and is never wired into production.
   so the stricter box is the honest one. Rejected: `hev1` with in-band
   sets (worse client support, and it would let a silent mid-stream
   parameter change produce a segment that disagrees with its own init).
+- **D11 — The motion gate fails open when analysis starves; a gated
+  camera always records.** Recording is the product's core promise, and a
+  `motion_gating = true` camera whose `LumaDeltaGate` never receives a
+  decoded-keyframe verdict — an un-analyzable codec on the selected
+  decode backend ([../cv/pipeline.md](../cv/pipeline.md) D7), a
+  crash-looping decoder, a dead CV feed — used to hold `Idle` forever and
+  silently produce **zero footage**: the exact fail-silent mode the
+  project's philosophy names as the worst one. The gate now latches
+  permanently open (the "Fail-open starvation latch" above): immediately
+  when the frame's codec is outside the wiring-supplied
+  `AnalysisCapability`, else after `STARVATION_FAIL_OPEN_KEYFRAMES = 10`
+  consecutive keyframe rendezvous timeouts with no verdict ever — long
+  enough (seconds of stream at realistic GOPs) that a slow-starting CV
+  feed never trips it, short enough that pre-latch skipped footage is
+  negligible. **Fail-open beats fail-silent for a surveillance
+  recorder**: the failure cost of recording continuously is disk; the
+  failure cost of never recording is the recording that was the point.
+  The latch is loud — one WARN naming camera, codec/cause, backend, and
+  consequence ("motion gating disabled; recording continuously"), one
+  `falcon_motion_gate_fail_open_total{camera, reason}` increment, and the
+  scheduler's `cv:camera:{id}` degrade — and one-way per gate instance
+  (a rebuild/restart re-evaluates; a flapping latch would be worse than a
+  sticky one). Rejected: failing the recording (D5 governs gate *errors*;
+  starvation is the absence of input, and killing the recording converts
+  no-footage into a supervisor flap with the same no footage); silently
+  holding `Idle` (the defect); forcing `AlwaysRecord` at wiring time only
+  (the codec is unknown until connect, and a wiring-only check misses
+  every non-codec starvation cause).
 
 ## Assumptions
 
@@ -658,7 +724,10 @@ type (`application/octet-stream`) and is never wired into production.
   decode of every delivered keyframe. A `motion_gating = true` camera is
   therefore always teed, and the scheduler runs (as the decode pump, with
   the inert stub detector) even when detection and face recognition are
-  both disabled ([../server/wiring.md](../server/wiring.md)).
+  both disabled ([../server/wiring.md](../server/wiring.md)). When this
+  assumption breaks anyway — the backend cannot decode the camera's codec
+  at all, the decoder crash-loops, the feed dies — the fail-open latch
+  (D11) is the guard: the gate records continuously instead of never.
 
 ## Current deviations
 

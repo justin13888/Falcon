@@ -295,11 +295,16 @@ recovers and analysis resumes; the backend itself never changes in-process
 
 The consequence of an exclusion is precise: the camera still **records and
 streams normally** (both paths are codec-agnostic passthrough), but it
-produces no detections and no face matches — and a `motion_gating = true`
-camera's `LumaDeltaGate` is starved of decoded keyframes, holds its initial
-Idle verdict, and **never triggers recording**
-([../stream/recording.md](../stream/recording.md) `LumaDeltaGate`). The
-exclusion WARN states this outright.
+produces no detections and no face matches. A `motion_gating = true`
+camera's `LumaDeltaGate` is starved of decoded keyframes — and **recording
+is protected**: the gate fails open rather than holding Idle forever. The
+composition root hands every gate the selected backend's codec capability,
+so the first frame of an un-analyzable codec latches the gate open
+immediately; any other starvation latches it after the pinned threshold of
+verdict-less keyframe waits. Either way the camera records continuously,
+with one WARN and `falcon_motion_gate_fail_open_total`
+([../stream/recording.md](../stream/recording.md) D11, "Fail-open
+starvation latch"). The exclusion WARN states this outright.
 
 #### `ConstantDecoder` (tests only)
 
@@ -442,9 +447,11 @@ Catalogued in [core/observability.md](../core/observability.md).
   storm. The deployment reality that decides it: only analysis needs
   pixels, and the deployments that want multi-camera HEVC analysis are the
   ones the GPU backend already targets (D6). What the no-CPU-path choice
-  costs (no detections/faces and a starved motion gate on CPU-only H.265
-  cameras) is visible and reversible per camera; what either FFI
-  alternative costs is permanent and process-wide.
+  costs (no detections/faces on CPU-only H.265 cameras, and their motion
+  gates failing open to continuous recording,
+  [../stream/recording.md](../stream/recording.md) D11) is visible and
+  reversible per camera; what either FFI alternative costs is permanent
+  and process-wide.
 
   The standing subprocess rejections
   ([stream/ingest.md](../stream/ingest.md) D2,
