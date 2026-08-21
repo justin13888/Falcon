@@ -18,10 +18,10 @@ use image::DynamicImage;
 use metrics::{counter, gauge};
 use parking_lot::Mutex;
 use tokio::sync::watch;
-use tracing::debug;
+use tracing::{debug, warn};
 
 use crate::error::StreamError;
-use crate::frame::{FrameKind, MediaFrame};
+use crate::frame::{FrameKind, MediaFrame, VideoCodec};
 use luma::LumaFrame;
 
 /// Verdict from a motion detector.
@@ -125,6 +125,42 @@ const ACTIVE_SENSITIVITY_FACTOR: f32 = 0.5;
 /// timeout the gate holds its last verdict.
 pub const VERDICT_WAIT_TIMEOUT: Duration = Duration::from_millis(250);
 
+/// Consecutive video-keyframe rendezvous timeouts — with **no** analysis
+/// verdict having *ever* arrived on this gate — after which the gate latches
+/// permanently open ([stream/recording] D11 fail-open latch). A gated camera
+/// whose analysis feed never delivers a single verdict (a codec the selected
+/// decode backend cannot decode, a crash-looping decoder, CV
+/// misconfiguration) would otherwise hold its initial `Idle` verdict forever
+/// and record **nothing** — the silent zero-footage failure a surveillance
+/// recorder must never exhibit. Ten keyframes is seconds of stream at
+/// realistic GOPs: long enough that a slow-starting CV feed doesn't trip it,
+/// short enough that the footage lost before the latch is negligible.
+pub const STARVATION_FAIL_OPEN_KEYFRAMES: u32 = 10;
+
+/// Which stream codecs the process's selected CV decode backend can turn
+/// into pixels for analysis, plus the backend's name for diagnostics.
+/// Populated by the composition root from `KeyframeDecoder::supports`
+/// (cv/pipeline.md "Codec capability", D7) and handed to each
+/// [`LumaDeltaGate`]; the gate itself never touches `falcon-cv`. A camera
+/// whose stream codec is absent from `codecs` can never receive an analysis
+/// verdict, so the gate fails open on the first frame instead of waiting out
+/// the starvation latch ([stream/recording] D11).
+#[derive(Debug, Clone)]
+pub struct AnalysisCapability {
+    /// The selected decode backend's `name()` (e.g. `"openh264"`, `"nvdec"`).
+    pub backend: String,
+    /// The codecs that backend can decode.
+    pub codecs: Vec<VideoCodec>,
+}
+
+impl AnalysisCapability {
+    /// Whether the analysis backend can decode `codec` at all.
+    #[must_use]
+    pub fn supports(&self, codec: VideoCodec) -> bool {
+        self.codecs.contains(&codec)
+    }
+}
+
 /// Per-camera thresholds for [`LumaDeltaGate`], populated from the
 /// `cameras.<label>.motion_*` config keys ([configuration](../../docs/configuration.md)).
 #[derive(Debug, Clone)]
@@ -203,6 +239,18 @@ struct GateState {
     /// media time — the sound event that arms it carries no PTS on this
     /// camera's media timeline.
     forced_open_until: Option<std::time::Instant>,
+    /// Fail-open latch ([stream/recording] D11): `true` once the gate has
+    /// concluded its analysis feed can never (or does never) deliver a
+    /// verdict — the camera's codec is un-analyzable on the selected decode
+    /// backend, or [`STARVATION_FAIL_OPEN_KEYFRAMES`] keyframe rendezvous
+    /// timed out with no verdict ever arriving. While set, `decide` returns
+    /// `Record` unconditionally. One-way for the gate's lifetime: a chain
+    /// rebuild or reconnect-supervisor restart builds a fresh gate.
+    fail_open: bool,
+    /// Consecutive video-keyframe rendezvous timeouts observed while no
+    /// analysis verdict has ever arrived; drives the starvation half of the
+    /// fail-open latch. Irrelevant once any verdict lands.
+    starvation_timeouts: u32,
 }
 
 /// The production motion gate ([stream/recording] Design): downscaled
@@ -224,6 +272,11 @@ pub struct LumaDeltaGate {
     /// Rendezvous channel: `observe_keyframe` publishes the analyzed PTS,
     /// `decide` awaits coverage of the frame it is deciding.
     analyzed_tx: watch::Sender<Option<Duration>>,
+    /// The selected CV decode backend's codec capability, when the
+    /// composition root supplied it ([`Self::with_analysis_capability`]).
+    /// `None` (tests, benches) skips the codec check; the starvation latch
+    /// still guards every other feed failure.
+    analysis_capability: Option<AnalysisCapability>,
 }
 
 impl std::fmt::Debug for LumaDeltaGate {
@@ -258,9 +311,23 @@ impl LumaDeltaGate {
                 last_analyzed_pts: None,
                 masks,
                 forced_open_until: None,
+                fail_open: false,
+                starvation_timeouts: 0,
             }),
             analyzed_tx,
+            analysis_capability: None,
         }
+    }
+
+    /// Install the selected CV decode backend's codec capability
+    /// ([stream/recording] D11): a frame whose codec the backend cannot
+    /// decode at all latches the gate open immediately — the analysis feed
+    /// can never deliver a verdict for it, so waiting out the starvation
+    /// latch would only lose the first keyframes' footage.
+    #[must_use]
+    pub fn with_analysis_capability(mut self, capability: AnalysisCapability) -> Self {
+        self.analysis_capability = Some(capability);
+        self
     }
 
     /// Analyze one decoded keyframe ([stream/recording] `LumaDeltaGate`
@@ -458,11 +525,86 @@ impl LumaDeltaGate {
     }
 
     fn verdict(&self) -> MotionDecision {
-        if self.state.lock().active {
+        let state = self.state.lock();
+        if state.fail_open || state.active {
             MotionDecision::Record
         } else {
             MotionDecision::Skip
         }
+    }
+
+    /// Fail-open latch entry check ([stream/recording] D11), run first on
+    /// every `decide`. Returns `true` — record unconditionally — when the
+    /// latch is already set, or sets it now because `frame`'s codec is
+    /// un-analyzable on the selected decode backend (the analysis feed can
+    /// never produce a verdict for this camera). The latch transition is
+    /// edge-triggered: exactly one WARN and one
+    /// `falcon_motion_gate_fail_open_total` increment, never a per-frame
+    /// storm.
+    fn check_fail_open(&self, frame: &MediaFrame) -> bool {
+        let mut state = self.state.lock();
+        if state.fail_open {
+            return true;
+        }
+        let FrameKind::Video(codec) = frame.kind else {
+            return false;
+        };
+        let Some(capability) = &self.analysis_capability else {
+            return false;
+        };
+        if capability.supports(codec) {
+            return false;
+        }
+        state.fail_open = true;
+        counter!("falcon_motion_gate_fail_open_total",
+            "camera" => self.camera.clone(), "reason" => "unsupported_codec")
+        .increment(1);
+        warn!(
+            camera = %self.camera,
+            codec = codec.as_str(),
+            backend = %capability.backend,
+            "MOTION GATE FAIL-OPEN: this camera's stream codec cannot be decoded by the \
+             selected CV decode backend, so the motion gate can never receive an analysis \
+             verdict. Motion gating disabled; recording continuously (fail-open, \
+             stream/recording.md D11). Remedy: an NVDEC-capable GPU via `decode.backend` and \
+             the CUDA image (cv/pipeline.md D7), or set `motion_gating = false` to make \
+             continuous recording explicit"
+        );
+        true
+    }
+
+    /// A video keyframe's verdict rendezvous timed out. If **no** analysis
+    /// verdict has ever arrived on this gate, count it toward the starvation
+    /// half of the fail-open latch ([stream/recording] D11); at
+    /// [`STARVATION_FAIL_OPEN_KEYFRAMES`] consecutive timeouts the gate
+    /// latches open — a starved gate must record, not hold `Idle` forever.
+    /// A gate that has ever seen a verdict is lagging, not starved: the
+    /// hold-last-verdict policy stands and nothing is counted.
+    fn note_verdict_timeout(&self) {
+        if self.analyzed_tx.borrow().is_some() {
+            return;
+        }
+        let mut state = self.state.lock();
+        if state.fail_open {
+            return;
+        }
+        state.starvation_timeouts += 1;
+        if state.starvation_timeouts < STARVATION_FAIL_OPEN_KEYFRAMES {
+            return;
+        }
+        state.fail_open = true;
+        counter!("falcon_motion_gate_fail_open_total",
+            "camera" => self.camera.clone(), "reason" => "starvation")
+        .increment(1);
+        warn!(
+            camera = %self.camera,
+            keyframe_timeouts = STARVATION_FAIL_OPEN_KEYFRAMES,
+            "MOTION GATE FAIL-OPEN: no analysis verdict has ever arrived for this camera \
+             (unsupported codec, decoder failure, or CV misconfiguration — see the \
+             cv:camera health component and falcon-cv logs). Motion gating disabled; \
+             recording continuously until this camera's chain restarts (fail-open beats \
+             fail-silent for a surveillance recorder, stream/recording.md D11)"
+        );
     }
 
     /// Whether the analysis side has already covered `pts`.
@@ -493,6 +635,13 @@ fn rebuild_masks_if_stale(zones: &[MotionZone], masks: &mut Vec<ZoneMask>, dims:
 #[async_trait]
 impl MotionGate for LumaDeltaGate {
     async fn decide(&self, frame: &MediaFrame) -> Result<MotionDecision, StreamError> {
+        // Fail-open latch ([stream/recording] D11): a gate whose analysis
+        // feed can never (or does never) deliver a verdict records
+        // unconditionally — no rendezvous wait — so a starved gated camera
+        // degrades to continuous recording, never to zero footage.
+        if self.check_fail_open(frame) {
+            return Ok(MotionDecision::Record);
+        }
         // Audio force-open ([stream/recording] "Audio-triggered force-open"):
         // while armed the gate records unconditionally — no rendezvous wait,
         // no visual consultation. Expiry simply falls through to the normal
@@ -523,7 +672,10 @@ impl MotionGate for LumaDeltaGate {
             {
                 // CV feed lagging or this keyframe was dropped from the ring:
                 // hold the last verdict rather than stalling recording
-                // further (keyframes.md loss policy).
+                // further (keyframes.md loss policy). A gate that has never
+                // seen any verdict at all counts this toward the starvation
+                // fail-open latch ([stream/recording] D11).
+                self.note_verdict_timeout();
                 debug!(
                     camera = %self.camera,
                     pts_ms = frame.pts.as_millis(),

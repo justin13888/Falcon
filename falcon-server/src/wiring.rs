@@ -30,8 +30,9 @@ use falcon_storage::{
     StorageError, build_key_vault,
 };
 use falcon_stream::{
-    AlwaysRecord, CameraIngest, CameraRetention, HlsRegistry, LumaDeltaConfig, LumaDeltaGate,
-    MotionGate, RetentionConfig, RetentionSweeper, RetinaCameraIngest, SyntheticCameraIngest,
+    AlwaysRecord, AnalysisCapability, CameraIngest, CameraRetention, HlsRegistry, LumaDeltaConfig,
+    LumaDeltaGate, MotionGate, RetentionConfig, RetentionSweeper, RetinaCameraIngest,
+    SyntheticCameraIngest, VideoCodec,
 };
 use futures::StreamExt as _;
 use tower_http::trace::TraceLayer;
@@ -148,22 +149,56 @@ const AUDIO_FRAME_QUEUE_CAPACITY: usize = 256;
 /// The second element is the same luma gate as a concrete handle for the
 /// decoded-keyframe feed ([`MotionGateDirectory`]); `None` for
 /// `AlwaysRecord`, which consumes no frames.
+///
+/// `analysis` is the step-7a decode backend's codec capability
+/// ([`analysis_capability_from_decoder`]): the gate uses it to fail open on
+/// the first frame of a stream whose codec the backend cannot decode at all
+/// — the camera's codec is only known post-connect, so the check lives in
+/// the gate, not here ([stream/recording] D11).
 pub(crate) fn select_motion_gate(
     cfg: &CameraConfig,
+    analysis: &AnalysisCapability,
 ) -> (Arc<dyn MotionGate>, Option<Arc<LumaDeltaGate>>) {
     if cfg.motion_gating {
-        let gate = Arc::new(LumaDeltaGate::new(
-            cfg.id,
-            LumaDeltaConfig {
-                sensitivity: cfg.motion_sensitivity,
-                luma_threshold: cfg.motion_luma_threshold,
-                cooldown: std::time::Duration::from_secs_f64(cfg.motion_cooldown_seconds),
-                zones: resolve_motion_zones(cfg),
-            },
-        ));
+        let gate = Arc::new(
+            LumaDeltaGate::new(
+                cfg.id,
+                LumaDeltaConfig {
+                    sensitivity: cfg.motion_sensitivity,
+                    luma_threshold: cfg.motion_luma_threshold,
+                    cooldown: std::time::Duration::from_secs_f64(cfg.motion_cooldown_seconds),
+                    zones: resolve_motion_zones(cfg),
+                },
+            )
+            .with_analysis_capability(analysis.clone()),
+        );
         (gate.clone(), Some(gate))
     } else {
         (Arc::new(AlwaysRecord), None)
+    }
+}
+
+/// Map the selected decode backend's codec capability
+/// (`KeyframeDecoder::supports`, cv/pipeline.md "Codec capability" / D7)
+/// into the stream-side vocabulary the motion gates consult
+/// ([stream/recording] D11 fail-open latch). The match is exhaustive both
+/// ways: a new stream codec is a compile error here, never a codec the gate
+/// silently believes analyzable.
+pub(crate) fn analysis_capability_from_decoder(
+    decoder: &Arc<dyn falcon_cv::KeyframeDecoder>,
+) -> AnalysisCapability {
+    let codecs = [VideoCodec::H264, VideoCodec::H265]
+        .into_iter()
+        .filter(|codec| {
+            decoder.supports(match codec {
+                VideoCodec::H264 => falcon_cv::KeyframeCodec::H264,
+                VideoCodec::H265 => falcon_cv::KeyframeCodec::H265,
+            })
+        })
+        .collect();
+    AnalysisCapability {
+        backend: decoder.name().to_owned(),
+        codecs,
     }
 }
 
@@ -750,6 +785,9 @@ pub(crate) async fn run_server(
             detection_active,
             face_active: config.face.enabled,
             motion_gates: motion_gates.clone(),
+            // The step-7a backend's codec capability, so every gate can fail
+            // open on an un-analyzable stream codec ([stream/recording] D11).
+            analysis_capability: analysis_capability_from_decoder(&decode_selection.decoder),
             // Audio tee sender for every camera chain — present iff
             // `audio.enabled`; its presence also switches ingest audio on
             // ([stream/ingest] "Audio demux").
@@ -1669,6 +1707,32 @@ mod tests {
         assert!(detail.contains("decode.backend = cpu"), "{detail}");
     }
 
+    /// Stand-in for the step-7a selection in gate-selection tests: the CPU
+    /// backend's capability (H.264 only, cv/pipeline.md D7).
+    fn cpu_capability() -> AnalysisCapability {
+        AnalysisCapability {
+            backend: "openh264".to_string(),
+            codecs: vec![VideoCodec::H264],
+        }
+    }
+
+    /// The capability handed to the gates mirrors `KeyframeDecoder::supports`
+    /// exactly: the CPU backend declares H.264 only (cv/pipeline.md D7), so
+    /// an H.265 camera's gate fails open instead of starving
+    /// ([stream/recording] D11).
+    #[test]
+    fn analysis_capability_mirrors_decoder_supports() {
+        let decoder: Arc<dyn falcon_cv::KeyframeDecoder> =
+            Arc::new(falcon_cv::OpenH264Decoder::new());
+        let cap = analysis_capability_from_decoder(&decoder);
+        assert_eq!(cap.backend, "openh264");
+        assert!(cap.supports(VideoCodec::H264));
+        assert!(
+            !cap.supports(VideoCodec::H265),
+            "openh264 must not claim HEVC — that is exactly the starvation the D11 latch guards"
+        );
+    }
+
     #[test]
     fn motion_gating_on_selects_luma_delta_gate() {
         // `cameras.*.motion_gating = true` selects the production
@@ -1680,7 +1744,7 @@ mod tests {
             motion_gating: true,
             ..cfg
         };
-        let (gate, luma) = select_motion_gate(&cfg);
+        let (gate, luma) = select_motion_gate(&cfg, &cpu_capability());
         assert_eq!(gate.name(), "luma_delta");
         assert!(
             luma.is_some(),
@@ -1730,7 +1794,7 @@ mod tests {
     fn motion_gating_off_selects_always_record() {
         // `false` selects the neutral gate, so recording is unconditional.
         let cfg = testkit::synthetic_camera_config(falcon_core::CameraId::new());
-        let (gate, luma) = select_motion_gate(&cfg);
+        let (gate, luma) = select_motion_gate(&cfg, &cpu_capability());
         assert_eq!(gate.name(), "always_record");
         assert!(luma.is_none(), "AlwaysRecord consumes no decoded keyframes");
     }

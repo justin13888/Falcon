@@ -1502,6 +1502,7 @@ dependencies = [
  "http",
  "image",
  "metrics",
+ "metrics-util",
  "mockall",
  "parking_lot",
  "quick-xml 0.37.5",

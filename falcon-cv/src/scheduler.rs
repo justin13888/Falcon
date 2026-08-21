@@ -252,8 +252,9 @@ impl DetectionScheduler {
             backend,
             "camera excluded from CV analysis: the active decode backend cannot decode this \
              codec. The camera still records and streams (passthrough is codec-agnostic), but \
-             it will produce no detections or face matches, and a motion-gated camera's gate \
-             is starved and will never trigger recording. Remedy: an NVDEC-capable GPU — run \
+             it will produce no detections or face matches; a motion-gated camera's gate, \
+             starved of analysis, fails open and records continuously rather than never \
+             (stream/recording.md D11 fail-open latch). Remedy: an NVDEC-capable GPU — run \
              the CUDA image and set `decode.backend` (cv/pipeline.md D7); a backend change \
              requires a restart"
         );
