@@ -60,7 +60,7 @@ Note `tracing` is compiled with `release_max_level_debug`
 | Area | Pins |
 |---|---|
 | Runtime | `tokio 1` (full), `futures 0.3` |
-| HTTP/API | `axum 0.8`, `tower-http 0.6` (cors/timeout/trace/compression/fs), `async-graphql 7`, `jsonwebtoken 9`, `openidconnect 4` |
+| HTTP/API | `axum 0.8`, `tower-http 0.6` (cors/timeout/trace/compression/fs), `async-graphql 7`, `jsonwebtoken 9` |
 | Persistence | `sqlx 0.8` (runtime-tokio, sqlite), `opendal 0.50` (s3/fs/memory) |
 | ML/video | `ort 2.0.0-rc.10` (load-dynamic, ndarray), `retina 0.4`, `h264-reader 0.7`, `image 0.25` |
 | Crypto | `chacha20poly1305 0.10`, `hkdf 0.12`, `sha2 0.10`, `zeroize 1` |
