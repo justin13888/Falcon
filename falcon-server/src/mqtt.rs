@@ -300,7 +300,7 @@ pub(crate) async fn run_publisher(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use chrono::{TimeZone as _, Utc};
     use falcon_core::{

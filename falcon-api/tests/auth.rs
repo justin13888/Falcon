@@ -51,10 +51,9 @@ async fn sole_error_code(schema: &FalconSchema, query: &str) -> String {
         resp.errors
     );
     let json = serde_json::to_value(&resp).unwrap();
-    json["errors"][0]["extensions"]["code"]
-        .as_str()
-        .unwrap_or_else(|| panic!("error carries no extensions.code: {json}"))
-        .to_string()
+    let code = json["errors"][0]["extensions"]["code"].as_str();
+    assert!(code.is_some(), "error carries no extensions.code: {json}");
+    code.unwrap().to_string()
 }
 
 /// Every admin-gated field in the schema: the `auditLog` query plus the five
