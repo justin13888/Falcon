@@ -321,8 +321,14 @@ clippy's deny-by-default correctness lints still fail the build), then
 runner that the `cuda`/`nvdec` features stay runtime-dlopen-only and never
 grow a link-time CUDA dependency ([cv/pipeline](../cv/pipeline.md) D8) —
 then `cargo test --workspace`. The toolchain comes from
-`rust-toolchain.toml`; `nasm` is installed for the openh264 source build;
-`Swatinem/rust-cache` caches the target dir. `ui`: Node 22, `npm ci` /
+`rust-toolchain.toml` (which pins the `rustfmt`/`clippy` components —
+rustup's minimal CI profile omits them otherwise); `nasm` is installed for
+the openh264 source build; `Swatinem/rust-cache` caches the target dir.
+Two disk measures keep the job inside the hosted runner's ~14 GB free
+space: a free-disk step deletes preinstalled toolchains the job never
+uses, and `CARGO_PROFILE_DEV_DEBUG=0` / `CARGO_PROFILE_TEST_DEBUG=0`
+strip debug info from CI builds (a full workspace build with debug info
+exceeds the runner's disk and kills the job mid-step). `ui`: Node 22, `npm ci` /
 `npm run check` / `npm test` / `npm run build` in `falcon-server/ui`, then
 the **committed-dist drift guard** — the rebuild must reproduce
 `falcon-server/ui/dist` byte-for-byte or the job fails
