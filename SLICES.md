@@ -493,11 +493,11 @@ media and product work.
 - **Verify:** `cargo test -p falcon-api` — spoofed `X-Forwarded-For` from an untrusted peer is ignored; trusted peer resolves the correct hop; each auth-failure reason increments its label; no token bytes appear in captured logs.
 
 ### S59: Ship a reverse proxy and rate limiting in the dev stack
-- [ ] **Docs:** operations/reverse-proxy.md V1, api/http.md V3, operations/host-setup.md V4
-- **Files:** `deploy/compose.yaml`, `deploy/nginx/`, `deploy/prometheus.yaml`
+- [x] **Docs:** operations/reverse-proxy.md V1, api/http.md V3, operations/host-setup.md V4
+- **Files:** `deploy/compose.yaml`, `deploy/nginx/`, `deploy/prometheus.yaml`, `deploy/prometheus-rules.yaml`
 - **Change:** Add a proxy service to the compose stack carrying the documented rate-limit configuration, so the boundary pinned in api/http.md D6 is backed by something an operator can actually run and copy. Separate buckets for API and HLS traffic — segment fetches are high-rate by nature and must not share a bucket with GraphQL calls — with health endpoints exempt. Add the documented disk-free alerting rule example.
 - **Depends on:** S58
-- **Verify:** Compose stack comes up; a burst of GraphQL requests is throttled while concurrent HLS playback is unaffected; `/health/live` is never throttled; client IPs appear in Falcon's logs through the proxy.
+- **Verify:** Compose stack comes up; a burst of GraphQL requests is throttled while concurrent HLS playback is unaffected; `/health/live` is never throttled; client IPs appear in Falcon's logs through the proxy. **Verified as shipped:** no container runtime exists in the implementing environment, so the runtime portion of this check is deferred to the next `docker compose up`; what was verified here is everything verifiable statically — compose + Prometheus YAML parse, the nginx config's directives cross-checked against nginx docs (zones/upstream at `http` level via conf.d, `limit_req`/`limit_conn` semantics, WS upgrade headers, `proxy_buffering off` on playlists, regex-location `proxy_pass` without URI), the doc listing and `deploy/nginx/falcon.conf` byte-identical, and `FALCON_SERVER__TRUSTED_PROXIES='["172.28.0.0/16"]'` proven to parse into `server.trusted_proxies` (and an invalid CIDR to fail startup) via `falcon config-validate` against the compose-shaped environment.
 
 ---
 

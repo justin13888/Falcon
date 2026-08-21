@@ -1,5 +1,10 @@
 # Local dev / integration-test compose stack:
 #   - falcon: the surveillance server
+#   - proxy: nginx in front of falcon at http://localhost:8080 — the
+#     shipped copy of the canonical reverse-proxy configuration
+#     (./nginx/falcon.conf, docs/operations/reverse-proxy.md): rate
+#     limiting in split API/HLS buckets, health exempt, WebSocket upgrade,
+#     unbuffered live playlists, X-Forwarded-For
 #   - mediamtx: an RTSP server you can point a real camera at (or stream
 #     a local file into via `ffmpeg -re -stream_loop -1 -i clip.mp4 -c copy
 #     -f rtsp rtsp://localhost:8554/cam`)
@@ -20,6 +25,9 @@ services:
     image: falcon:dev
     container_name: falcon
     ports:
+      # Direct dev bypass — no TLS, no rate limiting. The fronted path is
+      # the proxy at localhost:8080; anything measuring the rate-limit or
+      # client-IP behavior must go through it.
       - "3000:3000"
     environment:
       # Log verbosity is config, not RUST_LOG (never read): set
@@ -30,6 +38,14 @@ services:
       # dex; obtain tokens out-of-band via the device flow (see dex.yaml).
       FALCON_AUTH__ISSUER: "http://dex:5556/dex"
       FALCON_AUTH__AUDIENCE: "falcon-web"
+      # HLS playlists materialize absolute URLs from public_origin, so it
+      # names the proxy's published origin — playback exercises the proxy.
+      FALCON_SERVER__PUBLIC_ORIGIN: "http://localhost:8080"
+      # The compose network's pinned subnet (see `networks:` below), so
+      # X-Forwarded-For from the proxy is honored and client IPs reach the
+      # audit/auth-failure logs (docs/operations/reverse-proxy.md). Figment
+      # parses the bracketed value as a list of CIDR strings.
+      FALCON_SERVER__TRUSTED_PROXIES: '["172.28.0.0/16"]'
     volumes:
       - falcon-data:/app/data
       - ./falcon.example.toml:/etc/falcon/config.toml:ro
@@ -49,6 +65,22 @@ services:
       timeout: 3s
       start_period: 30s
       retries: 3
+
+  proxy:
+    image: nginx:1.27-alpine
+    container_name: falcon-proxy
+    ports:
+      - "8080:80"
+    volumes:
+      # Mounting the directory over conf.d also drops the image's
+      # default.conf, whose `server_name localhost` vhost would otherwise
+      # shadow ours for localhost requests.
+      - ./nginx:/etc/nginx/conf.d:ro
+    depends_on:
+      - falcon
+    # nginx resolves the upstream `falcon:3000` at startup; if the name is
+    # not resolvable yet it exits and compose retries until it is.
+    restart: unless-stopped
 
   mediamtx:
     image: bluenviron/mediamtx:latest
@@ -74,6 +106,10 @@ services:
       - "9090:9090"
     volumes:
       - ./prometheus.yaml:/etc/prometheus/prometheus.yml:ro
+      # Worked alerting rules (disk free space,
+      # docs/operations/host-setup.md); loaded via rule_files in
+      # prometheus.yaml.
+      - ./prometheus-rules.yaml:/etc/prometheus/falcon-rules.yaml:ro
 
   mosquitto:
     image: eclipse-mosquitto:2
@@ -102,3 +138,13 @@ services:
 
 volumes:
   falcon-data:
+
+networks:
+  # Pinned subnet so `server.trusted_proxies` can name the network the
+  # proxy connects from (docs/operations/reverse-proxy.md: on a container
+  # network, trust that network's subnet). Keep in sync with
+  # FALCON_SERVER__TRUSTED_PROXIES on the falcon service.
+  default:
+    ipam:
+      config:
+        - subnet: 172.28.0.0/16

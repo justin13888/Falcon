@@ -116,9 +116,9 @@ Owns line. This table is the authoritative map.
 | [server/ops-ui.md](server/ops-ui.md) | `falcon-server/src/ui.rs`, `falcon-server/ui/**` (the Vite + Svelte + TypeScript frontend source tree, its vendored assets under `falcon-server/ui/vendor/`, and the embedded build output under `falcon-server/ui/dist/`) |
 | [server/mqtt.md](server/mqtt.md) | `falcon-server/src/mqtt.rs` |
 | [server/runtime.md](server/runtime.md) | `falcon-server/src/main.rs`, `falcon-server/src/cli.rs`, `falcon-server/src/signal.rs` |
-| [operations/deployment.md](operations/deployment.md) | `deploy/Dockerfile`, `deploy/compose.yaml`, `deploy/dex.yaml`, `deploy/prometheus.yaml`, `deploy/otel-collector.yaml`, root `Cargo.toml` (profiles/lints/deps), `rust-toolchain.toml`, `.cargo/config.toml`, `.github/workflows/ci.yml`, `mise.toml` |
+| [operations/deployment.md](operations/deployment.md) | `deploy/Dockerfile`, `deploy/compose.yaml`, `deploy/dex.yaml`, `deploy/prometheus.yaml`, `deploy/prometheus-rules.yaml`, `deploy/otel-collector.yaml`, root `Cargo.toml` (profiles/lints/deps), `rust-toolchain.toml`, `.cargo/config.toml`, `.github/workflows/ci.yml`, `mise.toml` |
 | [operations/testing.md](operations/testing.md) | `testkit/src/lib.rs`, `falcon-api/tests/*.rs`, `falcon-server/tests/*.rs`, `falcon-stream/src/test_helpers.rs` + workspace testing conventions |
-| [operations/reverse-proxy.md](operations/reverse-proxy.md) | operator guidance: reverse-proxy configurations (no source files) |
+| [operations/reverse-proxy.md](operations/reverse-proxy.md) | `deploy/nginx/*` (the shipped canonical nginx configuration) + operator guidance: reverse-proxy configurations |
 | [operations/benchmarks.md](operations/benchmarks.md) | `falcon-bench/*`, `.github/workflows/bench.yml` |
 | [operations/backup-restore.md](operations/backup-restore.md) | operator guidance: backup/restore + failure model + reliability targets (no source files) |
 | [operations/host-setup.md](operations/host-setup.md) | operator guidance: host sizing, filesystem choice, disk layout, encryption posture (no source files) |
