@@ -42,8 +42,8 @@ The review covers the repository as of 2026-08-15.
 | Motion gating v2 | **Planned** | Decoded-keyframe luma delta with SSIM refinement, replacing the `PayloadDeltaGate` stand-in, with per-camera thresholds and cooldown ([stream/recording](stream/recording.md), [configuration](configuration.md)). |
 | Polygon motion zones | **Planned** | Named per-camera polygons in normalized coordinates with per-zone sensitivity; empty list means the whole frame. A polygon rasterizing to an empty mask at the 320x180 analysis resolution is a load error ([configuration](configuration.md), [stream/recording](stream/recording.md)). |
 | Plain live HLS | **Implemented** | HLS v6 master/media playlists, init segment and `.m4s` routes, 12-segment live window, database bootstrap, event updates, and storage fallback (`falcon-stream/src/hls.rs`). |
-| Recording playback API | **Partial** | Metadata and raw HLS segment routes exist, but there is no user-facing historical playback timeline or export workflow. The HLS playlist is live-only ([HLS design](stream/hls.md)). |
-| Historical playback | **Planned** | Time-range VOD HLS playlists over stored recordings plus a `playbackTimeline` GraphQL query backing a scrubbable timeline ([HLS design](stream/hls.md), [schema](api/graphql.md)). |
+| Recording playback API | **Partial** | Metadata, raw HLS segment routes, time-range VOD playlists, and the `playbackTimeline` query exist; the user-facing timeline UI and range-export workflow are frontend work ([ops UI](server/ops-ui.md) V3). |
+| Historical playback | **Implemented** | Time-range VOD HLS playlists over stored recordings (`vod.m3u8?start=&end=`, max 6 h span, retention gaps are gaps not errors) plus the `playbackTimeline` GraphQL query returning recording boundaries, per-segment timing, and gaps ([HLS design](stream/hls.md), [schema](api/graphql.md)). The scrubbable timeline UI itself ships with the frontend ([ops UI](server/ops-ui.md) V3). |
 | LL-HLS | **Planned, not this generation** | Planned and tracked, but explicitly not this design generation; plain HLS is the pinned live-latency choice ([HLS decision D1](stream/hls.md), [philosophy T3](philosophy.md)). |
 | HLS discontinuities | **Implemented** | Recording switches emit `#EXT-X-DISCONTINUITY` + a per-recording `#EXT-X-MAP` (`init.m4s?rec=<id>`), with `#EXT-X-DISCONTINUITY-SEQUENCE` tracking boundaries that leave the live window ([HLS design](stream/hls.md)). |
 | H.265 (HEVC) video | **Planned** | First-class planned scope, no longer a stretch goal: HEVC ingest (RFC 7798 depacketization, VPS/SPS/PPS, IRAP keyframes) and passthrough remux into an `hvc1`/`hvcC` track. The active ingest, mux, and CV decode path is H.264-only today ([stream/ingest](stream/ingest.md), [stream/recording](stream/recording.md), [cv/pipeline](cv/pipeline.md) V5). Passthrough only — the no-transcoding rule is not reopened. |
@@ -143,11 +143,10 @@ path today:
    polygon motion zones.
 5. Five-point landmark face alignment.
 6. The first-party web NVR frontend, including browser PKCE login.
-7. Historical playback: VOD HLS playlists and `playbackTimeline`.
-8. PTZ mutations, wiring the now-present ONVIF client to GraphQL.
-9. A CUDA image variant.
-10. The camera compatibility program (`falcon camera-test` and the tested
-    camera list).
+7. PTZ mutations, wiring the now-present ONVIF client to GraphQL.
+8. A CUDA image variant.
+9. The camera compatibility program (`falcon camera-test` and the tested
+   camera list).
 
 Everything else marked **Not implemented** above is a gap, an unspecified
 direction, or a deliberate boundary — not a committed roadmap item. Native

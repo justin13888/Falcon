@@ -119,9 +119,10 @@ error is a database error with `is_unique_violation()` it becomes
 | `delete`, `delete_by_storage_key` | Idempotent. |
 | `get` | `Option<Segment>`. |
 | `get_by_storage_key` | `Option<Segment>` by the unique `storage_key` — the orphan sweep's reference check ([stream/retention](../stream/retention.md)). |
+| `get_by_recording_and_sequence` | `Option<Segment>` by the unique `(recording_id, sequence)` pair — the HLS segment handler's fetch fallback, resolving `?rec=`-addressed URIs at any playback depth ([stream/hls](../stream/hls.md) D8). |
 | `list_oldest_ended` | `JOIN recordings … WHERE r.status != 'active' ORDER BY s.started_at ASC LIMIT ?` — the disk-pressure eviction's feed; active recordings excluded structurally ([stream/retention](../stream/retention.md)). |
 | `list_for_recording` | `ORDER BY sequence ASC` (`segment.rs:125`). |
-| `list_for_camera_in_window` | `started_at ∈ [from, to)`, `ORDER BY started_at ASC LIMIT ?` (`segment.rs:140-149`). |
+| `list_for_camera_in_window` | `started_at ∈ [from, to)` (half-open), `ORDER BY started_at ASC LIMIT ? OFFSET ?` — the `playbackTimeline` page feed and the VOD playlist generator's query ([api/graphql](../api/graphql.md), [stream/hls](../stream/hls.md)). |
 | `list_expired` | `started_at < cutoff`, oldest first, `LIMIT ?` — the retention sweeper's feed (`segment.rs:156-171`). |
 | `list_expired_for_camera` | `WHERE camera_id = ? AND started_at < ?`, oldest first, `LIMIT ?` — the per-camera retention feed (`segment.rs:232-250`, [stream/retention](../stream/retention.md)). |
 | `list_recent_for_camera` | `ORDER BY started_at DESC LIMIT ?` — the live HLS window (`segment.rs:174-189`). |

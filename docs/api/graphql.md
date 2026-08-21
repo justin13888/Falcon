@@ -93,20 +93,29 @@ Resolution, pinned:
 1. `parse_camera_id(cameraId)`; `from >= to` is
    `ApiError::BadRequest("invalid range: from must be before to")`.
 2. Segment rows are read via
-   `SegmentRepo::list_for_camera_in_window(camera_id, from, to, …)`
+   `SegmentRepo::list_for_camera_in_window(camera_id, window, limit, offset)`
    ([db/repositories](../db/repositories.md)) — `started_at ∈ [from, to)`,
-   `ORDER BY started_at ASC` — paged with the shared `clamp_limit` /
-   `resolve_offset` helpers. Ascending order, unlike every event list,
-   because a timeline is read left-to-right.
+   `ORDER BY started_at ASC LIMIT ? OFFSET ?` — paged with the shared
+   `clamp_limit` / `resolve_offset` helpers. Ascending order, unlike every
+   event list, because a timeline is read left-to-right. `hasMore` is
+   simply "the page came back full" (`rows.len() == limit`).
 3. The returned page is grouped by `recording_id` into `PlaybackRecording`
-   entries, each carrying that recording's row (`startedAt`, `endedAt`,
-   `status`) and its segments in `sequence` order.
+   entries in first-appearance (chronological) order, each carrying that
+   recording's row (`startedAt`, `endedAt`, `status`) and its segments in
+   `sequence` order. A recording row deleted between the segment read and
+   the recording read (a retention race — its segments vanish with it via
+   the FK cascade) has its group omitted rather than fabricated.
 4. **Gaps** are computed over the returned page only: between consecutive
    segments, wherever
    `next.startedAt − (prev.startedAt + prev.durationSeconds) > gapToleranceSeconds`
    (**1.0 s**, absorbing muxer rounding), one `PlaybackGap` is emitted.
-   Leading and trailing gaps are emitted too when the first segment starts
-   after `from` or the last ends before `to`. A gap is not typed by cause:
+   Leading and trailing gaps are emitted too — under the **same
+   tolerance** — when the first segment starts after `from` or the last
+   ends before `to`. An **empty first page** (`offset = 0`, zero rows) is
+   one gap spanning the whole `[from, to)` window — "nothing recorded
+   then" is an answer, not an error; an empty **later** page (offset past
+   the data) proves nothing about the window and carries **no** gaps. A
+   gap is not typed by cause:
    retention deletion ([stream/retention](../stream/retention.md)), a camera
    outage, and a never-recorded window are indistinguishable in the metadata
    plane and the query does not pretend otherwise (D6).
@@ -123,7 +132,10 @@ Returned shape:
 `vodPlaylistUrl` points at the time-range VOD playlist for the *requested*
 window (not the returned page), built by the same string concatenation on
 `public_origin` that `liveStream` uses (A3) — this schema does string
-assembly and nothing else. **The playlist route's path and query grammar are
+assembly and nothing else. The embedded `start`/`end` values are
+**`Z`-suffixed RFC 3339** (millisecond precision), never `+00:00` — a `+`
+in a query string percent-decodes to a space and would corrupt the
+timestamp. **The playlist route's path and query grammar are
 owned by [stream/hls](../stream/hls.md)**, which is where the VOD playlist
 generator is designed; this query pins only that the field exists, is
 absolute, and describes the `[from, to)` window the caller asked for.
@@ -259,7 +271,7 @@ Events with no persisted row (camera-state, system-health) keep
 | `Segment` | `types.rs:118-129` | `falcon_db::Segment` (`types.rs:131-145`) |
 | `DetectionEventOut` | `types.rs:147-158` | `From<DetectionEventRow>` (`types.rs:160-174`) **and** `from_event(id, occurred_at, payload)` off the bus envelope (`types.rs:176-193`) |
 | `AudioEventOut` | target | `From<AudioEventRow>` **and** `from_event(id, occurred_at, payload)` off the bus envelope — fields `id`, `cameraId`, `recordingId?`, `segmentId?`, `occurredAt`, `label`, `confidence`, `acknowledgedAt?` (the row's columns 1:1, [db/schema](../db/schema.md)); the envelope-built form has `acknowledgedAt = null` |
-| `PlaybackTimeline`, `PlaybackRecording`, `PlaybackSegment`, `PlaybackGap` | target | assembled by the `playbackTimeline` resolver from `Segment`/`Recording` rows |
+| `PlaybackTimeline`, `PlaybackRecording`, `PlaybackSegment`, `PlaybackGap` | `types.rs` | assembled by the `playbackTimeline` resolver from `Segment`/`Recording` rows (`PlaybackSegment: From<&DbSegment>`) |
 | `PtzPreset` | target | ONVIF preset list, passed through |
 | `FaceIdentity` | `types.rs:192-199` | `falcon_db::FaceIdentity` (`types.rs:201-211`) |
 | `FaceMatch` | `types.rs:213-223` | `from_event(id, occurred_at, payload)` off the bus envelope (`types.rs:225-241`); `from_row_with_name` (`types.rs:243-256`) |
@@ -384,10 +396,6 @@ surfaces as a GraphQL field error.
   `AudioFilterInput` do not exist; there is no `EventPayload::AudioEvent`
   on the bus and no `audio_events` table ([db/schema](../db/schema.md) V3).
   Discharged with the audio-analysis slice ([cv/audio](../cv/audio.md)).
-- **V7 — No historical playback query.** `playbackTimeline` and its four
-  result types are unimplemented; clients today can only page `recordings`
-  and `segments` and assemble a timeline themselves. Depends on the VOD
-  playlist route ([stream/hls](../stream/hls.md)).
 - **V8 — No PTZ surface.** `ptzPresets` and the five PTZ mutations are
   unimplemented. The ONVIF PTZ backend they will drive now exists as a
   typed client library ([stream/onvif](../stream/onvif.md)); nothing in
