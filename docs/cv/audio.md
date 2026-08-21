@@ -311,7 +311,30 @@ external contract.
 
 Write failures follow the existing `DeferredWriteQueue` posture
 ([pipeline.md](pipeline.md)): the row is enqueued for retry, the event
-publishes immediately regardless, and drops are loud.
+publishes immediately regardless, and drops are loud. The analyzer's queue
+holds the same `cv:persistence` `HealthSignal` instance as the CV queue,
+under its own `audio-writes` cause
+([event bus](../core/event-bus.md) sharing rule).
+
+### Health
+
+A camera streaming **corrupt AAC** (mis-signalled config, chronic access-
+unit damage) mirrors the keyframe decode-failure posture
+([pipeline.md](pipeline.md)) instead of warning per frame forever: each
+per-frame decode failure counts
+`falcon_cv_audio_decode_failures_total{camera}` and bumps a per-camera
+consecutive counter; at the threshold the camera's `cv:camera:{id}`
+component degrades — on the SAME shared signal the detection scheduler
+writes, under the `audio-decode` cause
+([event bus](../core/event-bus.md)) — and the first successful decode
+recovers it. The threshold deliberately reuses
+`detection.decode_failure_threshold` (default 10; `0` disables the signal,
+failures still count): "how many consecutive decode failures make a camera
+health-visible" is one operator decision, not a per-media-type knob.
+G.711 decode is total and never participates. Build-time chain failures
+(an unsupported AudioSpecificConfig) remain the separate one-WARN
+disable — that camera's analysis never ran, which D4's startup-warning
+posture already covers.
 
 ### Metrics
 

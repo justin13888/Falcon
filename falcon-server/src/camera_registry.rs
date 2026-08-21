@@ -131,6 +131,11 @@ pub(crate) struct CameraRegistryDeps {
     /// Live camera set (id, display name) driving MQTT HA discovery
     /// re-emission ([server/mqtt] A3); `None` when `[mqtt]` is absent.
     pub camera_set: Option<watch::Sender<Vec<(CameraId, String)>>>,
+    /// CV-side per-camera teardown ([cv/pipeline] camera removal): `stop`
+    /// invokes these so the detection scheduler and audio analyzer forget
+    /// the camera's throttle/debounce/decode-health state instead of
+    /// accumulating entries for removed cameras.
+    pub cv_cleanup: Arc<crate::wiring::CameraCleanupHooks>,
 }
 
 /// A running camera's handles: its chain token (a child of the root shutdown
@@ -454,6 +459,11 @@ impl CameraRegistry {
         }
         self.deps.hls_registry.deregister(id);
         self.deps.motion_gates.remove(id);
+        // CV-side per-camera state (scheduler + audio analyzer maps, shared
+        // `cv:camera:{id}` health entry) is forgotten with the chain
+        // ([cv/pipeline] camera removal). A rebuild re-creates it lazily
+        // from the fresh chain's first frames.
+        self.deps.cv_cleanup.camera_removed(id);
         info!(camera_id = %id, "camera chain stopped");
         self.notify_camera_set().await;
         true
@@ -642,6 +652,7 @@ mod tests {
             },
             audio_frames: None,
             camera_set,
+            cv_cleanup: Arc::default(),
         })
     }
 

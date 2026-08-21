@@ -272,6 +272,39 @@ impl falcon_cv::RecordingTrigger for MotionGateDirectory {
     }
 }
 
+/// Late-bound per-camera cleanup hooks: the camera registry calls
+/// [`camera_removed`](Self::camera_removed) on every chain stop/rebuild, and
+/// the composition root registers the CV-side teardown — the detection
+/// scheduler's and audio analyzer's `forget_camera`, plus the shared
+/// `cv:camera:{id}` health-registry entry drop — after those components are
+/// built (they come to life after the registry does). Hooks run in
+/// registration order.
+#[derive(Default)]
+pub(crate) struct CameraCleanupHooks {
+    #[allow(clippy::type_complexity)]
+    hooks: parking_lot::Mutex<Vec<Box<dyn Fn(falcon_core::CameraId) + Send + Sync>>>,
+}
+
+impl CameraCleanupHooks {
+    pub(crate) fn register(&self, hook: impl Fn(falcon_core::CameraId) + Send + Sync + 'static) {
+        self.hooks.lock().push(Box::new(hook));
+    }
+
+    pub(crate) fn camera_removed(&self, camera_id: falcon_core::CameraId) {
+        for hook in self.hooks.lock().iter() {
+            hook(camera_id);
+        }
+    }
+}
+
+impl std::fmt::Debug for CameraCleanupHooks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CameraCleanupHooks")
+            .field("hooks", &self.hooks.lock().len())
+            .finish()
+    }
+}
+
 /// Which ingest implementation a camera's URL selects
 /// ([server/wiring](../../docs/server/wiring.md) matrix). Pure so the scheme
 /// dispatch is unit-testable without opening any connection.
@@ -769,6 +802,21 @@ pub(crate) async fn run_server(
     // `with_motion_sink` below.
     let motion_gates = Arc::new(MotionGateDirectory::default());
 
+    // ONE `HealthSignal` construction point for the CV components
+    // (core/event-bus.md `HealthSignal`): the detection scheduler and the
+    // audio analyzer share this registry, so overlapping writers of a
+    // `cv:camera:{id}` component degrade the same instance under distinct
+    // causes, and the `cv:persistence` component is one shared signal
+    // across both deferred-write queues.
+    let cv_health = falcon_core::HealthRegistry::new(event_bus.clone());
+    let cv_persistence_health = cv_health.component("cv:persistence");
+
+    // Per-camera CV cleanup hooks: the camera registry invokes these on
+    // every chain stop/rebuild so the scheduler and analyzer drop their
+    // per-camera state ([cv/pipeline] camera removal). Hooks are registered
+    // below, after the scheduler / analyzer exist.
+    let cv_cleanup = Arc::new(CameraCleanupHooks::default());
+
     // The runtime camera registry ([server/wiring] runtime lifecycle): boot
     // populates it below; afterwards it is the single mutation point, driven
     // by the GraphQL camera mutations through `RegistryCameraLifecycle`.
@@ -793,6 +841,7 @@ pub(crate) async fn run_server(
             // ([stream/ingest] "Audio demux").
             audio_frames: audio_rig.as_ref().map(|rig| rig.frames_tx.clone()),
             camera_set: camera_set_tx,
+            cv_cleanup: cv_cleanup.clone(),
         });
 
     for (label, cam_cfg) in &config.cameras {
@@ -996,7 +1045,10 @@ pub(crate) async fn run_server(
             config.detection.write_retry_capacity as usize,
             config.detection.write_retry_max_age,
             clock.clone(),
-            falcon_core::HealthSignal::new("cv:persistence", event_bus.clone()),
+            // The shared `cv:persistence` signal — the audio queue holds the
+            // same instance under its own cause (core/event-bus.md).
+            cv_persistence_health.clone(),
+            "detection-writes",
         ));
         let scheduler = Arc::new(
             DetectionScheduler::new(
@@ -1022,10 +1074,20 @@ pub(crate) async fn run_server(
                 clock.clone(),
             )
             .with_deferred_queue(deferred_queue)
+            // Share the CV health registry so this scheduler and the audio
+            // analyzer degrade the same `cv:camera:{id}` signal instances
+            // (core/event-bus.md `HealthSignal`).
+            .with_health_registry(cv_health.clone())
             // Decoded keyframes flow to the per-camera luma gates BEFORE the
             // sampling throttle ([stream/recording] D8).
             .with_motion_sink(motion_gates.clone()),
         );
+        // Camera removal drops the scheduler's per-camera state
+        // ([cv/pipeline] camera removal).
+        {
+            let scheduler = scheduler.clone();
+            cv_cleanup.register(move |camera_id| scheduler.forget_camera(camera_id));
+        }
         let scheduler_for_task = scheduler.clone();
         // Consume the registry's keyframe channel. The registry holds the
         // sender for the process lifetime, and the chained `pending()` keeps
@@ -1064,7 +1126,10 @@ pub(crate) async fn run_server(
             config.detection.write_retry_capacity as usize,
             config.detection.write_retry_max_age,
             clock.clone(),
-            falcon_core::HealthSignal::new("cv:persistence", event_bus.clone()),
+            // Same `cv:persistence` instance as the CV queue, own cause
+            // (core/event-bus.md `HealthSignal`).
+            cv_persistence_health.clone(),
+            "audio-writes",
         ));
         let mut analyzer = AudioAnalyzer::new(
             AudioAnalyzerConfig {
@@ -1077,15 +1142,28 @@ pub(crate) async fn run_server(
                     .filter_map(|s| AudioClass::parse(s))
                     .collect(),
                 trigger_cooldown: config.audio.trigger_cooldown,
+                // The one decode-failure knob governs both keyframe and
+                // audio decode health ([cv/audio] "Health").
+                decode_failure_threshold: config.detection.decode_failure_threshold,
             },
             classifier,
             repos.audio.clone(),
             event_bus.clone(),
             clock.clone(),
         )
-        .with_deferred_queue(audio_deferred);
+        .with_deferred_queue(audio_deferred)
+        // Shared with the scheduler: one `cv:camera:{id}` signal per camera
+        // across both writers (core/event-bus.md `HealthSignal`).
+        .with_health_registry(cv_health.clone());
         if config.audio.trigger_recording {
             analyzer = analyzer.with_trigger(motion_gates.clone());
+        }
+        let analyzer = Arc::new(analyzer);
+        // Camera removal drops the analyzer's per-camera state
+        // ([cv/pipeline] camera removal).
+        {
+            let analyzer = analyzer.clone();
+            cv_cleanup.register(move |camera_id| analyzer.forget_camera(camera_id));
         }
         let audio_cancel = shutdown.child_token();
         spawn_supervised("audio-analyzer", shutdown.clone(), async move {
@@ -1101,6 +1179,17 @@ pub(crate) async fn run_server(
             analyzer.run(&mut stream, audio_cancel).await
         })
     });
+
+    // Registered LAST, after the scheduler's and analyzer's own forget
+    // hooks: once every writer has recovered its causes for the removed
+    // camera, drop the shared `cv:camera:{id}` registry entry so a re-added
+    // camera starts from a fresh, healthy signal (core/event-bus.md).
+    {
+        let cv_health = cv_health.clone();
+        cv_cleanup.register(move |camera_id| {
+            cv_health.forget(&format!("cv:camera:{camera_id}"));
+        });
+    }
 
     // Face matcher periodic refresh: a supervised safety-net task that
     // reconciles the in-memory index with out-of-band DB edits (direct SQL,

@@ -21,7 +21,10 @@ use bytes::Bytes;
 // re-exported here as part of the audio surface, like the scheduler's use of
 // core IDs (cv/audio.md "Types").
 pub use falcon_core::AudioClass;
-use falcon_core::{AudioEvent, CameraId, Clock, Event, EventBus, EventId, EventPayload};
+use falcon_core::{
+    AudioEvent, CameraId, Clock, Event, EventBus, EventId, EventPayload, HealthRegistry,
+    HealthSignal,
+};
 use falcon_db::{AudioEventRow, AudioRepo};
 use futures::{Stream, StreamExt as _};
 use metrics::{counter, histogram};
@@ -149,6 +152,14 @@ pub struct AudioAnalyzerConfig {
     pub trigger_classes: Vec<AudioClass>,
     /// How long a trigger holds the gate open (`audio.trigger_cooldown`).
     pub trigger_cooldown: Duration,
+    /// Consecutive audio-decode failures per camera before the shared
+    /// `cv:camera:{id}` health component degrades under the analyzer's
+    /// `audio-decode` cause; the first successful decode recovers it. Wired
+    /// from the same `detection.decode_failure_threshold` knob as keyframe
+    /// decode ([cv/audio](../../docs/cv/audio.md) "Health"); `0` disables
+    /// the signal (failures still count in
+    /// `falcon_cv_audio_decode_failures_total`).
+    pub decode_failure_threshold: u32,
 }
 
 impl Default for AudioAnalyzerConfig {
@@ -162,6 +173,7 @@ impl Default for AudioAnalyzerConfig {
                 AudioClass::GlassBreak,
             ],
             trigger_cooldown: Duration::from_secs(30),
+            decode_failure_threshold: 10,
         }
     }
 }
@@ -212,7 +224,18 @@ pub struct AudioAnalyzer {
     /// "Persistence and events"); without a queue an insert failure is
     /// logged and the row lost — the event still publishes.
     deferred: Option<Arc<DeferredWriteQueue>>,
+    /// Shared per-component `HealthSignal` construction point: the analyzer
+    /// degrades the SAME `cv:camera:{id}` instance the detection scheduler
+    /// uses (wiring hands both the one registry), under its own
+    /// [`CAUSE_AUDIO_DECODE`] cause (core/event-bus.md `HealthSignal`).
+    health: Arc<HealthRegistry>,
+    /// Per-camera consecutive audio-decode failure count backing the
+    /// `audio-decode` cause (cv/audio.md "Health").
+    decode_failures: Mutex<HashMap<CameraId, u32>>,
 }
+
+/// Cause key for consecutive audio-decode failures on `cv:camera:{id}`.
+const CAUSE_AUDIO_DECODE: &str = "audio-decode";
 
 impl std::fmt::Debug for AudioAnalyzer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -236,12 +259,14 @@ impl AudioAnalyzer {
             config,
             classifier,
             repo,
+            health: HealthRegistry::new(event_bus.clone()),
             event_bus,
             clock,
             last_emit: Mutex::new(HashMap::new()),
             cameras: Mutex::new(HashMap::new()),
             trigger: None,
             deferred: None,
+            decode_failures: Mutex::new(HashMap::new()),
         }
     }
 
@@ -250,6 +275,76 @@ impl AudioAnalyzer {
     pub fn with_trigger(mut self, trigger: Arc<dyn RecordingTrigger>) -> Self {
         self.trigger = Some(trigger);
         self
+    }
+
+    /// Share the wiring's `HealthRegistry` so this analyzer degrades the
+    /// same `cv:camera:{id}` signal instances the detection scheduler uses
+    /// (core/event-bus.md `HealthSignal` — one instance per component).
+    #[must_use]
+    pub fn with_health_registry(mut self, health: Arc<HealthRegistry>) -> Self {
+        self.health = health;
+        self
+    }
+
+    /// The shared `cv:camera:{id}` signal for `camera_id`.
+    fn camera_health(&self, camera_id: CameraId) -> Arc<HealthSignal> {
+        self.health.component(format!("cv:camera:{camera_id}"))
+    }
+
+    /// Drop every per-camera entry held for `camera_id` — the PCM chain
+    /// slot, per-class debounce, and audio-decode failure count — recovering
+    /// any degradation this analyzer holds on its `cv:camera:{id}`
+    /// component. Called by the server's camera registry when the camera's
+    /// chain is stopped or rebuilt (cv/pipeline.md), so a long-lived process
+    /// never accumulates state for removed cameras.
+    pub fn forget_camera(&self, camera_id: CameraId) {
+        self.cameras.lock().remove(&camera_id);
+        self.last_emit.lock().retain(|(id, _), _| *id != camera_id);
+        if self.decode_failures.lock().remove(&camera_id).is_some() {
+            self.camera_health(camera_id).recover_cause(
+                CAUSE_AUDIO_DECODE,
+                "camera removed; audio analysis state cleared",
+            );
+        }
+    }
+
+    /// Record a consecutive audio-decode failure for `camera_id`; at
+    /// `decode_failure_threshold` the shared `cv:camera:{id}` component
+    /// degrades under the `audio-decode` cause (edge-triggered — a stream
+    /// of corrupt access units produces one event, never one per frame).
+    fn note_audio_decode_failure(&self, camera_id: CameraId) {
+        let threshold = self.config.decode_failure_threshold;
+        if threshold == 0 {
+            return;
+        }
+        let failures = {
+            let mut guard = self.decode_failures.lock();
+            let entry = guard.entry(camera_id).or_insert(0);
+            *entry = entry.saturating_add(1);
+            *entry
+        };
+        if failures >= threshold {
+            self.camera_health(camera_id).degrade_cause(
+                CAUSE_AUDIO_DECODE,
+                format!(
+                    "{failures} consecutive audio access-unit decode failures — corrupt or \
+                     mis-signalled AAC stream (detection.decode_failure_threshold = {threshold})"
+                ),
+            );
+        }
+    }
+
+    /// Record a successful audio decode: reset the consecutive counter and
+    /// clear the `audio-decode` cause (the component recovers only once no
+    /// other cause holds it Degraded).
+    fn note_audio_decode_success(&self, camera_id: CameraId) {
+        let failures = self.decode_failures.lock().remove(&camera_id).unwrap_or(0);
+        if failures > 0 {
+            self.camera_health(camera_id).recover_cause(
+                CAUSE_AUDIO_DECODE,
+                format!("audio access unit decoded after {failures} failures"),
+            );
+        }
     }
 
     /// Install the deferred-write queue for failed row inserts.
@@ -324,14 +419,24 @@ impl AudioAnalyzer {
         };
         let chunk: PcmChunk = match &mut state.decoder {
             PcmDecoder::Aac(dec) => match dec.decode(&frame.payload) {
-                Ok(chunk) => chunk,
+                Ok(chunk) => {
+                    self.note_audio_decode_success(frame.camera_id);
+                    chunk
+                }
                 Err(e) => {
                     counter!("falcon_cv_audio_decode_failures_total",
                         "camera" => frame.camera_id.to_string())
                     .increment(1);
+                    // Consecutive-failure health accounting (cv/audio.md
+                    // "Health"): mirrors the keyframe decode-failure path so
+                    // a camera streaming corrupt AAC degrades once instead
+                    // of warning per frame forever.
+                    self.note_audio_decode_failure(frame.camera_id);
                     return Err(e);
                 }
             },
+            // G.711 decode is total (a companded byte always maps to a
+            // sample), so it neither fails nor participates in the counter.
             PcmDecoder::G711(law) => decode_g711(*law, &frame.payload),
         };
         let mono = crate::pcm::downmix_mono(&chunk.samples, chunk.channels);
@@ -681,7 +786,8 @@ mod tests {
             8,
             Duration::from_secs(300),
             WallClock::shared(),
-            HealthSignal::new("cv:persistence", bus.clone()),
+            Arc::new(HealthSignal::new("cv:persistence", bus.clone())),
+            "audio-writes",
         ));
         let spy = Arc::new(RecordingTriggerSpy {
             calls: Mutex::new(Vec::new()),
@@ -760,6 +866,147 @@ mod tests {
         let rows = repo.list(&AudioFilter::default(), 10, 0).await.unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].camera_id, good_camera);
+    }
+
+    /// cv/audio.md "Health": a camera streaming corrupt AAC degrades its
+    /// shared `cv:camera:{id}` component exactly once at
+    /// `decode_failure_threshold` consecutive failures — never an event per
+    /// frame — and the first successful decode afterwards recovers it. A
+    /// valid AudioSpecificConfig with junk access units exercises the
+    /// per-frame decode failure (not the build-time chain disable).
+    #[tokio::test]
+    async fn corrupt_aac_degrades_camera_health_once_and_success_recovers() {
+        use falcon_core::{HealthStatus, SystemHealthEvent};
+
+        let classifier: Arc<dyn AudioClassifier> = Arc::new(StubAudioClassifier::default());
+        let pool = falcon_db::Pool::connect_in_memory_for_tests()
+            .await
+            .unwrap();
+        let repo: Arc<dyn AudioRepo> = Arc::new(SqlxAudioRepo::new(pool));
+        let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(64));
+        let mut sub = bus.subscribe();
+        let analyzer = AudioAnalyzer::new(
+            AudioAnalyzerConfig {
+                decode_failure_threshold: 3,
+                ..AudioAnalyzerConfig::default()
+            },
+            classifier,
+            repo,
+            bus.clone(),
+            WallClock::shared(),
+        );
+
+        let camera_id = CameraId::new();
+        // AAC-LC, 44.1 kHz, stereo — a valid ASC, so the PCM chain builds
+        // and each junk payload fails in `decode`, not at construction.
+        let junk = AnalyzerAudioFrame {
+            camera_id,
+            payload: Bytes::from_static(&[0xde, 0xad]),
+            spec: AudioStreamSpec::Aac {
+                audio_specific_config: Bytes::from_static(&[0x12, 0x10]),
+            },
+        };
+        let frames = stream::iter(vec![junk.clone(), junk.clone(), junk.clone(), junk]);
+        analyzer
+            .run(frames, CancellationToken::new())
+            .await
+            .unwrap();
+
+        let mut statuses = Vec::new();
+        while let Ok(Some(evt)) = tokio::time::timeout(
+            Duration::from_millis(20),
+            tokio_stream::StreamExt::next(&mut sub),
+        )
+        .await
+        {
+            if let EventPayload::SystemHealth(SystemHealthEvent {
+                component, status, ..
+            }) = evt.payload
+            {
+                assert_eq!(component, format!("cv:camera:{camera_id}"));
+                statuses.push(status);
+            }
+        }
+        assert_eq!(
+            statuses,
+            vec![HealthStatus::Degraded],
+            "4 corrupt frames at threshold 3: exactly one Degraded, no storm"
+        );
+
+        // The first successful decode recovers the audio-decode cause.
+        analyzer.note_audio_decode_success(camera_id);
+        let mut recovered = Vec::new();
+        while let Ok(Some(evt)) = tokio::time::timeout(
+            Duration::from_millis(20),
+            tokio_stream::StreamExt::next(&mut sub),
+        )
+        .await
+        {
+            if let EventPayload::SystemHealth(SystemHealthEvent { status, .. }) = evt.payload {
+                recovered.push(status);
+            }
+        }
+        assert_eq!(recovered, vec![HealthStatus::Up]);
+    }
+
+    /// `forget_camera` clears the per-camera PCM slot, debounce, and
+    /// decode-failure entries, recovering any standing degradation — no
+    /// stale analyzer state survives a runtime camera removal
+    /// (cv/pipeline.md).
+    #[tokio::test]
+    async fn forget_camera_clears_audio_state_and_recovers_health() {
+        use falcon_core::{HealthStatus, SystemHealthEvent};
+
+        let classifier: Arc<dyn AudioClassifier> = Arc::new(StubAudioClassifier::new(vec![sound(
+            AudioClass::Alarm,
+            0.9,
+        )]));
+        let (analyzer, _repo, bus) = analyzer_with(
+            classifier,
+            AudioAnalyzerConfig {
+                event_debounce: Duration::from_secs(600),
+                decode_failure_threshold: 1,
+                ..AudioAnalyzerConfig::default()
+            },
+        )
+        .await;
+        let mut sub = bus.subscribe();
+        let camera_id = CameraId::new();
+        // One good G.711 buffer (arms the debounce + camera slot), then a
+        // camera-slot-poisoning corrupt AAC camera is simulated by a direct
+        // failure note (G.711 cannot fail; the AAC failure path is covered
+        // above).
+        let frames = stream::iter(vec![g711_frame(camera_id)]);
+        analyzer
+            .run(frames, CancellationToken::new())
+            .await
+            .unwrap();
+        analyzer.note_audio_decode_failure(camera_id); // threshold 1 → Degraded
+        assert!(!analyzer.cameras.lock().is_empty());
+        assert!(!analyzer.last_emit.lock().is_empty());
+        assert!(!analyzer.decode_failures.lock().is_empty());
+
+        analyzer.forget_camera(camera_id);
+        assert!(analyzer.cameras.lock().is_empty());
+        assert!(analyzer.last_emit.lock().is_empty());
+        assert!(analyzer.decode_failures.lock().is_empty());
+
+        let mut statuses = Vec::new();
+        while let Ok(Some(evt)) = tokio::time::timeout(
+            Duration::from_millis(20),
+            tokio_stream::StreamExt::next(&mut sub),
+        )
+        .await
+        {
+            if let EventPayload::SystemHealth(SystemHealthEvent { status, .. }) = evt.payload {
+                statuses.push(status);
+            }
+        }
+        assert_eq!(
+            statuses,
+            vec![HealthStatus::Degraded, HealthStatus::Up],
+            "removal recovers the standing audio-decode degradation"
+        );
     }
 
     /// No full buffer, no classify call: a camera whose audio stalls

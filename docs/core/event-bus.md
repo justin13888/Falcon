@@ -116,25 +116,52 @@ second source of truth.
 There is no error type on this surface: publish cannot fail and subscribe
 cannot fail, so the bus API is entirely infallible.
 
-### `HealthSignal` — edge-triggered degradation reporting
+### `HealthSignal` — edge-triggered, cause-aggregating degradation reporting
 
 `HealthSignal` (`falcon-core/src/event_bus.rs`) is the workspace-wide
-convention for reporting a component's degrade/recover lifecycle. It holds
-`{component, bus, degraded: AtomicBool}`; `degrade(detail)` publishes
-`SystemHealth { Degraded }` only on the healthy→degraded transition and
-`recover(detail)` publishes `SystemHealth { Up }` only if currently
-degraded — so a failure loop calling `degrade` every iteration produces
-exactly one event pair per episode, never a repeat storm.
+convention for reporting a component's degrade/recover lifecycle. **One
+instance represents ONE component's aggregate state.** It holds
+`{component, bus, causes: Mutex<BTreeSet<String>>}` — a set of active
+degradation causes:
 
-Pinned component names (one signal per component instance):
+- `degrade_cause(cause, detail)` adds a cause and publishes
+  `SystemHealth { Degraded }` only on the aggregate healthy→degraded edge
+  (the set was empty); a second cause on an already-degraded component
+  publishes nothing.
+- `recover_cause(cause, detail)` removes a cause and publishes
+  `SystemHealth { Up }` only when the **last** cause clears; clearing an
+  unset cause, or one of several, publishes nothing.
+- `degrade(detail)` / `recover(detail)` are the single-writer convenience
+  pair over one default cause — a failure loop calling `degrade` every
+  iteration still produces exactly one event pair per episode, never a
+  repeat storm.
+
+**Sharing rule.** Because the edge trigger is per instance, two instances
+naming the same component desynchronize: one's recovery publishes `Up`
+while the other still holds a degradation, permanently masking it (the
+S48/S63 `cv:camera:{id}` defect). Every writer of a shared component must
+therefore obtain the signal from one construction point and degrade under
+its own cause key. `HealthRegistry` (`falcon-core/src/event_bus.rs`) is
+that construction point: `component(name)` returns the one shared
+`Arc<HealthSignal>` per name (state survives between lookups), and
+`forget(name)` drops a dynamic per-entity component's entry after its
+owner recovered its causes (camera removal). The server wiring builds one
+registry for the CV components and hands it to both the
+`DetectionScheduler` and the `AudioAnalyzer`; components with a single
+writer (`camera:{id}`, `cv:keyframes:{id}`, `storage:disk`, `cv:decode`)
+may construct their `HealthSignal` directly — the instance is the
+construction point.
+
+Pinned component names (one signal **instance** per component; causes
+listed where multiple writers overlap):
 
 | Component | Emitted by | Degrades when |
 |---|---|---|
 | `camera:{id}` | `CameraSupervisor` ([stream/supervision](../stream/supervision.md)) | `unhealthy_after_failures` consecutive ingest failures; recovers on reconnect |
 | `cv:keyframes:{id}` | keyframe broadcaster subscriber ([stream/keyframes](../stream/keyframes.md)) | tee lag dropped keyframes; recovers after 100 consecutive clean deliveries |
-| `cv:camera:{id}` | `DetectionScheduler` ([cv/pipeline](../cv/pipeline.md)) | `detection.decode_failure_threshold` consecutive keyframe-decode failures (recovers on first success), **or** — degraded once, at the first keyframe — the camera's codec is unsupported by the active decode backend (H.265 on the CPU backend, [cv/pipeline](../cv/pipeline.md) D7 codec gate; recovers only if the camera starts delivering a supported codec — the backend never changes in-process) |
+| `cv:camera:{id}` | `DetectionScheduler` + `AudioAnalyzer`, one shared signal via the wiring's `HealthRegistry` ([cv/pipeline](../cv/pipeline.md), [cv/audio](../cv/audio.md)) | cause `video-decode`: `detection.decode_failure_threshold` consecutive keyframe-decode failures (recovers on first success); cause `codec`: the camera's codec is unsupported by the active decode backend (H.265 on the CPU backend, [cv/pipeline](../cv/pipeline.md) D7 codec gate; recovers only if the camera starts delivering a supported codec — the backend never changes in-process); cause `audio-decode`: the same threshold of consecutive audio access-unit decode failures ([cv/audio](../cv/audio.md) "Health"). The component publishes `Up` only when the last cause clears |
 | `cv:decode` | decode backend selection ([cv/pipeline](../cv/pipeline.md)) | the backend probe falls back from NVDEC to CPU. **Never recovers in-process**: the selection is made once at startup, so the degrade is a standing statement of reduced decode capacity, not a transient episode |
-| `cv:persistence` | `DeferredWriteQueue` ([cv/pipeline](../cv/pipeline.md)) | deferred detection/face rows dropped (overflow/expiry); recovers when the queue drains to empty |
+| `cv:persistence` | both `DeferredWriteQueue`s, one shared signal (causes `detection-writes` / `audio-writes`; [cv/pipeline](../cv/pipeline.md)) | deferred detection/face/audio rows dropped (overflow/expiry); each queue recovers its cause when it drains to empty — `Up` publishes once both have |
 | `storage:disk` | retention sweeper eviction ([stream/retention](../stream/retention.md)) | emergency eviction active below the disk watermark; recovers above watermark + hysteresis |
 
 New degradable components register their name in this table in the same

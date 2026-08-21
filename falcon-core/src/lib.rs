@@ -27,8 +27,8 @@ pub use config::{
 pub use error::{ConfigError, ObservabilityError};
 pub use event_bus::{
     AudioClass, AudioEvent, BroadcastEventBus, CameraState, CameraStateChangedEvent,
-    DetectionEvent, Event, EventBus, EventPayload, EventStream, FaceMatchEvent, HealthSignal,
-    HealthStatus, SegmentWrittenEvent, SystemHealthEvent,
+    DetectionEvent, Event, EventBus, EventPayload, EventStream, FaceMatchEvent, HealthRegistry,
+    HealthSignal, HealthStatus, SegmentWrittenEvent, SystemHealthEvent,
 };
 pub use ids::{
     CameraId, EventId, FaceEnrollmentId, FaceIdentityId, IdParseError, RecordingId, SegmentId,
