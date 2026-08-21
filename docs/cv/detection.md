@@ -1,6 +1,6 @@
 # Object detection
 
-**Owns:** `falcon-cv/src/detector.rs`, `falcon-cv/src/ort_yolo.rs`, `falcon-cv/src/coco.rs`, `falcon-cv/src/image_ops.rs`
+**Owns:** `falcon-cv/src/detector.rs`, `falcon-cv/src/ort_yolo.rs`, `falcon-cv/src/coco.rs`, `falcon-cv/src/image_ops.rs`, `falcon-cv/tests/ort_yolo_inference.rs`
 **Related:** [pipeline.md](pipeline.md), [models.md](models.md), [face.md](face.md), [../server/wiring.md](../server/wiring.md), [../configuration.md](../configuration.md)
 
 ## Purpose

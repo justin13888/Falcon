@@ -618,7 +618,7 @@ operator uses directly.
 ### S74: ONVIF Profile S client
 - [x] **Docs:** operations/camera-compatibility.md V1
 - **Files:** `falcon-stream/src/onvif/`, `falcon-core/src/config.rs`
-- **Change:** The hand-rolled minimal SOAP client pinned by philosophy.md T2 — WS-Discovery, `GetProfiles`/`GetStreamUri`, `GetDeviceInformation`, and the PTZ service. This is the camera-integration boundary from architecture.md D7 and blocks both PTZ and the compatibility program. Tracked as [#1](https://github.com/justin13888/Falcon/issues/1). Landed as `docs/stream/onvif.md` + `falcon-stream/src/onvif/` with **no config surface** — configuration.md pins no ONVIF keys, so `falcon-core/src/config.rs` was deliberately untouched (stream/onvif.md D7); real-hardware verification remains outstanding and is carried by the S76 evidence loop (stream/onvif.md A3).
+- **Change:** The hand-rolled minimal SOAP client pinned by philosophy.md T2 — WS-Discovery, `GetProfiles`/`GetStreamUri`, `GetDeviceInformation`, and the PTZ service. This is the camera-integration boundary from architecture.md D7 and blocks both PTZ and the compatibility program. Tracked as [#1](https://github.com/justin13888/Falcon/issues/1). Landed as `docs/stream/onvif.md` + `falcon-stream/src/onvif/`; S74 itself added no config surface — the endpoint-source question it deliberately left open (stream/onvif.md D7) was settled by the S75 backend, which added the config-only `cameras.*.onvif_url` key to `falcon-core/src/config.rs` (configuration.md); real-hardware verification remains outstanding and is carried by the S76 evidence loop (stream/onvif.md A3).
 - **Depends on:** —
 - **Verify:** Against real ONVIF hardware and a recorded-fixture test — discovery finds a camera, stream URIs resolve, device information is retrieved; malformed SOAP responses fail cleanly rather than panicking.
 
@@ -747,6 +747,7 @@ Every deviation in every doc, mapped to exactly one slice.
 | stream/keyframes.md | V3 motion gate is not a keyframe consumer | S64 |
 | stream/keyframes.md | V4 sampling throttle precedes decode | S64 |
 | stream/hls.md | V4 no HEVC codec strings | S61 |
+| stream/hls.md | V5 no time-range VOD playlists | S69 |
 | cv/pipeline.md | V4 no NVDEC backend | S62 |
 | cv/pipeline.md | V5 no H.265 decode | S63 (resolved by design: NVDEC-only, no CPU path — residual folded into V4) |
 | cv/pipeline.md | V6 no backend selection or probe | S62 |
@@ -761,12 +762,15 @@ Every deviation in every doc, mapped to exactly one slice.
 | cv/audio.md | V8 no audio metrics emitted | S68 |
 | cv/audio.md | V9 model licensing unverified (blocking) | S66 |
 | api/graphql.md | V6 no audio query/subscription | S68 |
+| api/graphql.md | V7 no historical playback query | S69 |
+| api/graphql.md | V8 no PTZ surface | S75 |
 | api/graphql.md | V9 audit entries carry no client IP | S58 |
 | api/auth.md | V3 no browser PKCE login | S71 |
 | api/auth.md | V4 no auth-failure logging or metric | S58 |
 | api/auth.md | V5 no client IP in auth logs | S58 |
 | api/http.md | V3 rate-limit boundary unshipped | S59 |
 | api/http.md | V4 no client IP resolution | S58 |
+| server/wiring.md | V14 camera CRUD database-only, restart required | S70 |
 | server/wiring.md | V15 production gate is `PayloadDeltaGate` | S64 |
 | server/wiring.md | V16 no decode backend selection | S62 |
 | server/wiring.md | V17 no audio classifier selection | S68 |
@@ -781,16 +785,21 @@ Every deviation in every doc, mapped to exactly one slice.
 | server/ops-ui.md | V9 no audio event feed | S72 |
 | server/ops-ui.md | V10 no `cv:decode` readiness chip | S72 |
 | server/mqtt.md | V1 no audio publishing or discovery | S68 |
+| server/mqtt.md | V2 discovery emitted only on broker connect | S70 |
 | server/runtime.md | V2 no `camera-test` subcommand | S76 |
 | server/runtime.md | V3 no `healthcheck` subcommand | S54 |
 | operations/deployment.md | V5 no `HEALTHCHECK` or compose healthcheck | S54 |
 | operations/deployment.md | V6 pointer to server/runtime.md V3 (not a separate gap) | S54 |
 | operations/deployment.md | V7 no CUDA image variant | S62 |
 | operations/deployment.md | V8 no GPU device reservation | S62 |
+| operations/backup-restore.md | V1 reliability targets not continuously measured | S56 |
+| operations/backup-restore.md | V2 availability target has no measurement tooling | S56 |
 | operations/backup-restore.md | V3 `synchronous=NORMAL` vs the loss bound | S57 |
 | operations/reverse-proxy.md | V1 no proxy or rate limiting shipped | S59 |
 | operations/reverse-proxy.md | V2 `server.trusted_proxies` does not exist | S58 |
+| operations/benchmarks.md | V1 no `crash-recovery` scenario | S56 |
 | operations/benchmarks.md | V2 no power-loss testing | S57 |
+| operations/benchmarks.md | V3 `crash-recovery` not in the nightly pass | S56 |
 | operations/host-setup.md | V1 50-camera target unmeasured | S62 |
 | operations/host-setup.md | V2 NVDEC does not exist | S62 |
 | operations/host-setup.md | V3 NVDEC concurrency limit unverified | S62 |
@@ -809,7 +818,7 @@ consuming feature, as itemized in the table row. configuration.md's V5
 entry itemizes every unconsumed key; strike each key from that entry as its
 owning slice lands, and delete the entry when the list is empty.
 
-V1 was fully discharged once and then **reinstated** under the same number
+V5 was fully discharged once and then **reinstated** under the same number
 when the Phase 7–9 design expansion introduced a fresh crop of documented
 but unconsumed keys. Reusing the number is correct here and not a violation
 of the never-reuse rule: the rule exists so a retired ID never silently

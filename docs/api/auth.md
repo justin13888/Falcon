@@ -62,9 +62,11 @@ The composition root selects one by `auth.enabled`
 
 **Construction** (`from_config`, `falcon-api/src/auth.rs:124-150`):
 requires `auth.issuer` and `auth.audience` — either missing is a startup
-error (`auth.rs:128`, `auth.rs:135`; with the default config
-`auth.enabled = true` and both unset, this is where a from-defaults start
-dies — [configuration](../configuration.md) V4). The issuer is
+error (`auth.rs:128`, `auth.rs:135`); config load already rejects
+`auth.enabled = true` with either key unset — the
+`enabled ⇒ issuer + audience` rule in
+[configuration](../configuration.md) — so this is a second line of
+defense, not the first. The issuer is
 trailing-slash-trimmed (`auth.rs:130`), then discovery is fetched from
 `{issuer}/.well-known/openid-configuration` (`auth.rs:136`) and only
 `jwks_uri` is retained (`auth.rs:118-121`).

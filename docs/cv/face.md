@@ -1,6 +1,6 @@
 # Face recognition
 
-**Owns:** `falcon-cv/src/face.rs`, `falcon-cv/src/ort_retinaface.rs`, `falcon-cv/src/ort_arcface.rs`, `falcon-cv/src/matcher.rs`
+**Owns:** `falcon-cv/src/face.rs`, `falcon-cv/src/ort_retinaface.rs`, `falcon-cv/src/ort_arcface.rs`, `falcon-cv/src/matcher.rs`, `falcon-cv/tests/ort_retinaface_arcface.rs`
 **Related:** [pipeline.md](pipeline.md), [detection.md](detection.md), [models.md](models.md), [../server/wiring.md](../server/wiring.md), [../api/graphql.md](../api/graphql.md), [../db/schema.md](../db/schema.md), [../configuration.md](../configuration.md)
 
 ## Purpose
@@ -170,7 +170,8 @@ config — same posture as the YOLO detector, [detection.md](detection.md) A1).
   scans per face are cheap — cheap enough that every enrollment mutation can
   refresh synchronously and a 60s timer can rebuild unconditionally.
 - **A2** — All stored enrollments were produced by the same embedder and
-  normalization as live traffic. Changing the embedder model (or fixing V1)
+  normalization as live traffic. Changing the embedder model or its
+  normalization (as the S24 [0,1]-normalization fix once did)
   invalidates stored embeddings; existing identities must be re-enrolled.
 - **A3** — The matcher's DB mirror may lag mutations by at most one refresh
   interval; a just-enrolled face missing for seconds is acceptable, missing

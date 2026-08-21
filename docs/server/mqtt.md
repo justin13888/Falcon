@@ -206,3 +206,8 @@ gating is structural (with audio off, no `AudioEvent` ever reaches the
 bus), and removal clears the sound config topic unconditionally so a
 previous audio-enabled run leaves no ghost entity. Number retired, never
 reused.)*
+
+*(V2 was discharged by S70: discovery is no longer emitted only on broker
+connect — a camera added or updated at runtime has its discovery entries
+re-published immediately, and removing a camera clears its retained config
+topics ([server/wiring](wiring.md)). Number retired, never reused.)*

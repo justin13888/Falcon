@@ -1,6 +1,6 @@
 # Sound event classification
 
-**Owns:** `falcon-cv/src/audio.rs`, `falcon-cv/src/ort_yamnet.rs`, `falcon-cv/src/pcm.rs`
+**Owns:** `falcon-cv/src/audio.rs`, `falcon-cv/src/ort_yamnet.rs`, `falcon-cv/src/pcm.rs`, `falcon-cv/tests/ort_yamnet_inference.rs`
 **Related:** [pipeline.md](pipeline.md), [detection.md](detection.md), [models.md](models.md), [face.md](face.md), [../stream/ingest.md](../stream/ingest.md), [../stream/recording.md](../stream/recording.md), [../core/event-bus.md](../core/event-bus.md), [../db/schema.md](../db/schema.md), [../server/wiring.md](../server/wiring.md), [../configuration.md](../configuration.md)
 
 ## Purpose

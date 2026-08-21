@@ -1,6 +1,6 @@
 # Server wiring
 
-**Owns:** `falcon-server/src/wiring.rs`, `falcon-server/src/camera_registry.rs`
+**Owns:** `falcon-server/src/wiring.rs`, `falcon-server/src/camera_registry.rs`, `falcon-server/src/ptz.rs`
 **Related:** [server/runtime](runtime.md), [configuration](../configuration.md), [architecture](../architecture.md), [core/shutdown](../core/shutdown.md), [core/event-bus](../core/event-bus.md), [stream/hls](../stream/hls.md), [stream/supervision](../stream/supervision.md), [stream/retention](../stream/retention.md), [cv/pipeline](../cv/pipeline.md), [cv/models](../cv/models.md), [api/http](../api/http.md), [api/auth](../api/auth.md), [storage/redundancy](../storage/redundancy.md), [storage/encryption](../storage/encryption.md)
 
 ## Purpose
@@ -362,6 +362,14 @@ The recorder's `target_segment_duration` comes from
 
 ## Current deviations
 
+None.
+
+- *(V14 was discharged by S70: camera CRUD mutations act live through the
+  `CameraRegistry` — `addCamera` starts the supervised chain, `updateCamera`
+  rebuilds it, `removeCamera` tears it down and clears its retained MQTT
+  discovery — and runtime-created cameras are restored from their DB rows
+  at boot ([server/mqtt](mqtt.md), [api/graphql](../api/graphql.md)).
+  Number retired, never reused.)*
 - *(V15 was discharged by S64: `select_motion_gate` selects `LumaDeltaGate`
   from the camera's `motion_*` thresholds, registers it in the
   `MotionGateDirectory` the scheduler feeds pre-throttle, and

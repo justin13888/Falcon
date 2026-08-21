@@ -1,6 +1,6 @@
 # GraphQL schema
 
-**Owns:** `falcon-api/src/schema.rs`, `falcon-api/src/types.rs`, `falcon-api/src/scalars.rs`, `falcon-api/src/context.rs`
+**Owns:** `falcon-api/src/schema.rs`, `falcon-api/src/types.rs`, `falcon-api/src/scalars.rs`, `falcon-api/src/context.rs`, `falcon-api/src/ptz.rs`
 **Related:** [api/http](http.md), [api/auth](auth.md), [core/event-bus](../core/event-bus.md), [db/repositories](../db/repositories.md), [stream/hls](../stream/hls.md), [stream/recording](../stream/recording.md), [server/wiring](../server/wiring.md), [cv/pipeline](../cv/pipeline.md), [cv/audio](../cv/audio.md)
 
 ## Purpose
@@ -504,4 +504,6 @@ error `invalid <Type>: …` on malformed input.
   ([architecture](../architecture.md) D7).
 
 ## Current deviations
+
+None.
 
