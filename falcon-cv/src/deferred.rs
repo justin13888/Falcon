@@ -15,6 +15,7 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -53,13 +54,27 @@ impl DeferredWrite {
     }
 }
 
+/// A queued entry: the deferred write plus its enqueue time and a monotonic
+/// identity tag. The tag lets the flush re-verify that the entry it just
+/// wrote (outside the lock) is still at the front before popping — a
+/// concurrent at-capacity enqueue may have overflowed it away mid-write, and
+/// a purely positional `pop_front` would then discard a row that was never
+/// retried.
+struct QueuedWrite {
+    seq: u64,
+    enqueued_at: DateTime<Utc>,
+    write: DeferredWrite,
+}
+
 /// Bounded FIFO of failed detection/face writes.
 pub struct DeferredWriteQueue {
     capacity: usize,
     max_age: Duration,
     clock: Arc<dyn Clock>,
     health: HealthSignal,
-    inner: Mutex<VecDeque<(DateTime<Utc>, DeferredWrite)>>,
+    /// Source of [`QueuedWrite::seq`] tags.
+    next_seq: AtomicU64,
+    inner: Mutex<VecDeque<QueuedWrite>>,
 }
 
 impl std::fmt::Debug for DeferredWriteQueue {
@@ -85,6 +100,7 @@ impl DeferredWriteQueue {
             max_age,
             clock,
             health,
+            next_seq: AtomicU64::new(0),
             inner: Mutex::new(VecDeque::new()),
         }
     }
@@ -94,6 +110,7 @@ impl DeferredWriteQueue {
     /// — old data yields to new so the queue always holds the freshest rows.
     pub fn enqueue(&self, write: DeferredWrite) {
         let now = self.clock.now();
+        let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
         let dropped = {
             let mut guard = self.inner.lock();
             let dropped = if guard.len() >= self.capacity {
@@ -101,12 +118,16 @@ impl DeferredWriteQueue {
             } else {
                 None
             };
-            guard.push_back((now, write));
+            guard.push_back(QueuedWrite {
+                seq,
+                enqueued_at: now,
+                write,
+            });
             gauge!("falcon_cv_deferred_depth").set(guard.len() as f64);
             dropped
         };
-        if let Some((enqueued_at, dropped)) = dropped {
-            self.drop_loudly(&dropped, enqueued_at, "overflow");
+        if let Some(dropped) = dropped {
+            self.drop_loudly(&dropped.write, dropped.enqueued_at, "overflow");
         }
     }
 
@@ -120,7 +141,7 @@ impl DeferredWriteQueue {
             let expired = {
                 let mut guard = self.inner.lock();
                 match guard.front() {
-                    Some((enqueued_at, _)) if age_of(*enqueued_at, now) > self.max_age => {
+                    Some(entry) if age_of(entry.enqueued_at, now) > self.max_age => {
                         let entry = guard.pop_front();
                         gauge!("falcon_cv_deferred_depth").set(guard.len() as f64);
                         entry
@@ -129,16 +150,26 @@ impl DeferredWriteQueue {
                 }
             };
             match expired {
-                Some((enqueued_at, write)) => self.drop_loudly(&write, enqueued_at, "expired"),
+                Some(entry) => self.drop_loudly(&entry.write, entry.enqueued_at, "expired"),
                 None => break,
             }
         }
 
-        // Phase 2: drain. Clone the front, write outside the lock, pop on
-        // success — a concurrent enqueue never races the retry.
+        // Phase 2: drain. Clone the front, write outside the lock, and pop
+        // ONLY if the front is still the entry just written (`seq` match). A
+        // concurrent at-capacity enqueue can overflow the in-flight entry
+        // away mid-write; the row then both landed and was counted as a loud
+        // overflow drop (an accepted false positive), and the new front is a
+        // different, never-retried entry that a positional pop would have
+        // silently discarded.
         let mut flushed = 0usize;
         loop {
-            let Some((_, write)) = self.inner.lock().front().cloned() else {
+            let Some((seq, write)) = self
+                .inner
+                .lock()
+                .front()
+                .map(|entry| (entry.seq, entry.write.clone()))
+            else {
                 break;
             };
             let result = match &write {
@@ -148,8 +179,10 @@ impl DeferredWriteQueue {
             match result {
                 Ok(()) => {
                     let mut guard = self.inner.lock();
-                    guard.pop_front();
-                    gauge!("falcon_cv_deferred_depth").set(guard.len() as f64);
+                    if guard.front().is_some_and(|entry| entry.seq == seq) {
+                        guard.pop_front();
+                        gauge!("falcon_cv_deferred_depth").set(guard.len() as f64);
+                    }
                     flushed += 1;
                 }
                 Err(e) => {
@@ -351,6 +384,61 @@ mod tests {
             health_statuses(&mut sub).await,
             vec![HealthStatus::Degraded, HealthStatus::Up]
         );
+    }
+
+    /// The flush writes the front entry outside the lock and then pops. A
+    /// concurrent at-capacity `enqueue` can overflow that same front entry
+    /// away mid-write, shifting a NEVER-retried row into the front position —
+    /// a purely positional `pop_front` then discarded it, contradicting the
+    /// "a concurrent enqueue never races the retry" comment. The flush must
+    /// re-verify the front's identity before popping.
+    #[tokio::test]
+    async fn concurrent_overflow_during_flush_does_not_discard_unretried_rows() {
+        let clock = ManualClock::new();
+        let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(64));
+        let q = Arc::new(DeferredWriteQueue::new(
+            1,
+            Duration::from_secs(300),
+            clock,
+            HealthSignal::new("cv:persistence", bus),
+        ));
+
+        let row_a = detection_row();
+        let a_id = row_a.id;
+        let row_c = detection_row();
+        let c_id = row_c.id;
+        q.enqueue(DeferredWrite::Detection(row_a));
+
+        let inserted = Arc::new(Mutex::new(Vec::<EventId>::new()));
+        let inserted_clone = inserted.clone();
+        let q_clone = q.clone();
+        let first_call = std::sync::atomic::AtomicBool::new(true);
+        let mut detections = MockDetectionRepo::new();
+        detections.expect_insert().returning(move |row| {
+            inserted_clone.lock().push(row.id);
+            if first_call.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                // While the flush writes row A outside the lock, an
+                // at-capacity enqueue overflows A out (capacity 1) and lands
+                // row C at the front.
+                q_clone.enqueue(DeferredWrite::Detection(row_c.clone()));
+            }
+            Ok(())
+        });
+        let detections: Arc<dyn DetectionRepo> = Arc::new(detections);
+        let faces: Arc<dyn FaceRepo> = Arc::new(MockFaceRepo::new());
+
+        q.flush(&detections, &faces).await;
+        // Backstop tick in case an implementation defers C to the next flush.
+        q.flush(&detections, &faces).await;
+
+        let inserted = inserted.lock().clone();
+        assert!(inserted.contains(&a_id), "row A was retried");
+        assert!(
+            inserted.contains(&c_id),
+            "row C was never retried and must not be discarded by a \
+             positional pop racing the overflow"
+        );
+        assert_eq!(q.depth(), 0);
     }
 
     /// S49: entries older than `max_age` are dropped at flush, not retried
