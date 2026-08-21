@@ -26,8 +26,7 @@ use url::Url;
 use crate::auth::{
     AuthFailureReason, AuthRejection, AuthTransport, TokenVerifier, User, record_auth_failure,
 };
-use crate::context::GraphQLContext;
-use crate::schema::{FalconSchema, build};
+use crate::schema::FalconSchema;
 
 #[derive(Clone)]
 pub struct ApiState {
@@ -255,12 +254,6 @@ impl std::fmt::Debug for ApiState {
             .field("enable_playground", &self.enable_playground)
             .field("dev_noauth", &self.dev_noauth)
             .finish()
-    }
-}
-
-impl ApiState {
-    pub fn build_schema(gctx: GraphQLContext) -> FalconSchema {
-        build().data(gctx).finish()
     }
 }
 
