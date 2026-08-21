@@ -308,8 +308,78 @@ fn enqueue(client: &AsyncClient, msg: MqttMessage) {
     }
 }
 
-/// Run the publisher until cancellation. Owns its client + event loop;
-/// connection errors back off and retry inside the task.
+/// What the dedicated eventloop task reports back to the publisher's select
+/// loop over a small mpsc: connection established (re-announce availability
+/// and discovery), a QoS 1 publish acknowledged (lets the graceful goodbye
+/// wait for its flush), or a connection error (connectivity tracking for
+/// the teardown path — backoff happens inside the eventloop task).
+#[derive(Debug, Clone, Copy)]
+enum EventloopStatus {
+    ConnAck,
+    PubAck,
+    ConnError,
+}
+
+/// How long the graceful `offline` goodbye may wait for the broker's ack at
+/// shutdown. Best-effort: on timeout (or with no live connection at all) the
+/// task tears down anyway and the Last Will speaks instead.
+const OFFLINE_FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Drive `eventloop.poll()` **exclusively**, reporting status over `status`.
+///
+/// This runs as its own task because `poll()` is not cancel-safe as a
+/// `select!` branch: rumqttc clears its write buffer only after the whole
+/// frame is written, so a poll cancelled mid-write (another select arm
+/// winning the race) would re-transmit a partial frame on the next poll and
+/// corrupt the MQTT stream. Here nothing races the poll — the task either
+/// polls or has already broken out of the loop for good, so a cancellation
+/// observed between polls (or one that aborts a poll right before teardown)
+/// never resumes a torn write.
+///
+/// Reconnection lives here too: errors log, back off 5 s, and retry; only
+/// `stop` ends the task. `try_send` keeps polling free of backpressure —
+/// the receiver drains promptly, and a status dropped against a full
+/// channel is re-reported by the connection's next round trip.
+async fn run_eventloop(
+    mut eventloop: rumqttc::EventLoop,
+    status: tokio::sync::mpsc::Sender<EventloopStatus>,
+    stop: CancellationToken,
+) {
+    loop {
+        tokio::select! {
+            () = stop.cancelled() => break,
+            polled = eventloop.poll() => {
+                let report = match polled {
+                    Ok(MqttEvent::Incoming(Packet::ConnAck(_))) => {
+                        debug!("mqtt connected");
+                        Some(EventloopStatus::ConnAck)
+                    }
+                    Ok(MqttEvent::Incoming(Packet::PubAck(_))) => Some(EventloopStatus::PubAck),
+                    Ok(_) => None,
+                    Err(e) => {
+                        warn!(error = %e, "mqtt connection error; retrying");
+                        Some(EventloopStatus::ConnError)
+                    }
+                };
+                let backoff = matches!(report, Some(EventloopStatus::ConnError));
+                if let Some(report) = report {
+                    let _ = status.try_send(report);
+                }
+                if backoff {
+                    tokio::select! {
+                        () = stop.cancelled() => break,
+                        () = tokio::time::sleep(Duration::from_secs(5)) => {}
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Run the publisher until cancellation. Owns the client and spawns the
+/// eventloop into its own task (joined on exit — see [`run_eventloop`] for
+/// why polling must not race other select arms); connection errors back off
+/// and retry inside that task.
 ///
 /// `cameras` is the **live** camera set ([server/mqtt] A3): the runtime
 /// camera registry publishes a fresh `(id, name)` list on every add, rebuild,
@@ -340,7 +410,14 @@ pub(crate) async fn run_publisher(
         options.set_credentials(user, pass);
     }
     // Capacity mirrors the ingest channel scale; the eventloop drains it.
-    let (client, mut eventloop) = AsyncClient::new(options, 64);
+    let (client, eventloop) = AsyncClient::new(options, 64);
+
+    // The eventloop task owns polling exclusively (cancel-safety — see
+    // `run_eventloop`); it reports ConnAck/PubAck/errors over this channel
+    // and is stopped and joined on the way out.
+    let eventloop_stop = CancellationToken::new();
+    let (status_tx, mut status_rx) = tokio::sync::mpsc::channel::<EventloopStatus>(8);
+    let eventloop_task = tokio::spawn(run_eventloop(eventloop, status_tx, eventloop_stop.clone()));
 
     let mut bus = event_bus.subscribe();
     // Mirror of the last camera set acted on; the diff against a watch
@@ -349,15 +426,17 @@ pub(crate) async fn run_publisher(
     // When the sender side drops (registry gone during shutdown) the watch
     // branch is disabled rather than spinning on an error.
     let mut watch_alive = true;
+    // Whether the last eventloop status says the broker connection is live —
+    // gates the graceful goodbye below (an unreachable broker gets no wait).
+    let mut connected = false;
     info!(broker = %cfg.broker, prefix = %cfg.topic_prefix, "mqtt publisher started");
     loop {
         tokio::select! {
             () = cancel.cancelled() => break,
-            // Drive the connection. Errors mean the broker is unreachable —
-            // log, back off, keep recording unaffected.
-            polled = eventloop.poll() => match polled {
-                Ok(MqttEvent::Incoming(Packet::ConnAck(_))) => {
-                    debug!("mqtt connected");
+            // Connection status from the eventloop task.
+            status = status_rx.recv() => match status {
+                Some(EventloopStatus::ConnAck) => {
+                    connected = true;
                     enqueue(
                         &client,
                         MqttMessage {
@@ -374,14 +453,10 @@ pub(crate) async fn run_publisher(
                         }
                     }
                 }
-                Ok(_) => {}
-                Err(e) => {
-                    warn!(error = %e, "mqtt connection error; retrying");
-                    tokio::select! {
-                        () = cancel.cancelled() => break,
-                        () = tokio::time::sleep(Duration::from_secs(5)) => {}
-                    }
-                }
+                Some(EventloopStatus::PubAck) => {}
+                Some(EventloopStatus::ConnError) => connected = false,
+                // The eventloop task only exits on stop; defensive.
+                None => break,
             },
             // Runtime camera-set change ([server/mqtt] A3): clear retained
             // topics for removed cameras, then re-emit discovery for the new
@@ -416,15 +491,38 @@ pub(crate) async fn run_publisher(
             },
         }
     }
-    // Best-effort polite goodbye; the Last Will covers unclean exits.
-    enqueue(
-        &client,
-        MqttMessage {
-            topic: availability_topic(&cfg.topic_prefix),
-            payload: b"offline".to_vec(),
-            retained: true,
-        },
-    );
+    // Best-effort polite goodbye; the Last Will covers unclean exits. Only
+    // attempted while the connection is live: the eventloop task is still
+    // polling, so the retained `offline` gets a short window to actually be
+    // written and acked (QoS 1) before teardown. The wait ends on the first
+    // PubAck seen after the enqueue — with FIFO request handling that is at
+    // worst an earlier in-flight ack, which is fine for best-effort — on a
+    // connection error, or on the timeout.
+    if connected {
+        enqueue(
+            &client,
+            MqttMessage {
+                topic: availability_topic(&cfg.topic_prefix),
+                payload: b"offline".to_vec(),
+                retained: true,
+            },
+        );
+        let deadline = tokio::time::sleep(OFFLINE_FLUSH_TIMEOUT);
+        tokio::pin!(deadline);
+        loop {
+            tokio::select! {
+                () = &mut deadline => break,
+                status = status_rx.recv() => match status {
+                    Some(EventloopStatus::PubAck | EventloopStatus::ConnError) | None => break,
+                    Some(_) => {}
+                },
+            }
+        }
+    }
+    eventloop_stop.cancel();
+    if let Err(e) = eventloop_task.await {
+        warn!(error = %e, "mqtt eventloop task join failed");
+    }
     info!("mqtt publisher stopped");
 }
 

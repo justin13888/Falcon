@@ -53,6 +53,31 @@ the only field that tolerates an anonymous context (returns `null`,
 `schema.rs:42-49`) — though over HTTP POST an unauthenticated request is
 rejected before execution ([api/http](http.md)).
 
+### Error contract
+
+Every classifiable field error carries a string `code` extension and its
+**pinned message verbatim** — no `ApiError` Display prefix (`bad
+request: …` never appears on the wire). The shared helpers in
+`falcon-api/src/error.rs` are the only way these errors are built:
+
+| `code` | Built by | Used for |
+|---|---|---|
+| `UNAUTHENTICATED` / `FORBIDDEN` | auth guards (above) | missing user / missing role |
+| `BAD_REQUEST` | `bad_request(msg)` | every refused input: zone validation, PTZ ranges, `playbackTimeline`'s span check, camera-URL schemes, and the `parse_*_id` scalar helpers |
+| `NOT_FOUND` | `not_found(msg)` | every missing-entity path, including repo `DbError::NotFound` |
+| `CONFLICT` | repo mapping | `DbError::Conflict` (duplicate entity) |
+
+**Internal detail is opaque.** Repository errors cross into GraphQL only
+through `graphql_db_error` (`falcon-api/src/error.rs`): `NotFound` and
+`Conflict` keep their specific messages (they describe the caller's
+entity), but every internal-class variant (`Sqlx`, `Connect`,
+`IntegrityCheck`, …) surfaces as the bare message `internal error` with
+no extensions — raw sqlx text (SQL fragments, database file paths) must
+never reach an authenticated client. The full detail is logged
+server-side at `error` level instead. Lifecycle-hook failures
+(`camera chain failed to …`) and PTZ device rejections
+(`ApiError::Internal`) remain uncoded 500-class field errors.
+
 ### Pagination policy
 
 **This is the policy for every list-returning field:** `limit: Int`
@@ -97,8 +122,8 @@ and where are the holes?*
 
 Resolution, pinned:
 
-1. `parse_camera_id(cameraId)`; `from >= to` is
-   `ApiError::BadRequest("invalid range: from must be before to")`.
+1. `parse_camera_id(cameraId)`; `from >= to` is the `BAD_REQUEST` field
+   error `invalid range: from must be before to`.
 2. Segment rows are read via
    `SegmentRepo::list_for_camera_in_window(camera_id, window, limit, offset)`
    ([db/repositories](../db/repositories.md)) — `started_at ∈ [from, to)`,
@@ -174,6 +199,15 @@ Audit recording (`record_audit`, `schema.rs:340-359`) writes an
 is logged at `warn` and the mutation still succeeds
 (`schema.rs:356-358`) — see D2.
 
+**Audit survives a post-commit hook failure.** For the mutations whose
+lifecycle hook runs *after* the DB write commits (`updateCamera`,
+`removeCamera`, `setCameraZones`, `clearCameraZones`), the audit entry is
+recorded whenever the write committed — a failing hook still surfaces its
+field error, but only after the audit row is written, so the forensic
+record of the committed change is never lost. `addCamera` is the one
+exception by design: a chain-start failure compensates by deleting the
+just-created row, and an unwound mutation records no audit entry.
+
 **Client IP in audit entries.** Every admin mutation's audit entry carries
 the request's client IP in `details_json` as `"client_ip"`, taken from the
 `ClientIp` request extension the HTTP layer resolves through the
@@ -195,8 +229,8 @@ adapter with its own semantics:
 
 - **Velocity and position space is normalized.** `pan` and `tilt` are
   `Float` in `[-1.0, 1.0]`, `zoom` is `Float` in `[-1.0, 1.0]` for velocity
-  and `[0.0, 1.0]` for absolute position. Out-of-range values are
-  `ApiError::BadRequest("ptz: <field> out of range")`, not clamped —
+  and `[0.0, 1.0]` for absolute position. Out-of-range values are the
+  `BAD_REQUEST` field error `ptz: <field> out of range`, not clamped —
   silently reinterpreting a camera-control command is worse than refusing
   it.
 - **Every mutation returns `Boolean!`** (`true` on the device accepting the
@@ -209,20 +243,22 @@ adapter with its own semantics:
   device that reports no PTZ service is `NOT_FOUND`; a device that rejects
   the command surfaces as `ApiError::Internal` (500-class field error).
 - **Pan and tilt travel together** — ONVIF's `PanTilt` is one element — so
-  supplying exactly one of them is
-  `ApiError::BadRequest("ptz: pan and tilt must be supplied together")`,
+  supplying exactly one of them is the `BAD_REQUEST` error
+  `ptz: pan and tilt must be supplied together`,
   and a move with no axis at all is
-  `ApiError::BadRequest("ptz: at least one of pan, tilt, zoom must be
-  set")`. `speed` must be in `(0.0, 1.0]` and is spread over exactly the
+  `ptz: at least one of pan, tilt, zoom must be set`. `speed` must be in
+  `(0.0, 1.0]` and is spread over exactly the
   axes the move touches; `timeoutSeconds` must be in `(0.0, 3600.0]`. Both
-  refuse out-of-range values with the same
-  `ApiError::BadRequest("ptz: <field> out of range")` shape as the axes.
+  refuse out-of-range values with the same `BAD_REQUEST`
+  `ptz: <field> out of range` shape as the axes.
 - **The ONVIF endpoint comes from configuration**:
   `cameras.<label>.onvif_url` ([configuration](../configuration.md)),
   mapped camera→endpoint by the server's `OnvifPtzBackend`
   (`falcon-server/src/ptz.rs`), which resolves the device's capabilities
-  and its **first PTZ-capable media profile** once per process and caches
-  them ([stream/onvif](../stream/onvif.md) D7). Cameras without the key —
+  and its **first PTZ-capable media profile** once per camera and caches
+  the outcome for the process — definitive no-PTZ refusals included;
+  transient transport failures retry on the next command
+  ([stream/onvif](../stream/onvif.md) D7). Cameras without the key —
   every runtime-`addCamera` camera included — refuse PTZ **without any
   network I/O**, so a non-ONVIF camera fails typed, never by timeout.
 - **`Camera.ptzSupported: Boolean!`** reports the capability: `true` iff an
@@ -375,9 +411,8 @@ Outbound, `IntoId::into_id()` is implemented for `CameraId`,
 `FaceEnrollmentId` (`falcon-api/src/scalars.rs:13-32`). Inbound,
 `parse_camera_id` / `parse_recording_id` / `parse_segment_id` /
 `parse_event_id` / `parse_face_identity_id` / `parse_face_enrollment_id`
-(`falcon-api/src/scalars.rs:34-52`) return
-`ApiError::BadRequest("invalid <Type>: …")` on malformed input, which
-surfaces as a GraphQL field error.
+(`falcon-api/src/scalars.rs:34-52`) return the `BAD_REQUEST`-coded field
+error `invalid <Type>: …` on malformed input.
 
 ## Decisions
 

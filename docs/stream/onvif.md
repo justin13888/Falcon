@@ -205,6 +205,17 @@ lookup rather than mutating process environment.
   from the RTSP host, because a derived endpoint on a non-ONVIF camera
   would turn "no PTZ" into a 10-second SOAP timeout, and the PTZ contract
   requires a typed refusal ([../api/graphql.md](../api/graphql.md) PTZ).
+  Capability/profile resolution in `OnvifPtzBackend` is **lazy and cached
+  per camera**: each configured endpoint owns a `tokio::sync::OnceCell`,
+  so concurrent first commands on one camera share a single discovery
+  while distinct cameras resolve independently — one slow or unreachable
+  device never serializes another camera's commands. A **definitive**
+  `NotSupported` outcome (the device answered and reported no PTZ service,
+  or no PTZ-capable media profile) is cached for the process lifetime
+  exactly like a successful resolution — subsequent commands refuse typed
+  with no further network I/O — while **transient transport failures are
+  not cached**: the cell stays empty and the next command retries
+  discovery (the device may simply be rebooting).
   Credentials stay the camera's own `username`/`password_env` pair (D3).
   Rejected: a config key with no consumer (forbidden by configuration.md's
   "every key consumed or deleted" rule — the key landed together with its

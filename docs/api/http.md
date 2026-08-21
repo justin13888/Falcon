@@ -195,11 +195,13 @@ non-browser clients are unaffected.
 
 As an HTTP response the body is JSON
 `{"error": "<Display>", "code": <numeric status>}`
-(`error.rs:54-63`). Inside GraphQL execution, `ApiError` converts through
-`async_graphql`'s blanket `From<E: std::error::Error>` (`error.rs:65-66`)
-into a field error; auth guards attach string `code` extensions instead
-(`UNAUTHENTICATED` / `FORBIDDEN` / `NOT_FOUND`,
-[api/graphql](graphql.md)).
+(`error.rs:54-63`). Inside GraphQL execution, classifiable outcomes are
+built by the coded-error helpers instead (`UNAUTHENTICATED` /
+`FORBIDDEN` / `NOT_FOUND` / `BAD_REQUEST` / `CONFLICT` string `code`
+extensions with pinned messages, and repository errors mapped opaquely
+for internal-class failures — [api/graphql](graphql.md) error contract);
+only 500-class leftovers like `ApiError::Internal` still convert through
+`async_graphql`'s blanket `From<E: std::error::Error>` (`error.rs:65-66`).
 
 ## Decisions
 

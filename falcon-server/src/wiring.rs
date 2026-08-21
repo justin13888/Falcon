@@ -315,6 +315,15 @@ fn synthetic_cadence(cam_cfg: &CameraConfig) -> (u32, std::time::Duration) {
     (keyframe_every, frame_interval)
 }
 
+/// The concrete ingest [`construct_camera_ingest`] built — kept typed (not
+/// yet erased to `dyn CameraIngest`) so tests can assert the wiring reached
+/// the constructed value (e.g. the audio flag on the Retina ingest) rather
+/// than merely observing that dispatch compiled.
+pub(crate) enum BuiltCameraIngest {
+    Retina(RetinaCameraIngest),
+    Synthetic(SyntheticCameraIngest),
+}
+
 /// Build the camera's ingest per the selection matrix. `rtsp://` cameras get
 /// the production `RetinaCameraIngest`; `synthetic://` cameras get the
 /// `SyntheticCameraIngest` with [`synthetic_cadence`]; anything else is a
@@ -322,26 +331,40 @@ fn synthetic_cadence(cam_cfg: &CameraConfig) -> (u32, std::time::Duration) {
 /// wires `audio.enabled` to `RetinaCameraIngest::with_audio`
 /// ([stream/ingest] "Audio demux"): with the subsystem off (the default) no
 /// audio stream is ever SETUP — ingest audio stays off end to end.
-pub(crate) fn build_camera_ingest(
+pub(crate) fn construct_camera_ingest(
     cam_cfg: &CameraConfig,
     ingest_cfg: &falcon_core::IngestConfig,
     audio_enabled: bool,
-) -> Result<Arc<dyn CameraIngest>, WiringError> {
+) -> Result<BuiltCameraIngest, WiringError> {
     Ok(match select_ingest_kind(&cam_cfg.url)? {
-        IngestKind::Retina => Arc::new(
+        IngestKind::Retina => BuiltCameraIngest::Retina(
             RetinaCameraIngest::new(cam_cfg.id, cam_cfg)
                 .with_ingest_config(ingest_cfg.clone())
                 .with_audio(audio_enabled),
         ),
         IngestKind::Synthetic => {
             let (keyframe_every, frame_interval) = synthetic_cadence(cam_cfg);
-            Arc::new(
+            BuiltCameraIngest::Synthetic(
                 SyntheticCameraIngest::new(cam_cfg.id)
                     .with_keyframe_every(keyframe_every)
                     .with_frame_interval(frame_interval),
             )
         }
     })
+}
+
+/// [`construct_camera_ingest`], type-erased for the supervised chain.
+pub(crate) fn build_camera_ingest(
+    cam_cfg: &CameraConfig,
+    ingest_cfg: &falcon_core::IngestConfig,
+    audio_enabled: bool,
+) -> Result<Arc<dyn CameraIngest>, WiringError> {
+    Ok(
+        match construct_camera_ingest(cam_cfg, ingest_cfg, audio_enabled)? {
+            BuiltCameraIngest::Retina(ingest) => Arc::new(ingest),
+            BuiltCameraIngest::Synthetic(ingest) => Arc::new(ingest),
+        },
+    )
 }
 
 /// Resolve the object detector per the [server/wiring] implementation-selection
@@ -1911,27 +1934,38 @@ mod tests {
     }
 
     /// [stream/ingest] "Audio demux": `audio.enabled` reaches
-    /// `RetinaCameraIngest::with_audio` through `build_camera_ingest` — and
-    /// stays off by default.
+    /// `RetinaCameraIngest::with_audio` through the wiring's own dispatch
+    /// (`construct_camera_ingest`) — asserted on the constructed concrete
+    /// ingest for both flag values — and stays off by default.
     #[test]
     fn camera_ingest_wires_the_audio_flag() {
         let mut cfg = testkit::synthetic_camera_config(falcon_core::CameraId::new());
         cfg.url = Url::parse("rtsp://cam.example/stream").unwrap();
         let ingest_cfg = falcon_core::IngestConfig::default();
+        // The direct constructor defaults off; the wiring's flag is what
+        // flips it.
+        let direct = RetinaCameraIngest::new(cfg.id, &cfg).with_ingest_config(ingest_cfg.clone());
+        assert!(!direct.audio_enabled());
         for enabled in [false, true] {
-            let ingest =
-                RetinaCameraIngest::new(cfg.id, &cfg).with_ingest_config(ingest_cfg.clone());
-            // The direct constructor defaults off; build_camera_ingest's
-            // flag is what flips it.
-            assert!(!ingest.audio_enabled());
-            let built = RetinaCameraIngest::new(cfg.id, &cfg)
-                .with_ingest_config(ingest_cfg.clone())
-                .with_audio(enabled);
-            assert_eq!(built.audio_enabled(), enabled);
+            let built = construct_camera_ingest(&cfg, &ingest_cfg, enabled).unwrap();
+            match built {
+                BuiltCameraIngest::Retina(ingest) => {
+                    assert_eq!(
+                        ingest.audio_enabled(),
+                        enabled,
+                        "the wiring must pass audio.enabled through"
+                    );
+                }
+                BuiltCameraIngest::Synthetic(_) => panic!("rtsp:// must build the Retina ingest"),
+            }
         }
-        // And the wiring dispatch path compiles the flag through.
-        let built = build_camera_ingest(&cfg, &ingest_cfg, true).unwrap();
-        drop(built);
+        // The synthetic ingest carries no audio path; the dispatch still
+        // selects it for synthetic:// regardless of the flag.
+        let synthetic_cfg = testkit::synthetic_camera_config(falcon_core::CameraId::new());
+        assert!(matches!(
+            construct_camera_ingest(&synthetic_cfg, &ingest_cfg, true).unwrap(),
+            BuiltCameraIngest::Synthetic(_)
+        ));
     }
 
     /// The tee-notice → analyzer-frame mapping carries codec parameters
