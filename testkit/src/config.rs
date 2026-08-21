@@ -177,6 +177,7 @@ pub fn synthetic_camera_config(id: CameraId) -> CameraConfig {
         motion_sensitivity: 0.02,
         motion_luma_threshold: 12,
         motion_cooldown_seconds: 10.0,
+        zones: Vec::new(),
         detection_enabled: true,
         face_enabled: true,
     }

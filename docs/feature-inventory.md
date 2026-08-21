@@ -40,7 +40,7 @@ The review covers the repository as of 2026-08-15.
 | Keyframe-aware segment cutting | **Implemented** | Per-camera target duration, eight-second hard-cut ceiling, final flush, and PTS-based timing ([recording design](stream/recording.md)). |
 | Motion-gated recording | **Implemented** | `motion_gating = true` selects `LumaDeltaGate`: downscaled decoded-keyframe luma delta with SSIM refinement, cooldown hysteresis, and per-camera `motion_sensitivity` / `motion_luma_threshold` / `motion_cooldown_seconds` thresholds; the gate rides the CV pipeline's one decode per keyframe, upstream of the inference sampling throttle (`falcon-stream/src/motion.rs`, `falcon-server/src/wiring.rs`; [stream/recording](stream/recording.md), [stream/keyframes](stream/keyframes.md)). |
 | Motion gating v2 | **Implemented** | Landed as the production gate above (S64); `PayloadDeltaGate` is retired to a dev/test stand-in no configuration value reaches ([stream/recording](stream/recording.md), [configuration](configuration.md)). |
-| Polygon motion zones | **Planned** | Named per-camera polygons in normalized coordinates with per-zone sensitivity; empty list means the whole frame. A polygon rasterizing to an empty mask at the 320x180 analysis resolution is a load error ([configuration](configuration.md), [stream/recording](stream/recording.md)). |
+| Polygon motion zones | **Implemented** | Named per-camera polygons (`[[cameras.X.zones]]`) in normalized coordinates with per-zone sensitivity, rasterized to 320x180 masks once at load; pixels outside every zone are ignored, an empty list means the whole frame, and a degenerate, out-of-range, or empty-mask polygon is a load error naming the camera and zone ([configuration](configuration.md), [stream/recording](stream/recording.md)). Zones are config-managed until the web frontend's zone editor lands (S77). |
 | Plain live HLS | **Implemented** | HLS v6 master/media playlists, init segment and `.m4s` routes, 12-segment live window, database bootstrap, event updates, and storage fallback (`falcon-stream/src/hls.rs`). |
 | Recording playback API | **Partial** | Metadata, raw HLS segment routes, time-range VOD playlists, and the `playbackTimeline` query exist; the user-facing timeline UI and range-export workflow are frontend work ([ops UI](server/ops-ui.md) V3). |
 | Historical playback | **Implemented** | Time-range VOD HLS playlists over stored recordings (`vod.m3u8?start=&end=`, max 6 h span, retention gaps are gaps not errors) plus the `playbackTimeline` GraphQL query returning recording boundaries, per-segment timing, and gaps ([HLS design](stream/hls.md), [schema](api/graphql.md)). The scrubbable timeline UI itself ships with the frontend ([ops UI](server/ops-ui.md) V3). |
@@ -141,7 +141,7 @@ path today:
 3. Audio: RTSP demux, audio in recordings, and sound-event classification
    with audio-triggered recording — optional and off by default.
 4. Motion gating v2 (decoded luma delta with SSIM refinement — landed, S64)
-   and per-camera polygon motion zones (still forward work, S65).
+   and per-camera polygon motion zones (landed, S65).
 5. Five-point landmark face alignment.
 6. The first-party web NVR frontend, including browser PKCE login.
 7. PTZ mutations, wiring the now-present ONVIF client to GraphQL.
@@ -166,8 +166,8 @@ non-goals, as is notification delivery.
   under disk pressure, and HLS discontinuity handling. Each is recorded as
   **Implemented** in the tables above.
 - Remaining forward work is no longer robustness repair but new capability:
-  H.265 and audio, the decode backend abstraction, motion
-  zones, the web NVR frontend with browser login, historical playback and
+  H.265 and audio, the decode backend abstraction, the web NVR frontend
+  with browser login, historical playback and
   PTZ, and the packaging/compatibility work (CUDA image, `camera-test`). These are carried by the post-Phase-6 slices — SLICES.md
   Phases 7–9 — and each is registered as a deviation in the document that
   owns it.

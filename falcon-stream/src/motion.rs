@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use falcon_core::{ZoneMask, rasterize_polygon};
 use image::DynamicImage;
 use metrics::{counter, gauge};
 use parking_lot::Mutex;
@@ -98,10 +99,12 @@ impl MotionGate for PayloadDeltaGate {
 
 /// Fixed analysis-buffer width ([stream/recording] `LumaDeltaGate` step 1):
 /// resolution-independent, so a 4K and a 720p camera share one threshold
-/// scale.
-pub const ANALYSIS_WIDTH: u32 = 320;
+/// scale. Shared with `falcon-core`, where config validation rasterizes zone
+/// polygons at the same resolution
+/// ([configuration](../../docs/configuration.md) zone rasterization rule).
+pub const ANALYSIS_WIDTH: u32 = falcon_core::ZONE_ANALYSIS_WIDTH;
 /// Fixed analysis-buffer height (16:9 companion of [`ANALYSIS_WIDTH`]).
-pub const ANALYSIS_HEIGHT: u32 = 180;
+pub const ANALYSIS_HEIGHT: u32 = falcon_core::ZONE_ANALYSIS_HEIGHT;
 
 /// While `Idle`, a candidate confirms only below this mean SSIM
 /// ([stream/recording] `LumaDeltaGate` step 5).
@@ -127,7 +130,10 @@ pub const VERDICT_WAIT_TIMEOUT: Duration = Duration::from_millis(250);
 #[derive(Debug, Clone)]
 pub struct LumaDeltaConfig {
     /// Fraction of the (zone's) analysis pixels that must change before the
-    /// zone fires (`motion_sensitivity`).
+    /// zone fires (`motion_sensitivity`). With zones configured this is the
+    /// inherited default a zone without its own `sensitivity` resolves to at
+    /// wiring time; with no zones it is the implicit whole-frame zone's
+    /// sensitivity.
     pub sensitivity: f32,
     /// Per-pixel absolute luma delta (of 0..255) counted as changed
     /// (`motion_luma_threshold`); below it is sensor noise.
@@ -136,6 +142,12 @@ pub struct LumaDeltaConfig {
     /// pass with no confirmed trigger before `Active` releases to `Idle`
     /// (`motion_cooldown_seconds`).
     pub cooldown: Duration,
+    /// Named polygon zones (`cameras.<label>.zones`,
+    /// [stream/recording] "Per-camera polygon zones"), sensitivities already
+    /// resolved. Empty = one implicit zone covering the whole frame at
+    /// [`Self::sensitivity`], reported under the `zone="frame"` metric
+    /// label.
+    pub zones: Vec<MotionZone>,
 }
 
 impl Default for LumaDeltaConfig {
@@ -144,8 +156,26 @@ impl Default for LumaDeltaConfig {
             sensitivity: 0.02,
             luma_threshold: 12,
             cooldown: Duration::from_secs(10),
+            zones: Vec::new(),
         }
     }
+}
+
+/// One named motion zone with its sensitivity resolved (a config zone
+/// without an explicit `sensitivity` inherits the camera's
+/// `motion_sensitivity` before it gets here). The polygon is kept in
+/// normalized coordinates so masks can be rebuilt if the analysis
+/// dimensions change (a source smaller than the analysis buffer, or a
+/// resolution rollover); rasterization otherwise happens once, at gate
+/// construction — never per frame.
+#[derive(Debug, Clone)]
+pub struct MotionZone {
+    /// Zone label — the `zone` label on `falcon_motion_changed_fraction`.
+    pub name: String,
+    /// Fraction of the zone's pixels that must change for the zone to fire.
+    pub sensitivity: f32,
+    /// Polygon in normalized `[0, 1]` frame coordinates, origin top-left.
+    pub polygon: Vec<[f64; 2]>,
 }
 
 #[derive(Debug)]
@@ -160,6 +190,12 @@ struct GateState {
     /// PTS of the last analyzed keyframe; regressions signal a fresh
     /// timeline (reconnect), which resets the baseline.
     last_analyzed_pts: Option<Duration>,
+    /// Per-zone bitmasks, parallel to `LumaDeltaConfig::zones` — rasterized
+    /// once at gate construction (the standard analysis resolution) and
+    /// rebuilt only if the analysis dimensions turn out to differ (a source
+    /// smaller than the analysis buffer, or a resolution rollover). Empty
+    /// when no zones are configured. Never rebuilt per frame.
+    masks: Vec<ZoneMask>,
 }
 
 /// The production motion gate ([stream/recording] Design): downscaled
@@ -196,6 +232,15 @@ impl LumaDeltaGate {
     #[must_use]
     pub fn new(camera_id: falcon_core::CameraId, config: LumaDeltaConfig) -> Self {
         let (analyzed_tx, _rx) = watch::channel(None);
+        // Rasterize the zone masks once, up front ([stream/recording]
+        // "Rasterized once at config load, never per frame"). Config
+        // validation already rejected any polygon whose mask is empty at
+        // this resolution.
+        let masks = config
+            .zones
+            .iter()
+            .map(|z| rasterize_polygon(&z.polygon, ANALYSIS_WIDTH, ANALYSIS_HEIGHT))
+            .collect();
         Self {
             camera: camera_id.to_string(),
             config,
@@ -204,6 +249,7 @@ impl LumaDeltaGate {
                 active: false,
                 last_confirmed_pts: None,
                 last_analyzed_pts: None,
+                masks,
             }),
             analyzed_tx,
         }
@@ -215,7 +261,10 @@ impl LumaDeltaGate {
     /// the CV sampling throttle.
     pub fn observe_keyframe(&self, pts: Duration, image: &DynamicImage) {
         let current = LumaFrame::from_image(image, ANALYSIS_WIDTH, ANALYSIS_HEIGHT);
-        let mut state = self.state.lock();
+        let mut guard = self.state.lock();
+        // Reborrow so `baseline` (shared) and `masks` (exclusive) can be
+        // borrowed independently below.
+        let state = &mut *guard;
 
         // A PTS regression means a fresh media timeline (reconnect /
         // rollover): diffing across it would compare unrelated time bases,
@@ -235,35 +284,15 @@ impl LumaDeltaGate {
             .as_ref()
             .filter(|b| b.same_dimensions(&current))
         {
-            let delta = luma::pixel_delta(baseline, &current, self.config.luma_threshold);
-            let fraction = delta.changed_fraction();
-            // S64: one implicit zone covering the whole frame; per-polygon
-            // zones (and their labels) arrive with S65.
-            gauge!("falcon_motion_changed_fraction",
-                "camera" => self.camera.clone(), "zone" => "frame")
-            .set(f64::from(fraction));
-            let sensitivity = if state.active {
-                self.config.sensitivity * ACTIVE_SENSITIVITY_FACTOR
+            confirmed = if self.config.zones.is_empty() {
+                // No zones configured: one implicit zone covering the whole
+                // frame at the camera's `motion_sensitivity`, reported as
+                // `zone="frame"` — the pre-zone (S64) behavior, unchanged.
+                self.analyze_whole_frame(baseline, &current, state.active)
             } else {
-                self.config.sensitivity
+                rebuild_masks_if_stale(&self.config.zones, &mut state.masks, current.dimensions());
+                self.analyze_zones(baseline, &current, &state.masks, state.active)
             };
-            if fraction >= sensitivity {
-                // SSIM refinement over the 8x8 windows that contain changed
-                // pixels: a uniform illumination step changes *every* window
-                // while preserving local structure (SSIM near 1.0, rejected);
-                // a subject destroys structure exactly in the windows it
-                // touches (SSIM far below, confirmed). Restricting the mean
-                // to changed windows keeps a person at 2% of the frame from
-                // being diluted to SSIM ~1.0 by the untouched 98%.
-                let confirm_below = if state.active {
-                    SSIM_CONFIRM_ACTIVE
-                } else {
-                    SSIM_CONFIRM_IDLE
-                };
-                let ssim =
-                    luma::mean_ssim_changed_windows(baseline, &current, self.config.luma_threshold);
-                confirmed = ssim.is_some_and(|s| s < confirm_below);
-            }
         }
 
         if confirmed {
@@ -294,10 +323,107 @@ impl LumaDeltaGate {
         // is absorbed rather than accumulating into a spurious trigger.
         state.baseline = Some(current);
         state.last_analyzed_pts = Some(pts);
-        drop(state);
+        drop(guard);
         // Publish after the state update so a decide() woken by this send
         // observes the verdict this keyframe produced.
         self.analyzed_tx.send_replace(Some(pts));
+    }
+
+    /// Zoneless analysis path ([stream/recording] `LumaDeltaGate` steps
+    /// 2–5 with the implicit whole-frame zone): per-pixel delta over the
+    /// whole buffer, then SSIM refinement over the changed windows.
+    fn analyze_whole_frame(&self, baseline: &LumaFrame, current: &LumaFrame, active: bool) -> bool {
+        let delta = luma::pixel_delta(baseline, current, self.config.luma_threshold);
+        let fraction = delta.changed_fraction();
+        gauge!("falcon_motion_changed_fraction",
+            "camera" => self.camera.clone(), "zone" => "frame")
+        .set(f64::from(fraction));
+        let sensitivity = if active {
+            self.config.sensitivity * ACTIVE_SENSITIVITY_FACTOR
+        } else {
+            self.config.sensitivity
+        };
+        if fraction < sensitivity {
+            return false;
+        }
+        // SSIM refinement over the 8x8 windows that contain changed
+        // pixels: a uniform illumination step changes *every* window
+        // while preserving local structure (SSIM near 1.0, rejected);
+        // a subject destroys structure exactly in the windows it
+        // touches (SSIM far below, confirmed). Restricting the mean
+        // to changed windows keeps a person at 2% of the frame from
+        // being diluted to SSIM ~1.0 by the untouched 98%.
+        let confirm_below = if active {
+            SSIM_CONFIRM_ACTIVE
+        } else {
+            SSIM_CONFIRM_IDLE
+        };
+        let ssim = luma::mean_ssim_changed_windows(baseline, current, self.config.luma_threshold);
+        ssim.is_some_and(|s| s < confirm_below)
+    }
+
+    /// Zoned analysis path ([stream/recording] "Per-camera polygon zones"):
+    /// one per-pixel delta pass, then per-zone counting against the
+    /// precomputed masks. A pixel outside every zone is ignored entirely —
+    /// not counted as changed and not counted in any denominator. Each
+    /// zone's `changed_fraction` is its changed in-mask pixels over its mask
+    /// size; a zone fires at its own sensitivity, any firing zone makes the
+    /// frame a candidate, and SSIM refinement is restricted to the changed
+    /// windows inside firing zones.
+    fn analyze_zones(
+        &self,
+        baseline: &LumaFrame,
+        current: &LumaFrame,
+        masks: &[ZoneMask],
+        active: bool,
+    ) -> bool {
+        let changed = luma::changed_map(baseline, current, self.config.luma_threshold);
+        let (width, _) = current.dimensions();
+        let mut firing: Vec<&ZoneMask> = Vec::new();
+        for (zone, mask) in self.config.zones.iter().zip(masks) {
+            let changed_in_zone = changed
+                .iter()
+                .zip(mask.as_slice())
+                .filter(|&(&c, &m)| c && m)
+                .count() as u32;
+            let total = mask.inside_count();
+            let fraction = if total == 0 {
+                // Possible only for masks re-rasterized at smaller-than-
+                // standard analysis dimensions (load validation guarantees a
+                // non-empty mask at the standard resolution): the zone
+                // cannot fire at this resolution.
+                0.0
+            } else {
+                changed_in_zone as f32 / total as f32
+            };
+            gauge!("falcon_motion_changed_fraction",
+                "camera" => self.camera.clone(), "zone" => zone.name.clone())
+            .set(f64::from(fraction));
+            let sensitivity = if active {
+                zone.sensitivity * ACTIVE_SENSITIVITY_FACTOR
+            } else {
+                zone.sensitivity
+            };
+            if total > 0 && fraction >= sensitivity {
+                firing.push(mask);
+            }
+        }
+        if firing.is_empty() {
+            return false;
+        }
+        let confirm_below = if active {
+            SSIM_CONFIRM_ACTIVE
+        } else {
+            SSIM_CONFIRM_IDLE
+        };
+        let ssim = luma::mean_ssim_windows_matching(baseline, current, |x, y| {
+            changed
+                .get((y as usize) * (width as usize) + (x as usize))
+                .copied()
+                .unwrap_or(false)
+                && firing.iter().any(|m| m.contains(x, y))
+        });
+        ssim.is_some_and(|s| s < confirm_below)
     }
 
     fn verdict(&self) -> MotionDecision {
@@ -311,6 +437,25 @@ impl LumaDeltaGate {
     /// Whether the analysis side has already covered `pts`.
     fn analyzed_up_to(&self, pts: Duration) -> bool {
         self.analyzed_tx.borrow().is_some_and(|p| p >= pts)
+    }
+}
+
+/// Rebuild the per-zone masks iff the analysis dimensions changed since
+/// they were rasterized — a source smaller than the standard analysis
+/// buffer, or a mid-stream resolution rollover. Both are rare, edge-
+/// triggered events; steady state never re-rasterizes ([stream/recording]
+/// "Rasterized once at config load, never per frame").
+fn rebuild_masks_if_stale(zones: &[MotionZone], masks: &mut Vec<ZoneMask>, dims: (u32, u32)) {
+    let (width, height) = dims;
+    let stale = masks.len() != zones.len()
+        || masks
+            .first()
+            .is_some_and(|m| m.width() != width || m.height() != height);
+    if stale {
+        *masks = zones
+            .iter()
+            .map(|z| rasterize_polygon(&z.polygon, width, height))
+            .collect();
     }
 }
 

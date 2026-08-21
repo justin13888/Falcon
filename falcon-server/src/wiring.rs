@@ -139,12 +139,31 @@ pub(crate) fn select_motion_gate(
                 sensitivity: cfg.motion_sensitivity,
                 luma_threshold: cfg.motion_luma_threshold,
                 cooldown: std::time::Duration::from_secs_f64(cfg.motion_cooldown_seconds),
+                zones: resolve_motion_zones(cfg),
             },
         ));
         (gate.clone(), Some(gate))
     } else {
         (Arc::new(AlwaysRecord), None)
     }
+}
+
+/// Map `cameras.<label>.zones` to the gate's zone list, resolving each
+/// zone's inherited sensitivity: a zone without an explicit `sensitivity`
+/// uses the camera's `motion_sensitivity`
+/// ([configuration](../../docs/configuration.md) `zones[].sensitivity`,
+/// [stream/recording] "Per-camera polygon zones"). Geometry and range
+/// validation (and the empty-mask rasterization rule) already ran at config
+/// load. Pure, like [`select_motion_gate`], for unit testing.
+fn resolve_motion_zones(cfg: &CameraConfig) -> Vec<falcon_stream::MotionZone> {
+    cfg.zones
+        .iter()
+        .map(|z| falcon_stream::MotionZone {
+            name: z.name.clone(),
+            sensitivity: z.sensitivity.unwrap_or(cfg.motion_sensitivity),
+            polygon: z.polygon.clone(),
+        })
+        .collect()
 }
 
 /// Live map from camera to its `LumaDeltaGate`, bridging the CV scheduler's
@@ -1430,6 +1449,44 @@ mod tests {
             luma.is_some(),
             "the concrete luma handle must exist for the decoded-keyframe feed"
         );
+    }
+
+    /// S65: `cameras.<label>.zones` reach the gate with each zone's
+    /// sensitivity resolved — an explicit `sensitivity` wins, an absent one
+    /// inherits the camera's `motion_sensitivity`
+    /// ([configuration] `zones[].sensitivity`).
+    #[test]
+    fn motion_zones_resolve_inherited_sensitivity() {
+        let cfg = testkit::synthetic_camera_config(falcon_core::CameraId::new());
+        let cfg = falcon_core::CameraConfig {
+            motion_gating: true,
+            motion_sensitivity: 0.05,
+            zones: vec![
+                falcon_core::ZoneConfig {
+                    name: "explicit".to_string(),
+                    polygon: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+                    sensitivity: Some(0.015),
+                },
+                falcon_core::ZoneConfig {
+                    name: "inherits".to_string(),
+                    polygon: vec![[0.0, 0.0], [0.5, 0.0], [0.5, 1.0], [0.0, 1.0]],
+                    sensitivity: None,
+                },
+            ],
+            ..cfg
+        };
+        let zones = resolve_motion_zones(&cfg);
+        assert_eq!(zones.len(), 2);
+        let explicit = zones.first().expect("explicit zone");
+        assert_eq!(explicit.name, "explicit");
+        assert!((explicit.sensitivity - 0.015).abs() < f32::EPSILON);
+        let inherits = zones.get(1).expect("inheriting zone");
+        assert_eq!(inherits.name, "inherits");
+        assert!(
+            (inherits.sensitivity - 0.05).abs() < f32::EPSILON,
+            "absent zone sensitivity inherits the camera's motion_sensitivity"
+        );
+        assert_eq!(inherits.polygon.len(), 4);
     }
 
     #[test]

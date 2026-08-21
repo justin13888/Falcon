@@ -119,3 +119,12 @@ audience = "falcon"
 # motion_gating = false
 # detection_enabled = true
 # face_enabled = true
+#
+# Named polygon motion zones (docs/stream/recording.md "Per-camera polygon
+# zones"): normalized [0, 1] coordinates, origin top-left; pixels outside
+# every zone are ignored. Omit for the default — one implicit zone covering
+# the whole frame at motion_sensitivity (0.02 unless overridden).
+# [[cameras.front_door.zones]]
+# name = "porch"
+# polygon = [[0.05, 0.55], [0.95, 0.55], [0.95, 0.98], [0.05, 0.98]]
+# sensitivity = 0.015   # optional; inherits motion_sensitivity when absent

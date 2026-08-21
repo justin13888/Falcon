@@ -15,13 +15,14 @@ mod event_bus;
 mod ids;
 mod observability;
 mod shutdown;
+mod zones;
 
 pub use clock::{Clock, WallClock};
 pub use config::{
     AuthConfig, CameraConfig, DatabaseConfig, DecodeBackend, DecodeConfig, DetectionConfig,
     EncryptionConfig, FaceConfig, FalconConfig, IngestConfig, KeyVaultConfig, MqttConfig,
     ObservabilityConfig, RtspTransport, ServerConfig, StorageBackendConfig, StorageConfig,
-    parse_trusted_proxies,
+    ZoneConfig, parse_trusted_proxies,
 };
 pub use error::{ConfigError, ObservabilityError};
 pub use event_bus::{
@@ -37,6 +38,7 @@ pub use observability::{
     MetricsHandle, ObservabilityGuard, init, init_minimal, init_minimal_stderr,
 };
 pub use shutdown::{GracefulShutdown, await_with_timeout, spawn_supervised, spawn_supervised_unit};
+pub use zones::{ZONE_ANALYSIS_HEIGHT, ZONE_ANALYSIS_WIDTH, ZoneMask, rasterize_polygon};
 
 #[cfg(any(test, feature = "mocks"))]
 pub use clock::MockClock;

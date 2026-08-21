@@ -356,16 +356,16 @@ parameters the cadence is one keyframe per target segment duration
   paths and hashes, the camera URL/credential/transport keys — was
   discharged in full; the current list is the newly designed scope
   (`decode.backend` was struck by S62 — `DecodeConfig` exists and the
-  composition root consumes it in the step-7a backend selection):
+  composition root consumes it in the step-7a backend selection;
+  `cameras.<label>.zones` with `zones[].name`/`zones[].polygon`/
+  `zones[].sensitivity` was struck by S65 — `CameraConfig` carries the
+  zone list, load validation enforces the geometry/sensitivity rules and
+  the empty-mask rasterization rule, and the wiring rasterizes the masks
+  into `LumaDeltaGate`; the scalar `motion_sensitivity`,
+  `motion_luma_threshold`, and `motion_cooldown_seconds` keys were struck
+  by S64 — `LumaDeltaGate` consumes all three):
   - The whole `[audio]` section — `enabled`, `model_path`, `model_sha256`,
     `confidence_threshold`, `event_debounce`, `trigger_recording`,
     `trigger_classes`, `trigger_cooldown`. No `AudioConfig` struct exists,
     no RTSP audio stream is SETUP, and no classifier consumes any of them
     ([cv/audio](cv/audio.md), [stream/ingest](stream/ingest.md) V5).
-  - `cameras.<label>.zones` (with `zones[].name`, `zones[].polygon`,
-    `zones[].sensitivity`) — `CameraConfig` has no `zones` field, and no
-    polygon rasterization or empty-mask load check exists
-    ([stream/recording](stream/recording.md) V6). (The scalar
-    `motion_sensitivity`, `motion_luma_threshold`, and
-    `motion_cooldown_seconds` keys were struck by S64 — `LumaDeltaGate`
-    consumes all three.)

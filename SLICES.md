@@ -544,7 +544,7 @@ depends on parts of it but the two can overlap.
 - **Verify:** `cargo test` — synthetic frame sequences trigger and release the gate at the documented thresholds; hysteresis prevents flapping; a short-GOP camera fixture confirms the gate sees every keyframe while inference is still throttled.
 
 ### S65: Motion zones
-- [ ] **Docs:** stream/recording.md V6
+- [x] **Docs:** stream/recording.md V6
 - **Files:** `falcon-stream/src/motion.rs`, `falcon-core/src/config.rs`
 - **Change:** Per-camera polygon zones in normalized `[0,1]` frame coordinates, each with its own sensitivity, rasterized to masks once at config load rather than per frame. Pixels outside every zone are ignored; an empty zone list means the whole frame at the camera default. A polygon that rasterizes to an empty mask at the analysis resolution is a **load error**, not a silently dead zone.
 - **Depends on:** S64

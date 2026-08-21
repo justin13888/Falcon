@@ -363,3 +363,233 @@ async fn resolution_change_reseeds_baseline() {
         MotionDecision::Skip
     );
 }
+
+// ---------------------------------------------------------------------------
+// Motion zones ([stream/recording] "Per-camera polygon zones"; S65 Verify)
+// ---------------------------------------------------------------------------
+
+/// Rectangle helper in normalized coordinates.
+fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<[f64; 2]> {
+    vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+}
+
+fn zoned_gate(zones: Vec<MotionZone>) -> LumaDeltaGate {
+    LumaDeltaGate::new(
+        falcon_core::CameraId::new(),
+        LumaDeltaConfig {
+            zones,
+            ..LumaDeltaConfig::default()
+        },
+    )
+}
+
+/// A flat image with a `w` x `h` block of `block_luma` at `(x0, y0)`.
+fn with_block_at(base_luma: u8, block_luma: u8, x0: u32, y0: u32, w: u32, h: u32) -> DynamicImage {
+    DynamicImage::ImageLuma8(GrayImage::from_fn(320, 180, |x, y| {
+        if (x0..x0 + w).contains(&x) && (y0..y0 + h).contains(&y) {
+            image::Luma([block_luma])
+        } else {
+            image::Luma([base_luma])
+        }
+    }))
+}
+
+/// The point of zones: motion inside a zone triggers; the *identical* motion
+/// outside every zone is ignored entirely — not down-weighted, ignored
+/// (pixels outside every zone enter no count and no denominator).
+#[tokio::test]
+async fn motion_inside_a_zone_triggers_and_outside_does_not() {
+    // Left half of the frame at the default 2% sensitivity.
+    let zones = || {
+        vec![MotionZone {
+            name: "left".to_string(),
+            sensitivity: 0.02,
+            polygon: rect(0.0, 0.0, 0.5, 1.0),
+        }]
+    };
+    // 80x40 block at (40, 40): inside the left-half zone (x 40..120 < 160).
+    // 3 200 px of the zone's 28 800 = 11% >= 2%, and flat->block windows
+    // score SSIM well below the 0.90 confirm bound.
+    let g = zoned_gate(zones());
+    observe_and_decide(&g, 0.0, &flat(100)).await;
+    assert_eq!(
+        observe_and_decide(&g, 2.0, &with_block_at(100, 200, 40, 40, 80, 40)).await,
+        MotionDecision::Record
+    );
+
+    // The identical block at (200, 40): x 200..280 lies entirely outside the
+    // zone — with S64's whole-frame gate this triggered (5.6% of the frame);
+    // with the zone it must not.
+    let g = zoned_gate(zones());
+    observe_and_decide(&g, 0.0, &flat(100)).await;
+    assert_eq!(
+        observe_and_decide(&g, 2.0, &with_block_at(100, 200, 200, 40, 80, 40)).await,
+        MotionDecision::Skip
+    );
+}
+
+/// Per-zone sensitivities apply independently: the same-size change fires
+/// the sensitive zone and not the insensitive one, and each zone's fraction
+/// is over *its own* pixel count, not the frame's.
+#[tokio::test]
+async fn per_zone_sensitivities_apply_independently() {
+    let zones = || {
+        vec![
+            MotionZone {
+                name: "insensitive-left".to_string(),
+                // 50% of the zone must change: an 80x40 block (11% of the
+                // half-frame zone) can never fire it.
+                sensitivity: 0.5,
+                polygon: rect(0.0, 0.0, 0.5, 1.0),
+            },
+            MotionZone {
+                name: "sensitive-right".to_string(),
+                sensitivity: 0.01,
+                polygon: rect(0.5, 0.0, 1.0, 1.0),
+            },
+        ]
+    };
+    // Block in the insensitive left zone: 11% < 50%, no zone fires.
+    let g = zoned_gate(zones());
+    observe_and_decide(&g, 0.0, &flat(100)).await;
+    assert_eq!(
+        observe_and_decide(&g, 2.0, &with_block_at(100, 200, 40, 40, 80, 40)).await,
+        MotionDecision::Skip
+    );
+
+    // The identical block in the sensitive right zone: 11% >= 1%, fires and
+    // confirms.
+    let g = zoned_gate(zones());
+    observe_and_decide(&g, 0.0, &flat(100)).await;
+    assert_eq!(
+        observe_and_decide(&g, 2.0, &with_block_at(100, 200, 200, 40, 80, 40)).await,
+        MotionDecision::Record
+    );
+}
+
+/// Overlapping zones are legal: a pixel in two zones contributes to both
+/// fractions independently, and either zone firing is sufficient.
+#[tokio::test]
+async fn overlapping_zones_either_firing_is_sufficient() {
+    let g = zoned_gate(vec![
+        MotionZone {
+            name: "wide-insensitive".to_string(),
+            sensitivity: 0.9,
+            polygon: rect(0.0, 0.0, 1.0, 1.0),
+        },
+        MotionZone {
+            name: "tight-sensitive".to_string(),
+            sensitivity: 0.02,
+            // Tight box around the block below.
+            polygon: rect(0.1, 0.2, 0.4, 0.5),
+        },
+    ]);
+    observe_and_decide(&g, 0.0, &flat(100)).await;
+    assert_eq!(
+        observe_and_decide(&g, 2.0, &with_block_at(100, 200, 40, 40, 80, 40)).await,
+        MotionDecision::Record
+    );
+}
+
+/// A global illumination step is rejected by SSIM refinement in the zoned
+/// path exactly as in the whole-frame path.
+#[tokio::test]
+async fn zoned_global_illumination_step_is_rejected_by_ssim() {
+    let g = zoned_gate(vec![MotionZone {
+        name: "left".to_string(),
+        sensitivity: 0.02,
+        polygon: rect(0.0, 0.0, 0.5, 1.0),
+    }]);
+    observe_and_decide(&g, 0.0, &textured(64)).await;
+    assert_eq!(
+        observe_and_decide(&g, 2.0, &textured(104)).await,
+        MotionDecision::Skip
+    );
+}
+
+/// While `Active`, each zone's sensitivity is halved (the hysteresis applies
+/// per zone): sustained weak motion inside the zone holds the gate open past
+/// the cooldown but can never arm it from Idle.
+#[tokio::test]
+async fn zone_hysteresis_halves_the_zone_sensitivity() {
+    let zone = || {
+        vec![MotionZone {
+            name: "left".to_string(),
+            // 80x40 block = 11.1% of the half-frame zone. Arm bar 15%,
+            // hold bar 7.5%: weak motion holds but cannot arm.
+            sensitivity: 0.15,
+            polygon: rect(0.0, 0.0, 0.5, 1.0),
+        }]
+    };
+    let weak = with_block_at(100, 200, 40, 40, 80, 40);
+    let strong = with_block_at(100, 200, 0, 0, 160, 90); // 50% of the zone
+
+    // From Idle, weak motion never arms.
+    let g = zoned_gate(zone());
+    observe_and_decide(&g, 0.0, &flat(100)).await;
+    assert_eq!(
+        observe_and_decide(&g, 2.0, &weak).await,
+        MotionDecision::Skip
+    );
+
+    // Armed by strong motion, weak alternation holds far past the cooldown.
+    let g = zoned_gate(zone());
+    observe_and_decide(&g, 0.0, &flat(100)).await;
+    assert_eq!(
+        observe_and_decide(&g, 2.0, &strong).await,
+        MotionDecision::Record
+    );
+    let released = flat(100);
+    let mut pts = 4.0;
+    for i in 0..10 {
+        let img = if i % 2 == 0 { &released } else { &weak };
+        assert_eq!(
+            observe_and_decide(&g, pts, img).await,
+            MotionDecision::Record,
+            "weak in-zone motion at t={pts} must hold the gate open"
+        );
+        pts += 2.0;
+    }
+}
+
+/// A source smaller than the analysis buffer rebuilds the zone masks at the
+/// actual analysis dimensions, so normalized zones keep meaning the same
+/// fraction of the frame.
+#[tokio::test]
+async fn small_source_rebuilds_masks_at_native_dimensions() {
+    let zones = || {
+        vec![MotionZone {
+            name: "left".to_string(),
+            sensitivity: 0.02,
+            polygon: rect(0.0, 0.0, 0.5, 1.0),
+        }]
+    };
+    let small_flat = DynamicImage::ImageLuma8(GrayImage::from_pixel(160, 90, image::Luma([100])));
+    let small_block_left = DynamicImage::ImageLuma8(GrayImage::from_fn(160, 90, |x, y| {
+        // 40x20 checkerboard block at (20, 20): inside the left half.
+        if (20..60).contains(&x) && (20..40).contains(&y) {
+            image::Luma([if (x / 4 + y / 4) % 2 == 0 { 30 } else { 220 }])
+        } else {
+            image::Luma([100])
+        }
+    }));
+    let small_block_right = DynamicImage::ImageLuma8(GrayImage::from_fn(160, 90, |x, y| {
+        if (100..140).contains(&x) && (20..40).contains(&y) {
+            image::Luma([if (x / 4 + y / 4) % 2 == 0 { 30 } else { 220 }])
+        } else {
+            image::Luma([100])
+        }
+    }));
+    let g = zoned_gate(zones());
+    observe_and_decide(&g, 0.0, &small_flat).await;
+    assert_eq!(
+        observe_and_decide(&g, 2.0, &small_block_left).await,
+        MotionDecision::Record
+    );
+    let g = zoned_gate(zones());
+    observe_and_decide(&g, 0.0, &small_flat).await;
+    assert_eq!(
+        observe_and_decide(&g, 2.0, &small_block_right).await,
+        MotionDecision::Skip
+    );
+}
