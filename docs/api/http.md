@@ -296,10 +296,4 @@ into a field error; auth guards attach string `code` extensions instead
 
 ## Current deviations
 
-- **V3 — No rate-limit guidance is enforced anywhere in-tree.** D6 is a
-  boundary the code satisfies trivially (Falcon limits nothing), but the
-  deployment side of it — the shipped compose stack and the documented
-  proxy configurations — must actually carry the limits for the boundary to
-  mean anything. Discharged by the
-  [operations/reverse-proxy](../operations/reverse-proxy.md) worked
-  examples.
+None.

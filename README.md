@@ -38,6 +38,9 @@ docker compose -f deploy/compose.yaml up --build
 
 Then:
 
+- Proxied entry point (rate-limited nginx, the fronted path):
+  `http://localhost:8080` — port 3000 below is the direct dev bypass
+  (docs/operations/reverse-proxy.md)
 - Readiness: `curl localhost:3000/health/ready`
 - Metrics: `curl localhost:3000/metrics`
 - GraphQL Playground: open `http://localhost:3000/playground`

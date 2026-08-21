@@ -1,7 +1,7 @@
 # Deployment and build
 
-**Owns:** `deploy/Dockerfile`, `deploy/compose.yaml`, `deploy/dex.yaml`, `deploy/prometheus.yaml`, `deploy/otel-collector.yaml`, root `Cargo.toml` (workspace deps/lints/profiles), `rust-toolchain.toml`, `.cargo/config.toml`, `.github/workflows/ci.yml`, `mise.toml`
-**Related:** [configuration](../configuration.md), [server/runtime](../server/runtime.md), [core/observability](../core/observability.md), [api/auth](../api/auth.md), [api/http](../api/http.md)
+**Owns:** `deploy/Dockerfile`, `deploy/compose.yaml`, `deploy/dex.yaml`, `deploy/prometheus.yaml`, `deploy/prometheus-rules.yaml`, `deploy/otel-collector.yaml`, root `Cargo.toml` (workspace deps/lints/profiles), `rust-toolchain.toml`, `.cargo/config.toml`, `.github/workflows/ci.yml`, `mise.toml` (`deploy/nginx/*` is owned by [reverse-proxy](reverse-proxy.md))
+**Related:** [configuration](../configuration.md), [server/runtime](../server/runtime.md), [core/observability](../core/observability.md), [api/auth](../api/auth.md), [api/http](../api/http.md), [reverse-proxy](reverse-proxy.md), [host-setup](host-setup.md)
 
 ## Purpose
 
@@ -237,14 +237,19 @@ A dev/integration stack, not a production reference (D2):
 
 | Service | Image | Ports | Purpose |
 |---|---|---|---|
-| `falcon` | built from `deploy/Dockerfile` | 3000 | the server; config bind-mounted from `deploy/falcon.example.toml` to `/etc/falcon/config.toml` (ro), data on the `falcon-data` volume; auth pointed at dex via `FALCON_AUTH__ISSUER`/`FALCON_AUTH__AUDIENCE` env overrides (the release image has no `dev-noauth`, so auth must be on); `restart: unless-stopped` because OIDC discovery runs eagerly at boot and may race dex's startup |
+| `falcon` | built from `deploy/Dockerfile` | 3000 (direct dev bypass — no rate limiting; the fronted path is the `proxy`) | the server; config bind-mounted from `deploy/falcon.example.toml` to `/etc/falcon/config.toml` (ro), data on the `falcon-data` volume; auth pointed at dex via `FALCON_AUTH__ISSUER`/`FALCON_AUTH__AUDIENCE` env overrides (the release image has no `dev-noauth`, so auth must be on); `FALCON_SERVER__PUBLIC_ORIGIN=http://localhost:8080` so HLS playlists route playback through the proxy; `FALCON_SERVER__TRUSTED_PROXIES='["172.28.0.0/16"]'` naming the pinned compose subnet so client IPs survive the proxy hop ([reverse-proxy](reverse-proxy.md)); `restart: unless-stopped` because OIDC discovery runs eagerly at boot and may race dex's startup |
+| `proxy` | `nginx:1.27-alpine` | 8080 → 80 | the fronted entry point: the canonical reverse-proxy configuration (`deploy/nginx/falcon.conf`, owned by [reverse-proxy](reverse-proxy.md)) mounted over `/etc/nginx/conf.d/` — split API/HLS rate-limit buckets, health exempt, WebSocket upgrade, unbuffered live playlists, `X-Forwarded-For`; `restart: unless-stopped` because nginx resolves the upstream name at startup |
 | `mediamtx` | `bluenviron/mediamtx:latest` | 8554 (RTSP), 1935 (RTMP), 8888 (HLS) | RTSP source to point cameras/ffmpeg at |
 | `dex` | `dexidp/dex:v2.40.0` | 5556 | OIDC provider |
-| `prometheus` | `prom/prometheus:latest` | 9090 | scrapes falcon `/metrics` |
+| `prometheus` | `prom/prometheus:latest` | 9090 | scrapes falcon `/metrics`; loads the worked alerting rules |
 | `otel-collector` | `otel/opentelemetry-collector-contrib:latest` | 4317 (gRPC), 4318 (HTTP) | OTLP sink |
 
+The stack's default network pins its subnet to `172.28.0.0/16` so
+`server.trusted_proxies` can name the network the proxy connects from;
+the two values are kept in sync in `deploy/compose.yaml`.
+
 `FALCON_MASTER_KEY` is **required** — compose refuses to start without it
-(`${FALCON_MASTER_KEY:?…}`, `deploy/compose.yaml:22`); generate one with
+(`${FALCON_MASTER_KEY:?…}`, `deploy/compose.yaml`); generate one with
 `falcon generate-key` ([server/runtime](../server/runtime.md)).
 
 ### Auxiliary configs
@@ -258,7 +263,18 @@ A dev/integration stack, not a production reference (D2):
   that.
 - **prometheus** (`deploy/prometheus.yaml`): global `scrape_interval:
   15s`, one job `falcon`, target `falcon:3000`, `metrics_path: /metrics`
-  (unauthenticated by design, [api/http](../api/http.md) A2).
+  (unauthenticated by design, [api/http](../api/http.md) A2), and
+  `rule_files` loading `deploy/prometheus-rules.yaml` — the worked
+  disk-free alerting rule (`FalconDiskFreeLow` on
+  `falcon_storage_disk_available_bytes{root}`) that
+  [host-setup](host-setup.md) tells operators to copy. Prometheus takes
+  rules only from separate files, hence the second YAML; the stack runs
+  no Alertmanager, so firing rules surface on the Prometheus `/alerts`
+  page.
+- **nginx** (`deploy/nginx/falcon.conf`): the canonical reverse-proxy
+  configuration, **owned by [reverse-proxy](reverse-proxy.md)** and kept
+  byte-identical to that document's listing; mounted by the `proxy`
+  service.
 - **otel-collector** (`deploy/otel-collector.yaml`): OTLP gRPC + HTTP
   receivers, `debug` exporter (verbosity detailed), traces and metrics
   pipelines. Falcon only exports traces over OTLP (metrics go out via the

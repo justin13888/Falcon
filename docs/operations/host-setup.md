@@ -298,9 +298,14 @@ its own storage is trusting the failure domain it is meant to survive.
 - For the CUDA variant: NVIDIA driver + NVIDIA Container Toolkit, and the
   `video` capability in the device reservation
   ([deployment.md](deployment.md)).
-- Monitor `falcon_storage_disk_free_bytes` and alert *above*
+- Monitor `falcon_storage_disk_available_bytes{root}`
+  ([../core/observability.md](../core/observability.md)) and alert *above*
   `storage.disk_min_free_bytes` ([../storage/interface.md](../storage/interface.md)) —
-  readiness degrading is already too late to be a warning.
+  readiness degrading is already too late to be a warning. A worked
+  Prometheus rule (`FalconDiskFreeLow`) ships at
+  `deploy/prometheus-rules.yaml` and is loaded by the compose stack's
+  Prometheus ([deployment.md](deployment.md)); copy it and raise its
+  threshold together with the watermark.
 
 ## Decisions
 
@@ -371,8 +376,3 @@ its own storage is trusting the failure domain it is meant to survive.
   throughput has not been measured on any card, and it is the single
   number that determines whether 50 analyzed cameras fit on one GPU.
   Must be established before the target is quoted as a supported figure.
-- **V4 — No `falcon_storage_disk_free_bytes` alerting example ships.**
-  The checklist tells operators to alert above the watermark; no example
-  Prometheus rule exists in-tree
-  ([deployment.md](deployment.md) `deploy/prometheus.yaml` defines a
-  scrape job only).
