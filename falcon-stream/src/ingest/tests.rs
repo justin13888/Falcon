@@ -20,6 +20,23 @@ async fn synthetic_emits_finite_frames() {
     assert_eq!(seen, 10);
 }
 
+/// A sub-millisecond frame interval must not produce a degenerate
+/// synthetic framerate: `1000.0 / as_millis()` divided by zero to `inf`.
+#[tokio::test]
+async fn synthetic_framerate_is_finite_for_sub_ms_interval() {
+    let ingest = SyntheticCameraIngest::new(CameraId::new())
+        .with_frame_interval(Duration::from_micros(500))
+        .with_total_frames(1);
+    let (params, _stream) = ingest.start().await.unwrap();
+    // Framerate must be advertised for a positive interval.
+    let framerate = params.framerate.unwrap();
+    assert!(
+        framerate.is_finite() && framerate > 0.0,
+        "sub-ms interval must yield a finite positive framerate, got {framerate}"
+    );
+    assert!((framerate - 2000.0).abs() < 1.0, "500µs ≈ 2000 fps");
+}
+
 #[tokio::test]
 async fn keyframes_at_expected_cadence() {
     let ingest = SyntheticCameraIngest::new(CameraId::new())

@@ -121,7 +121,10 @@ impl CameraIngest for SyntheticCameraIngest {
             vps: Vec::new(),
             width: Some(self.width),
             height: Some(self.height),
-            framerate: Some(1000.0 / self.frame_interval.as_millis() as f32),
+            // Full-precision seconds, guarded: `as_millis()` truncates sub-ms
+            // intervals to 0 and a zero interval would still divide to `inf`.
+            framerate: (self.frame_interval > Duration::ZERO)
+                .then(|| 1.0 / self.frame_interval.as_secs_f32()),
         };
 
         let (tx, rx) = mpsc::channel::<Result<MediaFrame, StreamError>>(64);

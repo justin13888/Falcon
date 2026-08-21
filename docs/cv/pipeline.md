@@ -17,12 +17,12 @@ taxonomy shared by all of `falcon-cv`.
 ### Input: `SchedulerKeyframe`
 
 The scheduler is driven by any `Stream<Item = SchedulerKeyframe>`
-(`scheduler.rs:123`). `SchedulerKeyframe` (`scheduler.rs:62`) carries
+(`scheduler.rs:218`). `SchedulerKeyframe` (`scheduler.rs:84`) carries
 `camera_id: CameraId` and `payload: bytes::Bytes` (an Annex-B framed access
 unit). It deliberately **mirrors** the essential fields of
 `falcon_stream::KeyframeNotice` rather than importing it (see D1); the
 composition root maps one to the other
-(`falcon-server/src/wiring.rs:211`).
+(`falcon-server/src/wiring.rs:753`).
 
 ### Per-keyframe flow
 
@@ -52,7 +52,7 @@ Details:
 
 - **Sampling throttle (step 1).** `SchedulerConfig::sample_interval: Duration`
   is populated from the `detection.interval` config key (default 500 ms,
-  `falcon-core/src/config.rs:314`). The scheduler keeps a per-camera
+  `falcon-core/src/config.rs:502`). The scheduler keeps a per-camera
   `HashMap<CameraId, DateTime<Utc>>` of the last *processed* keyframe's time —
   taken from the injected `Clock` — and drops any keyframe arriving within
   `sample_interval` of it, **before** decode and inference, so a skipped
@@ -64,47 +64,49 @@ Details:
   independent controls. The throttle reads the injected `Clock` rather than a
   raw `Instant` so it is deterministically testable (see D3).
 - **Decode (step 2).** `KeyframeDecoder::decode(&[u8]) -> DynamicImage`
-  (`decoder.rs:15`). See "Decoders" below.
+  (`decoder.rs:22-27`). See "Decoders" below.
 - **Confidence filter (step 3).** Detections below
-  `SchedulerConfig::min_confidence` are dropped (`scheduler.rs:179`).
+  `SchedulerConfig::min_confidence` are dropped (`scheduler.rs:331`).
 - **Debounce (step 4).** A `parking_lot::Mutex<HashMap<(CameraId, String),
-  Instant>>` (`scheduler.rs:79`) records the last emission per (camera, label).
+  Instant>>` (`scheduler.rs:100`) records the last emission per (camera, label).
   A detection within `event_debounce` of the previous emission for the same
-  key is dropped; otherwise the entry is updated and the event proceeds
-  (`scheduler.rs:184`). Monotonic `Instant`, not wall clock.
+  key is dropped (`scheduler.rs:334-347`); otherwise the event proceeds and
+  the entry is updated once the row is persisted or deferred-enqueued —
+  the entry records the last *emission*, so a failed, unqueued insert never
+  arms it (`scheduler.rs:357-373`). Monotonic `Instant`, not wall clock.
 - **Persist-then-publish (steps 5–6).** The `DetectionEventRow` is inserted
-  (`scheduler.rs:208`) *before* the `DetectionEvent` is published on the bus
-  (`scheduler.rs:209`) — see D2. `occurred_at` comes from the injected `Clock`
-  (`scheduler.rs:202`); `recording_id`/`segment_id` are `None` (keyframes are
+  (`scheduler.rs:357`) *before* the `DetectionEvent` is published on the bus
+  (`scheduler.rs:380`) — see D2. `occurred_at` comes from the injected `Clock`
+  (`scheduler.rs:351`); `recording_id`/`segment_id` are `None` (keyframes are
   not currently correlated to segments).
 - **Face pipeline (step 7).** Runs only when `face_enabled` and all three of
-  detector/embedder/matcher were supplied (`scheduler.rs:230`). At most
-  `max_faces_per_frame` faces are processed (`scheduler.rs:237`). The face
+  detector/embedder/matcher were supplied (`scheduler.rs:404`). At most
+  `max_faces_per_frame` faces are processed (`scheduler.rs:411`). The face
   crop clamps the bbox to image bounds and falls back to the whole image if
-  the clamped box is empty (`scheduler.rs:277`). Each successful match is
-  written via `FaceRepo::record_match` (`scheduler.rs:258`) and then published
-  as `FaceMatchEvent` (`scheduler.rs:259`) with the identity name resolved
-  from the DB (`"unknown"` if the identity row is missing, `scheduler.rs:244`).
+  the clamped box is empty (`scheduler.rs:465`). Each successful match is
+  written via `FaceRepo::record_match` (`scheduler.rs:432`) and then published
+  as `FaceMatchEvent` (`scheduler.rs:444`) with the identity name resolved
+  from the DB (`"unknown"` if the identity row is missing, `scheduler.rs:418-420`).
   A face-pipeline error is logged and does **not** fail the keyframe
-  (`scheduler.rs:164`).
+  (`scheduler.rs:317`).
 
 ### `SchedulerConfig`
 
 | Field | Default | Config source | Pinned at |
 |---|---|---|---|
-| `event_debounce` | 10 s | `detection.event_debounce` | `scheduler.rs:52`, `config.rs:318` |
-| `min_confidence` | 0.45 | `detection.confidence_threshold` | `scheduler.rs:53`, `config.rs:317` |
-| `face_enabled` | `true` | `face.enabled` | `scheduler.rs:54`, `config.rs:344` |
-| `max_faces_per_frame` | 8 | — (no config key) | `scheduler.rs:55`, `wiring.rs:194` |
-| `sample_interval` | 500 ms | `detection.interval` | `scheduler.rs`, `config.rs:314` |
-| `decode_failure_threshold` | 10 | `detection.decode_failure_threshold` | `scheduler.rs` |
+| `event_debounce` | 10 s | `detection.event_debounce` | `scheduler.rs:54`, `config.rs:506` |
+| `min_confidence` | 0.45 | `detection.confidence_threshold` | `scheduler.rs:56`, `config.rs:505` |
+| `face_enabled` | `true` | `face.enabled` | `scheduler.rs:58`, `config.rs:517` |
+| `max_faces_per_frame` | 8 | — (no config key) | `scheduler.rs:60`, `wiring.rs:725` |
+| `sample_interval` | 500 ms | `detection.interval` | `scheduler.rs:50`, `config.rs:502` |
+| `decode_failure_threshold` | 10 | `detection.decode_failure_threshold` | `scheduler.rs:65`, `config.rs:507` |
 
 ### Run loop and cancellation
 
-`DetectionScheduler::run(stream, cancel)` (`scheduler.rs:123`) is a `biased`
+`DetectionScheduler::run(stream, cancel)` (`scheduler.rs:218`) is a `biased`
 `tokio::select!` loop: cancellation wins over the next keyframe; stream end
 returns `Ok(())`. A failed keyframe is logged, counted
-(`falcon_cv_keyframe_errors_total`, `scheduler.rs:146`), and the loop
+(`falcon_cv_keyframe_errors_total`, `scheduler.rs:243`), and the loop
 continues — one bad keyframe never kills the scheduler.
 
 **Deferred writes (`DeferredWriteQueue`, `deferred.rs`).** A DB outage
@@ -247,17 +249,17 @@ one camera's keyframes will not decode*.
 
 | Metric | Type | Labels | Recorded at |
 |---|---|---|---|
-| `falcon_cv_keyframes_processed_total` | counter | — | keyframe fully handled (`scheduler.rs:169`) |
-| `falcon_cv_keyframe_errors_total` | counter | — | keyframe handling failed (`scheduler.rs:146`) |
+| `falcon_cv_keyframes_processed_total` | counter | — | keyframe fully handled (`scheduler.rs:321`) |
+| `falcon_cv_keyframe_errors_total` | counter | — | keyframe handling failed (`scheduler.rs:243`) |
 | `falcon_cv_decode_failures_total` | counter | `camera` | every keyframe-decode failure (`note_decode_failure`; drives `cv:camera:{id}` degradation) |
 | `falcon_cv_deferred_dropped_total` | counter | `kind` ∈ {`detection`, `face_match`}, `reason` ∈ {`overflow`, `expired`} | deferred row dropped — data lost (`deferred.rs`) |
 | `falcon_cv_deferred_depth` | gauge | — | current deferred-write queue depth (`deferred.rs`) |
 | `falcon_cv_decode_backend_active` | gauge | `backend` ∈ {`nvdec`, `openh264`} | set once at startup: `1` for the selected backend, `0` for the others (`decoder.rs`) |
 | `falcon_cv_decode_seconds` | histogram | `backend` | per-keyframe decode wall time (`decoder.rs`) |
-| `falcon_cv_keyframe_total_seconds` | histogram | — | decode + detect + faces wall time (`scheduler.rs:168`) |
-| `falcon_cv_detect_seconds` | histogram | `detector` | object-detect inference only (`scheduler.rs:160`) |
-| `falcon_cv_detection_events_total` | counter | `label` | per emitted (post-debounce) event (`scheduler.rs:218`) |
-| `falcon_cv_face_matches_total` | counter | — | face matches emitted, incremented by count per frame (`scheduler.rs:271`) |
+| `falcon_cv_keyframe_total_seconds` | histogram | — | decode + detect + faces wall time (`scheduler.rs:320`) |
+| `falcon_cv_detect_seconds` | histogram | `detector` | object-detect inference only (`scheduler.rs:312`) |
+| `falcon_cv_detection_events_total` | counter | `label` | per emitted (post-debounce) event (`scheduler.rs:392`) |
+| `falcon_cv_face_matches_total` | counter | — | face matches emitted, incremented by count per frame (`scheduler.rs:459`) |
 
 Catalogued in [core/observability.md](../core/observability.md).
 
@@ -269,7 +271,7 @@ Catalogued in [core/observability.md](../core/observability.md).
 | `IntegrityFailed { path, expected, actual }` | `ModelStore::ensure` on SHA-256 mismatch |
 | `Ort(ort::Error)` | ORT session build/run ([detection.md](detection.md), [face.md](face.md)) |
 | `Image(image::ImageError)` | reserved for image codec failures; currently unraised |
-| `InvalidDimensions { width, height }` | reserved; currently unraised |
+| `InvalidDimensions { width, height }` | `image_ops` tensorizers on input exceeding the target side ([detection.md](detection.md) shared preprocessing) |
 | `NalDecode(&'static str)` | keyframe decoding (`OpenH264Decoder`) |
 | `Scheduler(String)` | catch-all: blocking-task panics, unexpected model output shapes |
 | `Database(DbError)` | repo calls from the scheduler |
@@ -279,9 +281,9 @@ Catalogued in [core/observability.md](../core/observability.md).
 
 - **D1 — Mirror `KeyframeNotice`, don't depend on `falcon-stream`.**
   `SchedulerKeyframe` duplicates the fields the scheduler needs
-  (`scheduler.rs:60`) so `falcon-cv` depends only on core + db
+  (`scheduler.rs:84`) so `falcon-cv` depends only on core + db
   ([architecture](../architecture.md) layering table); the mapping lives in
-  the composition root (`wiring.rs:211`). Rejected: depending on
+  the composition root (`wiring.rs:753`). Rejected: depending on
   `falcon-stream` (couples the CV crate to the whole streaming stack and
   invites a dependency cycle once stream wants CV types); moving the notice
   type into `falcon-core` (would drag codec/stream vocabulary into the
@@ -289,12 +291,12 @@ Catalogued in [core/observability.md](../core/observability.md).
 - **D2 — Insert the row, then publish the event.** The DB row is the durable
   record; the bus is lossy fan-out. Publishing only after a successful insert
   means a subscriber can always re-read what it saw on the bus
-  (`scheduler.rs:208-217`; instance of architecture D4).
+  (`scheduler.rs:357-391`; instance of architecture D4).
 - **D3 — Two independent rate controls.** The sampling throttle
   (`detection.interval`, pre-decode) bounds *compute*; the per-(camera, label)
   debounce (`detection.event_debounce`, post-inference) bounds *event noise*.
   Debounce alone cannot save CPU because it runs after inference
-  (`scheduler.rs:37-39`); throttle alone cannot deduplicate a person standing
+  (`scheduler.rs:51-55`); throttle alone cannot deduplicate a person standing
   in frame. The debounce uses monotonic `Instant` (architecture A4); the
   throttle instead keys on the injected `Clock`'s wall-clock time so it can be
   driven deterministically in tests. That trade is acceptable here — a
@@ -314,7 +316,7 @@ Catalogued in [core/observability.md](../core/observability.md).
   hardware decoders (out of scope at this scale).
 - **D5 — Face-pipeline errors are non-fatal per keyframe.** Object detection
   results are already persisted by the time faces run; a face failure logs and
-  moves on (`scheduler.rs:164`). Rejected: failing the keyframe (would count
+  moves on (`scheduler.rs:317`). Rejected: failing the keyframe (would count
   successful detections as errors).
 - **D6 — Hardware decode is a first-class backend: NVDEC primary, CPU
   fallback, selected once at startup.** D4's closing "hardware decoders (out
@@ -377,7 +379,7 @@ Catalogued in [core/observability.md](../core/observability.md).
   parameter sets (SPS/PPS) sufficient for stateless decode (architecture A2).
   If a camera emits parameter sets out-of-band only,
   `KeyframeNotice.params` exists on the stream side
-  (`falcon-stream/src/keyframe.rs:32`) and `SchedulerKeyframe` would grow a
+  (`falcon-stream/src/keyframe.rs:45`) and `SchedulerKeyframe` would grow a
   mirrored field — a doc change here first.
 - **A2** — The keyframe feed is a lossy broadcast: when the scheduler lags,
   keyframes are dropped upstream ([stream/keyframes.md](../stream/keyframes.md));

@@ -7,6 +7,8 @@
 use image::{DynamicImage, ImageBuffer, Rgb};
 use ndarray::Array4;
 
+use crate::error::CvError;
+
 /// Letterbox `image` to a `target x target` square. Returns the resized
 /// image and the (scale, pad_x, pad_y) that map (target px) back to
 /// (source px) coordinates -- used to undo letterbox on the model output.
@@ -33,8 +35,12 @@ pub fn letterbox(image: &DynamicImage, target: u32) -> (DynamicImage, f32, u32, 
 /// Convert a letterboxed RGB image into a `(1, 3, H, W)` f32 tensor in
 /// `[0, 1]` (`x / 255`). Used by the YOLO and RetinaFace detectors, whose
 /// preprocessing shares this convention (cv/detection.md, cv/face.md).
-#[must_use]
-pub fn rgb_to_tensor(image: &DynamicImage, side: u32) -> Array4<f32> {
+///
+/// # Errors
+///
+/// [`CvError::InvalidDimensions`] if the image exceeds `side` on either axis
+/// (see [`rgb_to_tensor_scaled`]).
+pub fn rgb_to_tensor(image: &DynamicImage, side: u32) -> Result<Array4<f32>, CvError> {
     // value = x * (1/255) + 0.0  ⇒  [0, 1].
     rgb_to_tensor_scaled(image, side, 1.0 / 255.0, 0.0)
 }
@@ -46,8 +52,12 @@ pub fn rgb_to_tensor(image: &DynamicImage, side: u32) -> Array4<f32> {
 /// mid-grey `x = 128 → ≈0.00392`. Feeding `[0, 1]` inputs to a standard
 /// `arcface.onnx` export silently degrades embeddings, so the convention is
 /// pinned here rather than left per-model.
-#[must_use]
-pub fn rgb_to_tensor_arcface(image: &DynamicImage, side: u32) -> Array4<f32> {
+///
+/// # Errors
+///
+/// [`CvError::InvalidDimensions`] if the image exceeds `side` on either axis
+/// (see [`rgb_to_tensor_scaled`]).
+pub fn rgb_to_tensor_arcface(image: &DynamicImage, side: u32) -> Result<Array4<f32>, CvError> {
     // (x/255 − 0.5)/0.5 = x * (1/127.5) − 1.0.
     rgb_to_tensor_scaled(image, side, 1.0 / 127.5, -1.0)
 }
@@ -56,8 +66,26 @@ pub fn rgb_to_tensor_arcface(image: &DynamicImage, side: u32) -> Array4<f32> {
 /// `value = x * scale + bias` to every 8-bit channel value. Callers pick the
 /// `(scale, bias)` for their model's normalization ([`rgb_to_tensor`] for
 /// `[0, 1]`, [`rgb_to_tensor_arcface`] for `[-1, 1]`).
-#[must_use]
-fn rgb_to_tensor_scaled(image: &DynamicImage, side: u32, scale: f32, bias: f32) -> Array4<f32> {
+///
+/// The tensor is `side × side`; an image **larger** than `side` on either
+/// axis is a [`CvError::InvalidDimensions`] error — indexing a `side`-sized
+/// buffer with a wider image would silently wrap rows (corrupting the
+/// tensor) and a taller one would panic. This is a shared primitive
+/// (cv/detection.md), so the contract is checked here, not left to each
+/// caller's letterbox/resize discipline. A smaller image remains legal and
+/// is zero-padded on the bottom/right.
+fn rgb_to_tensor_scaled(
+    image: &DynamicImage,
+    side: u32,
+    scale: f32,
+    bias: f32,
+) -> Result<Array4<f32>, CvError> {
+    if image.width() > side || image.height() > side {
+        return Err(CvError::InvalidDimensions {
+            width: image.width(),
+            height: image.height(),
+        });
+    }
     let rgb = image.to_rgb8();
     let h = side as usize;
     let w = side as usize;
@@ -70,6 +98,7 @@ fn rgb_to_tensor_scaled(image: &DynamicImage, side: u32, scale: f32, bias: f32) 
         let xi = x as usize;
         let yi = y as usize;
         let plane = h * w;
+        // In bounds: the dimension check above guarantees xi < w and yi < h.
         #[allow(clippy::indexing_slicing)]
         {
             data[yi * w + xi] = r;
@@ -78,7 +107,7 @@ fn rgb_to_tensor_scaled(image: &DynamicImage, side: u32, scale: f32, bias: f32) 
         }
     }
     // Shape is statically `(1, 3, h, w)` matching `data.len() = 3*h*w`.
-    Array4::from_shape_vec((1, 3, h, w), data).unwrap_or_else(|_| Array4::zeros((1, 3, h, w)))
+    Ok(Array4::from_shape_vec((1, 3, h, w), data).unwrap_or_else(|_| Array4::zeros((1, 3, h, w))))
 }
 
 /// Inverse of [`letterbox`]: map a bounding box from network coordinates
@@ -122,7 +151,7 @@ pub fn unletterbox_point(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
 
@@ -156,10 +185,46 @@ mod tests {
         assert!((recovered[3] - 479.0).abs() < 1.5);
     }
 
+    /// An image larger than `side` used to silently wrap rows (wider) or
+    /// panic (taller); it is now a typed error (cv/pipeline.md `CvError`).
+    #[test]
+    fn rgb_to_tensor_rejects_oversized_images() {
+        let wide = DynamicImage::new_rgb8(65, 64);
+        assert!(matches!(
+            rgb_to_tensor(&wide, 64),
+            Err(CvError::InvalidDimensions {
+                width: 65,
+                height: 64
+            })
+        ));
+        let tall = DynamicImage::new_rgb8(64, 65);
+        assert!(matches!(
+            rgb_to_tensor(&tall, 64),
+            Err(CvError::InvalidDimensions {
+                width: 64,
+                height: 65
+            })
+        ));
+        let big_crop = DynamicImage::new_rgb8(200, 200);
+        assert!(rgb_to_tensor_arcface(&big_crop, 112).is_err());
+    }
+
+    /// A smaller image stays legal: it is zero-padded bottom/right (the
+    /// letterboxed inputs are always exactly `side`, but the contract
+    /// tolerates under-sized input).
+    #[test]
+    fn rgb_to_tensor_pads_smaller_images_with_zeros() {
+        let img = DynamicImage::ImageRgb8(ImageBuffer::from_pixel(2, 2, Rgb([255, 255, 255])));
+        let t = rgb_to_tensor(&img, 4).unwrap();
+        assert_eq!(t.shape(), &[1, 3, 4, 4]);
+        assert!((t[[0, 0, 0, 0]] - 1.0).abs() < 1e-6);
+        assert!(t[[0, 0, 3, 3]].abs() < 1e-6, "padding must be zero");
+    }
+
     #[test]
     fn rgb_to_tensor_shape_is_one_three_h_w() {
         let img = DynamicImage::new_rgb8(64, 64);
-        let t = rgb_to_tensor(&img, 64);
+        let t = rgb_to_tensor(&img, 64).unwrap();
         assert_eq!(t.shape(), &[1, 3, 64, 64]);
     }
 
@@ -168,7 +233,7 @@ mod tests {
         // A constant mid-grey image maps to 128/255 ≈ 0.50196 under the [0, 1]
         // convention used by the YOLO / RetinaFace detectors.
         let img = DynamicImage::ImageRgb8(ImageBuffer::from_pixel(4, 4, Rgb([128, 128, 128])));
-        let t = rgb_to_tensor(&img, 4);
+        let t = rgb_to_tensor(&img, 4).unwrap();
         for v in t.iter() {
             assert!(
                 (v - 128.0 / 255.0).abs() < 1e-6,
@@ -185,7 +250,7 @@ mod tests {
     fn rgb_to_tensor_arcface_maps_pixels_to_signed_unit_interval() {
         let expected_mid = (128.0f32 / 255.0 - 0.5) / 0.5; // ≈ 0.00392
         let mid = DynamicImage::ImageRgb8(ImageBuffer::from_pixel(4, 4, Rgb([128, 128, 128])));
-        let t = rgb_to_tensor_arcface(&mid, 4);
+        let t = rgb_to_tensor_arcface(&mid, 4).unwrap();
         for v in t.iter() {
             assert!(
                 (v - expected_mid).abs() < 1e-6,
@@ -194,11 +259,11 @@ mod tests {
         }
         // Endpoints: 0 → −1, 255 → +1.
         let black = DynamicImage::ImageRgb8(ImageBuffer::from_pixel(2, 2, Rgb([0, 0, 0])));
-        for v in rgb_to_tensor_arcface(&black, 2).iter() {
+        for v in rgb_to_tensor_arcface(&black, 2).unwrap().iter() {
             assert!((v + 1.0).abs() < 1e-6, "black must map to −1, got {v}");
         }
         let white = DynamicImage::ImageRgb8(ImageBuffer::from_pixel(2, 2, Rgb([255, 255, 255])));
-        for v in rgb_to_tensor_arcface(&white, 2).iter() {
+        for v in rgb_to_tensor_arcface(&white, 2).unwrap().iter() {
             assert!((v - 1.0).abs() < 1e-6, "white must map to +1, got {v}");
         }
     }

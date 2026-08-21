@@ -69,7 +69,7 @@ impl FaceEmbedder for OrtArcFaceEmbedder {
             image::imageops::FilterType::Triangle,
         );
         // Pinned ArcFace normalization: (x/255 − 0.5)/0.5 ⇒ [-1, 1] (D1).
-        let input_tensor: Array4<f32> = rgb_to_tensor_arcface(&resized, self.config.input_size);
+        let input_tensor: Array4<f32> = rgb_to_tensor_arcface(&resized, self.config.input_size)?;
         let session = self.session.clone();
         let dim = self.config.dimension;
         let embedding = tokio::task::spawn_blocking(move || -> Result<Vec<f32>, CvError> {

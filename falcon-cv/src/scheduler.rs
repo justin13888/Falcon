@@ -264,10 +264,22 @@ impl DetectionScheduler {
         if self.config.sample_interval.is_zero() {
             return true;
         }
-        let min_ms = self.config.sample_interval.as_millis() as i64;
         let mut guard = self.last_processed.lock();
         match guard.get(&camera_id).copied() {
-            Some(last) if now.signed_duration_since(last).num_milliseconds() < min_ms => false,
+            // Full-Duration precision: `as_millis()` truncation used to zero
+            // out sub-millisecond intervals and silently disable the
+            // throttle; only exactly 0 disables it (cv/pipeline.md). A
+            // backward wall-clock step (negative elapsed) clamps to zero and
+            // is treated as "too soon", matching the previous behavior.
+            Some(last)
+                if now
+                    .signed_duration_since(last)
+                    .to_std()
+                    .unwrap_or(Duration::ZERO)
+                    < self.config.sample_interval =>
+            {
+                false
+            }
             _ => {
                 guard.insert(camera_id, now);
                 true
@@ -322,14 +334,11 @@ impl DetectionScheduler {
             let key = (camera_id, det.label.clone());
             let now = Instant::now();
             let should_emit = {
-                let mut guard = self.last_emit.lock();
-                match guard.get(&key).copied() {
-                    Some(last) if now.duration_since(last) < self.config.event_debounce => false,
-                    _ => {
-                        guard.insert(key.clone(), now);
-                        true
-                    }
-                }
+                let guard = self.last_emit.lock();
+                !matches!(
+                    guard.get(&key).copied(),
+                    Some(last) if now.duration_since(last) < self.config.event_debounce
+                )
             };
             if !should_emit {
                 continue;
@@ -352,9 +361,16 @@ impl DetectionScheduler {
                             "detection insert failed; deferring row for retry");
                         queue.enqueue(DeferredWrite::Detection(row.clone()));
                     }
+                    // Nothing persisted, nothing published: the debounce is
+                    // NOT armed, so the next detection is not suppressed.
                     None => return Err(e.into()),
                 }
             }
+            // Arm the debounce only now — after the row was persisted (or
+            // enqueued for deferred retry, which still publishes below). The
+            // `last_emit` entry records the last EMISSION (cv/pipeline.md
+            // step 4), so a failed, unqueued insert must not arm it.
+            self.last_emit.lock().insert(key, now);
             // Publish the envelope with the persisted row's identity so a
             // subscriber's Event.id matches the DB row (correlation /
             // acknowledgeDetection). See api/graphql.md. The event publishes
@@ -833,6 +849,132 @@ mod tests {
         fn name(&self) -> &'static str {
             "counting"
         }
+    }
+
+    /// cv/pipeline.md step 4: the `last_emit` debounce entry records the last
+    /// EMISSION. A failed insert with no deferred queue emits nothing, so it
+    /// must not arm the debounce — otherwise one DB hiccup suppresses the
+    /// next detection for the whole window despite nothing being persisted
+    /// or published.
+    #[tokio::test]
+    async fn failed_insert_without_deferred_queue_does_not_arm_debounce() {
+        let detector: Arc<dyn ObjectDetector> =
+            Arc::new(StubObjectDetector::new(vec![detection("person", 0.9)]));
+        let mut det_repo = falcon_db::MockDetectionRepo::new();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls_clone = calls.clone();
+        // First insert fails (synthetic outage); the second succeeds.
+        det_repo.expect_insert().returning(move |_| {
+            let n = calls_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if n == 0 {
+                Err(falcon_db::DbError::InvalidRow {
+                    entity: "detection_event",
+                    source: "synthetic outage".into(),
+                })
+            } else {
+                Ok(())
+            }
+        });
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(64));
+        let scheduler = DetectionScheduler::new(
+            SchedulerConfig {
+                sample_interval: Duration::ZERO,
+                event_debounce: Duration::from_secs(60),
+                min_confidence: 0.5,
+                face_enabled: false,
+                max_faces_per_frame: 4,
+                decode_failure_threshold: 10,
+            },
+            Arc::new(ConstantDecoder::default()),
+            detector,
+            None,
+            None,
+            None,
+            Arc::new(det_repo),
+            Arc::new(SqlxFaceRepo::new(pool)),
+            bus,
+            WallClock::shared(),
+        );
+        let camera_id = CameraId::new();
+        let keyframes = stream::iter((0..2).map(move |_| SchedulerKeyframe {
+            camera_id,
+            payload: bytes::Bytes::from_static(b"k"),
+        }));
+        scheduler
+            .run(keyframes, CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "the second detection must be re-attempted: a failed, unqueued \
+             insert emitted nothing and must not arm the debounce"
+        );
+    }
+
+    /// cv/pipeline.md: only `sample_interval = 0` disables the throttle. A
+    /// sub-millisecond interval must still throttle — `as_millis()`
+    /// truncation used to zero it out and process every keyframe.
+    #[tokio::test]
+    async fn sub_millisecond_sample_interval_still_throttles() {
+        /// Deterministic clock advancing 100µs per `now()` call.
+        struct MicroStepClock {
+            start: DateTime<Utc>,
+            calls: std::sync::atomic::AtomicI64,
+        }
+        #[async_trait::async_trait]
+        impl Clock for MicroStepClock {
+            fn now(&self) -> DateTime<Utc> {
+                let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                self.start + chrono::Duration::microseconds(100 * n)
+            }
+            async fn sleep(&self, _dur: Duration) {}
+        }
+
+        let detector = Arc::new(CountingDetector::default());
+        let calls = detector.calls.clone();
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(64));
+        let scheduler = DetectionScheduler::new(
+            SchedulerConfig {
+                sample_interval: Duration::from_micros(500),
+                event_debounce: Duration::ZERO,
+                min_confidence: 0.5,
+                face_enabled: false,
+                max_faces_per_frame: 4,
+                decode_failure_threshold: 10,
+            },
+            Arc::new(ConstantDecoder::default()),
+            detector,
+            None,
+            None,
+            None,
+            Arc::new(SqlxDetectionRepo::new(pool.clone())),
+            Arc::new(SqlxFaceRepo::new(pool)),
+            bus,
+            Arc::new(MicroStepClock {
+                start: DateTime::<Utc>::from_timestamp(0, 0).unwrap(),
+                calls: std::sync::atomic::AtomicI64::new(0),
+            }),
+        );
+        let camera_id = CameraId::new();
+        // 10 keyframes land at t = 0, 100, …, 900µs; at a 500µs interval only
+        // those ≥500µs after the last processed one may run inference.
+        let keyframes = stream::iter((0..10).map(move |_| SchedulerKeyframe {
+            camera_id,
+            payload: bytes::Bytes::from_static(b"k"),
+        }));
+        scheduler
+            .run(keyframes, CancellationToken::new())
+            .await
+            .unwrap();
+        let inferences = calls.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(
+            (1..=3).contains(&inferences),
+            "a 500µs interval must throttle 10 keyframes spanning ~1ms to \
+             1..=3 inferences, got {inferences}"
+        );
     }
 
     /// S18 verification (SLICES.md): 10 keyframes spanning ~1s at a 500ms

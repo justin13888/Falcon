@@ -75,7 +75,7 @@ impl ObjectDetector for OrtYoloDetector {
         let (src_w, src_h) = (image.width(), image.height());
         let size = self.config.input_size;
         let (lb, scale, pad_x, pad_y) = letterbox(&image, size);
-        let input_tensor: Array4<f32> = rgb_to_tensor(&lb, size);
+        let input_tensor: Array4<f32> = rgb_to_tensor(&lb, size)?;
         let session = self.session.clone();
         let config = self.config.clone();
         // Inference is CPU-blocking; offload.
