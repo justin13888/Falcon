@@ -74,9 +74,15 @@ Four stages, cargo-chef for dependency-layer caching:
 | Stage | Base | Does |
 |---|---|---|
 | 1 `planner` | `lukemathwalker/cargo-chef:latest-rust-1.90` | `cargo chef prepare` → `recipe.json` |
-| 2 `cacher` | same | `cargo chef cook --release` (deps only; cached while the recipe is stable) |
-| 3 `builder` | `rust:1.90-bookworm-slim` | copies target + cargo home from cacher, `cargo build --release --bin falcon` |
+| 2 `cacher` | same | installs `nasm`, `cargo chef cook --release` (deps only; cached while the recipe is stable) |
+| 3 `builder` | `rust:1.90-bookworm-slim` | installs `nasm`, copies target + cargo home from cacher, `cargo build --release --bin falcon` |
 | 4 `runtime` | `gcr.io/distroless/cc-debian12` | binary at `/usr/local/bin/falcon` |
+
+Both compiling stages install **nasm**, matching CI and the bench workflow:
+the openh264 `source` build assembles its SIMD kernels with nasm, and
+`openh264-sys2` treats a missing nasm as non-fatal — without it the image
+silently ships the pure-C decoder, a decode-throughput regression that no
+build error would ever surface.
 
 Runtime stage contract: `WORKDIR /app`, `USER 65532:65532` (distroless
 nonroot), `EXPOSE 3000`, `ENTRYPOINT ["/usr/local/bin/falcon"]`,
