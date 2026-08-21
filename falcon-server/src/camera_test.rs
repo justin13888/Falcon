@@ -2,7 +2,7 @@
 //! `falcon-camera-report/v1` document (server/runtime.md,
 //! operations/camera-compatibility.md).
 //!
-//! The subcommand is a thin driver: [`falcon_stream::probe`] owns the
+//! The subcommand is a thin driver: `falcon_stream`'s probe API owns the
 //! observations, [`report`] owns the document and the serial hashing,
 //! [`verify`] owns `--verify`. Exit codes (server/runtime.md): `0` full
 //! report, `1` usage/configuration error, `2` RTSP probe failed (no
@@ -20,8 +20,8 @@ use std::time::Duration;
 
 use eyre::{Result, WrapErr as _, bail};
 use falcon_core::{CameraConfig, CameraId, FalconConfig, RtspTransport};
-use falcon_stream::probe::{probe_onvif, probe_stream};
 use falcon_stream::{CameraIngest, OnvifClient, RetinaCameraIngest};
+use falcon_stream::{probe_onvif, probe_stream};
 use tracing::warn;
 use url::Url;
 
@@ -159,7 +159,7 @@ fn run_probe(config_path: Option<PathBuf>, args: CameraTestArgs) -> Result<()> {
 /// How the async half ended.
 enum ProbeEnd {
     RtspFailed(String),
-    Report(Box<falcon_stream::probe::StreamObservation>, OnvifOutcome),
+    Report(Box<falcon_stream::StreamObservation>, OnvifOutcome),
 }
 
 /// The resolved probe target: a camera config for the ingest factory plus

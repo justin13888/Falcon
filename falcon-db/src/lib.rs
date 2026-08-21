@@ -1,19 +1,17 @@
 //! Falcon persistent state: SQLite pool, migrations, per-aggregate
 //! repository traits with `sqlx`-backed implementations.
 
-pub mod error;
-pub mod pool;
-pub mod repositories;
-pub mod types;
+mod error;
+mod pool;
+mod repositories;
+mod types;
 
 pub use error::DbError;
 pub use pool::Pool;
-pub use repositories::detection::DetectionFilter;
-pub use repositories::segment::SegmentWindow;
 pub use repositories::{
-    AuditRepo, CameraRepo, DetectionRepo, FaceRepo, RecordingRepo, Repositories, SegmentRepo,
-    SqlxAuditRepo, SqlxCameraRepo, SqlxDetectionRepo, SqlxFaceRepo, SqlxRecordingRepo,
-    SqlxSegmentRepo, SqlxSystemEventRepo, SystemEventRepo,
+    AuditRepo, CameraRepo, DetectionFilter, DetectionRepo, FaceRepo, RecordingRepo, Repositories,
+    SegmentRepo, SegmentWindow, SqlxAuditRepo, SqlxCameraRepo, SqlxDetectionRepo, SqlxFaceRepo,
+    SqlxRecordingRepo, SqlxSegmentRepo, SqlxSystemEventRepo, SystemEventRepo,
 };
 pub use types::{
     AuditLogEntry, Camera, DetectionEventRow, FaceEnrollment, FaceIdentity, FaceMatchRow,

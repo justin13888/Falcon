@@ -231,8 +231,8 @@ fn age_of(enqueued_at: DateTime<Utc>, now: DateTime<Utc>) -> Duration {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use falcon_core::event_bus::{HealthStatus, SystemHealthEvent};
     use falcon_core::{BroadcastEventBus, CameraId, EventBus, EventId, EventPayload};
+    use falcon_core::{HealthStatus, SystemHealthEvent};
     use falcon_db::{MockDetectionRepo, MockFaceRepo};
     use tokio_stream::StreamExt as _;
 

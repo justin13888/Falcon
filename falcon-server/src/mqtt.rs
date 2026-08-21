@@ -233,6 +233,36 @@ pub(crate) fn ha_state_messages(prefix: &str, event: &Event) -> Vec<MqttMessage>
     messages
 }
 
+/// Every message a single bus event produces: the structured topic from
+/// [`map_event`] plus the Home Assistant binary-sensor ON edges from
+/// [`ha_state_messages`]. Pure so the emission contract (which topics fire
+/// for which event, under which config) is golden-testable without a broker.
+pub(crate) fn outgoing_messages(cfg: &MqttConfig, event: &Event) -> Vec<MqttMessage> {
+    let mut outgoing = Vec::new();
+    if let Some(msg) = map_event(&cfg.topic_prefix, event) {
+        outgoing.push(msg);
+    }
+    // Unconditional by contract (docs/server/mqtt.md topic table):
+    // `mqtt.ha_discovery` gates only the retained discovery configs, never
+    // the ON-edge state topics — hand-written HA YAML and non-HA automations
+    // consume these too.
+    outgoing.extend(ha_state_messages(&cfg.topic_prefix, event));
+    outgoing
+}
+
+/// Enqueue one message on the client's request channel without ever awaiting:
+/// a full (or closed) channel drops the message with a debug log — the pinned
+/// backpressure contract (docs/server/mqtt.md). An awaiting send here would
+/// suspend the caller's select! loop, stop `eventloop.poll()` from draining
+/// the very channel it is waiting on, and wedge the task past cancellation.
+fn enqueue(client: &AsyncClient, msg: MqttMessage) {
+    if let Err(e) = client.try_publish(msg.topic, QoS::AtLeastOnce, msg.retained, msg.payload) {
+        // Channel full/closed: drop the event (the bus is already
+        // best-effort — completeness lives in the database, not the bridge).
+        debug!(error = %e, "mqtt publish enqueue failed; dropping message");
+    }
+}
+
 /// Run the publisher until cancellation. Owns its client + event loop;
 /// connection errors back off and retry inside the task.
 ///
@@ -282,21 +312,19 @@ pub(crate) async fn run_publisher(
             polled = eventloop.poll() => match polled {
                 Ok(MqttEvent::Incoming(Packet::ConnAck(_))) => {
                     debug!("mqtt connected");
-                    let _ = client
-                        .publish(
-                            availability_topic(&cfg.topic_prefix),
-                            QoS::AtLeastOnce,
-                            true,
-                            "online",
-                        )
-                        .await;
+                    enqueue(
+                        &client,
+                        MqttMessage {
+                            topic: availability_topic(&cfg.topic_prefix),
+                            payload: b"online".to_vec(),
+                            retained: true,
+                        },
+                    );
                     // Re-announce HA discovery on every (re)connect so a
                     // restarted broker/HA regains the retained configs.
                     if cfg.ha_discovery {
                         for msg in ha_discovery_messages(&cfg, &current) {
-                            let _ = client
-                                .publish(msg.topic, QoS::AtLeastOnce, msg.retained, msg.payload)
-                                .await;
+                            enqueue(&client, msg);
                         }
                     }
                 }
@@ -327,34 +355,15 @@ pub(crate) async fn run_publisher(
                     }
                     current = new_set;
                     for msg in outgoing {
-                        if let Err(e) = client
-                            .publish(msg.topic, QoS::AtLeastOnce, msg.retained, msg.payload)
-                            .await
-                        {
-                            debug!(error = %e, "mqtt discovery publish enqueue failed");
-                        }
+                        enqueue(&client, msg);
                     }
                 }
                 Err(_) => watch_alive = false,
             },
             event = bus.next() => match event {
                 Some(event) => {
-                    let mut outgoing = Vec::new();
-                    if let Some(msg) = map_event(&cfg.topic_prefix, &event) {
-                        outgoing.push(msg);
-                    }
-                    if cfg.ha_discovery {
-                        outgoing.extend(ha_state_messages(&cfg.topic_prefix, &event));
-                    }
-                    for msg in outgoing {
-                        if let Err(e) = client
-                            .publish(msg.topic, QoS::AtLeastOnce, msg.retained, msg.payload)
-                            .await
-                        {
-                            // Channel full/closed: drop the event (the bus is
-                            // already best-effort) rather than block it.
-                            debug!(error = %e, "mqtt publish enqueue failed");
-                        }
+                    for msg in outgoing_messages(&cfg, &event) {
+                        enqueue(&client, msg);
                     }
                 }
                 None => break, // bus closed: process is shutting down
@@ -362,19 +371,19 @@ pub(crate) async fn run_publisher(
         }
     }
     // Best-effort polite goodbye; the Last Will covers unclean exits.
-    let _ = client
-        .publish(
-            availability_topic(&cfg.topic_prefix),
-            QoS::AtLeastOnce,
-            true,
-            "offline",
-        )
-        .await;
+    enqueue(
+        &client,
+        MqttMessage {
+            topic: availability_topic(&cfg.topic_prefix),
+            payload: b"offline".to_vec(),
+            retained: true,
+        },
+    );
     info!("mqtt publisher stopped");
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use chrono::{TimeZone as _, Utc};
     use falcon_core::{
@@ -559,6 +568,95 @@ mod tests {
         let new = vec![(b, "b-renamed".to_string()), (c, "c".to_string())];
         assert_eq!(removed_camera_ids(&old, &new), vec![a]);
         assert!(removed_camera_ids(&new, &new).is_empty());
+    }
+
+    /// docs/server/mqtt.md pins the state-topic table unconditionally:
+    /// `{prefix}/cameras/{id}/motion/state` and `.../person/state` fire on
+    /// every detection; `mqtt.ha_discovery` gates only the retained discovery
+    /// *configs*. A consumer that hand-writes its HA YAML (or any non-HA
+    /// automation) must still receive the ON edges with discovery off.
+    #[test]
+    fn ha_state_topics_emit_with_discovery_disabled() {
+        let cfg = MqttConfig {
+            ha_discovery: false,
+            ..MqttConfig::default()
+        };
+        let event = fixed_event(EventPayload::DetectionEvent(DetectionEvent {
+            camera_id: camera(),
+            recording_id: None,
+            segment_id: None,
+            label: "person".into(),
+            confidence: 0.9,
+            bbox: [0.0; 4],
+        }));
+        let topics: Vec<String> = outgoing_messages(&cfg, &event)
+            .into_iter()
+            .map(|m| m.topic)
+            .collect();
+        assert_eq!(
+            topics,
+            [
+                "falcon/cameras/00000000-0000-0000-0000-000000000000/detection",
+                "falcon/cameras/00000000-0000-0000-0000-000000000000/motion/state",
+                "falcon/cameras/00000000-0000-0000-0000-000000000000/person/state",
+            ],
+            "state topics are pinned unconditionally; only discovery configs are flag-gated"
+        );
+    }
+
+    /// docs/server/mqtt.md backpressure contract: with the 64-slot client
+    /// channel full (no broker draining it), enqueue failure must *drop* the
+    /// event — never suspend the select! loop on an awaiting send, which
+    /// stops `eventloop.poll()`, prevents the channel from ever draining, and
+    /// wedges the task past cancellation (blocking the shutdown drain).
+    #[tokio::test(start_paused = true)]
+    async fn publisher_honors_cancellation_with_full_publish_queue() {
+        use std::sync::Arc;
+
+        use falcon_core::{BroadcastEventBus, EventBus};
+        use tokio_util::sync::CancellationToken;
+
+        // Nothing listens here: the eventloop never connects, so the request
+        // channel is never drained and >64 mapped messages overfill it.
+        let cfg = MqttConfig {
+            broker: "127.0.0.1:1".into(),
+            ..MqttConfig::default()
+        };
+        let bus: Arc<dyn EventBus> = BroadcastEventBus::shared(1024);
+        let cancel = CancellationToken::new();
+        // Keep the sender alive so the camera-set watch arm stays armed —
+        // the wedge under test lives in the event-bus arm either way.
+        let (_camera_tx, camera_rx) = watch::channel(Vec::new());
+        let handle = tokio::spawn(run_publisher(
+            cfg,
+            None,
+            camera_rx,
+            bus.clone(),
+            cancel.clone(),
+        ));
+
+        // Let the task subscribe before publishing (broadcast subscribers only
+        // see events published after subscription).
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        for _ in 0..200 {
+            bus.publish(Event::new(EventPayload::DetectionEvent(DetectionEvent {
+                camera_id: camera(),
+                recording_id: None,
+                segment_id: None,
+                label: "dog".into(),
+                confidence: 0.9,
+                bbox: [0.0; 4],
+            })));
+        }
+        // Ride out several connect-failure backoff windows (virtual time) so
+        // the task has drained the bus into the never-draining client channel.
+        tokio::time::sleep(Duration::from_secs(30)).await;
+
+        cancel.cancel();
+        tokio::time::timeout(Duration::from_secs(10), handle)
+            .await
+            .expect("publisher must honor cancellation promptly with a full publish queue")
+            .expect("publisher task panicked");
     }
 
     #[test]

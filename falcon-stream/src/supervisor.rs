@@ -8,10 +8,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use falcon_core::event_bus::{
-    CameraState, CameraStateChangedEvent, EventBus, EventPayload, HealthSignal,
-};
 use falcon_core::{CameraId, Clock, Event};
+use falcon_core::{CameraState, CameraStateChangedEvent, EventBus, EventPayload, HealthSignal};
 use falcon_db::CameraRepo;
 use metrics::counter;
 use tokio_util::sync::CancellationToken;
@@ -419,7 +417,7 @@ mod tests {
         cancel.cancel();
         run.await.unwrap().unwrap();
 
-        use falcon_core::event_bus::HealthStatus;
+        use falcon_core::HealthStatus;
         assert_eq!(health, vec![HealthStatus::Degraded, HealthStatus::Up]);
     }
 

@@ -10,7 +10,7 @@ use falcon_core::{CameraId, EventId, FaceEnrollmentId, FaceIdentityId, Recording
 
 use crate::error::ApiError;
 
-pub trait IntoId {
+pub(crate) trait IntoId {
     fn into_id(self) -> ID;
 }
 
@@ -33,7 +33,7 @@ impl_into_id!(FaceEnrollmentId);
 
 macro_rules! impl_parse {
     ($name:ident, $t:ty, $label:literal) => {
-        pub fn $name(id: &ID) -> Result<$t, ApiError> {
+        pub(crate) fn $name(id: &ID) -> Result<$t, ApiError> {
             id.0.parse::<$t>()
                 .map_err(|e| ApiError::BadRequest(format!(concat!("invalid ", $label, ": {}"), e)))
         }
@@ -42,11 +42,5 @@ macro_rules! impl_parse {
 
 impl_parse!(parse_camera_id, CameraId, "CameraId");
 impl_parse!(parse_recording_id, RecordingId, "RecordingId");
-impl_parse!(parse_segment_id, SegmentId, "SegmentId");
 impl_parse!(parse_event_id, EventId, "EventId");
 impl_parse!(parse_face_identity_id, FaceIdentityId, "FaceIdentityId");
-impl_parse!(
-    parse_face_enrollment_id,
-    FaceEnrollmentId,
-    "FaceEnrollmentId"
-);

@@ -12,14 +12,14 @@ use falcon_core::{
 };
 use falcon_db::{
     AuditLogEntry, Camera as DbCamera, DetectionEventRow, FaceIdentity as DbFaceIdentity,
-    FaceMatchRow, Recording as DbRecording, RecordingStatus, Segment as DbSegment, SystemEventRow,
+    Recording as DbRecording, RecordingStatus, Segment as DbSegment, SystemEventRow,
     SystemEventSeverity,
 };
 
 use crate::scalars::IntoId;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
-pub enum CameraState {
+pub(crate) enum CameraState {
     Disabled,
     Connecting,
     Healthy,
@@ -40,7 +40,7 @@ impl From<falcon_core::CameraState> for CameraState {
 }
 
 #[derive(Debug, Clone, SimpleObject)]
-pub struct Camera {
+pub(crate) struct Camera {
     pub id: ID,
     pub name: String,
     pub url: String,
@@ -67,7 +67,7 @@ impl From<DbCamera> for Camera {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
-pub enum Status {
+pub(crate) enum Status {
     Active,
     Completed,
     Failed,
@@ -84,7 +84,7 @@ impl From<RecordingStatus> for Status {
 }
 
 #[derive(Debug, Clone, SimpleObject)]
-pub struct Recording {
+pub(crate) struct Recording {
     pub id: ID,
     pub camera_id: ID,
     pub started_at: DateTime<Utc>,
@@ -105,7 +105,7 @@ impl From<DbRecording> for Recording {
 }
 
 #[derive(Debug, Clone, SimpleObject)]
-pub struct Segment {
+pub(crate) struct Segment {
     pub id: ID,
     pub recording_id: ID,
     pub camera_id: ID,
@@ -134,7 +134,7 @@ impl From<DbSegment> for Segment {
 }
 
 #[derive(Debug, Clone, SimpleObject)]
-pub struct DetectionEventOut {
+pub(crate) struct DetectionEventOut {
     pub id: ID,
     pub camera_id: ID,
     pub recording_id: Option<ID>,
@@ -168,7 +168,7 @@ impl DetectionEventOut {
     /// identity — so `id` is the same value a client passes to
     /// `acknowledgeDetection`. See api/graphql.md.
     #[must_use]
-    pub fn from_event(id: EventId, occurred_at: DateTime<Utc>, e: DetectionEvent) -> Self {
+    pub(crate) fn from_event(id: EventId, occurred_at: DateTime<Utc>, e: DetectionEvent) -> Self {
         Self {
             id: id.into_id(),
             camera_id: e.camera_id.into_id(),
@@ -184,7 +184,7 @@ impl DetectionEventOut {
 }
 
 #[derive(Debug, Clone, SimpleObject)]
-pub struct FaceIdentity {
+pub(crate) struct FaceIdentity {
     pub id: ID,
     pub name: String,
     pub description: Option<String>,
@@ -205,7 +205,7 @@ impl From<DbFaceIdentity> for FaceIdentity {
 }
 
 #[derive(Debug, Clone, SimpleObject)]
-pub struct FaceMatch {
+pub(crate) struct FaceMatch {
     pub id: ID,
     pub camera_id: ID,
     pub identity_id: ID,
@@ -221,7 +221,7 @@ impl FaceMatch {
     /// which the CV scheduler publishes with the persisted row's identity.
     /// See api/graphql.md.
     #[must_use]
-    pub fn from_event(id: EventId, occurred_at: DateTime<Utc>, m: FaceMatchEvent) -> Self {
+    pub(crate) fn from_event(id: EventId, occurred_at: DateTime<Utc>, m: FaceMatchEvent) -> Self {
         Self {
             id: id.into_id(),
             camera_id: m.camera_id.into_id(),
@@ -233,23 +233,10 @@ impl FaceMatch {
             bbox: m.bbox.to_vec(),
         }
     }
-
-    pub fn from_row_with_name(row: FaceMatchRow, name: String) -> Self {
-        Self {
-            id: row.id.into_id(),
-            camera_id: row.camera_id.into_id(),
-            identity_id: row.identity_id.into_id(),
-            enrollment_id: row.enrollment_id.into_id(),
-            identity_name: name,
-            similarity: row.similarity,
-            occurred_at: row.occurred_at,
-            bbox: row.bbox.to_vec(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
-pub enum HealthStatus {
+pub(crate) enum HealthStatus {
     Up,
     Degraded,
     Down,
@@ -266,7 +253,7 @@ impl From<falcon_core::HealthStatus> for HealthStatus {
 }
 
 #[derive(Debug, Clone, SimpleObject)]
-pub struct SystemHealth {
+pub(crate) struct SystemHealth {
     pub component: String,
     pub status: HealthStatus,
     pub detail: Option<String>,
@@ -277,7 +264,7 @@ impl SystemHealth {
     /// Build from a bus envelope. `recorded_at` is the envelope's `at`, not a
     /// fresh `Utc::now()` at mapping time. System-health events have no
     /// persisted row, so the envelope carries `Event::new`'s creation time.
-    pub fn from_event(recorded_at: DateTime<Utc>, e: SystemHealthEvent) -> Self {
+    pub(crate) fn from_event(recorded_at: DateTime<Utc>, e: SystemHealthEvent) -> Self {
         Self {
             component: e.component,
             status: e.status.into(),
@@ -286,7 +273,7 @@ impl SystemHealth {
         }
     }
 
-    pub fn from_row(r: SystemEventRow) -> Self {
+    pub(crate) fn from_row(r: SystemEventRow) -> Self {
         Self {
             component: r.component,
             status: match r.severity {
@@ -301,14 +288,14 @@ impl SystemHealth {
 }
 
 #[derive(Debug, Clone, SimpleObject)]
-pub struct LiveStream {
+pub(crate) struct LiveStream {
     pub camera_id: ID,
     pub master_url: String,
     pub playlist_url: String,
 }
 
 #[derive(Debug, Clone, SimpleObject)]
-pub struct CameraStateChange {
+pub(crate) struct CameraStateChange {
     pub camera_id: ID,
     pub state: CameraState,
     pub detail: Option<String>,
@@ -320,7 +307,7 @@ impl CameraStateChange {
     /// `Utc::now()` at mapping time. Camera-state changes have no persisted
     /// row, so the envelope carries `Event::new`'s creation time.
     #[must_use]
-    pub fn from_event(at: DateTime<Utc>, e: CameraStateChangedEvent) -> Self {
+    pub(crate) fn from_event(at: DateTime<Utc>, e: CameraStateChangedEvent) -> Self {
         Self {
             camera_id: e.camera_id.into_id(),
             state: e.state.into(),
@@ -331,7 +318,7 @@ impl CameraStateChange {
 }
 
 #[derive(Debug, Clone, SimpleObject)]
-pub struct SegmentWritten {
+pub(crate) struct SegmentWritten {
     pub camera_id: ID,
     pub recording_id: ID,
     pub segment_id: ID,
@@ -356,7 +343,7 @@ impl From<SegmentWrittenEvent> for SegmentWritten {
 }
 
 #[derive(Debug, Clone, SimpleObject)]
-pub struct MeOut {
+pub(crate) struct MeOut {
     pub sub: String,
     pub email: Option<String>,
     pub name: Option<String>,
@@ -364,7 +351,7 @@ pub struct MeOut {
 }
 
 #[derive(Debug, Clone, SimpleObject)]
-pub struct AuditEntry {
+pub(crate) struct AuditEntry {
     pub id: ID,
     pub occurred_at: DateTime<Utc>,
     pub actor: String,
@@ -391,21 +378,21 @@ impl From<AuditLogEntry> for AuditEntry {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, InputObject)]
-pub struct AddCameraInput {
+pub(crate) struct AddCameraInput {
     pub name: String,
     pub url: String,
     pub transport: Option<String>,
 }
 
 #[derive(Debug, Clone, InputObject)]
-pub struct UpdateCameraInput {
+pub(crate) struct UpdateCameraInput {
     pub id: ID,
     pub name: Option<String>,
     pub url: Option<String>,
 }
 
 #[derive(Debug, Clone, InputObject)]
-pub struct DetectionFilterInput {
+pub(crate) struct DetectionFilterInput {
     pub camera_id: Option<ID>,
     pub label: Option<String>,
     pub since: Option<DateTime<Utc>>,
@@ -414,7 +401,7 @@ pub struct DetectionFilterInput {
 }
 
 #[derive(Debug, Clone, InputObject)]
-pub struct EnrollFaceInput {
+pub(crate) struct EnrollFaceInput {
     pub identity_id: Option<ID>,
     pub name: String,
     pub embedding: Vec<f32>,

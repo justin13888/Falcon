@@ -30,6 +30,13 @@ FROM lukemathwalker/cargo-chef:latest-rust-${RUST_VERSION} AS cacher
 WORKDIR /build
 # Build deps for the libonnxruntime + sqlx requires libsqlite + reqsign-ish
 # native bits; we keep the build image with the standard cargo-chef base.
+# nasm: the openh264 `source` build assembles its SIMD kernels with nasm;
+# openh264-sys2 treats a missing nasm as non-fatal and silently falls back to
+# the pure-C decoder — a silent decode-throughput regression vs CI/bench,
+# which install nasm (.github/workflows/*.yml).
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends nasm \
+    && rm -rf /var/lib/apt/lists/*
 COPY --from=planner /build/recipe.json recipe.json
 RUN cargo chef cook --release --recipe-path recipe.json
 
@@ -42,6 +49,11 @@ RUN cargo chef cook --release --recipe-path recipe.json
 # -----------------------------------------------------------------------------
 FROM rust:${RUST_VERSION}-${DEBIAN_VERSION} AS builder
 WORKDIR /build
+# nasm for the same reason as the cacher stage: a rebuild of openh264 here
+# (e.g. on a cache miss) must never silently produce the slow pure-C decoder.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends nasm \
+    && rm -rf /var/lib/apt/lists/*
 COPY --from=cacher /build/target target
 COPY --from=cacher /usr/local/cargo /usr/local/cargo
 COPY . .

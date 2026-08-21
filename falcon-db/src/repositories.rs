@@ -7,23 +7,23 @@
 //! The `Repositories` bundle below groups them so server wiring can pass
 //! one struct around.
 
-pub mod audit;
-pub mod camera;
-pub mod detection;
-pub mod face;
-pub mod recording;
-pub mod segment;
-pub mod system_event;
+mod audit;
+mod camera;
+mod detection;
+mod face;
+mod recording;
+mod segment;
+mod system_event;
 
 use std::sync::Arc;
 
 use crate::Pool;
 pub use audit::{AuditRepo, SqlxAuditRepo};
 pub use camera::{CameraRepo, SqlxCameraRepo};
-pub use detection::{DetectionRepo, SqlxDetectionRepo};
+pub use detection::{DetectionFilter, DetectionRepo, SqlxDetectionRepo};
 pub use face::{FaceRepo, SqlxFaceRepo};
 pub use recording::{RecordingRepo, SqlxRecordingRepo};
-pub use segment::{SegmentRepo, SqlxSegmentRepo};
+pub use segment::{SegmentRepo, SegmentWindow, SqlxSegmentRepo};
 pub use system_event::{SqlxSystemEventRepo, SystemEventRepo};
 
 #[cfg(any(test, feature = "mocks"))]

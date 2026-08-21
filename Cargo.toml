@@ -60,7 +60,6 @@ tower = "0.5"
 tower-http = { version = "0.6", features = ["cors", "timeout", "trace", "compression-gzip", "fs"] }
 async-graphql = { version = "7", features = ["chrono", "uuid", "dataloader"] }
 async-graphql-axum = "7"
-openidconnect = "4"
 jsonwebtoken = "9"
 http = "1"
 # Compile-time embedding of the built web frontend (`falcon-server/ui/dist`,

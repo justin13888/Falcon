@@ -13,7 +13,7 @@ use crate::error::CvError;
 /// image and the (scale, pad_x, pad_y) that map (target px) back to
 /// (source px) coordinates -- used to undo letterbox on the model output.
 #[must_use]
-pub fn letterbox(image: &DynamicImage, target: u32) -> (DynamicImage, f32, u32, u32) {
+pub(crate) fn letterbox(image: &DynamicImage, target: u32) -> (DynamicImage, f32, u32, u32) {
     let (w, h) = (image.width(), image.height());
     let scale = (target as f32 / w as f32).min(target as f32 / h as f32);
     let new_w = ((w as f32 * scale).round() as u32).min(target);
@@ -40,7 +40,7 @@ pub fn letterbox(image: &DynamicImage, target: u32) -> (DynamicImage, f32, u32, 
 ///
 /// [`CvError::InvalidDimensions`] if the image exceeds `side` on either axis
 /// (see [`rgb_to_tensor_scaled`]).
-pub fn rgb_to_tensor(image: &DynamicImage, side: u32) -> Result<Array4<f32>, CvError> {
+pub(crate) fn rgb_to_tensor(image: &DynamicImage, side: u32) -> Result<Array4<f32>, CvError> {
     // value = x * (1/255) + 0.0  ⇒  [0, 1].
     rgb_to_tensor_scaled(image, side, 1.0 / 255.0, 0.0)
 }
@@ -57,7 +57,10 @@ pub fn rgb_to_tensor(image: &DynamicImage, side: u32) -> Result<Array4<f32>, CvE
 ///
 /// [`CvError::InvalidDimensions`] if the image exceeds `side` on either axis
 /// (see [`rgb_to_tensor_scaled`]).
-pub fn rgb_to_tensor_arcface(image: &DynamicImage, side: u32) -> Result<Array4<f32>, CvError> {
+pub(crate) fn rgb_to_tensor_arcface(
+    image: &DynamicImage,
+    side: u32,
+) -> Result<Array4<f32>, CvError> {
     // (x/255 − 0.5)/0.5 = x * (1/127.5) − 1.0.
     rgb_to_tensor_scaled(image, side, 1.0 / 127.5, -1.0)
 }
@@ -113,7 +116,7 @@ fn rgb_to_tensor_scaled(
 /// Inverse of [`letterbox`]: map a bounding box from network coordinates
 /// back to source coordinates.
 #[must_use]
-pub fn unletterbox_bbox(
+pub(crate) fn unletterbox_bbox(
     bbox: [f32; 4],
     scale: f32,
     pad_x: u32,
@@ -136,7 +139,7 @@ pub fn unletterbox_bbox(
 /// carry RetinaFace's 5-point landmarks into source coordinates ([cv/face.md]
 /// `OrtRetinaFaceDetector`).
 #[must_use]
-pub fn unletterbox_point(
+pub(crate) fn unletterbox_point(
     x: f32,
     y: f32,
     scale: f32,

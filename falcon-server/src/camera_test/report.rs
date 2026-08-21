@@ -10,7 +10,7 @@
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use falcon_core::RtspTransport;
-use falcon_stream::probe::{OnvifObservation, StreamObservation};
+use falcon_stream::{OnvifObservation, StreamObservation};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use url::Url;

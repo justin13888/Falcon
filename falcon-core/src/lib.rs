@@ -8,13 +8,13 @@
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
-pub mod clock;
-pub mod config;
-pub mod error;
-pub mod event_bus;
-pub mod ids;
-pub mod observability;
-pub mod shutdown;
+mod clock;
+mod config;
+mod error;
+mod event_bus;
+mod ids;
+mod observability;
+mod shutdown;
 
 pub use clock::{Clock, WallClock};
 pub use config::{

@@ -2,14 +2,14 @@
 //! (via `opendal`) implementations, redundant fan-out with synchronous
 //! fallbacks plus best-effort async replicas, and AEAD segment encryption.
 
-pub mod backend;
-pub mod disk;
-pub mod encrypted;
-pub mod encryption;
-pub mod error;
-pub mod key_vault;
-pub mod redundant;
-pub mod storage;
+mod backend;
+mod disk;
+mod encrypted;
+mod encryption;
+mod error;
+mod key_vault;
+mod redundant;
+mod storage;
 
 pub use backend::OpendalStorage;
 pub use disk::{DiskMonitor, DiskPressure};

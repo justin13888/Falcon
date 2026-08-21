@@ -189,6 +189,7 @@ async fn record_and_search(args: &Args, data_dir: &Path) -> (serde_json::Value, 
     let metrics = server.scrape_metrics().await;
     let segments = metric_sum(&metrics, "falcon_recorder_segments_total");
     let frames = metric_sum(&metrics, "falcon_recorder_frames_recorded_total");
+    let frames_skipped = metric_sum(&metrics, "falcon_recorder_frames_skipped_total");
     let upload_sum = metric_sum(&metrics, "falcon_recorder_segment_upload_seconds_sum");
     let upload_count = metric_sum(&metrics, "falcon_recorder_segment_upload_seconds_count");
 
@@ -199,13 +200,14 @@ async fn record_and_search(args: &Args, data_dir: &Path) -> (serde_json::Value, 
         "segments_written": segments,
         "segments_per_second": segments / elapsed,
         "frames_recorded": frames,
+        "frames_skipped": frames_skipped,
         "frames_per_second": frames / elapsed,
         "mean_segment_upload_seconds": if upload_count > 0.0 { upload_sum / upload_count } else { 0.0 },
         "avg_cpu_percent": avg_cpu_percent,
         "peak_rss_bytes": server.peak_rss_bytes(),
     });
     eprintln!(
-        "record-throughput: {segments:.0} segments ({:.2}/s), {frames:.0} frames, cpu {avg_cpu_percent:.1}%, peak rss {} MiB",
+        "record-throughput: {segments:.0} segments ({:.2}/s), {frames:.0} frames ({frames_skipped:.0} skipped), cpu {avg_cpu_percent:.1}%, peak rss {} MiB",
         segments / elapsed,
         server.peak_rss_bytes() / (1024 * 1024)
     );

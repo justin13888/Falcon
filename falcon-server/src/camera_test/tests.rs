@@ -2,9 +2,9 @@
 
 use chrono::{TimeZone as _, Utc};
 use falcon_core::RtspTransport;
+use falcon_stream::DeviceInformation;
 use falcon_stream::VideoCodec;
-use falcon_stream::onvif::DeviceInformation;
-use falcon_stream::probe::{OnvifObservation, ParameterSetsLocation, StreamObservation};
+use falcon_stream::{OnvifObservation, ParameterSetsLocation, StreamObservation};
 use url::Url;
 
 use super::report::{

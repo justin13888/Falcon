@@ -72,7 +72,7 @@ Note `tracing` is compiled with `release_max_level_debug`
 | Area | Pins |
 |---|---|
 | Runtime | `tokio 1` (full), `futures 0.3` |
-| HTTP/API | `axum 0.8`, `tower-http 0.6` (cors/timeout/trace/compression/fs), `async-graphql 7`, `jsonwebtoken 9`, `openidconnect 4` |
+| HTTP/API | `axum 0.8`, `tower-http 0.6` (cors/timeout/trace/compression/fs), `async-graphql 7`, `jsonwebtoken 9` |
 | Persistence | `sqlx 0.8` (runtime-tokio, sqlite), `opendal 0.50` (s3/fs/memory) |
 | ML/video | `ort 2.0.0-rc.10` (load-dynamic, ndarray), `retina 0.4`, `h264-reader 0.7`, `image 0.25` |
 | ONVIF | `quick-xml 0.37`, `sha1 0.10` (WS-UsernameToken only), `reqwest 0.12` (no default features, rustls-tls) — all previously in the graph transitively ([../stream/onvif.md](../stream/onvif.md) D1) |
@@ -87,11 +87,17 @@ Four stages, cargo-chef for dependency-layer caching:
 | Stage | Base | Does |
 |---|---|---|
 | 1 `planner` | `lukemathwalker/cargo-chef:latest-rust-1.90` | `cargo chef prepare` → `recipe.json` |
-| 2 `cacher` | same | `cargo chef cook --release` (deps only; cached while the recipe is stable) |
-| 3 `builder` | `rust:1.90-bookworm-slim` | copies target + cargo home from cacher, `cargo build --release --bin falcon` |
-| 3b `builder-cuda` | same | same copies, `cargo build --release --bin falcon --features cuda` (ort CUDA EP + NVDEC probe/backend; runtime-dlopen, so no CUDA SDK in the build — [cv/pipeline](../cv/pipeline.md) D8) |
+| 2 `cacher` | same | installs `nasm`, `cargo chef cook --release` (deps only; cached while the recipe is stable) |
+| 3 `builder` | `rust:1.90-bookworm-slim` | installs `nasm`, copies target + cargo home from cacher, `cargo build --release --bin falcon` |
+| 3b `builder-cuda` | same | same copies (and `nasm`), `cargo build --release --bin falcon --features cuda` (ort CUDA EP + NVDEC probe/backend; runtime-dlopen, so no CUDA SDK in the build — [cv/pipeline](../cv/pipeline.md) D8) |
 | 4b `runtime-cuda` | `nvidia/cuda:${CUDA_VERSION}-runtime-ubuntu22.04` | the CUDA variant, selected with `--target runtime-cuda` (below) |
 | 4 `runtime` | `gcr.io/distroless/cc-debian12` | binary at `/usr/local/bin/falcon` — **last stage, so a target-less build produces the CPU image** |
+
+Both compiling stages install **nasm**, matching CI and the bench workflow:
+the openh264 `source` build assembles its SIMD kernels with nasm, and
+`openh264-sys2` treats a missing nasm as non-fatal — without it the image
+silently ships the pure-C decoder, a decode-throughput regression that no
+build error would ever surface.
 
 Runtime stage contract: `WORKDIR /app`, `USER 65532:65532` (distroless
 nonroot), `EXPOSE 3000`, `ENTRYPOINT ["/usr/local/bin/falcon"]`,

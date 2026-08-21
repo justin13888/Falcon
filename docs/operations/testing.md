@@ -53,30 +53,40 @@ fixture crate.
 
 The primary integration suite; it exercises the API crate against real
 (in-memory) infrastructure rather than mocks. (`falcon-server/tests/`
-adds one out-of-process boot smoke test — see below.)
+adds the out-of-process boot smoke tests — see below.)
 
 | File | Test | Covers |
 |---|---|---|
-| `schema.rs` | `me_returns_dev_user_under_noauth` | dev-admin injection surfaces through `me` (`falcon-api/tests/schema.rs:39-50`) |
-| | `add_camera_and_query_it_back` | `addCamera` mutation → `cameras` query round-trip (`schema.rs:52-85`) |
-| | `live_stream_returns_url_for_camera` | `liveStream` URL materialization from `public_origin` (`schema.rs:87-118`) |
-| | `health_live_returns_200` | router-level probe via `tower::ServiceExt::oneshot` (`schema.rs:120-138`) |
-| | `unknown_camera_returns_null` | nullable lookup, no error (`schema.rs:140-152`) |
-| `end_to_end.rs` | `synthetic_camera_records_then_graphql_observes_segments` | the recording dataflow end-to-end: `SyntheticCameraIngest` → `Recorder` → memory storage + segment rows → GraphQL `cameras`/`recordings`/`segments`/`liveStream` observe them (`falcon-api/tests/end_to_end.rs:23-149`) |
-| | `face_enrollment_via_graphql_persists_to_db` | `enrollFace` mutation → `CosineFaceMatcher.refresh()` sees the embedding and matches at similarity ≈ 1.0 (`end_to_end.rs:151-197`) |
+| `schema.rs` | `me_returns_dev_user_under_noauth` | dev-admin injection surfaces through `me` |
+| | `add_camera_and_query_it_back` | `addCamera` mutation → `cameras` query round-trip |
+| | `live_stream_returns_url_for_camera` | `liveStream` URL materialization from `public_origin` |
+| | `health_live_returns_200` | router-level probe via `tower::ServiceExt::oneshot` |
+| | `unknown_camera_returns_null` | nullable lookup, no error |
+| `end_to_end.rs` | `synthetic_camera_records_then_graphql_observes_segments` | the recording dataflow end-to-end: `SyntheticCameraIngest` → `Recorder` → memory storage + segment rows → GraphQL `cameras`/`recordings`/`segments`/`liveStream` observe them |
+| | `face_enrollment_via_graphql_is_matchable_without_restart` | `enrollFace` / `deleteFaceIdentity` refresh the `GraphQLContext` matcher handle, so enrollment changes match (and stop matching) with no restart |
+| | `supervised_camera_feeds_scheduler_and_persists_detections` | the analysis path end-to-end: supervised chain → keyframe tee → `KeyframeBroadcaster` → `DetectionScheduler` → detection rows |
+| | `detection_subscription_id_matches_row_and_acknowledges` | the `detectionEvents` subscription delivers the persisted row's id, usable with `acknowledgeDetection` |
+| `pagination.rs` | `cameras_defaults_to_50_and_clamps_to_500`, `cameras_offset_pages_the_result`, `segments_paginate_by_recording`, `system_health_defaults_to_50_not_the_old_fixed_32` | the pinned pagination policy (default 50, clamp 500, offset paging) across list fields |
+| `health_cors.rs` | `ready_returns_200_with_live_deps`, `ready_returns_503_below_disk_watermark`, `ready_returns_503_when_storage_unavailable`, `cors_preflight_allowed_origin_is_echoed`, `cors_preflight_disallowed_origin_gets_no_acao`, `cors_empty_allowlist_emits_no_cors_headers` | `/health/ready` dependency checks (DB, storage, disk watermark) and the `server.cors_allow_origins` exact-origin allowlist, over a real ephemeral-port server |
+| `auth.rs` | `viewer_role_is_forbidden_on_every_admin_gated_field`, `viewer_role_can_read_non_admin_fields`, `missing_user_is_unauthenticated_on_require_user_fields`, `missing_user_is_unauthenticated_on_admin_gated_fields`, `anonymous_http_request_is_401_before_schema_execution`, `malformed_authorization_header_is_401` | authorization negatives: `FORBIDDEN` on all six admin-gated fields, `UNAUTHENTICATED` without a user, and the pre-execution HTTP 401 |
 | `oidc.rs` | discovery + RSA/EC round-trips, aud/iss/exp/skew/kid rejection, JWKS cache + refetch, discovery-failure, key rotation | `OidcVerifier` against a `wiremock`-served issuer (`testkit::MockIssuer` + a bespoke `wiremock` server for rotation) |
 
 `schema.rs` / `end_to_end.rs` build the schema with `User::dev_admin()` as
 schema-level data and `dev_noauth: true`; the authenticated JWT path is
-exercised separately in `oidc.rs`.
+exercised separately in `oidc.rs`, and the denied paths in `auth.rs`.
 
-### Boot smoke test (`falcon-server/tests/`)
+### Boot smoke tests (`falcon-server/tests/`)
 
 `smoke.rs` spawns the compiled `falcon` binary (`CARGO_BIN_EXE_falcon`)
 with a `testkit::ConfigBuilder`-generated TOML config (in-memory storage,
 temp-file SQLite, auth on against a `testkit::MockIssuer`), polls
 `/health/live` until it answers `200`, then sends SIGTERM and asserts a
-clean exit. Reaching a binary crate's wiring this way — out of process
+clean exit (`server_boots_serves_health_live_and_shuts_down`). A second
+variant (`split_metrics_bind_moves_scrape_target_off_main_bind`) boots
+with `observability.metrics_bind` set — and `mqtt.broker` pointed at a
+dead port, pinning that an unreachable broker never affects boot, health,
+or shutdown — and asserts `/metrics` exists only on the ops listener.
+Reaching a binary crate's wiring this way — out of process
 over its HTTP surface — needs no `pub`/lib-target changes to
 `falcon-server`. Auth is on because the default (`dev-noauth`-less) build
 refuses to start with auth disabled; `/health/live` is unauthenticated.
