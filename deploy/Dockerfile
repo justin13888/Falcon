@@ -25,7 +25,11 @@ COPY --from=planner /build/recipe.json recipe.json
 RUN cargo chef cook --release --recipe-path recipe.json
 
 # -----------------------------------------------------------------------------
-# 3) Build stage: compile the binary.
+# 3) Build stage: compile the binary. There is deliberately NO node stage: the
+#    web frontend's production build (falcon-server/ui/dist) is committed to
+#    the repository and embedded by `include_dir!` at cargo build time
+#    (docs/server/ops-ui.md "Build and embedding"); CI rebuilds the bundle
+#    from source and fails when the committed dist has drifted.
 # -----------------------------------------------------------------------------
 FROM rust:${RUST_VERSION}-${DEBIAN_VERSION} AS builder
 WORKDIR /build

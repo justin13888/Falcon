@@ -30,6 +30,7 @@ fn auth_config(issuer: &str, audience: &str, ttl: Duration, skew: Duration) -> A
         audience: Some(audience.to_string()),
         jwks_cache_ttl: ttl,
         clock_skew: skew,
+        ..AuthConfig::default()
     }
 }
 

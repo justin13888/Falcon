@@ -608,6 +608,14 @@ pub struct AuthConfig {
     /// Maximum allowed clock skew when validating `iat`/`exp` claims.
     #[serde(with = "humantime_serde_compat")]
     pub clock_skew: Duration,
+    /// The public OIDC client id the first-party web frontend uses for its
+    /// browser Authorization Code + PKCE login
+    /// ([api/auth](../../docs/api/auth.md), [server/ops-ui](../../docs/server/ops-ui.md)).
+    /// Served to the browser as static configuration in the app shell — a
+    /// client identifier, never a secret (public clients have none; PKCE
+    /// replaces it). Default `"falcon-web"`, matching the dev-stack dex
+    /// client (`deploy/dex.yaml`).
+    pub browser_client_id: Option<String>,
 }
 
 impl Default for AuthConfig {
@@ -618,6 +626,7 @@ impl Default for AuthConfig {
             audience: None,
             jwks_cache_ttl: Duration::from_secs(600),
             clock_skew: Duration::from_secs(30),
+            browser_client_id: Some("falcon-web".to_string()),
         }
     }
 }

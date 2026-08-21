@@ -861,8 +861,10 @@ pub(crate) async fn run_server(
     // ([server/wiring] HTTP-middleware row, [api/http] CORS policy).
     let mut router: Router = api_router(api_state).merge(hls_registry.router());
     // Ops UI mounted only when enabled — absent routes 404 (api/http.md D3).
+    // The auth section feeds the shell's static PKCE configuration and the
+    // issuer entries of the UI's Content-Security-Policy ([server/ops-ui]).
     if config.server.enable_ui {
-        router = router.merge(crate::ui::ui_router());
+        router = router.merge(crate::ui::ui_router(&config.auth));
     }
     // Client-IP resolution through the trusted-proxy allowlist
     // (`server.trusted_proxies`, [api/http]): every main-bind request gets a

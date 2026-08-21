@@ -1,0 +1,22 @@
+{
+  "name": "falcon-ui",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "Falcon first-party web frontend (docs/server/ops-ui.md). Built with Vite + Svelte + TypeScript; the production dist/ is committed and embedded into the falcon binary.",
+  "license": "AGPL-3.0-only",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "7.3.0",
+    "svelte": "5.56.9",
+    "svelte-check": "4.7.6",
+    "typescript": "6.0.3",
+    "vite": "8.2.1",
+    "vitest": "4.1.10"
+  }
+}
