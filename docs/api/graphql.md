@@ -21,16 +21,19 @@ type inventory.
 `SchemaBuilder<Query, Mutation, SubscriptionRoot>`; the composition root
 attaches one `GraphQLContext` as schema data and finishes it
 (`falcon-server/src/wiring.rs`). `GraphQLContext`
-(`falcon-api/src/context.rs`) carries exactly six dependencies:
+(`falcon-api/src/context.rs`) carries exactly seven dependencies:
 `repositories: Repositories`, `event_bus: Arc<dyn EventBus>`,
 `hls_registry: HlsRegistry`, `public_origin: Url`,
 `matcher: Arc<dyn FaceMatcher>` (the enroll/delete freshness contract —
-see [cv/face](../cv/face.md)), and
+see [cv/face](../cv/face.md)),
 `camera_lifecycle: Arc<dyn CameraLifecycle>` — the camera mutations'
 bridge to the server's runtime camera registry, called after each
 mutation's DB write commits so cameras start, rebuild, and stop live
 ([server/wiring](../server/wiring.md) runtime lifecycle; tests use
-`NoopCameraLifecycle`).
+`NoopCameraLifecycle`) — and `ptz: Arc<dyn PtzBackend>`
+(`falcon-api/src/ptz.rs`) — the PTZ surface's bridge to the ONVIF client,
+implemented by the server's `OnvifPtzBackend`
+(`falcon-server/src/ptz.rs`; tests use `NoPtzBackend` or a stub).
 
 The authenticated `User` is per-request data injected by the HTTP layer
 (see [api/http](http.md)). Resolvers gate on it with two helpers
@@ -178,8 +181,9 @@ usable when correlating an admin action with the auth-failure log
 
 ### PTZ
 
-PTZ is the GraphQL contract an ONVIF Profile S backend will satisfy
-([architecture](../architecture.md) D7). The schema is written against
+PTZ is the GraphQL contract the ONVIF Profile S backend satisfies
+([architecture](../architecture.md) D7; the resolvers translate onto
+`GraphQLContext.ptz`). The schema is written against
 ONVIF's coordinate model so the backend is a translation layer, not an
 adapter with its own semantics:
 
@@ -198,6 +202,28 @@ adapter with its own semantics:
 - An unknown `cameraId`, a camera with no ONVIF endpoint configured, or a
   device that reports no PTZ service is `NOT_FOUND`; a device that rejects
   the command surfaces as `ApiError::Internal` (500-class field error).
+- **Pan and tilt travel together** — ONVIF's `PanTilt` is one element — so
+  supplying exactly one of them is
+  `ApiError::BadRequest("ptz: pan and tilt must be supplied together")`,
+  and a move with no axis at all is
+  `ApiError::BadRequest("ptz: at least one of pan, tilt, zoom must be
+  set")`. `speed` must be in `(0.0, 1.0]` and is spread over exactly the
+  axes the move touches; `timeoutSeconds` must be in `(0.0, 3600.0]`. Both
+  refuse out-of-range values with the same
+  `ApiError::BadRequest("ptz: <field> out of range")` shape as the axes.
+- **The ONVIF endpoint comes from configuration**:
+  `cameras.<label>.onvif_url` ([configuration](../configuration.md)),
+  mapped camera→endpoint by the server's `OnvifPtzBackend`
+  (`falcon-server/src/ptz.rs`), which resolves the device's capabilities
+  and its **first PTZ-capable media profile** once per process and caches
+  them ([stream/onvif](../stream/onvif.md) D7). Cameras without the key —
+  every runtime-`addCamera` camera included — refuse PTZ **without any
+  network I/O**, so a non-ONVIF camera fails typed, never by timeout.
+- **`Camera.ptzSupported: Boolean!`** reports the capability: `true` iff an
+  ONVIF endpoint is configured for the camera. Deliberately config-derived,
+  not a live device probe — listing cameras must never fan out SOAP calls;
+  a configured device that turns out to have no PTZ service still refuses
+  the mutations with `NOT_FOUND`.
 
 Inputs:
 
@@ -266,13 +292,13 @@ Events with no persisted row (camera-state, system-health) keep
 
 | GraphQL type | Source | Built from |
 |---|---|---|
-| `Camera` | `types.rs:53-63` | `falcon_db::Camera` (`types.rs:65-78`) |
+| `Camera` | `types.rs` | `falcon_db::Camera`; complex field `ptzSupported` resolves through `GraphQLContext.ptz` (PTZ section above) |
 | `Recording` | `types.rs:97-104` | `falcon_db::Recording` (`types.rs:106-116`) |
 | `Segment` | `types.rs:118-129` | `falcon_db::Segment` (`types.rs:131-145`) |
 | `DetectionEventOut` | `types.rs:147-158` | `From<DetectionEventRow>` (`types.rs:160-174`) **and** `from_event(id, occurred_at, payload)` off the bus envelope (`types.rs:176-193`) |
 | `AudioEventOut` | target | `From<AudioEventRow>` **and** `from_event(id, occurred_at, payload)` off the bus envelope — fields `id`, `cameraId`, `recordingId?`, `segmentId?`, `occurredAt`, `label`, `confidence`, `acknowledgedAt?` (the row's columns 1:1, [db/schema](../db/schema.md)); the envelope-built form has `acknowledgedAt = null` |
 | `PlaybackTimeline`, `PlaybackRecording`, `PlaybackSegment`, `PlaybackGap` | `types.rs` | assembled by the `playbackTimeline` resolver from `Segment`/`Recording` rows (`PlaybackSegment: From<&DbSegment>`) |
-| `PtzPreset` | target | ONVIF preset list, passed through |
+| `PtzPreset` | `types.rs` (`PtzPresetOut`) | `From<falcon_stream::PtzPreset>` — the ONVIF preset list, passed through |
 | `FaceIdentity` | `types.rs:192-199` | `falcon_db::FaceIdentity` (`types.rs:201-211`) |
 | `FaceMatch` | `types.rs:213-223` | `from_event(id, occurred_at, payload)` off the bus envelope (`types.rs:225-241`); `from_row_with_name` (`types.rs:243-256`) |
 | `SystemHealth` | `types.rs:272-278` | `from_event(recorded_at, payload)` off the envelope (`types.rs:280-288`) / `from_row` (`types.rs:290-302`, severity→status: Info→Up, Warn→Degraded, Error→Down) |
@@ -396,8 +422,7 @@ surfaces as a GraphQL field error.
   `AudioFilterInput` do not exist; there is no `EventPayload::AudioEvent`
   on the bus and no `audio_events` table ([db/schema](../db/schema.md) V3).
   Discharged with the audio-analysis slice ([cv/audio](../cv/audio.md)).
-- **V8 — No PTZ surface.** `ptzPresets` and the five PTZ mutations are
-  unimplemented. The ONVIF PTZ backend they will drive now exists as a
-  typed client library ([stream/onvif](../stream/onvif.md)); nothing in
-  the schema consumes it yet
-  ([feature-inventory](../feature-inventory.md)).
+- *(V8 was discharged by the S75 backend: `ptzPresets` and the five PTZ
+  mutations are implemented against `GraphQLContext.ptz`, backed by
+  `OnvifPtzBackend` over the ONVIF client with the config-only
+  `cameras.*.onvif_url` endpoint source. Number retired, never reused.)*

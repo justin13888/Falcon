@@ -170,6 +170,7 @@ pub fn synthetic_camera_config(id: CameraId) -> CameraConfig {
         url: Url::parse("synthetic://test-pattern/stream").expect("static url"),
         username: None,
         password_env: None,
+        onvif_url: None,
         transport: RtspTransport::Tcp,
         segment_duration_seconds: 2.0,
         retention_days: 7,

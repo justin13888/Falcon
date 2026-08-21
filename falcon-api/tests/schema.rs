@@ -25,6 +25,7 @@ async fn make_state() -> (ApiState, Arc<dyn EventBus>) {
         public_origin: Url::parse("http://localhost:3000").unwrap(),
         matcher,
         camera_lifecycle: Arc::new(falcon_api::NoopCameraLifecycle),
+        ptz: Arc::new(falcon_api::NoPtzBackend),
     };
     let schema = build_schema()
         .data(gctx)
@@ -174,6 +175,7 @@ async fn admin_mutation_audit_entry_carries_the_client_ip() {
         public_origin: Url::parse("http://localhost:3000").unwrap(),
         matcher,
         camera_lifecycle: Arc::new(falcon_api::NoopCameraLifecycle),
+        ptz: Arc::new(falcon_api::NoPtzBackend),
     };
     let schema = build_schema()
         .data(gctx)

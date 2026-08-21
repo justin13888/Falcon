@@ -29,6 +29,7 @@ async fn setup() -> (FalconSchema, Repositories) {
             0.9,
         )),
         camera_lifecycle: Arc::new(falcon_api::NoopCameraLifecycle),
+        ptz: Arc::new(falcon_api::NoPtzBackend),
     };
     let schema = build_schema()
         .data(gctx)

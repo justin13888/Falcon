@@ -760,7 +760,6 @@ Every deviation in every doc, mapped to exactly one slice.
 | cv/audio.md | V8 no audio metrics emitted | S68 |
 | cv/audio.md | V9 model licensing unverified (blocking) | S66 |
 | api/graphql.md | V6 no audio query/subscription | S68 |
-| api/graphql.md | V8 no PTZ surface | S75 |
 | api/graphql.md | V9 audit entries carry no client IP | S58 |
 | api/auth.md | V3 no browser PKCE login | S71 |
 | api/auth.md | V4 no auth-failure logging or metric | S58 |

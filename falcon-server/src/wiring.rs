@@ -914,6 +914,9 @@ pub(crate) async fn run_server(
         camera_lifecycle: Arc::new(crate::camera_registry::RegistryCameraLifecycle::new(
             camera_registry.clone(),
         )),
+        // PTZ over the ONVIF client, endpoint-mapped from
+        // `cameras.*.onvif_url` (api/graphql.md PTZ, stream/onvif.md D7).
+        ptz: Arc::new(crate::ptz::OnvifPtzBackend::from_config(&config)),
     };
     let schema = build_schema().data(gctx).finish();
     let verifier: Arc<dyn TokenVerifier> = if config.auth.enabled {

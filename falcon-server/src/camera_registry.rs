@@ -73,6 +73,9 @@ pub(crate) fn camera_config_from_row(row: &falcon_db::Camera) -> Result<CameraCo
         url,
         username: None,
         password_env: None,
+        // Runtime cameras have no ONVIF endpoint: PTZ is configured per
+        // camera in the config file only (configuration.md `onvif_url`).
+        onvif_url: None,
         transport: match row.transport.as_str() {
             "udp" => RtspTransport::Udp,
             _ => RtspTransport::Tcp,

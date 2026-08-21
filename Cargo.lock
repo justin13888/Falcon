@@ -1376,6 +1376,7 @@ dependencies = [
 name = "falcon-server"
 version = "0.1.0"
 dependencies = [
+ "assert_matches",
  "async-trait",
  "axum 0.8.9",
  "base64",
@@ -1411,6 +1412,7 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+ "wiremock",
 ]
 
 [[package]]

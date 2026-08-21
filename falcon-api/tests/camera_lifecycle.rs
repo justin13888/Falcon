@@ -72,6 +72,7 @@ async fn setup(lifecycle: Arc<RecordingLifecycle>) -> (FalconSchema, Repositorie
             0.9,
         )),
         camera_lifecycle: lifecycle,
+        ptz: Arc::new(falcon_api::NoPtzBackend),
     };
     let schema = falcon_api::build_schema()
         .data(gctx)

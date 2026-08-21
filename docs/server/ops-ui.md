@@ -213,11 +213,12 @@ For cameras that support it: pan/tilt/zoom via `ptzContinuousMove` (held
 button, `ptzStop` on release), `ptzAbsoluteMove` / `ptzRelativeMove` for
 click-to-center, and a preset list from `ptzPresets` recalled with
 `ptzGotoPreset` ([../api/graphql.md](../api/graphql.md) D9). Controls are
-rendered only for cameras whose PTZ capability the API reports, and are
-admin-gated like the mutations behind them. **PTZ requires ONVIF Profile S**
-([../architecture.md](../architecture.md) D7); the client library exists
-([../stream/onvif.md](../stream/onvif.md)) but the PTZ mutations do not —
-so the control surface arrives with the mutations, not before.
+rendered only for cameras whose PTZ capability the API reports
+(`Camera.ptzSupported`), and are admin-gated like the mutations behind
+them. **PTZ requires ONVIF Profile S**
+([../architecture.md](../architecture.md) D7); the mutations and the
+capability field are live (S75 backend) — the remaining work here is the
+control surface itself (V7).
 
 ### Auth: browser PKCE
 
@@ -351,10 +352,14 @@ entirely and every request goes out unauthenticated. `/health/ready` and
 - **V6 — No motion zone editor.** Blocked on zone read/write mutations,
   which [../api/graphql.md](../api/graphql.md) D8 deliberately withholds
   until this editor exists; zones are config-managed.
-- **V7 — No PTZ controls.** Blocked on the PTZ mutations; the ONVIF
-  Profile S client they will drive now exists
-  ([../stream/onvif.md](../stream/onvif.md),
-  [../architecture.md](../architecture.md) D7).
+- **V7 — No PTZ controls (UI only).** The API half landed with the S75
+  backend: `ptzPresets`, the five PTZ mutations, and `Camera.ptzSupported`
+  are live over the ONVIF client
+  ([../api/graphql.md](../api/graphql.md) PTZ,
+  [../stream/onvif.md](../stream/onvif.md)). What remains is exactly the
+  frontend control surface this section describes — held buttons,
+  click-to-center, the preset list — rendered only for cameras whose
+  `ptzSupported` is true.
 - **V9 — No audio event feed.** The detection feed is object-detection
   only; `audioEvents` has no query, subscription, or UI presence
   ([../cv/audio.md](../cv/audio.md)).

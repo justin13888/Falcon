@@ -4,11 +4,11 @@
 //! [`crate::scalars`] module provides `IntoId` to convert from typed IDs and
 //! `parse_*_id` helpers to go the other way.
 
-use async_graphql::{Enum, ID, InputObject, SimpleObject};
+use async_graphql::{ComplexObject, Context, Enum, FieldResult, ID, InputObject, SimpleObject};
 use chrono::{DateTime, Utc};
 use falcon_core::{
-    CameraStateChangedEvent, DetectionEvent, EventId, FaceMatchEvent, SegmentWrittenEvent,
-    SystemHealthEvent,
+    CameraId, CameraStateChangedEvent, DetectionEvent, EventId, FaceMatchEvent,
+    SegmentWrittenEvent, SystemHealthEvent,
 };
 use falcon_db::{
     AuditLogEntry, Camera as DbCamera, DetectionEventRow, FaceIdentity as DbFaceIdentity,
@@ -40,6 +40,7 @@ impl From<falcon_core::CameraState> for CameraState {
 }
 
 #[derive(Debug, Clone, SimpleObject)]
+#[graphql(complex)]
 pub(crate) struct Camera {
     pub id: ID,
     pub name: String,
@@ -49,6 +50,22 @@ pub(crate) struct Camera {
     pub state_detail: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// The typed id behind `id`, for the complex resolvers below — never a
+    /// schema field.
+    #[graphql(skip)]
+    pub typed_id: CameraId,
+}
+
+#[ComplexObject]
+impl Camera {
+    /// Whether this camera has an ONVIF endpoint configured for PTZ
+    /// (api/graphql.md PTZ). A config-derived capability signal, not a live
+    /// device probe — a device that answers but reports no PTZ service still
+    /// refuses the mutations with `NOT_FOUND`.
+    async fn ptz_supported(&self, ctx: &Context<'_>) -> FieldResult<bool> {
+        let gctx = ctx.data_unchecked::<crate::context::GraphQLContext>();
+        Ok(gctx.ptz.supports(self.typed_id).await)
+    }
 }
 
 impl From<DbCamera> for Camera {
@@ -62,6 +79,7 @@ impl From<DbCamera> for Camera {
             state_detail: c.state_detail,
             created_at: c.created_at,
             updated_at: c.updated_at,
+            typed_id: c.id,
         }
     }
 }
@@ -470,4 +488,69 @@ pub(crate) struct EnrollFaceInput {
     pub identity_id: Option<ID>,
     pub name: String,
     pub embedding: Vec<f32>,
+}
+
+// ---------------------------------------------------------------------------
+// PTZ (api/graphql.md "PTZ", D9)
+// ---------------------------------------------------------------------------
+
+/// One device-side PTZ preset (api/graphql.md `PtzPreset`): `token` is the
+/// device's opaque handle, passed back verbatim to `ptzGotoPreset` — Falcon
+/// stores no preset state of its own (D9).
+#[derive(Debug, Clone, SimpleObject)]
+#[graphql(name = "PtzPreset")]
+pub(crate) struct PtzPresetOut {
+    pub token: String,
+    pub name: Option<String>,
+}
+
+impl From<falcon_stream::PtzPreset> for PtzPresetOut {
+    fn from(p: falcon_stream::PtzPreset) -> Self {
+        Self {
+            token: p.token,
+            name: p.name,
+        }
+    }
+}
+
+/// `ptzContinuousMove` input: normalized velocities in `[-1.0, 1.0]`;
+/// `timeout_seconds` is the device-enforced deadman (absent = the device
+/// default).
+#[derive(Debug, Clone, InputObject)]
+pub(crate) struct PtzContinuousMoveInput {
+    pub camera_id: ID,
+    pub pan: Option<f64>,
+    pub tilt: Option<f64>,
+    pub zoom: Option<f64>,
+    pub timeout_seconds: Option<f64>,
+}
+
+/// `ptzStop` input: both axes default to `true` (stop everything).
+#[derive(Debug, Clone, InputObject)]
+pub(crate) struct PtzStopInput {
+    pub camera_id: ID,
+    pub pan_tilt: Option<bool>,
+    pub zoom: Option<bool>,
+}
+
+/// `ptzAbsoluteMove` input: pan/tilt in `[-1.0, 1.0]`, zoom position in
+/// `[0.0, 1.0]`, speed in `(0.0, 1.0]` (absent = the device default).
+#[derive(Debug, Clone, InputObject)]
+pub(crate) struct PtzAbsoluteMoveInput {
+    pub camera_id: ID,
+    pub pan: Option<f64>,
+    pub tilt: Option<f64>,
+    pub zoom: Option<f64>,
+    pub speed: Option<f64>,
+}
+
+/// `ptzRelativeMove` input: normalized translations in `[-1.0, 1.0]`, speed
+/// in `(0.0, 1.0]` (absent = the device default).
+#[derive(Debug, Clone, InputObject)]
+pub(crate) struct PtzRelativeMoveInput {
+    pub camera_id: ID,
+    pub pan: Option<f64>,
+    pub tilt: Option<f64>,
+    pub zoom: Option<f64>,
+    pub speed: Option<f64>,
 }

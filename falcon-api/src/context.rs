@@ -15,6 +15,7 @@ use falcon_stream::HlsRegistry;
 use url::Url;
 
 use crate::auth::User;
+use crate::ptz::PtzBackend;
 
 /// A camera lifecycle hook failed: the DB write went through but the runtime
 /// chain could not be started / rebuilt / torn down. The message is surfaced
@@ -79,6 +80,11 @@ pub struct GraphQLContext {
     /// their DB write commits so an added / updated / removed camera takes
     /// effect live instead of waiting for a restart (server/wiring.md).
     pub camera_lifecycle: Arc<dyn CameraLifecycle>,
+    /// PTZ command backend. The PTZ mutations and the `ptzPresets` query
+    /// translate onto it; the server implements it over the ONVIF client
+    /// (api/graphql.md PTZ, stream/onvif.md); tests use a stub or
+    /// [`crate::NoPtzBackend`].
+    pub ptz: Arc<dyn PtzBackend>,
 }
 
 impl std::fmt::Debug for GraphQLContext {

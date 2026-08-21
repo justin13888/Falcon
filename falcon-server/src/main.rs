@@ -6,6 +6,7 @@ mod camera_registry;
 mod camera_test;
 mod cli;
 mod mqtt;
+mod ptz;
 mod signal;
 mod ui;
 mod wiring;

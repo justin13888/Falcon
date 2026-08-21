@@ -745,6 +745,16 @@ pub struct CameraConfig {
     /// var named here so secrets never sit in the TOML.
     pub username: Option<String>,
     pub password_env: Option<String>,
+    /// Optional ONVIF device-service endpoint for this camera
+    /// (conventionally `http://<host>/onvif/device_service`), consumed by
+    /// the PTZ mutation backend ([api/graphql] PTZ, [stream/onvif] D7).
+    /// **PTZ is opt-in per camera**: absent means the camera advertises no
+    /// PTZ capability and the PTZ surface refuses commands with a typed
+    /// error instead of timing out against a host that never spoke ONVIF.
+    /// ONVIF requests authenticate with the same `username`/`password_env`
+    /// pair as RTSP (stream/onvif.md D3).
+    #[serde(default)]
+    pub onvif_url: Option<Url>,
     /// Preferred RTP transport.
     #[serde(default)]
     pub transport: RtspTransport,
@@ -820,6 +830,13 @@ fn validate_camera_config(camera: &CameraConfig) -> Result<(), ValidationError> 
         ));
     }
     validate_camera_zones(&camera.zones)?;
+    if let Some(onvif_url) = &camera.onvif_url
+        && !matches!(onvif_url.scheme(), "http" | "https")
+    {
+        return Err(ValidationError::new(
+            "camera.onvif_url scheme must be http or https",
+        ));
+    }
     match camera.url.scheme() {
         "rtsp" => Ok(()),
         "synthetic" => validate_synthetic_url(&camera.url),
@@ -837,7 +854,11 @@ fn validate_camera_config(camera: &CameraConfig) -> Result<(), ValidationError> 
 /// means a camera that never records, so an empty mask is a load error, not
 /// a silently dead zone. The offending camera key is prepended by
 /// [`FalconConfig::load`]'s per-camera wrapper.
-fn validate_camera_zones(zones: &[ZoneConfig]) -> Result<(), ValidationError> {
+///
+/// Public because the GraphQL zone mutations (api/graphql.md) apply exactly
+/// this validation — same rules, same pinned messages — to zones arriving
+/// over the wire before persisting them.
+pub fn validate_camera_zones(zones: &[ZoneConfig]) -> Result<(), ValidationError> {
     let mut seen: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
     for zone in zones {
         if zone.name.is_empty() {
@@ -1507,6 +1528,7 @@ mod tests {
                 url: Url::parse(url).unwrap(),
                 username: None,
                 password_env: None,
+                onvif_url: None,
                 transport: RtspTransport::Tcp,
                 segment_duration_seconds: 2.0,
                 retention_days: 1,
@@ -1520,6 +1542,85 @@ mod tests {
             };
             assert!(camera.validate().is_err(), "{url} must be rejected");
         }
+    }
+
+    /// S75 (configuration.md `cameras.<label>.onvif_url`): the optional
+    /// ONVIF device-service endpoint parses from TOML and defaults to
+    /// absent — PTZ is opt-in per camera.
+    #[test]
+    fn onvif_url_parses_and_defaults_to_absent() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [auth]
+                    enabled = false
+
+                    [cameras.front]
+                    id = "0192f7b8-7c80-7000-8000-000000000021"
+                    name = "Front"
+                    url = "rtsp://cam.lan/main"
+                    onvif_url = "http://cam.lan/onvif/device_service"
+                    segment_duration_seconds = 2.0
+                    retention_days = 1
+                    motion_gating = false
+                    detection_enabled = false
+                    face_enabled = false
+
+                    [cameras.back]
+                    id = "0192f7b8-7c80-7000-8000-000000000022"
+                    name = "Back"
+                    url = "rtsp://cam2.lan/main"
+                    segment_duration_seconds = 2.0
+                    retention_days = 1
+                    motion_gating = false
+                    detection_enabled = false
+                    face_enabled = false
+                "#,
+            )?;
+            let cfg = FalconConfig::load(Some(Path::new("config.toml"))).unwrap();
+            assert_eq!(
+                cfg.cameras["front"].onvif_url.as_ref().unwrap().as_str(),
+                "http://cam.lan/onvif/device_service"
+            );
+            assert!(
+                cfg.cameras["back"].onvif_url.is_none(),
+                "absent onvif_url means no PTZ capability"
+            );
+            Ok(())
+        });
+    }
+
+    /// S75: a non-HTTP(S) `onvif_url` is a load error with the pinned
+    /// message — ONVIF device services speak SOAP over HTTP(S) only.
+    #[test]
+    fn onvif_url_rejects_non_http_schemes() {
+        let mut camera = CameraConfig {
+            id: CameraId::new(),
+            name: "x".into(),
+            url: Url::parse("rtsp://cam.lan/main").unwrap(),
+            username: None,
+            password_env: None,
+            onvif_url: Some(Url::parse("rtsp://cam.lan/onvif").unwrap()),
+            transport: RtspTransport::Tcp,
+            segment_duration_seconds: 2.0,
+            retention_days: 1,
+            motion_gating: false,
+            motion_sensitivity: 0.02,
+            motion_luma_threshold: 12,
+            motion_cooldown_seconds: 10.0,
+            zones: Vec::new(),
+            detection_enabled: false,
+            face_enabled: false,
+        };
+        let err = camera.validate().unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("camera.onvif_url scheme must be http or https"),
+            "{err}"
+        );
+        camera.onvif_url = Some(Url::parse("https://cam.lan/onvif/device_service").unwrap());
+        camera.validate().unwrap();
     }
 
     /// A unit multiplier that overflows `u64` seconds must surface as a clean
