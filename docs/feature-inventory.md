@@ -46,7 +46,7 @@ The review covers the repository as of 2026-08-15.
 | Historical playback | **Planned** | Time-range VOD HLS playlists over stored recordings plus a `playbackTimeline` GraphQL query backing a scrubbable timeline ([HLS design](stream/hls.md), [schema](api/graphql.md)). |
 | LL-HLS | **Planned, not this generation** | Planned and tracked, but explicitly not this design generation; plain HLS is the pinned live-latency choice ([HLS decision D1](stream/hls.md), [philosophy T3](philosophy.md)). |
 | HLS discontinuities | **Implemented** | Recording switches emit `#EXT-X-DISCONTINUITY` + a per-recording `#EXT-X-MAP` (`init.m4s?rec=<id>`), with `#EXT-X-DISCONTINUITY-SEQUENCE` tracking boundaries that leave the live window ([HLS design](stream/hls.md)). |
-| H.265 (HEVC) video | **Planned** | First-class planned scope, no longer a stretch goal: HEVC ingest (RFC 7798 depacketization, VPS/SPS/PPS, IRAP keyframes) and passthrough remux into an `hvc1`/`hvcC` track. The active ingest, mux, and CV decode path is H.264-only today ([stream/ingest](stream/ingest.md), [stream/recording](stream/recording.md), [cv/pipeline](cv/pipeline.md) V5). Passthrough only — the no-transcoding rule is not reopened. |
+| H.265 (HEVC) video | **Partial** | Ingest and passthrough remux are implemented: RFC 7798 depacketization with VPS/SPS/PPS and IRAP keyframes (S60), `hvc1`/`hvcC` init segments with HEVC SPS dimension/conformance-window parsing, and `hvc1.*` HLS codec strings with a pinned fallback (S61) ([stream/ingest](stream/ingest.md), [stream/recording](stream/recording.md), [stream/hls](stream/hls.md)). CV decode of HEVC keyframes is still pending ([cv/pipeline](cv/pipeline.md) V5), so motion gating v2 and detection do not yet run on H.265 cameras. Passthrough only — the no-transcoding rule is not reopened. |
 | Audio recording | **Planned** | RTSP audio demux and an audio track alongside video in recordings ([stream/ingest](stream/ingest.md), [stream/recording](stream/recording.md)). The recorder ignores non-video frames today. |
 | Two-way talk / intercom | **Not implemented** | No talkback or audio-out path exists or is designed ([recording assumption A4](stream/recording.md)). |
 | Per-camera retention | **Implemented** | Hourly sweeper, 0 days meaning keep forever, storage-first deletion, retry through retained DB rows, and a shared 200-segment pass cap (`falcon-stream/src/retention.rs`). |
@@ -135,7 +135,8 @@ The repository explicitly commits to the following future features. Each is
 **Planned** above — designed and owned by a document, but with no runtime
 path today:
 
-1. H.265 (HEVC) ingest and passthrough remux.
+1. H.265 (HEVC) decode for CV on both backends (ingest and passthrough
+   remux shipped with S60/S61; [cv/pipeline](cv/pipeline.md) V5).
 2. Hardware-accelerated keyframe decode (NVDEC primary, CPU fallback).
 3. Audio: RTSP demux, audio in recordings, and sound-event classification
    with audio-triggered recording — optional and off by default.

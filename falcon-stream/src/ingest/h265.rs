@@ -19,6 +19,8 @@ pub(crate) const NAL_VPS: u8 = 32;
 pub(crate) const NAL_SPS: u8 = 33;
 /// `nal_unit_type` for a Picture Parameter Set (`PPS_NUT`).
 pub(crate) const NAL_PPS: u8 = 34;
+/// `nal_unit_type` for an Access Unit Delimiter (`AUD_NUT`).
+pub(crate) const NAL_AUD: u8 = 35;
 
 /// Read the 6-bit `nal_unit_type` from the first byte of a 2-byte H.265 NAL
 /// header (bits 1..6). `None` if the `forbidden_zero_bit` is set — such a

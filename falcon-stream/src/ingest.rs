@@ -23,7 +23,7 @@ use url::Url;
 use crate::error::StreamError;
 use crate::frame::{FrameKind, MediaFrame, ParameterSets, StreamParameters, VideoCodec};
 
-mod h265;
+pub(crate) mod h265;
 
 /// Stream of media frames from a single camera. Returned by
 /// [`CameraIngest::start`].
