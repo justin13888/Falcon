@@ -39,7 +39,7 @@ pub fn letterbox(image: &DynamicImage, target: u32) -> (DynamicImage, f32, u32, 
 /// # Errors
 ///
 /// [`CvError::InvalidDimensions`] if the image exceeds `side` on either axis
-/// (see [`rgb_to_tensor_scaled`]).
+/// (see `rgb_to_tensor_scaled`).
 pub fn rgb_to_tensor(image: &DynamicImage, side: u32) -> Result<Array4<f32>, CvError> {
     // value = x * (1/255) + 0.0  ⇒  [0, 1].
     rgb_to_tensor_scaled(image, side, 1.0 / 255.0, 0.0)
@@ -56,7 +56,7 @@ pub fn rgb_to_tensor(image: &DynamicImage, side: u32) -> Result<Array4<f32>, CvE
 /// # Errors
 ///
 /// [`CvError::InvalidDimensions`] if the image exceeds `side` on either axis
-/// (see [`rgb_to_tensor_scaled`]).
+/// (see `rgb_to_tensor_scaled`).
 pub fn rgb_to_tensor_arcface(image: &DynamicImage, side: u32) -> Result<Array4<f32>, CvError> {
     // (x/255 − 0.5)/0.5 = x * (1/127.5) − 1.0.
     rgb_to_tensor_scaled(image, side, 1.0 / 127.5, -1.0)
