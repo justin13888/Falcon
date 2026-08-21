@@ -150,7 +150,7 @@ impl SegmentMuxer for Mp4SegmentMuxer {
         self.next_sequence.store(0, Ordering::SeqCst);
         self.base_dts.store(UNSET_BASE_DTS, Ordering::SeqCst);
         self.base_dts_nanos.store(UNSET_BASE_DTS, Ordering::SeqCst);
-        Ok(Bytes::from(build_init_segment(params)))
+        Ok(Bytes::from(build_init_segment(params)?))
     }
 
     async fn build_segment(
@@ -243,11 +243,27 @@ enum VideoSampleDesc<'a> {
     },
 }
 
-fn build_init_segment(params: &StreamParameters) -> Vec<u8> {
+/// Reject a value the fMP4 16.16 fixed-point fields cannot hold: `v << 16`
+/// on a `u32` silently wraps for `v >= 65536`, producing an init segment
+/// that lies to every player. Both the `tkhd` width/height and the audio
+/// sample entry's `samplerate` are stream-controlled (SPS / SDP), so the
+/// guard is a typed refusal, not an assertion.
+fn ensure_16_16(field: &'static str, value: u32) -> Result<(), StreamError> {
+    if value > u32::from(u16::MAX) {
+        return Err(StreamError::UnrepresentableParameter { field, value });
+    }
+    Ok(())
+}
+
+fn build_init_segment(params: &StreamParameters) -> Result<Vec<u8>, StreamError> {
     let mut buf = Vec::with_capacity(1024);
 
     let sps: Vec<&[u8]> = params.sps.iter().map(|n| strip_start_code(n)).collect();
     let pps: Vec<&[u8]> = params.pps.iter().map(|n| strip_start_code(n)).collect();
+
+    if let Some(audio) = &params.audio {
+        ensure_16_16("audio sample_rate", audio.sample_rate)?;
+    }
 
     // Dispatch on the recording's codec (stream/recording.md Design: "the
     // sample-entry choice follows `StreamParameters.video_codec`"). Anything
@@ -255,6 +271,8 @@ fn build_init_segment(params: &StreamParameters) -> Vec<u8> {
     if params.video_codec == Some(VideoCodec::H265) {
         let vps: Vec<&[u8]> = params.vps.iter().map(|n| strip_start_code(n)).collect();
         let (width, height) = hevc::track_dimensions_hevc(params, &sps);
+        ensure_16_16("video width", width)?;
+        ensure_16_16("video height", height)?;
         write_ftyp(&mut buf, None);
         let desc = VideoSampleDesc::Hevc {
             vps: &vps,
@@ -264,6 +282,8 @@ fn build_init_segment(params: &StreamParameters) -> Vec<u8> {
         write_moov(&mut buf, &desc, width, height, params.audio.as_ref());
     } else {
         let (width, height) = track_dimensions(params, &sps);
+        ensure_16_16("video width", width)?;
+        ensure_16_16("video height", height)?;
         write_ftyp(&mut buf, Some(b"avc1"));
         let desc = VideoSampleDesc::Avc {
             sps: &sps,
@@ -271,7 +291,7 @@ fn build_init_segment(params: &StreamParameters) -> Vec<u8> {
         };
         write_moov(&mut buf, &desc, width, height, params.audio.as_ref());
     }
-    buf
+    Ok(buf)
 }
 
 /// `ftyp`. The H.264 path advertises the `avc1` structural brand; the H.265
@@ -635,7 +655,9 @@ fn write_audio_sample_entry(buf: &mut Vec<u8>, audio: &AudioParameters) {
     buf.extend_from_slice(&sample_size.to_be_bytes());
     buf.extend_from_slice(&0u16.to_be_bytes()); // pre_defined
     buf.extend_from_slice(&0u16.to_be_bytes()); // reserved
-    // samplerate as 16.16; rates >= 65536 (none of ours) would need v1.
+    // samplerate as 16.16. Rates >= 65536 would wrap here; they are refused
+    // with a typed error by `build_init_segment`'s `ensure_16_16` guard
+    // before any box is written, so the shift is provably in range.
     buf.extend_from_slice(&(audio.sample_rate << 16).to_be_bytes());
     match audio.codec {
         AudioCodec::Aac => write_esds(buf, &audio.audio_specific_config),
@@ -1759,7 +1781,7 @@ mod tests {
         let info = codec_info_from_params(&params).unwrap();
         assert_eq!(info.codec, "avc1.42c01f");
         // The same info must be recoverable from the fMP4 init segment.
-        let init = build_init_segment(&params);
+        let init = build_init_segment(&params).unwrap();
         let from_init = codec_info_from_init(&init).unwrap();
         assert_eq!(from_init.codec, "avc1.42c01f");
         assert_eq!(
@@ -1767,6 +1789,71 @@ mod tests {
             (info.width, info.height)
         );
         assert!(info.bandwidth() >= 500_000);
+    }
+
+    /// The fMP4 16.16 fixed-point guards: an SDP-controlled audio sample
+    /// rate >= 65536 (or a video dimension that large) used to wrap in
+    /// `value << 16`, writing an init segment that lies to every player.
+    /// The muxer now refuses with a typed error before writing any box.
+    #[tokio::test]
+    async fn init_segment_refuses_16_16_overflow() {
+        let base = h264_params();
+
+        // Audio sample rate out of range (96 kHz AAC).
+        let mut params = base.clone();
+        params.audio = Some(AudioParameters {
+            codec: AudioCodec::Aac,
+            sample_rate: 96_000,
+            channels: 2,
+            audio_specific_config: Bytes::from_static(&[0x12, 0x10]),
+            frame_length: Some(1024),
+            law: None,
+        });
+        let err = Mp4SegmentMuxer::new()
+            .init_segment(&params)
+            .await
+            .unwrap_err(); // 96 kHz cannot be represented in the 16.16 field
+        assert!(
+            matches!(
+                err,
+                StreamError::UnrepresentableParameter {
+                    field: "audio sample_rate",
+                    value: 96_000,
+                }
+            ),
+            "{err}"
+        );
+
+        // Video dimensions out of range (params-declared, bounded but cheap).
+        let mut params = base.clone();
+        params.width = Some(70_000);
+        params.height = Some(100);
+        let err = Mp4SegmentMuxer::new()
+            .init_segment(&params)
+            .await
+            .unwrap_err(); // a 70000-wide tkhd would wrap
+        assert!(
+            matches!(
+                err,
+                StreamError::UnrepresentableParameter {
+                    field: "video width",
+                    value: 70_000,
+                }
+            ),
+            "{err}"
+        );
+
+        // In-range parameters are untouched by the guard.
+        let mut params = base;
+        params.audio = Some(AudioParameters {
+            codec: AudioCodec::Aac,
+            sample_rate: 48_000,
+            channels: 2,
+            audio_specific_config: Bytes::from_static(&[0x11, 0x90]),
+            frame_length: Some(1024),
+            law: None,
+        });
+        assert!(Mp4SegmentMuxer::new().init_segment(&params).await.is_ok());
     }
 
     #[test]
@@ -1787,7 +1874,7 @@ mod tests {
             framerate: Some(30.0),
             audio: None,
         };
-        let init = build_init_segment(&params);
+        let init = build_init_segment(&params).unwrap();
         let boxes = top_level_boxes(&init); // asserts exact tiling
         assert_eq!(boxes[0].0, *b"ftyp");
         // Falls back to params dimensions (640x480) since the fake SPS is
@@ -1973,7 +2060,7 @@ mod tests {
     #[test]
     fn hevc_init_carries_hvc1_with_structured_hvcc() {
         use crate::test_helpers::h265 as ps;
-        let init = build_init_segment(&h265_params());
+        let init = build_init_segment(&h265_params()).unwrap();
         let boxes = top_level_boxes(&init); // asserts exact tiling
         assert_eq!(boxes[0].0, *b"ftyp");
         // No avc1 brand on the HEVC path.
@@ -2019,7 +2106,7 @@ mod tests {
         assert_eq!(info.codec, "hvc1.1.6.L60.90");
         assert_eq!((info.width, info.height), (320, 240));
 
-        let init = build_init_segment(&params);
+        let init = build_init_segment(&params).unwrap();
         assert_eq!(init_video_codec(&init), Some(VideoCodec::H265));
         let from_init = codec_info_from_init(&init).unwrap();
         assert_eq!(from_init.codec, "hvc1.1.6.L60.90");
@@ -2044,7 +2131,7 @@ mod tests {
             framerate: None,
             audio: None,
         };
-        let init = build_init_segment(&params);
+        let init = build_init_segment(&params).unwrap();
         top_level_boxes(&init); // still well-formed boxes
         assert_eq!(init_video_codec(&init), Some(VideoCodec::H265));
         assert_eq!(codec_info_from_init(&init), None);

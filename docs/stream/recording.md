@@ -532,6 +532,13 @@ Opus, never re-samples, and never mixes.
     per `AudioParameters.law`), with the legacy AudioSampleEntry
     `samplesize` field set to **8** (bits per companded sample); `mp4a`
     and `Opus` keep the conventional 16.
+- **16.16 range guard.** The audio sample entry's `samplerate` field (and
+  the video `tkhd` width/height) is 16.16 fixed-point: values ≥ 65536
+  would silently wrap in the `<< 16` and the init segment would lie to
+  every player. `init_segment` refuses such stream-supplied parameters
+  with a typed `StreamError::UnrepresentableParameter` before writing any
+  box — surveillance audio is 8–48 kHz in practice, so the refusal is a
+  misconfiguration report, not a capability loss.
 - **Timescale** is the audio stream's own sample rate — 48000 for Opus,
   the AAC stream's rate for `mp4a`, 8000 for G.711 — **not** 90000. The
   two tracks legitimately run on different timescales; `tfdt` values are
