@@ -41,12 +41,17 @@ Scenarios (`falcon-bench run --scenario <name>`):
 
 | Scenario | Measures | Source |
 |---|---|---|
-| `record-throughput` | segments/s, frames recorded/skipped, upload latency over N cameras × T seconds | `/metrics` (`falcon_recorder_*`, `falcon_storage_put_seconds`) |
+| `record-throughput` | segments/s, frames recorded/skipped, upload latency over N cameras × T seconds | `/metrics` (`falcon_recorder_*` incl. `falcon_recorder_segment_upload_seconds`) |
 | `graphql-search` | p50/p95/p99 of `recordings` / `detectionEvents` queries over seeded rows | timed reqwest calls |
 | `boot-to-ready` | spawn → `/health/ready` 200 (cold + warm DB); SIGTERM → exit (drain) | wall clock |
 | `cv` | keyframes processed/s, detection events, mean + p50/p95/p99 of whole-keyframe pipeline latency and per-detector inference latency, over N cameras × T seconds with detection enabled | `/metrics` (`falcon_cv_keyframes_processed_total`, `falcon_cv_detection_events_total`, `falcon_cv_keyframe_errors_total`, histograms `falcon_cv_keyframe_total_seconds` + `falcon_cv_detect_seconds`) |
 | `crash-recovery` | crash-to-ready time distribution, DB integrity, storage/DB divergence over N repeated SIGKILLs under recording load | wall clock + `PRAGMA quick_check` + row/object reconciliation |
-| `resources` | peak RSS (`/proc/<pid>/status` VmHWM), average CPU % (utime+stime deltas) | sampled during every scenario |
+
+Resource metrics are not a selectable scenario: peak RSS
+(`/proc/<pid>/status` VmHWM) and average CPU % (utime+stime deltas) are
+sampled while the load-bearing scenarios run and land inside their result
+blocks (`peak_rss_bytes` / `avg_cpu_percent` in `record_throughput` and
+`cv`).
 
 #### `crash-recovery`
 
@@ -216,8 +221,8 @@ on-device runs of the same commands.
 ## Current deviations
 
 - **V1 — No `crash-recovery` scenario.** `falcon-bench` implements
-  `record-throughput`, `graphql-search`, `boot-to-ready`, `cv`, and
-  `resources` only; there is no SIGKILL loop, no post-kill `quick_check`,
+  `record-throughput`, `graphql-search`, `boot-to-ready`, and `cv` only;
+  there is no SIGKILL loop, no post-kill `quick_check`,
   no divergence reconciliation, no `--iterations`/`--steady-seconds`
   flags, and no `crash_recovery` key in the `falcon-bench/v1` report. The
   reliability targets in [backup-restore.md](backup-restore.md) are
