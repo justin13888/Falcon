@@ -259,10 +259,16 @@ async fn timeline_rejects_inverted_range() {
         }))))
         .await;
     assert_eq!(resp.errors.len(), 1);
-    assert!(
-        resp.errors[0]
-            .message
-            .contains("invalid range: from must be before to"),
+    // Machine-classifiable (api/graphql.md error contract): `BAD_REQUEST`
+    // code, pinned message verbatim (no `bad request:` prefix).
+    let code = resp.errors[0]
+        .extensions
+        .as_ref()
+        .and_then(|ext| ext.get("code"))
+        .map(|v| format!("{v}").trim_matches('"').to_string());
+    assert_eq!(code.as_deref(), Some("BAD_REQUEST"), "{:?}", resp.errors[0]);
+    assert_eq!(
+        resp.errors[0].message, "invalid range: from must be before to",
         "got: {}",
         resp.errors[0].message
     );

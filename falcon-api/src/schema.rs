@@ -1,8 +1,6 @@
 //! GraphQL schema: Query / Mutation / Subscription roots.
 
-use async_graphql::{
-    Context, ErrorExtensions, FieldResult, ID, Object, Schema, SchemaBuilder, Subscription,
-};
+use async_graphql::{Context, FieldResult, ID, Object, Schema, SchemaBuilder, Subscription};
 use chrono::{DateTime, SecondsFormat, Utc};
 use falcon_core::{
     CameraId, CameraState, EventId, EventPayload, FaceEnrollmentId, FaceIdentityId, RecordingId,
@@ -21,7 +19,7 @@ use falcon_stream::{PanTilt, PtzVector};
 
 use crate::auth::User;
 use crate::context::{GraphQLContext, require_role, require_user};
-use crate::error::ApiError;
+use crate::error::{ApiError, bad_request, graphql_db_error, not_found};
 use crate::ptz::PtzCommandError;
 use crate::routes::ClientIp;
 use crate::scalars::{
@@ -128,16 +126,11 @@ fn compute_gaps(
 /// field error, mirroring config validation's pinned message — rather than
 /// poisoning a row the composition root would later fail to start.
 fn validate_camera_url(url: &str) -> Result<(), async_graphql::Error> {
-    let bad_request = |msg: String| {
-        async_graphql::Error::new(msg).extend_with(|_, e| e.set("code", "BAD_REQUEST"))
-    };
     let parsed =
         url::Url::parse(url).map_err(|e| bad_request(format!("invalid camera url: {e}")))?;
     match parsed.scheme() {
         "rtsp" | "synthetic" => Ok(()),
-        _ => Err(bad_request(
-            "camera.url scheme must be rtsp or synthetic".to_string(),
-        )),
+        _ => Err(bad_request("camera.url scheme must be rtsp or synthetic")),
     }
 }
 
@@ -158,10 +151,10 @@ fn zone_inputs_to_config(zones: Vec<ZoneInput>) -> Result<Vec<ZoneConfig>, async
                 .iter()
                 .map(|vertex| match vertex.as_slice() {
                     [x, y] => Ok([*x, *y]),
-                    _ => Err(async_graphql::Error::from(ApiError::BadRequest(format!(
+                    _ => Err(bad_request(format!(
                         "zone \"{}\": polygon vertices must be [x, y] pairs",
                         z.name
-                    )))),
+                    ))),
                 })
                 .collect::<Result<Vec<[f64; 2]>, _>>()?;
             Ok(ZoneConfig {
@@ -184,7 +177,7 @@ fn validate_zone_write(zones: &[ZoneConfig]) -> Result<(), async_graphql::Error>
             .message
             .as_ref()
             .map_or_else(|| e.code.to_string(), std::string::ToString::to_string);
-        ApiError::BadRequest(message).into()
+        bad_request(message)
     })
 }
 
@@ -192,14 +185,9 @@ fn validate_zone_write(zones: &[ZoneConfig]) -> Result<(), async_graphql::Error>
 // PTZ helpers (api/graphql.md "PTZ", D9)
 // ---------------------------------------------------------------------------
 
-/// `NOT_FOUND`-coded field error, the shape every missing-entity path uses.
-fn not_found(msg: impl Into<String>) -> async_graphql::Error {
-    async_graphql::Error::new(msg.into()).extend_with(|_, e| e.set("code", "NOT_FOUND"))
-}
-
 /// Validate one optional PTZ axis value against its pinned range
-/// (api/graphql.md PTZ): out-of-range — NaN included — is
-/// `ApiError::BadRequest("ptz: <field> out of range")`, never clamped.
+/// (api/graphql.md PTZ): out-of-range — NaN included — is the
+/// `BAD_REQUEST`-coded `"ptz: <field> out of range"`, never clamped.
 #[allow(clippy::cast_possible_truncation)]
 fn ptz_axis(
     field: &'static str,
@@ -210,7 +198,7 @@ fn ptz_axis(
     match value {
         None => Ok(None),
         Some(v) if v >= min && v <= max => Ok(Some(v as f32)),
-        Some(_) => Err(ApiError::BadRequest(format!("ptz: {field} out of range")).into()),
+        Some(_) => Err(bad_request(format!("ptz: {field} out of range"))),
     }
 }
 
@@ -224,9 +212,7 @@ fn ptz_pan_tilt(
     match (pan, tilt) {
         (None, None) => Ok(None),
         (Some(x), Some(y)) => Ok(Some(PanTilt { x, y })),
-        _ => Err(
-            ApiError::BadRequest("ptz: pan and tilt must be supplied together".to_string()).into(),
-        ),
+        _ => Err(bad_request("ptz: pan and tilt must be supplied together")),
     }
 }
 
@@ -234,10 +220,9 @@ fn ptz_pan_tilt(
 /// (api/graphql.md PTZ).
 fn ptz_require_axis(vector: &PtzVector) -> Result<(), async_graphql::Error> {
     if vector.is_empty() {
-        return Err(ApiError::BadRequest(
-            "ptz: at least one of pan, tilt, zoom must be set".to_string(),
-        )
-        .into());
+        return Err(bad_request(
+            "ptz: at least one of pan, tilt, zoom must be set",
+        ));
     }
     Ok(())
 }
@@ -258,7 +243,7 @@ fn ptz_speed(
                 zoom: vector.zoom.map(|_| s),
             }))
         }
-        Some(_) => Err(ApiError::BadRequest("ptz: speed out of range".to_string()).into()),
+        Some(_) => Err(bad_request("ptz: speed out of range")),
     }
 }
 
@@ -270,7 +255,7 @@ fn ptz_timeout(
     match timeout_seconds {
         None => Ok(None),
         Some(v) if v > 0.0 && v <= 3600.0 => Ok(Some(std::time::Duration::from_secs_f64(v))),
-        Some(_) => Err(ApiError::BadRequest("ptz: timeoutSeconds out of range".to_string()).into()),
+        Some(_) => Err(bad_request("ptz: timeoutSeconds out of range")),
     }
 }
 
@@ -292,7 +277,14 @@ async fn resolve_ptz_camera(
     camera_id: &ID,
 ) -> Result<CameraId, async_graphql::Error> {
     let cid = parse_camera_id(camera_id)?;
-    if gctx.repositories.cameras.get(cid).await?.is_none() {
+    if gctx
+        .repositories
+        .cameras
+        .get(cid)
+        .await
+        .map_err(graphql_db_error)?
+        .is_none()
+    {
         return Err(not_found("camera not found"));
     }
     Ok(cid)
@@ -329,7 +321,8 @@ impl Query {
             .repositories
             .cameras
             .list(clamp_limit(limit), resolve_offset(offset))
-            .await?;
+            .await
+            .map_err(graphql_db_error)?;
         Ok(rows.into_iter().map(Camera::from).collect())
     }
 
@@ -337,7 +330,13 @@ impl Query {
         require_user(ctx)?;
         let gctx = ctx.data_unchecked::<GraphQLContext>();
         let cid = parse_camera_id(&id)?;
-        Ok(gctx.repositories.cameras.get(cid).await?.map(Camera::from))
+        Ok(gctx
+            .repositories
+            .cameras
+            .get(cid)
+            .await
+            .map_err(graphql_db_error)?
+            .map(Camera::from))
     }
 
     #[instrument(skip(self, ctx))]
@@ -355,7 +354,8 @@ impl Query {
             .repositories
             .recordings
             .list_for_camera(cid, clamp_limit(limit), resolve_offset(offset))
-            .await?;
+            .await
+            .map_err(graphql_db_error)?;
         Ok(rows.into_iter().map(Recording::from).collect())
     }
 
@@ -367,7 +367,8 @@ impl Query {
             .repositories
             .recordings
             .get(rid)
-            .await?
+            .await
+            .map_err(graphql_db_error)?
             .map(Recording::from))
     }
 
@@ -385,7 +386,8 @@ impl Query {
             .repositories
             .segments
             .list_for_recording(rid, clamp_limit(limit), resolve_offset(offset))
-            .await?;
+            .await
+            .map_err(graphql_db_error)?;
         Ok(rows.into_iter().map(Segment::from).collect())
     }
 
@@ -420,7 +422,8 @@ impl Query {
             .repositories
             .detections
             .list(&db_filter, clamp_limit(limit), resolve_offset(offset))
-            .await?;
+            .await
+            .map_err(graphql_db_error)?;
         Ok(rows.into_iter().map(DetectionEventOut::from).collect())
     }
 
@@ -452,7 +455,8 @@ impl Query {
             .repositories
             .audio
             .list(&db_filter, clamp_limit(limit), resolve_offset(offset))
-            .await?;
+            .await
+            .map_err(graphql_db_error)?;
         Ok(rows.into_iter().map(AudioEventOut::from).collect())
     }
 
@@ -468,7 +472,8 @@ impl Query {
             .repositories
             .faces
             .list_identities(clamp_limit(limit), resolve_offset(offset))
-            .await?;
+            .await
+            .map_err(graphql_db_error)?;
         Ok(rows.into_iter().map(FaceIdentity::from).collect())
     }
 
@@ -502,9 +507,7 @@ impl Query {
         let gctx = ctx.data_unchecked::<GraphQLContext>();
         let cid = parse_camera_id(&camera_id)?;
         if from >= to {
-            return Err(
-                ApiError::BadRequest("invalid range: from must be before to".into()).into(),
-            );
+            return Err(bad_request("invalid range: from must be before to"));
         }
         let limit = clamp_limit(limit);
         let offset = resolve_offset(offset);
@@ -514,7 +517,8 @@ impl Query {
             .repositories
             .segments
             .list_for_camera_in_window(cid, SegmentWindow { from, to }, limit, offset)
-            .await?;
+            .await
+            .map_err(graphql_db_error)?;
         let has_more = rows.len() == limit as usize;
         let segment_count = rows.len() as u64;
         let gaps = compute_gaps(&rows, from, to, offset);
@@ -536,7 +540,13 @@ impl Query {
             // A recording deleted between the two reads (a retention race)
             // took its segments with it (FK cascade); the group is omitted
             // rather than fabricated.
-            let Some(rec) = gctx.repositories.recordings.get(rid).await? else {
+            let Some(rec) = gctx
+                .repositories
+                .recordings
+                .get(rid)
+                .await
+                .map_err(graphql_db_error)?
+            else {
                 continue;
             };
             let mut segments = by_recording.remove(&rid).unwrap_or_default();
@@ -600,7 +610,8 @@ impl Query {
             .repositories
             .system_events
             .list(None, None, clamp_limit(limit), resolve_offset(offset))
-            .await?;
+            .await
+            .map_err(graphql_db_error)?;
         Ok(rows.into_iter().map(SystemHealth::from_row).collect())
     }
 
@@ -616,7 +627,8 @@ impl Query {
             .repositories
             .audit
             .list(None, None, clamp_limit(limit), resolve_offset(offset))
-            .await?;
+            .await
+            .map_err(graphql_db_error)?;
         Ok(rows.into_iter().map(AuditEntry::from).collect())
     }
 }
@@ -651,7 +663,11 @@ impl Mutation {
             created_at: now,
             updated_at: now,
         };
-        gctx.repositories.cameras.create(&cam).await?;
+        gctx.repositories
+            .cameras
+            .create(&cam)
+            .await
+            .map_err(graphql_db_error)?;
         // Start the camera's supervised chain live (server/wiring.md runtime
         // lifecycle). A failure to start is a mutation error, not a process
         // failure: compensate by deleting the just-created row so a restart
@@ -686,10 +702,13 @@ impl Mutation {
         let user = require_user(ctx)?;
         let gctx = ctx.data_unchecked::<GraphQLContext>();
         let cid = parse_camera_id(&input.id)?;
-        let mut cam = gctx.repositories.cameras.get(cid).await?.ok_or_else(|| {
-            async_graphql::Error::new("camera not found")
-                .extend_with(|_, e| e.set("code", "NOT_FOUND"))
-        })?;
+        let mut cam = gctx
+            .repositories
+            .cameras
+            .get(cid)
+            .await
+            .map_err(graphql_db_error)?
+            .ok_or_else(|| not_found("camera not found"))?;
         if let Some(name) = input.name {
             cam.name = name;
         }
@@ -698,7 +717,11 @@ impl Mutation {
             cam.url = url;
         }
         cam.updated_at = Utc::now();
-        gctx.repositories.cameras.update(&cam).await?;
+        gctx.repositories
+            .cameras
+            .update(&cam)
+            .await
+            .map_err(graphql_db_error)?;
         // Teardown-then-rebuild of the running chain from the updated row
         // (server/wiring.md runtime lifecycle). The URL scheme was validated
         // above, so a rebuild failure is pathological; it surfaces as a field
@@ -718,7 +741,11 @@ impl Mutation {
         let user = require_user(ctx)?;
         let gctx = ctx.data_unchecked::<GraphQLContext>();
         let cid = parse_camera_id(&id)?;
-        gctx.repositories.cameras.delete(cid).await?;
+        gctx.repositories
+            .cameras
+            .delete(cid)
+            .await
+            .map_err(graphql_db_error)?;
         // Tear the chain down live: cancel, await, release resources
         // (server/wiring.md runtime lifecycle). Removing a camera with no
         // running chain is a no-op inside the hook.
@@ -743,10 +770,14 @@ impl Mutation {
         let identity_id = match input.identity_id {
             Some(id) => {
                 let parsed = parse_face_identity_id(&id)?;
-                let existing = gctx.repositories.faces.get_identity(parsed).await?;
+                let existing = gctx
+                    .repositories
+                    .faces
+                    .get_identity(parsed)
+                    .await
+                    .map_err(graphql_db_error)?;
                 if existing.is_none() {
-                    return Err(async_graphql::Error::new("identity not found")
-                        .extend_with(|_, e| e.set("code", "NOT_FOUND")));
+                    return Err(not_found("identity not found"));
                 }
                 parsed
             }
@@ -758,7 +789,11 @@ impl Mutation {
                     created_at: now,
                     updated_at: now,
                 };
-                gctx.repositories.faces.create_identity(&identity).await?;
+                gctx.repositories
+                    .faces
+                    .create_identity(&identity)
+                    .await
+                    .map_err(graphql_db_error)?;
                 identity.id
             }
         };
@@ -769,7 +804,11 @@ impl Mutation {
             source_storage_key: None,
             created_at: now,
         };
-        gctx.repositories.faces.add_enrollment(&enrollment).await?;
+        gctx.repositories
+            .faces
+            .add_enrollment(&enrollment)
+            .await
+            .map_err(graphql_db_error)?;
         // Make the new enrollment visible to matching immediately, without
         // waiting for the periodic safety-net refresh (cv/face.md freshness
         // contract). A refresh failure is logged, not surfaced: the enrollment
@@ -787,7 +826,8 @@ impl Mutation {
             .repositories
             .faces
             .get_identity(identity_id)
-            .await?
+            .await
+            .map_err(graphql_db_error)?
             .ok_or_else(|| async_graphql::Error::new("identity vanished after enroll"))?;
         Ok(identity.into())
     }
@@ -797,7 +837,11 @@ impl Mutation {
         let user = require_user(ctx)?;
         let gctx = ctx.data_unchecked::<GraphQLContext>();
         let fid = parse_face_identity_id(&id)?;
-        gctx.repositories.faces.delete_identity(fid).await?;
+        gctx.repositories
+            .faces
+            .delete_identity(fid)
+            .await
+            .map_err(graphql_db_error)?;
         // Drop the deleted identity's enrollments from the live index so it
         // stops matching immediately (cv/face.md freshness contract).
         refresh_matcher(gctx, "delete_face_identity").await;
@@ -830,7 +874,14 @@ impl Mutation {
         let user = require_user(ctx)?;
         let gctx = ctx.data_unchecked::<GraphQLContext>();
         let cid = parse_camera_id(&input.camera_id)?;
-        if gctx.repositories.cameras.get(cid).await?.is_none() {
+        if gctx
+            .repositories
+            .cameras
+            .get(cid)
+            .await
+            .map_err(graphql_db_error)?
+            .is_none()
+        {
             return Err(not_found("camera not found"));
         }
         let zones = zone_inputs_to_config(input.zones)?;
@@ -838,7 +889,8 @@ impl Mutation {
         gctx.repositories
             .cameras
             .set_zones(cid, Some(zones))
-            .await?;
+            .await
+            .map_err(graphql_db_error)?;
         // Rebuild the running chain from the committed override
         // (server/wiring.md runtime lifecycle). The zones are already
         // persisted: a rebuild failure surfaces as a field error and the
@@ -853,7 +905,8 @@ impl Mutation {
             .repositories
             .cameras
             .get(cid)
-            .await?
+            .await
+            .map_err(graphql_db_error)?
             .ok_or_else(|| not_found("camera not found"))?;
         Ok(cam.into())
     }
@@ -870,10 +923,21 @@ impl Mutation {
         let user = require_user(ctx)?;
         let gctx = ctx.data_unchecked::<GraphQLContext>();
         let cid = parse_camera_id(&camera_id)?;
-        if gctx.repositories.cameras.get(cid).await?.is_none() {
+        if gctx
+            .repositories
+            .cameras
+            .get(cid)
+            .await
+            .map_err(graphql_db_error)?
+            .is_none()
+        {
             return Err(not_found("camera not found"));
         }
-        gctx.repositories.cameras.set_zones(cid, None).await?;
+        gctx.repositories
+            .cameras
+            .set_zones(cid, None)
+            .await
+            .map_err(graphql_db_error)?;
         if let Err(e) = gctx.camera_lifecycle.camera_zones_changed(cid).await {
             return Err(async_graphql::Error::new(format!(
                 "camera chain failed to apply zones: {e}"
@@ -884,7 +948,8 @@ impl Mutation {
             .repositories
             .cameras
             .get(cid)
-            .await?
+            .await
+            .map_err(graphql_db_error)?
             .ok_or_else(|| not_found("camera not found"))?;
         Ok(cam.into())
     }
@@ -1028,7 +1093,8 @@ impl Mutation {
         gctx.repositories
             .detections
             .acknowledge(eid, Utc::now())
-            .await?;
+            .await
+            .map_err(graphql_db_error)?;
         Ok(true)
     }
 
@@ -1043,7 +1109,11 @@ impl Mutation {
         require_user(ctx)?;
         let gctx = ctx.data_unchecked::<GraphQLContext>();
         let eid = parse_event_id(&event_id)?;
-        gctx.repositories.audio.acknowledge(eid, Utc::now()).await?;
+        gctx.repositories
+            .audio
+            .acknowledge(eid, Utc::now())
+            .await
+            .map_err(graphql_db_error)?;
         Ok(true)
     }
 }

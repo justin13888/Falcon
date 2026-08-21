@@ -321,8 +321,17 @@ async fn invalid_zones_surface_the_pinned_config_messages() {
             .execute(Request::new(SET_ZONES).variables(set_zones_vars(cid, zones.clone())))
             .await;
         assert_eq!(resp.errors.len(), 1, "{zones}");
-        assert!(
-            resp.errors[0].message.contains(&expected),
+        // The error is machine-classifiable (api/graphql.md error contract):
+        // `extensions.code = BAD_REQUEST` with the pinned message verbatim —
+        // no `bad request:` Display prefix.
+        assert_eq!(
+            error_code(&resp).as_deref(),
+            Some("BAD_REQUEST"),
+            "{zones}: {:?}",
+            resp.errors[0]
+        );
+        assert_eq!(
+            resp.errors[0].message, expected,
             "{zones}: got {:?}, want {expected}",
             resp.errors[0].message
         );

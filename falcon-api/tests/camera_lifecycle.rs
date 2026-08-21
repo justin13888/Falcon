@@ -126,10 +126,16 @@ async fn add_camera_with_unsupported_scheme_is_refused_before_write() {
 
     let resp = add_camera(&schema, "http://cam.example/mjpeg").await;
     assert_eq!(resp.errors.len(), 1, "expected a field error");
-    assert!(
-        resp.errors[0]
-            .message
-            .contains("camera.url scheme must be rtsp or synthetic"),
+    // BAD_REQUEST-coded with the pinned config-validation message verbatim
+    // (api/graphql.md error contract).
+    let code = resp.errors[0]
+        .extensions
+        .as_ref()
+        .and_then(|ext| ext.get("code"))
+        .map(|v| format!("{v}").trim_matches('"').to_string());
+    assert_eq!(code.as_deref(), Some("BAD_REQUEST"), "{:?}", resp.errors[0]);
+    assert_eq!(
+        resp.errors[0].message, "camera.url scheme must be rtsp or synthetic",
         "{}",
         resp.errors[0].message
     );

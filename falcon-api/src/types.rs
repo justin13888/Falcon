@@ -90,7 +90,13 @@ impl Camera {
         ctx: &Context<'_>,
     ) -> FieldResult<(Vec<CameraZone>, ZoneSource)> {
         let gctx = ctx.data_unchecked::<crate::context::GraphQLContext>();
-        match gctx.repositories.cameras.get_zones(self.typed_id).await? {
+        match gctx
+            .repositories
+            .cameras
+            .get_zones(self.typed_id)
+            .await
+            .map_err(crate::error::graphql_db_error)?
+        {
             Some(zones) => Ok((
                 zones.iter().map(CameraZone::from).collect(),
                 ZoneSource::Mutation,

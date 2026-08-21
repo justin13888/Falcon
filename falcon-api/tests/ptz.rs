@@ -409,8 +409,16 @@ async fn invalid_inputs_are_refused_with_pinned_messages() {
     ] {
         let resp = schema.execute(Request::new(&mutation)).await;
         assert_eq!(resp.errors.len(), 1, "{mutation}");
-        assert!(
-            resp.errors[0].message.contains(expected),
+        // Machine-classifiable (api/graphql.md error contract): the code is
+        // `BAD_REQUEST` and the message is the pinned string verbatim.
+        assert_eq!(
+            error_code(&resp).as_deref(),
+            Some("BAD_REQUEST"),
+            "{mutation}: {:?}",
+            resp.errors[0]
+        );
+        assert_eq!(
+            resp.errors[0].message, expected,
             "{mutation}: got {:?}, want {expected}",
             resp.errors[0].message
         );
