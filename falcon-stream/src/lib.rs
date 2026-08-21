@@ -26,7 +26,8 @@ pub use hls::{HlsAssembler, HlsRegistry, WindowEntry};
 pub use ingest::{CameraIngest, FrameStream, RetinaCameraIngest, SyntheticCameraIngest};
 pub use keyframe::{KeyframeBroadcaster, KeyframeNotice, KeyframeStream};
 pub use motion::{
-    AlwaysRecord, LumaDeltaConfig, LumaDeltaGate, MotionDecision, MotionGate, PayloadDeltaGate,
+    ANALYSIS_HEIGHT, ANALYSIS_WIDTH, AlwaysRecord, LumaDeltaConfig, LumaDeltaGate, MotionDecision,
+    MotionGate, MotionZone, PayloadDeltaGate, VERDICT_WAIT_TIMEOUT,
 };
 pub use muxer::{
     ConcatSegmentMuxer, Mp4SegmentMuxer, SegmentMuxer, StreamCodecInfo, avc_codec_string,

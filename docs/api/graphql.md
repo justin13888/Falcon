@@ -214,7 +214,7 @@ stores no preset state of its own.
 
 ### Zone and camera administration
 
-Per-camera motion zones are being designed in
+Per-camera motion zones are specified in
 [stream/recording](../stream/recording.md). **In v1 zones are
 configuration-managed only**: they are declared in the config file, loaded
 at startup, and are not readable or writable through GraphQL. Zone-editing

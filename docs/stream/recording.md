@@ -131,18 +131,18 @@ Metrics catalog entries: `falcon_recorder_frames_skipped_total`,
 
 ### Motion gating
 
-`MotionGate` (`falcon-stream/src/motion.rs:38-43`): `decide(&MediaFrame) ->
+`MotionGate` (`falcon-stream/src/motion.rs:39-43`): `decide(&MediaFrame) ->
 MotionDecision::{Record, Skip}` plus a stable `name()`. The trait shape is
 unchanged. Implementations:
 
-- `AlwaysRecord` (`motion.rs:46`) — the neutral gate, `name =
+- `AlwaysRecord` (`motion.rs:47`) — the neutral gate, `name =
   "always_record"`. Selected by `cameras.<label>.motion_gating = false`.
   Continuous recording is a legitimate production configuration, not a
   degraded mode.
-- `LumaDeltaGate` (`motion.rs:177`) — **the production gate**, `name =
+- `LumaDeltaGate` (`motion.rs:213`) — **the production gate**, `name =
   "luma_delta"`. Selected by `cameras.<label>.motion_gating = true`.
   Pinned below.
-- `PayloadDeltaGate::new(delta_bytes)` (`motion.rs:68-97`) — records a
+- `PayloadDeltaGate::new(delta_bytes)` (`motion.rs:69-98`) — records a
   frame iff `|len − prev_len| >= delta_bytes`; `name = "payload_delta"`.
   **Retired to a dev/test stand-in.** It approximates "something changed"
   only because keyframes and inter-frames differ in size, which is a
@@ -249,8 +249,9 @@ nor snap it shut.
 including inter-frames the gate never examined; `Skip` for every frame
 while `Idle`. Metric: `falcon_motion_state_transitions_total{camera,to}`
 (`to ∈ {active, idle}`), and `falcon_motion_changed_fraction{camera,zone}`
-as a gauge — until motion zones land (V6), the implicit whole-frame zone
-is labelled `zone="frame"`.
+as a gauge — one series per configured zone, labelled with the zone's
+`name`; a zoneless camera's implicit whole-frame zone is labelled
+`zone="frame"`.
 
 #### Per-camera polygon zones
 
@@ -289,12 +290,17 @@ sensitivity = 0.04                 # smaller region, less tolerant of noise
   zone covering the entire frame at `motion_sensitivity`. This is the
   default and requires no configuration; zones are opt-in refinement.
 - **Rasterized once at config load, never per frame.** Each polygon is
-  rasterized to a 320 × 180 bitmask (even-odd fill) at config load, and
-  the per-zone masked-pixel count is precomputed as the fraction
-  denominator. The per-keyframe hot path does a bitmask test and an
-  integer increment — no point-in-polygon test ever runs per pixel per
-  frame. Masks are immutable for the process lifetime of a config
-  generation; a config reload rebuilds them.
+  rasterized to a 320 × 180 bitmask (even-odd fill, sampled at pixel
+  centers) at config load, and the per-zone masked-pixel count is
+  precomputed as the fraction denominator. The per-keyframe hot path does
+  a bitmask test and an integer increment — no point-in-polygon test ever
+  runs per pixel per frame. Masks are immutable for the process lifetime
+  of a config generation; a config reload rebuilds them. The one
+  edge-triggered exception: a camera analyzed below the standard
+  resolution (a source smaller than 320 × 180, or a resolution rollover)
+  re-rasterizes the masks once at the actual analysis dimensions —
+  normalized coordinates keep meaning the same fraction of the frame —
+  and steady state still never rebuilds.
 - **Validation** (at load, in the `deny_unknown_fields` spirit): `name`
   non-empty and unique within the camera; `polygon` at least 3 vertices,
   every coordinate in `[0.0, 1.0]`; `sensitivity` in `(0.0, 1.0]`. A
@@ -309,8 +315,11 @@ sensitivity = 0.04                 # smaller region, less tolerant of noise
 
 Wiring (`falcon-server/src/wiring.rs` `select_motion_gate`) maps
 `cameras.<label>.motion_gating`: `true` → `LumaDeltaGate` built from the
-camera's thresholds (and, once V6 lands, its zone masks), `false` →
-`AlwaysRecord`.
+camera's thresholds and its zones (`resolve_motion_zones` fills each
+zone's inherited sensitivity), `false` → `AlwaysRecord`. A camera created
+at runtime through `addCamera` carries no zones (and its pinned defaults
+keep `motion_gating` off): declare the camera in the config file to give
+it zones ([../server/wiring.md](../server/wiring.md)).
 
 ### fMP4 muxing — `SegmentMuxer` and `Mp4SegmentMuxer`
 
@@ -573,13 +582,6 @@ type (`application/octet-stream`) and is never wired into production.
 
 ## Current deviations
 
-- **V6** — Motion zones do not exist. `CameraConfig` has no `zones` field
-  (the scalar `motion_sensitivity`, `motion_luma_threshold`, and
-  `motion_cooldown_seconds` keys landed with S64 and are live); no polygon
-  rasterization, no mask, and no per-zone thresholds are implemented, and
-  the whole frame is unconditionally the evaluated region — one implicit
-  zone at `motion_sensitivity`, reported under the `zone="frame"` metric
-  label.
 - **V7** — The audio track is not muxed. The frame loop drops every
   non-video frame (`recorder.rs:200`) and `Mp4SegmentMuxer` emits exactly
   one `trak`; there is no audio buffer, no second `traf`, and no

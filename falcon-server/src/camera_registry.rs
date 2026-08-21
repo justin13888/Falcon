@@ -83,6 +83,10 @@ pub(crate) fn camera_config_from_row(row: &falcon_db::Camera) -> Result<CameraCo
         motion_sensitivity: 0.02,
         motion_luma_threshold: 12,
         motion_cooldown_seconds: 10.0,
+        // `addCamera` carries no zones: a runtime camera runs zoneless (the
+        // implicit whole-frame zone — moot while `motion_gating` is pinned
+        // off). Declare the camera in config to give it zones.
+        zones: Vec::new(),
         detection_enabled: true,
         face_enabled: true,
     })

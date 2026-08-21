@@ -99,6 +99,12 @@ impl LumaFrame {
         self.width == other.width && self.height == other.height && self.width > 0
     }
 
+    /// `(width, height)` of the analysis buffer — what zone masks must be
+    /// rasterized at to align with it.
+    pub(super) fn dimensions(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
     fn pixel(&self, x: u32, y: u32) -> u8 {
         self.pixels
             .get((y * self.width + x) as usize)
@@ -123,6 +129,19 @@ pub(super) fn pixel_delta(baseline: &LumaFrame, current: &LumaFrame, threshold: 
     }
 }
 
+/// Row-major changed-pixel flags: `true` where the absolute luma difference
+/// is `>= threshold`. One delta pass shared by every zone's count
+/// ([stream/recording] "Per-camera polygon zones" — the hot path does a
+/// bitmask test and an integer increment per zone, not a re-diff).
+pub(super) fn changed_map(baseline: &LumaFrame, current: &LumaFrame, threshold: u8) -> Vec<bool> {
+    baseline
+        .pixels
+        .iter()
+        .zip(current.pixels.iter())
+        .map(|(&a, &b)| a.abs_diff(b) >= threshold)
+        .collect()
+}
+
 /// Mean SSIM over the full 8x8 windows that contain at least one changed
 /// pixel ([stream/recording] `LumaDeltaGate` step 5). Returns `None` when no
 /// window qualifies (then there is nothing structural to confirm).
@@ -131,13 +150,28 @@ pub(super) fn mean_ssim_changed_windows(
     current: &LumaFrame,
     threshold: u8,
 ) -> Option<f64> {
+    mean_ssim_windows_matching(baseline, current, |x, y| {
+        baseline.pixel(x, y).abs_diff(current.pixel(x, y)) >= threshold
+    })
+}
+
+/// Mean SSIM over the full 8x8 windows containing at least one pixel that
+/// satisfies `qualifies` — the zoned generalization of
+/// [`mean_ssim_changed_windows`] ([stream/recording] step 5: "the 8x8
+/// windows, restricted to the firing zones, that contain at least one
+/// changed pixel"). Returns `None` when no window qualifies.
+pub(super) fn mean_ssim_windows_matching(
+    baseline: &LumaFrame,
+    current: &LumaFrame,
+    qualifies: impl Fn(u32, u32) -> bool,
+) -> Option<f64> {
     let mut sum = 0.0f64;
     let mut count = 0u32;
     let mut wy = 0;
     while wy + SSIM_WINDOW <= baseline.height {
         let mut wx = 0;
         while wx + SSIM_WINDOW <= baseline.width {
-            if window_has_change(baseline, current, wx, wy, threshold) {
+            if window_matches(wx, wy, &qualifies) {
                 sum += window_ssim(baseline, current, wx, wy);
                 count += 1;
             }
@@ -148,10 +182,10 @@ pub(super) fn mean_ssim_changed_windows(
     (count > 0).then(|| sum / f64::from(count))
 }
 
-fn window_has_change(a: &LumaFrame, b: &LumaFrame, wx: u32, wy: u32, threshold: u8) -> bool {
+fn window_matches(wx: u32, wy: u32, qualifies: &impl Fn(u32, u32) -> bool) -> bool {
     for y in wy..wy + SSIM_WINDOW {
         for x in wx..wx + SSIM_WINDOW {
-            if a.pixel(x, y).abs_diff(b.pixel(x, y)) >= threshold {
+            if qualifies(x, y) {
                 return true;
             }
         }

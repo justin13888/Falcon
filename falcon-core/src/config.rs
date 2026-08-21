@@ -773,10 +773,32 @@ pub struct CameraConfig {
     #[serde(default = "default_motion_cooldown_seconds")]
     #[validate(range(min = 0.0, max = 3600.0))]
     pub motion_cooldown_seconds: f64,
+    /// Named polygon motion zones ([stream/recording] "Per-camera polygon
+    /// zones"). Empty (the default) = one implicit zone covering the whole
+    /// frame at `motion_sensitivity`; zones are opt-in refinement.
+    #[serde(default)]
+    pub zones: Vec<ZoneConfig>,
     /// Run object/face detection on this camera?
     pub detection_enabled: bool,
     /// Run face recognition on this camera?
     pub face_enabled: bool,
+}
+
+/// One named motion zone: a polygon in normalized `[0, 1]` frame coordinates
+/// (origin top-left, resolution-independent) with an optional per-zone
+/// sensitivity override ([stream/recording] "Per-camera polygon zones",
+/// [configuration](../../docs/configuration.md) `cameras.<label>.zones`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ZoneConfig {
+    /// Zone label, used in logs and the `zone` metric label; non-empty and
+    /// unique within the camera.
+    pub name: String,
+    /// At least 3 vertices, every coordinate in `[0.0, 1.0]`.
+    pub polygon: Vec<[f64; 2]>,
+    /// Per-zone override of the firing fraction, in `(0.0, 1.0]`; inherits
+    /// the camera's `motion_sensitivity` when absent.
+    pub sensitivity: Option<f32>,
 }
 
 fn default_motion_sensitivity() -> f32 {
@@ -797,6 +819,7 @@ fn validate_camera_config(camera: &CameraConfig) -> Result<(), ValidationError> 
             "camera.username requires camera.password_env",
         ));
     }
+    validate_camera_zones(&camera.zones)?;
     match camera.url.scheme() {
         "rtsp" => Ok(()),
         "synthetic" => validate_synthetic_url(&camera.url),
@@ -804,6 +827,85 @@ fn validate_camera_config(camera: &CameraConfig) -> Result<(), ValidationError> 
             "camera.url scheme must be rtsp or synthetic",
         )),
     }
+}
+
+/// Load-time motion-zone validation ([stream/recording] "Per-camera polygon
+/// zones", [configuration] `cameras.<label>.zones`): names non-empty and
+/// unique, polygons non-degenerate with in-range coordinates, sensitivities
+/// in `(0.0, 1.0]`, and — the rasterization rule — every polygon must cover
+/// at least one pixel at the analysis resolution. A zone that can never fire
+/// means a camera that never records, so an empty mask is a load error, not
+/// a silently dead zone. The offending camera key is prepended by
+/// [`FalconConfig::load`]'s per-camera wrapper.
+fn validate_camera_zones(zones: &[ZoneConfig]) -> Result<(), ValidationError> {
+    let mut seen: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+    for zone in zones {
+        if zone.name.is_empty() {
+            return Err(ValidationError::new("zone_name_empty")
+                .with_message("zone name must be non-empty".into()));
+        }
+        if !seen.insert(&zone.name) {
+            return Err(ValidationError::new("zone_name_duplicate").with_message(
+                format!(
+                    "zone \"{}\": duplicate zone name within the camera",
+                    zone.name
+                )
+                .into(),
+            ));
+        }
+        if zone.polygon.len() < 3 {
+            return Err(
+                ValidationError::new("zone_polygon_degenerate").with_message(
+                    format!(
+                        "zone \"{}\": polygon must have at least 3 vertices",
+                        zone.name
+                    )
+                    .into(),
+                ),
+            );
+        }
+        if zone
+            .polygon
+            .iter()
+            .flatten()
+            .any(|c| !(0.0..=1.0).contains(c))
+        {
+            return Err(
+                ValidationError::new("zone_polygon_out_of_range").with_message(
+                    format!(
+                        "zone \"{}\": polygon coordinates must be within [0.0, 1.0]",
+                        zone.name
+                    )
+                    .into(),
+                ),
+            );
+        }
+        if zone.sensitivity.is_some_and(|s| !(s > 0.0 && s <= 1.0)) {
+            return Err(
+                ValidationError::new("zone_sensitivity_out_of_range").with_message(
+                    format!("zone \"{}\": sensitivity must be in (0.0, 1.0]", zone.name).into(),
+                ),
+            );
+        }
+        let mask = crate::zones::rasterize_polygon(
+            &zone.polygon,
+            crate::zones::ZONE_ANALYSIS_WIDTH,
+            crate::zones::ZONE_ANALYSIS_HEIGHT,
+        );
+        if mask.is_empty() {
+            return Err(ValidationError::new("zone_mask_empty").with_message(
+                format!(
+                    "zone \"{}\": polygon rasterizes to an empty mask at the {}x{} analysis \
+                     resolution — the zone could never fire",
+                    zone.name,
+                    crate::zones::ZONE_ANALYSIS_WIDTH,
+                    crate::zones::ZONE_ANALYSIS_HEIGHT,
+                )
+                .into(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Load-time validation of a `synthetic://` camera URL's query parameters, in
@@ -1139,6 +1241,196 @@ mod tests {
         });
     }
 
+    /// A camera used by the zone tests below; `motion_gating = true` with two
+    /// documented-shape zones ([configuration] `cameras.<label>.zones`).
+    fn zoned_camera_toml(zones: &str) -> String {
+        format!(
+            r#"
+                [auth]
+                enabled = false
+
+                [cameras.driveway]
+                id = "0192f7b8-7c80-7000-8000-000000000020"
+                name = "Driveway"
+                url = "synthetic://test/stream"
+                segment_duration_seconds = 2.0
+                retention_days = 1
+                motion_gating = true
+                detection_enabled = false
+                face_enabled = false
+                {zones}
+            "#
+        )
+    }
+
+    /// S65 (configuration.md `cameras.<label>.zones`): the documented
+    /// `[[cameras.X.zones]]` shape parses — `name` + `polygon` + optional
+    /// `sensitivity`, with an absent sensitivity inheriting
+    /// `motion_sensitivity` (represented as `None` until wiring resolves it).
+    #[test]
+    fn zones_parse_with_documented_shape() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                &zoned_camera_toml(
+                    r#"
+                    [[cameras.driveway.zones]]
+                    name = "driveway"
+                    polygon = [[0.05, 0.55], [0.95, 0.55], [0.95, 0.98], [0.05, 0.98]]
+                    sensitivity = 0.015
+
+                    [[cameras.driveway.zones]]
+                    name = "front-door"
+                    polygon = [[0.40, 0.20], [0.62, 0.20], [0.62, 0.70], [0.40, 0.70]]
+                    "#,
+                ),
+            )?;
+            let cfg = FalconConfig::load(Some(Path::new("config.toml"))).unwrap();
+            let cam = &cfg.cameras["driveway"];
+            assert_eq!(cam.zones.len(), 2);
+            assert_eq!(cam.zones[0].name, "driveway");
+            assert_eq!(cam.zones[0].polygon.len(), 4);
+            assert!((cam.zones[0].sensitivity.unwrap() - 0.015).abs() < f32::EPSILON);
+            assert_eq!(cam.zones[1].name, "front-door");
+            assert!(
+                cam.zones[1].sensitivity.is_none(),
+                "absent sensitivity inherits motion_sensitivity at wiring time"
+            );
+            Ok(())
+        });
+    }
+
+    /// S65: an absent `zones` key stays the empty list — the implicit
+    /// whole-frame zone; existing zoneless configs keep loading unchanged.
+    #[test]
+    fn absent_zones_default_to_empty() {
+        Jail::expect_with(|jail| {
+            jail.create_file("config.toml", &zoned_camera_toml(""))?;
+            let cfg = FalconConfig::load(Some(Path::new("config.toml"))).unwrap();
+            assert!(cfg.cameras["driveway"].zones.is_empty());
+            Ok(())
+        });
+    }
+
+    /// S65: degenerate (< 3 vertices), out-of-range, bad-sensitivity,
+    /// duplicate-name, and empty-name zones are load errors with messages
+    /// naming the camera and the zone — never silently dead zones.
+    #[test]
+    fn invalid_zones_are_load_errors_with_pinned_messages() {
+        let cases = [
+            (
+                r#"
+                [[cameras.driveway.zones]]
+                name = "gate"
+                polygon = [[0.1, 0.1], [0.9, 0.9]]
+                "#,
+                "zone \"gate\": polygon must have at least 3 vertices",
+            ),
+            (
+                r#"
+                [[cameras.driveway.zones]]
+                name = "gate"
+                polygon = [[0.1, 0.1], [1.2, 0.1], [0.5, 0.9]]
+                "#,
+                "zone \"gate\": polygon coordinates must be within [0.0, 1.0]",
+            ),
+            (
+                r#"
+                [[cameras.driveway.zones]]
+                name = "gate"
+                polygon = [[0.1, 0.1], [0.9, 0.1], [0.5, 0.9]]
+                sensitivity = 0.0
+                "#,
+                "zone \"gate\": sensitivity must be in (0.0, 1.0]",
+            ),
+            (
+                r#"
+                [[cameras.driveway.zones]]
+                name = "gate"
+                polygon = [[0.1, 0.1], [0.9, 0.1], [0.5, 0.9]]
+
+                [[cameras.driveway.zones]]
+                name = "gate"
+                polygon = [[0.2, 0.2], [0.8, 0.2], [0.5, 0.8]]
+                "#,
+                "zone \"gate\": duplicate zone name within the camera",
+            ),
+            (
+                r#"
+                [[cameras.driveway.zones]]
+                name = ""
+                polygon = [[0.1, 0.1], [0.9, 0.1], [0.5, 0.9]]
+                "#,
+                "zone name must be non-empty",
+            ),
+        ];
+        for (zones, expected) in cases {
+            Jail::expect_with(|jail| {
+                jail.create_file("config.toml", &zoned_camera_toml(zones))?;
+                let err = FalconConfig::load(Some(Path::new("config.toml"))).unwrap_err();
+                assert!(matches!(err, ConfigError::Validation(_)), "{err:?}");
+                let msg = err.to_string();
+                assert!(msg.contains(expected), "expected {expected:?} in {msg:?}");
+                assert!(
+                    msg.contains("cameras.driveway"),
+                    "message must name the camera: {msg:?}"
+                );
+                Ok(())
+            });
+        }
+    }
+
+    /// S65 (configuration.md zone rasterization rule): a polygon that
+    /// rasterizes to an empty mask at the 320x180 analysis resolution — too
+    /// small or too degenerate to contain any pixel center — is a load
+    /// error naming the camera and zone, not a silently dead zone.
+    #[test]
+    fn sub_pixel_zone_is_a_load_error() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                &zoned_camera_toml(
+                    r#"
+                    [[cameras.driveway.zones]]
+                    name = "sliver"
+                    polygon = [[0.5, 0.5], [0.5005, 0.5], [0.5, 0.5005]]
+                    "#,
+                ),
+            )?;
+            let err = FalconConfig::load(Some(Path::new("config.toml"))).unwrap_err();
+            let msg = err.to_string();
+            assert!(
+                msg.contains(
+                    "zone \"sliver\": polygon rasterizes to an empty mask at the 320x180 \
+                     analysis resolution"
+                ),
+                "{msg:?}"
+            );
+            assert!(msg.contains("cameras.driveway"), "{msg:?}");
+            Ok(())
+        });
+    }
+
+    /// A misspelled zone key trips `deny_unknown_fields` like every other
+    /// section.
+    #[test]
+    fn unknown_zone_key_is_rejected() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                &zoned_camera_toml(
+                    r#"
+                    [[cameras.driveway.zones]]
+                    name = "gate"
+                    points = [[0.1, 0.1], [0.9, 0.1], [0.5, 0.9]]
+                    "#,
+                ),
+            )?;
+            assert!(FalconConfig::load(Some(Path::new("config.toml"))).is_err());
+            Ok(())
+        });
+    }
+
     /// `http`/`https` were dropped from the accepted camera schemes: no HTTP
     /// ingest exists, and pre-S31 such URLs silently recorded a synthetic test
     /// pattern (configuration.md `[cameras.<label>]`).
@@ -1222,6 +1514,7 @@ mod tests {
                 motion_sensitivity: 0.02,
                 motion_luma_threshold: 12,
                 motion_cooldown_seconds: 10.0,
+                zones: Vec::new(),
                 detection_enabled: false,
                 face_enabled: false,
             };
