@@ -19,6 +19,8 @@
 //! is required for the end-to-end detect→embed→match test; the load/shape
 //! tests run on a synthetic frame.
 
+#![allow(clippy::expect_used, clippy::print_stderr)]
+
 use falcon_cv::{
     ArcFaceConfig, FaceDetector, FaceEmbedder, ModelStore, OrtArcFaceEmbedder,
     OrtRetinaFaceDetector, RetinaFaceConfig, cosine_similarity,
@@ -128,9 +130,14 @@ async fn arcface_embeds_to_normalized_512d_vector() {
     );
 }
 
-/// End-to-end: detect a face in a known image, embed it, enroll that embedding,
-/// and assert the same face re-matches above the default match threshold (0.55).
-/// Exercises the full RetinaFace → crop → ArcFace → cosine path.
+/// End-to-end: detect a face in a known image, embed it, enroll that
+/// embedding, and assert a **perturbed** re-capture of the same face still
+/// matches above the default threshold (0.55) — while a non-face crop scores
+/// strictly lower. Embedding the identical crop twice is a cos = 1.0
+/// tautology that passes under any preprocessing bug; the perturbations
+/// (brightness step + a small crop shift, camera-style variation) make the
+/// invariance claim real, and the negative probe makes the threshold
+/// meaningful. Exercises the full RetinaFace → crop → ArcFace → cosine path.
 #[tokio::test]
 #[ignore = "requires RETINAFACE + ARCFACE models and FALCON_TEST_FACE_IMAGE"]
 async fn enrolled_face_matches_itself_above_threshold() {
@@ -159,20 +166,51 @@ async fn enrolled_face_matches_itself_above_threshold() {
     let y0 = face.bbox.ymin.clamp(0.0, h - 1.0).round() as u32;
     let x1 = face.bbox.xmax.clamp(0.0, w).round() as u32;
     let y1 = face.bbox.ymax.clamp(0.0, h).round() as u32;
-    let crop = image.crop_imm(
-        x0,
-        y0,
-        x1.saturating_sub(x0).max(1),
-        y1.saturating_sub(y0).max(1),
-    );
+    let (cw, ch) = (x1.saturating_sub(x0).max(1), y1.saturating_sub(y0).max(1));
+    let crop = image.crop_imm(x0, y0, cw, ch);
 
-    // Enroll = embed once; re-match = embed again and compare. Self-similarity
-    // must clear the default `face.match_threshold` of 0.55 comfortably.
+    // Enroll the clean crop once.
     let enrolled = embedder.embed(crop.clone()).await.expect("embed enroll");
-    let probe = embedder.embed(crop).await.expect("embed probe");
+
+    // Probe 1: the same face, perturbed — brightened and re-cropped with a
+    // small (~4% of the box) offset, as a second capture would be.
+    let dx = (cw / 25).max(2);
+    let dy = (ch / 25).max(2);
+    let shifted = image.crop_imm(x0.saturating_add(dx), y0.saturating_add(dy), cw, ch);
+    let perturbed = shifted.brighten(12);
+    let probe = embedder.embed(perturbed).await.expect("embed probe");
     let sim = cosine_similarity(&enrolled, &probe);
     assert!(
         sim >= 0.55,
-        "a face must match its own enrollment above threshold 0.55, got {sim}"
+        "a perturbed re-capture of the enrolled face must still clear the \
+         0.55 threshold, got {sim}"
+    );
+
+    // Probe 2 (negative): a deterministic noise crop of the same size must
+    // score strictly below the genuine probe — if preprocessing collapsed
+    // every input to the same tensor, this catches it.
+    let mut noise = image::RgbImage::new(cw, ch);
+    for (x, y, px) in noise.enumerate_pixels_mut() {
+        // Cheap deterministic pseudo-noise; no RNG dependency.
+        let v = (x
+            .wrapping_mul(31)
+            .wrapping_add(y.wrapping_mul(17))
+            .wrapping_mul(2654435761)
+            >> 24) as u8;
+        *px = image::Rgb([v, v.wrapping_mul(3), v.wrapping_mul(7)]);
+    }
+    let negative = embedder
+        .embed(image::DynamicImage::ImageRgb8(noise))
+        .await
+        .expect("embed negative");
+    let neg_sim = cosine_similarity(&enrolled, &negative);
+    assert!(
+        neg_sim < sim,
+        "a noise crop must be less similar to the enrollment ({neg_sim}) \
+         than the genuine perturbed probe ({sim})"
+    );
+    assert!(
+        neg_sim < 0.55,
+        "a noise crop must not clear the match threshold, got {neg_sim}"
     );
 }

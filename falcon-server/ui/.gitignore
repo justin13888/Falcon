@@ -1,0 +1,3 @@
+# Toolchain state only. dist/ is deliberately COMMITTED (docs/server/ops-ui.md):
+# the Rust build embeds it via include_dir! with no node toolchain required.
+node_modules/

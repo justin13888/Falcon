@@ -1,0 +1,44 @@
+# Task interface for the Falcon workspace (see CLAUDE.md and
+# docs/operations/deployment.md). rust-toolchain.toml pins the compiler;
+# mise pins the auxiliary cargo tooling the tasks depend on.
+
+[tools]
+"cargo:cargo-nextest" = "latest"
+"cargo:cargo-llvm-cov" = "latest"
+"cargo:cargo-hack" = "latest"
+
+[tasks.test]
+description = "Correctness: full workspace test suite, one process per test"
+run = "cargo nextest run --workspace"
+
+[tasks."format:check"]
+description = "Formatting"
+run = "cargo fmt --all --check"
+
+[tasks.format]
+description = "Apply formatting"
+run = "cargo fmt --all"
+
+[tasks.lint]
+# No `-D warnings`: the workspace deliberately keeps hygiene lints at `warn`
+# (root Cargo.toml [workspace.lints]); clippy's deny-by-default correctness
+# lints still fail on real bugs. Mirrors .github/workflows/ci.yml.
+description = "Clippy (deny-by-default correctness lints)"
+run = "cargo clippy --workspace --all-targets"
+
+[tasks.coverage]
+description = "LLVM coverage"
+run = "cargo llvm-cov nextest --workspace"
+
+[tasks."features:check"]
+description = "Every reachable feature combination"
+run = "cargo hack check --workspace --feature-powerset --no-dev-deps"
+
+[tasks."docs:check"]
+description = "rustdoc with warnings denied"
+run = "cargo doc --workspace --no-deps"
+env = { RUSTDOCFLAGS = "-D warnings" }
+
+[tasks.check]
+description = "Pre-handoff gate: format, lint, tests, docs"
+depends = ["format:check", "lint", "test", "docs:check"]

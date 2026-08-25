@@ -24,7 +24,7 @@ Eight crates, one binary:
 | `falcon-core` | IDs, clock, config, errors, event bus, observability, shutdown | — (nothing) |
 | `falcon-storage` | `Storage` trait, fs/S3/memory backends, redundancy, encryption | core |
 | `falcon-db` | SQLite pool, migrations, per-aggregate repositories | core |
-| `falcon-stream` | Camera ingest, recorder, muxing, HLS, retention, supervision | core, storage, db |
+| `falcon-stream` | Camera ingest, recorder, muxing, HLS, retention, supervision, ONVIF client | core, storage, db |
 | `falcon-cv` | Detection scheduler, keyframe decode backends, YOLO/ArcFace ONNX, face matching, audio classification | core, db |
 | `falcon-api` | GraphQL schema, OIDC auth, axum routes | core, storage, db, stream, cv |
 | `falcon-server` | Composition root: CLI, wiring, signals | all of the above |
@@ -185,7 +185,10 @@ observability init, and `GracefulShutdown`; `falcon-storage` exports
 domain row types, repository traits and their `Sqlx*` impls, and the
 `Repositories` bundle; `falcon-stream` exports the ingest/muxer/motion
 traits and impls, `Recorder`, `CameraSupervisor`, `RetentionSweeper`,
-`KeyframeBroadcaster`, HLS types; `falcon-cv` exports the five CV traits,
+`KeyframeBroadcaster`, HLS types, the ONVIF client
+(`OnvifClient`, `OnvifError`, `onvif::discovery`), and the compatibility
+probe (`probe_stream`/`probe_onvif` + observation types,
+[stream/probe.md](stream/probe.md)); `falcon-cv` exports the five CV traits,
 their ORT and stub impls, and `DetectionScheduler`; `falcon-api` exports
 `build_schema`-adjacent types, `api_router`, `ApiState`, the verifiers.
 Additions to a public surface belong to the doc that owns the module being
@@ -225,7 +228,11 @@ becomes `pub` in `lib.rs` without a doc owning it.
 - **D7 — ONVIF Profile S is the camera-integration boundary.** Cameras are
   integrated through open protocols only: RTSP URLs today, plus ONVIF
   Profile S (WS-Discovery, GetStreamUri/profiles, PTZ, pull-point events)
-  tracked as [#1](https://github.com/justin13888/Falcon/issues/1). Falcon
+  tracked as [#1](https://github.com/justin13888/Falcon/issues/1). The
+  client half of that boundary is implemented in
+  `falcon-stream/src/onvif/` ([stream/onvif.md](stream/onvif.md)) —
+  discovery, media, device information, and PTZ calls; pull-point events
+  and the consuming surfaces remain future slices. Falcon
   never speaks vendor cloud APIs and never manages camera firmware —
   brand-specific integrations are an unbounded, untestable support matrix,
   and firmware management is a security liability that belongs to vendor

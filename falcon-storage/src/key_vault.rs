@@ -16,13 +16,18 @@ pub struct SecretKey(pub Box<[u8; 32]>);
 
 impl SecretKey {
     /// Construct from raw bytes; rejects anything other than 32 bytes.
+    /// The caller keeps ownership of `bytes` and is responsible for zeroizing
+    /// its copy; the intermediate stack buffer used here is zeroized before
+    /// returning (docs/storage/encryption.md D6).
     pub fn from_slice(bytes: &[u8]) -> Result<Self, EncryptionError> {
         if bytes.len() != 32 {
             return Err(EncryptionError::InvalidKeyLength { got: bytes.len() });
         }
         let mut buf = [0u8; 32];
         buf.copy_from_slice(bytes);
-        Ok(Self(Box::new(buf)))
+        let key = Self(Box::new(buf));
+        buf.zeroize();
+        Ok(key)
     }
 
     /// Useful inside `seal` / `open` where we need a `&[u8; 32]`.
@@ -69,12 +74,19 @@ impl EnvKeyVault {
 #[async_trait]
 impl KeyVault for EnvKeyVault {
     async fn current_key(&self) -> Result<SecretKey, EncryptionError> {
-        let raw = std::env::var(&self.var)
+        let mut raw = std::env::var(&self.var)
             .map_err(|e| EncryptionError::KeyVault(format!("env var {}: {e}", self.var)))?;
-        let bytes = B64
+        let decoded = B64
             .decode(raw.trim())
-            .map_err(|e| EncryptionError::KeyVault(format!("base64 decode: {e}")))?;
-        SecretKey::from_slice(&bytes)
+            .map_err(|e| EncryptionError::KeyVault(format!("base64 decode: {e}")));
+        // Both intermediate copies of the key material — the base64 text and
+        // the decoded bytes — are zeroized whether or not construction
+        // succeeds (docs/storage/encryption.md D6).
+        raw.zeroize();
+        let mut bytes = decoded?;
+        let key = SecretKey::from_slice(&bytes);
+        bytes.zeroize();
+        key
     }
 }
 
@@ -95,10 +107,14 @@ impl FileKeyVault {
 #[async_trait]
 impl KeyVault for FileKeyVault {
     async fn current_key(&self) -> Result<SecretKey, EncryptionError> {
-        let bytes = tokio::fs::read(&self.path)
+        let mut bytes = tokio::fs::read(&self.path)
             .await
             .map_err(|e| EncryptionError::KeyVault(format!("read {}: {e}", self.path.display())))?;
-        SecretKey::from_slice(&bytes)
+        let key = SecretKey::from_slice(&bytes);
+        // Zeroize the file-content copy whether or not it was a valid key
+        // (docs/storage/encryption.md D6).
+        bytes.zeroize();
+        key
     }
 }
 

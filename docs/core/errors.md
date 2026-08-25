@@ -16,7 +16,7 @@ docs; this document fixes the shape they all share.
 
 `falcon-core/src/error.rs` defines exactly two enums, both `thiserror`:
 
-**`ConfigError`** (`falcon-core/src/error.rs:10-27`) — raised by
+**`ConfigError`** (`falcon-core/src/error.rs:9-21`) — raised by
 `FalconConfig::load`:
 
 | Variant | Message | Raised when |
@@ -25,7 +25,7 @@ docs; this document fixes the shape they all share.
 | `Parse(figment::Error)` | `failed to parse configuration: {0}` | figment extraction fails (bad TOML, unknown key, bad duration) |
 | `Validation(validator::ValidationErrors)` | `configuration validation failed: {0}` | a `validator` rule fails, including per-camera checks (`falcon-core/src/config.rs:79`) |
 
-**`ObservabilityError`** (`falcon-core/src/error.rs:31-44`) — raised by
+**`ObservabilityError`** (`falcon-core/src/error.rs:24-38`) — raised by
 `init` / `init_minimal`:
 
 | Variant | Message |

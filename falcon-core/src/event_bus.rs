@@ -9,9 +9,9 @@
 //! mockable abstraction rather than the concrete `tokio::sync::broadcast`
 //! type. In production we use [`BroadcastEventBus`].
 
+use std::collections::{BTreeSet, HashMap};
 use std::pin::Pin;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -29,6 +29,7 @@ use crate::ids::{CameraId, EventId, FaceEnrollmentId, FaceIdentityId, RecordingI
 pub enum EventPayload {
     DetectionEvent(DetectionEvent),
     FaceMatchEvent(FaceMatchEvent),
+    AudioEvent(AudioEvent),
     SegmentWritten(SegmentWrittenEvent),
     CameraStateChanged(CameraStateChangedEvent),
     SystemHealth(SystemHealthEvent),
@@ -93,6 +94,79 @@ pub struct FaceMatchEvent {
     pub identity_name: String,
     pub similarity: f32,
     pub bbox: [f32; 4],
+}
+
+/// A classified sound event ([cv/audio](../../docs/cv/audio.md)). Published
+/// **after** the `audio_events` row insert with `Event::with_identity`, the
+/// same durable-effects-first ordering `detection_event` follows.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AudioEvent {
+    pub camera_id: CameraId,
+    pub recording_id: Option<RecordingId>,
+    pub segment_id: Option<SegmentId>,
+    pub class: AudioClass,
+    pub confidence: f32,
+}
+
+/// Falcon's pinned sound-event taxonomy ([cv/audio](../../docs/cv/audio.md)
+/// "Class taxonomy"): four classes, stable as an API contract — they appear
+/// in `audio_events.label`, in GraphQL filters, and on the bus. The enum is
+/// canonical here (the bus payload carries it and `falcon-core` sits below
+/// every consumer); `falcon-cv` re-exports it as part of its audio surface,
+/// mirroring how `CameraState` is the one camera-lifecycle enum.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioClass {
+    /// Impulsive high-energy transient — bang, impact, gunshot-like.
+    SharpSound,
+    /// Alarm, siren, smoke detector, car alarm.
+    Alarm,
+    /// Breaking glass, shatter.
+    GlassBreak,
+    /// Human speech present (presence only — no transcription, no speaker
+    /// identification; cv/audio.md D6).
+    Speech,
+}
+
+impl AudioClass {
+    /// Every pinned class, in declaration order.
+    pub const ALL: [Self; 4] = [
+        Self::SharpSound,
+        Self::Alarm,
+        Self::GlassBreak,
+        Self::Speech,
+    ];
+
+    /// The snake_case name that persists (`audio_events.label`) and
+    /// publishes (serde form, MQTT payloads, metric labels).
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::SharpSound => "sharp_sound",
+            Self::Alarm => "alarm",
+            Self::GlassBreak => "glass_break",
+            Self::Speech => "speech",
+        }
+    }
+
+    /// Parse the pinned snake_case name; `None` for anything else (enum
+    /// validity lives in Rust, not `CHECK` constraints — db/schema.md D5).
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "sharp_sound" => Self::SharpSound,
+            "alarm" => Self::Alarm,
+            "glass_break" => Self::GlassBreak,
+            "speech" => Self::Speech,
+            _ => return None,
+        })
+    }
+}
+
+impl std::fmt::Display for AudioClass {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -210,28 +284,46 @@ impl EventBus for BroadcastEventBus {
     }
 }
 
-/// Edge-triggered health reporter for one named component.
+/// Edge-triggered, cause-aggregating health reporter for one named
+/// component.
 ///
-/// Long-running tasks that can degrade and recover (camera supervisors, the
-/// CV pipeline, storage eviction) hold one `HealthSignal` per component and
-/// call [`degrade`](Self::degrade) / [`recover`](Self::recover) freely: a
-/// `SystemHealth` event is published only on the state *transition*, never
-/// repeated, so a failure loop firing every iteration produces exactly one
-/// `Degraded` event and its eventual recovery exactly one `Up`.
+/// One `HealthSignal` instance represents ONE component's aggregate state;
+/// long-running tasks that can degrade and recover (camera supervisors, the
+/// CV pipeline, storage eviction) call [`degrade`](Self::degrade) /
+/// [`recover`](Self::recover) freely: a `SystemHealth` event is published
+/// only on the aggregate state *transition*, never repeated, so a failure
+/// loop firing every iteration produces exactly one `Degraded` event and
+/// its eventual recovery exactly one `Up`.
+///
+/// Internally the signal keeps a **set of active degradation causes**.
+/// [`degrade_cause`](Self::degrade_cause) adds a cause and publishes
+/// `Degraded` only when the set was empty; [`recover_cause`](Self::recover_cause)
+/// removes a cause and publishes `Up` only when the **last** cause clears.
+/// Independent writers that genuinely overlap on one component (the CV
+/// scheduler's decode-failure and codec-gate paths on `cv:camera:{id}`, the
+/// two deferred-write queues on `cv:persistence`) must share one instance
+/// (see [`HealthRegistry`]) **and** use distinct cause keys, so one writer's
+/// recovery can never mask another's standing degradation. The plain
+/// [`degrade`](Self::degrade) / [`recover`](Self::recover) pair is the
+/// single-writer convenience over one default cause.
 ///
 /// The pinned component-name convention lives in
 /// [core/event-bus](../../docs/core/event-bus.md).
 pub struct HealthSignal {
     component: String,
     bus: Arc<dyn EventBus>,
-    degraded: AtomicBool,
+    causes: Mutex<BTreeSet<String>>,
 }
+
+/// The cause key behind the single-writer [`HealthSignal::degrade`] /
+/// [`HealthSignal::recover`] convenience pair.
+const DEFAULT_CAUSE: &str = "default";
 
 impl std::fmt::Debug for HealthSignal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HealthSignal")
             .field("component", &self.component)
-            .field("degraded", &self.degraded.load(Ordering::Relaxed))
+            .field("causes", &*self.causes())
             .finish_non_exhaustive()
     }
 }
@@ -242,7 +334,7 @@ impl HealthSignal {
         Self {
             component: component.into(),
             bus,
-            degraded: AtomicBool::new(false),
+            causes: Mutex::new(BTreeSet::new()),
         }
     }
 
@@ -253,38 +345,129 @@ impl HealthSignal {
 
     #[must_use]
     pub fn is_degraded(&self) -> bool {
-        self.degraded.load(Ordering::Relaxed)
+        !self.causes().is_empty()
     }
 
-    /// Mark the component degraded. Publishes `SystemHealth { Degraded }`
-    /// only on the healthy→degraded edge.
+    fn causes(&self) -> std::sync::MutexGuard<'_, BTreeSet<String>> {
+        // The signal is a plain data holder: no code path can panic while
+        // holding the lock, so poisoning is unreachable; recover regardless.
+        self.causes.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn publish(&self, status: HealthStatus, detail: String) {
+        self.bus
+            .publish(Event::new(EventPayload::SystemHealth(SystemHealthEvent {
+                component: self.component.clone(),
+                status,
+                detail: Some(detail),
+            })));
+    }
+
+    /// Mark the component degraded (single-writer convenience over the
+    /// default cause). Publishes `SystemHealth { Degraded }` only on the
+    /// healthy→degraded edge.
     pub fn degrade(&self, detail: impl Into<String>) {
-        if !self.degraded.swap(true, Ordering::Relaxed) {
-            self.bus
-                .publish(Event::new(EventPayload::SystemHealth(SystemHealthEvent {
-                    component: self.component.clone(),
-                    status: HealthStatus::Degraded,
-                    detail: Some(detail.into()),
-                })));
+        self.degrade_cause(DEFAULT_CAUSE, detail);
+    }
+
+    /// Mark the component healthy again (single-writer convenience over the
+    /// default cause). Publishes `SystemHealth { Up }` only if the component
+    /// was previously degraded and no other cause is still active.
+    pub fn recover(&self, detail: impl Into<String>) {
+        self.recover_cause(DEFAULT_CAUSE, detail);
+    }
+
+    /// Add `cause` to the component's active degradations. Publishes
+    /// `SystemHealth { Degraded }` only on the aggregate healthy→degraded
+    /// edge (the set was empty); adding a second cause to an
+    /// already-degraded component publishes nothing.
+    pub fn degrade_cause(&self, cause: impl Into<String>, detail: impl Into<String>) {
+        let newly_degraded = {
+            let mut causes = self.causes();
+            let was_healthy = causes.is_empty();
+            causes.insert(cause.into());
+            was_healthy
+        };
+        if newly_degraded {
+            self.publish(HealthStatus::Degraded, detail.into());
         }
     }
 
-    /// Mark the component healthy again. Publishes `SystemHealth { Up }`
-    /// only if the component was previously degraded.
-    pub fn recover(&self, detail: impl Into<String>) {
-        if self.degraded.swap(false, Ordering::Relaxed) {
-            self.bus
-                .publish(Event::new(EventPayload::SystemHealth(SystemHealthEvent {
-                    component: self.component.clone(),
-                    status: HealthStatus::Up,
-                    detail: Some(detail.into()),
-                })));
+    /// Clear `cause` from the component's active degradations. Publishes
+    /// `SystemHealth { Up }` only when the **last** cause clears; clearing a
+    /// cause that was never set, or one of several active causes, publishes
+    /// nothing.
+    pub fn recover_cause(&self, cause: impl AsRef<str>, detail: impl Into<String>) {
+        let now_healthy = {
+            let mut causes = self.causes();
+            causes.remove(cause.as_ref()) && causes.is_empty()
+        };
+        if now_healthy {
+            self.publish(HealthStatus::Up, detail.into());
         }
     }
 }
 
+/// Deduplicating construction point for [`HealthSignal`]s: one shared
+/// instance per component name, process-wide within the registry's scope.
+///
+/// A `HealthSignal` is edge-triggered per **instance**, so two instances
+/// naming the same component desynchronize — one's recovery publishes `Up`
+/// while the other still holds a degradation, permanently masking it. Every
+/// writer of a shared component must therefore obtain the signal from one
+/// registry ([`component`](Self::component) returns the existing instance
+/// or creates it) and degrade under its own cause key
+/// ([`HealthSignal::degrade_cause`]). Entries live until
+/// [`forget`](Self::forget) — component state (the active cause set) must
+/// survive between lookups, so callers need not retain the `Arc`; dynamic
+/// per-entity components (a removed camera's `cv:camera:{id}`) are dropped
+/// by their owner's teardown path calling `forget`.
+pub struct HealthRegistry {
+    bus: Arc<dyn EventBus>,
+    signals: Mutex<HashMap<String, Arc<HealthSignal>>>,
+}
+
+impl std::fmt::Debug for HealthRegistry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HealthRegistry").finish_non_exhaustive()
+    }
+}
+
+impl HealthRegistry {
+    #[must_use]
+    pub fn new(bus: Arc<dyn EventBus>) -> Arc<Self> {
+        Arc::new(Self {
+            bus,
+            signals: Mutex::new(HashMap::new()),
+        })
+    }
+
+    /// The shared [`HealthSignal`] for `component` — the existing instance,
+    /// or a fresh healthy one created on first lookup.
+    #[must_use]
+    pub fn component(&self, component: impl Into<String>) -> Arc<HealthSignal> {
+        let component = component.into();
+        let mut signals = self.signals.lock().unwrap_or_else(|e| e.into_inner());
+        signals
+            .entry(component)
+            .or_insert_with_key(|name| Arc::new(HealthSignal::new(name.clone(), self.bus.clone())))
+            .clone()
+    }
+
+    /// Drop `component`'s entry. For dynamic per-entity components whose
+    /// entity was removed (a deregistered camera's `cv:camera:{id}`): the
+    /// owner recovers its causes first, then forgets, so a later re-add
+    /// starts from a fresh, healthy signal.
+    pub fn forget(&self, component: &str) {
+        self.signals
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(component);
+    }
+}
+
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use std::time::Duration;
 
@@ -404,11 +587,107 @@ mod tests {
         assert!(!signal.is_degraded());
     }
 
+    /// Cause aggregation: with two overlapping writers on one signal, the
+    /// component publishes one Degraded for the first cause, stays silently
+    /// degraded while either cause holds, and publishes Up only when the
+    /// LAST cause clears — one writer's recovery can never mask the other's
+    /// standing degradation.
+    #[tokio::test]
+    async fn health_signal_aggregates_causes() {
+        let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(16));
+        let mut sub = bus.subscribe();
+        let signal = HealthSignal::new("cv:camera:test", bus.clone());
+
+        signal.degrade_cause("decode", "decode failures"); // Degraded
+        signal.degrade_cause("codec", "unsupported codec"); // silent (already degraded)
+        signal.recover_cause("codec", "codec supported again"); // silent ("decode" holds)
+        assert!(signal.is_degraded());
+        signal.recover_cause("decode", "decode recovered"); // Up (last cause)
+        assert!(!signal.is_degraded());
+        signal.recover_cause("decode", "noop"); // silent (never re-publishes)
+        signal.degrade_cause("decode", "failing again"); // fresh edge: Degraded
+
+        let statuses: Vec<_> = drain(&mut sub)
+            .await
+            .into_iter()
+            .filter_map(|p| match p {
+                EventPayload::SystemHealth(h) => Some(h.status),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            statuses,
+            vec![
+                HealthStatus::Degraded,
+                HealthStatus::Up,
+                HealthStatus::Degraded,
+            ]
+        );
+    }
+
+    /// The registry hands every caller the SAME instance per component name
+    /// (the single-construction-point rule) — the cause set survives between
+    /// lookups even when no caller retains the `Arc` — and `forget` drops
+    /// the entry so a re-added component starts fresh.
+    #[tokio::test]
+    async fn health_registry_dedupes_per_component() {
+        let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(16));
+        let registry = HealthRegistry::new(bus.clone());
+
+        let a = registry.component("cv:camera:one");
+        let b = registry.component("cv:camera:one");
+        assert!(Arc::ptr_eq(&a, &b), "one shared instance per component");
+        let other = registry.component("cv:camera:two");
+        assert!(!Arc::ptr_eq(&a, &other));
+
+        // Degradation set through one handle is visible through the other,
+        // and survives all callers dropping their handles.
+        a.degrade_cause("decode", "failing");
+        assert!(b.is_degraded());
+        drop((a, b));
+        assert!(
+            registry.component("cv:camera:one").is_degraded(),
+            "component state must survive between lookups"
+        );
+
+        // Forgotten: the next lookup is a fresh, healthy signal.
+        registry.forget("cv:camera:one");
+        assert!(!registry.component("cv:camera:one").is_degraded());
+    }
+
     #[test]
     fn event_serde_round_trips() {
         let evt = detection();
         let s = serde_json::to_string(&evt).unwrap();
         let back: Event = serde_json::from_str(&s).unwrap();
         assert_eq!(evt, back);
+    }
+
+    /// S68: the `audio_event` serde form is external contract
+    /// (core/event-bus.md payload taxonomy) — internally tagged `type`,
+    /// snake_case variant name, snake_case `AudioClass`.
+    #[test]
+    fn audio_event_serde_form_is_pinned() {
+        let evt = Event::new(EventPayload::AudioEvent(AudioEvent {
+            camera_id: CameraId::new(),
+            recording_id: None,
+            segment_id: None,
+            class: AudioClass::GlassBreak,
+            confidence: 0.9,
+        }));
+        let v = serde_json::to_value(&evt).unwrap();
+        assert_eq!(v["payload"]["type"], "audio_event");
+        assert_eq!(v["payload"]["class"], "glass_break");
+        let back: Event = serde_json::from_value(v).unwrap();
+        assert_eq!(evt, back);
+    }
+
+    #[test]
+    fn audio_class_round_trips_and_is_complete() {
+        for class in AudioClass::ALL {
+            assert_eq!(AudioClass::parse(class.as_str()), Some(class));
+        }
+        assert_eq!(AudioClass::parse("nope"), None);
+        assert_eq!(AudioClass::ALL.len(), 4);
     }
 }

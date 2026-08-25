@@ -6,8 +6,10 @@ object/face detection on keyframes, and exposes everything — live HLS,
 recordings, detection events, face identities — through a GraphQL API in a
 single binary.
 
-Falcon is built for robustness, observability, and a clean GraphQL surface
-that is pleasant to script against and easy to wire into custom UIs. Every
+Falcon ships with a first-party web NVR frontend (embedded in the same
+binary at `/ui`) and is built for robustness, observability, and a clean
+GraphQL surface that is pleasant to script against and easy to wire into
+custom UIs. Every
 external integration (camera, muxer, storage backend, ONNX runtime, OIDC
 verifier) sits behind a Rust trait, so implementations swap with a one-line
 change in the composition root.
@@ -31,13 +33,21 @@ cargo run -p falcon-server --bin falcon --features dev-noauth -- serve
 ### Local stack (Falcon + RTSP + OIDC + Prometheus + OTel)
 
 ```bash
-cp deploy/falcon.example.toml ./falcon.toml   # edit cameras, storage, auth
+# compose mounts deploy/falcon.example.toml as the config —
+# edit it in place (cameras, storage, auth), or point the
+# volume in deploy/compose.yaml at your own file
 export FALCON_MASTER_KEY=$(cargo run -p falcon-server --bin falcon -- generate-key)
 docker compose -f deploy/compose.yaml up --build
 ```
 
 Then:
 
+- Proxied entry point (rate-limited nginx, the fronted path):
+  `http://localhost:8080` — port 3000 below is the direct dev bypass
+  (docs/operations/reverse-proxy.md)
+- Web UI (the embedded first-party frontend, OIDC PKCE login against the
+  bundled dex): `http://localhost:8080/ui` — direct at
+  `http://localhost:3000/ui`
 - Readiness: `curl localhost:3000/health/ready`
 - Metrics: `curl localhost:3000/metrics`
 - GraphQL Playground: open `http://localhost:3000/playground`
@@ -64,9 +74,12 @@ every document.
 
 ## Development
 
+mise is the task interface; `mise run check` is the pre-handoff gate
+(format, lint, tests, docs). The underlying commands:
+
 ```bash
 cargo check --workspace --all-targets
-cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy --workspace --all-targets   # hygiene lints stay at warn; correctness lints deny (workspace policy)
 cargo test --workspace
 ```
 

@@ -1,6 +1,6 @@
 # Server runtime: CLI, entrypoint, signals
 
-**Owns:** `falcon-server/src/main.rs`, `falcon-server/src/cli.rs`, `falcon-server/src/signal.rs`
+**Owns:** `falcon-server/src/main.rs`, `falcon-server/src/cli.rs`, `falcon-server/src/signal.rs`, `falcon-server/src/camera_test.rs`, `falcon-server/src/camera_test/*.rs`
 **Related:** [server/wiring](wiring.md), [configuration](../configuration.md), [core/observability](../core/observability.md), [core/shutdown](../core/shutdown.md), [operations/deployment](../operations/deployment.md)
 
 ## Purpose
@@ -21,24 +21,27 @@ derive. One global option:
 |---|---|---|
 | `--config <path>` / `-c` | `FALCON_CONFIG` | TOML config file; omitted ⇒ defaults + `FALCON_*` env overlay (`cli.rs:14-19`, [configuration](../configuration.md)) |
 
-Subcommands (`cli.rs:24-35`; clap renders variants kebab-case):
+Subcommands (`cli.rs:24-49`; clap renders variants kebab-case):
 
 | Subcommand | Behaviour | Tokio runtime | Logging |
 |---|---|---|---|
-| `serve` | load + validate config, init full observability, run [server/wiring](wiring.md) `run_server` until shutdown (`main.rs:29-36`) | **multi-thread** (`main.rs:32-34`) | `init(&cfg.observability)` — fmt + optional OTLP + Prometheus (`main.rs:31`) |
-| `migrate` | load config, connect pool, apply embedded migrations, exit (`main.rs:38-49`) | **current-thread** (`main.rs:41-43`) | `init_minimal(&cfg.observability.log_filter)` (`main.rs:40`) |
-| `config-validate` | load + validate config, print `config OK ({n} cameras, bind {bind})` (`main.rs:51-59`) | none | none |
-| `generate-key` | print a base64 (standard alphabet) random 32-byte master key to stdout (`main.rs:61-66`); pairs with the `env` key vault ([storage/encryption](../storage/encryption.md)) | none | none |
-| `camera-test` | probe one camera and print a structured JSON compatibility report to stdout (below) | **current-thread** | `init_minimal(&cfg.observability.log_filter)` |
-| `healthcheck` | HTTP GET the server's own `/health/live`; exit `0` when live, nonzero otherwise (below) | **current-thread** | none |
+| `serve` | load + validate config, init full observability, run [server/wiring](wiring.md) `run_server` until shutdown (`main.rs:32-48`) | **multi-thread** (`main.rs:40-42`) | `init(&cfg.observability)` — fmt + optional OTLP + Prometheus (`main.rs:43-46`) |
+| `migrate` | load config, connect pool, apply embedded migrations, exit (`main.rs:50-61`) | **current-thread** (`main.rs:53-55`) | `init_minimal(&cfg.observability.log_filter)` (`main.rs:52`) |
+| `config-validate` | load + validate config, print `config OK ({n} cameras, bind {bind})` (`main.rs:63-71`) | none | none |
+| `generate-key` | print a base64 (standard alphabet) random 32-byte master key to stdout (`main.rs:73-78`); pairs with the `env` key vault ([storage/encryption](../storage/encryption.md)) | none | none |
+| `camera-test` | probe one camera and print a structured JSON compatibility report to stdout (below) | **current-thread** | `init_minimal_stderr(&cfg.observability.log_filter)` — logs to **stderr** so the stdout report pipes cleanly (A3) |
+| `healthcheck` | HTTP GET the server's own `/health/live`; exit `0` when live, nonzero otherwise (below, `main.rs:87-123`) | **current-thread** (`main.rs:113-115`) | none |
 
 Process-wide setup: `color_eyre::install()` runs first for all commands
-(`main.rs:19`). Exit status is nonzero on any `eyre::Result` error.
+(`main.rs:21`). Exit status is nonzero on any `eyre::Result` error.
 
-For `serve`, observability initialization happens **before** the Tokio
-runtime is built (`main.rs:31` precedes `main.rs:32`): logging is live for
-everything wiring does, and panics during runtime construction are still
-reported. See A2 for the OTLP caveat this ordering creates.
+For `serve`, the Tokio runtime is built **first** and observability
+initializes inside its context (`Runtime::enter`, `main.rs:40-46`): the
+OTLP batch exporter spawns its worker onto the ambient runtime and `init`
+refuses to install it outside one
+([core/observability](../core/observability.md) A2). Logging is still live
+for everything wiring does; a panic during runtime construction is
+reported by `color_eyre`'s hook rather than the tracing subscriber.
 
 ### `camera-test`
 
@@ -53,19 +56,28 @@ falcon camera-test --url rtsp://user:pass@10.0.0.5:554/Streaming/Channels/101 \
                    [--onvif http://10.0.0.5/onvif/device_service] \
                    [--onvif-user admin --onvif-password-env FALCON_ONVIF_PASSWORD] \
                    [--no-onvif] [--redact/--no-redact] [--output report.json]
+falcon camera-test --verify report.json
 ```
 
 | Argument / flag | Default | Meaning |
 |---|---|---|
-| `--url <rtsp url>` | — | the stream to probe. Mutually exclusive with `--camera` |
-| `--camera <id>` | — | probe a camera already declared in the config file, reusing its url and transport |
-| `--transport <tcp\|udp>` | `tcp` | RTSP lower transport, matching `cameras.*.transport` ([configuration](../configuration.md)) |
+| `--url <rtsp url>` | — | the stream to probe. Inline `user:pass@` credentials are honored and stripped before the report is assembled (retina refuses userinfo URLs, and nothing site-identifying may reach the report). Mutually exclusive with `--camera`. A `synthetic://` URL selects the synthetic ingest ([server/wiring](wiring.md) matrix) — a hardware-free way to exercise the full report pipeline |
+| `--camera <label>` | — | probe a camera already declared in the config file (by its `[cameras.<label>]` label), reusing its url, transport, and `username`/`password_env` credentials (for both RTSP and ONVIF — the two are configured identically, [stream/onvif](../stream/onvif.md) D3) |
+| `--transport <tcp\|udp>` | `tcp` | RTSP lower transport for `--url` probes, matching `cameras.*.transport` ([configuration](../configuration.md)) |
 | `--timeout <seconds>` | `15` | overall deadline for the whole probe |
 | `--onvif <device service url>` | derived from the RTSP host (`http://{host}/onvif/device_service`) | ONVIF endpoint for `GetDeviceInformation` |
 | `--onvif-user <name>` | — | ONVIF credentials; the password is env-indirect via `--onvif-password-env` ([configuration](../configuration.md) D5), never a CLI argument (process listings are world-readable) |
 | `--no-onvif` | off | skip the ONVIF half; report RTSP findings only |
-| `--redact` / `--no-redact` | `--redact` | strip credentials, host, and serial from the report before printing. On by default: the report's purpose is public submission |
+| `--redact` / `--no-redact` | `--redact` | strip the ONVIF host from the report before printing (`onvif.device_service` becomes `scheme://<redacted>{path}`). On by default: the report's purpose is public submission. **Serials are hashed unconditionally** — `--no-redact` never reveals them ([camera compatibility](../operations/camera-compatibility.md) D2) |
 | `--output <path>` | stdout | write the report to a file instead |
+| `--verify <path>` | — | validate an existing report instead of probing: schema exactness (unknown or missing fields are rejected — anti-fraud rule 1), the cross-field consistency rules (rule 4), and the redaction/privacy invariants. Exit `0` when clean, `1` with the violations on stderr. This is the automated half of the reviewer checklist ([camera compatibility](../operations/camera-compatibility.md)) |
+
+`--config` is only *required* for `--camera`: a `--url` probe builds no
+server stack, so when no config file is named and the defaults + `FALCON_*`
+overlay do not validate as a full server config, the probe proceeds on
+built-in `[ingest]` defaults (with a stderr notice) rather than demanding
+`auth`/storage settings it will never use. An explicitly passed `--config`
+must always load and validate.
 
 What it probes:
 
@@ -89,14 +101,25 @@ Exit codes:
 
 | Code | Meaning |
 |---|---|
-| `0` | probe succeeded; a report was emitted |
-| `1` | usage or configuration error (bad arguments, unreadable config, unresolvable `--camera`) — no report |
+| `0` | probe succeeded; a report was emitted (or `--verify` passed) |
+| `1` | usage or configuration error (bad arguments, unreadable config, unresolvable `--camera`, a `--verify` failure) — no report |
 | `2` | RTSP probe failed (connect refused, DESCRIBE rejected, auth failure, timeout) — no report |
 | `3` | RTSP succeeded but ONVIF failed or was skipped — **a partial report is still emitted on stdout**, because an RTSP-only report is useful and many working cameras have no reachable ONVIF service |
 
 Exit code `3` with output is deliberate: the operator gets the data,
 the wrapper script sees the degradation, and neither has to parse the
-report to learn which happened.
+report to learn which happened. One caveat shared with every subcommand:
+flags malformed enough to be rejected by the argument parser itself exit
+with clap's own convention (`2`) before any probe runs — a wrapper that
+must distinguish can rely on the absence of stdout output plus the usage
+message on stderr.
+
+Internally the subcommand is a thin driver
+(`falcon-server/src/camera_test.rs`) over the probe library
+([stream/probe](../stream/probe.md)); the report document, the serial-hash
+construction, and the `--verify` rules live in
+`camera_test/report.rs` / `camera_test/verify.rs` and are specified by
+[camera compatibility](../operations/camera-compatibility.md).
 
 Like `migrate`, `camera-test` runs on the **current-thread** runtime (D2).
 It is a single sequential probe of a single camera — one RTSP session, then
@@ -114,8 +137,8 @@ The runtime image is distroless — no shell, no curl
 probes itself instead: `healthcheck` issues one HTTP GET, prints nothing
 on success, and exits `0` if the response status is `200`, nonzero
 otherwise. It is written for exec-form invocation
-(`HEALTHCHECK CMD ["/falcon", "healthcheck"]`) with no interpreter in the
-path.
+(`HEALTHCHECK CMD ["/usr/local/bin/falcon", "healthcheck"]`) with no
+interpreter in the path.
 
 ```
 falcon [-c /etc/falcon/config.toml] healthcheck [--url http://127.0.0.1:3000/health/live]
@@ -193,7 +216,7 @@ specially — the orchestrator's kill timeout is the backstop.
 | Feature | Forwards to | Effect |
 |---|---|---|
 | `dev-noauth` | `falcon-api/dev-noauth` | permits starting with `auth.enabled = false` ([api/auth](../api/auth.md)); without it wiring refuses (`falcon-server/src/wiring.rs:245-251`) |
-| `cuda` | `falcon-cv/cuda` | enables `ort/cuda` GPU execution ([cv/detection](../cv/detection.md)) |
+| `cuda` | `falcon-cv/cuda` | enables `ort/cuda` GPU execution ([cv/detection](../cv/detection.md)) and, via falcon-cv's internal `nvdec` feature, the NVDEC decode probe/backend ([cv/pipeline](../cv/pipeline.md) D8). Runtime-dlopen only — building with it needs no CUDA SDK; the CUDA image variant turns it on ([operations/deployment](../operations/deployment.md)) |
 
 Default features: none.
 
@@ -222,13 +245,14 @@ Default features: none.
 - **A1** — The process runs under an orchestrator (or interactive shell)
   that delivers SIGTERM/SIGINT for shutdown and restarts on exit
   ([architecture](../architecture.md) D5).
-- **A2** — `init(&cfg.observability)` is callable outside a Tokio runtime.
-  This holds trivially for the default (fmt + Prometheus) path; the OTLP
-  branch (`install_batch(TokioRuntime)`,
-  `falcon-core/src/observability.rs:162-171`) is only exercised when
-  `observability.otlp_endpoint` is set and expects a runtime context —
-  the ordering constraint belongs to
-  [core/observability](../core/observability.md).
+- **A2** — `init(&cfg.observability)` is callable outside a Tokio runtime
+  only on the default (fmt + Prometheus) path. The OTLP branch — exercised
+  when `observability.otlp_endpoint` is set — **requires** runtime context
+  and fails with a typed error without one
+  (`falcon-core/src/observability.rs:151-157`); `serve` satisfies it by
+  building the runtime first and calling `init` under `Runtime::enter`
+  (`main.rs:40-46`). The constraint is owned by
+  [core/observability](../core/observability.md) A2.
 - **A3** — stdout is reserved for machine-readable subcommand output
   (`config-validate` summary, `generate-key` key material, the
   `camera-test` JSON report); logs go to the tracing subscriber, so a
@@ -240,21 +264,4 @@ Default features: none.
 
 ## Current deviations
 
-- **V2 — `camera-test` does not exist.** The CLI has four subcommands
-  (`serve`, `migrate`, `config-validate`, `generate-key`); there is no
-  probe, no report emission, and no `--onvif*` surface. The RTSP half is
-  implementable today against the existing retina ingest, but the ONVIF
-  half depends on **ONVIF Profile S support, which is not implemented**
-  ([architecture](../architecture.md) D7) — so the subcommand either lands
-  RTSP-only (always exiting `3`) or waits for the ONVIF client. The report
-  format it must emit is likewise pending
-  ([camera compatibility](../operations/camera-compatibility.md)).
-- **V3 — `healthcheck` does not exist.** `cli.rs` defines no
-  `healthcheck` variant, so there is no self-probe, no `server.bind`
-  derivation, no `--url`/`--timeout` surface, and no HTTP client in the
-  binary outside `serve`. The distroless runtime has no shell and no curl,
-  so the container `HEALTHCHECK` and compose healthcheck designed in
-  [operations/deployment](../operations/deployment.md) V5 cannot be
-  expressed until this lands — V3 blocks that V2. Nothing else depends on
-  it; the subcommand is implementable today against the existing
-  `/health/live` route ([api/http](../api/http.md)).
+None.

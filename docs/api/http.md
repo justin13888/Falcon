@@ -53,7 +53,7 @@ the ops port. Both listeners render through the same
 | `GET /playground` | main | `playground` | none | HTML; route exists only when `enable_playground`; points at `/graphql` for both queries and subscriptions |
 | `GET /metrics` | ops when `metrics_bind` set, else main | `metrics_handler` / `render_metrics` | none | `Content-Type: text/plain; version=0.0.4`; route exists only where a metrics handle is passed — never on both binds |
 | `GET /streams/…` | main | merged HLS router | none | owned by [stream/hls](../stream/hls.md); merged in `falcon-server/src/wiring.rs` |
-| `GET /ui`, `GET /ui/*` | main | merged ops-UI router | none (page content; its GraphQL calls authenticate normally) | owned by [../server/ops-ui.md](../server/ops-ui.md); merged only when `server.enable_ui` |
+| `GET /ui`, `GET /ui/*` | main | merged ops-UI router | none (page content; its GraphQL calls authenticate normally) | owned by [../server/ops-ui.md](../server/ops-ui.md); merged only when `server.enable_ui`. Unmatched `/ui/*` paths return the app shell (SPA fallback) — including `/ui/auth/callback`, which is a static route: **no handler here parses an authorization code** |
 
 Ungated routes return 404, not 403, when disabled (D3) — including
 `/metrics` on the main bind when the split ops bind is configured.
@@ -195,11 +195,13 @@ non-browser clients are unaffected.
 
 As an HTTP response the body is JSON
 `{"error": "<Display>", "code": <numeric status>}`
-(`error.rs:54-63`). Inside GraphQL execution, `ApiError` converts through
-`async_graphql`'s blanket `From<E: std::error::Error>` (`error.rs:65-66`)
-into a field error; auth guards attach string `code` extensions instead
-(`UNAUTHENTICATED` / `FORBIDDEN` / `NOT_FOUND`,
-[api/graphql](graphql.md)).
+(`error.rs:54-63`). Inside GraphQL execution, classifiable outcomes are
+built by the coded-error helpers instead (`UNAUTHENTICATED` /
+`FORBIDDEN` / `NOT_FOUND` / `BAD_REQUEST` / `CONFLICT` string `code`
+extensions with pinned messages, and repository errors mapped opaquely
+for internal-class failures — [api/graphql](graphql.md) error contract);
+only 500-class leftovers like `ApiError::Internal` still convert through
+`async_graphql`'s blanket `From<E: std::error::Error>` (`error.rs:65-66`).
 
 ## Decisions
 
@@ -296,14 +298,4 @@ into a field error; auth guards attach string `code` extensions instead
 
 ## Current deviations
 
-- **V3 — No rate-limit guidance is enforced anywhere in-tree.** D6 is a
-  boundary the code satisfies trivially (Falcon limits nothing), but the
-  deployment side of it — the shipped compose stack and the documented
-  proxy configurations — must actually carry the limits for the boundary to
-  mean anything. Discharged by the
-  [operations/reverse-proxy](../operations/reverse-proxy.md) worked
-  examples.
-- **V4 — No client IP resolution.** `client_ip`, the `ClientIp` request
-  extension, and `server.trusted_proxies` do not exist; Falcon reads no
-  `X-Forwarded-*` header at all today, so nothing downstream (auth-failure
-  logs, audit entries) can record a client address.
+None.

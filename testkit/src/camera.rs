@@ -67,6 +67,7 @@ pub fn stream_parameters() -> StreamParameters {
         width: Some(1280),
         height: Some(720),
         framerate: Some(30.0),
+        audio: None,
     }
 }
 

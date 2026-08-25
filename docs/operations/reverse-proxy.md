@@ -1,6 +1,6 @@
 # Reverse proxy
 
-**Owns:** operator guidance for fronting Falcon with a reverse proxy (no source files)
+**Owns:** `deploy/nginx/*` (the shipped canonical nginx configuration) + operator guidance for fronting Falcon with a reverse proxy
 **Related:** [../api/http.md](../api/http.md) (TLS assumption A1, unauthenticated surfaces A2, CORS), [../configuration.md](../configuration.md) (`server.public_origin`, `server.cors_allow_origins`, `observability.metrics_bind`), [../stream/hls.md](../stream/hls.md) (playlist/segment cache semantics), [deployment.md](deployment.md)
 
 ## Purpose
@@ -54,12 +54,44 @@ network policy for the unauthenticated surfaces.
 
 ### nginx
 
-`/etc/nginx/conf.d/falcon.conf`, Falcon on `127.0.0.1:3000`. Zones are
-declared at `http` level (in `nginx.conf` or a snippet included from it);
-the `server` block consumes them.
+One file for `/etc/nginx/conf.d/falcon.conf` — conf.d files are included
+at `http` level, so the zones, the upstream, and the `server` block that
+consumes them all live in it. **The listing below is the normative copy;
+`deploy/nginx/falcon.conf` ships it byte-identically** and the compose
+stack's `proxy` service loads it (mounted over `/etc/nginx/conf.d/`,
+published as `http://localhost:8080` —
+[deployment.md](deployment.md)), so the configuration is exercised, not
+just documented. A change to one is a change to both, doc first
+([../README.md](../README.md)). Copying it to a same-host install takes
+two substitutions, both marked in comments: the upstream `server` line
+(`127.0.0.1:3000` instead of the compose service name) and the production
+TLS listener.
 
 ```nginx
+# Falcon reverse proxy — the shipped copy of the canonical nginx
+# configuration in docs/operations/reverse-proxy.md (the doc's listing is
+# normative and the two are kept identical; docs/README.md: the document
+# wins). The compose stack's `proxy` service mounts this directory over
+# /etc/nginx/conf.d/ and publishes the listener as http://localhost:8080.
+#
+# Written to be copied: for a same-host install change the one `server`
+# line in the upstream block to 127.0.0.1:3000, and terminate TLS by
+# swapping the listener as commented in the server block.
+
 # --- http {} level -----------------------------------------------------
+# conf.d files are included at http level, so zones and the upstream are
+# valid here.
+
+# Falcon's plain-HTTP bind (api/http.md A1). The compose stack resolves
+# the service name; a same-host install uses 127.0.0.1:3000. Upstream
+# keepalive absorbs HTTP/1.1's connection-per-request cost on the segment
+# path (reverse-proxy.md D3); it needs `proxy_http_version 1.1` and a
+# cleared `Connection` header in every location that proxies.
+upstream falcon_backend {
+    server falcon:3000;
+    keepalive 32;
+}
+
 # Two independent request-rate buckets. They are separate on purpose: API
 # calls are human-paced, segment fetches are machine-paced (see below).
 limit_req_zone  $binary_remote_addr zone=falcon_api:10m  rate=10r/s;
@@ -75,17 +107,22 @@ limit_req_log_level warn;
 
 # --- server {} ---------------------------------------------------------
 server {
-    listen 443 ssl;
-    http2 on;
-    server_name falcon.example.com;
-
-    ssl_certificate     /etc/nginx/tls/falcon.crt;
-    ssl_certificate_key /etc/nginx/tls/falcon.key;
+    # The compose stack terminates plain HTTP — it is a dev stack
+    # (deployment.md D2) and ships no certificate material. Production
+    # terminates TLS here instead (api/http.md A1):
+    #     listen 443 ssl;
+    #     http2 on;
+    #     ssl_certificate     /etc/nginx/tls/falcon.crt;
+    #     ssl_certificate_key /etc/nginx/tls/falcon.key;
+    listen 80;
+    # Sole (therefore default) vhost: serves any Host. Set your hostname
+    # here when this server block is not the only one.
+    server_name _;
 
     # 64 concurrent connections per client IP across the whole vhost.
     limit_conn falcon_conn 64;
 
-    # GraphQL POST bodies are documents, not uploads (../api/http.md A3).
+    # GraphQL POST bodies are documents, not uploads (api/http.md A3).
     client_max_body_size 1m;
 
     # GraphQL: POST queries/mutations and WebSocket subscriptions share the
@@ -97,7 +134,7 @@ server {
         # must not be queued behind the bucket.
         limit_req zone=falcon_api burst=20 nodelay;
 
-        proxy_pass http://127.0.0.1:3000;
+        proxy_pass http://falcon_backend;
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
@@ -113,7 +150,9 @@ server {
     location ~ ^/streams/.+\.m3u8$ {
         limit_req zone=falcon_hls burst=100 nodelay;
 
-        proxy_pass http://127.0.0.1:3000;
+        proxy_pass http://falcon_backend;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
@@ -122,11 +161,14 @@ server {
 
     # Segment fetches: high rate by nature — one request per segment per
     # player, multiplied by every tile in a wall view, and a seek issues a
-    # burst of them. A generous bucket with a large burst.
+    # burst of them. A generous bucket with a large burst. Segments carry
+    # `max-age` and may be cached; nothing here overrides that.
     location ~ ^/streams/.+\.(m4s|mp4)$ {
         limit_req zone=falcon_hls burst=200 nodelay;
 
-        proxy_pass http://127.0.0.1:3000;
+        proxy_pass http://falcon_backend;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
@@ -135,15 +177,20 @@ server {
     # Health probes: never rate-limited. A limiter that 429s the liveness
     # probe manufactures the outage it was installed to prevent.
     location /health/ {
-        proxy_pass http://127.0.0.1:3000;
+        proxy_pass http://falcon_backend;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
         proxy_set_header Host $host;
     }
 
-    # Everything else (playground when enabled, ops UI).
+    # Everything else (playground when enabled, ops UI). No proxy-added
+    # CORS headers anywhere: Falcon owns CORS via server.cors_allow_origins.
     location / {
         limit_req zone=falcon_api burst=20 nodelay;
 
-        proxy_pass http://127.0.0.1:3000;
+        proxy_pass http://falcon_backend;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
@@ -276,9 +323,12 @@ side of that contract:
    trusted_proxies = ["127.0.0.1/32", "::1/128"]
    ```
 
-   Proxy on a container network: use that network's subnet, e.g.
-   `["172.18.0.0/16"]`. A CIDR that fails to parse is a **startup**
-   error, not a silently dropped rule.
+   Proxy on a container network: use that network's subnet — the shipped
+   compose stack pins its network to `172.28.0.0/16` and sets
+   `FALCON_SERVER__TRUSTED_PROXIES: '["172.28.0.0/16"]'` to match
+   (`deploy/compose.yaml`; figment parses the bracketed env value as a
+   list). A CIDR that fails to parse is a **startup** error, not a
+   silently dropped rule.
 3. **Until step 2 is done, client IPs do not appear anywhere.**
    Auth-failure logs ([../api/auth.md](../api/auth.md)) and admin-mutation
    audit entries ([../api/graphql.md](../api/graphql.md)) will record the
@@ -364,15 +414,4 @@ case of a misconfigured allowlist is wrong log fields — not wrong access.
 
 ## Current deviations
 
-- **V1 — The shipped compose stack has no proxy and therefore no rate
-  limiting.** `deploy/compose.yaml` publishes Falcon's port 3000 directly
-  ([deployment.md](deployment.md) D2 — it is a dev stack). The worked
-  configurations here are documentation an operator applies; nothing
-  in-tree exercises or tests them, so the "boundary satisfied by the
-  proxy" claim of [../api/http.md](../api/http.md) D6 is verified by
-  review only.
-- **V2 — `server.trusted_proxies` does not exist yet.** The config key,
-  its CIDR parsing, and the startup validation described above are
-  designed in [../api/http.md](../api/http.md) V4 and unimplemented, so
-  step 2 of the forwarded-headers procedure cannot be performed today and
-  no client IP reaches any log regardless of proxy configuration.
+None.

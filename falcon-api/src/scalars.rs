@@ -8,9 +8,9 @@
 use async_graphql::ID;
 use falcon_core::{CameraId, EventId, FaceEnrollmentId, FaceIdentityId, RecordingId, SegmentId};
 
-use crate::error::ApiError;
+use crate::error::bad_request;
 
-pub trait IntoId {
+pub(crate) trait IntoId {
     fn into_id(self) -> ID;
 }
 
@@ -33,20 +33,17 @@ impl_into_id!(FaceEnrollmentId);
 
 macro_rules! impl_parse {
     ($name:ident, $t:ty, $label:literal) => {
-        pub fn $name(id: &ID) -> Result<$t, ApiError> {
+        /// Parse the opaque `ID`; malformed input is a `BAD_REQUEST`-coded
+        /// field error with the pinned `invalid <Type>: …` message
+        /// (api/graphql.md scalars).
+        pub(crate) fn $name(id: &ID) -> Result<$t, async_graphql::Error> {
             id.0.parse::<$t>()
-                .map_err(|e| ApiError::BadRequest(format!(concat!("invalid ", $label, ": {}"), e)))
+                .map_err(|e| bad_request(format!(concat!("invalid ", $label, ": {}"), e)))
         }
     };
 }
 
 impl_parse!(parse_camera_id, CameraId, "CameraId");
 impl_parse!(parse_recording_id, RecordingId, "RecordingId");
-impl_parse!(parse_segment_id, SegmentId, "SegmentId");
 impl_parse!(parse_event_id, EventId, "EventId");
 impl_parse!(parse_face_identity_id, FaceIdentityId, "FaceIdentityId");
-impl_parse!(
-    parse_face_enrollment_id,
-    FaceEnrollmentId,
-    "FaceEnrollmentId"
-);

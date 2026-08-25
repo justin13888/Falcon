@@ -15,18 +15,18 @@ composition root as one value.
 
 ### `Pool`
 
-`Pool::connect(&DatabaseConfig)` (`pool.rs:27-49`) opens a
+`Pool::connect(&DatabaseConfig)` (`pool.rs:27-73`) opens a
 `sqlx::SqlitePool` with, pinned:
 
 | Setting | Value |
 |---|---|
 | `journal_mode` | `WAL` (`pool.rs:30`) |
-| `synchronous` | `NORMAL` (`pool.rs:31`) |
-| `foreign_keys` | `ON` (`pool.rs:32`) — the cascade map in [schema.md](schema.md) depends on this |
-| `busy_timeout` | 5 s (`pool.rs:33`) |
-| statement logging | demoted to `Debug` (`pool.rs:34-36`) |
-| `max_connections` | `DatabaseConfig::max_connections`, default **16** (`falcon-core/src/config.rs:283`) |
-| `acquire_timeout` | 10 s (`pool.rs:40`) |
+| `synchronous` | `FULL` (`pool.rs:40`) — the WAL is fsynced at every commit, so committed rows survive power loss, not just process crash (D1) |
+| `foreign_keys` | `ON` (`pool.rs:41`) — the cascade map in [schema.md](schema.md) depends on this |
+| `busy_timeout` | 5 s (`pool.rs:42`) |
+| statement logging | demoted to `Debug` (`pool.rs:45`) |
+| `max_connections` | `DatabaseConfig::max_connections`, default **16** (`falcon-core/src/config.rs:465`) |
+| `acquire_timeout` | 10 s (`pool.rs:49`) |
 
 `Pool::connect` finishes with an **unconditional boot-time integrity
 check**: `PRAGMA quick_check(1)` must return the single row `ok`, else
@@ -37,12 +37,12 @@ stays small (segment bytes live in object storage; writes arrive at
 check costs milliseconds, and an escape hatch would be an unnecessary knob.
 
 `Pool::migrate` runs migrations **embedded at compile time** via
-`sqlx::migrate!("./migrations")` (`pool.rs:53-60`) — the binary carries its
+`sqlx::migrate!("./migrations")` (`pool.rs:69-76`) — the binary carries its
 schema; no migration files ship alongside it.
 `Pool::connect_in_memory_for_tests` builds a migrated `sqlite::memory:`
-pool with `max_connections: 1` (`pool.rs:70-79`). The raw sqlx pool is
-`pub(crate)` only (`pool.rs:64-66`); connect-time tracing sanitizes the URL
-by stripping query params (`pool.rs:82-86`).
+pool with `max_connections: 1` (`pool.rs:100-109`). The raw sqlx pool is
+`pub(crate)` only (`pool.rs:78-82`); connect-time tracing sanitizes the URL
+by stripping query params (`pool.rs:112-116`).
 
 ### `DbError` taxonomy
 
@@ -99,6 +99,8 @@ error is a database error with `is_unique_violation()` it becomes
 | `get` | `Option<Camera>`. |
 | `list` | `ORDER BY name ASC` (`camera.rs:115`). |
 | `set_state` | Updates `state`/`state_detail` + server-side `updated_at`; 0 rows → `NotFound` (`camera.rs:122-146`). |
+| `get_zones` | The `zones_json` motion-zone override ([schema.md](schema.md) migration 0006): missing camera → `NotFound`; NULL → `Ok(None)` (config-managed); unparsable JSON → `InvalidRow`. |
+| `set_zones` | Writes (`Some`) or clears (`None`) the override + server-side `updated_at`; 0 rows → `NotFound`. Validation is the caller's contract (the zone mutations, [../api/graphql.md](../api/graphql.md)). |
 
 **`RecordingRepo`** (`repositories/recording.rs:16-36`)
 
@@ -119,9 +121,10 @@ error is a database error with `is_unique_violation()` it becomes
 | `delete`, `delete_by_storage_key` | Idempotent. |
 | `get` | `Option<Segment>`. |
 | `get_by_storage_key` | `Option<Segment>` by the unique `storage_key` — the orphan sweep's reference check ([stream/retention](../stream/retention.md)). |
+| `get_by_recording_and_sequence` | `Option<Segment>` by the unique `(recording_id, sequence)` pair — the HLS segment handler's fetch fallback, resolving `?rec=`-addressed URIs at any playback depth ([stream/hls](../stream/hls.md) D8). |
 | `list_oldest_ended` | `JOIN recordings … WHERE r.status != 'active' ORDER BY s.started_at ASC LIMIT ?` — the disk-pressure eviction's feed; active recordings excluded structurally ([stream/retention](../stream/retention.md)). |
 | `list_for_recording` | `ORDER BY sequence ASC` (`segment.rs:125`). |
-| `list_for_camera_in_window` | `started_at ∈ [from, to)`, `ORDER BY started_at ASC LIMIT ?` (`segment.rs:140-149`). |
+| `list_for_camera_in_window` | `started_at ∈ [from, to)` (half-open), `ORDER BY started_at ASC LIMIT ? OFFSET ?` — the `playbackTimeline` page feed and the VOD playlist generator's query ([api/graphql](../api/graphql.md), [stream/hls](../stream/hls.md)). |
 | `list_expired` | `started_at < cutoff`, oldest first, `LIMIT ?` — the retention sweeper's feed (`segment.rs:156-171`). |
 | `list_expired_for_camera` | `WHERE camera_id = ? AND started_at < ?`, oldest first, `LIMIT ?` — the per-camera retention feed (`segment.rs:232-250`, [stream/retention](../stream/retention.md)). |
 | `list_recent_for_camera` | `ORDER BY started_at DESC LIMIT ?` — the live HLS window (`segment.rs:174-189`). |
@@ -170,12 +173,29 @@ the same struct from mocks.
 
 ## Decisions
 
-- **D1 — WAL + `synchronous=NORMAL` + 5 s busy timeout.** WAL lets the
-  GraphQL readers proceed under the recorder's steady insert load;
-  `NORMAL` in WAL risks only the last checkpoint on OS crash, which
-  crash-safe components tolerate ([architecture.md](../architecture.md) A3).
-  Rejected: `FULL` (fsync per commit for metadata that can be
-  reconstructed from storage listing is a poor trade).
+- **D1 — WAL + `synchronous=FULL` + 5 s busy timeout.** WAL lets the
+  GraphQL readers proceed under the recorder's steady insert load; `FULL`
+  fsyncs the WAL at every commit, so a transaction the application was
+  told committed survives power loss, not just process crash. This
+  **reverses the original `NORMAL` choice**, whose justification —
+  "metadata that can be reconstructed from storage listing" — was false:
+  nothing reconstructs rows from objects, so a `segments` row lost from
+  the WAL tail leaves fsynced bytes permanently invisible to the API
+  (bytes-without-row), which the orphan sweeper would eventually
+  *delete* ([../stream/retention.md](../stream/retention.md)). The price
+  is one fsync per commit at ~0.5 rows/s per camera (~6/s at 50
+  cameras) — trivial on the SSD the metadata plane belongs on
+  ([../operations/backup-restore.md](../operations/backup-restore.md)
+  A3). Rejected: keeping `NORMAL` and measuring the real loss window
+  under VM-level fault injection (even a measured window still loses
+  committed rows; see backup-restore.md A3); `FULL` only on the
+  segment-row write path with `NORMAL` elsewhere — all seven
+  repositories share this one pool (A1, D3), so a per-path split would
+  need either per-statement pragma flips on pooled connections (racy:
+  the pragma is connection state, not statement state) or a second
+  segments-only pool (a second writer and a second knob for zero gain at
+  this write rate, since segment-row inserts dominate the write load
+  anyway).
 - **D2 — Compile-time embedded migrations.** The single binary is the
   deployment unit; a version mismatch between binary and migration files is
   impossible.

@@ -24,6 +24,9 @@ async fn make_state() -> (ApiState, Arc<dyn EventBus>) {
         hls_registry: HlsRegistry::new(),
         public_origin: Url::parse("http://localhost:3000").unwrap(),
         matcher,
+        camera_lifecycle: Arc::new(falcon_api::NoopCameraLifecycle),
+        ptz: Arc::new(falcon_api::NoPtzBackend),
+        config_zones: Arc::new(std::collections::HashMap::new()),
     };
     let schema = build_schema()
         .data(gctx)
@@ -153,4 +156,60 @@ async fn unknown_camera_returns_null() {
     assert!(resp.errors.is_empty(), "errors: {:?}", resp.errors);
     let data = resp.data.into_json().unwrap();
     assert!(data["camera"].is_null());
+}
+
+#[tokio::test]
+async fn admin_mutation_audit_entry_carries_the_client_ip() {
+    // The HTTP layer's resolved ClientIp rides into the GraphQL request data;
+    // record_audit writes it into details_json as "client_ip"
+    // (docs/api/graphql.md). Without one (the second mutation) the field is
+    // omitted, not blanked.
+    let infra = TestInfra::new().await.unwrap();
+    let matcher = Arc::new(falcon_cv::CosineFaceMatcher::new(
+        infra.repos.faces.clone(),
+        0.9,
+    ));
+    let gctx = GraphQLContext {
+        repositories: infra.repos.clone(),
+        event_bus: infra.bus.clone(),
+        hls_registry: HlsRegistry::new(),
+        public_origin: Url::parse("http://localhost:3000").unwrap(),
+        matcher,
+        camera_lifecycle: Arc::new(falcon_api::NoopCameraLifecycle),
+        ptz: Arc::new(falcon_api::NoPtzBackend),
+        config_zones: Arc::new(std::collections::HashMap::new()),
+    };
+    let schema = build_schema()
+        .data(gctx)
+        .data(falcon_api::User::dev_admin())
+        .finish();
+    let mutation = r#"
+        mutation Add($input: AddCameraInput!) {
+            addCamera(input: $input) { id }
+        }
+    "#;
+    let vars = Variables::from_json(json!({
+        "input": { "name": "Audited", "url": "rtsp://cam-9.lan/main" }
+    }));
+    let request = Request::new(mutation)
+        .variables(vars.clone())
+        .data(falcon_api::ClientIp("198.51.100.4".parse().unwrap()));
+    let resp = schema.execute(request).await;
+    assert!(resp.errors.is_empty(), "errors: {:?}", resp.errors);
+
+    let resp = schema.execute(Request::new(mutation).variables(vars)).await;
+    assert!(resp.errors.is_empty(), "errors: {:?}", resp.errors);
+
+    let entries = infra.repos.audit.list(None, None, 10, 0).await.unwrap();
+    assert_eq!(entries.len(), 2);
+    let with_ip = entries.iter().find(|e| e.details.is_some()).unwrap();
+    assert_eq!(with_ip.action, "camera.create");
+    assert_eq!(
+        with_ip.details.as_ref().unwrap()["client_ip"],
+        "198.51.100.4"
+    );
+    assert!(
+        entries.iter().any(|e| e.details.is_none()),
+        "a mutation without a resolved client IP omits details entirely"
+    );
 }

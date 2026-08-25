@@ -30,7 +30,7 @@ use crate::frame::{StreamParameters, VideoCodec};
 
 /// A lagged subscriber recovers its health component after this many
 /// consecutive keyframes delivered without a further drop.
-pub const RECOVER_AFTER_CLEAN_DELIVERIES: u32 = 100;
+pub(crate) const RECOVER_AFTER_CLEAN_DELIVERIES: u32 = 100;
 
 #[derive(Debug, Clone)]
 pub struct KeyframeNotice {
@@ -38,6 +38,11 @@ pub struct KeyframeNotice {
     pub codec: VideoCodec,
     /// Annex-B framed access unit.
     pub payload: Bytes,
+    /// The keyframe's presentation timestamp, copied from the frame. Media
+    /// time, not wall clock: the motion gate's verdict rendezvous and
+    /// cooldown arithmetic key on it ([stream/recording] `LumaDeltaGate`),
+    /// matching the recorder's own PTS-based timing (D2).
+    pub pts: std::time::Duration,
     pub received_at: DateTime<Utc>,
     /// Copy of the stream parameters at the time of subscription. The CV
     /// pipeline needs these to decode the access unit. Cheap because the
@@ -177,6 +182,7 @@ mod tests {
             camera_id: CameraId::new(),
             codec: VideoCodec::H264,
             payload: Bytes::from_static(b"key"),
+            pts: Duration::ZERO,
             received_at: Utc::now(),
             params: Arc::new(StreamParameters::default()),
         }
@@ -209,8 +215,8 @@ mod tests {
     /// sustained clean delivery afterwards recovers it once.
     #[tokio::test]
     async fn lag_degrades_and_clean_delivery_recovers() {
-        use falcon_core::event_bus::{HealthStatus, SystemHealthEvent};
         use falcon_core::{BroadcastEventBus, EventBus, EventPayload, HealthSignal};
+        use falcon_core::{HealthStatus, SystemHealthEvent};
 
         let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(512));
         let mut health_sub = bus.subscribe();
@@ -264,7 +270,7 @@ mod tests {
     /// neither degrades nor drops keyframes for another camera.
     #[tokio::test]
     async fn per_camera_broadcasters_isolate_lag() {
-        use falcon_core::event_bus::SystemHealthEvent;
+        use falcon_core::SystemHealthEvent;
         use falcon_core::{BroadcastEventBus, EventBus, EventPayload, HealthSignal};
 
         let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(512));

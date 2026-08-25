@@ -37,16 +37,21 @@ with N `synthetic://cam?fps=F` cameras, filesystem storage in a temp root
 (or `--data-dir` for on-device runs), `dev-noauth`, and a split metrics
 bind it scrapes for counters.
 
-Scenarios (`falcon-bench run --scenario <name>`):
+Scenarios (`falcon-bench --scenario <name>`):
 
 | Scenario | Measures | Source |
 |---|---|---|
-| `record-throughput` | segments/s, frames recorded/skipped, upload latency over N cameras × T seconds | `/metrics` (`falcon_recorder_*`, `falcon_storage_put_seconds`) |
+| `record-throughput` | segments/s, frames recorded/skipped, upload latency over N cameras × T seconds | `/metrics` (`falcon_recorder_*` incl. `falcon_recorder_segment_upload_seconds`) |
 | `graphql-search` | p50/p95/p99 of `recordings` / `detectionEvents` queries over seeded rows | timed reqwest calls |
 | `boot-to-ready` | spawn → `/health/ready` 200 (cold + warm DB); SIGTERM → exit (drain) | wall clock |
 | `cv` | keyframes processed/s, detection events, mean + p50/p95/p99 of whole-keyframe pipeline latency and per-detector inference latency, over N cameras × T seconds with detection enabled | `/metrics` (`falcon_cv_keyframes_processed_total`, `falcon_cv_detection_events_total`, `falcon_cv_keyframe_errors_total`, histograms `falcon_cv_keyframe_total_seconds` + `falcon_cv_detect_seconds`) |
 | `crash-recovery` | crash-to-ready time distribution, DB integrity, storage/DB divergence over N repeated SIGKILLs under recording load | wall clock + `PRAGMA quick_check` + row/object reconciliation |
-| `resources` | peak RSS (`/proc/<pid>/status` VmHWM), average CPU % (utime+stime deltas) | sampled during every scenario |
+
+Resource metrics are not a selectable scenario: peak RSS
+(`/proc/<pid>/status` VmHWM) and average CPU % (utime+stime deltas) are
+sampled while the load-bearing scenarios run and land inside their result
+blocks (`peak_rss_bytes` / `avg_cpu_percent` in `record_throughput` and
+`cv`).
 
 #### `crash-recovery`
 
@@ -89,24 +94,30 @@ Both divergence directions are tolerated by design
 *magnitude*, which is what the loss target actually claims.
 
 Config follows the existing per-scenario conventions
-(`falcon-bench run --scenario crash-recovery`): `--cameras` and `--fps`
-are shared flags; `--iterations` and `--steady-seconds` are
-crash-recovery-specific and carry the defaults above.
+(`falcon-bench --scenario crash-recovery` — this page previously wrote
+`falcon-bench run --scenario …`, but the harness has no `run` subcommand;
+the flag form is the real CLI): `--cameras` and `--fps` are shared flags;
+`--iterations` and `--steady-seconds` are crash-recovery-specific and
+carry the defaults above. `all` includes the scenario. Iteration 0's cold
+boot is not a crash-recovery sample; each iteration's `ready_seconds` is
+the restart after *its* kill, so N iterations yield N post-kill samples.
 
 **SIGKILL is not power loss.** The scenario kills a process; the kernel
 still owns and flushes the page cache, so every write the application
 completed reaches disk. It therefore exercises **none** of: lost disk
-writes, a torn or truncated WAL, reordered writes across an fsync
-boundary, or the `synchronous=NORMAL` tail-loss window that
-[backup-restore.md](backup-restore.md) A3 flags as unresolved. A passing
-`crash-recovery` run is evidence about process-crash recovery and nothing
-more, and **must not be cited as power-loss safety**. A truer test needs
-VM-level forced reset (`virsh destroy` / hypervisor power-off between
-iterations) or block-layer fault injection (`dm-flakey`, `dm-log-writes`
-replay) — recorded as future work (V2), not implemented, and the honest
-prerequisite for ever tightening A3 in
-[backup-restore.md](backup-restore.md) from an open question into a
-guarantee.
+writes, a torn or truncated WAL, or reordered writes across an fsync
+boundary. A passing `crash-recovery` run is evidence about process-crash
+recovery and nothing more, and **must not be cited as power-loss
+safety**. The power-loss question itself was closed by design, not by
+this scenario: the pool runs `synchronous=FULL`, fsyncing the WAL at
+every commit ([backup-restore.md](backup-restore.md) A3,
+[../db/repositories.md](../db/repositories.md) D1), which removes the
+known SQLite-layer loss mechanism (D6). VM-level forced reset
+(`virsh destroy` / hypervisor power-off between iterations) or
+block-layer fault injection (`dm-flakey`, `dm-log-writes` replay) would
+still be the right tools to confirm the layers *below* SQLite end to
+end — desirable, unimplemented (V2), and no longer load-bearing for the
+documented loss bound.
 
 The `cv` scenario is **model-gated** (A2): it drives the binary with
 `detection.enabled = true` and `detection.model_path` pointed at
@@ -161,10 +172,12 @@ are visible in review; they are never asserted in CI.
 ### CI (`.github/workflows/bench.yml`)
 
 `workflow_dispatch` + nightly schedule: builds release, runs the
-micro-benches in `--quick` mode and a reduced e2e pass (2 cameras, 30 s),
-uploads the JSON report as an artifact. **Informational only** — shared
-runners are far too noisy to gate on; authoritative numbers come from
-on-device runs of the same commands.
+micro-benches in `--quick` mode and a reduced e2e pass (2 cameras, 30 s,
+crash-recovery at 3 iterations × 10 s steady), uploads the JSON report as
+an artifact. **Informational only** — shared runners are far too noisy to
+gate on; authoritative numbers come from on-device runs of the same
+commands. Crash-recovery's bound booleans are recorded in the report and
+never fail the job (D4).
 
 ## Decisions
 
@@ -192,11 +205,28 @@ on-device runs of the same commands.
   The scenario is scoped to what SIGKILL can actually demonstrate and the
   report is not permitted to imply more. Claiming power-loss safety from a
   test that never loses a write would be worse than having no test —
-  it would retire an open durability question
-  ([backup-restore.md](backup-restore.md) A3) without answering it.
-  Rejected: naming the scenario `durability` or `power-loss`, and
-  asserting the loss bound as a crash-safety guarantee on the strength of
-  SIGKILL alone.
+  it would retire a durability question
+  ([backup-restore.md](backup-restore.md) A3 — since closed by design,
+  D6, not by this scenario) without answering it. Rejected: naming the
+  scenario `durability` or `power-loss`, and asserting the loss bound as
+  a crash-safety guarantee on the strength of SIGKILL alone.
+- **D6 — Power-loss durability is closed by design (`synchronous=FULL`),
+  not by measurement.** backup-restore.md A3 offered two resolutions:
+  measure the real loss window under `synchronous=NORMAL` with VM-level
+  fault injection, or move the write path to `synchronous=FULL`. The
+  second was taken ([../db/repositories.md](../db/repositories.md) D1):
+  FULL fsyncs the WAL at every commit, eliminating the known
+  SQLite-layer mechanism by which power loss dropped committed rows —
+  the fix is SQLite's documented semantics, cheap at this write rate
+  (~6 commits/s at 50 cameras), and it protects every install rather
+  than quantifying a window that would still lose committed rows.
+  Rejected: the measurement route — it needs a VM power-cut rig or
+  block-layer replay harness (none exists in this repo's test
+  environment), it quantifies a loss instead of removing it, and its
+  result would be filesystem- and hardware-specific where the pragma
+  change is not. Fault-injection validation of the layers below SQLite
+  remains desirable as end-to-end confirmation (V2) but is not a
+  prerequisite for quoting the loss bound.
 
 ## Assumptions
 
@@ -215,19 +245,12 @@ on-device runs of the same commands.
 
 ## Current deviations
 
-- **V1 — No `crash-recovery` scenario.** `falcon-bench` implements
-  `record-throughput`, `graphql-search`, `boot-to-ready`, `cv`, and
-  `resources` only; there is no SIGKILL loop, no post-kill `quick_check`,
-  no divergence reconciliation, no `--iterations`/`--steady-seconds`
-  flags, and no `crash_recovery` key in the `falcon-bench/v1` report. The
-  reliability targets in [backup-restore.md](backup-restore.md) are
-  consequently unmeasured.
-- **V2 — No power-loss testing of any kind.** VM-level forced reset and
-  block-layer fault injection (`dm-flakey`, `dm-log-writes`) are named as
-  the right tools and none is implemented or wired into any harness. This
-  is the missing evidence behind
-  [backup-restore.md](backup-restore.md) A3/V3.
-- **V3 — `crash-recovery` is not in the nightly CI pass.**
-  `.github/workflows/bench.yml` runs the micro-benches and a reduced e2e
-  pass; adding repeated kill/restart iterations there is only worth it
-  once V1 lands, and it stays informational (D4) when it does.
+- **V2 — No fault-injection confirmation of the power-loss story.**
+  The known SQLite-layer loss mechanism is eliminated by design
+  (`synchronous=FULL`, D6), so this deviation is **not load-bearing**
+  for the loss bound in [backup-restore.md](backup-restore.md) — it no
+  longer gates quoting that bound. What remains desirable and
+  unimplemented is narrow: VM-level forced reset or block-layer replay
+  (`dm-flakey`, `dm-log-writes`) exercising the layers below SQLite —
+  filesystem journaling and the drive write cache — as end-to-end
+  confirmation on target hardware. Informational when it lands (D4).

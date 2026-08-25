@@ -19,6 +19,7 @@ use hkdf::Hkdf;
 use rand::RngCore;
 use sha2::Sha256;
 use tracing::instrument;
+use zeroize::Zeroizing;
 
 use crate::error::EncryptionError;
 use crate::key_vault::KeyVault;
@@ -57,17 +58,25 @@ impl ChaCha20Encryption {
         }
     }
 
-    fn derive_subkey(&self, master: &[u8; 32], nonce: &[u8; NONCE_LEN], aad: &[u8]) -> [u8; 32] {
+    /// Derived subkeys are key material too: the returned buffer is wrapped
+    /// in [`Zeroizing`] so every intermediate copy held by `seal`/`open` is
+    /// wiped on drop (docs/storage/encryption.md D6).
+    fn derive_subkey(
+        &self,
+        master: &[u8; 32],
+        nonce: &[u8; NONCE_LEN],
+        aad: &[u8],
+    ) -> Zeroizing<[u8; 32]> {
         // Salt = nonce; info = static + AAD. HKDF-Expand outputs 32 bytes.
         let hk = Hkdf::<Sha256>::new(Some(nonce), master);
-        let mut subkey = [0u8; 32];
+        let mut subkey = Zeroizing::new([0u8; 32]);
         // The HKDF expand call needs a single info buffer; concatenate.
         let mut info_buf = Vec::with_capacity(self.info.len() + aad.len());
         info_buf.extend_from_slice(self.info);
         info_buf.extend_from_slice(aad);
         // expand is infallible for output_len <= 255*hash_len, which it is
         // here. We pattern-match instead of `expect` to avoid a clippy denial.
-        if hk.expand(&info_buf, &mut subkey).is_err() {
+        if hk.expand(&info_buf, subkey.as_mut()).is_err() {
             unreachable!("HKDF-SHA-256 expand of 32 bytes is infallible");
         }
         subkey
@@ -88,7 +97,7 @@ impl SegmentEncryption for ChaCha20Encryption {
         let mut nonce = [0u8; NONCE_LEN];
         rand::thread_rng().fill_bytes(&mut nonce);
         let subkey = self.derive_subkey(master.as_bytes(), &nonce, aad);
-        let cipher = XChaCha20Poly1305::new(Key::from_slice(&subkey));
+        let cipher = XChaCha20Poly1305::new(Key::from_slice(&*subkey));
         let xnonce = XNonce::from_slice(&nonce);
         let mut ciphertext = cipher
             .encrypt(xnonce, plaintext.as_ref())
@@ -119,7 +128,7 @@ impl SegmentEncryption for ChaCha20Encryption {
                     need: min_len,
                 })?;
         let subkey = self.derive_subkey(master.as_bytes(), &nonce_arr, aad);
-        let cipher = XChaCha20Poly1305::new(Key::from_slice(&subkey));
+        let cipher = XChaCha20Poly1305::new(Key::from_slice(&*subkey));
         let xnonce = XNonce::from_slice(&nonce_arr);
         let plaintext = cipher
             .decrypt(xnonce, ciphertext)

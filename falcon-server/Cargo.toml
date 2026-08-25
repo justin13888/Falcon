@@ -37,17 +37,33 @@ tracing = { workspace = true }
 clap = { workspace = true }
 figment = { workspace = true }
 axum = { workspace = true }
+include_dir = { workspace = true }
 tower-http = { workspace = true }
 serde_json = { workspace = true }
 rumqttc = { workspace = true }
 url = { workspace = true }
+reqwest = { workspace = true, features = ["rustls-tls"] }
 base64 = { workspace = true }
 rand = { workspace = true }
+# camera-test report v1: serial hashing (sha2 + hex, camera-compatibility.md D2)
+sha2 = { workspace = true }
+hex = { workspace = true }
+# Motion-gate feed bridge (S64): the composition root routes the CV
+# scheduler's decoded keyframes (image::DynamicImage) to the per-camera
+# LumaDeltaGate map (parking_lot::RwLock).
+parking_lot = { workspace = true }
+image = { workspace = true }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 tempfile = { workspace = true }
-reqwest = { version = "0.12", features = ["json"] }
+bytes = { workspace = true }
+# ONVIF PTZ backend tests run the SOAP cycle against a mock HTTP server
+# (stream/onvif.md test idiom).
+wiremock = { workspace = true }
+assert_matches = { workspace = true }
+tower = { workspace = true, features = ["util"] }
+reqwest = { workspace = true, features = ["json", "rustls-tls"] }
 testkit = { workspace = true }
 
 [lints]

@@ -1,6 +1,6 @@
 # Sound event classification
 
-**Owns:** `falcon-cv/src/audio.rs`, `falcon-cv/src/ort_yamnet.rs`, `falcon-cv/src/pcm.rs`
+**Owns:** `falcon-cv/src/audio.rs`, `falcon-cv/src/ort_yamnet.rs`, `falcon-cv/src/pcm.rs`, `falcon-cv/tests/ort_yamnet_inference.rs`
 **Related:** [pipeline.md](pipeline.md), [detection.md](detection.md), [models.md](models.md), [face.md](face.md), [../stream/ingest.md](../stream/ingest.md), [../stream/recording.md](../stream/recording.md), [../core/event-bus.md](../core/event-bus.md), [../db/schema.md](../db/schema.md), [../server/wiring.md](../server/wiring.md), [../configuration.md](../configuration.md)
 
 ## Purpose
@@ -33,8 +33,13 @@ not identify speakers; see D6.
 
 ### Types
 
-- **`AudioClass`** (`audio.rs`): the four-variant enum above. `as_str()` yields
-  the snake_case names, which are what persist and what publish.
+- **`AudioClass`**: the four-variant enum above. `as_str()` yields the
+  snake_case names, which are what persist and what publish. The enum is
+  **canonical in `falcon-core`** (`event_bus.rs`, next to `CameraState` —
+  the `audio_event` bus payload carries it, and `falcon-core` sits below
+  every consumer); `audio.rs` re-exports it as part of this crate's audio
+  surface, so classifier code says `falcon_cv::AudioClass` and nothing
+  maintains a parallel enum.
 - **`SoundEvent`** (`audio.rs`): `class: AudioClass`, `confidence: f32`,
   `offset: Duration` — the offset of the classified window's start within the
   analyzed buffer. Mirrors the shape of `Detection`
@@ -75,46 +80,57 @@ otherwise be split. `classify` scores every window in the buffer and returns
 one `SoundEvent` per (class, window) pair that clears the threshold; the
 scheduler-side debounce below collapses the resulting bursts.
 
-### PCM extraction (`pcm.rs`)
+### PCM extraction (`pcm.rs`) — implemented (S67)
 
 Ingest delivers **encoded** audio access units over RTSP alongside video —
-AAC-LC in practice, Opus on some newer cameras
+AAC-LC in practice, G.711 on older cameras
 ([stream/ingest.md](../stream/ingest.md)). Getting to PCM is therefore a
 **decode**, and it is the second decoder in the process after the keyframe
 decoder ([pipeline.md](pipeline.md)).
 
-Pipeline, in order:
+Pipeline, in order (each stage is a `pcm.rs` type or function; the
+`AudioAnalyzer` in `audio.rs` chains them per camera, building the chain
+lazily from the first frame's codec parameters):
 
-1. **Decode** AAC-LC / Opus access units to interleaved PCM.
-2. **Downmix** to mono by unweighted channel average (`sum / channels`). Camera
-   audio is near-universally mono already; stereo cameras are typically a
-   single capsule duplicated, so an average is correct and cheap.
-3. **Resample** to 16 kHz. Cameras commonly deliver 8 kHz, 16 kHz, or 48 kHz;
-   only 16 kHz passes through untouched. Resampling uses a windowed-sinc
-   (`rubato`, pure Rust) — nearest-sample decimation aliases badly and alarms
-   are narrowband tones, exactly the signal aliasing destroys.
-4. **Normalize** integer samples to `f32` in `[-1.0, 1.0]` by dividing by the
-   format's full scale. No AGC, no dynamic range compression: YAMNet was
-   trained on unprocessed AudioSet audio, and gain-riding would flatten the
-   loudness cue that distinguishes an impulsive `sharp_sound` from ambient
-   noise.
-5. **Accumulate** into the 4.8 s analysis buffer; a full buffer triggers one
-   `classify` call. A camera whose audio stalls mid-buffer never classifies a
-   partial buffer — it simply produces no events until audio resumes.
+1. **Decode** to interleaved PCM: `AacPcmDecoder` (AAC-LC via `symphonia`,
+   configured from the AudioSpecificConfig ingest captured) and
+   `decode_g711` (µ-law/A-law companding expansion — a fixed formula,
+   no dependency). Decode failures map to `CvError::NalDecode` (Errors,
+   below).
+2. **Downmix** to mono by unweighted channel average (`downmix_mono`,
+   `sum / channels`). Camera audio is near-universally mono already;
+   stereo cameras are typically a single capsule duplicated, so an average
+   is correct and cheap.
+3. **Resample** to 16 kHz (`MonoResampler`). Cameras commonly deliver
+   8 kHz, 16 kHz, or 48 kHz; only 16 kHz passes through untouched.
+   Resampling uses a windowed-sinc (`rubato`, pure Rust, default sinc
+   parameters, fixed-input 1024-frame chunks) — nearest-sample decimation
+   aliases badly and alarms are narrowband tones, exactly the signal
+   aliasing destroys.
+4. **Normalize** to `f32` in `[-1.0, 1.0]`. Fused into step 1: symphonia's
+   `f32` output and the G.711 expansion are already full-scale-normalized.
+   No AGC, no dynamic range compression: YAMNet was trained on unprocessed
+   AudioSet audio, and gain-riding would flatten the loudness cue that
+   distinguishes an impulsive `sharp_sound` from ambient noise.
+5. **Accumulate** into the 4.8 s analysis buffer (`AnalysisAccumulator`);
+   a full buffer triggers one `classify` call. A camera whose audio stalls
+   mid-buffer never classifies a partial buffer — it simply produces no
+   events until audio resumes.
 
-**Dependency-minimalism tension (T2), stated plainly.** The decode in step 1
-needs a codec implementation Falcon does not have. `symphonia` decodes AAC-LC
-in pure Rust with no C linkage and is the intended choice — it keeps
-`unsafe_code = "forbid"` intact and adds no build-system surface, so it is a
-clean T2 case (a genuinely hard domain, per T3/D1). **Opus is the gap:**
-`symphonia`'s Opus support is not production-grade, and the mature options are
-FFI (`audiopus` / `libopus`). This is the same class of tension as
-[pipeline.md](pipeline.md) D7 and gets the same treatment: ship AAC-LC via
-`symphonia` first; if Opus support is needed, argue the FFI dependency on its
-own merits and amend T2 in [philosophy.md](../philosophy.md) in the same PR.
-A camera whose audio codec is unsupported logs one WARN at stream start and has
-audio analysis disabled for that camera — it never fails the camera, and it
-never touches recording (D3).
+**Dependency-minimalism tension (T2), resolved for AAC, open for Opus.**
+`symphonia` (AAC-LC decode) and `rubato` (windowed-sinc resample) are now
+workspace dependencies: both are pure Rust with no C linkage, keep
+`unsafe_code = "forbid"` intact, and add no build-system surface — clean T2
+cases (genuinely hard domains, per T3/D1). **Opus is the gap, twice over:**
+`symphonia`'s Opus support is not production-grade (the mature options are
+FFI — `audiopus` / `libopus`), *and* the pinned `retina` 0.4 series cannot
+even depacketize an Opus RTP stream ([stream/ingest.md](../stream/ingest.md)
+"Audio demux"), so no Opus frame reaches this component today. If Opus
+support is needed, argue the FFI dependency on its own merits and amend T2
+in [philosophy.md](../philosophy.md) in the same PR. A camera whose audio
+codec is unsupported logs one WARN at stream start and has audio analysis
+disabled for that camera — it never fails the camera, and it never touches
+recording (D3).
 
 ### `OrtYamnetClassifier` — the production implementation
 
@@ -147,15 +163,59 @@ is built — the [models.md](models.md) contract, identical to
   indices; the class score is the **maximum** over its member indices (not the
   sum — AudioSet labels within a group are highly correlated, and summing
   manufactures confidence). Indices outside every group are discarded. The
-  mapping table lives next to the code in `ort_yamnet.rs` as a pinned constant,
-  in the same spirit as `COCO_CLASSES` ([detection.md](detection.md)):
-  `alarm` ← AudioSet *Alarm*, *Siren*, *Civil defense siren*, *Smoke detector*,
-  *Fire alarm*, *Car alarm*; `glass_break` ← *Glass*, *Shatter*;
-  `sharp_sound` ← *Gunshot, gunfire*, *Explosion*, *Bang*, *Slam*, *Thump,
-  thud*, *Breaking*; `speech` ← *Speech*, *Male speech*, *Female speech*,
-  *Child speech*, *Conversation*, *Shout*, *Screaming*.
+  mapping table lives next to the code in `ort_yamnet.rs` as a pinned constant
+  (`YAMNET_CLASS_GROUPS`), in the same spirit as `COCO_CLASSES`
+  ([detection.md](detection.md)):
+  `alarm` ← *Alarm* (382), *Siren* (390), *Civil defense siren* (391),
+  *Smoke detector, smoke alarm* (393), *Fire alarm* (394), *Car alarm* (304);
+  `glass_break` ← *Glass* (435), *Shatter* (437);
+  `sharp_sound` ← *Gunshot, gunfire* (421), *Explosion* (420), *Bang* (460),
+  *Slam* (352), *Thump, thud* (454), *Breaking* (464);
+  `speech` ← *Speech* (0), *Child speech* (1), *Conversation* (2),
+  *Shout* (6), *Screaming* (11). Note the released `yamnet_class_map.csv`
+  carries **no separate male/female speech classes** — the parent *Speech*
+  class covers them, so the group pins the five rows the class map actually
+  ships.
 
 `classes()` returns all four; `name()` is `"ort-yamnet"`.
+
+### Model licensing and provenance (reviewed — cleared)
+
+The pinned default model clears redistribution review for an AGPL-3.0-only
+service. Reviewed 2026-08 against primary sources; this review is a **blocking
+gate** for any model-shipping or download path, and must be re-run before any
+other model (PANNs, AST — D5) displaces YAMNet.
+
+| Question | Finding |
+|---|---|
+| Model | **YAMNet** — Google, TensorFlow Model Garden (`research/audioset/yamnet`), MobileNetV1, 521 AudioSet classes |
+| Weights license | **Apache-2.0.** The Model Garden repo `LICENSE` is Apache-2.0 and explicitly covers `/research`; `yamnet.py` carries the Apache-2.0 header; the model's author confirms the released checkpoint is distributed under the repo license. The TF Hub / Kaggle model card names no separate license and defers to the Model Garden. |
+| ONNX conversion | **Does not change the license.** A converted ONNX artefact is a derivative work of the Apache-2.0 weights and remains Apache-2.0. Redistributing one carries the §4 obligations (ship the license text, preserve notices) — obligations, not restrictions. |
+| Training data | Google's **AudioSet**: human-labeled 10 s YouTube segments. Google distributes only the label CSVs (**CC BY 4.0**) and pre-extracted 128-D features — never the underlying YouTube audio, which Falcon likewise never touches. The trained weights are released by the same party that holds them under Apache-2.0, so no training-data term passes through to the model artefact. |
+| Ontology caveat | The AudioSet **ontology JSON is CC BY-SA 4.0** — the one share-alike license in the picture, and Creative Commons declares BY-SA 4.0 one-way compatible with GPLv3 only, **not** AGPL-3.0. The 521→4 mapping constant therefore derives its indices and class names from `yamnet_class_map.csv`, which ships **inside the Model Garden under Apache-2.0** — never from the ontology JSON. |
+| AGPL-3.0 posture | Apache-2.0 is one-way compatible with the GPLv3 family. An Apache-2.0 model consumed by — or distributed beside — an AGPL-3.0-only service raises no conflict. |
+
+What Falcon actually distributes: **no model bytes at all.** Neither the
+repository nor the container image carries weights ([models.md](models.md) D3,
+A1 — provisioning is out-of-band onto the local filesystem); Falcon ships only
+the Apache-2.0-derived mapping constant and documentation pointing operators at
+the canonical upstream artefact
+([operations/deployment.md](../operations/deployment.md)). If a release
+pipeline ever bundles the ONNX file into an image or a download, the
+Apache-2.0 license text ships alongside it — packaging work, not a
+compatibility question.
+
+Sources (primary):
+[tensorflow/models `LICENSE`](https://github.com/tensorflow/models/blob/master/LICENSE)
+(Apache-2.0, covering `/research`);
+[YAMNet README](https://github.com/tensorflow/models/blob/master/research/audioset/yamnet/README.md)
+(model, AudioSet-YouTube training corpus, `yamnet_class_map.csv`);
+[AudioSet download page](https://research.google.com/audioset/download.html)
+(label CSVs CC BY 4.0; features, not audio, are distributed);
+[AudioSet ontology repo](https://github.com/audioset/ontology)
+(ontology CC BY-SA 4.0);
+[audioset-users: "YAMNET LICENSE"](https://groups.google.com/g/audioset-users/c/Ly4guQnlv_o)
+(author confirmation the released checkpoint is Apache-2.0).
 
 ### `StubAudioClassifier`
 
@@ -171,8 +231,16 @@ by [server/wiring.md](../server/wiring.md); the contract on this side is that
 
 ### Per-camera flow
 
+The steps below run in the **`AudioAnalyzer`** (`audio.rs`) — one supervised
+consumer task for the whole camera set ([../server/wiring.md](../server/wiring.md)),
+fed by each camera chain's audio tee (`tee_audio`,
+[../stream/recording.md](../stream/recording.md) "Audio track") over one
+bounded channel. The tee's hand-off is a non-blocking `try_send`, so a slow
+or dead analyzer sheds analysis copies and never backpressures recording
+(D3); per-camera decode state lives inside the analyzer, keyed by camera.
+
 ```
-camera audio access units (AAC/Opus, from ingest)
+camera audio access units (AAC/G.711, from ingest)
    │ 1. decode → downmix mono → resample 16 kHz → f32 normalize   (pcm.rs)
    ▼
 4.8 s analysis buffer (76 800 samples)
@@ -243,7 +311,30 @@ external contract.
 
 Write failures follow the existing `DeferredWriteQueue` posture
 ([pipeline.md](pipeline.md)): the row is enqueued for retry, the event
-publishes immediately regardless, and drops are loud.
+publishes immediately regardless, and drops are loud. The analyzer's queue
+holds the same `cv:persistence` `HealthSignal` instance as the CV queue,
+under its own `audio-writes` cause
+([event bus](../core/event-bus.md) sharing rule).
+
+### Health
+
+A camera streaming **corrupt AAC** (mis-signalled config, chronic access-
+unit damage) mirrors the keyframe decode-failure posture
+([pipeline.md](pipeline.md)) instead of warning per frame forever: each
+per-frame decode failure counts
+`falcon_cv_audio_decode_failures_total{camera}` and bumps a per-camera
+consecutive counter; at the threshold the camera's `cv:camera:{id}`
+component degrades — on the SAME shared signal the detection scheduler
+writes, under the `audio-decode` cause
+([event bus](../core/event-bus.md)) — and the first successful decode
+recovers it. The threshold deliberately reuses
+`detection.decode_failure_threshold` (default 10; `0` disables the signal,
+failures still count): "how many consecutive decode failures make a camera
+health-visible" is one operator decision, not a per-media-type knob.
+G.711 decode is total and never participates. Build-time chain failures
+(an unsupported AudioSpecificConfig) remain the separate one-WARN
+disable — that camera's analysis never ran, which D4's startup-warning
+posture already covers.
 
 ### Metrics
 
@@ -353,49 +444,19 @@ inventing a parallel variant.
   a clip that visual motion very likely captured anyway.
 - **A4** — Audio and video timestamps within a camera's RTSP session are
   mutually consistent to within a second — enough to correlate a sound event
-  with the footage around it. Falcon does not attempt sample-accurate A/V
-  synchronization; it never muxes audio into recordings, which remain
-  video-only passthrough ([stream/recording.md](../stream/recording.md)).
+  with the footage around it. This component does not attempt
+  sample-accurate A/V synchronization; recording's audio track has its own,
+  stricter alignment story ([stream/recording.md](../stream/recording.md)
+  "Audio track", D9) that classification does not depend on.
 - **A5** — Metric label cardinality stays bounded: `class` is the four pinned
   classes and `camera` is the configured camera set (observability A3).
 
 ## Current deviations
 
-**Nothing in this document is implemented.** The entire component is planned
-scope.
-
-- **V1 — No audio subsystem exists.** `falcon-cv/src/audio.rs`,
-  `falcon-cv/src/ort_yamnet.rs`, and `falcon-cv/src/pcm.rs` do not exist; there
-  is no `AudioClassifier` trait, no `AudioClass`, and no `SoundEvent`.
-- **V2 — Ingest does not surface audio.** RTSP audio tracks are not demuxed or
-  exposed to consumers ([stream/ingest.md](../stream/ingest.md)); there is no
-  audio frame stream for this component to consume. This is the hard
-  prerequisite for every other V# here.
-- **V3 — No PCM decode path.** No AAC-LC or Opus decoding, no mono downmix, no
-  resampling to 16 kHz; `symphonia` and `rubato` are not dependencies, and the
-  Opus question (FFI vs. pure Rust) is unresolved.
-- **V4 — No `OrtYamnetClassifier` and no YAMNet model provisioning.** No ONNX
-  session, no 521→4 AudioSet mapping constant, and no `audio.model_path` /
-  `audio.model_sha256` config keys flowing through `ModelStore::ensure`.
-- **V5 — No `StubAudioClassifier` and no wiring selection.** The composition
-  root has no audio branch, no stub fallback, and no startup warning.
-- **V6 — No audio event persistence or bus payload.** There is no audio event
-  table ([db/schema.md](../db/schema.md)), no `EventPayload` variant
-  ([core/event-bus.md](../core/event-bus.md)), no repository, and no GraphQL
-  surface.
-- **V7 — No audio-triggered recording.** The recorder's motion gate has no
-  override input, so a sound event cannot force recording; depends on the
-  motion gate v2 work in [stream/recording.md](../stream/recording.md).
-- **V8 — No audio metrics.** None of `falcon_cv_audio_classify_seconds`,
-  `falcon_cv_audio_events_total`, `falcon_cv_audio_decode_failures_total`, or
-  `falcon_cv_audio_triggers_total` are emitted or catalogued.
-- **V9 — Model licensing unverified (blocking).** YAMNet's weights and the
-  AudioSet ontology must be license-reviewed before any model is recommended,
-  linked, or redistributed: Falcon is **AGPL-3.0**, and the model provisioning
-  story must be clean for both the weights themselves and any derived mapping
-  table. YAMNet is published by Google under Apache-2.0 in its TensorFlow
-  distribution, but the ONNX export path, the specific converted artefact
-  operators are pointed at, and AudioSet's own terms are each a separate
-  question. Resolve before recommending a download URL in
-  [operations/deployment.md](../operations/deployment.md); the same review
-  applies to PANNs and AST if either displaces YAMNet (D5).
+None. The ingest and PCM prerequisites shipped with S67 (audio demux and
+passthrough recording); the classifier subsystem — `AudioClassifier` /
+`OrtYamnetClassifier` / `StubAudioClassifier`, the `AudioAnalyzer`,
+persistence, the bus payload and API surface, audio-triggered recording,
+and the four audio metrics — shipped with S68. *(V1–V8 discharged; numbers
+retired, never reused. V9, the model licensing gate, was discharged by S66
+— see "Model licensing and provenance".)*

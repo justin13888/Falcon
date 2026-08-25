@@ -16,13 +16,28 @@ subscribers lose events rather than applying backpressure to recording
 ### Envelope
 
 Every published event is wrapped in `Event`
-(`falcon-core/src/event_bus.rs:52-56`):
+(`falcon-core/src/event_bus.rs:45-50`):
 
 | Field | Type | Meaning |
 |---|---|---|
-| `id` | `EventId` | fresh UUIDv7 — k-sortable, lets UIs dedupe/order without inspecting the payload |
-| `at` | `DateTime<Utc>` | creation time (`Utc::now()` in `Event::new`, `falcon-core/src/event_bus.rs:60-66`) |
+| `id` | `EventId` | UUIDv7 — k-sortable, lets UIs dedupe/order without inspecting the payload |
+| `at` | `DateTime<Utc>` | creation time, or the persisted row's time (see the constructors) |
 | `payload` | `EventPayload` | the domain event |
+
+Two constructors (`falcon-core/src/event_bus.rs:52-75`):
+
+- `Event::new(payload)` mints a fresh envelope (new `EventId` +
+  `Utc::now()`) — for events with no persisted row to borrow identity
+  from: the bus's synthetic `Lagged` marker, camera-state changes, system
+  health.
+- `Event::with_identity(id, at, payload)` wraps a payload in an envelope
+  carrying an **already-persisted row's identity** — the primary
+  constructor for durable-row producers (detection events, face matches),
+  which insert the row first and publish with `with_identity(row.id,
+  row.occurred_at, payload)`. A subscriber's `Event.id` is then the same
+  id the row has in the database, letting clients correlate a live event
+  with its row (e.g. `acknowledgeDetection`,
+  [api/graphql](../api/graphql.md)).
 
 ### Payload taxonomy
 
@@ -42,7 +57,7 @@ it), so its serde form is contract: internally tagged with `type`,
 
 ### `CameraState` — the one canonical enum
 
-`CameraState` lives here (`falcon-core/src/event_bus.rs:108-116`) and is
+`CameraState` lives here (`falcon-core/src/event_bus.rs:116-124`) and is
 **the** camera lifecycle enum for the whole workspace. Its serde form and
 its database string encoding are the same `snake_case` strings:
 
@@ -101,25 +116,52 @@ second source of truth.
 There is no error type on this surface: publish cannot fail and subscribe
 cannot fail, so the bus API is entirely infallible.
 
-### `HealthSignal` — edge-triggered degradation reporting
+### `HealthSignal` — edge-triggered, cause-aggregating degradation reporting
 
 `HealthSignal` (`falcon-core/src/event_bus.rs`) is the workspace-wide
-convention for reporting a component's degrade/recover lifecycle. It holds
-`{component, bus, degraded: AtomicBool}`; `degrade(detail)` publishes
-`SystemHealth { Degraded }` only on the healthy→degraded transition and
-`recover(detail)` publishes `SystemHealth { Up }` only if currently
-degraded — so a failure loop calling `degrade` every iteration produces
-exactly one event pair per episode, never a repeat storm.
+convention for reporting a component's degrade/recover lifecycle. **One
+instance represents ONE component's aggregate state.** It holds
+`{component, bus, causes: Mutex<BTreeSet<String>>}` — a set of active
+degradation causes:
 
-Pinned component names (one signal per component instance):
+- `degrade_cause(cause, detail)` adds a cause and publishes
+  `SystemHealth { Degraded }` only on the aggregate healthy→degraded edge
+  (the set was empty); a second cause on an already-degraded component
+  publishes nothing.
+- `recover_cause(cause, detail)` removes a cause and publishes
+  `SystemHealth { Up }` only when the **last** cause clears; clearing an
+  unset cause, or one of several, publishes nothing.
+- `degrade(detail)` / `recover(detail)` are the single-writer convenience
+  pair over one default cause — a failure loop calling `degrade` every
+  iteration still produces exactly one event pair per episode, never a
+  repeat storm.
+
+**Sharing rule.** Because the edge trigger is per instance, two instances
+naming the same component desynchronize: one's recovery publishes `Up`
+while the other still holds a degradation, permanently masking it (the
+S48/S63 `cv:camera:{id}` defect). Every writer of a shared component must
+therefore obtain the signal from one construction point and degrade under
+its own cause key. `HealthRegistry` (`falcon-core/src/event_bus.rs`) is
+that construction point: `component(name)` returns the one shared
+`Arc<HealthSignal>` per name (state survives between lookups), and
+`forget(name)` drops a dynamic per-entity component's entry after its
+owner recovered its causes (camera removal). The server wiring builds one
+registry for the CV components and hands it to both the
+`DetectionScheduler` and the `AudioAnalyzer`; components with a single
+writer (`camera:{id}`, `cv:keyframes:{id}`, `storage:disk`, `cv:decode`)
+may construct their `HealthSignal` directly — the instance is the
+construction point.
+
+Pinned component names (one signal **instance** per component; causes
+listed where multiple writers overlap):
 
 | Component | Emitted by | Degrades when |
 |---|---|---|
 | `camera:{id}` | `CameraSupervisor` ([stream/supervision](../stream/supervision.md)) | `unhealthy_after_failures` consecutive ingest failures; recovers on reconnect |
 | `cv:keyframes:{id}` | keyframe broadcaster subscriber ([stream/keyframes](../stream/keyframes.md)) | tee lag dropped keyframes; recovers after 100 consecutive clean deliveries |
-| `cv:camera:{id}` | `DetectionScheduler` ([cv/pipeline](../cv/pipeline.md)) | `detection.decode_failure_threshold` consecutive keyframe-decode failures; recovers on first success |
+| `cv:camera:{id}` | `DetectionScheduler` + `AudioAnalyzer`, one shared signal via the wiring's `HealthRegistry` ([cv/pipeline](../cv/pipeline.md), [cv/audio](../cv/audio.md)) | cause `video-decode`: `detection.decode_failure_threshold` consecutive keyframe-decode failures (recovers on first success); cause `codec`: the camera's codec is unsupported by the active decode backend (H.265 on the CPU backend, [cv/pipeline](../cv/pipeline.md) D7 codec gate; recovers only if the camera starts delivering a supported codec — the backend never changes in-process); cause `audio-decode`: the same threshold of consecutive audio access-unit decode failures ([cv/audio](../cv/audio.md) "Health"). The component publishes `Up` only when the last cause clears |
 | `cv:decode` | decode backend selection ([cv/pipeline](../cv/pipeline.md)) | the backend probe falls back from NVDEC to CPU. **Never recovers in-process**: the selection is made once at startup, so the degrade is a standing statement of reduced decode capacity, not a transient episode |
-| `cv:persistence` | `DeferredWriteQueue` ([cv/pipeline](../cv/pipeline.md)) | deferred detection/face rows dropped (overflow/expiry); recovers when the queue drains to empty |
+| `cv:persistence` | both `DeferredWriteQueue`s, one shared signal (causes `detection-writes` / `audio-writes`; [cv/pipeline](../cv/pipeline.md)) | deferred detection/face/audio rows dropped (overflow/expiry); each queue recovers its cause when it drains to empty — `Up` publishes once both have |
 | `storage:disk` | retention sweeper eviction ([stream/retention](../stream/retention.md)) | emergency eviction active below the disk watermark; recovers above watermark + hysteresis |
 
 New degradable components register their name in this table in the same
@@ -168,13 +210,14 @@ query/subscription and the MQTT `health/{component}` topic surface.
 
 ## Current deviations
 
-- **V3 — `EventPayload::AudioEvent` does not exist.** The `audio_event`
-  variant, the `AudioClass` type it carries, and the `audio_events` row it
-  is published after all arrive with the sound event classification
-  subsystem ([cv/audio](../cv/audio.md)). Until then no producer emits it
-  and GraphQL subscriptions cannot surface it. Adding it is additive to the
-  serde contract (a new `type` tag), so D4 does not make it breaking.
-- **V4 — The `cv:decode` health component is not emitted.** It depends on
-  the decode backend abstraction and its startup NVDEC probe
-  ([cv/pipeline](../cv/pipeline.md) V4/V6); with a single CPU backend there
-  is no fallback edge to report.
+- *(V3 was discharged by S68: the `audio_event` variant, the canonical
+  `AudioClass` enum it carries (defined here, re-exported by `falcon-cv` —
+  the `CameraState` pattern), and the audio analyzer that publishes it
+  after the `audio_events` row insert all shipped with the sound event
+  classification subsystem ([cv/audio](../cv/audio.md)). The addition was
+  additive to the serde contract (a new `type` tag), so D4 did not make it
+  breaking. Number retired, never reused.)*
+- *(V4 was discharged by S62: decode-backend selection emits `cv:decode` —
+  degraded on an `auto` fallback with the probe reason, `Up` with the
+  selected backend otherwise (`falcon-server/src/wiring.rs`
+  `publish_decode_backend_health`). Number retired, never reused.)*

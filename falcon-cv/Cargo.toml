@@ -9,9 +9,16 @@ repository.workspace = true
 [features]
 default = []
 mocks = ["dep:mockall"]
-# Optional CUDA acceleration for `ort`. The feature itself is gated so dev
-# machines without CUDA don't pay the compile cost.
-cuda = ["ort/cuda"]
+# Optional CUDA acceleration: `ort` CUDA execution provider plus the NVDEC
+# decode probe/backend. The feature is gated so dev machines without CUDA
+# don't pay the compile cost; it is the one knob the CUDA image build turns
+# on (operations/deployment.md CUDA image variant).
+cuda = ["ort/cuda", "nvdec"]
+# NVDEC keyframe-decode backend and its runtime probe (cv/pipeline.md D6/D8).
+# Deliberately runtime-dlopen only (cudarc `dynamic-loading`): enabling this
+# feature never adds a link-time CUDA dependency, so
+# `cargo check --workspace --all-features` passes on CUDA-less machines.
+nvdec = ["dep:cudarc"]
 
 [dependencies]
 falcon-core = { workspace = true }
@@ -34,15 +41,21 @@ sha2 = { workspace = true }
 hex = { workspace = true }
 ort = { workspace = true }
 ndarray = { workspace = true }
+# PCM extraction for sound-event classification (cv/audio.md): AAC-LC decode
+# + windowed-sinc resample to the classifier's 16 kHz mono contract.
+symphonia = { workspace = true }
+rubato = { workspace = true }
 image = { workspace = true }
 mockall = { workspace = true, optional = true }
 openh264 = { workspace = true }
+cudarc = { workspace = true, optional = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 tempfile = { workspace = true }
 mockall = { workspace = true }
 assert_matches = { workspace = true }
+metrics-util = { workspace = true }
 falcon-core = { workspace = true, features = ["mocks"] }
 falcon-db = { workspace = true, features = ["mocks"] }
 

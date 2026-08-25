@@ -34,11 +34,14 @@ external contract.
 ### Home Assistant discovery (`mqtt.ha_discovery`, default on)
 
 On **every** connect (so a restarted broker or HA regains them) **and on
-every runtime change to the camera set** (A3), the
+every runtime change to the camera set** (A3 — the publisher holds a
+`tokio::sync::watch` receiver of the live `(camera_id, name)` list, sent by
+the runtime camera registry on every add, rebuild, or removal,
+[wiring.md](wiring.md)), the
 publisher emits retained discovery configs under
 `{mqtt.ha_discovery_prefix}` (default `homeassistant`), three entities per
-configured camera grouped under one HA device (`falcon_{camera_id}`), all
-gated on the availability topic:
+configured camera — four with `audio.enabled = true` — grouped under one HA
+device (`falcon_{camera_id}`), all gated on the availability topic:
 
 - `binary_sensor` **Motion** (`device_class: motion`) — Falcon publishes
   only ON edges; HA turns it off after `off_delay: 30` s
@@ -73,19 +76,45 @@ camera:
 (`stream_source` uses `server.public_origin`; the `/streams/*` surface is
 network-trusted, [../api/http.md](../api/http.md) A2.)
 
+**Removal clears retained state.** When a camera leaves the set, the
+publisher diffs the new list against its mirror of the last one
+(`removed_camera_ids`) and publishes an **empty retained payload** to each
+of the removed camera's discovery config topics
+(`ha_discovery_clear_messages` — the MQTT idiom for deleting a retained
+message, so HA drops the device) **and** to its retained
+`{prefix}/cameras/{camera_id}/state` topic
+(`retained_state_clear_message`, D6). Adds and renames need no diff: the
+full discovery set is simply re-emitted, which is idempotent over retained
+topics.
+
 ### The publisher task
 
 `run_publisher` (`falcon-server/src/mqtt.rs`) is one supervised task
-([wiring.md](wiring.md)) owning a `rumqttc::AsyncClient` + event loop:
+([wiring.md](wiring.md)) owning a `rumqttc::AsyncClient`; it spawns the
+event loop into a **dedicated child task** (`run_eventloop`, joined on
+exit) that polls exclusively:
 
+- **Two tasks, deliberately.** `eventloop.poll()` is not cancel-safe as a
+  `select!` branch — rumqttc clears its write buffer only after the whole
+  frame is written, so a poll cancelled mid-write by another arm winning
+  the race would re-transmit a partial frame and corrupt the MQTT stream.
+  The eventloop task therefore owns polling with nothing racing it, and
+  reports ConnAck / PubAck / connection errors back over a small mpsc; the
+  publisher's select loop keeps the cancel-safe arms — cancellation, the
+  event bus, the camera watch, and that status channel — and owns the
+  client.
 - **Availability**: Last Will `offline` (retained); `online` published on
-  every ConnAck; best-effort `offline` on graceful stop.
-- **Reconnection lives inside the task** — broker flaps are expected
-  operation, exactly like camera flaps (architecture D5): connection
-  errors log, back off 5 s, and retry; only cancellation (or bus close)
-  ends the task. An unreachable broker never affects recording, health,
-  or shutdown — pinned by the smoke-test variant that boots with
-  `mqtt.broker` pointing at a dead port.
+  every ConnAck; **best-effort `offline` on graceful stop** — while the
+  connection is live the eventloop task keeps polling through a short
+  bounded window (2 s, ended early by the broker's ack) so the goodbye
+  actually reaches the wire; with no live connection the wait is skipped
+  entirely and the Last Will speaks instead.
+- **Reconnection lives inside the eventloop task** — broker flaps are
+  expected operation, exactly like camera flaps (architecture D5):
+  connection errors log, back off 5 s, and retry; only cancellation (or
+  bus close) ends the publisher. An unreachable broker never affects
+  recording, health, or shutdown — pinned by the smoke-test variant that
+  boots with `mqtt.broker` pointing at a dead port.
 - **Backpressure**: the client channel holds 64 in-flight publishes;
   enqueue failure drops the event with a debug log (the bus is already
   best-effort — completeness lives in the database, not the bridge).
@@ -145,6 +174,14 @@ network-trusted, [../api/http.md](../api/http.md) A2.)
   built-in SMTP, an SMS gateway integration, native push, and — already,
   per D1 — outbound webhooks.
 
+- **D6 — Removal also clears the retained camera-state topic, not just
+  discovery.** The `{prefix}/cameras/{id}/state` topic is retained so late
+  subscribers see *current* state; for a deleted camera the retained value
+  would be a permanent `disabled` lie. Clearing it is one more empty
+  retained publish on the removal path. Discovery-config clears alone (the
+  literal V2 wording) would leave that ghost behind. Rejected: leaving the
+  state topic retained.
+
 ## Assumptions
 
 - **A1** — The broker is operator-provided (mosquitto, EMQX, HA's add-on);
@@ -162,18 +199,15 @@ network-trusted, [../api/http.md](../api/http.md) A2.)
 
 ## Current deviations
 
-- **V1 — No audio/sound publishing or discovery.** `map_event` handles no
-  `AudioEvent` variant, the `{prefix}/cameras/{camera_id}/sound/state` and
-  `.../audio_event` topics are never published, and the **Sound**
-  binary-sensor discovery entry is not emitted. Blocked on the audio
-  subsystem itself ([../cv/audio.md](../cv/audio.md)), which does not
-  exist; discharging this also means gating the discovery emission on
-  `audio.enabled`.
-- **V2 — Discovery is emitted only on broker connect.** The publisher
-  walks the camera set once per ConnAck and has no subscription to camera
-  lifecycle changes, so a camera added through GraphQL gets no HA device
-  or entities, and a removed camera's retained configs are never cleared —
-  either state persists until the process restarts and the next connect
-  re-walks the set. Blocked on the runtime camera lifecycle
-  ([wiring.md](wiring.md) V14): until adding a camera starts a supervised
-  chain, there is no runtime camera-set change for discovery to observe.
+None. *(V1 was discharged by S68: `map_event` maps `AudioEvent` to the
+`audio_event` topic, `ha_state_messages` emits the sound ON edge, and the
+**Sound** discovery entry is emitted gated on `audio.enabled` — the topic
+gating is structural (with audio off, no `AudioEvent` ever reaches the
+bus), and removal clears the sound config topic unconditionally so a
+previous audio-enabled run leaves no ghost entity. Number retired, never
+reused.)*
+
+*(V2 was discharged by S70: discovery is no longer emitted only on broker
+connect — a camera added or updated at runtime has its discovery entries
+re-published immediately, and removing a camera clears its retained config
+topics ([server/wiring](wiring.md)). Number retired, never reused.)*

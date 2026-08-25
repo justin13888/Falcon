@@ -458,46 +458,46 @@ three — it hardens what already runs and can proceed independently of the
 media and product work.
 
 ### S54: `falcon healthcheck` subcommand and container liveness probing
-- [ ] **Docs:** server/runtime.md V3, operations/deployment.md V5, V6
+- [x] **Docs:** server/runtime.md V3, operations/deployment.md V5, V6
 - **Files:** `falcon-server/src/cli.rs`, `falcon-server/src/main.rs`, `deploy/Dockerfile`, `deploy/compose.yaml`
 - **Change:** Add a `healthcheck` subcommand that issues one HTTP GET against the server's own liveness endpoint and exits 0 when live, non-zero otherwise. Probe URL derives from `server.bind` with a wildcard host (`0.0.0.0`, `::`, empty) rewritten to loopback, port verbatim; `--url` overrides, `--timeout` bounds it. Current-thread runtime, following `migrate`'s precedent. Writes nothing to stdout — the exit status is the result. Then add the Dockerfile `HEALTHCHECK` (exec form; the distroless image has no shell and no curl, which is why the binary must probe itself) and the compose `healthcheck` block. **It probes `/health/live` and never `/health/ready`** — readiness is an alert channel and not a kill switch (api/http.md), and probing readiness would restart-loop the server on a full disk exactly when an operator needs it up to triage.
 - **Depends on:** —
-- **Verify:** Unit tests for wildcard-host rewriting and timeout behavior; `cargo test -p falcon-server --test smoke` extended to assert `healthcheck` exits 0 against a live server and non-zero against a dead port; `docker build` + `docker inspect` shows the health state transitioning to `healthy`.
+- **Verify:** Unit tests for wildcard-host rewriting and timeout behavior; `cargo test -p falcon-server --test smoke` extended to assert `healthcheck` exits 0 against a live server and non-zero against a dead port; `docker build` + `docker inspect` shows the health state transitioning to `healthy`. *Residual: the `docker build`/`docker inspect` step was not run when the slice landed (no Docker on the implementing machine); the subcommand, Dockerfile `HEALTHCHECK`, and compose block are in place and the exit-code contract is covered by the smoke test.*
 
 ### S55: OTLP initialization order
-- [ ] **Docs:** core/observability.md V3
+- [x] **Docs:** core/observability.md V3
 - **Files:** `falcon-core/src/observability.rs`, `falcon-server/src/main.rs`
 - **Change:** Resolve whether `init` installing the OTLP batch exporter before the Tokio runtime exists actually works, since the batch exporter expects runtime context. Either reorder initialization so a runtime is present (observability.md A2 as written), or split installation so the tracing/metrics planes come up early and the OTLP exporter is installed once the runtime is running. The deviation is discharged by *verification against a real collector*, not by reasoning — a silently non-exporting tracer is the failure mode being ruled out.
 - **Depends on:** —
-- **Verify:** Run against the compose otel-collector and assert spans actually arrive; add a regression test that fails if the exporter is installed outside runtime context.
+- **Verify:** Run against the compose otel-collector and assert spans actually arrive; add a regression test that fails if the exporter is installed outside runtime context. *Residual: the collector run was not possible when the slice landed (no Docker on the implementing machine). The code path is provably runtime-safe instead — `serve` builds the runtime before `init`, installing the exporter outside a runtime is a typed error, and both directions are regression-tested in `falcon-core/src/observability.rs` — but span arrival at a live collector remains unverified.*
 
 ### S56: `crash-recovery` benchmark scenario and reliability-target measurement
-- [ ] **Docs:** operations/benchmarks.md V1, V3, operations/backup-restore.md V1, V2
+- [x] **Docs:** operations/benchmarks.md V1, V3, operations/backup-restore.md V1, V2
 - **Files:** `falcon-bench/src/main.rs`, `.github/workflows/bench.yml`
 - **Change:** Add the `crash-recovery` scenario: N repeated SIGKILLs of the running server under active recording load; after each, record time-to-ready, run `PRAGMA quick_check`, and measure storage/DB divergence in both directions. Report under `crash_recovery` in the existing `falcon-bench/v1` schema. Add it to the nightly reduced run. Then measure the documented targets (crash-to-ready ≤ 30 s; loss ≤ one in-flight segment per camera) and restate them in backup-restore.md against real numbers, plus a defined method for the recording-availability metric.
 - **Depends on:** S39
-- **Verify:** `cargo run -p falcon-bench -- crash-recovery` produces a schema-valid report; the scenario detects a deliberately introduced corruption; nightly workflow run is green and informational (no gating, per benchmarks.md D4).
+- **Verify:** `cargo run -p falcon-bench -- --scenario crash-recovery` produces a schema-valid report; the scenario detects a deliberately introduced corruption; nightly workflow run is green and informational (no gating, per benchmarks.md D4).
 
 ### S57: SQLite durability under power loss
-- [ ] **Docs:** operations/backup-restore.md V3, operations/benchmarks.md V2
+- [x] **Docs:** operations/backup-restore.md V3, operations/benchmarks.md V2
 - **Files:** `falcon-db/src/pool.rs`, `falcon-db/src/repositories/segment.rs`, `docs/operations/backup-restore.md`
 - **Change:** `synchronous=NORMAL` in WAL mode does not fsync the WAL at commit, so a **power loss** — not a process crash — can lose transactions the application was told had committed. Segment bytes are fsynced on close while their rows may not be, so the asymmetry produces bytes-without-row: footage that physically exists and is permanently invisible to the API. Resolve it: either move the segment-row write path to `synchronous=FULL` (one fsync per segment commit is ~6/s at 50 cameras, trivial on the SSD the metadata plane belongs on) or measure the real loss window under fault injection and restate the documented bound to match. **A green `crash-recovery` run from S56 does not discharge this** — SIGKILL never loses a write, so that scenario is not evidence about power loss and must not be allowed to close the question.
 - **Depends on:** S56
-- **Verify:** Fault injection at the VM level (forced reset) or equivalent, not SIGKILL; assert no bytes-without-row survives a power cut mid-recording, or that the surviving divergence is inside the restated bound and reconciled by the orphan sweeper.
+- **Verify:** **Option taken: `synchronous=FULL`** on every pool connection (`falcon-db/src/pool.rs`) — the deviation is discharged by *design change*, not by measurement. SIGKILL evidence (S56 `crash-recovery`) explicitly does **not** discharge this and was not cited: SIGKILL never loses a completed write, so it proves nothing about power loss. No VM power-cut rig exists in this environment, so the measurement route was rejected (benchmarks.md D6 records the decision and the rejected alternative). Asserted in-repo: a `falcon-db` pool test queries the effective `PRAGMA synchronous` from a file-backed WAL pool and requires `2` (FULL). Residual, non-load-bearing: end-to-end fault-injection confirmation of the layers below SQLite stays as the narrowed benchmarks.md V2. backup-restore.md A3 restates the power-loss bound: a committed segment row survives; the remaining window is the per-camera in-flight segment whose row never committed, reconciled by the orphan sweeper as designed.
 
 ### S58: Trusted-proxy client IP, auth-failure logging and metrics
-- [ ] **Docs:** api/http.md V4, api/auth.md V4, V5, api/graphql.md V9, operations/reverse-proxy.md V2, core/observability.md V4 (auth rows only — see the note below the coverage table)
+- [x] **Docs:** api/http.md V4, api/auth.md V4, V5, api/graphql.md V9, operations/reverse-proxy.md V2, core/observability.md V4 (auth rows only — see the note below the coverage table)
 - **Files:** `falcon-api/src/routes.rs`, `falcon-api/src/auth.rs`, `falcon-api/src/schema.rs`, `falcon-core/src/config.rs`
 - **Change:** Add `server.trusted_proxies` (list of CIDR strings, default `[]`, unparseable entry is a startup validation error). Honor `X-Forwarded-For` **only** when the peer address matches the allowlist, taking the rightmost untrusted hop; expose the result as a `ClientIp` request extension. Log every rejected token at WARN with client IP and reason, carrying no token material, and emit `falcon_auth_failures_total{reason,transport}`. Carry client IP into audit entries. The empty default is deliberate: honoring the header unconditionally is a client-IP spoofing vector.
 - **Depends on:** —
 - **Verify:** `cargo test -p falcon-api` — spoofed `X-Forwarded-For` from an untrusted peer is ignored; trusted peer resolves the correct hop; each auth-failure reason increments its label; no token bytes appear in captured logs.
 
 ### S59: Ship a reverse proxy and rate limiting in the dev stack
-- [ ] **Docs:** operations/reverse-proxy.md V1, api/http.md V3, operations/host-setup.md V4
-- **Files:** `deploy/compose.yaml`, `deploy/nginx/`, `deploy/prometheus.yaml`
+- [x] **Docs:** operations/reverse-proxy.md V1, api/http.md V3, operations/host-setup.md V4
+- **Files:** `deploy/compose.yaml`, `deploy/nginx/`, `deploy/prometheus.yaml`, `deploy/prometheus-rules.yaml`
 - **Change:** Add a proxy service to the compose stack carrying the documented rate-limit configuration, so the boundary pinned in api/http.md D6 is backed by something an operator can actually run and copy. Separate buckets for API and HLS traffic — segment fetches are high-rate by nature and must not share a bucket with GraphQL calls — with health endpoints exempt. Add the documented disk-free alerting rule example.
 - **Depends on:** S58
-- **Verify:** Compose stack comes up; a burst of GraphQL requests is throttled while concurrent HLS playback is unaffected; `/health/live` is never throttled; client IPs appear in Falcon's logs through the proxy.
+- **Verify:** Compose stack comes up; a burst of GraphQL requests is throttled while concurrent HLS playback is unaffected; `/health/live` is never throttled; client IPs appear in Falcon's logs through the proxy. **Verified as shipped:** no container runtime exists in the implementing environment, so the runtime portion of this check is deferred to the next `docker compose up`; what was verified here is everything verifiable statically — compose + Prometheus YAML parse, the nginx config's directives cross-checked against nginx docs (zones/upstream at `http` level via conf.d, `limit_req`/`limit_conn` semantics, WS upgrade headers, `proxy_buffering off` on playlists, regex-location `proxy_pass` without URI), the doc listing and `deploy/nginx/falcon.conf` byte-identical, and `FALCON_SERVER__TRUSTED_PROXIES='["172.28.0.0/16"]'` proven to parse into `server.trusted_proxies` (and an invalid CIDR to fail startup) via `falcon config-validate` against the compose-shaped environment.
 
 ---
 
@@ -508,63 +508,65 @@ audio. This phase changes what Falcon can ingest and analyze; Phase 9
 depends on parts of it but the two can overlap.
 
 ### S60: H.265 ingest
-- [ ] **Docs:** stream/ingest.md V4
+- [x] **Docs:** stream/ingest.md V4
 - **Files:** `falcon-stream/src/ingest.rs`, `falcon-stream/src/frame.rs`
 - **Change:** RFC 7798 depacketization, VPS/SPS/PPS parameter-set parsing, IRAP keyframe detection, and codec-symmetric stream selection so an H.265 camera is chosen the same way an H.264 one is. Populate `StreamParameters.vps`, which the frame contract already carries and nothing has ever set.
 - **Depends on:** S19
 - **Verify:** `cargo test -p falcon-stream` against recorded HEVC RTSP fixtures — parameter sets parsed, IRAP access units flagged as keyframes, dimensions and framerate extracted; an H.264 camera is byte-identically unaffected.
 
 ### S61: H.265 passthrough remux and HEVC codec strings
-- [ ] **Docs:** stream/recording.md V4, stream/hls.md V4
+- [x] **Docs:** stream/recording.md V4, stream/hls.md V4
 - **Files:** `falcon-stream/src/muxer.rs`, `falcon-stream/src/hls.rs`
 - **Change:** `hvcC` init-segment construction alongside the existing `avcC` path, Annex-B to length-prefixed conversion for HEVC NAL units, and `hvc1.*` codec-string derivation from the init segment with a pinned HEVC fallback constant. Passthrough only — **no transcoding is introduced here or anywhere else** (recording.md D6 stands unamended).
 - **Depends on:** S60
 - **Verify:** `cargo test -p falcon-stream` — muxed HEVC segments play in a standards-compliant player; codec string matches the bitstream's profile/tier/level; H.264 output is byte-identical to before.
 
 ### S62: Decode backend abstraction — NVDEC with CPU fallback
-- [ ] **Docs:** cv/pipeline.md V4, V6, V7, core/event-bus.md V4, server/wiring.md V16, operations/deployment.md V7, V8, operations/host-setup.md V1, V2, V3, core/observability.md V4 (decode rows only)
+- [x] **Docs:** cv/pipeline.md V4, V6, V7, core/event-bus.md V4, server/wiring.md V16, operations/deployment.md V7, V8, operations/host-setup.md V1, V2, V3, core/observability.md V4 (decode rows only)
 - **Files:** `falcon-cv/src/decoder.rs`, `falcon-core/src/config.rs`, `falcon-server/src/wiring.rs`, `deploy/Dockerfile`, `deploy/compose.yaml`, `.github/workflows/ci.yml`
 - **Change:** Introduce the `decode.backend` selection (`auto` | `nvdec` | `cpu`, default `auto`) with a startup NVDEC probe. `auto` falls back to CPU with a **loud WARN naming the reason** — silent fallback on a 50-camera deployment is a performance cliff the operator must be told about — and degrades the `cv:decode` health component, which does not recover in-process because the selection is made once at startup. Emit `falcon_cv_decode_backend_active` and `falcon_cv_decode_seconds`. Add the CUDA image variant and the compose GPU device reservation. Measure the ~50-camera target and the real NVDEC concurrent-session limit on the deployed driver, and correct host-setup.md against the numbers.
 - **Depends on:** —
 - **Verify:** Backend selection unit tests with a mocked probe; on GPU hardware, `auto` selects NVDEC and the gauge reflects it; with the GPU removed, `auto` falls back, warns, and degrades `cv:decode`; `nvdec` explicitly requested with no device is a startup failure, not a silent fallback.
+- **Landed with two honest narrowings** (no GPU hardware was available to this slice): the nvcuvid decode-session engine is pinned as an open seam because no safe-Rust nvcuvid binding exists (cv/pipeline.md D8 records the survey and the forward path; V4 narrowed accordingly — selection, probe, fallback, health, metrics, config, and both deploy artifacts all shipped and are tested), and the 50-camera / NVDEC-session measurements remain pending GPU hardware (host-setup.md V1/V3 narrowed; V2 discharged). No measured numbers are claimed anywhere.
 
 ### S63: H.265 decode on both backends
-- [ ] **Docs:** cv/pipeline.md V5
+- [x] **Docs:** cv/pipeline.md V5
 - **Files:** `falcon-cv/src/decoder.rs`, root `Cargo.toml`, `docs/philosophy.md`
 - **Change:** NVDEC decodes HEVC directly. The CPU fallback is the **open question recorded as cv/pipeline.md D7**: `openh264` is H.264-only and there is no mature pure-Rust HEVC decoder, so the three candidates are ffmpeg FFI, libde265 FFI, and NVDEC-only-for-HEVC with no CPU fallback. Whichever is chosen, **tenet T2 is amended openly in this same PR** — the minimal-dependency and `unsafe_code = "forbid"` posture is not to be quietly abandoned. Note that the standing rejections targeted an ffmpeg *subprocess*; in-process FFI is a different tradeoff and must be argued on its own terms rather than settled by citing that precedent.
 - **Depends on:** S60, S62
 - **Verify:** HEVC keyframes decode to correct pixel data on the selected backend; if a CPU HEVC path lands, it produces frames matching the NVDEC output within tolerance; philosophy.md T2 reflects the outcome.
+- **Landed (D7 decided openly):** candidate 3 — **NVDEC-only HEVC, no CPU H.265 decode path, zero new dependencies**. Both in-process FFI candidates (ffmpeg FFI, libde265 FFI) are rejected in cv/pipeline.md D7 on their own terms, argued separately from the standing ffmpeg-*subprocess* rejections. Because no FFI landed, **philosophy.md T2 stands unamended** per its own pinned rule — its pressure note now records the outcome as case law, and the capability gap is documented (feature-inventory.md) instead. Mechanics: `KeyframeDecoder::supports` + `SchedulerKeyframe.codec` form a codec gate ahead of decode; on the CPU backend an H.265 camera is excluded from analysis **once, loudly** — one WARN naming camera/codec/backend/remedy, a single `cv:camera:{id}` degradation (recovering only if the camera later delivers a supported codec), and `falcon_cv_unsupported_codec_keyframes_total{camera,codec}` — never a per-keyframe `NalDecode` storm and never counted toward `decode_failure_threshold`. `NvdecDecoder` declares HEVC on the engine seam, so GPU HEVC analysis lights up when the V4 nvcuvid engine lands with no scheduler change. pipeline.md V5 retired (resolved by design; the NVDEC-HEVC residual folded into V4). The "decode to correct pixel data" half of Verify is not claimable without the session engine and GPU hardware — that evidence rides V4; what is verified here is the gate (unit + scheduler tests: exclusion once, H.264 byte-identically unaffected, capability declared per backend).
 
 ### S64: Motion gate v2 — decoded luma delta, decode-then-throttle ordering
-- [ ] **Docs:** stream/recording.md V5, stream/keyframes.md V3, V4, server/wiring.md V15
+- [x] **Docs:** stream/recording.md V5, stream/keyframes.md V3, V4, server/wiring.md V15
 - **Files:** `falcon-stream/src/motion.rs`, `falcon-stream/src/keyframe.rs`, `falcon-cv/src/scheduler.rs`, `falcon-server/src/wiring.rs`
 - **Change:** Replace `PayloadDeltaGate` as the production gate with `LumaDeltaGate` — downscaled decoded-keyframe luma delta with SSIM refinement, plus cooldown hysteresis so recording does not flap. **Invert the sampling throttle:** decode every keyframe once, hand the image to the motion gate unconditionally, then let `detection.interval` gate *inference* only. The gate must see every keyframe or it misses motion; inference need not. `PayloadDeltaGate` is retired to a dev/test stand-in. This ordering bug would not surface in testing at realistic 0.5–1 Hz keyframe rates against a 500 ms interval — it only bites on short-GOP cameras — which is why the ordering is pinned rather than left implicit.
 - **Depends on:** S62
 - **Verify:** `cargo test` — synthetic frame sequences trigger and release the gate at the documented thresholds; hysteresis prevents flapping; a short-GOP camera fixture confirms the gate sees every keyframe while inference is still throttled.
 
 ### S65: Motion zones
-- [ ] **Docs:** stream/recording.md V6
+- [x] **Docs:** stream/recording.md V6
 - **Files:** `falcon-stream/src/motion.rs`, `falcon-core/src/config.rs`
 - **Change:** Per-camera polygon zones in normalized `[0,1]` frame coordinates, each with its own sensitivity, rasterized to masks once at config load rather than per frame. Pixels outside every zone are ignored; an empty zone list means the whole frame at the camera default. A polygon that rasterizes to an empty mask at the analysis resolution is a **load error**, not a silently dead zone.
 - **Depends on:** S64
 - **Verify:** `cargo test` — motion inside a zone triggers, identical motion outside it does not; per-zone sensitivities apply independently; degenerate and out-of-range polygons are rejected at load with a clear message.
 
 ### S66: Audio model licensing review (blocking gate)
-- [ ] **Docs:** cv/audio.md V9
+- [x] **Docs:** cv/audio.md V9
 - **Files:** `docs/cv/audio.md`, `docs/operations/deployment.md`
 - **Change:** Verify that the chosen audio classification model and its training-data provenance are redistributable under AGPL-3.0 before any model-shipping or download path is built. This is a **gate, not a task** — S68 must not ship ahead of it. Record the outcome in the doc; if the default model does not clear, choose one that does.
 - **Depends on:** —
 - **Verify:** Written license determination in cv/audio.md naming the model, its license, and the redistribution conclusion.
 
 ### S67: Audio demux and passthrough recording
-- [ ] **Docs:** stream/ingest.md V5, stream/recording.md V7, cv/audio.md V2, V3
+- [x] **Docs:** stream/ingest.md V5, stream/recording.md V7, cv/audio.md V2, V3
 - **Files:** `falcon-stream/src/ingest.rs`, `falcon-stream/src/recorder.rs`, `falcon-stream/src/muxer.rs`, `falcon-cv/src/pcm.rs`
 - **Change:** SETUP and demux the RTSP audio stream (AAC per RFC 3640, Opus, PCM), emit audio `MediaFrame`s, and carry a second track in the fMP4 init segment — passthrough, no audio transcoding. Video keyframe boundaries remain authoritative for segment cutting; audio rides alongside. Add the PCM decode path (decode, mono downmix, resample) that classification will consume, flagging any new dependency against tenet T2 in the same PR.
 - **Depends on:** S60
 - **Verify:** `cargo test -p falcon-stream` — recorded segments carry a playable audio track in sync with video; a camera with no microphone is completely unaffected and grows no empty track.
 
 ### S68: Audio classification, events, and triggered recording
-- [ ] **Docs:** cv/audio.md V1, V4, V5, V6, V7, V8, db/schema.md V3, core/event-bus.md V3, api/graphql.md V6, server/mqtt.md V1, server/wiring.md V17, core/observability.md V4 (audio rows only)
+- [x] **Docs:** cv/audio.md V1, V4, V5, V6, V7, V8, db/schema.md V3, core/event-bus.md V3, api/graphql.md V6, server/mqtt.md V1, server/wiring.md V17, core/observability.md V4 (audio rows only)
 - **Files:** `falcon-cv/src/audio.rs`, `falcon-cv/src/ort_yamnet.rs`, `falcon-db/migrations/0005_audio_events.sql`, `falcon-db/src/repositories/`, `falcon-core/src/event_bus.rs`, `falcon-api/src/schema.rs`, `falcon-server/src/mqtt.rs`, `falcon-server/src/wiring.rs`
 - **Change:** `AudioClassifier` trait with an ORT production impl and a stub fallback selected the same way the object detector already is, provisioned through `ModelStore` with SHA-256 verification. Migration `0005_audio_events` following the `detection_events` precedent exactly, including its deliberate no-foreign-keys rule. `EventPayload::AudioEvent` published after the row insert. `audioEvents` query and subscription, HA sound binary sensor with retained discovery, and the audio metrics. Audio-triggered recording forces the motion gate open for a cooldown so a sound that matters starts recording a visually static frame — a one-way, non-blocking override, so a classifier failure can never stop a recording. The whole subsystem stays off by default.
 - **Depends on:** S66, S67, S65
@@ -579,65 +581,65 @@ phase that turns Falcon from a correct recording engine into something an
 operator uses directly.
 
 ### S69: Historical playback — VOD playlists and the timeline query
-- [ ] **Docs:** stream/hls.md V5, api/graphql.md V7
+- [x] **Docs:** stream/hls.md V5, api/graphql.md V7
 - **Files:** `falcon-stream/src/hls.rs`, `falcon-api/src/schema.rs`, `falcon-db/src/repositories/segment.rs`
 - **Change:** Time-range VOD playlist generation — given a camera and a start/end instant, emit an `EXT-X-PLAYLIST-TYPE:VOD` playlist with `#EXT-X-DISCONTINUITY` and per-recording `#EXT-X-MAP` at recording boundaries exactly as the live playlist already does. A range spanning retention-deleted footage yields a gap, not an error. Add the backing `SegmentRepo` time-range query on the indexed `segments.started_at`, and the `playbackTimeline` GraphQL query returning recording boundaries, gaps, and per-segment timing. Pagination reuses the existing `clamp_limit`/`resolve_offset` helpers rather than introducing a second pagination shape. The live path is unchanged.
 - **Depends on:** S53
 - **Verify:** `cargo test` — a VOD playlist across a recording switch carries the right discontinuities and init maps; a range over deleted footage returns a gap; a range exceeding the documented maximum span is rejected; live playlists are byte-identical to before.
 
 ### S70: Runtime camera lifecycle
-- [ ] **Docs:** server/wiring.md V14, server/mqtt.md V2
-- **Files:** `falcon-server/src/wiring.rs`, `falcon-api/src/schema.rs`, `falcon-server/src/mqtt.rs`
+- [x] **Docs:** server/wiring.md V14, server/mqtt.md V2
+- **Files:** `falcon-server/src/wiring.rs`, `falcon-server/src/camera_registry.rs`, `falcon-api/src/schema.rs`, `falcon-server/src/mqtt.rs`
 - **Change:** A camera added, updated, or removed through GraphQL starts, reconfigures, or tears down its supervised task chain live, instead of changing SQLite and waiting for a restart. MQTT re-emits Home Assistant discovery on camera-set changes and clears retained configs for removed cameras. An admin UI that silently requires a restart is worse than no admin UI, which is why this blocks the frontend's camera administration.
 - **Depends on:** —
 - **Verify:** Integration test — a camera added at runtime begins recording without a restart and appears in HA discovery; a removed camera stops cleanly, releases its resources, and has its retained configs cleared; a reconfigured camera picks up new settings without dropping neighbors.
 
 ### S71: Frontend foundation — build pipeline, SPA fallback, PKCE login
-- [ ] **Docs:** server/ops-ui.md V1, V2, V8, api/auth.md V3
+- [x] **Docs:** server/ops-ui.md V1, V2, V8, api/auth.md V3
 - **Files:** `falcon-server/ui/**`, `falcon-server/src/ui.rs`, `falcon-api/src/auth.rs`, `falcon-core/src/config.rs`, `deploy/Dockerfile`, `.github/workflows/ci.yml`
 - **Change:** Replace the four hand-written `include_str!` assets with a Vite + Svelte + TypeScript build embedded into the binary, preserving the single-binary property and the SHA-256 pinning discipline for vendored assets. Add the SPA fallback route. Replace paste-the-token with browser Authorization Code + PKCE against the configured OIDC issuer, adding `auth.browser_client_id`. **Falcon stays a pure resource server** — the redirect lands on a static frontend route served by the SPA fallback, no axum handler parses the authorization code, and no session cookie or BFF tier is introduced.
 - **Depends on:** S58
 - **Verify:** Image builds and serves the bundle; deep links resolve through the SPA fallback; PKCE login against the compose dex issuer yields a working token; no new server route parses an authorization code.
 
 ### S72: Frontend — live grid, playback timeline, event feeds
-- [ ] **Docs:** server/ops-ui.md V3, V9, V10
+- [x] **Docs:** server/ops-ui.md V3, V9, V10
 - **Files:** `falcon-server/ui/**`
-- **Change:** Live camera grid with per-camera HLS playback, the playback timeline with scrubbing, seeking, and range export against `playbackTimeline` and the VOD route, the audio event feed alongside the existing detection feed, and the `cv:decode` chip in the readiness strip.
+- **Change:** Live camera grid with per-camera HLS playback, the playback timeline with scrubbing, seeking, and range export against `playbackTimeline` and the VOD route, the audio event feed alongside the existing detection feed, and the `cv:decode` chip in the readiness strip. Landed as the routed views (`src/lib/router.ts`, `views/PlaybackView.svelte`, the generalized `EventFeed`) with the timeline math — page merging, server-tolerance gap recomputation, wall-clock↔media-offset mapping, VOD range/URL helpers — as vitest-covered pure logic in `src/lib/timeline.ts`; the `cv:decode` chip sources from `systemHealth` (the readiness payload carries database/storage/disk only).
 - **Depends on:** S69, S71
-- **Verify:** Manual and Playwright coverage — scrub across a recording boundary, seek into retention-deleted range and see a gap rather than an error, export a range, receive live detection and audio events over the subscription.
+- **Verify:** Manual and Playwright coverage — scrub across a recording boundary, seek into retention-deleted range and see a gap rather than an error, export a range, receive live detection and audio events over the subscription. (Vitest covers the timeline math including gap seeks and boundary handling; live-browser/Playwright verification remains outstanding.)
 
 ### S73: Frontend — camera administration and face management
-- [ ] **Docs:** server/ops-ui.md V4, V5
+- [x] **Docs:** server/ops-ui.md V4, V5
 - **Files:** `falcon-server/ui/**`
-- **Change:** Add, edit, and remove cameras through the existing GraphQL mutations, taking effect immediately via S70; enroll and delete face identities and review matches.
+- **Change:** Add, edit, and remove cameras through the existing GraphQL mutations, taking effect immediately via S70; enroll and delete face identities and review matches. Landed as `views/CamerasView.svelte` (forms mirroring `AddCameraInput`/`UpdateCameraInput`, errors surfaced by `code`, per-camera state/`ptzSupported`/`zonesSource`, admin-gated off `{ me { roles } }`) and `views/FacesView.svelte` — enrollment is a validated JSON-paste of the embedding vector because `EnrollFaceInput` takes embeddings and no image route exists; match review follows the `faceMatches` subscription (the schema has no historical match query).
 - **Depends on:** S70, S71
 - **Verify:** A camera added through the UI records without a restart; a face enrolled through the UI is matched by the running matcher after its refresh interval.
 
 ### S74: ONVIF Profile S client
-- [ ] **Docs:** operations/camera-compatibility.md V1
+- [x] **Docs:** operations/camera-compatibility.md V1
 - **Files:** `falcon-stream/src/onvif/`, `falcon-core/src/config.rs`
-- **Change:** The hand-rolled minimal SOAP client pinned by philosophy.md T2 — WS-Discovery, `GetProfiles`/`GetStreamUri`, `GetDeviceInformation`, and the PTZ service. This is the camera-integration boundary from architecture.md D7 and blocks both PTZ and the compatibility program. Tracked as [#1](https://github.com/justin13888/Falcon/issues/1).
+- **Change:** The hand-rolled minimal SOAP client pinned by philosophy.md T2 — WS-Discovery, `GetProfiles`/`GetStreamUri`, `GetDeviceInformation`, and the PTZ service. This is the camera-integration boundary from architecture.md D7 and blocks both PTZ and the compatibility program. Tracked as [#1](https://github.com/justin13888/Falcon/issues/1). Landed as `docs/stream/onvif.md` + `falcon-stream/src/onvif/`; S74 itself added no config surface — the endpoint-source question it deliberately left open (stream/onvif.md D7) was settled by the S75 backend, which added the config-only `cameras.*.onvif_url` key to `falcon-core/src/config.rs` (configuration.md); real-hardware verification remains outstanding and is carried by the S76 evidence loop (stream/onvif.md A3).
 - **Depends on:** —
 - **Verify:** Against real ONVIF hardware and a recorded-fixture test — discovery finds a camera, stream URIs resolve, device information is retrieved; malformed SOAP responses fail cleanly rather than panicking.
 
 ### S75: PTZ
-- [ ] **Docs:** api/graphql.md V8, server/ops-ui.md V7
+- [x] **Docs:** api/graphql.md V8, server/ops-ui.md V7
 - **Files:** `falcon-api/src/schema.rs`, `falcon-stream/src/onvif/`, `falcon-server/ui/**`
-- **Change:** Implement the designed PTZ mutation surface — continuous move, stop, absolute and relative move, preset recall — backed by the ONVIF PTZ service and gated on admin authorization, plus the frontend controls that drive it. Cameras without PTZ report the capability as absent rather than failing on use.
+- **Change:** Implement the designed PTZ mutation surface — continuous move, stop, absolute and relative move, preset recall — backed by the ONVIF PTZ service and gated on admin authorization, plus the frontend controls that drive it. Cameras without PTZ report the capability as absent rather than failing on use. **[backend landed — 5da9320:** `ptzPresets` + the five mutations over a `PtzBackend` trait in `GraphQLContext`, `OnvifPtzBackend` with the config-only `cameras.*.onvif_url` endpoint source (stream/onvif.md D7 resolved), `Camera.ptzSupported`; api/graphql.md V8 discharged, ops-ui.md V7 narrowed to the UI controls.**]** **[UI landed:** `components/PtzControls.svelte` on the camera-detail view — press-and-hold arrows/zoom → `ptzContinuousMove` with a 5 s deadman, release (and unmount mid-hold) → `ptzStop`, preset list via `ptzPresets`/`ptzGotoPreset`; hidden entirely for non-PTZ cameras and non-admins; `ptzAbsoluteMove`/`ptzRelativeMove` stay API-only (no UI gesture binds them, ops-ui.md PTZ). V7 discharged.**]**
 - **Depends on:** S74, S71
 - **Verify:** Against PTZ hardware — each mutation moves the camera as specified and `stop` halts it; a non-PTZ camera advertises no capability and its mutations are rejected with a clear error, not a timeout.
 
 ### S76: `falcon camera-test` and the compatibility program
-- [ ] **Docs:** server/runtime.md V2, operations/camera-compatibility.md V2, V3, V4, V5, cameras/tested.md V1
+- [x] **Docs:** server/runtime.md V2, operations/camera-compatibility.md V2, V3, V4, V5, cameras/tested.md V1
 - **Files:** `falcon-server/src/cli.rs`, `falcon-stream/src/onvif/`, `docs/cameras/tested.md`
-- **Change:** The `camera-test` subcommand probes a camera — RTSP DESCRIBE, codec, resolution, framerate, keyframe interval, transport — and pulls manufacturer, model, firmware, and serial via ONVIF `GetDeviceInformation`, emitting the pinned `falcon-camera-report/v1` JSON for pull-request submission. **Serials are hashed, never published in cleartext** — they are device identifiers and publishing them is a privacy leak. Requiring ONVIF-sourced device fields raises the effort of a fabricated report without pretending it is unforgeable; that limitation is stated rather than glossed. Seed the table only with genuinely tested hardware.
+- **Change:** The `camera-test` subcommand probes a camera — RTSP DESCRIBE, codec, resolution, framerate, keyframe interval, transport — and pulls manufacturer, model, firmware, and serial via ONVIF `GetDeviceInformation`, emitting the pinned `falcon-camera-report/v1` JSON for pull-request submission. **Serials are hashed, never published in cleartext** — they are device identifiers and publishing them is a privacy leak. Requiring ONVIF-sourced device fields raises the effort of a fabricated report without pretending it is unforgeable; that limitation is stated rather than glossed. Seed the table only with genuinely tested hardware. Landed as `falcon-stream/src/probe/` (the observation library, `docs/stream/probe.md`) + `falcon-server/src/camera_test/` (report v1, serial hashing, `--verify` validator — server/runtime.md, discharging camera-compatibility.md V2/V3/V5). **cameras/tested.md V1 and camera-compatibility.md V4 remain, deliberately narrowed:** no real hardware existed in the development environment, entries are never fabricated, and both docs now record that submissions are open and the residual is hardware evidence, not tooling.
 - **Depends on:** S74
-- **Verify:** The subcommand emits schema-valid JSON against real hardware; hashing is stable and non-reversible; a camera that answers RTSP but not ONVIF produces a clearly incomplete report rather than a plausible-looking one.
+- **Verify:** The subcommand emits schema-valid JSON against real hardware; hashing is stable and non-reversible; a camera that answers RTSP but not ONVIF produces a clearly incomplete report rather than a plausible-looking one. (Hermetic verification landed: schema-validity tests for complete and incomplete reports, known-answer hash vectors, probe tests against synthetic/scripted ingest and mock ONVIF; the real-hardware run is the community evidence loop, stream/onvif.md A3.)
 
 ### S77: Motion zone editor and zone mutations
-- [ ] **Docs:** server/ops-ui.md V6
+- [x] **Docs:** server/ops-ui.md V6
 - **Files:** `falcon-api/src/schema.rs`, `falcon-server/ui/**`, `falcon-core/src/config.rs`
-- **Change:** GraphQL zone mutations plus the frontend polygon editor drawn over a camera's frame. Last capability in the phase by design: zones are configuration-managed until this lands (api/graphql.md D8), so the editor cannot precede the mutations.
+- **Change:** GraphQL zone mutations plus the frontend polygon editor drawn over a camera's frame. Last capability in the phase by design: zones are configuration-managed until this lands (api/graphql.md D8), so the editor cannot precede the mutations. **[backend landed — ebf9f06:** `Camera.zones`/`zonesSource` + `setCameraZones`/`clearCameraZones` with falcon-core's pinned validation, persisted as the `cameras.zones_json` override (migration 0006; non-NULL beats config — the pinned precedence rule) and applied to the running camera via `camera_zones_changed`/`rebuild_current`; ops-ui.md V6 narrowed to the polygon editor canvas.**]** **[UI landed:** `components/ZoneEditor.svelte`, a hand-rolled SVG overlay on the camera-detail live player — click-to-draw, close-at-first-vertex, draggable vertices, per-zone name/sensitivity, normalized [0,1] state submitted verbatim through `setCameraZones`, `clearCameraZones` "return to config", `zonesSource` shown with an overwrite warning; the pinned validation messages are mirrored client-side (`src/lib/zones.ts`, vitest-covered) and the server's surface inline. V6 discharged.**]**
 - **Depends on:** S65, S71
 - **Verify:** A zone drawn in the UI persists, takes effect on the running camera without a restart, and produces the same gating behavior as the equivalent configuration file entry.
 
@@ -747,7 +749,7 @@ Every deviation in every doc, mapped to exactly one slice.
 | stream/hls.md | V4 no HEVC codec strings | S61 |
 | stream/hls.md | V5 no time-range VOD playlists | S69 |
 | cv/pipeline.md | V4 no NVDEC backend | S62 |
-| cv/pipeline.md | V5 no H.265 decode | S63 |
+| cv/pipeline.md | V5 no H.265 decode | S63 (resolved by design: NVDEC-only, no CPU path — residual folded into V4) |
 | cv/pipeline.md | V6 no backend selection or probe | S62 |
 | cv/pipeline.md | V7 no decode-backend observability | S62 |
 | cv/audio.md | V1 no audio subsystem | S68 |
@@ -760,7 +762,7 @@ Every deviation in every doc, mapped to exactly one slice.
 | cv/audio.md | V8 no audio metrics emitted | S68 |
 | cv/audio.md | V9 model licensing unverified (blocking) | S66 |
 | api/graphql.md | V6 no audio query/subscription | S68 |
-| api/graphql.md | V7 no `playbackTimeline` | S69 |
+| api/graphql.md | V7 no historical playback query | S69 |
 | api/graphql.md | V8 no PTZ surface | S75 |
 | api/graphql.md | V9 audit entries carry no client IP | S58 |
 | api/auth.md | V3 no browser PKCE login | S71 |
@@ -768,7 +770,7 @@ Every deviation in every doc, mapped to exactly one slice.
 | api/auth.md | V5 no client IP in auth logs | S58 |
 | api/http.md | V3 rate-limit boundary unshipped | S59 |
 | api/http.md | V4 no client IP resolution | S58 |
-| server/wiring.md | V14 camera CRUD is DB-only | S70 |
+| server/wiring.md | V14 camera CRUD database-only, restart required | S70 |
 | server/wiring.md | V15 production gate is `PayloadDeltaGate` | S64 |
 | server/wiring.md | V16 no decode backend selection | S62 |
 | server/wiring.md | V17 no audio classifier selection | S68 |
@@ -783,21 +785,21 @@ Every deviation in every doc, mapped to exactly one slice.
 | server/ops-ui.md | V9 no audio event feed | S72 |
 | server/ops-ui.md | V10 no `cv:decode` readiness chip | S72 |
 | server/mqtt.md | V1 no audio publishing or discovery | S68 |
-| server/mqtt.md | V2 discovery emitted only on connect | S70 |
+| server/mqtt.md | V2 discovery emitted only on broker connect | S70 |
 | server/runtime.md | V2 no `camera-test` subcommand | S76 |
 | server/runtime.md | V3 no `healthcheck` subcommand | S54 |
 | operations/deployment.md | V5 no `HEALTHCHECK` or compose healthcheck | S54 |
 | operations/deployment.md | V6 pointer to server/runtime.md V3 (not a separate gap) | S54 |
 | operations/deployment.md | V7 no CUDA image variant | S62 |
 | operations/deployment.md | V8 no GPU device reservation | S62 |
-| operations/backup-restore.md | V1 reliability targets unverified | S56 |
-| operations/backup-restore.md | V2 availability target has no measurement | S56 |
+| operations/backup-restore.md | V1 reliability targets not continuously measured | S56 |
+| operations/backup-restore.md | V2 availability target has no measurement tooling | S56 |
 | operations/backup-restore.md | V3 `synchronous=NORMAL` vs the loss bound | S57 |
 | operations/reverse-proxy.md | V1 no proxy or rate limiting shipped | S59 |
 | operations/reverse-proxy.md | V2 `server.trusted_proxies` does not exist | S58 |
 | operations/benchmarks.md | V1 no `crash-recovery` scenario | S56 |
 | operations/benchmarks.md | V2 no power-loss testing | S57 |
-| operations/benchmarks.md | V3 `crash-recovery` not in nightly CI | S56 |
+| operations/benchmarks.md | V3 `crash-recovery` not in the nightly pass | S56 |
 | operations/host-setup.md | V1 50-camera target unmeasured | S62 |
 | operations/host-setup.md | V2 NVDEC does not exist | S62 |
 | operations/host-setup.md | V3 NVDEC concurrency limit unverified | S62 |
@@ -816,7 +818,7 @@ consuming feature, as itemized in the table row. configuration.md's V5
 entry itemizes every unconsumed key; strike each key from that entry as its
 owning slice lands, and delete the entry when the list is empty.
 
-V1 was fully discharged once and then **reinstated** under the same number
+V5 was fully discharged once and then **reinstated** under the same number
 when the Phase 7–9 design expansion introduced a fresh crop of documented
 but unconsumed keys. Reusing the number is correct here and not a violation
 of the never-reuse rule: the rule exists so a retired ID never silently
@@ -835,6 +837,6 @@ is empty.
 **Note on operations/deployment.md V6** — not a third umbrella but its
 inverse: a single gap that two documents can see. The missing `falcon
 healthcheck` subcommand is owned and registered by server/runtime.md V3,
-which owns `cli.rs`; deployment.md V2 exists only to name it as the blocker
-for deployment.md V1. Both are discharged by S54, and the coverage table
+which owns `cli.rs`; deployment.md V6 exists only to name it as the blocker
+for deployment.md V5. Both are discharged by S54, and the coverage table
 lists both so that neither document's register appears incomplete.

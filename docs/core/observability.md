@@ -19,8 +19,10 @@ ship.
 
 `init(&ObservabilityConfig) -> Result<ObservabilityGuard, ObservabilityError>`
 (`falcon-core/src/observability.rs:65-90`) is called exactly once per
-process (the `serve` path, `falcon-server/src/main.rs:31`). It composes a
-`tracing_subscriber::registry()` with:
+process — the `serve` path, **inside the Tokio runtime's context**
+(`Runtime::enter`, `falcon-server/src/main.rs:40-46`), because the OTLP
+batch exporter spawns its worker onto the ambient runtime (A2). It
+composes a `tracing_subscriber::registry()` with:
 
 1. **EnvFilter** built strictly from `observability.log_filter` via
    `EnvFilter::try_new` (`falcon-core/src/observability.rs:111-116`).
@@ -31,20 +33,29 @@ process (the `serve` path, `falcon-server/src/main.rs:31`). It composes a
    `log_json = true` → line-delimited JSON with targets and thread IDs;
    `false` → compact human format with targets, no thread IDs.
 3. **OTLP layer**, only when `otlp_endpoint` is set
-   (`falcon-core/src/observability.rs:136-177`): tonic gRPC exporter,
+   (`falcon-core/src/observability.rs:136-190`): tonic gRPC exporter,
    batch export on the tokio runtime, resource attribute
-   `service.name = observability.service_name`. Sampler thresholds:
-   `trace_sample_ratio >= 1.0` → `AlwaysOn`; `<= 0.0` → `AlwaysOff`;
-   otherwise `TraceIdRatioBased(ratio)`
-   (`falcon-core/src/observability.rs:146-152`).
+   `service.name = observability.service_name`. Installing this layer
+   **outside a Tokio runtime context is a typed startup error**
+   (`ObservabilityError::Otlp`, guarded by `Handle::try_current`,
+   `falcon-core/src/observability.rs:151-157`) — never a `tokio::spawn`
+   panic. Sampler thresholds: `trace_sample_ratio >= 1.0` → `AlwaysOn`;
+   `<= 0.0` → `AlwaysOff`; otherwise `TraceIdRatioBased(ratio)`
+   (`falcon-core/src/observability.rs:159-165`).
 
 It then installs the global `metrics-exporter-prometheus` recorder
 (`falcon-core/src/observability.rs:82-84`).
 
 `init_minimal(filter: &str)` (`falcon-core/src/observability.rs:94-109`)
-serves tests and CLI subcommands (`config validate`,
-`falcon-server/src/main.rs:40`): compact fmt layer + Prometheus recorder,
-never OTLP.
+serves tests and CLI subcommands (`migrate`,
+`falcon-server/src/main.rs:52`): compact fmt layer + Prometheus recorder,
+never OTLP — so it stays callable with no runtime at all.
+
+`init_minimal_stderr(filter: &str)` is `init_minimal` with the fmt layer
+writing to **stderr**, for subcommands whose stdout is reserved for
+machine-readable output — `falcon camera-test`'s JSON report
+([../server/runtime.md](../server/runtime.md) A3) pipes cleanly while its
+logs stay visible.
 
 ### `ObservabilityGuard`
 
@@ -57,7 +68,7 @@ installed, flushing queued spans; when OTLP is off, drop is a no-op.
 
 ### Serving `/metrics`
 
-`MetricsHandle` (`falcon-core/src/observability.rs:180-192`) is an
+`MetricsHandle` (`falcon-core/src/observability.rs:192-205`) is an
 `Arc`-wrapped `PrometheusHandle` for axum state; `render()` produces the
 exposition text. The wiring plugs `guard.metrics_handle()` into `ApiState`
 (`falcon-server/src/wiring.rs:256`) and the HTTP layer serves it at
@@ -84,6 +95,9 @@ implementation names, `label` is a COCO class, `result` is the enum below.
 | `falcon_recorder_segment_upload_seconds` | histogram | `muxer` | `falcon-stream/src/recorder.rs:222` |
 | `falcon_recorder_segments_total` | counter | `camera` | `falcon-stream/src/recorder.rs:253` |
 | `falcon_recorder_param_rollovers_total` | counter | `camera` | `falcon-stream/src/recorder.rs` (`rollover_recording` — mid-stream SPS/PPS change rolled to a fresh recording, [stream/recording](../stream/recording.md)) |
+| `falcon_motion_state_transitions_total` | counter | `camera`, `to` ∈ {`active`, `idle`} | `falcon-stream/src/motion.rs` (`LumaDeltaGate::observe_keyframe` — gate armed / released, [stream/recording](../stream/recording.md) cooldown & hysteresis) |
+| `falcon_motion_changed_fraction` | gauge | `camera`, `zone` (the zone's `name`; `"frame"` for a zoneless camera's implicit whole-frame zone) | `falcon-stream/src/motion.rs` (`LumaDeltaGate::observe_keyframe` — per-keyframe changed-pixel fraction per zone, [stream/recording](../stream/recording.md)) |
+| `falcon_motion_gate_fail_open_total` | counter | `camera`, `reason` ∈ {`unsupported_codec`, `starvation`} | `falcon-stream/src/motion.rs` (`LumaDeltaGate` fail-open latch — the gate latched permanently open because its analysis feed can never / did never deliver a verdict; the camera records continuously, [stream/recording](../stream/recording.md) D11) |
 | `falcon_camera_restarts_total` | counter | `camera` | `falcon-stream/src/supervisor.rs:158` |
 | `falcon_keyframes_lagged_total` | counter | `camera` (absent on unlabelled broadcasters) | `falcon-stream/src/keyframe.rs` (`subscribe` lag adapter, incremented by the lost count; sustained lag also degrades `cv:keyframes:{id}`, [stream/keyframes](../stream/keyframes.md)) |
 | `falcon_ingest_timeouts_total` | counter | `camera`, `phase` ∈ {`describe`, `setup`, `play`, `read`} | `falcon-stream/src/ingest.rs` (`timeout_error` — `[ingest]` timeout expiries, [stream/ingest](../stream/ingest.md)) |
@@ -100,10 +114,11 @@ implementation names, `label` is a COCO class, `result` is the enum below.
 | `falcon_cv_keyframes_processed_total` | counter | — | `falcon-cv/src/scheduler.rs:169` |
 | `falcon_cv_keyframe_errors_total` | counter | — | `falcon-cv/src/scheduler.rs:146` |
 | `falcon_cv_decode_failures_total` | counter | `camera` | `falcon-cv/src/scheduler.rs` (`note_decode_failure` — consecutive failures degrade `cv:camera:{id}`, [cv/pipeline](../cv/pipeline.md)) |
-| `falcon_cv_deferred_dropped_total` | counter | `kind` ∈ {`detection`, `face_match`}, `reason` ∈ {`overflow`, `expired`} | `falcon-cv/src/deferred.rs` (deferred row dropped — data lost; degrades `cv:persistence`) |
+| `falcon_cv_unsupported_codec_keyframes_total` | counter | `camera`, `codec` | `falcon-cv/src/scheduler.rs` (`note_unsupported_codec` — keyframe skipped by the codec gate, backend cannot decode the codec at all; not a decode failure, [cv/pipeline](../cv/pipeline.md) D7) |
+| `falcon_cv_deferred_dropped_total` | counter | `kind` ∈ {`detection`, `face_match`, `audio`}, `reason` ∈ {`overflow`, `expired`} | `falcon-cv/src/deferred.rs` (deferred row dropped — data lost; degrades `cv:persistence`) |
 | `falcon_cv_deferred_depth` | gauge | — | `falcon-cv/src/deferred.rs` (queue depth, updated on every mutation) |
-| `falcon_cv_decode_backend_active` | gauge | `backend` ∈ {`nvdec`, `openh264`} | `falcon-cv/src/decoder.rs` (decode backend selection — set once at startup: `1` for the selected backend, `0` for every other known value, [cv/pipeline](../cv/pipeline.md) D6) |
-| `falcon_cv_decode_seconds` | histogram | `backend` | `falcon-cv/src/decoder.rs` (one keyframe decode call, [cv/pipeline](../cv/pipeline.md)) |
+| `falcon_cv_decode_backend_active` | gauge | `backend` ∈ {`nvdec`, `openh264`} | `falcon-cv/src/decoder/backend.rs` (decode backend selection — set once at startup: `1` for the selected backend, `0` for every other known value, [cv/pipeline](../cv/pipeline.md) D6) |
+| `falcon_cv_decode_seconds` | histogram | `backend` | `falcon-cv/src/decoder.rs` (`TimedDecoder` — one keyframe decode call, [cv/pipeline](../cv/pipeline.md)) |
 | `falcon_cv_audio_classify_seconds` | histogram | `classifier` | `falcon-cv/src/audio.rs` (one `AudioClassifier::classify` call, [cv/audio](../cv/audio.md)) |
 | `falcon_cv_audio_events_total` | counter | `class` ∈ the four pinned classes | `falcon-cv/src/audio.rs` (per emitted post-debounce sound event, [cv/audio](../cv/audio.md)) |
 | `falcon_cv_audio_decode_failures_total` | counter | `camera` | `falcon-cv/src/audio.rs` (audio access unit failed to decode to PCM) |
@@ -146,12 +161,12 @@ Deeper GraphQL introspection belongs to tracing, not metrics.
   metrics export (forces a collector into the minimal deployment).
 - **D2 — Log filter comes from config, not `RUST_LOG`.** The filter is
   `observability.log_filter` (default `"info,falcon=debug"`,
-  `falcon-core/src/config.rs:134`), overridable per-environment as
+  `falcon-core/src/config.rs:202`), overridable per-environment as
   `FALCON_OBSERVABILITY__LOG_FILTER` — one precedence story shared with
   every other key ([configuration](../configuration.md) D1), instead of a
   second, competing env-var channel. `EnvFilter` is built with `try_new`,
   never `from_default_env`, so `RUST_LOG` is intentionally inert
-  (`falcon-core/src/observability.rs:112`). The Docker image accordingly
+  (`falcon-core/src/observability.rs:122-127`). The Docker image accordingly
   sets no `RUST_LOG` ([operations/deployment](../operations/deployment.md)).
 - **D3 — Guard-based lifecycle.** Tying exporter shutdown to an owned
   value makes span flushing on clean exit automatic and keeps `init`'s
@@ -169,30 +184,21 @@ Deeper GraphQL introspection belongs to tracing, not metrics.
   tracing use their own scoped subscribers.
 - **A2** — A tokio runtime is running when `init` installs the OTLP batch
   exporter (`install_batch(TokioRuntime)`,
-  `falcon-core/src/observability.rs:170`).
+  `falcon-core/src/observability.rs:183`). This is **enforced, not
+  assumed**: the OTLP branch refuses to install outside a runtime context
+  with `ObservabilityError::Otlp` (`observability.rs:151-157`,
+  regression-tested in the module's tests), and `serve` provides the
+  context by building its runtime before calling `init`
+  ([server/runtime](../server/runtime.md)).
 - **A3** — Metric label cardinality stays bounded: cameras are units to
   low tens ([architecture](../architecture.md) A1), detection labels are
   the 80 COCO classes.
 
 ## Current deviations
 
-- **V3 — A2 is not verified against the shipped initialization order.**
-  The design *requires* a tokio runtime under `init` when the OTLP batch
-  exporter is installed (A2 stands as written). Today's documented
-  initialization order calls `init` from the `serve` path **before** the
-  runtime exists, while `install_batch(TokioRuntime)` expects runtime
-  context — which is why OTLP export is carried as **Partial** in
-  [feature-inventory](../feature-inventory.md). Either `init` moves inside
-  the runtime or the exporter is installed lazily; until one of those lands
-  and an OTLP collector has actually received spans from a deployed
-  process, A2 is an unverified requirement rather than a satisfied one.
-  Deployment verification is outstanding.
-- **V4 — The `falcon_cv_decode_*`, `falcon_cv_audio_*`, and
-  `falcon_auth_failures_total` rows are catalogued but not emitted.** The
-  decode-backend rows depend on the decode backend abstraction
-  ([cv/pipeline](../cv/pipeline.md) V4/V6), the audio rows on the sound
-  event classification subsystem ([cv/audio](../cv/audio.md)), and the auth
-  row on instrumenting the credential rejection paths in
-  `falcon-api/src/auth.rs`. They are recorded here first because D4 makes
-  this table the gate: the emitting PR does not add a name, it satisfies
-  one already pinned.
+None. *(V4 — catalogued-but-not-emitted metrics, the umbrella that D4's
+table-first discipline creates — emptied and closed: the
+`falcon_auth_failures_total` row landed with the auth-failure telemetry
+(S58, [api/auth](../api/auth.md)), the decode rows with S62, and the four
+`falcon_cv_audio_*` rows with S68 ([cv/audio](../cv/audio.md)). Number
+retired, never reused.)*

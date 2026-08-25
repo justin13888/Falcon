@@ -11,7 +11,7 @@
 
 #![allow(clippy::print_stderr, clippy::print_stdout)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -32,9 +32,9 @@ const YOLO_MODEL_ENV: &str = "FALCON_BENCH_YOLO_MODEL";
     about = "Falcon end-to-end benchmark harness (docs/operations/benchmarks.md)"
 )]
 struct Args {
-    /// Scenario: record-throughput | graphql-search | boot-to-ready | cv | all
-    /// (`cv` is model-gated: skipped unless FALCON_BENCH_YOLO_MODEL points at a
-    /// real ONNX file).
+    /// Scenario: record-throughput | graphql-search | boot-to-ready | cv |
+    /// crash-recovery | all (`cv` is model-gated: skipped unless
+    /// FALCON_BENCH_YOLO_MODEL points at a real ONNX file).
     #[arg(long, default_value = "all")]
     scenario: String,
     /// Path to the falcon binary. Build with:
@@ -57,6 +57,14 @@ struct Args {
     /// at the real surveillance disk for on-device runs.
     #[arg(long)]
     data_dir: Option<PathBuf>,
+    /// crash-recovery: number of SIGKILL → reconcile → restart iterations.
+    #[arg(long, default_value_t = 5)]
+    iterations: u32,
+    /// crash-recovery: recording window in seconds before each SIGKILL, so
+    /// several segments per camera are written and one is in flight at kill
+    /// time.
+    #[arg(long, default_value_t = 20)]
+    steady_seconds: u64,
 }
 
 fn main() {
@@ -99,6 +107,12 @@ async fn run(args: &Args, data_dir: &Path) -> serde_json::Value {
     // stub when no model is available (A2) so `all` never fails on its account.
     if all || args.scenario == "cv" {
         results.insert("cv".into(), cv(args, data_dir).await);
+    }
+    if all || args.scenario == "crash-recovery" {
+        results.insert(
+            "crash_recovery".into(),
+            crash_recovery(args, data_dir).await,
+        );
     }
     if results.is_empty() {
         eprintln!("unknown scenario `{}`", args.scenario);
@@ -175,6 +189,7 @@ async fn record_and_search(args: &Args, data_dir: &Path) -> (serde_json::Value, 
     let metrics = server.scrape_metrics().await;
     let segments = metric_sum(&metrics, "falcon_recorder_segments_total");
     let frames = metric_sum(&metrics, "falcon_recorder_frames_recorded_total");
+    let frames_skipped = metric_sum(&metrics, "falcon_recorder_frames_skipped_total");
     let upload_sum = metric_sum(&metrics, "falcon_recorder_segment_upload_seconds_sum");
     let upload_count = metric_sum(&metrics, "falcon_recorder_segment_upload_seconds_count");
 
@@ -185,13 +200,14 @@ async fn record_and_search(args: &Args, data_dir: &Path) -> (serde_json::Value, 
         "segments_written": segments,
         "segments_per_second": segments / elapsed,
         "frames_recorded": frames,
+        "frames_skipped": frames_skipped,
         "frames_per_second": frames / elapsed,
         "mean_segment_upload_seconds": if upload_count > 0.0 { upload_sum / upload_count } else { 0.0 },
         "avg_cpu_percent": avg_cpu_percent,
         "peak_rss_bytes": server.peak_rss_bytes(),
     });
     eprintln!(
-        "record-throughput: {segments:.0} segments ({:.2}/s), {frames:.0} frames, cpu {avg_cpu_percent:.1}%, peak rss {} MiB",
+        "record-throughput: {segments:.0} segments ({:.2}/s), {frames:.0} frames ({frames_skipped:.0} skipped), cpu {avg_cpu_percent:.1}%, peak rss {} MiB",
         segments / elapsed,
         server.peak_rss_bytes() / (1024 * 1024)
     );
@@ -341,6 +357,242 @@ fn resolve_yolo_model(raw: Option<OsString>) -> Result<PathBuf, String> {
 /// `falcon-bench/v1`): `skipped: true` plus the reason.
 fn cv_skipped(reason: &str) -> serde_json::Value {
     json!({ "skipped": true, "reason": reason })
+}
+
+/// Crash-to-ready budget asserted (recorded, not gated — benchmarks.md D4)
+/// per iteration, from [backup-restore.md](../../docs/operations/backup-restore.md).
+const READY_BUDGET_SECONDS: f64 = 30.0;
+
+/// `crash-recovery`: N repeated SIGKILLs of the running server under active
+/// recording load, against a **persistent** data dir. After each kill, with
+/// the process down: `PRAGMA quick_check(1)` on the database, storage/DB
+/// divergence in both directions (rows-without-bytes / bytes-without-rows),
+/// then a restart whose `/health/ready` time is that iteration's
+/// crash-to-ready sample.
+///
+/// **SIGKILL is not power loss** (benchmarks.md D5): the kernel still owns
+/// and flushes the page cache, so every completed write reaches disk. This
+/// measures process-crash recovery only and must not be cited as power-loss
+/// safety (backup-restore.md A3 stays open).
+async fn crash_recovery(args: &Args, data_dir: &Path) -> serde_json::Value {
+    let dir = data_dir.join("crash");
+    std::fs::create_dir_all(&dir).expect("crash dir");
+    let db_path = dir.join("falcon.sqlite");
+    let storage_root = dir.join("segments");
+    let divergence_bound = u64::from(args.cameras);
+
+    let mut server = Server::spawn(args, &dir, args.cameras, None);
+    let cold = server.wait_ready().await;
+    eprintln!(
+        "crash-recovery: {} cameras @ {} fps, {} × (record {}s → SIGKILL → reconcile → restart); cold boot {:.2}s",
+        args.cameras,
+        args.fps,
+        args.iterations,
+        args.steady_seconds,
+        cold.as_secs_f64()
+    );
+
+    let mut ready_samples: Vec<f64> = Vec::with_capacity(args.iterations as usize);
+    let mut details = Vec::with_capacity(args.iterations as usize);
+    let mut quick_check_failures = 0u64;
+    let mut max_rows_without_bytes = 0u64;
+    let mut max_bytes_without_rows = 0u64;
+    let mut cpu_percent_sum = 0.0;
+    let mut peak_rss: u64 = 0;
+
+    for index in 0..args.iterations {
+        // Steady recording load: several segments per camera land and one is
+        // in flight per camera at kill time. CPU/RSS are sampled over this
+        // window only (boots and kills excluded).
+        let cpu_start = server.cpu_ticks();
+        let wall = Instant::now();
+        tokio::time::sleep(Duration::from_secs(args.steady_seconds)).await;
+        let elapsed = wall.elapsed().as_secs_f64();
+        let cpu_ticks = server.cpu_ticks().saturating_sub(cpu_start);
+        cpu_percent_sum += (cpu_ticks as f64 / 100.0) / elapsed * 100.0; // Linux USER_HZ
+        peak_rss = peak_rss.max(server.peak_rss_bytes());
+
+        server.sigkill();
+        server.wait_exit();
+
+        // Reconcile with the process down.
+        let quick_check = quick_check_ok(&db_path).await;
+        quick_check_failures += u64::from(!quick_check);
+        let db_keys = match segment_storage_keys(&db_path).await {
+            Ok(keys) => keys,
+            Err(e) => {
+                eprintln!("crash-recovery [{index}]: enumerating segment rows failed: {e}");
+                HashSet::new()
+            }
+        };
+        let disk_keys = media_object_keys(&storage_root);
+        let (rows_without_bytes, bytes_without_rows) = divergence(&db_keys, &disk_keys);
+        max_rows_without_bytes = max_rows_without_bytes.max(rows_without_bytes);
+        max_bytes_without_rows = max_bytes_without_rows.max(bytes_without_rows);
+
+        // Restart against the same data dir; this ready time is the
+        // iteration's crash-to-ready sample.
+        server = Server::spawn(args, &dir, args.cameras, None);
+        let ready_seconds = server.wait_ready().await.as_secs_f64();
+        ready_samples.push(ready_seconds);
+
+        let violated = !quick_check
+            || ready_seconds > READY_BUDGET_SECONDS
+            || rows_without_bytes > divergence_bound
+            || bytes_without_rows > divergence_bound;
+        let (paint, reset) = if violated {
+            ("\x1b[31m", "\x1b[0m")
+        } else {
+            ("", "")
+        };
+        eprintln!(
+            "{paint}crash-recovery [{index}]: ready {ready_seconds:.3}s, quick_check {}, \
+             {} rows / {} objects, rows_without_bytes {rows_without_bytes}, \
+             bytes_without_rows {bytes_without_rows}{reset}",
+            if quick_check { "ok" } else { "FAILED" },
+            db_keys.len(),
+            disk_keys.len(),
+        );
+        details.push(json!({
+            "index": index,
+            "ready_seconds": ready_seconds,
+            "quick_check": quick_check,
+            "rows_without_bytes": rows_without_bytes,
+            "bytes_without_rows": bytes_without_rows,
+        }));
+    }
+    server.sigterm();
+    server.wait_exit();
+
+    let iterations = ready_samples.len();
+    let max_ready = ready_samples.iter().copied().fold(0.0f64, f64::max);
+    let mean_ready = if iterations == 0 {
+        0.0
+    } else {
+        ready_samples.iter().sum::<f64>() / iterations as f64
+    };
+    let avg_cpu_percent = if iterations == 0 {
+        0.0
+    } else {
+        cpu_percent_sum / iterations as f64
+    };
+    json!({
+        "iterations": args.iterations,
+        "cameras": args.cameras,
+        "steady_seconds": args.steady_seconds,
+        "max_ready_seconds": max_ready,
+        "mean_ready_seconds": mean_ready,
+        "ready_seconds": sample_percentiles(&ready_samples),
+        "quick_check_failures": quick_check_failures,
+        "max_rows_without_bytes": max_rows_without_bytes,
+        "max_bytes_without_rows": max_bytes_without_rows,
+        "avg_cpu_percent": avg_cpu_percent,
+        "peak_rss_bytes": peak_rss,
+        // Assertions: recorded, never gating (benchmarks.md D4).
+        "ready_within_budget": ready_samples.iter().all(|&r| r <= READY_BUDGET_SECONDS),
+        "integrity_ok": quick_check_failures == 0,
+        "divergence_within_bound": max_rows_without_bytes <= divergence_bound
+            && max_bytes_without_rows <= divergence_bound,
+        "iterations_detail": details,
+    })
+}
+
+/// p50/p95/p99 over raw samples (nearest-rank on the sorted vector, matching
+/// the `graphql-search` percentiles), in the same JSON shape as the `cv`
+/// histogram quantiles. `null` when fewer than 2 samples exist.
+fn sample_percentiles(samples: &[f64]) -> serde_json::Value {
+    if samples.len() < 2 {
+        return serde_json::Value::Null;
+    }
+    let mut sorted = samples.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    let pct = |p: f64| sorted[((sorted.len() - 1) as f64 * p) as usize];
+    json!({
+        "p50_seconds": pct(0.50),
+        "p95_seconds": pct(0.95),
+        "p99_seconds": pct(0.99),
+    })
+}
+
+/// `PRAGMA quick_check(1)` against the (offline) SQLite file: `true` only for
+/// the single row `ok`. A database that cannot even be opened — e.g. a
+/// corrupted header — is a failed check, not an error to hide.
+async fn quick_check_ok(db_path: &Path) -> bool {
+    match quick_check_rows(db_path).await {
+        Ok(rows) => rows.len() == 1 && rows.first().is_some_and(|row| row == "ok"),
+        Err(e) => {
+            eprintln!("quick_check on {}: {e}", db_path.display());
+            false
+        }
+    }
+}
+
+async fn quick_check_rows(db_path: &Path) -> Result<Vec<String>, sqlx::Error> {
+    let mut conn = sqlite_connect(db_path).await?;
+    let rows: Vec<(String,)> = sqlx::query_as("PRAGMA quick_check(1)")
+        .fetch_all(&mut conn)
+        .await?;
+    let _ = sqlx::Connection::close(conn).await;
+    Ok(rows.into_iter().map(|(row,)| row).collect())
+}
+
+/// Every `segments.storage_key` in the database.
+async fn segment_storage_keys(db_path: &Path) -> Result<HashSet<String>, sqlx::Error> {
+    let mut conn = sqlite_connect(db_path).await?;
+    let rows: Vec<(String,)> = sqlx::query_as("SELECT storage_key FROM segments")
+        .fetch_all(&mut conn)
+        .await?;
+    let _ = sqlx::Connection::close(conn).await;
+    Ok(rows.into_iter().map(|(key,)| key).collect())
+}
+
+async fn sqlite_connect(db_path: &Path) -> Result<sqlx::SqliteConnection, sqlx::Error> {
+    use sqlx::ConnectOptions as _;
+    sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(db_path)
+        .create_if_missing(false)
+        .connect()
+        .await
+}
+
+/// Storage keys of every *media segment* object under the filesystem storage
+/// root: files named `*.m4s` excluding `init.m4s`. Init segments are
+/// per-recording objects carried by `recordings.init_storage_key`, not
+/// `segments` rows (the orphan sweeper makes the same distinction), and
+/// non-`.m4s` files (e.g. the `_falcon/readiness-probe` object) are not
+/// footage, so neither belongs in the row/object reconciliation.
+fn media_object_keys(root: &Path) -> HashSet<String> {
+    let mut keys = HashSet::new();
+    collect_media_keys(root, root, &mut keys);
+    keys
+}
+
+fn collect_media_keys(root: &Path, dir: &Path, keys: &mut HashSet<String>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_media_keys(root, &path, keys);
+        } else if path.extension().is_some_and(|ext| ext == "m4s")
+            && path.file_name().is_some_and(|name| name != "init.m4s")
+            && let Ok(rel) = path.strip_prefix(root)
+        {
+            // Storage keys are '/'-separated; the harness is Linux-only
+            // (it reads /proc), so the OS path separator already matches.
+            keys.insert(rel.to_string_lossy().into_owned());
+        }
+    }
+}
+
+/// Both divergence directions between the `segments` rows and the media
+/// objects on disk: (rows-without-bytes, bytes-without-rows).
+fn divergence(db_keys: &HashSet<String>, disk_keys: &HashSet<String>) -> (u64, u64) {
+    (
+        db_keys.difference(disk_keys).count() as u64,
+        disk_keys.difference(db_keys).count() as u64,
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -496,6 +748,13 @@ impl Server {
             .and_then(|l| l.split_whitespace().nth(1))
             .and_then(|kb| kb.parse::<u64>().ok())
             .map_or(0, |kb| kb * 1024)
+    }
+
+    /// SIGKILL — no drain, no signal handler, nothing the process can do.
+    /// The `crash-recovery` scenario exists to skip the graceful path that
+    /// `boot-to-ready` already measures.
+    fn sigkill(&mut self) {
+        let _ = self.child.kill();
     }
 
     fn sigterm(&self) {
@@ -710,5 +969,118 @@ falcon_cv_detect_seconds_bucket{detector=\"b\",le=\"+Inf\"} 6
         // pins to that bound rather than +Inf.
         let buckets = vec![(0.1, 5.0), (f64::INFINITY, 10.0)];
         assert_eq!(histogram_quantile(&buckets, 0.9), Some(0.1));
+    }
+
+    /// Seed a SQLite file with a `segments`-shaped table holding `keys`.
+    async fn seed_segments_db(path: &Path, keys: &[String]) {
+        use sqlx::ConnectOptions as _;
+        let mut conn = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(path)
+            .create_if_missing(true)
+            .connect()
+            .await
+            .expect("create seed db");
+        sqlx::query("CREATE TABLE segments (storage_key TEXT NOT NULL UNIQUE)")
+            .execute(&mut conn)
+            .await
+            .expect("create table");
+        for key in keys {
+            sqlx::query("INSERT INTO segments (storage_key) VALUES (?)")
+                .bind(key)
+                .execute(&mut conn)
+                .await
+                .expect("insert row");
+        }
+        let _ = sqlx::Connection::close(conn).await;
+    }
+
+    #[tokio::test]
+    async fn quick_check_detects_deliberate_corruption() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let db = dir.path().join("falcon.sqlite");
+        // Enough rows that the b-tree spans several 4 KiB pages, so stomping
+        // page 2 hits live structure, not free space.
+        let keys: Vec<String> = (0..256)
+            .map(|i| format!("{}/seg-{i:08}.m4s", "x".repeat(200)))
+            .collect();
+        seed_segments_db(&db, &keys).await;
+        assert!(
+            quick_check_ok(&db).await,
+            "healthy db must pass quick_check"
+        );
+
+        // Deliberate corruption: overwrite the start of page 2 in place.
+        use std::io::{Seek as _, SeekFrom, Write as _};
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&db)
+            .expect("open db file");
+        let len = file.metadata().expect("metadata").len();
+        assert!(
+            len > 3 * 4096,
+            "seed db too small to corrupt mid-file: {len}"
+        );
+        file.seek(SeekFrom::Start(4096)).expect("seek");
+        file.write_all(&[0xFF; 256]).expect("stomp page 2");
+        drop(file);
+
+        assert!(
+            !quick_check_ok(&db).await,
+            "quick_check must detect the corrupted page"
+        );
+    }
+
+    #[tokio::test]
+    async fn quick_check_fails_on_missing_db() {
+        assert!(!quick_check_ok(Path::new("/no/such/dir/falcon.sqlite")).await);
+    }
+
+    #[tokio::test]
+    async fn divergence_counts_both_directions() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let db = dir.path().join("falcon.sqlite");
+        let root = dir.path().join("segments");
+        let rowed = "cameras/a/segments/recording-r/seg-00000000.m4s";
+        let row_without_bytes = "cameras/a/segments/recording-r/seg-00000001.m4s";
+        seed_segments_db(&db, &[rowed.to_string(), row_without_bytes.to_string()]).await;
+
+        // On disk: the rowed segment, one orphan segment (bytes-without-row),
+        // an init segment and a readiness probe (both excluded by design).
+        for key in [
+            rowed,
+            "cameras/a/segments/recording-ghost/seg-00000000.m4s",
+            "cameras/a/segments/recording-r/init.m4s",
+            "_falcon/readiness-probe",
+        ] {
+            let path = root.join(key);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+            std::fs::write(&path, b"bytes").expect("write object");
+        }
+
+        let db_keys = segment_storage_keys(&db).await.expect("db keys");
+        let disk_keys = media_object_keys(&root);
+        assert_eq!(divergence(&db_keys, &disk_keys), (1, 1));
+        assert!(disk_keys.contains(rowed));
+        assert!(
+            !disk_keys.contains("cameras/a/segments/recording-r/init.m4s"),
+            "init segments have no segments row and must not count as divergence"
+        );
+    }
+
+    #[test]
+    fn sample_percentiles_null_below_two_samples() {
+        assert!(sample_percentiles(&[]).is_null());
+        assert!(sample_percentiles(&[1.0]).is_null());
+        // Nearest-rank truncation, matching the graphql-search percentiles:
+        // with 3 samples p50 → index 1, p99 → index (2 × 0.99) = 1.
+        let value = sample_percentiles(&[3.0, 1.0, 2.0]);
+        assert_eq!(value["p50_seconds"], 2.0);
+        assert_eq!(value["p99_seconds"], 2.0);
+        // With 21 samples p95/p99 land on the true upper tail.
+        let many: Vec<f64> = (1..=21).map(f64::from).collect();
+        let value = sample_percentiles(&many);
+        assert_eq!(value["p50_seconds"], 11.0);
+        assert_eq!(value["p95_seconds"], 20.0);
+        assert_eq!(value["p99_seconds"], 20.0);
     }
 }

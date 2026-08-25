@@ -7,25 +7,29 @@
 //! The `Repositories` bundle below groups them so server wiring can pass
 //! one struct around.
 
-pub mod audit;
-pub mod camera;
-pub mod detection;
-pub mod face;
-pub mod recording;
-pub mod segment;
-pub mod system_event;
+mod audio;
+mod audit;
+mod camera;
+mod detection;
+mod face;
+mod recording;
+mod segment;
+mod system_event;
 
 use std::sync::Arc;
 
 use crate::Pool;
+pub use audio::{AudioFilter, AudioRepo, SqlxAudioRepo};
 pub use audit::{AuditRepo, SqlxAuditRepo};
 pub use camera::{CameraRepo, SqlxCameraRepo};
-pub use detection::{DetectionRepo, SqlxDetectionRepo};
+pub use detection::{DetectionFilter, DetectionRepo, SqlxDetectionRepo};
 pub use face::{FaceRepo, SqlxFaceRepo};
 pub use recording::{RecordingRepo, SqlxRecordingRepo};
-pub use segment::{SegmentRepo, SqlxSegmentRepo};
+pub use segment::{SegmentRepo, SegmentWindow, SqlxSegmentRepo};
 pub use system_event::{SqlxSystemEventRepo, SystemEventRepo};
 
+#[cfg(any(test, feature = "mocks"))]
+pub use audio::MockAudioRepo;
 #[cfg(any(test, feature = "mocks"))]
 pub use audit::MockAuditRepo;
 #[cfg(any(test, feature = "mocks"))]
@@ -49,6 +53,7 @@ pub struct Repositories {
     pub recordings: Arc<dyn RecordingRepo>,
     pub segments: Arc<dyn SegmentRepo>,
     pub detections: Arc<dyn DetectionRepo>,
+    pub audio: Arc<dyn AudioRepo>,
     pub faces: Arc<dyn FaceRepo>,
     pub system_events: Arc<dyn SystemEventRepo>,
     pub audit: Arc<dyn AuditRepo>,
@@ -63,6 +68,7 @@ impl Repositories {
             recordings: Arc::new(SqlxRecordingRepo::new(pool.clone())),
             segments: Arc::new(SqlxSegmentRepo::new(pool.clone())),
             detections: Arc::new(SqlxDetectionRepo::new(pool.clone())),
+            audio: Arc::new(SqlxAudioRepo::new(pool.clone())),
             faces: Arc::new(SqlxFaceRepo::new(pool.clone())),
             system_events: Arc::new(SqlxSystemEventRepo::new(pool.clone())),
             audit: Arc::new(SqlxAuditRepo::new(pool)),

@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use figment::Figment;
 use figment::providers::{Env, Format, Serialized, Toml};
+use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
 use url::Url;
 use validator::{Validate, ValidationError, ValidationErrors};
@@ -38,9 +39,13 @@ pub struct FalconConfig {
     #[validate(nested)]
     pub ingest: IngestConfig,
     #[validate(nested)]
+    pub decode: DecodeConfig,
+    #[validate(nested)]
     pub detection: DetectionConfig,
     #[validate(nested)]
     pub face: FaceConfig,
+    #[validate(nested)]
+    pub audio: AudioConfig,
     #[validate(nested)]
     pub auth: AuthConfig,
     /// Optional MQTT publisher (Home Assistant / automation integration).
@@ -157,6 +162,24 @@ pub struct ServerConfig {
     /// Whether to expose the ops UI at `/ui` (status, live view,
     /// diagnostics — docs/server/ops-ui.md). Disabled ⇒ 404.
     pub enable_ui: bool,
+    /// Trusted reverse-proxy allowlist: CIDR strings (IPv4 or IPv6; a bare
+    /// address means `/32` / `/128`) naming the proxies whose
+    /// `X-Forwarded-For` is honored when resolving the client IP
+    /// (docs/api/http.md). The empty default is deliberate — honoring the
+    /// header unconditionally lets any direct client forge its own address —
+    /// so trust is opt-in per deployment. An entry that fails to parse is a
+    /// **startup** validation error, never a silently-dropped rule.
+    #[validate(custom(function = "validate_trusted_proxies"))]
+    pub trusted_proxies: Vec<String>,
+}
+
+impl ServerConfig {
+    /// The parsed `trusted_proxies` allowlist. Fails on the first entry that
+    /// is neither a CIDR nor a bare IP address — the same check load-time
+    /// validation enforces, so on a validated config this cannot fail.
+    pub fn trusted_proxy_networks(&self) -> Result<Vec<IpNet>, ValidationError> {
+        parse_trusted_proxies(&self.trusted_proxies)
+    }
 }
 
 impl Default for ServerConfig {
@@ -167,8 +190,37 @@ impl Default for ServerConfig {
             cors_allow_origins: Vec::new(),
             enable_playground: true,
             enable_ui: true,
+            trusted_proxies: Vec::new(),
         }
     }
+}
+
+/// Parse a `server.trusted_proxies` allowlist: each entry is a CIDR
+/// (`"10.0.0.0/8"`, `"fd00::/8"`) or a bare address meaning a host network
+/// (`/32` for IPv4, `/128` for IPv6). The first unparseable entry is an
+/// error naming the offending value.
+pub fn parse_trusted_proxies(entries: &[String]) -> Result<Vec<IpNet>, ValidationError> {
+    entries
+        .iter()
+        .map(|entry| {
+            entry
+                .parse::<IpNet>()
+                .or_else(|_| entry.parse::<std::net::IpAddr>().map(IpNet::from))
+                .map_err(|_| {
+                    ValidationError::new("trusted_proxies").with_message(
+                        format!(
+                            "server.trusted_proxies entry `{entry}` is neither a CIDR \
+                             (e.g. `10.0.0.0/8`, `fd00::/8`) nor a bare IP address"
+                        )
+                        .into(),
+                    )
+                })
+        })
+        .collect()
+}
+
+fn validate_trusted_proxies(entries: &[String]) -> Result<(), ValidationError> {
+    parse_trusted_proxies(entries).map(|_| ())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Validate)]
@@ -462,6 +514,49 @@ impl Default for IngestConfig {
     }
 }
 
+/// `[decode]` — keyframe decode backend selection for CV analysis
+/// ([cv/pipeline](../../docs/cv/pipeline.md) D6). Decode is for *analysis
+/// only* — detection, face recognition, and the luma motion gate; no decoded
+/// pixel is ever re-encoded.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, Validate)]
+#[serde(deny_unknown_fields, default)]
+pub struct DecodeConfig {
+    /// Which production `KeyframeDecoder` the composition root selects.
+    /// Selection happens once at startup and never re-runs per keyframe.
+    pub backend: DecodeBackend,
+}
+
+/// `decode.backend` values ([cv/pipeline](../../docs/cv/pipeline.md) D6):
+///
+/// - `auto` (default): probe for a usable NVDEC device once at startup; on
+///   success use the NVDEC backend, otherwise fall back to the CPU backend
+///   with a loud `WARN` naming the probe-failure reason and a degraded
+///   `cv:decode` health component.
+/// - `nvdec`: require NVDEC — a failed probe is a **startup abort**, never a
+///   silent fallback.
+/// - `cpu`: use the CPU backend unconditionally; no probe is run.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DecodeBackend {
+    #[default]
+    Auto,
+    Nvdec,
+    Cpu,
+}
+
+impl DecodeBackend {
+    /// The config-file spelling of the variant (`auto` / `nvdec` / `cpu`),
+    /// for logs and health-event details.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Nvdec => "nvdec",
+            Self::Cpu => "cpu",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Validate)]
 #[serde(deny_unknown_fields, default)]
 pub struct DetectionConfig {
@@ -543,6 +638,79 @@ impl Default for FaceConfig {
     }
 }
 
+/// `[audio]` — sound-event classification ([cv/audio](../../docs/cv/audio.md),
+/// [configuration](../../docs/configuration.md)). The whole subsystem is
+/// **off by default** (cv/audio.md D7): with `enabled = false` nothing is
+/// demuxed, no model is loaded, and every other key in this section is inert.
+#[derive(Debug, Clone, Serialize, Deserialize, Validate)]
+#[serde(deny_unknown_fields, default)]
+#[validate(schema(function = "validate_audio_config"))]
+pub struct AudioConfig {
+    /// Master switch for audio demux and classification.
+    pub enabled: bool,
+    /// Path to the YAMNet ONNX model.
+    pub model_path: PathBuf,
+    /// Optional SHA-256 of the ONNX model (lowercase hex). Verified at
+    /// startup; a mismatch aborts (cv/models.md D2).
+    pub model_sha256: Option<String>,
+    /// Minimum mapped-class score to emit a sound event.
+    #[validate(range(min = 0.0, max = 1.0))]
+    pub confidence_threshold: f32,
+    /// Debounce per (camera, class) — longer than detection's because a
+    /// siren is continuous for minutes (cv/audio.md D2).
+    #[serde(with = "humantime_serde_compat")]
+    pub event_debounce: Duration,
+    /// Let a sound event force the motion gate open; inert while
+    /// `enabled = false`.
+    pub trigger_recording: bool,
+    /// Classes that may trigger recording. Legal values are the four pinned
+    /// class names (`sharp_sound`, `alarm`, `glass_break`, `speech`);
+    /// anything else is a load error.
+    pub trigger_classes: Vec<String>,
+    /// How long a triggering event holds the motion gate open.
+    #[serde(with = "humantime_serde_compat")]
+    pub trigger_cooldown: Duration,
+}
+
+impl Default for AudioConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            model_path: PathBuf::from("models/yamnet.onnx"),
+            model_sha256: None,
+            confidence_threshold: 0.60,
+            event_debounce: Duration::from_secs(30),
+            trigger_recording: true,
+            // `speech` deliberately excluded: far too common to gate
+            // recording on (cv/audio.md "Audio-triggered recording").
+            trigger_classes: vec![
+                "sharp_sound".to_string(),
+                "alarm".to_string(),
+                "glass_break".to_string(),
+            ],
+            trigger_cooldown: Duration::from_secs(30),
+        }
+    }
+}
+
+/// A misspelled trigger class must be a startup error, not a silently dead
+/// trigger — a class that can never fire means a sound that never records
+/// (the `deny_unknown_fields` spirit, configuration.md D2).
+fn validate_audio_config(cfg: &AudioConfig) -> Result<(), ValidationError> {
+    for class in &cfg.trigger_classes {
+        if crate::event_bus::AudioClass::parse(class).is_none() {
+            return Err(ValidationError::new("audio_trigger_class").with_message(
+                format!(
+                    "audio.trigger_classes entry `{class}` is not a pinned audio class \
+                     (sharp_sound, alarm, glass_break, speech)"
+                )
+                .into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Validate)]
 #[serde(deny_unknown_fields, default)]
 pub struct AuthConfig {
@@ -560,6 +728,14 @@ pub struct AuthConfig {
     /// Maximum allowed clock skew when validating `iat`/`exp` claims.
     #[serde(with = "humantime_serde_compat")]
     pub clock_skew: Duration,
+    /// The public OIDC client id the first-party web frontend uses for its
+    /// browser Authorization Code + PKCE login
+    /// ([api/auth](../../docs/api/auth.md), [server/ops-ui](../../docs/server/ops-ui.md)).
+    /// Served to the browser as static configuration in the app shell — a
+    /// client identifier, never a secret (public clients have none; PKCE
+    /// replaces it). Default `"falcon-web"`, matching the dev-stack dex
+    /// client (`deploy/dex.yaml`).
+    pub browser_client_id: Option<String>,
 }
 
 impl Default for AuthConfig {
@@ -570,6 +746,7 @@ impl Default for AuthConfig {
             audience: None,
             jwks_cache_ttl: Duration::from_secs(600),
             clock_skew: Duration::from_secs(30),
+            browser_client_id: Some("falcon-web".to_string()),
         }
     }
 }
@@ -643,6 +820,16 @@ pub struct CameraConfig {
     /// var named here so secrets never sit in the TOML.
     pub username: Option<String>,
     pub password_env: Option<String>,
+    /// Optional ONVIF device-service endpoint for this camera
+    /// (conventionally `http://<host>/onvif/device_service`), consumed by
+    /// the PTZ mutation backend ([api/graphql] PTZ, [stream/onvif] D7).
+    /// **PTZ is opt-in per camera**: absent means the camera advertises no
+    /// PTZ capability and the PTZ surface refuses commands with a typed
+    /// error instead of timing out against a host that never spoke ONVIF.
+    /// ONVIF requests authenticate with the same `username`/`password_env`
+    /// pair as RTSP (stream/onvif.md D3).
+    #[serde(default)]
+    pub onvif_url: Option<Url>,
     /// Preferred RTP transport.
     #[serde(default)]
     pub transport: RtspTransport,
@@ -655,16 +842,74 @@ pub struct CameraConfig {
     pub retention_days: u32,
     /// Run motion gating before recording? Off = always record.
     pub motion_gating: bool,
+    /// Fraction of the analysis pixels that must change before the gate
+    /// fires ([stream/recording] `LumaDeltaGate`). Per-zone overrides arrive
+    /// with motion zones; today this is the whole-frame sensitivity.
+    #[serde(default = "default_motion_sensitivity")]
+    #[validate(range(exclusive_min = 0.0, max = 1.0))]
+    pub motion_sensitivity: f32,
+    /// Per-pixel absolute luma delta (of 0..255) counted as changed; below
+    /// it is sensor noise ([stream/recording] `LumaDeltaGate`).
+    #[serde(default = "default_motion_luma_threshold")]
+    #[validate(range(min = 1, max = 255))]
+    pub motion_luma_threshold: u8,
+    /// Media time that must pass with no confirmed motion before the gate
+    /// returns to idle ([stream/recording] cooldown & hysteresis).
+    #[serde(default = "default_motion_cooldown_seconds")]
+    #[validate(range(min = 0.0, max = 3600.0))]
+    pub motion_cooldown_seconds: f64,
+    /// Named polygon motion zones ([stream/recording] "Per-camera polygon
+    /// zones"). Empty (the default) = one implicit zone covering the whole
+    /// frame at `motion_sensitivity`; zones are opt-in refinement.
+    #[serde(default)]
+    pub zones: Vec<ZoneConfig>,
     /// Run object/face detection on this camera?
     pub detection_enabled: bool,
     /// Run face recognition on this camera?
     pub face_enabled: bool,
 }
 
+/// One named motion zone: a polygon in normalized `[0, 1]` frame coordinates
+/// (origin top-left, resolution-independent) with an optional per-zone
+/// sensitivity override ([stream/recording] "Per-camera polygon zones",
+/// [configuration](../../docs/configuration.md) `cameras.<label>.zones`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ZoneConfig {
+    /// Zone label, used in logs and the `zone` metric label; non-empty and
+    /// unique within the camera.
+    pub name: String,
+    /// At least 3 vertices, every coordinate in `[0.0, 1.0]`.
+    pub polygon: Vec<[f64; 2]>,
+    /// Per-zone override of the firing fraction, in `(0.0, 1.0]`; inherits
+    /// the camera's `motion_sensitivity` when absent.
+    pub sensitivity: Option<f32>,
+}
+
+fn default_motion_sensitivity() -> f32 {
+    0.02
+}
+
+fn default_motion_luma_threshold() -> u8 {
+    12
+}
+
+fn default_motion_cooldown_seconds() -> f64 {
+    10.0
+}
+
 fn validate_camera_config(camera: &CameraConfig) -> Result<(), ValidationError> {
     if camera.username.is_some() && camera.password_env.is_none() {
         return Err(ValidationError::new(
             "camera.username requires camera.password_env",
+        ));
+    }
+    validate_camera_zones(&camera.zones)?;
+    if let Some(onvif_url) = &camera.onvif_url
+        && !matches!(onvif_url.scheme(), "http" | "https")
+    {
+        return Err(ValidationError::new(
+            "camera.onvif_url scheme must be http or https",
         ));
     }
     match camera.url.scheme() {
@@ -674,6 +919,90 @@ fn validate_camera_config(camera: &CameraConfig) -> Result<(), ValidationError> 
             "camera.url scheme must be rtsp or synthetic",
         )),
     }
+}
+
+/// Load-time motion-zone validation ([stream/recording] "Per-camera polygon
+/// zones", [configuration](../../docs/configuration.md)
+/// `cameras.<label>.zones`): names non-empty and
+/// unique, polygons non-degenerate with in-range coordinates, sensitivities
+/// in `(0.0, 1.0]`, and — the rasterization rule — every polygon must cover
+/// at least one pixel at the analysis resolution. A zone that can never fire
+/// means a camera that never records, so an empty mask is a load error, not
+/// a silently dead zone. The offending camera key is prepended by
+/// [`FalconConfig::load`]'s per-camera wrapper.
+///
+/// Public because the GraphQL zone mutations (api/graphql.md) apply exactly
+/// this validation — same rules, same pinned messages — to zones arriving
+/// over the wire before persisting them.
+pub fn validate_camera_zones(zones: &[ZoneConfig]) -> Result<(), ValidationError> {
+    let mut seen: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+    for zone in zones {
+        if zone.name.is_empty() {
+            return Err(ValidationError::new("zone_name_empty")
+                .with_message("zone name must be non-empty".into()));
+        }
+        if !seen.insert(&zone.name) {
+            return Err(ValidationError::new("zone_name_duplicate").with_message(
+                format!(
+                    "zone \"{}\": duplicate zone name within the camera",
+                    zone.name
+                )
+                .into(),
+            ));
+        }
+        if zone.polygon.len() < 3 {
+            return Err(
+                ValidationError::new("zone_polygon_degenerate").with_message(
+                    format!(
+                        "zone \"{}\": polygon must have at least 3 vertices",
+                        zone.name
+                    )
+                    .into(),
+                ),
+            );
+        }
+        if zone
+            .polygon
+            .iter()
+            .flatten()
+            .any(|c| !(0.0..=1.0).contains(c))
+        {
+            return Err(
+                ValidationError::new("zone_polygon_out_of_range").with_message(
+                    format!(
+                        "zone \"{}\": polygon coordinates must be within [0.0, 1.0]",
+                        zone.name
+                    )
+                    .into(),
+                ),
+            );
+        }
+        if zone.sensitivity.is_some_and(|s| !(s > 0.0 && s <= 1.0)) {
+            return Err(
+                ValidationError::new("zone_sensitivity_out_of_range").with_message(
+                    format!("zone \"{}\": sensitivity must be in (0.0, 1.0]", zone.name).into(),
+                ),
+            );
+        }
+        let mask = crate::zones::rasterize_polygon(
+            &zone.polygon,
+            crate::zones::ZONE_ANALYSIS_WIDTH,
+            crate::zones::ZONE_ANALYSIS_HEIGHT,
+        );
+        if mask.is_empty() {
+            return Err(ValidationError::new("zone_mask_empty").with_message(
+                format!(
+                    "zone \"{}\": polygon rasterizes to an empty mask at the {}x{} analysis \
+                     resolution — the zone could never fire",
+                    zone.name,
+                    crate::zones::ZONE_ANALYSIS_WIDTH,
+                    crate::zones::ZONE_ANALYSIS_HEIGHT,
+                )
+                .into(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Load-time validation of a `synthetic://` camera URL's query parameters, in
@@ -719,7 +1048,7 @@ mod humantime_serde_compat {
 
     pub(super) fn serialize<S: Serializer>(value: &Duration, ser: S) -> Result<S::Ok, S::Error> {
         let ms = value.as_millis();
-        if ms % 1_000 == 0 {
+        if ms.is_multiple_of(1_000) {
             format!("{}s", ms / 1_000).serialize(ser)
         } else {
             format!("{ms}ms").serialize(ser)
@@ -760,32 +1089,44 @@ mod humantime_serde_compat {
             return rest
                 .trim()
                 .parse::<u64>()
-                .map(|m| Duration::from_secs(m * 60))
-                .map_err(|e| format!("invalid minutes in {s:?}: {e}"));
+                .map_err(|e| format!("invalid minutes in {s:?}: {e}"))
+                .and_then(|m| checked_secs(m, 60, s))
+                .map(Duration::from_secs);
         }
         if let Some(rest) = s.strip_suffix('h') {
             return rest
                 .trim()
                 .parse::<u64>()
-                .map(|h| Duration::from_secs(h * 3_600))
-                .map_err(|e| format!("invalid hours in {s:?}: {e}"));
+                .map_err(|e| format!("invalid hours in {s:?}: {e}"))
+                .and_then(|h| checked_secs(h, 3_600, s))
+                .map(Duration::from_secs);
         }
         if let Some(rest) = s.strip_suffix('d') {
             return rest
                 .trim()
                 .parse::<u64>()
-                .map(|d| Duration::from_secs(d * 86_400))
-                .map_err(|e| format!("invalid days in {s:?}: {e}"));
+                .map_err(|e| format!("invalid days in {s:?}: {e}"))
+                .and_then(|d| checked_secs(d, 86_400, s))
+                .map(Duration::from_secs);
         }
         // Fall back to plain integer seconds.
         s.parse::<u64>()
             .map(Duration::from_secs)
             .map_err(|e| format!("invalid duration {s:?}: {e}"))
     }
+
+    /// `value * unit_secs` with overflow reported as a malformed-duration
+    /// error (the same path as any other unparseable string) rather than an
+    /// arithmetic panic/wrap.
+    fn checked_secs(value: u64, unit_secs: u64, input: &str) -> Result<u64, String> {
+        value
+            .checked_mul(unit_secs)
+            .ok_or_else(|| format!("duration {input:?} overflows the representable range"))
+    }
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod tests {
     use figment::Jail;
 
@@ -806,6 +1147,38 @@ mod tests {
             assert!(cfg.storage.fallback_budget.as_secs() == 10);
             Ok(())
         });
+    }
+
+    /// S68: the `[audio]` defaults are the pinned ones (configuration.md) —
+    /// off by default (cv/audio.md D7), 30s debounce/cooldown, and the three
+    /// non-speech trigger classes.
+    #[test]
+    fn audio_defaults_are_pinned() {
+        let audio = AudioConfig::default();
+        assert!(!audio.enabled, "audio must be off by default (D7)");
+        assert_eq!(audio.model_path, PathBuf::from("models/yamnet.onnx"));
+        assert!((audio.confidence_threshold - 0.60).abs() < f32::EPSILON);
+        assert_eq!(audio.event_debounce, Duration::from_secs(30));
+        assert!(audio.trigger_recording);
+        assert_eq!(
+            audio.trigger_classes,
+            vec!["sharp_sound", "alarm", "glass_break"],
+            "speech must not trigger recording by default"
+        );
+        assert_eq!(audio.trigger_cooldown, Duration::from_secs(30));
+        assert!(audio.validate().is_ok());
+    }
+
+    /// S68: a misspelled trigger class is a load error, not a silently dead
+    /// trigger.
+    #[test]
+    fn audio_rejects_unknown_trigger_class() {
+        let audio = AudioConfig {
+            trigger_classes: vec!["glass_brake".to_string()],
+            ..AudioConfig::default()
+        };
+        let err = audio.validate().expect_err("must reject unknown class");
+        assert!(err.to_string().contains("glass_brake"));
     }
 
     #[test]
@@ -935,6 +1308,258 @@ mod tests {
         });
     }
 
+    /// S64 (configuration.md `[cameras.<label>]`): the motion-gate keys are
+    /// optional with the documented defaults — an existing config without
+    /// them keeps loading, and the defaults match the pinned gate thresholds.
+    #[test]
+    fn motion_keys_default_to_documented_values() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [auth]
+                    enabled = false
+
+                    [cameras.cam]
+                    id = "0192f7b8-7c80-7000-8000-000000000010"
+                    name = "cam"
+                    url = "synthetic://test/stream"
+                    segment_duration_seconds = 2.0
+                    retention_days = 1
+                    motion_gating = true
+                    detection_enabled = false
+                    face_enabled = false
+                "#,
+            )?;
+            let cfg = FalconConfig::load(Some(Path::new("config.toml"))).unwrap();
+            let cam = cfg.cameras.get("cam").unwrap();
+            assert!((cam.motion_sensitivity - 0.02).abs() < f32::EPSILON);
+            assert_eq!(cam.motion_luma_threshold, 12);
+            assert!((cam.motion_cooldown_seconds - 10.0).abs() < f64::EPSILON);
+            Ok(())
+        });
+    }
+
+    /// S64: out-of-range motion keys are load errors, not silently clamped —
+    /// `motion_sensitivity` must be in `(0.0, 1.0]` (0 would mean "every
+    /// keyframe is motion") and `motion_luma_threshold` in `[1, 255]`.
+    #[test]
+    fn out_of_range_motion_keys_are_rejected() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [auth]
+                    enabled = false
+
+                    [cameras.cam]
+                    id = "0192f7b8-7c80-7000-8000-000000000011"
+                    name = "cam"
+                    url = "synthetic://test/stream"
+                    segment_duration_seconds = 2.0
+                    retention_days = 1
+                    motion_gating = true
+                    motion_sensitivity = 0.0
+                    detection_enabled = false
+                    face_enabled = false
+                "#,
+            )?;
+            let err = FalconConfig::load(Some(Path::new("config.toml"))).unwrap_err();
+            assert!(matches!(err, ConfigError::Validation(_)));
+            Ok(())
+        });
+    }
+
+    /// A camera used by the zone tests below; `motion_gating = true` with two
+    /// documented-shape zones ([configuration] `cameras.<label>.zones`).
+    fn zoned_camera_toml(zones: &str) -> String {
+        format!(
+            r#"
+                [auth]
+                enabled = false
+
+                [cameras.driveway]
+                id = "0192f7b8-7c80-7000-8000-000000000020"
+                name = "Driveway"
+                url = "synthetic://test/stream"
+                segment_duration_seconds = 2.0
+                retention_days = 1
+                motion_gating = true
+                detection_enabled = false
+                face_enabled = false
+                {zones}
+            "#
+        )
+    }
+
+    /// S65 (configuration.md `cameras.<label>.zones`): the documented
+    /// `[[cameras.X.zones]]` shape parses — `name` + `polygon` + optional
+    /// `sensitivity`, with an absent sensitivity inheriting
+    /// `motion_sensitivity` (represented as `None` until wiring resolves it).
+    #[test]
+    fn zones_parse_with_documented_shape() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                &zoned_camera_toml(
+                    r#"
+                    [[cameras.driveway.zones]]
+                    name = "driveway"
+                    polygon = [[0.05, 0.55], [0.95, 0.55], [0.95, 0.98], [0.05, 0.98]]
+                    sensitivity = 0.015
+
+                    [[cameras.driveway.zones]]
+                    name = "front-door"
+                    polygon = [[0.40, 0.20], [0.62, 0.20], [0.62, 0.70], [0.40, 0.70]]
+                    "#,
+                ),
+            )?;
+            let cfg = FalconConfig::load(Some(Path::new("config.toml"))).unwrap();
+            let cam = &cfg.cameras["driveway"];
+            assert_eq!(cam.zones.len(), 2);
+            assert_eq!(cam.zones[0].name, "driveway");
+            assert_eq!(cam.zones[0].polygon.len(), 4);
+            assert!((cam.zones[0].sensitivity.unwrap() - 0.015).abs() < f32::EPSILON);
+            assert_eq!(cam.zones[1].name, "front-door");
+            assert!(
+                cam.zones[1].sensitivity.is_none(),
+                "absent sensitivity inherits motion_sensitivity at wiring time"
+            );
+            Ok(())
+        });
+    }
+
+    /// S65: an absent `zones` key stays the empty list — the implicit
+    /// whole-frame zone; existing zoneless configs keep loading unchanged.
+    #[test]
+    fn absent_zones_default_to_empty() {
+        Jail::expect_with(|jail| {
+            jail.create_file("config.toml", &zoned_camera_toml(""))?;
+            let cfg = FalconConfig::load(Some(Path::new("config.toml"))).unwrap();
+            assert!(cfg.cameras["driveway"].zones.is_empty());
+            Ok(())
+        });
+    }
+
+    /// S65: degenerate (< 3 vertices), out-of-range, bad-sensitivity,
+    /// duplicate-name, and empty-name zones are load errors with messages
+    /// naming the camera and the zone — never silently dead zones.
+    #[test]
+    fn invalid_zones_are_load_errors_with_pinned_messages() {
+        let cases = [
+            (
+                r#"
+                [[cameras.driveway.zones]]
+                name = "gate"
+                polygon = [[0.1, 0.1], [0.9, 0.9]]
+                "#,
+                "zone \"gate\": polygon must have at least 3 vertices",
+            ),
+            (
+                r#"
+                [[cameras.driveway.zones]]
+                name = "gate"
+                polygon = [[0.1, 0.1], [1.2, 0.1], [0.5, 0.9]]
+                "#,
+                "zone \"gate\": polygon coordinates must be within [0.0, 1.0]",
+            ),
+            (
+                r#"
+                [[cameras.driveway.zones]]
+                name = "gate"
+                polygon = [[0.1, 0.1], [0.9, 0.1], [0.5, 0.9]]
+                sensitivity = 0.0
+                "#,
+                "zone \"gate\": sensitivity must be in (0.0, 1.0]",
+            ),
+            (
+                r#"
+                [[cameras.driveway.zones]]
+                name = "gate"
+                polygon = [[0.1, 0.1], [0.9, 0.1], [0.5, 0.9]]
+
+                [[cameras.driveway.zones]]
+                name = "gate"
+                polygon = [[0.2, 0.2], [0.8, 0.2], [0.5, 0.8]]
+                "#,
+                "zone \"gate\": duplicate zone name within the camera",
+            ),
+            (
+                r#"
+                [[cameras.driveway.zones]]
+                name = ""
+                polygon = [[0.1, 0.1], [0.9, 0.1], [0.5, 0.9]]
+                "#,
+                "zone name must be non-empty",
+            ),
+        ];
+        for (zones, expected) in cases {
+            Jail::expect_with(|jail| {
+                jail.create_file("config.toml", &zoned_camera_toml(zones))?;
+                let err = FalconConfig::load(Some(Path::new("config.toml"))).unwrap_err();
+                assert!(matches!(err, ConfigError::Validation(_)), "{err:?}");
+                let msg = err.to_string();
+                assert!(msg.contains(expected), "expected {expected:?} in {msg:?}");
+                assert!(
+                    msg.contains("cameras.driveway"),
+                    "message must name the camera: {msg:?}"
+                );
+                Ok(())
+            });
+        }
+    }
+
+    /// S65 (configuration.md zone rasterization rule): a polygon that
+    /// rasterizes to an empty mask at the 320x180 analysis resolution — too
+    /// small or too degenerate to contain any pixel center — is a load
+    /// error naming the camera and zone, not a silently dead zone.
+    #[test]
+    fn sub_pixel_zone_is_a_load_error() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                &zoned_camera_toml(
+                    r#"
+                    [[cameras.driveway.zones]]
+                    name = "sliver"
+                    polygon = [[0.5, 0.5], [0.5005, 0.5], [0.5, 0.5005]]
+                    "#,
+                ),
+            )?;
+            let err = FalconConfig::load(Some(Path::new("config.toml"))).unwrap_err();
+            let msg = err.to_string();
+            assert!(
+                msg.contains(
+                    "zone \"sliver\": polygon rasterizes to an empty mask at the 320x180 \
+                     analysis resolution"
+                ),
+                "{msg:?}"
+            );
+            assert!(msg.contains("cameras.driveway"), "{msg:?}");
+            Ok(())
+        });
+    }
+
+    /// A misspelled zone key trips `deny_unknown_fields` like every other
+    /// section.
+    #[test]
+    fn unknown_zone_key_is_rejected() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                &zoned_camera_toml(
+                    r#"
+                    [[cameras.driveway.zones]]
+                    name = "gate"
+                    points = [[0.1, 0.1], [0.9, 0.1], [0.5, 0.9]]
+                    "#,
+                ),
+            )?;
+            assert!(FalconConfig::load(Some(Path::new("config.toml"))).is_err());
+            Ok(())
+        });
+    }
+
     /// `http`/`https` were dropped from the accepted camera schemes: no HTTP
     /// ingest exists, and pre-S31 such URLs silently recorded a synthetic test
     /// pattern (configuration.md `[cameras.<label>]`).
@@ -1011,15 +1636,223 @@ mod tests {
                 url: Url::parse(url).unwrap(),
                 username: None,
                 password_env: None,
+                onvif_url: None,
                 transport: RtspTransport::Tcp,
                 segment_duration_seconds: 2.0,
                 retention_days: 1,
                 motion_gating: false,
+                motion_sensitivity: 0.02,
+                motion_luma_threshold: 12,
+                motion_cooldown_seconds: 10.0,
+                zones: Vec::new(),
                 detection_enabled: false,
                 face_enabled: false,
             };
             assert!(camera.validate().is_err(), "{url} must be rejected");
         }
+    }
+
+    /// S75 (configuration.md `cameras.<label>.onvif_url`): the optional
+    /// ONVIF device-service endpoint parses from TOML and defaults to
+    /// absent — PTZ is opt-in per camera.
+    #[test]
+    fn onvif_url_parses_and_defaults_to_absent() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [auth]
+                    enabled = false
+
+                    [cameras.front]
+                    id = "0192f7b8-7c80-7000-8000-000000000021"
+                    name = "Front"
+                    url = "rtsp://cam.lan/main"
+                    onvif_url = "http://cam.lan/onvif/device_service"
+                    segment_duration_seconds = 2.0
+                    retention_days = 1
+                    motion_gating = false
+                    detection_enabled = false
+                    face_enabled = false
+
+                    [cameras.back]
+                    id = "0192f7b8-7c80-7000-8000-000000000022"
+                    name = "Back"
+                    url = "rtsp://cam2.lan/main"
+                    segment_duration_seconds = 2.0
+                    retention_days = 1
+                    motion_gating = false
+                    detection_enabled = false
+                    face_enabled = false
+                "#,
+            )?;
+            let cfg = FalconConfig::load(Some(Path::new("config.toml"))).unwrap();
+            assert_eq!(
+                cfg.cameras["front"].onvif_url.as_ref().unwrap().as_str(),
+                "http://cam.lan/onvif/device_service"
+            );
+            assert!(
+                cfg.cameras["back"].onvif_url.is_none(),
+                "absent onvif_url means no PTZ capability"
+            );
+            Ok(())
+        });
+    }
+
+    /// S75: a non-HTTP(S) `onvif_url` is a load error with the pinned
+    /// message — ONVIF device services speak SOAP over HTTP(S) only.
+    #[test]
+    fn onvif_url_rejects_non_http_schemes() {
+        let mut camera = CameraConfig {
+            id: CameraId::new(),
+            name: "x".into(),
+            url: Url::parse("rtsp://cam.lan/main").unwrap(),
+            username: None,
+            password_env: None,
+            onvif_url: Some(Url::parse("rtsp://cam.lan/onvif").unwrap()),
+            transport: RtspTransport::Tcp,
+            segment_duration_seconds: 2.0,
+            retention_days: 1,
+            motion_gating: false,
+            motion_sensitivity: 0.02,
+            motion_luma_threshold: 12,
+            motion_cooldown_seconds: 10.0,
+            zones: Vec::new(),
+            detection_enabled: false,
+            face_enabled: false,
+        };
+        let err = camera.validate().unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("camera.onvif_url scheme must be http or https"),
+            "{err}"
+        );
+        camera.onvif_url = Some(Url::parse("https://cam.lan/onvif/device_service").unwrap());
+        camera.validate().unwrap();
+    }
+
+    /// A unit multiplier that overflows `u64` seconds must surface as a clean
+    /// `ConfigError::Parse` (the malformed-duration path), never as an
+    /// arithmetic overflow panic/wrap.
+    #[test]
+    fn absurd_duration_multiplier_is_clean_parse_error() {
+        Jail::expect_with(|jail| {
+            // 1e19 fits in u64, but * 60 does not.
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [storage]
+                    fallback_budget = "10000000000000000000m"
+                "#,
+            )?;
+            let err = FalconConfig::load(Some(Path::new("config.toml"))).unwrap_err();
+            assert!(
+                matches!(err, ConfigError::Parse(_)),
+                "expected parse error, got {err:?}"
+            );
+            Ok(())
+        });
+    }
+
+    /// `decode.backend` defaults to `auto` ([cv/pipeline] D6: the common
+    /// deployment has no GPU and must keep working, while GPU deployments
+    /// should not need opt-in to benefit).
+    #[test]
+    fn decode_backend_defaults_to_auto() {
+        Jail::expect_with(|_| {
+            let cfg = FalconConfig::default();
+            assert_eq!(cfg.decode.backend, DecodeBackend::Auto);
+            assert_eq!(cfg.decode.backend.as_str(), "auto");
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn decode_backend_parses_all_documented_values() {
+        for (raw, expected) in [
+            ("auto", DecodeBackend::Auto),
+            ("nvdec", DecodeBackend::Nvdec),
+            ("cpu", DecodeBackend::Cpu),
+        ] {
+            Jail::expect_with(|jail| {
+                jail.create_file(
+                    "config.toml",
+                    &format!(
+                        r#"
+                            [auth]
+                            enabled = false
+
+                            [decode]
+                            backend = "{raw}"
+                        "#
+                    ),
+                )?;
+                let cfg = FalconConfig::load(Some(Path::new("config.toml"))).unwrap();
+                assert_eq!(cfg.decode.backend, expected, "{raw}");
+                assert_eq!(cfg.decode.backend.as_str(), raw);
+                Ok(())
+            });
+        }
+    }
+
+    /// An unknown backend value is a load error, not a silent default — the
+    /// same `deny_unknown_fields` spirit as every other key (D2).
+    #[test]
+    fn decode_backend_rejects_unknown_value() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [auth]
+                    enabled = false
+
+                    [decode]
+                    backend = "vaapi"
+                "#,
+            )?;
+            let err = FalconConfig::load(Some(Path::new("config.toml"))).unwrap_err();
+            assert!(matches!(err, ConfigError::Parse(_)), "got {err:?}");
+            Ok(())
+        });
+    }
+
+    /// A typo'd key inside `[decode]` must fail load (`deny_unknown_fields`).
+    #[test]
+    fn decode_section_rejects_unknown_keys() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [auth]
+                    enabled = false
+
+                    [decode]
+                    backned = "auto"
+                "#,
+            )?;
+            assert!(FalconConfig::load(Some(Path::new("config.toml"))).is_err());
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn decode_backend_env_override_wins() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [auth]
+                    enabled = false
+
+                    [decode]
+                    backend = "cpu"
+                "#,
+            )?;
+            jail.set_env("FALCON_DECODE__BACKEND", "nvdec");
+            let cfg = FalconConfig::load(Some(Path::new("config.toml"))).unwrap();
+            assert_eq!(cfg.decode.backend, DecodeBackend::Nvdec);
+            Ok(())
+        });
     }
 
     #[test]
@@ -1074,6 +1907,48 @@ mod tests {
             jail.set_env("TEST_MASTER_KEY_ABSENT", "not-empty");
             let cfg = FalconConfig::load(Some(Path::new("config.toml"))).unwrap();
             assert!(cfg.storage.encryption.enabled);
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn trusted_proxies_parse_cidrs_and_bare_addresses() {
+        let entries = vec![
+            "127.0.0.1".to_string(),
+            "10.0.0.0/8".to_string(),
+            "::1".to_string(),
+            "fd00::/8".to_string(),
+        ];
+        let nets = parse_trusted_proxies(&entries).unwrap();
+        assert_eq!(nets.len(), 4);
+        // A bare address is a host network: /32 for IPv4, /128 for IPv6.
+        assert_eq!(nets[0].prefix_len(), 32);
+        assert_eq!(nets[2].prefix_len(), 128);
+        assert!(nets[1].contains(&"10.1.2.3".parse::<std::net::IpAddr>().unwrap()));
+    }
+
+    #[test]
+    fn unparseable_trusted_proxy_entry_is_a_startup_validation_error() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [auth]
+                    enabled = false
+
+                    [server]
+                    trusted_proxies = ["127.0.0.1/32", "not-a-cidr"]
+                "#,
+            )?;
+            let err = FalconConfig::load(Some(Path::new("config.toml"))).unwrap_err();
+            assert!(
+                matches!(err, ConfigError::Validation(_)),
+                "expected validation error, got {err:?}"
+            );
+            assert!(
+                err.to_string().contains("not-a-cidr"),
+                "error must name the offending entry, got: {err}"
+            );
             Ok(())
         });
     }

@@ -1,6 +1,6 @@
 # Web frontend
 
-**Owns:** `falcon-server/src/ui.rs`, `falcon-server/ui/**` (the Vite + Svelte + TypeScript source tree: `package.json`, `pnpm-lock.yaml`, `vite.config.ts`, `svelte.config.js`, `tsconfig.json`, `index.html`, `src/**`, `static/**`), `falcon-server/ui/vendor/hls.min.js`, `falcon-server/ui/dist/**` (build output, embedded)
+**Owns:** `falcon-server/src/ui.rs`, `falcon-server/ui/**` (the Vite + Svelte + TypeScript source tree: `package.json`, `package-lock.json`, `vite.config.ts`, `svelte.config.js`, `tsconfig.json`, `index.html`, `src/**`), `falcon-server/ui/vendor/hls.min.js`, `falcon-server/ui/dist/**` (build output, **committed** and embedded)
 **Related:** [../architecture.md](../architecture.md) (D8 — client-surface scope), [../api/http.md](../api/http.md) (route gating D3, auth flow), [../api/auth.md](../api/auth.md) (resource-server model, browser PKCE), [../api/graphql.md](../api/graphql.md) (`playbackTimeline`, camera/face/PTZ mutations, D8 on zones), [../stream/hls.md](../stream/hls.md) (live and VOD playlists), [wiring.md](wiring.md) (mount), [../configuration.md](../configuration.md) (`server.enable_ui`)
 
 ## Purpose
@@ -33,9 +33,12 @@ served from `/ui/assets/*` with hashed filenames and
 is served with `Cache-Control: no-cache`.
 
 The router installs an **SPA fallback**: any unmatched `GET /ui/*` returns
-the app shell with `200`, so client-side routes (`/ui/cameras/{id}`,
-`/ui/playback/{id}`, `/ui/faces`, `/ui/settings`, and critically
-`/ui/auth/callback`) resolve on a hard reload. The fallback covers `/ui`
+the app shell with `200`, so client-side routes (`/ui/cameras`,
+`/ui/cameras/{id}`, `/ui/playback/{id}`, `/ui/faces`, and critically
+`/ui/auth/callback`) resolve on a hard reload. Client-side routing is the
+hand-rolled history-API router in `src/lib/router.ts` — a five-entry route
+table needs no dependency; unknown paths under `/ui` render the dashboard
+rather than a blank page. The fallback covers `/ui`
 and below only — it never shadows `/graphql`, `/streams/*`, `/health/*`, or
 `/metrics`.
 
@@ -43,24 +46,57 @@ The router is merged by the composition root only when `server.enable_ui`
 (default `true`); disabled means the routes are not mounted at all — 404,
 not 403 ([../api/http.md](../api/http.md) D3).
 
+**Static frontend configuration** rides the shell: `index.html` carries a
+`<meta name="falcon-config" content="__FALCON_UI_CONFIG__">` placeholder
+that `ui_router()` substitutes once at construction with HTML-escaped JSON —
+`authEnabled` (= `auth.enabled`), `issuer`, `audience`, and `clientId`
+(= `auth.browser_client_id`). That is everything the browser PKCE flow
+needs and none of it is secret. An unsubstituted placeholder (the `vite dev`
+server) makes the app assume dev-noauth rather than crash.
+
+**Content-Security-Policy.** Every shell response carries a CSP header
+built by `content_security_policy()` (`falcon-server/src/ui.rs`): self-only
+baseline — no CDN, no external host, no `unsafe-inline`, matching the
+vendored-asset discipline — plus exactly three load-bearing additions:
+`worker-src`/`media-src blob:` (hls.js spawns its demuxer worker from a
+blob URL and attaches MediaSource as a blob: media URL), `connect-src ws:
+wss:` (the same-origin GraphQL WebSocket; older UAs do not cover ws under
+`'self'`), and — only when auth is enabled with an issuer configured — the
+issuer's origin in `connect-src` (discovery + token exchange run from the
+browser) and `frame-src` (the `prompt=none` silent-renew iframe). Svelte's
+compiled styles land in the hashed `.css` asset, so nothing needs inline
+style allowances; Svelte's default text escaping (and a no-`{@html}` rule
+in this tree) is the XSS posture the CSP backstops — the pre-Svelte page
+interpolated `stateDetail` into `innerHTML`, which this port removed.
+
 ### Build and embedding
 
 | Layer | Choice |
 |---|---|
-| Bundler | **Vite** |
+| Bundler | **Vite** (`base: '/ui/'`, `publicDir: 'vendor'`) |
 | Framework | **Svelte** |
 | Language | **TypeScript** (`strict`) |
-| Package manager | pnpm, lockfile committed |
-| Output | static ES modules + CSS in `falcon-server/ui/dist`, embedded via `include_dir!` |
+| Package manager | npm (Node 22), exact-pinned versions, `package-lock.json` committed |
+| Output | static ES modules + CSS in `falcon-server/ui/dist`, **committed**, embedded via `include_dir!` (+ `include_str!` for the shell, so a missing `dist/index.html` is a compile error) |
 
-The build runs at **container-image build time**, in a node stage of the
-multi-stage `Dockerfile` whose `dist` output is copied into the Rust build
-stage before `cargo build`. The published artifact is still one binary with
-no external services: embedding, not serving from disk, is what preserves
-that property ([../philosophy.md](../philosophy.md) T2). A `cargo build`
-against a pre-existing `dist/` needs no node toolchain; `dist/` is a
-build-output directory, and a checked-in placeholder keeps `include_dir!`
-compiling for contributors who only touch Rust.
+Build commands, from `falcon-server/ui/`: `npm ci` (locked install),
+`npm run check` (svelte-check, warnings fail), `npm test` (vitest unit
+tests for the pure logic: the PKCE helpers, the timeline math in
+`src/lib/timeline.ts`, the zone-editor geometry/validation in
+`src/lib/zones.ts`, and the route table), `npm run build` (production
+`dist/`).
+
+The production `dist/` is **committed to the repository**, so `cargo build`
+— locally, in CI, and in the Dockerfile — needs no node toolchain at all;
+the Dockerfile deliberately has **no node stage**. The published artifact is
+still one binary with no external services: embedding, not serving from
+disk, is what preserves that property
+([../philosophy.md](../philosophy.md) T2). The hazard of committed build
+output — dist silently drifting from source — is closed by CI: the `ui` job
+(`.github/workflows/ci.yml`) reinstalls from the lockfile, rebuilds, and
+fails on any diff under `dist/` (including untracked additions, via
+`git add -N`). That drift guard is the enforcement mechanism for this
+design; touching `src/**` without recommitting `dist/` cannot merge.
 
 **Svelte is chosen on output size.** Falcon runs on modest hardware and
 serves its own frontend over the operator's LAN — often the same box that
@@ -80,8 +116,10 @@ minified build from
 `https://cdn.jsdelivr.net/npm/hls.js@1.6.16/dist/hls.min.js` (Apache-2.0),
 SHA-256
 `442f599c34f103c3355b375a23bdff560592d7117d09a8c847242ea3de2d40e0`.
-It is vendored into the repo and bundled by Vite from the local path — it
-is never fetched from a registry at build time and never from a CDN at
+It is vendored into the repo and copied **byte-identical** into `dist/` by
+the build (Vite `publicDir`), loaded as a classic script exposing
+`window.Hls` — so the shipped file still hashes to the pin above. It is
+never fetched from a registry at build time and never from a CDN at
 runtime, because surveillance servers are routinely LAN-only or air-gapped.
 Upgrading it means replacing the file and updating this pin in the same PR.
 **Every** vendored third-party asset added later carries the same
@@ -97,9 +135,14 @@ grid; one muted, autoplaying `<video>` per camera on
 `/streams/{id}/master.m3u8` (relative URLs — same origin through any
 reverse proxy, A1). Cameras in a non-`streaming` state render their
 `stateDetail` in place of a player rather than an endlessly retrying
-element. A readiness strip polls `/health/ready` every 5 s and renders one
-chip per check (`database`, `storage`, `disk`, `cv:decode`
-([../cv/pipeline.md](../cv/pipeline.md)), failure detail in the tooltip.
+element; each tile links to the camera's detail and playback views. A
+readiness strip polls every 5 s and renders one chip per check —
+`database`, `storage`, `disk` from `/health/ready`, plus `cv:decode`
+([../cv/pipeline.md](../cv/pipeline.md)) from the newest matching
+`systemHealth` row (the readiness probe covers process dependencies;
+decode-backend health is published to the bus and persisted as system
+events, so the chip polls the GraphQL surface once the auth store settles
+and is simply absent until a row exists) — failure detail in the tooltip.
 
 A live **event feed** seeds with `{ detectionEvents(limit: 20) { … } }` and
 `{ audioEvents(limit: 20) { … } }`, then follows the
@@ -127,27 +170,40 @@ recordings, their segments, and computed gaps:
   playlist — `playbackTimeline`'s `vodPlaylistUrl`, which resolves to
   `GET /streams/{camera_id}/vod.m3u8?start=<RFC3339>&end=<RFC3339>`
   ([../stream/hls.md](../stream/hls.md)) — and hands it to the same hls.js
-  player the live grid uses.
-- **Range export** downloads the selected window. The UI enforces the
-  route's `VOD_MAX_SPAN` (**6 hours**) client-side by refusing to select a
-  longer range, so the operator never discovers the limit as a server
-  error mid-export; a longer export is walked as consecutive in-bound
-  ranges.
+  player the live grid uses. The VOD media timeline is contiguous (gaps are
+  simply absent from the playlist), so the UI maps wall-clock instants to
+  media offsets by summing segment durations (`src/lib/timeline.ts`); a
+  seek into a hole shows a **gap indicator** and jumps to the next footage
+  — never an error.
+- **Range export** is a drag-selection on the bar that yields the VOD
+  playlist URL for the selected sub-range as a **plain same-origin link**
+  (open or copy) — the `start`/`end` parameters rewritten as Z-suffixed
+  RFC 3339 (`src/lib/timeline.ts`). The UI enforces the route's
+  `VOD_MAX_SPAN` (**6 hours**) client-side — on the window picker and the
+  selection alike — by refusing a longer range, so the operator never
+  discovers the limit as a server error mid-export; a longer export is
+  performed as consecutive in-bound windows.
 
-Zoom levels are client-side view state; every zoom re-queries
-`playbackTimeline` for the visible window rather than fetching all of
-retention up front.
+The visible window is client-side view state (picker plus presets); every
+window change re-queries `playbackTimeline` rather than fetching all of
+retention up front, paging with the shared `limit`/`offset` policy until
+`hasMore` clears. Gaps are recomputed over the merged pages with the
+server's own 1.0 s tolerance (`src/lib/timeline.ts`) — per-page server
+gaps would double-count page seams once more than one page is merged.
 
 ### Camera administration
 
 Add, edit, and remove cameras through the existing `addCamera` /
-`updateCamera` / `removeCamera` mutations — no new API surface. The form
-mirrors the GraphQL input types (name, URL, transport, per-camera
-detection/face/motion/retention settings) and surfaces mutation errors by
+`updateCamera` / `removeCamera` mutations — no new API surface. The forms
+mirror the GraphQL input types exactly (`AddCameraInput`: name, URL,
+transport; `UpdateCameraInput`: name, URL — per-camera
+detection/face/motion/retention settings stay config-owned,
+[../configuration.md](../configuration.md)) and surface mutation errors by
 `code` (`NOT_FOUND`, `BAD_REQUEST`) rather than a generic failure toast.
-These mutations are **admin**-gated; a `user`-scoped token gets the views
-without the forms, driven off the claims in its own token — the UI hides
-what the server would refuse, and the server still refuses it.
+The camera table also shows each camera's state, `ptzSupported`, and
+`zonesSource`. These mutations are **admin**-gated; a `user`-scoped token
+gets the views without the forms, driven off `{ me { roles } }` — the UI
+hides what the server would refuse, and the server still refuses it.
 
 A camera created here takes effect **live**, without a restart; the
 supervisor/assembler/CV lifecycle that makes this true is designed in
@@ -156,35 +212,55 @@ supervisor/assembler/CV lifecycle that makes this true is designed in
 ### Face management
 
 Enrollment (`enrollFace`), identity deletion (`deleteFaceIdentity`), and
-match review over the `faceIdentities` / face-match surfaces
-([../cv/face.md](../cv/face.md)). Enrollment uploads a crop; review lists
-recent matches per identity with their similarity scores so an operator can
-spot a mis-enrolled reference image. Both mutations are admin-gated and
-audited server-side.
+match review over the `faceIdentities` / `faceMatches` surfaces
+([../cv/face.md](../cv/face.md)). `EnrollFaceInput` takes a raw embedding
+vector ([../api/graphql.md](../api/graphql.md)) — there is no image-upload
+route and the UI invents none — so enrollment is a **validated JSON-paste**
+of that vector (a non-empty array of finite numbers; for the ArcFace
+pipeline, 512 floats) with an explanatory note that the operator's
+enrollment tooling produces it, plus a name and an optional existing
+identity to attach to. Match review follows the `faceMatches`
+subscription live, newest first with similarity scores, so an operator can
+spot a mis-enrolled reference; the schema exposes no historical face-match
+query, and the view says so rather than pretending the feed is complete.
+Both mutations are admin-gated and audited server-side.
 
 ### Motion zone editing
 
-A polygon editor overlaid on a still frame from the camera: the operator
-draws the regions the motion gate ([../stream/recording.md](../stream/recording.md),
-`LumaDeltaGate`) evaluates, per camera.
-
-**This is the last capability to arrive.** Zones are
-**configuration-managed in v1** and are neither readable nor writable
-through GraphQL ([../api/graphql.md](../api/graphql.md) D8). The editor
-cannot ship before zone read/write mutations do; until then the frontend
-shows configured zones as a read-only overlay if it shows them at all, and
-zone changes are a config-file edit.
+A hand-rolled SVG polygon editor overlaid on the camera's **live frame**
+(the camera-detail player — the live stream is the always-available frame
+source, no capture route needed): the operator draws the regions the
+motion gate ([../stream/recording.md](../stream/recording.md),
+`LumaDeltaGate`) evaluates, per camera. Vertices are placed by clicking,
+a polygon closes near its first vertex, existing vertices drag, and each
+zone carries a name and optional per-zone sensitivity. State is held in
+**normalized [0, 1] coordinates, origin top-left** — exactly the config
+file's representation — so what `setCameraZones` submits is
+field-for-field a `[[cameras.X.zones]]` entry
+([../api/graphql.md](../api/graphql.md) zone administration). The editor
+mirrors the pinned validation rules client-side (`src/lib/zones.ts`, same
+messages) as a first line, and surfaces the server's `BAD_REQUEST`
+messages — including the empty-mask rasterization error only the server
+can compute — inline. It draws the effective zones, shows
+`Camera.zonesSource`, warns before a save overwrites config-managed
+zones, and offers "return to config" through `clearCameraZones`.
 
 ### PTZ controls
 
-For cameras that support it: pan/tilt/zoom via `ptzContinuousMove` (held
-button, `ptzStop` on release), `ptzAbsoluteMove` / `ptzRelativeMove` for
-click-to-center, and a preset list from `ptzPresets` recalled with
-`ptzGotoPreset` ([../api/graphql.md](../api/graphql.md) D9). Controls are
-rendered only for cameras whose PTZ capability the API reports, and are
-admin-gated like the mutations behind them. **PTZ requires ONVIF Profile S**
-([../architecture.md](../architecture.md) D7), which is not implemented —
-so the control surface arrives with the ONVIF backend, not before.
+For cameras that support it, the camera-detail view renders a control
+cluster: pan/tilt arrows and zoom via `ptzContinuousMove` on
+press-and-hold (half-speed velocity, pan and tilt always supplied
+together per the ONVIF `PanTilt` element, a 5 s `timeoutSeconds` deadman)
+with `ptzStop` on release — including on component unmount mid-hold, so a
+navigation never leaves a camera moving — and a preset list from
+`ptzPresets` recalled with `ptzGotoPreset`
+([../api/graphql.md](../api/graphql.md) D9). `ptzAbsoluteMove` /
+`ptzRelativeMove` remain API-surface for external clients; no UI gesture
+binds them yet (click-to-center is a candidate refinement, not a pinned
+behavior). Controls are rendered only for cameras whose PTZ capability the
+API reports (`Camera.ptzSupported`) — hidden entirely otherwise — and are
+admin-gated like the mutations behind them. **PTZ requires ONVIF
+Profile S** ([../architecture.md](../architecture.md) D7).
 
 ### Auth: browser PKCE
 
@@ -209,8 +285,19 @@ the SPA fallback exists to hold.
 The frontend needs three pieces of static configuration to start the flow —
 `auth.issuer`, `auth.audience`, and the public browser client id
 (`auth.browser_client_id`, default `"falcon-web"`) — served as part of the
-app shell. It does not ask Falcon for issuer metadata; it fetches
+app shell via the `falcon-config` meta tag (Serving, above). It does not
+ask Falcon for issuer metadata; it fetches
 `{auth.issuer}/.well-known/openid-configuration` itself.
+
+Silent renewal runs the `prompt=none` authorization request in a hidden
+iframe whose callback load posts `code`/`state` back to the opener via
+same-origin `postMessage`; the renewal's verifier and state never leave
+JavaScript memory. Interactive login is the only path that stages
+`code_verifier`/`state`/`nonce` in `sessionStorage`, for the redirect
+round-trip only, removed on completion ([../api/auth.md](../api/auth.md)).
+The bearer sent to Falcon is the access token when the issuer mints JWT
+access tokens (dex does), else the ID token — whichever JWT carries the
+configured audience.
 
 Under `dev-noauth` (`auth.enabled = false`) the login flow is skipped
 entirely and every request goes out unauthenticated. `/health/ready` and
@@ -234,8 +321,8 @@ entirely and every request goes out unauthenticated. `/health/ready` and
   so a workspace member would wrap a build output in a crate for no
   isolation benefit. The Rust side has no logic worth testing apart from
   the server that mounts it.
-- **D4 — Vite + Svelte + TypeScript, built at image-build time and
-  embedded.** A real operator UI — timeline scrubbing, polygon editing,
+- **D4 — Vite + Svelte + TypeScript, with the production `dist/` committed
+  and embedded.** A real operator UI — timeline scrubbing, polygon editing,
   live subscriptions, admin forms — is beyond what hand-written DOM code
   maintains well, so the framework-free constraint is retired
   deliberately, not drifted past. Svelte is selected on **shipped bytes**:
@@ -243,9 +330,16 @@ entirely and every request goes out unauthenticated. `/health/ready` and
   serving the bundle is the same modest box decoding the streams. The
   build is embedded rather than served from a volume so the single-binary,
   zero-external-services property survives ([../philosophy.md](../philosophy.md)
-  T2). Rejected: React/Vue (heavier baseline for no needed capability);
-  SSR frameworks (a node process in the deployment); serving `dist/` from
-  disk (a second artifact to ship and version-match).
+  T2), and the built `dist/` is **committed** so `cargo build` — and the
+  Dockerfile, which gains no node stage — never needs a node toolchain;
+  the CI drift guard (Build and embedding, above) is what keeps a
+  committed build output honest. Rejected: React/Vue (heavier baseline for
+  no needed capability); SSR frameworks (a node process in the
+  deployment); serving `dist/` from disk (a second artifact to ship and
+  version-match); a node stage in the Dockerfile rebuilding `dist/` per
+  image (couples every Rust-only build to a node toolchain and makes the
+  shipped bundle unreviewable — the committed output is exactly what CI
+  verified).
 - **D5 — Browser PKCE, with the callback served by the SPA fallback.** The
   frontend is a public OAuth client; Falcon gains no OAuth machinery — no
   callback handler, no token endpoint, no session store, no user table.
@@ -281,44 +375,16 @@ entirely and every request goes out unauthenticated. `/health/ready` and
 - **A3** — Target browsers are current evergreen desktop and mobile
   browsers with MSE (or native HLS on Safari/iOS). No IE, no polyfill
   budget; the build targets baseline-modern ES.
-- **A4** — The container image build has a node toolchain available; the
-  Rust build alone does not, and consumes a pre-built `dist/`.
+- **A4** — A node toolchain (Node 22 + npm) is needed only to *regenerate*
+  `dist/` after frontend changes; every `cargo build` — developer, CI, and
+  Dockerfile alike — consumes the committed `dist/` and needs no node at
+  all.
 
 ## Current deviations
 
-- **V1 — There is no build pipeline, no Svelte, and no bundler.** The
-  shipped UI is four hand-written, compiled-in assets (`index.html`,
-  `app.js`, `style.css`, `hls.min.js`) served by `ui_router()` via
-  `include_str!`/`include_bytes!` at fixed routes. There is no
-  `package.json`, no Vite config, no `dist/`, no `include_dir!`, and no
-  node stage in the Dockerfile.
-- **V2 — There is no SPA fallback.** `ui_router()` matches four exact
-  paths; any other `/ui/*` request is a 404. Client-side routing and the
-  `/ui/auth/callback` route both depend on this.
-- **V3 — No playback timeline.** The page has no historical view, no scrub
-  bar, no seek, and no range export. Blocked on `playbackTimeline`
-  ([../api/graphql.md](../api/graphql.md)) and the `vod.m3u8` route
-  ([../stream/hls.md](../stream/hls.md) V5), neither of which exists.
-- **V4 — No camera administration.** `addCamera`/`updateCamera`/
-  `removeCamera` exist in the schema but have no UI; cameras are managed by
-  editing the config file.
-- **V5 — No face management.** No enrollment form, no identity list, no
-  match review; `enrollFace`/`deleteFaceIdentity` are GraphQL-only.
-- **V6 — No motion zone editor.** Blocked on zone read/write mutations,
-  which [../api/graphql.md](../api/graphql.md) D8 deliberately withholds
-  until this editor exists; zones are config-managed.
-- **V7 — No PTZ controls.** Blocked on the ONVIF Profile S backend
-  ([../architecture.md](../architecture.md) D7), which is not implemented,
-  and on the PTZ mutations themselves.
-- **V8 — No PKCE login; the browser path is paste-the-token.** The
-  operator pastes a bearer token obtained out-of-band into a header field,
-  held in `sessionStorage`. Discharging this needs the auth store, the
-  `/ui/auth/callback` static route (V2), silent renewal, and
-  `auth.browser_client_id` in config
-  ([../api/auth.md](../api/auth.md) V3).
-- **V9 — No audio event feed.** The detection feed is object-detection
-  only; `audioEvents` has no query, subscription, or UI presence
-  ([../cv/audio.md](../cv/audio.md)).
-- **V10 — The readiness strip shows three chips.** `cv:decode`
-  ([../cv/pipeline.md](../cv/pipeline.md)) is not among the readiness
-  components rendered, because the component does not exist yet.
+None. The frontend views this document designs — live grid, playback
+timeline with export, event feeds, camera administration, face
+management, the motion zone editor, and PTZ controls — all exist as
+described (S71–S77). Playwright/browser end-to-end coverage of the UI
+remains an open verification gap tracked by the slices, not a design
+deviation.

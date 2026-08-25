@@ -4,7 +4,7 @@ This comparison evaluates Falcon against Frigate, Blue Iris, and Shinobi using
 Falcon's repository and the alternatives' official documentation. Competitor
 capabilities change quickly; external claims were checked on 2026-07-16.
 Falcon-side capabilities were re-verified against the repository and the
-design corpus on **2026-07-19**.
+design corpus on **2026-08-15**.
 
 **Reading this document.** Falcon rows distinguish three states and the
 distinction is load-bearing: *implemented* (in the repository today),
@@ -51,7 +51,7 @@ detector plugins, but has a heavier multi-service runtime.
 | Recording | H.264 fMP4 segments, continuous or approximate motion gate | Continuous/event-aware recording, retention, review and exports | Continuous/periodic/motion/audio triggered; multiple file formats | Continuous, event, motion and timelapse workflows |
 | Live delivery | Plain HLS | MSE/WebRTC/go2rtc and RTSP restream, including two-way-talk paths | Native console, web and mobile remote live view | Browser streams, embeds and API stream access |
 | Historical UX/export | Implemented: metadata API only. Committed target design: playback timeline and export in the first-party frontend — not implemented | Review/History/Explore and normal or timelapse exports | Mature clips/alerts/timeline playback and export | Videos, alarms, timelapse and file APIs/UI |
-| Camera control | Present-tense gap: no ONVIF, PTZ, or discovery implemented. The GraphQL PTZ contract is now designed, and live camera administration is committed target design; ONVIF transport and discovery remain unaddressed | Camera-specific integrations and go2rtc; HA ecosystem | PTZ, IR, listen/talk and broad device management | ONVIF and custom GET/PUT/POST PTZ through UI/API |
+| Camera control | Present-tense gap narrowing: the ONVIF Profile S client (discovery, stream URIs, device information, PTZ service calls) is implemented as a library ([stream/onvif](stream/onvif.md)); no runtime surface consumes it yet. The GraphQL PTZ contract is designed, and live camera administration is committed target design | Camera-specific integrations and go2rtc; HA ecosystem | PTZ, IR, listen/talk and broad device management | ONVIF and custom GET/PUT/POST PTZ through UI/API |
 | API/integration | GraphQL queries/mutations/subscriptions; MQTT publishing with Home Assistant discovery | HTTP API, MQTT, Home Assistant integration | Built-in web server/API and alert actions | REST API and WebSocket; dashboard itself uses the API |
 | Notifications/actions | MQTT events (detections, faces, camera state, health) with HA discovery, plus GraphQL subscriptions. Email/push/SMS delivery is a **pinned architectural boundary**, not a missing feature ([philosophy](philosophy.md) T1): automation consumers own delivery, preferences, quiet hours, and device registries | MQTT, Home Assistant and native web-push workflows | Rich action sets including email, push, sound and programs/scripts | Event filters, alarms, MQTT/SMTP/FTP/ONVIF triggers, multi-camera actions |
 | Authentication | External OIDC/JWT; user/admin roles | Local users/auth plus HA deployment patterns | Built-in users and permission-based viewing | Users, groups and API/session keys |
@@ -193,7 +193,7 @@ none of them overrides a T1 boundary.
 | 3 | Correlate detections/faces to segments and add zones/tracking | Makes AI events actionable and closes the largest data-model gap. |
 | 4 | Package models and production GPU deployment | Prevents silent inert AI and makes CUDA a supportable feature rather than a build option. |
 | 5 | Add hardware decode and publish repeatable sizing benchmarks | Improves density and allows buyers to select CPU/RAM/GPU/storage confidently. |
-| 6 | Add ONVIF/PTZ | MQTT/HA integration shipped and the GraphQL PTZ contract is designed; ONVIF transport and discovery are the remaining expected camera integrations. Outbound *notification* delivery (email/push/SMS) is deliberately excluded — see the T1 boundary; a generic webhook sink would be an event transport, not a notification feature, and is unscheduled. |
+| 6 | Add ONVIF/PTZ | MQTT/HA integration shipped, the GraphQL PTZ contract is designed, and the ONVIF Profile S client library is implemented ([stream/onvif](stream/onvif.md)); wiring it to the PTZ mutations and `camera-test` is the remaining expected camera integration work. Outbound *notification* delivery (email/push/SMS) is deliberately excluded — see the T1 boundary; a generic webhook sink would be an event transport, not a notification feature, and is unscheduled. |
 | 7 | Expand AI selectively | LPR is a more direct surveillance need than GenAI; semantic search can follow after event/clip UX is sound. |
 
 Falcon should not attempt to match every alternative immediately. Its most

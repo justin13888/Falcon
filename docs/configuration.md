@@ -1,6 +1,6 @@
 # Configuration
 
-**Owns:** `falcon-core/src/config.rs`, `deploy/falcon.example.toml`
+**Owns:** `falcon-core/src/config.rs`, `falcon-core/src/zones.rs`, `deploy/falcon.example.toml`
 **Related:** [architecture](architecture.md), [core/errors](core/errors.md), [storage/encryption](storage/encryption.md), [api/auth](api/auth.md), [api/http](api/http.md), [server/wiring](server/wiring.md), [server/runtime](server/runtime.md), [cv/pipeline](cv/pipeline.md), [cv/audio](cv/audio.md), [stream/recording](stream/recording.md)
 
 ## Purpose
@@ -15,7 +15,7 @@ validation rules, and the duration string format.
 
 ### Loading and precedence
 
-`FalconConfig::load(path)` (`falcon-core/src/config.rs:52`) layers three
+`FalconConfig::load(path)` (`falcon-core/src/config.rs:58`) layers three
 figment sources, later wins:
 
 1. Built-in defaults (`Serialized::defaults(FalconConfig::default())`,
@@ -37,8 +37,8 @@ does not descend into map values), surfacing the first failure with the
 offending camera key (`falcon-core/src/config.rs:67-81`). `load` also
 validates the encryption section via `EncryptionConfig::check()` and enforces
 the `auth.enabled ⇒ issuer + audience` rule below.
-`cargo run -- config validate` exercises exactly this path
-(`falcon-server/src/main.rs:51`).
+`cargo run -- config-validate` exercises exactly this path
+(`falcon-server/src/main.rs:63-71`).
 
 Every struct in the tree is `#[serde(deny_unknown_fields, default)]`
 (`falcon-core/src/config.rs:28` and all sections): a misspelled key is a
@@ -52,18 +52,20 @@ the wiring never reads is a bug in either the config or the wiring.
 
 ### Duration format
 
-Fields marked `humantime_serde_compat` (`falcon-core/src/config.rs:448-518`)
+Fields marked `humantime_serde_compat` (`falcon-core/src/config.rs:715-797`)
 accept either a bare integer (**seconds**) or a string with exactly **one**
 suffix from `ms`, `s`, `m`, `h`, `d`. Compound strings like `"1h30m"` are
-rejected. Serialization round-trips to `"<n>s"` when the value is a whole
-number of seconds, otherwise `"<n>ms"` (`falcon-core/src/config.rs:453-460`).
+rejected, and a value whose seconds equivalent overflows `u64` is a parse
+error, not an arithmetic wrap. Serialization round-trips to `"<n>s"` when
+the value is a whole number of seconds, otherwise `"<n>ms"`
+(`falcon-core/src/config.rs:720-727`).
 Duration-typed keys: `storage.fallback_budget`, `storage.orphan_grace`,
 `storage.orphan_sweep_interval`, `ingest.connect_timeout`,
 `ingest.read_timeout`, `detection.interval`, `detection.event_debounce`,
 `detection.write_retry_max_age`, `auth.jwks_cache_ttl`, `auth.clock_skew`,
 `audio.event_debounce`, `audio.trigger_cooldown`.
 
-### `[server]` (`falcon-core/src/config.rs:88-111`)
+### `[server]` (`falcon-core/src/config.rs:143-172`)
 
 | Key | Default | Validation | Meaning |
 |---|---|---|---|
@@ -81,7 +83,7 @@ peer address always wins. Trust is opt-in per deployment, listing exactly
 the proxies that actually front the process
 ([operations/reverse-proxy](operations/reverse-proxy.md)).
 
-### `[observability]` (`falcon-core/src/config.rs:115-141`)
+### `[observability]` (`falcon-core/src/config.rs:174-210`)
 
 | Key | Default | Validation | Meaning |
 |---|---|---|---|
@@ -92,7 +94,7 @@ the proxies that actually front the process
 | `trace_sample_ratio` | `1.0` | `[0.0, 1.0]` | span sample fraction |
 | `metrics_bind` | unset | length ≥ 3 | optional second `host:port` for the ops surface (`/metrics` + `/health/*`). When set, `/metrics` is served **only** there, so the unauthenticated scrape target can sit behind its own firewall policy ([api/http](api/http.md) route table). Unset = single listener on `server.bind` |
 
-### `[storage]` (`falcon-core/src/config.rs:145-175`)
+### `[storage]` (`falcon-core/src/config.rs:212-286`)
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -159,7 +161,7 @@ how long a camera session can sit in an undetectable-failure state.
 timeout / zero tolerance), not a disable switch; validation rejects it at
 load with an error naming the keys.
 
-### `[decode]`
+### `[decode]` (`falcon-core/src/config.rs` `DecodeConfig`)
 
 Keyframe decode backend selection ([cv/pipeline](cv/pipeline.md) D6). Decode
 is for *analysis only* — detection, face recognition, and the luma motion
@@ -167,7 +169,7 @@ gate; no decoded pixel is ever re-encoded.
 
 | Key | Default | Validation | Meaning |
 |---|---|---|---|
-| `backend` | `auto` | `auto` \| `nvdec` \| `cpu` | production `KeyframeDecoder` selection |
+| `backend` | `auto` | `auto` \| `nvdec` \| `cpu` (any other value is a load error) | production `KeyframeDecoder` selection |
 
 `auto` probes for a usable NVDEC device once at startup: on success it uses
 the NVDEC backend, otherwise it falls back to the CPU backend and emits a
@@ -215,7 +217,7 @@ loaded, and every other key in the section is inert.
 | `confidence_threshold` | `0.60` | `[0.0, 1.0]` | minimum mapped-class score to emit a sound event |
 | `event_debounce` | `30s` | — | per (camera, class) debounce |
 | `trigger_recording` | `true` | — | let a sound event open the motion gate; inert while `enabled = false` |
-| `trigger_classes` | `["sharp_sound", "alarm", "glass_break"]` | — | classes that may trigger recording |
+| `trigger_classes` | `["sharp_sound", "alarm", "glass_break"]` | each entry ∈ {`sharp_sound`, `alarm`, `glass_break`, `speech`}; anything else is a load error naming the entry | classes that may trigger recording |
 | `trigger_cooldown` | `30s` | — | how long a triggering event holds the motion gate open |
 
 ### `[auth]` (`falcon-core/src/config.rs:355-388`)
@@ -252,7 +254,7 @@ runs the example through `falcon config-validate`
 | `ha_discovery` | `true` | — | publish Home Assistant discovery configs on connect |
 | `ha_discovery_prefix` | `"homeassistant"` | length ≥ 1 | HA discovery topic prefix |
 
-### `[cameras.<label>]` (`falcon-core/src/config.rs:390-435`)
+### `[cameras.<label>]` (`falcon-core/src/config.rs:629-662`)
 
 `cameras` is a `BTreeMap<String, CameraConfig>`: the key is a stable human
 label, the embedded `id` is the UUID used in the database
@@ -265,6 +267,7 @@ label, the embedded `id` is the UUID used in the database
 | `url` | required | scheme ∈ {rtsp, synthetic} | frame source: `rtsp://` = production RTSP ingest; `synthetic://` = built-in test-pattern ingest (dev/test/bench) |
 | `username` | unset | requires `password_env` | camera credentials |
 | `password_env` | unset | — | env var holding the password |
+| `onvif_url` | unset | scheme ∈ {http, https} | ONVIF device-service endpoint (conventionally `http://<host>/onvif/device_service`), consumed by the PTZ backend ([api/graphql](api/graphql.md) PTZ, [stream/onvif](stream/onvif.md) D7). **PTZ is opt-in per camera**: unset means the camera reports `ptzSupported: false` and PTZ commands are refused with a typed error, never a timeout. ONVIF authenticates with the same `username`/`password_env` pair as RTSP |
 | `transport` | `tcp` | `tcp` \| `udp` | preferred RTP transport (`falcon-core/src/config.rs:437-443`) |
 | `segment_duration_seconds` | required | `[1.0, 60.0]` | target segment length; rounded to keyframe boundaries |
 | `retention_days` | required | `[0, 3650]` | `0` = keep forever |
@@ -285,6 +288,15 @@ zone. A zone too small or too degenerate to ever contain a pixel would
 otherwise look configured and detect nothing — the same failure class as a
 camera "recording" a test card.
 
+**Zone precedence:** config-file zones are the default source, but a
+`setCameraZones` GraphQL write persists a per-camera override
+(`cameras.zones_json`) that **beats the config file** until
+`clearCameraZones` removes it ([stream/recording](stream/recording.md),
+[api/graphql](api/graphql.md) zone administration). This is the one
+deliberate exception to "config resolves conflicts at boot"
+([server/wiring](server/wiring.md)) — a zone drawn in the UI must survive
+a restart, and `Camera.zonesSource` keeps the override state visible.
+
 Cross-field rules live in `validate_camera_config`
 (`falcon-core/src/config.rs`). Per-camera validation errors carry the
 offending camera key in an owned error message under the static `cameras`
@@ -293,6 +305,11 @@ field — no `Box::leak` of a fabricated `&'static str`. `url`, `username`,
 `rtsp://` ingest path ([stream/ingest](stream/ingest.md)): the URL and
 transport drive the retina session, and the password is read at `start` from
 the env var named by `password_env`.
+
+`onvif_url` is consumed by the server's `OnvifPtzBackend`
+(`falcon-server/src/ptz.rs`), which maps camera→endpoint at boot; a
+non-HTTP(S) value fails load with the pinned message
+`camera.onvif_url scheme must be http or https`.
 
 Rejected schemes fail load with the pinned message
 `camera.url scheme must be rtsp or synthetic`. There is deliberately no
@@ -333,9 +350,13 @@ parameters the cadence is one keyframe per target segment duration
 
 ## Assumptions
 
-- **A1** — Configuration is immutable for the process lifetime; there is no
-  reload. Changing a key means restarting the process
-  ([architecture](architecture.md) D5 makes restarts cheap).
+- **A1** — The configuration *file* is immutable for the process lifetime;
+  there is no reload, and changing a key means restarting the process
+  ([architecture](architecture.md) D5 makes restarts cheap). The deliberate
+  exception is the camera set: GraphQL camera mutations act live through
+  the runtime registry, and a persisted zone override can supersede
+  `cameras.*.zones` without a restart
+  ([server/wiring](server/wiring.md), [api/graphql](api/graphql.md)).
 - **A2** — The process environment is trusted: anyone able to set
   `FALCON_*` env vars is an operator.
 - **A3** — Defaults are development-oriented (`bind` on 3000, relative
@@ -344,33 +365,13 @@ parameters the cadence is one keyframe per target segment duration
 
 ## Current deviations
 
-- **V5 — Config keys documented above that the code does not yet read.**
-  The umbrella entry ("every key consumed or deleted") carrying the keys
-  this document specifies as target design ahead of the wiring that
-  consumes them. Each key is made live by the slice that owns the consuming
-  feature; strike a key from this list as its owning slice lands, and
-  delete the entry when the list is empty. The original itemization —
-  `cors_allow_origins`, `motion_gating`, `detection.interval`, the model
-  paths and hashes, the camera URL/credential/transport keys — was
-  discharged in full; the current list is the newly designed scope:
-  - `decode.backend` — no `DecodeConfig` section, no startup NVDEC probe,
-    and no `auto`/`nvdec`/`cpu` selection in the composition root
-    ([cv/pipeline](cv/pipeline.md) V4, V6).
-  - The whole `[audio]` section — `enabled`, `model_path`, `model_sha256`,
-    `confidence_threshold`, `event_debounce`, `trigger_recording`,
-    `trigger_classes`, `trigger_cooldown`. No `AudioConfig` struct exists,
-    no RTSP audio stream is SETUP, and no classifier consumes any of them
-    ([cv/audio](cv/audio.md), [stream/ingest](stream/ingest.md) V5).
-  - `server.trusted_proxies` — the key, the CIDR parsing and its startup
-    validation error, and the client-IP resolution that would consume it
-    do not exist; no `X-Forwarded-*` header is read at all
-    ([api/http](api/http.md) V4, [operations/reverse-proxy](operations/reverse-proxy.md) V2).
-  - `auth.browser_client_id` — no browser PKCE login flow and no static
-    frontend config endpoint serves it ([server/ops-ui](server/ops-ui.md),
-    [api/auth](api/auth.md)).
-  - `cameras.<label>.motion_sensitivity`, `motion_luma_threshold`,
-    `motion_cooldown_seconds`, and `zones` (with `zones[].name`,
-    `zones[].polygon`, `zones[].sensitivity`) — `CameraConfig` carries
-    none of these fields, the production gate is still the encoded-payload
-    stand-in, and no polygon rasterization or empty-mask load check exists
-    ([stream/recording](stream/recording.md) V6).
+None. *(V5 — the "every key consumed or deleted" umbrella — emptied and
+deleted per its own rule: its final item, the `[audio]` section, was struck
+by S68 (`AudioConfig` exists, `build_audio_rig`/`select_audio_classifier`
+consume the model and threshold keys, the analyzer consumes the debounce
+and trigger keys, and the composition root wires `audio.enabled` to
+`RetinaCameraIngest::with_audio` — [cv/audio](cv/audio.md),
+[server/wiring](server/wiring.md)). Earlier strikes: `decode.backend` by
+S62, the zone keys by S65, the scalar motion keys by S64,
+`server.trusted_proxies` by S58, `auth.browser_client_id` by S71. Number
+retired, never reused.)*

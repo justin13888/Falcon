@@ -22,7 +22,6 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 metrics = { workspace = true }
 sqlx = { workspace = true }
-bytes = { workspace = true }
 mockall = { workspace = true, optional = true }
 
 [dev-dependencies]

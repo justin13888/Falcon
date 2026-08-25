@@ -9,12 +9,22 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # Hosted runners have ~14 GB free; a full workspace build (clippy +
+  # all-features check + 30+ debug test binaries) exceeds that with debug
+  # info enabled and kills the job mid-step with no log. CI needs green
+  # tests, not debuggable binaries, so strip debug info from every profile.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
 
 jobs:
   check:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # Reclaim ~25 GB of preinstalled toolchains this job never uses —
+      # see the disk note on CARGO_PROFILE_*_DEBUG above.
+      - name: Free runner disk space
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
       # rust-toolchain.toml pins the channel; rustup resolves it automatically.
       - name: Install toolchain
         run: rustup show active-toolchain || rustup toolchain install
@@ -28,5 +38,42 @@ jobs:
       # correctness lints still fail the build on real bugs.
       - name: clippy
         run: cargo clippy --workspace --all-targets
+      # The `cuda`/`nvdec` features must stay compilable on a CUDA-less
+      # machine: NVDEC/CUDA integration is runtime-dlopen only (cudarc
+      # dynamic-loading, ort load-dynamic), never link-time
+      # (docs/cv/pipeline.md D8). This runner has no CUDA SDK, which is
+      # exactly the point.
+      - name: check all features
+        run: cargo check --workspace --all-features
       - name: test
         run: cargo test --workspace
+
+  # Web frontend (docs/server/ops-ui.md): typecheck, unit tests, and the
+  # committed-dist drift guard — the production bundle under
+  # falcon-server/ui/dist is committed and embedded at cargo build time, so
+  # this job rebuilds it from source and fails when the checked-in output no
+  # longer matches. This is the enforcement mechanism the doc pins.
+  ui:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: falcon-server/ui
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: falcon-server/ui/package-lock.json
+      - name: install (locked)
+        run: npm ci
+      - name: svelte-check
+        run: npm run check
+      - name: vitest
+        run: npm test
+      - name: build
+        run: npm run build
+      - name: dist drift guard
+        # --intent-to-add makes files the rebuild *added* visible to diff,
+        # not just modified/deleted ones.
+        run: git add -N dist && git diff --exit-code -- dist

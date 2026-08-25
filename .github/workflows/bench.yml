@@ -27,9 +27,13 @@ jobs:
       - name: Build subject binary
         run: cargo build --release -p falcon-server --features dev-noauth
       - name: E2E harness (reduced)
+        # `all` includes crash-recovery (SIGKILL loop, reduced to 3 × 10 s
+        # here); its bounds are recorded as booleans in the report, never
+        # gating (benchmarks.md D4) — the harness exits 0 regardless.
         run: |
           cargo run -p falcon-bench --release -- \
             --cameras 2 --fps 30 --duration 30 --queries 50 \
+            --iterations 3 --steady-seconds 10 \
             | tee e2e-report.json
       - name: Upload reports
         uses: actions/upload-artifact@v4

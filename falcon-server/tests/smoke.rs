@@ -146,6 +146,57 @@ async fn server_boots_serves_health_live_and_shuts_down() {
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
 
+    // S70 ([server/wiring] runtime camera lifecycle): a camera added through
+    // GraphQL begins recording in the running process — no restart. The
+    // mutation writes the row, then the runtime registry starts its chain.
+    let add = gql(r#"mutation {
+            addCamera(input: {
+                name: "Runtime cam",
+                url: "synthetic://runtime/stream?fps=30&keyframe_every=5"
+            }) { id name }
+        }"#
+    .to_string())
+    .await;
+    let runtime_id = add["data"]["addCamera"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("addCamera returned no id: {add}"))
+        .to_string();
+    let runtime_deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let resp = gql(format!(
+            "{{ recordings(cameraId: \"{runtime_id}\", limit: 1) {{ id }} }}"
+        ))
+        .await;
+        if resp["data"]["recordings"]
+            .as_array()
+            .is_some_and(|r| !r.is_empty())
+        {
+            break; // the runtime-added camera is genuinely recording
+        }
+        if Instant::now() >= runtime_deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("runtime-added camera never started recording: {resp}");
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+
+    // …and a removed camera stops cleanly: its row is gone and the process
+    // keeps serving (the config camera below still works, and shutdown at the
+    // end of this test is still graceful).
+    let removed = gql(format!(
+        r#"mutation {{ removeCamera(id: "{runtime_id}") }}"#
+    ))
+    .await;
+    assert_eq!(removed["data"]["removeCamera"], serde_json::json!(true));
+    let cameras_after = gql("{ cameras { id } }".to_string()).await;
+    let still_listed = cameras_after["data"]["cameras"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c["id"].as_str() == Some(runtime_id.as_str()));
+    assert!(!still_listed, "removed camera must vanish: {cameras_after}");
+
     // Ops UI is on by default (`server.enable_ui`): `/ui` serves the embedded
     // page and its assets ([server/ops-ui]).
     let ui = client
@@ -161,13 +212,56 @@ async fn server_boots_serves_health_live_and_shuts_down() {
             .is_some_and(|ct| ct.starts_with("text/html")),
         "ui content type"
     );
-    assert!(ui.text().await.unwrap().contains("Falcon"), "ui body");
+    let ui_body = ui.text().await.unwrap();
+    assert!(ui_body.contains("Falcon"), "ui body");
+    // The shell carries the injected static PKCE config, not the build-time
+    // placeholder ([server/ops-ui] "Auth: browser PKCE").
+    assert!(
+        !ui_body.contains("__FALCON_UI_CONFIG__"),
+        "falcon-config placeholder must be substituted"
+    );
+    assert!(ui_body.contains("authEnabled"), "ui config injection");
     let ui_js = client
         .get(format!("http://{bind}/ui/hls.min.js"))
         .send()
         .await
         .expect("ui asset request");
     assert_eq!(ui_js.status(), reqwest::StatusCode::OK);
+    // SPA fallback ([server/ops-ui] V2 discharge): a deep link under /ui —
+    // the PKCE callback route included — resolves to the app shell with 200
+    // on a hard load, and no axum handler parses the authorization code.
+    let deep = client
+        .get(format!("http://{bind}/ui/auth/callback?code=x&state=y"))
+        .send()
+        .await
+        .expect("spa deep link request");
+    assert_eq!(deep.status(), reqwest::StatusCode::OK);
+    assert!(
+        deep.headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|ct| ct.starts_with("text/html")),
+        "spa fallback content type"
+    );
+
+    // `falcon healthcheck` (S54): reading the same config, it derives the
+    // probe URL from `server.bind`, GETs `/health/live`, exits 0 against the
+    // live server, and writes nothing to stdout (server/runtime.md A3).
+    let hc = Command::new(exe)
+        .args(["--config", cfg_path.to_str().unwrap(), "healthcheck"])
+        .output()
+        .expect("run healthcheck");
+    assert!(
+        hc.status.success(),
+        "healthcheck against a live server must exit 0, got {:?} (stderr: {})",
+        hc.status,
+        String::from_utf8_lossy(&hc.stderr)
+    );
+    assert!(
+        hc.stdout.is_empty(),
+        "healthcheck must write nothing to stdout, got {:?}",
+        String::from_utf8_lossy(&hc.stdout)
+    );
 
     // Graceful shutdown: SIGTERM should trip the signal handler and unwind the
     // server cleanly (exit success), not require a SIGKILL.
@@ -188,6 +282,42 @@ async fn server_boots_serves_health_live_and_shuts_down() {
         status.success(),
         "server should exit cleanly on SIGTERM, got {status}"
     );
+}
+
+/// `falcon healthcheck` exit codes without a server (server/runtime.md):
+/// a dead port is a probe failure (exit `2`), a malformed `--url` is a usage
+/// error (exit `1`), and neither writes to stdout.
+#[test]
+fn healthcheck_exit_codes_against_dead_port_and_bad_url() {
+    let exe = env!("CARGO_BIN_EXE_falcon");
+
+    // Nothing listens on this port: connection refused ⇒ exit 2.
+    let dead = free_port();
+    let out = Command::new(exe)
+        .args([
+            "healthcheck",
+            "--url",
+            &format!("http://127.0.0.1:{dead}/health/live"),
+            "--timeout",
+            "1",
+        ])
+        .output()
+        .expect("run healthcheck against dead port");
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "dead port must exit 2 (stderr: {})",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.stdout.is_empty(), "no stdout on probe failure");
+
+    // A malformed --url is a usage error ⇒ exit 1, before any probe.
+    let out = Command::new(exe)
+        .args(["healthcheck", "--url", "not a url"])
+        .output()
+        .expect("run healthcheck with malformed url");
+    assert_eq!(out.status.code(), Some(1), "malformed --url must exit 1");
+    assert!(out.stdout.is_empty(), "no stdout on usage error");
 }
 
 /// With `observability.metrics_bind` set, `/metrics` exists **only** on the

@@ -15,11 +15,14 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use falcon_core::{Clock, HealthSignal};
-use falcon_db::{DetectionEventRow, DetectionRepo, FaceMatchRow, FaceRepo};
+use falcon_db::{
+    AudioEventRow, AudioRepo, DetectionEventRow, DetectionRepo, FaceMatchRow, FaceRepo,
+};
 use metrics::{counter, gauge};
 use parking_lot::Mutex;
 use tracing::{debug, error, warn};
@@ -29,6 +32,7 @@ use tracing::{debug, error, warn};
 pub enum DeferredWrite {
     Detection(DetectionEventRow),
     FaceMatch(FaceMatchRow),
+    Audio(AudioEventRow),
 }
 
 impl DeferredWrite {
@@ -36,6 +40,7 @@ impl DeferredWrite {
         match self {
             Self::Detection(_) => "detection",
             Self::FaceMatch(_) => "face_match",
+            Self::Audio(_) => "audio",
         }
     }
 
@@ -49,8 +54,37 @@ impl DeferredWrite {
             Self::FaceMatch(row) => {
                 format!("face match {} (camera {})", row.id, row.camera_id)
             }
+            Self::Audio(row) => format!(
+                "audio event {} (camera {}, label {:?})",
+                row.id, row.camera_id, row.label
+            ),
         }
     }
+}
+
+/// The repository bundle one flush pass writes through. The CV scheduler's
+/// queue holds detection/face rows; the audio analyzer's queue holds audio
+/// rows ([cv/audio](../../docs/cv/audio.md) deferred-write posture). A write
+/// whose kind has no matching repo in the bundle is treated as a retry
+/// failure — never a silent drop.
+enum FlushRepos<'a> {
+    Cv {
+        detections: &'a Arc<dyn DetectionRepo>,
+        faces: &'a Arc<dyn FaceRepo>,
+    },
+    Audio(&'a Arc<dyn AudioRepo>),
+}
+
+/// A queued entry: the deferred write plus its enqueue time and a monotonic
+/// identity tag. The tag lets the flush re-verify that the entry it just
+/// wrote (outside the lock) is still at the front before popping — a
+/// concurrent at-capacity enqueue may have overflowed it away mid-write, and
+/// a purely positional `pop_front` would then discard a row that was never
+/// retried.
+struct QueuedWrite {
+    seq: u64,
+    enqueued_at: DateTime<Utc>,
+    write: DeferredWrite,
 }
 
 /// Bounded FIFO of failed detection/face writes.
@@ -58,8 +92,16 @@ pub struct DeferredWriteQueue {
     capacity: usize,
     max_age: Duration,
     clock: Arc<dyn Clock>,
-    health: HealthSignal,
-    inner: Mutex<VecDeque<(DateTime<Utc>, DeferredWrite)>>,
+    /// The `cv:persistence` component's ONE shared signal
+    /// (core/event-bus.md): both queues (CV rows and audio rows) hold the
+    /// same instance, each degrading under its own [`Self::health_cause`],
+    /// so one queue draining to empty never masks the other's drops.
+    health: Arc<HealthSignal>,
+    /// This queue's cause key on the shared signal — distinct per queue.
+    health_cause: String,
+    /// Source of [`QueuedWrite::seq`] tags.
+    next_seq: AtomicU64,
+    inner: Mutex<VecDeque<QueuedWrite>>,
 }
 
 impl std::fmt::Debug for DeferredWriteQueue {
@@ -73,18 +115,25 @@ impl std::fmt::Debug for DeferredWriteQueue {
 }
 
 impl DeferredWriteQueue {
+    /// `health` is the `cv:persistence` component's shared signal;
+    /// `health_cause` is this queue's own cause key on it — the CV and audio
+    /// queues pass distinct causes so their episodes aggregate instead of
+    /// masking each other (core/event-bus.md `HealthSignal`).
     #[must_use]
     pub fn new(
         capacity: usize,
         max_age: Duration,
         clock: Arc<dyn Clock>,
-        health: HealthSignal,
+        health: Arc<HealthSignal>,
+        health_cause: impl Into<String>,
     ) -> Self {
         Self {
             capacity: capacity.max(1),
             max_age,
             clock,
             health,
+            health_cause: health_cause.into(),
+            next_seq: AtomicU64::new(0),
             inner: Mutex::new(VecDeque::new()),
         }
     }
@@ -94,6 +143,7 @@ impl DeferredWriteQueue {
     /// — old data yields to new so the queue always holds the freshest rows.
     pub fn enqueue(&self, write: DeferredWrite) {
         let now = self.clock.now();
+        let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
         let dropped = {
             let mut guard = self.inner.lock();
             let dropped = if guard.len() >= self.capacity {
@@ -101,12 +151,16 @@ impl DeferredWriteQueue {
             } else {
                 None
             };
-            guard.push_back((now, write));
+            guard.push_back(QueuedWrite {
+                seq,
+                enqueued_at: now,
+                write,
+            });
             gauge!("falcon_cv_deferred_depth").set(guard.len() as f64);
             dropped
         };
-        if let Some((enqueued_at, dropped)) = dropped {
-            self.drop_loudly(&dropped, enqueued_at, "overflow");
+        if let Some(dropped) = dropped {
+            self.drop_loudly(&dropped.write, dropped.enqueued_at, "overflow");
         }
     }
 
@@ -114,13 +168,24 @@ impl DeferredWriteQueue {
     /// interval provides the backoff). Entries older than `max_age` are
     /// dropped first. Draining to empty recovers `cv:persistence`.
     pub async fn flush(&self, detections: &Arc<dyn DetectionRepo>, faces: &Arc<dyn FaceRepo>) {
+        self.flush_inner(FlushRepos::Cv { detections, faces }).await;
+    }
+
+    /// [`Self::flush`] for a queue holding audio-event rows — the audio
+    /// analyzer's flush tick ([cv/audio](../../docs/cv/audio.md)). Shares the
+    /// expiry / overflow / health machinery with the CV flush.
+    pub async fn flush_audio(&self, audio: &Arc<dyn AudioRepo>) {
+        self.flush_inner(FlushRepos::Audio(audio)).await;
+    }
+
+    async fn flush_inner(&self, repos: FlushRepos<'_>) {
         // Phase 1: expire. FIFO order means expired entries sit at the front.
         let now = self.clock.now();
         loop {
             let expired = {
                 let mut guard = self.inner.lock();
                 match guard.front() {
-                    Some((enqueued_at, _)) if age_of(*enqueued_at, now) > self.max_age => {
+                    Some(entry) if age_of(entry.enqueued_at, now) > self.max_age => {
                         let entry = guard.pop_front();
                         gauge!("falcon_cv_deferred_depth").set(guard.len() as f64);
                         entry
@@ -129,27 +194,55 @@ impl DeferredWriteQueue {
                 }
             };
             match expired {
-                Some((enqueued_at, write)) => self.drop_loudly(&write, enqueued_at, "expired"),
+                Some(entry) => self.drop_loudly(&entry.write, entry.enqueued_at, "expired"),
                 None => break,
             }
         }
 
-        // Phase 2: drain. Clone the front, write outside the lock, pop on
-        // success — a concurrent enqueue never races the retry.
+        // Phase 2: drain. Clone the front, write outside the lock, and pop
+        // ONLY if the front is still the entry just written (`seq` match). A
+        // concurrent at-capacity enqueue can overflow the in-flight entry
+        // away mid-write; the row then both landed and was counted as a loud
+        // overflow drop (an accepted false positive), and the new front is a
+        // different, never-retried entry that a positional pop would have
+        // silently discarded.
         let mut flushed = 0usize;
         loop {
-            let Some((_, write)) = self.inner.lock().front().cloned() else {
+            let Some((seq, write)) = self
+                .inner
+                .lock()
+                .front()
+                .map(|entry| (entry.seq, entry.write.clone()))
+            else {
                 break;
             };
-            let result = match &write {
-                DeferredWrite::Detection(row) => detections.insert(row).await,
-                DeferredWrite::FaceMatch(row) => faces.record_match(row).await,
+            let result = match (&write, &repos) {
+                (DeferredWrite::Detection(row), FlushRepos::Cv { detections, .. }) => {
+                    detections.insert(row).await
+                }
+                (DeferredWrite::FaceMatch(row), FlushRepos::Cv { faces, .. }) => {
+                    faces.record_match(row).await
+                }
+                (DeferredWrite::Audio(row), FlushRepos::Audio(audio)) => audio.insert(row).await,
+                // A write whose kind the caller's repo bundle cannot serve
+                // (a wiring bug — the two queues hold disjoint kinds): stop
+                // this pass so it is retried, never silently discarded.
+                (write, _) => {
+                    warn!(
+                        kind = write.kind(),
+                        "deferred write kind does not match the flushing repo bundle; \
+                         leaving it queued"
+                    );
+                    return;
+                }
             };
             match result {
                 Ok(()) => {
                     let mut guard = self.inner.lock();
-                    guard.pop_front();
-                    gauge!("falcon_cv_deferred_depth").set(guard.len() as f64);
+                    if guard.front().is_some_and(|entry| entry.seq == seq) {
+                        guard.pop_front();
+                        gauge!("falcon_cv_deferred_depth").set(guard.len() as f64);
+                    }
                     flushed += 1;
                 }
                 Err(e) => {
@@ -162,8 +255,11 @@ impl DeferredWriteQueue {
         if flushed > 0 {
             debug!(flushed, "deferred writes flushed");
         }
-        // Queue is empty: the episode (if any) is over.
-        self.health.recover("deferred write queue drained to empty");
+        // Queue is empty: THIS queue's episode (if any) is over. The shared
+        // `cv:persistence` signal publishes Up only once the other queue's
+        // cause has cleared too.
+        self.health
+            .recover_cause(&self.health_cause, "deferred write queue drained to empty");
     }
 
     #[must_use]
@@ -183,9 +279,13 @@ impl DeferredWriteQueue {
              detection.write_retry_max_age)",
             write.describe()
         );
-        self.health.degrade(format!(
-            "deferred detection/face writes dropped ({reason}); database writes are failing"
-        ));
+        self.health.degrade_cause(
+            &self.health_cause,
+            format!(
+                "deferred {} writes dropped ({reason}); database writes are failing",
+                write.kind()
+            ),
+        );
     }
 }
 
@@ -198,8 +298,8 @@ fn age_of(enqueued_at: DateTime<Utc>, now: DateTime<Utc>) -> Duration {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use falcon_core::event_bus::{HealthStatus, SystemHealthEvent};
     use falcon_core::{BroadcastEventBus, CameraId, EventBus, EventId, EventPayload};
+    use falcon_core::{HealthStatus, SystemHealthEvent};
     use falcon_db::{MockDetectionRepo, MockFaceRepo};
     use tokio_stream::StreamExt as _;
 
@@ -255,7 +355,8 @@ mod tests {
             capacity,
             max_age,
             clock,
-            HealthSignal::new("cv:persistence", bus),
+            Arc::new(HealthSignal::new("cv:persistence", bus)),
+            "cv-writes",
         );
         (q, sub)
     }
@@ -351,6 +452,118 @@ mod tests {
             health_statuses(&mut sub).await,
             vec![HealthStatus::Degraded, HealthStatus::Up]
         );
+    }
+
+    /// The flush writes the front entry outside the lock and then pops. A
+    /// concurrent at-capacity `enqueue` can overflow that same front entry
+    /// away mid-write, shifting a NEVER-retried row into the front position —
+    /// a purely positional `pop_front` then discarded it, contradicting the
+    /// "a concurrent enqueue never races the retry" comment. The flush must
+    /// re-verify the front's identity before popping.
+    #[tokio::test]
+    async fn concurrent_overflow_during_flush_does_not_discard_unretried_rows() {
+        let clock = ManualClock::new();
+        let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(64));
+        let q = Arc::new(DeferredWriteQueue::new(
+            1,
+            Duration::from_secs(300),
+            clock,
+            Arc::new(HealthSignal::new("cv:persistence", bus)),
+            "cv-writes",
+        ));
+
+        let row_a = detection_row();
+        let a_id = row_a.id;
+        let row_c = detection_row();
+        let c_id = row_c.id;
+        q.enqueue(DeferredWrite::Detection(row_a));
+
+        let inserted = Arc::new(Mutex::new(Vec::<EventId>::new()));
+        let inserted_clone = inserted.clone();
+        let q_clone = q.clone();
+        let first_call = std::sync::atomic::AtomicBool::new(true);
+        let mut detections = MockDetectionRepo::new();
+        detections.expect_insert().returning(move |row| {
+            inserted_clone.lock().push(row.id);
+            if first_call.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                // While the flush writes row A outside the lock, an
+                // at-capacity enqueue overflows A out (capacity 1) and lands
+                // row C at the front.
+                q_clone.enqueue(DeferredWrite::Detection(row_c.clone()));
+            }
+            Ok(())
+        });
+        let detections: Arc<dyn DetectionRepo> = Arc::new(detections);
+        let faces: Arc<dyn FaceRepo> = Arc::new(MockFaceRepo::new());
+
+        q.flush(&detections, &faces).await;
+        // Backstop tick in case an implementation defers C to the next flush.
+        q.flush(&detections, &faces).await;
+
+        let inserted = inserted.lock().clone();
+        assert!(inserted.contains(&a_id), "row A was retried");
+        assert!(
+            inserted.contains(&c_id),
+            "row C was never retried and must not be discarded by a \
+             positional pop racing the overflow"
+        );
+        assert_eq!(q.depth(), 0);
+    }
+
+    /// The systemic multi-instance defect this queue participated in: the CV
+    /// and audio queues used to each hold a private `cv:persistence`
+    /// `HealthSignal`, so the audio queue's routine drain-to-empty published
+    /// `Up` while the CV queue still had dropped rows — and the CV queue's
+    /// next drop was swallowed by its own already-degraded instance. With
+    /// ONE shared signal and per-queue causes, the healthy queue's flush is
+    /// silent and `Up` publishes only when the LAST degraded queue drains.
+    #[tokio::test]
+    async fn two_queues_share_one_persistence_signal() {
+        let clock = ManualClock::new();
+        let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(64));
+        let mut sub = bus.subscribe();
+        let health = Arc::new(HealthSignal::new("cv:persistence", bus));
+        let cv_q = DeferredWriteQueue::new(
+            1,
+            Duration::from_secs(300),
+            clock.clone(),
+            health.clone(),
+            "cv-writes",
+        );
+        let audio_q = DeferredWriteQueue::new(
+            8,
+            Duration::from_secs(300),
+            clock,
+            health.clone(),
+            "audio-writes",
+        );
+
+        // CV queue overflows: one Degraded on the shared component.
+        cv_q.enqueue(DeferredWrite::Detection(detection_row()));
+        cv_q.enqueue(DeferredWrite::Detection(detection_row())); // drops oldest
+        assert_eq!(
+            health_statuses(&mut sub).await,
+            vec![HealthStatus::Degraded]
+        );
+
+        // The (empty) audio queue's routine flush must NOT publish Up: the
+        // CV queue's drop episode is still open.
+        let audio_repo: Arc<dyn AudioRepo> = Arc::new(falcon_db::MockAudioRepo::new());
+        audio_q.flush_audio(&audio_repo).await;
+        assert!(
+            health_statuses(&mut sub).await.is_empty(),
+            "a healthy queue's flush must not mask the degraded queue"
+        );
+        assert!(health.is_degraded());
+
+        // The CV queue drains: now (last cause cleared) exactly one Up.
+        let mut detections = MockDetectionRepo::new();
+        detections.expect_insert().returning(|_| Ok(()));
+        let detections: Arc<dyn DetectionRepo> = Arc::new(detections);
+        let faces: Arc<dyn FaceRepo> = Arc::new(MockFaceRepo::new());
+        cv_q.flush(&detections, &faces).await;
+        assert_eq!(health_statuses(&mut sub).await, vec![HealthStatus::Up]);
+        assert!(!health.is_degraded());
     }
 
     /// S49: entries older than `max_age` are dropped at flush, not retried

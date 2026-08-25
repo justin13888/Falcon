@@ -15,16 +15,18 @@ over instances of this type.
 
 ### Struct and backend names
 
-`OpendalStorage { name: String, op: Operator }` (`backend.rs:19-23`). The
-`name` is the stable metrics/error label returned by `Storage::name()`:
+`OpendalStorage { name: String, op: Operator, fsync_root: Option<PathBuf> }`
+(`backend.rs:19-30`; `fsync_root` is set only by the durable filesystem
+variant below). The `name` is the stable metrics/error label returned by
+`Storage::name()`:
 
 | Constructor | opendal service | `name()` value | Notes |
 |---|---|---|---|
-| `filesystem(root)` (`backend.rs:28-42`) | `Fs` rooted at `root` | `fs:{root}` | Directory auto-created on first write. |
-| `memory()` (`backend.rs:46-58`) | `Memory` | `memory` | Tests and the `dev-noauth` server only; data lost on exit. |
-| `s3(bucket, region, prefix, endpoint, access_key_id, secret_key)` (`backend.rs:62-91`) | `S3` with `root = prefix` | `s3:{bucket}` | `endpoint`, `access_key_id`, `secret_key` applied only when `Some`. |
+| `filesystem(root)` (`backend.rs:44-77`) | `Fs` rooted at `root` | `fs:{root}` | Directory auto-created on first write. The root **must be valid UTF-8**: opendal's `Fs` root is a `String`, so a non-UTF-8 root cannot be represented faithfully and would make the write path diverge from the durable variant's fsync path. Non-UTF-8 roots are rejected loudly at construction (`StorageError::Backend`), so both paths always derive from the same canonical representation. |
+| `memory()` (`backend.rs:85-100`) | `Memory` | `memory` | Tests and the `dev-noauth` server only; data lost on exit. |
+| `s3(bucket, region, prefix, endpoint, access_key_id, secret_key)` (`backend.rs:102-134`) | `S3` with `root = prefix` | `s3:{bucket}` | `endpoint`, `access_key_id`, `secret_key` applied only when `Some`. |
 
-`Debug` prints only the name, never credentials (`backend.rs:139-145`).
+`Debug` prints only the name, never credentials (`backend.rs:254-260`).
 
 ### `from_config` and secret resolution
 
@@ -55,10 +57,10 @@ camera) — negligible against video write bandwidth.
 
 | Method | Implementation | Error/edge behavior |
 |---|---|---|
-| `put` | `writer_with(key).content_type(ct)` then `write` + `close` (`backend.rs:154-169`) | Content type persisted where the service supports it (S3 yes, fs no). |
-| `get` | `op.read` (`backend.rs:172-180`) | opendal `NotFound` → `StorageError::NotFound { key }` (`backend.rs:175-177`); everything else → `StorageError::Backend`. |
-| `delete` | `op.delete` (`backend.rs:183-188`) | opendal delete is idempotent, satisfying the trait contract. |
-| `head` | `op.stat` (`backend.rs:191-208`) | opendal `NotFound` → `Ok(None)` (`backend.rs:205`); never a `NotFound` error. |
+| `put` | `writer_with(key).content_type(ct)` then `write` + `close` (`backend.rs:268-287`) | Content type persisted where the service supports it (S3 yes, fs no). |
+| `get` | `op.read` (`backend.rs:289-298`) | opendal `NotFound` → `StorageError::NotFound { key }` (`backend.rs:293-295`); everything else → `StorageError::Backend`. |
+| `delete` | `op.delete` (`backend.rs:300-306`) | opendal delete is idempotent, satisfying the trait contract. |
+| `head` | `op.stat` (`backend.rs:308-326`) | opendal `NotFound` → `Ok(None)` (`backend.rs:323`); never a `NotFound` error. |
 | `list` | lister + filter + sort, below | |
 
 All non-NotFound failures funnel through one helper that wraps the error as
@@ -66,8 +68,8 @@ All non-NotFound failures funnel through one helper that wraps the error as
 
 **Timestamp fallback:** `head` and `list` convert opendal's `last_modified`
 via `Utc.timestamp_opt(secs, nsecs).single()`, falling back to `Utc::now()`
-if the timestamp is unrepresentable or ambiguous (`backend.rs:196-202`,
-`backend.rs:251-257`). A garbage mtime therefore surfaces as "modified just
+if the timestamp is unrepresentable or ambiguous (`backend.rs:314-320`,
+`backend.rs:374-380`). A garbage mtime therefore surfaces as "modified just
 now" rather than an error.
 
 ### `list`: target algorithm
@@ -86,9 +88,9 @@ native order. Target algorithm:
    does not always populate sizes, and the fs lister populates no
    `last_modified` at all (age-sensitive callers fall back to `head`).
 2. Drain the lister **completely**, keeping entries that: are not
-   "directories" (paths ending `/`, `backend.rs:239-241`), are `> after`
-   when `after` is set (`backend.rs:234-237`), and parse as a valid
-   `StorageKey` (invalid entries are skipped, `backend.rs:243-246`).
+   "directories" (paths ending `/`, `backend.rs:362-365`), are `> after`
+   when `after` is set (`backend.rs:357-361`), and parse as a valid
+   `StorageKey` (invalid entries are skipped, `backend.rs:366-369`).
 3. Sort the survivors ascending by key, then truncate to `limit`.
 
 Draining before truncating is what makes cross-page ordering correct; the

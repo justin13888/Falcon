@@ -10,7 +10,12 @@
 //! - `GET /streams/{camera_id}/playlist.m3u8` — media playlist (live window)
 //! - `GET /streams/{camera_id}/init.m4s[?rec=<recording_id>]` — fMP4
 //!   initialization segment (current recording, or the given one)
-//! - `GET /streams/{camera_id}/segments/{seq}.m4s` — individual segments
+//! - `GET /streams/{camera_id}/segments/{seq}.m4s?rec=<recording_id>` —
+//!   individual segments; sequences restart at 0 per recording, so the
+//!   `rec` parameter is required and only the exact `(recording, sequence)`
+//!   pair resolves (stream/hls.md D8)
+//! - `GET /streams/{camera_id}/vod.m3u8?start=<RFC3339>&end=<RFC3339>` —
+//!   time-range VOD playlist for historical playback (stream/hls.md D6)
 //!
 //! Low-latency HLS partial segments are NOT implemented yet (tracked as
 //! issue #2 — see stream/hls.md D1); the playlist `EXT-X-VERSION` is 6 and
@@ -25,9 +30,10 @@ use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use bytes::Bytes;
+use chrono::{DateTime, Utc};
 use dashmap::DashMap;
 use falcon_core::{CameraId, RecordingId, SegmentWrittenEvent};
-use falcon_db::{RecordingRepo, SegmentRepo};
+use falcon_db::{RecordingRepo, SegmentRepo, SegmentWindow};
 use falcon_storage::{Storage, StorageKey};
 use tracing::{debug, error, instrument, warn};
 
@@ -35,11 +41,32 @@ use crate::error::StreamError;
 
 /// Codec advertised in the master playlist when no init segment is available
 /// yet or it cannot be parsed. H.264 baseline, level 3.1 — the safe common
-/// denominator most players accept.
+/// denominator most players accept. An *unknown* codec always falls back
+/// here, never to [`HEVC_FALLBACK_CODEC`]: advertising HEVC to a client that
+/// cannot decode it is worse than advertising H.264 to one that can
+/// (stream/hls.md D7).
 const FALLBACK_CODEC: &str = "avc1.42001f";
-/// Bandwidth advertised alongside [`FALLBACK_CODEC`] when the real resolution
-/// is unknown.
+/// Codec advertised when the init segment is *known* to be HEVC (its sample
+/// entry is `hvc1`) but its `hvcC` is unparsable: HEVC Main profile, main
+/// tier, level 3.1 (stream/hls.md, pinned fallback constant).
+const HEVC_FALLBACK_CODEC: &str = "hvc1.1.6.L93.B0";
+/// Bandwidth advertised alongside the fallback codec strings when the real
+/// resolution is unknown.
 const FALLBACK_BANDWIDTH: u64 = 2_000_000;
+/// Maximum `end − start` span a single VOD playlist may cover, in seconds
+/// (6 hours — stream/hls.md "Maximum span"). A request exceeding it is a 400
+/// with [`vod_span_rejection_message`]'s pinned text, never a silent
+/// truncation.
+const VOD_MAX_SPAN_SECONDS: i64 = 21_600;
+/// Cap on the VOD generator's segment-row query (stream/hls.md). Six hours at
+/// the fastest plausible segment cadence (~0.33 s) still fits; this is a
+/// defense against a pathological duration config, not a pagination surface.
+const VOD_SEGMENT_LIMIT: u32 = 65_536;
+
+/// Pinned 400 body for an over-long VOD range (stream/hls.md "Maximum span").
+fn vod_span_rejection_message() -> String {
+    format!("vod range exceeds maximum span of {VOD_MAX_SPAN_SECONDS} seconds")
+}
 
 /// Per-camera HLS state. Cheap to clone (`Arc`-wrapped internals).
 #[derive(Clone)]
@@ -67,6 +94,12 @@ struct WindowState {
     /// Reset to 0 on bootstrap; incremented in `ingest_event` when a switch
     /// boundary is truncated away.
     discontinuity_sequence: u64,
+    /// RFC 8216 `EXT-X-MEDIA-SEQUENCE`: the number of entries evicted from
+    /// the front of the live window since this window state was created.
+    /// Seeded at 0 on bootstrap and only ever incremented, so the tag never
+    /// decreases across reloads (§6.2.2) — per-recording segment sequences
+    /// restart at 0 and cannot serve this role (stream/hls.md D8).
+    media_sequence_base: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -111,6 +144,7 @@ impl HlsAssembler {
                 current_recording_id: None,
                 entries: Vec::new(),
                 discontinuity_sequence: 0,
+                media_sequence_base: 0,
             })),
         }
     }
@@ -149,12 +183,14 @@ impl HlsAssembler {
         #[allow(clippy::cast_precision_loss)]
         metrics::gauge!("falcon_hls_window_segments", "camera" => self.camera_id.to_string())
             .set(entries.len() as f64);
-        // Bootstrap starts the discontinuity sequence at 0: any recording
-        // boundaries currently in the window have not yet slid out.
+        // Bootstrap seeds both counters at 0: any recording boundaries
+        // currently in the window have not yet slid out, and nothing has been
+        // evicted from this (fresh) window state yet.
         self.state.store(Arc::new(WindowState {
             current_recording_id,
             entries,
             discontinuity_sequence: 0,
+            media_sequence_base: 0,
         }));
         Ok(())
     }
@@ -166,6 +202,7 @@ impl HlsAssembler {
         }
         let old = self.state.load();
         let mut discontinuity_sequence = old.discontinuity_sequence;
+        let mut media_sequence_base = old.media_sequence_base;
         let mut new_entries = old.entries.clone();
         new_entries.push(WindowEntry {
             recording_id: event.recording_id,
@@ -180,9 +217,11 @@ impl HlsAssembler {
         new_entries.sort_by_key(|e| (e.recording_id, e.sequence));
         // Keep the last `window_size`. Every recording-switch boundary that
         // slides out of the front bumps EXT-X-DISCONTINUITY-SEQUENCE (RFC 8216).
+        // Every evicted entry bumps EXT-X-MEDIA-SEQUENCE's monotonic base.
         let len = new_entries.len();
         if len > self.window_size {
             let drop_count = len - self.window_size;
+            media_sequence_base += drop_count as u64;
             for pair in new_entries.windows(2).take(drop_count) {
                 if let [dropped, next] = pair {
                     if dropped.recording_id != next.recording_id {
@@ -199,6 +238,7 @@ impl HlsAssembler {
             current_recording_id: Some(event.recording_id),
             entries: new_entries,
             discontinuity_sequence,
+            media_sequence_base,
         }));
     }
 
@@ -221,6 +261,15 @@ impl HlsAssembler {
         let (codec, bandwidth) = match self.init_bytes().await {
             Ok(Some(init)) => match crate::muxer::codec_info_from_init(&init) {
                 Some(info) => (info.codec.clone(), info.bandwidth()),
+                // The HEVC fallback is used only when the stream is KNOWN to
+                // be H.265 (the init's sample entry is hvc1) and the hvcC is
+                // unparsable; anything else falls back to H.264
+                // (stream/hls.md D7).
+                None if crate::muxer::init_video_codec(&init)
+                    == Some(crate::frame::VideoCodec::H265) =>
+                {
+                    (HEVC_FALLBACK_CODEC.to_string(), FALLBACK_BANDWIDTH)
+                }
                 None => (FALLBACK_CODEC.to_string(), FALLBACK_BANDWIDTH),
             },
             _ => (FALLBACK_CODEC.to_string(), FALLBACK_BANDWIDTH),
@@ -244,9 +293,12 @@ impl HlsAssembler {
             "#EXT-X-TARGETDURATION:{}\n",
             self.target_duration_seconds.max(1)
         ));
+        // Monotonic per-camera counter (RFC 8216 §6.2.2): the count of
+        // entries evicted from the window, never a per-recording sequence
+        // (those restart at 0 on a recording switch and would decrease).
         out.push_str(&format!(
             "#EXT-X-MEDIA-SEQUENCE:{}\n",
-            snapshot.entries.first().map(|e| e.sequence).unwrap_or(0)
+            snapshot.media_sequence_base
         ));
         out.push_str(&format!(
             "#EXT-X-DISCONTINUITY-SEQUENCE:{}\n",
@@ -262,44 +314,101 @@ impl HlsAssembler {
         // EXT-X-DISCONTINUITY + fresh EXT-X-MAP at every recording switch. The
         // MAP for the current (newest) recording is the plain `init.m4s`; older
         // recordings still in the window are addressed by `init.m4s?rec=<id>`.
-        let mut prev_recording: Option<RecordingId> = None;
-        for entry in &snapshot.entries {
-            if prev_recording != Some(entry.recording_id) {
-                if prev_recording.is_some() {
-                    out.push_str("#EXT-X-DISCONTINUITY\n");
-                }
-                if snapshot.current_recording_id == Some(entry.recording_id) {
-                    out.push_str("#EXT-X-MAP:URI=\"init.m4s\"\n");
-                } else {
-                    out.push_str(&format!(
-                        "#EXT-X-MAP:URI=\"init.m4s?rec={}\"\n",
-                        entry.recording_id
-                    ));
-                }
-                prev_recording = Some(entry.recording_id);
+        let current = snapshot.current_recording_id;
+        render_segment_entries(&mut out, &snapshot.entries, |rid| {
+            if current == Some(rid) {
+                "init.m4s".to_string()
+            } else {
+                format!("init.m4s?rec={rid}")
             }
-            out.push_str(&format!("#EXTINF:{:.3},\n", entry.duration_seconds));
-            out.push_str(&format!("segments/{}.m4s\n", entry.sequence));
-        }
+        });
         out
     }
 
-    /// Fetch the bytes for the segment with the given sequence from storage.
-    pub async fn segment_bytes(&self, sequence: u64) -> Result<Option<Bytes>, StreamError> {
+    /// Render the time-range VOD playlist for `[start, end)` — historical
+    /// playback (stream/hls.md "Time-range VOD playlists", D6). The live
+    /// window is bypassed entirely: segment rows come straight from
+    /// `SegmentRepo::list_for_camera_in_window`, ordered
+    /// `(recording_id, sequence)` exactly as the live window is, with the
+    /// identical discontinuity + per-recording `#EXT-X-MAP` machinery. Every
+    /// MAP carries an explicit `?rec=` — a VOD playlist has no "current"
+    /// recording for the bare `init.m4s` shorthand to name.
+    pub async fn vod_playlist(
+        &self,
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+    ) -> Result<String, StreamError> {
+        let rows = self
+            .segments_repo
+            .list_for_camera_in_window(
+                self.camera_id,
+                SegmentWindow {
+                    from: start,
+                    to: end,
+                },
+                VOD_SEGMENT_LIMIT,
+                0,
+            )
+            .await?;
+        let mut entries: Vec<WindowEntry> = rows
+            .into_iter()
+            .map(|seg| WindowEntry {
+                recording_id: seg.recording_id,
+                sequence: seg.sequence,
+                duration_seconds: seg.duration_seconds,
+                storage_key: seg.storage_key,
+            })
+            .collect();
+        // Media order: recording ids are UUIDv7 (time-sortable) and sequences
+        // restart at 0 per recording — same ordering rule as the live window.
+        entries.sort_by_key(|e| (e.recording_id, e.sequence));
+
+        // TARGETDURATION: the max EXTINF in the range, rounded up, min 1.
+        let max_duration = entries
+            .iter()
+            .map(|e| e.duration_seconds)
+            .fold(0.0_f64, f64::max);
+        // Durations are small non-negative floats; ceil then clamp into u32.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let target_duration = (max_duration.ceil().clamp(1.0, f64::from(u32::MAX))) as u32;
+
+        let mut out = String::with_capacity(256 + entries.len() * 96);
+        out.push_str("#EXTM3U\n");
+        out.push_str("#EXT-X-VERSION:6\n");
+        out.push_str("#EXT-X-INDEPENDENT-SEGMENTS\n");
+        out.push_str("#EXT-X-PLAYLIST-TYPE:VOD\n");
+        out.push_str(&format!("#EXT-X-TARGETDURATION:{target_duration}\n"));
+        // Always 0: VOD playlists are self-contained, so the media sequence
+        // carries no cross-reload meaning. No DISCONTINUITY-SEQUENCE either —
+        // nothing has slid out of a finite playlist.
+        out.push_str("#EXT-X-MEDIA-SEQUENCE:0\n");
+        render_segment_entries(&mut out, &entries, |rid| format!("init.m4s?rec={rid}"));
+        out.push_str("#EXT-X-ENDLIST\n");
+        Ok(out)
+    }
+
+    /// Fetch the bytes for the segment identified by the exact
+    /// `(recording_id, sequence)` pair (stream/hls.md D8 — per-recording
+    /// sequences restart at 0, so a bare sequence does not name a segment).
+    pub async fn segment_bytes(
+        &self,
+        recording_id: RecordingId,
+        sequence: u64,
+    ) -> Result<Option<Bytes>, StreamError> {
         let storage_key = {
             let snapshot = self.state.load();
             snapshot
                 .entries
                 .iter()
-                .find(|e| e.sequence == sequence)
+                .find(|e| e.recording_id == recording_id && e.sequence == sequence)
                 .map(|e| e.storage_key.clone())
         };
         // If the segment isn't in the live window, fall back to a DB lookup
-        // by camera_id + sequence (this lets viewers seek a few seconds
-        // behind without us holding everything in memory).
+        // by the same (recording, sequence) pair (this lets viewers seek a
+        // few seconds behind without us holding everything in memory).
         let key_str = match storage_key {
             Some(k) => k,
-            None => match self.find_in_db(sequence).await? {
+            None => match self.find_in_db(recording_id, sequence).await? {
                 Some(k) => k,
                 None => return Ok(None),
             },
@@ -312,14 +421,19 @@ impl HlsAssembler {
         }
     }
 
-    async fn find_in_db(&self, sequence: u64) -> Result<Option<String>, StreamError> {
-        let recent = self
+    async fn find_in_db(
+        &self,
+        recording_id: RecordingId,
+        sequence: u64,
+    ) -> Result<Option<String>, StreamError> {
+        // Point read on the unique (recording_id, sequence) index — bounded
+        // query cost at any playback depth, so VOD seeks arbitrarily far back
+        // resolve without a window-style scan cap (stream/hls.md D3, D6).
+        Ok(self
             .segments_repo
-            .list_recent_for_camera(self.camera_id, 1024)
-            .await?;
-        Ok(recent
-            .into_iter()
-            .find(|s| s.sequence == sequence)
+            .get_by_recording_and_sequence(recording_id, sequence)
+            .await?
+            .filter(|s| s.camera_id == self.camera_id)
             .map(|s| s.storage_key))
     }
 
@@ -334,35 +448,43 @@ impl HlsAssembler {
     /// entry that belongs to the same recording.
     async fn init_key_for(&self, rid: RecordingId) -> Result<Option<String>, StreamError> {
         match self.recordings_repo.get(rid).await? {
-            Some(rec) => {
+            // Camera ownership is checked exactly as on the segment path
+            // (stream/hls.md D8 / init resolution): a recording belonging to
+            // a different camera than this route names is a 404 — one
+            // camera's URL space must never serve another camera's bytes,
+            // and an init is the decoder configuration, so a 200 here would
+            // have players decode against foreign parameter sets.
+            Some(rec) if rec.camera_id == self.camera_id => {
                 if let Some(key) = rec.init_storage_key {
                     return Ok(Some(key));
                 }
                 // Legacy NULL init key: fall through to key surgery.
             }
-            // Unknown recording: no init to serve.
-            None => return Ok(None),
+            // Unknown recording, or another camera's: no init to serve.
+            _ => return Ok(None),
         }
 
-        // Fallback for legacy rows: derive from a window entry of this
+        // Fallback for legacy rows: derive from a window entry of THIS
         // recording (the oldest entry when the id is the current recording).
+        // No entry of the requested recording — or an entry whose key lacks
+        // the "/seg-" shape — is a 404, never another recording's init:
+        // serving a different recording's decoder configuration with a 200
+        // would have players decode against the wrong parameter sets
+        // (stream/hls.md init resolution).
         let entry_key = {
             let state = self.state.load();
             state
                 .entries
                 .iter()
                 .find(|e| e.recording_id == rid)
-                .or_else(|| state.entries.first())
                 .map(|e| e.storage_key.clone())
         };
         // Storage key prefix: cameras/<camera_id>/segments/recording-<rid>/seg-...
         // The recorder writes init.m4s under .../recording-<rid>/init.m4s.
-        let prefix = entry_key
+        Ok(entry_key
             .as_deref()
             .and_then(|key| key.rsplit_once("/seg-"))
-            .map(|(p, _)| p.to_string())
-            .unwrap_or_else(|| format!("cameras/{}/segments/recording-{rid}", self.camera_id));
-        Ok(Some(format!("{prefix}/init.m4s")))
+            .map(|(prefix, _)| format!("{prefix}/init.m4s")))
     }
 
     /// Init bytes for the current (newest) recording — served for the plain
@@ -386,6 +508,42 @@ impl HlsAssembler {
             Err(falcon_storage::StorageError::NotFound { .. }) => Ok(None),
             Err(e) => Err(StreamError::Storage(e)),
         }
+    }
+}
+
+/// Shared playlist-body renderer for the live and VOD playlists
+/// (stream/hls.md: discontinuity and per-recording `#EXT-X-MAP` placement is
+/// identical between the two). Walks entries already in
+/// `(recording_id, sequence)` order, emitting an `#EXT-X-MAP` before the
+/// first segment of each recording group, `#EXT-X-DISCONTINUITY` between
+/// groups, and `#EXTINF` + `segments/<sequence>.m4s?rec=<recording_id>`
+/// per entry (D8). Only the MAP URI differs between callers — the live
+/// playlist keeps the plain `init.m4s` shorthand for the current recording;
+/// VOD always names the recording explicitly.
+fn render_segment_entries(
+    out: &mut String,
+    entries: &[WindowEntry],
+    map_uri: impl Fn(RecordingId) -> String,
+) {
+    let mut prev_recording: Option<RecordingId> = None;
+    for entry in entries {
+        if prev_recording != Some(entry.recording_id) {
+            if prev_recording.is_some() {
+                out.push_str("#EXT-X-DISCONTINUITY\n");
+            }
+            out.push_str(&format!(
+                "#EXT-X-MAP:URI=\"{}\"\n",
+                map_uri(entry.recording_id)
+            ));
+            prev_recording = Some(entry.recording_id);
+        }
+        out.push_str(&format!("#EXTINF:{:.3},\n", entry.duration_seconds));
+        // Sequences restart at 0 per recording, so the URI must carry the
+        // recording to be unambiguous across a switch (stream/hls.md D8).
+        out.push_str(&format!(
+            "segments/{}.m4s?rec={}\n",
+            entry.sequence, entry.recording_id
+        ));
     }
 }
 
@@ -415,6 +573,15 @@ impl HlsRegistry {
         self.inner.insert(assembler.camera_id, assembler);
     }
 
+    /// Remove a camera's assembler (runtime camera removal,
+    /// server/wiring.md runtime lifecycle). Subsequent `/streams/{id}/*`
+    /// requests 404; returns the assembler if one was registered.
+    pub fn deregister(&self, camera_id: CameraId) -> Option<Arc<HlsAssembler>> {
+        self.inner
+            .remove(&camera_id)
+            .map(|(_, assembler)| assembler)
+    }
+
     pub fn get(&self, camera_id: CameraId) -> Option<Arc<HlsAssembler>> {
         self.inner.get(&camera_id).map(|r| r.clone())
     }
@@ -431,6 +598,7 @@ impl HlsRegistry {
         Router::new()
             .route("/streams/{camera_id}/master.m3u8", get(master_handler))
             .route("/streams/{camera_id}/playlist.m3u8", get(playlist_handler))
+            .route("/streams/{camera_id}/vod.m3u8", get(vod_handler))
             .route("/streams/{camera_id}/init.m4s", get(init_handler))
             .route(
                 "/streams/{camera_id}/segments/{filename}",
@@ -477,6 +645,70 @@ async fn playlist_handler(
         .into_response())
 }
 
+/// Query for `GET /streams/{camera_id}/vod.m3u8`. Both parameters are
+/// required RFC 3339 instants with an explicit offset, bounding the
+/// half-open `[start, end)` range the playlist covers (stream/hls.md
+/// "Time-range VOD playlists").
+#[derive(Debug, serde::Deserialize)]
+struct VodQuery {
+    start: String,
+    end: String,
+}
+
+#[instrument(skip(registry))]
+async fn vod_handler(
+    State(registry): State<HlsRegistry>,
+    Path(camera_id): Path<CameraId>,
+    Query(query): Query<VodQuery>,
+) -> Response {
+    // Unknown camera → 404, kept distinct from the empty-range 200: "no such
+    // camera" and "nothing recorded then" are different answers.
+    let Some(assembler) = registry.get(camera_id) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    // RFC 3339 with an explicit offset; anything else is a 400.
+    let parse = |name: &str, value: &str| {
+        DateTime::parse_from_rfc3339(value)
+            .map(|t| t.with_timezone(&Utc))
+            .map_err(|e| format!("invalid {name}: {e}"))
+    };
+    let start = match parse("start", &query.start) {
+        Ok(t) => t,
+        Err(msg) => return (StatusCode::BAD_REQUEST, msg).into_response(),
+    };
+    let end = match parse("end", &query.end) {
+        Ok(t) => t,
+        Err(msg) => return (StatusCode::BAD_REQUEST, msg).into_response(),
+    };
+    if start >= end {
+        return (
+            StatusCode::BAD_REQUEST,
+            "invalid range: start must be before end",
+        )
+            .into_response();
+    }
+    // Over-long ranges are refused with the pinned message, never silently
+    // truncated (stream/hls.md "Maximum span").
+    if end - start > chrono::Duration::seconds(VOD_MAX_SPAN_SECONDS) {
+        return (StatusCode::BAD_REQUEST, vod_span_rejection_message()).into_response();
+    }
+    match assembler.vod_playlist(start, end).await {
+        Ok(body) => (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, "application/vnd.apple.mpegurl"),
+                (header::CACHE_CONTROL, "max-age=60"),
+            ],
+            body,
+        )
+            .into_response(),
+        Err(e) => {
+            error!(%camera_id, error = %e, "vod playlist generation failed");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
+}
+
 /// Query for `GET /streams/{camera_id}/init.m4s`. `rec` selects a specific
 /// recording's init segment (used by the per-recording `EXT-X-MAP` the media
 /// playlist emits after a switch); absent, the current recording is served, so
@@ -521,18 +753,35 @@ async fn init_handler(
     }
 }
 
+/// Query for `GET /streams/{camera_id}/segments/{filename}`. `rec` names the
+/// recording the sequence belongs to and is **required**: per-recording
+/// sequences restart at 0, so only the exact `(recording, sequence)` pair
+/// identifies a segment (stream/hls.md D8). Playlists are server-generated
+/// and always emit it; a bare-sequence request is a 404.
+#[derive(Debug, Default, serde::Deserialize)]
+struct SegmentQuery {
+    rec: Option<String>,
+}
+
 #[instrument(skip(registry))]
 async fn segment_handler(
     State(registry): State<HlsRegistry>,
     Path((camera_id, filename)): Path<(CameraId, String)>,
+    Query(query): Query<SegmentQuery>,
 ) -> Result<Response, StatusCode> {
     // Expected shape: "<sequence>.m4s".
     let sequence: u64 = filename
         .strip_suffix(".m4s")
         .and_then(|s| s.parse().ok())
         .ok_or(StatusCode::NOT_FOUND)?;
+    // Missing or unparseable `rec` → 404 (no bare-sequence resolution, D8).
+    let recording_id = query
+        .rec
+        .as_deref()
+        .and_then(|rec| rec.parse::<RecordingId>().ok())
+        .ok_or(StatusCode::NOT_FOUND)?;
     let assembler = registry.get(camera_id).ok_or(StatusCode::NOT_FOUND)?;
-    match assembler.segment_bytes(sequence).await {
+    match assembler.segment_bytes(recording_id, sequence).await {
         Ok(Some(bytes)) => Ok((
             StatusCode::OK,
             [
@@ -589,7 +838,7 @@ mod tests {
         }
     }
 
-    async fn setup() -> (CameraId, Arc<HlsAssembler>, Arc<dyn Storage>) {
+    async fn setup() -> (CameraId, RecordingId, Arc<HlsAssembler>, Arc<dyn Storage>) {
         let pool = Pool::connect_in_memory_for_tests().await.unwrap();
         let cams = SqlxCameraRepo::new(pool.clone());
         let camera_id = CameraId::new();
@@ -640,12 +889,12 @@ mod tests {
             4,
         ));
         assembler.bootstrap().await.unwrap();
-        (camera_id, assembler, storage)
+        (camera_id, rec.id, assembler, storage)
     }
 
     #[tokio::test]
     async fn bootstrap_loads_recent_segments() {
-        let (_, assembler, _) = setup().await;
+        let (_, _, assembler, _) = setup().await;
         let snap = assembler.snapshot();
         assert_eq!(snap.len(), 3);
         assert_eq!(snap[0].sequence, 0);
@@ -654,19 +903,74 @@ mod tests {
 
     #[tokio::test]
     async fn media_playlist_contains_all_entries() {
-        let (_, assembler, _) = setup().await;
+        let (_, rec_id, assembler, _) = setup().await;
         let playlist = assembler.media_playlist();
         assert!(playlist.contains("#EXTM3U"));
         assert!(playlist.contains("#EXT-X-VERSION:6"));
         assert!(playlist.contains("#EXT-X-MAP:URI=\"init.m4s\""));
-        assert!(playlist.contains("segments/0.m4s"));
-        assert!(playlist.contains("segments/1.m4s"));
-        assert!(playlist.contains("segments/2.m4s"));
+        assert!(playlist.contains(&format!("segments/0.m4s?rec={rec_id}")));
+        assert!(playlist.contains(&format!("segments/1.m4s?rec={rec_id}")));
+        assert!(playlist.contains(&format!("segments/2.m4s?rec={rec_id}")));
+    }
+
+    /// stream/hls.md init resolution: one camera's URL space must never
+    /// serve another camera's bytes — the rule the segment path has always
+    /// enforced. `GET /streams/{camA}/init.m4s?rec=<camB recording>` must be
+    /// a 404, not camera B's decoder configuration with a 200.
+    #[tokio::test]
+    async fn init_for_another_cameras_recording_is_refused() {
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let cams = SqlxCameraRepo::new(pool.clone());
+        let camera_a = CameraId::new();
+        let camera_b = CameraId::new();
+        insert_camera(&cams, camera_a).await;
+        insert_camera(&cams, camera_b).await;
+        let recordings: Arc<dyn RecordingRepo> = Arc::new(SqlxRecordingRepo::new(pool.clone()));
+        let segments: Arc<dyn SegmentRepo> = Arc::new(SqlxSegmentRepo::new(pool.clone()));
+        let storage: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
+
+        // Camera B owns a recording with a resolvable init segment.
+        let rec_b: Recording = recordings.start(camera_b, Utc::now()).await.unwrap();
+        let init_key = format!(
+            "cameras/{camera_b}/segments/recording-{}/init.m4s",
+            rec_b.id
+        );
+        storage
+            .put(
+                &StorageKey::new(init_key.clone()).unwrap(),
+                Bytes::from_static(b"cam-b-init"),
+                ContentType::new("video/mp4"),
+            )
+            .await
+            .unwrap();
+        recordings.set_init_key(rec_b.id, &init_key).await.unwrap();
+
+        // Camera A's assembler must refuse to serve it...
+        let assembler_a = HlsAssembler::new(
+            camera_a,
+            storage.clone(),
+            segments.clone(),
+            recordings.clone(),
+            2,
+            4,
+        );
+        assert_eq!(
+            assembler_a.init_bytes_for(rec_b.id).await.unwrap(),
+            None,
+            "another camera's init must 404, never serve foreign decoder config"
+        );
+
+        // ...while camera B's own assembler serves it normally.
+        let assembler_b = HlsAssembler::new(camera_b, storage, segments, recordings, 2, 4);
+        assert_eq!(
+            assembler_b.init_bytes_for(rec_b.id).await.unwrap(),
+            Some(Bytes::from_static(b"cam-b-init"))
+        );
     }
 
     #[tokio::test]
     async fn ingest_event_appends_and_truncates_window() {
-        let (camera_id, assembler, _) = setup().await;
+        let (camera_id, _, assembler, _) = setup().await;
         // Simulate a new segment via event ingestion.
         let recording_id = RecordingId::new();
         let storage_key =
@@ -688,14 +992,14 @@ mod tests {
 
     #[tokio::test]
     async fn segment_handler_returns_bytes() {
-        let (camera_id, assembler, _) = setup().await;
+        let (camera_id, rec_id, assembler, _) = setup().await;
         let registry = HlsRegistry::new();
         registry.register(assembler);
         let app = registry.router();
         let resp = app
             .oneshot(
                 Request::builder()
-                    .uri(format!("/streams/{camera_id}/segments/1.m4s"))
+                    .uri(format!("/streams/{camera_id}/segments/1.m4s?rec={rec_id}"))
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -706,9 +1010,37 @@ mod tests {
         assert_eq!(&body[..], b"seg-1");
     }
 
+    /// S70: a removed camera's assembler deregisters, so its `/streams/*`
+    /// surface 404s instead of serving a stale window (server/wiring.md
+    /// runtime lifecycle).
+    #[tokio::test]
+    async fn deregister_removes_camera_from_registry_and_routes() {
+        let (camera_id, _rid, assembler, _) = setup().await;
+        let registry = HlsRegistry::new();
+        registry.register(assembler);
+        assert!(registry.get(camera_id).is_some());
+
+        let removed = registry.deregister(camera_id);
+        assert!(removed.is_some(), "deregister returns the assembler");
+        assert!(registry.get(camera_id).is_none());
+        assert!(registry.deregister(camera_id).is_none(), "idempotent");
+
+        let app = registry.router();
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/streams/{camera_id}/playlist.m3u8"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    }
+
     #[tokio::test]
     async fn init_handler_returns_init_segment() {
-        let (camera_id, assembler, _) = setup().await;
+        let (camera_id, _, assembler, _) = setup().await;
         let registry = HlsRegistry::new();
         registry.register(assembler);
         let app = registry.router();
@@ -845,18 +1177,26 @@ mod tests {
 
     #[tokio::test]
     async fn segment_not_in_window_falls_back_to_db_lookup() {
-        let (_camera_id, assembler, _) = setup().await;
-        // Bootstrap loaded all 3 segments, so 0 is in the window. Verify
-        // by lookup: bytes match the recorded payload.
-        let bytes = assembler.segment_bytes(0).await.unwrap().unwrap();
+        let (_camera_id, rec_id, assembler, _) = setup().await;
+        // Bootstrap loaded all 3 segments, so (rec, 0) is in the window.
+        // Verify by lookup: bytes match the recorded payload.
+        let bytes = assembler.segment_bytes(rec_id, 0).await.unwrap().unwrap();
         assert_eq!(&bytes[..], b"seg-0");
         // Sequence beyond what's recorded -> None.
-        assert!(assembler.segment_bytes(99).await.unwrap().is_none());
+        assert!(assembler.segment_bytes(rec_id, 99).await.unwrap().is_none());
+        // Right sequence, wrong recording -> None (stream/hls.md D8).
+        assert!(
+            assembler
+                .segment_bytes(RecordingId::new(), 0)
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[tokio::test]
     async fn handlers_set_correct_content_type() {
-        let (camera_id, assembler, _) = setup().await;
+        let (camera_id, _, assembler, _) = setup().await;
         let registry = HlsRegistry::new();
         registry.register(assembler);
         let app = registry.router();
@@ -938,17 +1278,23 @@ mod tests {
         // Older recording A is addressed by its explicit init URI, before its
         // first segment.
         assert!(pl.contains(&format!(
-            "#EXT-X-MAP:URI=\"init.m4s?rec={rec_a}\"\n#EXTINF:2.000,\nsegments/0.m4s\n"
+            "#EXT-X-MAP:URI=\"init.m4s?rec={rec_a}\"\n#EXTINF:2.000,\nsegments/0.m4s?rec={rec_a}\n"
         )));
         // The switch: discontinuity, then the CURRENT recording's plain MAP,
         // then B's first segment — exact tag ordering.
-        assert!(pl.contains(
-            "segments/1.m4s\n\
+        assert!(pl.contains(&format!(
+            "segments/1.m4s?rec={rec_a}\n\
              #EXT-X-DISCONTINUITY\n\
              #EXT-X-MAP:URI=\"init.m4s\"\n\
              #EXTINF:2.000,\n\
-             segments/0.m4s\n"
-        ));
+             segments/0.m4s?rec={rec_b}\n"
+        )));
+        // Both recordings carry sequence 0, but their URIs are distinct: the
+        // recording id disambiguates them (stream/hls.md D8) — a bare
+        // `segments/0.m4s` would have appeared twice.
+        assert!(pl.contains(&format!("segments/0.m4s?rec={rec_a}\n")));
+        assert!(pl.contains(&format!("segments/0.m4s?rec={rec_b}\n")));
+        assert!(!pl.contains("segments/0.m4s\n"), "no bare-sequence URIs");
     }
 
     #[tokio::test]
@@ -985,20 +1331,23 @@ mod tests {
     #[tokio::test]
     async fn single_recording_playlist_only_adds_discontinuity_sequence_zero() {
         // setup(): one recording, segments 0..3, target_duration 2, current.
-        let (_, assembler, _) = setup().await;
+        let (_, rec_id, assembler, _) = setup().await;
         let pl = assembler.media_playlist();
         // Byte-for-byte the pre-discontinuity format plus the new
-        // DISCONTINUITY-SEQUENCE:0 line, and a plain (current) MAP.
-        let expected = "#EXTM3U\n\
+        // DISCONTINUITY-SEQUENCE:0 line, the recording-scoped segment URIs
+        // (stream/hls.md D8), and a plain (current) MAP.
+        let expected = format!(
+            "#EXTM3U\n\
              #EXT-X-VERSION:6\n\
              #EXT-X-INDEPENDENT-SEGMENTS\n\
              #EXT-X-TARGETDURATION:2\n\
              #EXT-X-MEDIA-SEQUENCE:0\n\
              #EXT-X-DISCONTINUITY-SEQUENCE:0\n\
              #EXT-X-MAP:URI=\"init.m4s\"\n\
-             #EXTINF:2.000,\nsegments/0.m4s\n\
-             #EXTINF:2.000,\nsegments/1.m4s\n\
-             #EXTINF:2.000,\nsegments/2.m4s\n";
+             #EXTINF:2.000,\nsegments/0.m4s?rec={rec_id}\n\
+             #EXTINF:2.000,\nsegments/1.m4s?rec={rec_id}\n\
+             #EXTINF:2.000,\nsegments/2.m4s?rec={rec_id}\n"
+        );
         assert_eq!(pl, expected);
     }
 
@@ -1160,8 +1509,649 @@ mod tests {
         let pl = assembler.media_playlist();
         assert_eq!(pl.matches("#EXT-X-DISCONTINUITY\n").count(), 1);
         assert!(pl.contains(&format!("#EXT-X-MAP:URI=\"init.m4s?rec={}\"\n", rec_a.id)));
-        assert!(pl.contains(
-            "#EXT-X-DISCONTINUITY\n#EXT-X-MAP:URI=\"init.m4s\"\n#EXTINF:2.000,\nsegments/0.m4s\n"
+        assert!(pl.contains(&format!(
+            "#EXT-X-DISCONTINUITY\n#EXT-X-MAP:URI=\"init.m4s\"\n#EXTINF:2.000,\nsegments/0.m4s?rec={}\n",
+            rec_b.id
+        )));
+    }
+
+    /// stream/hls.md D8: `EXT-X-MEDIA-SEQUENCE` is the monotonic count of
+    /// entries evicted from the window. The per-recording sequence of the
+    /// first entry — the previous design — DECREASED when the window slid
+    /// over a recording boundary (sequences restart at 0 per recording),
+    /// violating RFC 8216 §6.2.2.
+    #[tokio::test]
+    async fn media_sequence_never_decreases_as_window_slides_over_boundary() {
+        let (camera_id, asm) = bare_assembler(4).await;
+        let rec_a = RecordingId::from_uuid(uuid::Uuid::from_u128(1));
+        let rec_b = RecordingId::from_uuid(uuid::Uuid::from_u128(2));
+
+        fn media_sequence(pl: &str) -> u64 {
+            pl.lines()
+                .find_map(|l| l.strip_prefix("#EXT-X-MEDIA-SEQUENCE:"))
+                .and_then(|v| v.parse().ok())
+                .unwrap()
+        }
+
+        // Fill the window across the switch: [A0, A1, B0, B1].
+        ingest_seg(&asm, camera_id, rec_a, 0);
+        ingest_seg(&asm, camera_id, rec_a, 1);
+        ingest_seg(&asm, camera_id, rec_b, 0);
+        ingest_seg(&asm, camera_id, rec_b, 1);
+        let mut last = media_sequence(&asm.media_playlist());
+        assert_eq!(last, 0, "nothing evicted yet");
+
+        // Slide the window one entry at a time across the A→B boundary; the
+        // media sequence must increment by exactly 1 per eviction and never
+        // decrease (it previously dropped to 0 when B0 reached the front).
+        for seq in 2..6u64 {
+            ingest_seg(&asm, camera_id, rec_b, seq);
+            let ms = media_sequence(&asm.media_playlist());
+            assert_eq!(ms, last + 1, "one eviction per ingest at capacity");
+            last = ms;
+        }
+        assert_eq!(last, 4);
+    }
+
+    /// stream/hls.md D8: with two recordings in the window both carrying a
+    /// sequence-0 segment, the handler must resolve the exact
+    /// `(recording, sequence)` pair — and a bare-sequence request (no `rec`)
+    /// is a 404, not an ambiguous lookup.
+    #[tokio::test]
+    async fn segment_handler_resolves_exact_recording_and_404s_bare_requests() {
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let cams = SqlxCameraRepo::new(pool.clone());
+        let camera_id = CameraId::new();
+        insert_camera(&cams, camera_id).await;
+        let recordings: Arc<dyn RecordingRepo> = Arc::new(SqlxRecordingRepo::new(pool.clone()));
+        let segments: Arc<dyn SegmentRepo> = Arc::new(SqlxSegmentRepo::new(pool.clone()));
+        let storage: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
+
+        // Two recordings, each with a sequence-0 segment of distinct bytes.
+        let rec_a = recordings.start(camera_id, Utc::now()).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        let rec_b = recordings.start(camera_id, Utc::now()).await.unwrap();
+        assert!(rec_b.id > rec_a.id);
+        for (rec_id, body) in [(rec_a.id, "a-seg-0"), (rec_b.id, "b-seg-0")] {
+            let key = format!("cameras/{camera_id}/segments/recording-{rec_id}/seg-00000000.m4s");
+            storage
+                .put(
+                    &StorageKey::new(key.clone()).unwrap(),
+                    Bytes::from(body.as_bytes().to_vec()),
+                    ContentType::new("video/iso.segment"),
+                )
+                .await
+                .unwrap();
+            segments
+                .insert(&make_segment(camera_id, rec_id, 0, key))
+                .await
+                .unwrap();
+        }
+
+        let assembler = Arc::new(HlsAssembler::new(
+            camera_id, storage, segments, recordings, 2, 12,
         ));
+        assembler.bootstrap().await.unwrap();
+
+        // Direct resolution: each recording's sequence 0 yields its own bytes
+        // (the old bare-sequence window scan returned the OLDEST match for
+        // both, making rec_b's segment unreachable).
+        let a = assembler.segment_bytes(rec_a.id, 0).await.unwrap().unwrap();
+        assert_eq!(&a[..], b"a-seg-0");
+        let b = assembler.segment_bytes(rec_b.id, 0).await.unwrap().unwrap();
+        assert_eq!(&b[..], b"b-seg-0");
+
+        let registry = HlsRegistry::new();
+        registry.register(assembler);
+        let app = registry.router();
+
+        // Through the route: ?rec= selects the recording.
+        for (rec_id, body) in [(rec_a.id, &b"a-seg-0"[..]), (rec_b.id, &b"b-seg-0"[..])] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("/streams/{camera_id}/segments/0.m4s?rec={rec_id}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            let got = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+            assert_eq!(&got[..], body);
+        }
+
+        // No rec param → 404 (bare-sequence resolution removed, D8).
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/streams/{camera_id}/segments/0.m4s"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+        // Unparseable rec → 404.
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/streams/{camera_id}/segments/0.m4s?rec=not-a-uuid"
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    }
+
+    // ---- Time-range VOD playlist (S69) tests ----
+
+    /// Two recordings for one camera, seeded in DB + storage with segment
+    /// `started_at` spaced 2 s apart starting at `base`: rec_a owns sequences
+    /// 0..2 (base+0s, base+2s), rec_b owns 0..2 (base+4s, base+6s). Returns
+    /// the registry-backed router plus the ids and the segment repo (for
+    /// deletion tests).
+    async fn vod_fixture() -> (
+        CameraId,
+        RecordingId,
+        RecordingId,
+        chrono::DateTime<Utc>,
+        Arc<dyn SegmentRepo>,
+        axum::Router,
+    ) {
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let cams = SqlxCameraRepo::new(pool.clone());
+        let camera_id = CameraId::new();
+        insert_camera(&cams, camera_id).await;
+        let recordings: Arc<dyn RecordingRepo> = Arc::new(SqlxRecordingRepo::new(pool.clone()));
+        let segments: Arc<dyn SegmentRepo> = Arc::new(SqlxSegmentRepo::new(pool.clone()));
+        let storage: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
+
+        let rec_a = recordings.start(camera_id, Utc::now()).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        let rec_b = recordings.start(camera_id, Utc::now()).await.unwrap();
+        assert!(rec_b.id > rec_a.id, "rec_b must sort after rec_a");
+
+        let base = Utc::now();
+        for (rec_id, seq, offset) in [
+            (rec_a.id, 0u64, 0i64),
+            (rec_a.id, 1, 2),
+            (rec_b.id, 0, 4),
+            (rec_b.id, 1, 6),
+        ] {
+            let key = format!("cameras/{camera_id}/segments/recording-{rec_id}/seg-{seq:08}.m4s");
+            storage
+                .put(
+                    &StorageKey::new(key.clone()).unwrap(),
+                    Bytes::from(format!("{rec_id}-{seq}").into_bytes()),
+                    ContentType::new("video/iso.segment"),
+                )
+                .await
+                .unwrap();
+            let mut seg = make_segment(camera_id, rec_id, seq, key);
+            seg.started_at = base + chrono::Duration::seconds(offset);
+            segments.insert(&seg).await.unwrap();
+        }
+
+        // Window size 2: only rec_b's segments fit the live window, proving
+        // the VOD path does not depend on the window contents.
+        let assembler = Arc::new(HlsAssembler::new(
+            camera_id,
+            storage,
+            segments.clone(),
+            recordings,
+            2,
+            2,
+        ));
+        assembler.bootstrap().await.unwrap();
+        let registry = HlsRegistry::new();
+        registry.register(assembler);
+        (
+            camera_id,
+            rec_a.id,
+            rec_b.id,
+            base,
+            segments,
+            registry.router(),
+        )
+    }
+
+    fn rfc3339(t: chrono::DateTime<Utc>) -> String {
+        t.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    }
+
+    async fn get_vod(app: &axum::Router, camera_id: CameraId, query: &str) -> (StatusCode, String) {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/streams/{camera_id}/vod.m3u8{query}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = resp.status();
+        let body = axum::body::to_bytes(resp.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        (status, String::from_utf8(body.to_vec()).unwrap())
+    }
+
+    /// The pinned VOD format across a recording switch: PLAYLIST-TYPE:VOD,
+    /// explicit `?rec=` on EVERY MAP (including the first), a discontinuity +
+    /// fresh MAP at the boundary, `(recording, sequence)` ordering, ENDLIST —
+    /// and no DISCONTINUITY-SEQUENCE (stream/hls.md "Time-range VOD
+    /// playlists"). Asserted byte-for-byte.
+    #[tokio::test]
+    async fn vod_playlist_across_recording_switch_is_pinned_format() {
+        let (camera_id, rec_a, rec_b, base, _, app) = vod_fixture().await;
+        let query = format!(
+            "?start={}&end={}",
+            rfc3339(base),
+            rfc3339(base + chrono::Duration::seconds(60))
+        );
+        let (status, body) = get_vod(&app, camera_id, &query).await;
+        assert_eq!(status, StatusCode::OK);
+        let expected = format!(
+            "#EXTM3U\n\
+             #EXT-X-VERSION:6\n\
+             #EXT-X-INDEPENDENT-SEGMENTS\n\
+             #EXT-X-PLAYLIST-TYPE:VOD\n\
+             #EXT-X-TARGETDURATION:2\n\
+             #EXT-X-MEDIA-SEQUENCE:0\n\
+             #EXT-X-MAP:URI=\"init.m4s?rec={rec_a}\"\n\
+             #EXTINF:2.000,\nsegments/0.m4s?rec={rec_a}\n\
+             #EXTINF:2.000,\nsegments/1.m4s?rec={rec_a}\n\
+             #EXT-X-DISCONTINUITY\n\
+             #EXT-X-MAP:URI=\"init.m4s?rec={rec_b}\"\n\
+             #EXTINF:2.000,\nsegments/0.m4s?rec={rec_b}\n\
+             #EXTINF:2.000,\nsegments/1.m4s?rec={rec_b}\n\
+             #EXT-X-ENDLIST\n"
+        );
+        assert_eq!(body, expected);
+        assert!(!body.contains("#EXT-X-DISCONTINUITY-SEQUENCE"));
+    }
+
+    /// Content-Type and the bounded Cache-Control pinned by the route table.
+    #[tokio::test]
+    async fn vod_handler_sets_content_type_and_bounded_cache() {
+        let (camera_id, _, _, base, _, app) = vod_fixture().await;
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/streams/{camera_id}/vod.m3u8?start={}&end={}",
+                        rfc3339(base),
+                        rfc3339(base + chrono::Duration::seconds(60))
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers().get(header::CONTENT_TYPE).unwrap(),
+            "application/vnd.apple.mpegurl"
+        );
+        assert_eq!(
+            resp.headers().get(header::CACHE_CONTROL).unwrap(),
+            "max-age=60"
+        );
+    }
+
+    /// A range whose middle was retention-deleted yields a gap — the missing
+    /// time is simply absent from a 200 playlist, never an error
+    /// (stream/hls.md "Retention gaps are gaps, not errors").
+    #[tokio::test]
+    async fn vod_range_over_deleted_footage_yields_gap_not_error() {
+        let (camera_id, rec_a, rec_b, base, segments, app) = vod_fixture().await;
+        // Retention deletes all of rec_a's segments (the older recording).
+        for seq in 0..2u64 {
+            let key = format!("cameras/{camera_id}/segments/recording-{rec_a}/seg-{seq:08}.m4s");
+            segments.delete_by_storage_key(&key).await.unwrap();
+        }
+        let query = format!(
+            "?start={}&end={}",
+            rfc3339(base),
+            rfc3339(base + chrono::Duration::seconds(60))
+        );
+        let (status, body) = get_vod(&app, camera_id, &query).await;
+        assert_eq!(status, StatusCode::OK);
+        // Only rec_b remains; one recording group, no discontinuity, still a
+        // complete VOD playlist.
+        assert!(body.contains(&format!("#EXT-X-MAP:URI=\"init.m4s?rec={rec_b}\"\n")));
+        assert!(!body.contains(&format!("rec={rec_a}")));
+        assert_eq!(body.matches("#EXT-X-DISCONTINUITY\n").count(), 0);
+        assert!(body.ends_with("#EXT-X-ENDLIST\n"));
+    }
+
+    /// A range with zero segments returns 200 with a well-formed empty VOD
+    /// playlist — headers plus ENDLIST, no MAP — while an unknown camera
+    /// stays a genuine 404.
+    #[tokio::test]
+    async fn vod_empty_range_is_200_with_empty_playlist_unknown_camera_404() {
+        let (camera_id, _, _, base, _, app) = vod_fixture().await;
+        // A range long before any footage.
+        let query = format!(
+            "?start={}&end={}",
+            rfc3339(base - chrono::Duration::seconds(7200)),
+            rfc3339(base - chrono::Duration::seconds(3600))
+        );
+        let (status, body) = get_vod(&app, camera_id, &query).await;
+        assert_eq!(status, StatusCode::OK);
+        let expected = "#EXTM3U\n\
+             #EXT-X-VERSION:6\n\
+             #EXT-X-INDEPENDENT-SEGMENTS\n\
+             #EXT-X-PLAYLIST-TYPE:VOD\n\
+             #EXT-X-TARGETDURATION:1\n\
+             #EXT-X-MEDIA-SEQUENCE:0\n\
+             #EXT-X-ENDLIST\n";
+        assert_eq!(body, expected);
+
+        // Unknown camera → 404, distinct from the empty-range 200.
+        let (status, _) = get_vod(&HlsRegistry::new().router(), CameraId::new(), &query).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    /// The half-open `[start, end)` boundary: a segment starting exactly at
+    /// `end` is excluded; one starting exactly at `start` is included.
+    #[tokio::test]
+    async fn vod_range_is_half_open() {
+        let (camera_id, rec_a, rec_b, base, _, app) = vod_fixture().await;
+        // [base, base+4s): rec_a's two segments only — rec_b/0 starts exactly
+        // at base+4s and must be excluded.
+        let query = format!(
+            "?start={}&end={}",
+            rfc3339(base),
+            rfc3339(base + chrono::Duration::seconds(4))
+        );
+        let (status, body) = get_vod(&app, camera_id, &query).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains(&format!("segments/0.m4s?rec={rec_a}\n")));
+        assert!(body.contains(&format!("segments/1.m4s?rec={rec_a}\n")));
+        assert!(!body.contains(&format!("rec={rec_b}")));
+    }
+
+    /// A span above VOD_MAX_SPAN_SECONDS is a 400 with the pinned message;
+    /// exactly the maximum span is accepted (stream/hls.md "Maximum span").
+    #[tokio::test]
+    async fn vod_span_above_maximum_rejected_with_pinned_message() {
+        let (camera_id, _, _, base, _, app) = vod_fixture().await;
+        let query = format!(
+            "?start={}&end={}",
+            rfc3339(base),
+            rfc3339(base + chrono::Duration::seconds(VOD_MAX_SPAN_SECONDS + 1))
+        );
+        let (status, body) = get_vod(&app, camera_id, &query).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body, "vod range exceeds maximum span of 21600 seconds");
+
+        // Exactly the maximum span is fine.
+        let query = format!(
+            "?start={}&end={}",
+            rfc3339(base),
+            rfc3339(base + chrono::Duration::seconds(VOD_MAX_SPAN_SECONDS))
+        );
+        let (status, _) = get_vod(&app, camera_id, &query).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    /// Parameter validation: missing/unparseable start or end, and
+    /// start >= end, are 400s.
+    #[tokio::test]
+    async fn vod_rejects_missing_unparseable_or_inverted_ranges() {
+        let (camera_id, _, _, base, _, app) = vod_fixture().await;
+        // Missing params → axum query rejection (400).
+        let (status, _) = get_vod(&app, camera_id, "").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        // Unparseable start.
+        let (status, _) = get_vod(
+            &app,
+            camera_id,
+            &format!("?start=yesterday&end={}", rfc3339(base)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        // start == end.
+        let ts = rfc3339(base);
+        let (status, body) = get_vod(&app, camera_id, &format!("?start={ts}&end={ts}")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body, "invalid range: start must be before end");
+    }
+
+    /// The VOD media URIs resolve through the segment route even when the
+    /// pair is far outside the live window — the direct (recording, sequence)
+    /// point read, not the window scan (stream/hls.md D6).
+    #[tokio::test]
+    async fn vod_segment_uris_resolve_beyond_live_window() {
+        let (camera_id, rec_a, _, _, _, app) = vod_fixture().await;
+        // Window size is 2 → rec_a's segments are NOT in the live window.
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/streams/{camera_id}/segments/0.m4s?rec={rec_a}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+        assert_eq!(&body[..], format!("{rec_a}-0").as_bytes());
+    }
+
+    /// Regression pin for S69: the live media playlist is byte-identical to
+    /// the pre-VOD format, across a recording switch included — the VOD
+    /// machinery shares the renderer without disturbing live output.
+    #[tokio::test]
+    async fn live_playlist_bytes_unchanged_across_recording_switch() {
+        let (camera_id, asm) = bare_assembler(12).await;
+        let rec_a = RecordingId::from_uuid(uuid::Uuid::from_u128(1));
+        let rec_b = RecordingId::from_uuid(uuid::Uuid::from_u128(2));
+        ingest_seg(&asm, camera_id, rec_a, 0);
+        ingest_seg(&asm, camera_id, rec_a, 1);
+        ingest_seg(&asm, camera_id, rec_b, 0);
+        ingest_seg(&asm, camera_id, rec_b, 1);
+        let expected = format!(
+            "#EXTM3U\n\
+             #EXT-X-VERSION:6\n\
+             #EXT-X-INDEPENDENT-SEGMENTS\n\
+             #EXT-X-TARGETDURATION:2\n\
+             #EXT-X-MEDIA-SEQUENCE:0\n\
+             #EXT-X-DISCONTINUITY-SEQUENCE:0\n\
+             #EXT-X-MAP:URI=\"init.m4s?rec={rec_a}\"\n\
+             #EXTINF:2.000,\nsegments/0.m4s?rec={rec_a}\n\
+             #EXTINF:2.000,\nsegments/1.m4s?rec={rec_a}\n\
+             #EXT-X-DISCONTINUITY\n\
+             #EXT-X-MAP:URI=\"init.m4s\"\n\
+             #EXTINF:2.000,\nsegments/0.m4s?rec={rec_b}\n\
+             #EXTINF:2.000,\nsegments/1.m4s?rec={rec_b}\n"
+        );
+        assert_eq!(asm.media_playlist(), expected);
+    }
+
+    /// stream/hls.md init resolution: the legacy (pre-0004, NULL init key)
+    /// fallback must be keyed off a window entry belonging to THAT recording.
+    /// When the window holds only a different recording's entries, the answer
+    /// is 404 — never a 200 with another recording's init bytes.
+    #[tokio::test]
+    async fn legacy_null_init_never_serves_another_recordings_init() {
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let cams = SqlxCameraRepo::new(pool.clone());
+        let camera_id = CameraId::new();
+        insert_camera(&cams, camera_id).await;
+        let recordings: Arc<dyn RecordingRepo> = Arc::new(SqlxRecordingRepo::new(pool.clone()));
+        let segments: Arc<dyn SegmentRepo> = Arc::new(SqlxSegmentRepo::new(pool.clone()));
+        let storage: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
+
+        // A legacy recording with NULL init key and NO window entries.
+        let rec_legacy = recordings.start(camera_id, Utc::now()).await.unwrap();
+        assert_eq!(rec_legacy.init_storage_key, None);
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+
+        // Another recording fills the window, with its init present in
+        // storage at the derivable location (the wrong-recording bytes the
+        // old `.or_else(entries.first())` fallback would have served).
+        let rec_other = recordings.start(camera_id, Utc::now()).await.unwrap();
+        let other_seg_key = format!(
+            "cameras/{camera_id}/segments/recording-{}/seg-00000000.m4s",
+            rec_other.id
+        );
+        storage
+            .put(
+                &StorageKey::new(other_seg_key.clone()).unwrap(),
+                Bytes::from_static(b"other-seg"),
+                ContentType::new("video/iso.segment"),
+            )
+            .await
+            .unwrap();
+        segments
+            .insert(&make_segment(camera_id, rec_other.id, 0, other_seg_key))
+            .await
+            .unwrap();
+        let other_init = format!(
+            "cameras/{camera_id}/segments/recording-{}/init.m4s",
+            rec_other.id
+        );
+        storage
+            .put(
+                &StorageKey::new(other_init).unwrap(),
+                Bytes::from_static(b"other-init"),
+                ContentType::new("video/mp4"),
+            )
+            .await
+            .unwrap();
+
+        let assembler = HlsAssembler::new(camera_id, storage, segments, recordings, 2, 4);
+        assembler.bootstrap().await.unwrap();
+
+        // The legacy recording has no window entry of its own → 404, not
+        // rec_other's init with a 200.
+        assert!(
+            assembler
+                .init_bytes_for(rec_legacy.id)
+                .await
+                .unwrap()
+                .is_none(),
+            "must not serve another recording's init segment"
+        );
+    }
+
+    // ---- HEVC codec strings in the master playlist (S61) ----
+
+    /// Assembler whose current recording's init segment is exactly `init`.
+    async fn assembler_with_init(init: Bytes) -> Arc<HlsAssembler> {
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let cams = SqlxCameraRepo::new(pool.clone());
+        let camera_id = CameraId::new();
+        insert_camera(&cams, camera_id).await;
+        let recordings: Arc<dyn RecordingRepo> = Arc::new(SqlxRecordingRepo::new(pool.clone()));
+        let rec = recordings.start(camera_id, Utc::now()).await.unwrap();
+        let segments: Arc<dyn SegmentRepo> = Arc::new(SqlxSegmentRepo::new(pool.clone()));
+        let storage: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
+        let seg_key = format!(
+            "cameras/{camera_id}/segments/recording-{}/seg-00000000.m4s",
+            rec.id
+        );
+        segments
+            .insert(&make_segment(camera_id, rec.id, 0, seg_key))
+            .await
+            .unwrap();
+        let init_key = format!("cameras/{camera_id}/segments/recording-{}/init.m4s", rec.id);
+        storage
+            .put(
+                &StorageKey::new(init_key.clone()).unwrap(),
+                init,
+                ContentType::new("video/mp4"),
+            )
+            .await
+            .unwrap();
+        recordings.set_init_key(rec.id, &init_key).await.unwrap();
+        let assembler = Arc::new(HlsAssembler::new(
+            camera_id, storage, segments, recordings, 2, 4,
+        ));
+        assembler.bootstrap().await.unwrap();
+        assembler
+    }
+
+    fn h265_annexb(nal: &[u8]) -> Bytes {
+        let mut out = vec![0u8, 0, 0, 1];
+        out.extend_from_slice(nal);
+        Bytes::from(out)
+    }
+
+    #[tokio::test]
+    async fn master_playlist_derives_hevc_codec_from_init() {
+        use crate::muxer::{Mp4SegmentMuxer, SegmentMuxer as _};
+        use crate::test_helpers::h265 as ps;
+        // A real HEVC init segment built by the production muxer.
+        let params = crate::frame::StreamParameters {
+            video_codec: Some(crate::frame::VideoCodec::H265),
+            sps: vec![h265_annexb(&ps::SPS)],
+            pps: vec![h265_annexb(&ps::PPS)],
+            vps: vec![h265_annexb(&ps::VPS)],
+            width: None,
+            height: None,
+            framerate: Some(30.0),
+            audio: None,
+        };
+        let init = Mp4SegmentMuxer::new().init_segment(&params).await.unwrap();
+        let assembler = assembler_with_init(init).await;
+        let master = assembler.master_playlist().await;
+        // CODECS from the hvcC (Main, main tier, level 2.0, x265 constraint
+        // byte 0x90); BANDWIDTH is the floored resolution estimate, not
+        // halved for HEVC (stream/hls.md).
+        assert!(
+            master.contains("BANDWIDTH=500000,CODECS=\"hvc1.1.6.L60.90\""),
+            "unexpected master playlist:\n{master}"
+        );
+    }
+
+    #[tokio::test]
+    async fn master_playlist_uses_hevc_fallback_for_unparsable_hvcc() {
+        use crate::muxer::{Mp4SegmentMuxer, SegmentMuxer as _};
+        // A garbage SPS produces an init whose sample entry is hvc1 but whose
+        // hvcC carries the zeroed placeholder PTL: the stream is KNOWN to be
+        // HEVC, so the pinned HEVC fallback constant is advertised —
+        // never avc1, and never the "hvc1.0.0.L0" lie (stream/hls.md D7).
+        let params = crate::frame::StreamParameters {
+            video_codec: Some(crate::frame::VideoCodec::H265),
+            sps: vec![h265_annexb(&[0x42, 0x01])],
+            pps: vec![],
+            vps: vec![],
+            width: Some(1280),
+            height: Some(720),
+            framerate: None,
+            audio: None,
+        };
+        let init = Mp4SegmentMuxer::new().init_segment(&params).await.unwrap();
+        let assembler = assembler_with_init(init).await;
+        let master = assembler.master_playlist().await;
+        assert!(
+            master.contains("CODECS=\"hvc1.1.6.L93.B0\""),
+            "expected the pinned HEVC fallback:\n{master}"
+        );
+        assert!(!master.contains("avc1"), "must not advertise H.264");
+    }
+
+    #[tokio::test]
+    async fn master_playlist_falls_back_to_h264_when_init_is_garbage() {
+        // Unknown codec (unparsable init) must advertise the H.264 fallback,
+        // never HEVC (stream/hls.md D7).
+        let assembler = assembler_with_init(Bytes::from_static(b"not an mp4")).await;
+        let master = assembler.master_playlist().await;
+        assert!(
+            master.contains("BANDWIDTH=2000000,CODECS=\"avc1.42001f\""),
+            "unexpected master playlist:\n{master}"
+        );
     }
 }

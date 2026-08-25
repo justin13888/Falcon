@@ -2,7 +2,7 @@
 
 use async_trait::async_trait;
 use chrono::Utc;
-use falcon_core::{CameraId, CameraState};
+use falcon_core::{CameraId, CameraState, ZoneConfig};
 use sqlx::Row;
 use tracing::instrument;
 use uuid::Uuid;
@@ -25,6 +25,18 @@ pub trait CameraRepo: Send + Sync + 'static {
         state: CameraState,
         detail: Option<String>,
     ) -> Result<(), DbError>;
+    /// The camera's motion-zone runtime override (`cameras.zones_json`,
+    /// db/schema.md migration 0006). `Ok(None)` = the column is NULL and
+    /// zones are config-managed for this camera; `Ok(Some(zones))` = a
+    /// mutation-written override, authoritative over the config file
+    /// (stream/recording.md precedence rule). A missing camera row is
+    /// `NotFound`; an unparsable column is `InvalidRow`.
+    async fn get_zones(&self, id: CameraId) -> Result<Option<Vec<ZoneConfig>>, DbError>;
+    /// Write (`Some`) or clear (`None`) the zone override. Validation is the
+    /// caller's contract (api/graphql.md zone mutations run falcon-core's
+    /// zone validation before persisting); the repository stores what it is
+    /// given. 0 rows → `NotFound`.
+    async fn set_zones(&self, id: CameraId, zones: Option<Vec<ZoneConfig>>) -> Result<(), DbError>;
 }
 
 #[derive(Debug, Clone)]
@@ -138,6 +150,53 @@ impl CameraRepo for SqlxCameraRepo {
         .bind(id.to_string())
         .execute(self.pool.inner())
         .await?;
+        if res.rows_affected() == 0 {
+            return Err(DbError::NotFound {
+                entity: "camera",
+                id: id.to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    #[instrument(skip(self), fields(camera_id = %id))]
+    async fn get_zones(&self, id: CameraId) -> Result<Option<Vec<ZoneConfig>>, DbError> {
+        let row = sqlx::query("SELECT zones_json FROM cameras WHERE id = ?")
+            .bind(id.to_string())
+            .fetch_optional(self.pool.inner())
+            .await?;
+        let Some(row) = row else {
+            return Err(DbError::NotFound {
+                entity: "camera",
+                id: id.to_string(),
+            });
+        };
+        let raw: Option<String> = row.try_get("zones_json")?;
+        raw.map(|json| {
+            serde_json::from_str(&json).map_err(|e| DbError::InvalidRow {
+                entity: "camera",
+                source: format!("invalid camera.zones_json: {e}").into(),
+            })
+        })
+        .transpose()
+    }
+
+    #[instrument(skip(self, zones), fields(camera_id = %id, override_set = zones.is_some()))]
+    async fn set_zones(&self, id: CameraId, zones: Option<Vec<ZoneConfig>>) -> Result<(), DbError> {
+        let json = zones
+            .map(|z| {
+                serde_json::to_string(&z).map_err(|e| DbError::InvalidRow {
+                    entity: "camera",
+                    source: format!("unserializable zones: {e}").into(),
+                })
+            })
+            .transpose()?;
+        let res = sqlx::query("UPDATE cameras SET zones_json = ?, updated_at = ? WHERE id = ?")
+            .bind(json)
+            .bind(Utc::now())
+            .bind(id.to_string())
+            .execute(self.pool.inner())
+            .await?;
         if res.rows_affected() == 0 {
             return Err(DbError::NotFound {
                 entity: "camera",
@@ -281,6 +340,84 @@ mod tests {
         assert!(matches!(
             err,
             DbError::Conflict {
+                entity: "camera",
+                ..
+            }
+        ));
+    }
+
+    /// S77: the zone override round-trips — NULL (config-managed) by
+    /// default, `Some` after `set_zones`, and NULL again after clearing.
+    #[tokio::test]
+    async fn zone_override_round_trips_and_clears() {
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let repo = SqlxCameraRepo::new(pool);
+        let cam = make_camera("zoned");
+        repo.create(&cam).await.unwrap();
+
+        assert!(
+            repo.get_zones(cam.id).await.unwrap().is_none(),
+            "a fresh camera has no override (config-managed)"
+        );
+
+        let zones = vec![ZoneConfig {
+            name: "porch".into(),
+            polygon: vec![[0.1, 0.1], [0.9, 0.1], [0.9, 0.9]],
+            sensitivity: Some(0.03),
+        }];
+        repo.set_zones(cam.id, Some(zones.clone())).await.unwrap();
+        let got = repo.get_zones(cam.id).await.unwrap().unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].name, "porch");
+        assert_eq!(got[0].polygon, zones[0].polygon);
+        assert_eq!(got[0].sensitivity, Some(0.03));
+
+        // An explicit empty override is distinct from NULL: it means "no
+        // zones" (the implicit whole-frame zone), not "config-managed".
+        repo.set_zones(cam.id, Some(Vec::new())).await.unwrap();
+        assert_eq!(repo.get_zones(cam.id).await.unwrap(), Some(Vec::new()));
+
+        repo.set_zones(cam.id, None).await.unwrap();
+        assert!(repo.get_zones(cam.id).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn zone_ops_on_unknown_camera_are_not_found() {
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let repo = SqlxCameraRepo::new(pool);
+        let ghost = CameraId::new();
+        assert!(matches!(
+            repo.get_zones(ghost).await.unwrap_err(),
+            DbError::NotFound {
+                entity: "camera",
+                ..
+            }
+        ));
+        assert!(matches!(
+            repo.set_zones(ghost, None).await.unwrap_err(),
+            DbError::NotFound {
+                entity: "camera",
+                ..
+            }
+        ));
+    }
+
+    /// An out-of-band corrupt `zones_json` is a loud `InvalidRow`, never a
+    /// silently empty zone list (db/schema.md A2).
+    #[tokio::test]
+    async fn corrupt_zones_json_is_invalid_row() {
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let repo = SqlxCameraRepo::new(pool.clone());
+        let cam = make_camera("corrupt");
+        repo.create(&cam).await.unwrap();
+        sqlx::query("UPDATE cameras SET zones_json = 'not json' WHERE id = ?")
+            .bind(cam.id.to_string())
+            .execute(pool.inner())
+            .await
+            .unwrap();
+        assert!(matches!(
+            repo.get_zones(cam.id).await.unwrap_err(),
+            DbError::InvalidRow {
                 entity: "camera",
                 ..
             }

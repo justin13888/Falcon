@@ -59,6 +59,17 @@ var = "FALCON_MASTER_KEY"
 # read_timeout = "30s"
 # max_consecutive_invalid_frames = 30
 
+# Keyframe decode backend for CV analysis (docs/cv/pipeline.md D6). No
+# decoded pixel is ever re-encoded; recording stays pure passthrough.
+#   auto  = probe NVDEC once at startup; fall back to CPU with a loud WARN
+#           and a standing cv:decode degradation if unusable (default)
+#   nvdec = require NVDEC — a failed probe aborts startup, never falls back
+#   cpu   = CPU decode unconditionally; no probe, no warning
+# NVDEC needs the falcon:*-cuda image plus GPU passthrough with the `video`
+# capability (docs/operations/deployment.md).
+[decode]
+backend = "auto"
+
 [detection]
 enabled = true
 interval = "500ms"
@@ -73,6 +84,22 @@ detector_confidence = 0.7
 detector_model_path = "/app/models/retinaface.onnx"
 embedder_model_path = "/app/models/arcface.onnx"
 
+# Sound-event classification (docs/cv/audio.md). OFF BY DEFAULT: many
+# cameras have no microphone, and audio recording is legally restricted in
+# many jurisdictions in ways video is not — opting in is a deliberate act.
+# With `enabled = true`, cameras' RTSP audio is demuxed, recorded as a
+# passthrough fMP4 track, and classified (YAMNet) into four pinned classes:
+# sharp_sound, alarm, glass_break, speech.
+[audio]
+enabled = false
+model_path = "/app/models/yamnet.onnx"
+# model_sha256 = "<lowercase hex sha-256, verified at startup>"
+confidence_threshold = 0.60
+event_debounce = "30s"
+trigger_recording = true                              # a qualifying sound forces the motion gate open...
+trigger_classes = ["sharp_sound", "alarm", "glass_break"]  # ...for these classes (never speech by default)
+trigger_cooldown = "30s"
+
 # Falcon is a pure OIDC resource server (docs/api/auth.md): it verifies
 # bearer JWTs from YOUR identity provider. Replace the placeholders below.
 # The compose stack overrides these via FALCON_AUTH__ISSUER/__AUDIENCE to
@@ -85,6 +112,11 @@ embedder_model_path = "/app/models/arcface.onnx"
 enabled = true
 issuer = "https://auth.example.com/realms/falcon"
 audience = "falcon"
+# Public OIDC client id for the web frontend's browser PKCE login
+# (docs/api/auth.md). Not a secret; register it at the IdP as a public
+# client with PKCE required and {public_origin}/ui/auth/callback as an
+# allowed redirect URI. Default:
+# browser_client_id = "falcon-web"
 
 # MQTT publisher for Home Assistant / automation (docs/server/mqtt.md).
 # Absent section = disabled. Compose ships a dev broker: `--profile mqtt`.
@@ -97,9 +129,19 @@ audience = "falcon"
 # id = "0192f7b8-7c80-7000-8000-000000000001"
 # name = "Front door"
 # url = "rtsp://mediamtx:8554/cam"   # or synthetic://test?fps=30 for dev
+# onvif_url = "http://mediamtx/onvif/device_service"  # opt-in: enables PTZ (docs/configuration.md)
 # transport = "tcp"
 # segment_duration_seconds = 2.0
 # retention_days = 30
 # motion_gating = false
 # detection_enabled = true
 # face_enabled = true
+#
+# Named polygon motion zones (docs/stream/recording.md "Per-camera polygon
+# zones"): normalized [0, 1] coordinates, origin top-left; pixels outside
+# every zone are ignored. Omit for the default — one implicit zone covering
+# the whole frame at motion_sensitivity (0.02 unless overridden).
+# [[cameras.front_door.zones]]
+# name = "porch"
+# polygon = [[0.05, 0.55], [0.95, 0.55], [0.95, 0.98], [0.05, 0.98]]
+# sensitivity = 0.015   # optional; inherits motion_sensitivity when absent

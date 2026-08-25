@@ -1,16 +1,43 @@
-//! Drift guard: `deploy/falcon.example.toml` must always pass
-//! `falcon config-validate`.
+//! Drift guards: the shipped example AND a fully-live fixture must always
+//! pass `falcon config-validate`.
 //!
 //! The example is the config the compose stack mounts verbatim, so a key that
 //! drifts from `FalconConfig` (or a cross-field combination the validator
 //! rejects) breaks the documented deployment. `deny_unknown_fields` makes any
 //! stray key fail here rather than in an operator's boot log.
+//!
+//! The example alone is NOT enough as a drift guard, though: it ships with
+//! `[mqtt]`, the whole camera block, `onvif_url`, and the zones commented out
+//! for operator ergonomics, so parsing it proves nothing about
+//! `CameraConfig`, `ZoneConfig`, or `MqttConfig` drift. The second test
+//! parses an embedded fixture with **every section live** — a camera with
+//! zones, credentials, and `onvif_url`, the `[mqtt]` section, `[ingest]`,
+//! storage fallbacks/replicas, and every documented optional key — so a
+//! renamed or removed field in any of those structs fails here.
 
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::path::Path;
 use std::process::Command;
+
+fn assert_config_validates(config_path: &Path) {
+    let output = Command::new(env!("CARGO_BIN_EXE_falcon"))
+        .args(["--config", config_path.to_str().unwrap(), "config-validate"])
+        // Encryption uses the env key vault; the validator requires the
+        // variable to be non-empty at validation time.
+        .env("FALCON_MASTER_KEY", "drift-guard-placeholder")
+        .output()
+        .expect("run falcon config-validate");
+
+    assert!(
+        output.status.success(),
+        "config-validate failed for {}:\nstdout: {}\nstderr: {}",
+        config_path.display(),
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+}
 
 #[test]
 fn example_config_passes_config_validate() {
@@ -19,19 +46,176 @@ fn example_config_passes_config_validate() {
         .expect("workspace root")
         .join("deploy/falcon.example.toml");
     assert!(example.exists(), "missing {}", example.display());
+    assert_config_validates(&example);
+}
+
+/// Every optional surface the example keeps commented out, live at once.
+/// Field-for-field the documented configuration surface: if a struct field
+/// is renamed or removed, `deny_unknown_fields` fails this fixture.
+const LIVE_FIXTURE: &str = r#"
+[server]
+bind = "0.0.0.0:3000"
+public_origin = "http://localhost:3000"
+cors_allow_origins = ["http://localhost:5173"]
+enable_playground = true
+enable_ui = true
+trusted_proxies = ["10.0.0.0/8", "192.0.2.1"]
+
+[observability]
+log_filter = "info,falcon=debug"
+log_json = true
+otlp_endpoint = "http://otel-collector:4317"
+service_name = "falcon"
+trace_sample_ratio = 0.5
+metrics_bind = "127.0.0.1:9464"
+
+[database]
+url = "sqlite://data/falcon.sqlite?mode=rwc"
+max_connections = 16
+auto_migrate = true
+
+[storage]
+fallback_budget = "10s"
+disk_min_free_bytes = 1073741824
+fsync_on_write = false
+orphan_sweep_enabled = true
+orphan_grace = "1h"
+orphan_sweep_interval = "6h"
+orphan_max_delete_per_sweep = 100
+disk_evict_enabled = true
+disk_evict_hysteresis_bytes = 536870912
+
+[storage.primary]
+kind = "filesystem"
+root = "data/segments"
+
+[[storage.fallbacks]]
+kind = "memory"
+
+[[storage.replicas]]
+kind = "s3"
+bucket = "falcon-replica"
+region = "us-east-1"
+prefix = "site-a/"
+endpoint = "http://minio:9000"
+access_key_id = "falcon"
+secret_key_env = "FALCON_REPLICA_SECRET"
+
+[storage.encryption]
+enabled = true
+
+[storage.encryption.key_vault]
+source = "env"
+var = "FALCON_MASTER_KEY"
+
+[ingest]
+connect_timeout = "10s"
+read_timeout = "30s"
+max_consecutive_invalid_frames = 30
+
+[decode]
+backend = "cpu"
+
+[detection]
+enabled = true
+interval = "500ms"
+model_path = "models/yolov8n.onnx"
+model_sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+confidence_threshold = 0.45
+event_debounce = "10s"
+decode_failure_threshold = 10
+write_retry_capacity = 512
+write_retry_max_age = "5m"
+
+[face]
+enabled = true
+detector_model_path = "models/retinaface.onnx"
+detector_model_sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+embedder_model_path = "models/arcface.onnx"
+embedder_model_sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+match_threshold = 0.55
+detector_confidence = 0.7
+
+[audio]
+enabled = true
+model_path = "models/yamnet.onnx"
+model_sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+confidence_threshold = 0.6
+event_debounce = "30s"
+trigger_recording = true
+trigger_classes = ["sharp_sound", "alarm", "glass_break"]
+trigger_cooldown = "30s"
+
+[auth]
+enabled = true
+issuer = "https://auth.example.com/realms/falcon"
+audience = "falcon"
+jwks_cache_ttl = "10m"
+clock_skew = "30s"
+browser_client_id = "falcon-web"
+
+[mqtt]
+broker = "mosquitto:1883"
+client_id = "falcon"
+topic_prefix = "falcon"
+username = "falcon"
+password_env = "FALCON_MQTT_PASSWORD"
+ha_discovery = true
+ha_discovery_prefix = "homeassistant"
+
+[cameras.front_door]
+id = "0192f7b8-7c80-7000-8000-000000000001"
+name = "Front door"
+url = "rtsp://cam.lan:8554/stream"
+username = "viewer"
+password_env = "FALCON_CAM_FRONT_PASSWORD"
+onvif_url = "http://cam.lan/onvif/device_service"
+transport = "udp"
+segment_duration_seconds = 2.0
+retention_days = 30
+motion_gating = true
+motion_sensitivity = 0.02
+motion_luma_threshold = 12
+motion_cooldown_seconds = 10.0
+detection_enabled = true
+face_enabled = true
+
+[[cameras.front_door.zones]]
+name = "porch"
+polygon = [[0.05, 0.55], [0.95, 0.55], [0.95, 0.98], [0.05, 0.98]]
+sensitivity = 0.015
+
+[[cameras.front_door.zones]]
+name = "driveway"
+polygon = [[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]]
+"#;
+
+#[test]
+fn fully_live_fixture_passes_config_validate() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("falcon-live.toml");
+    std::fs::write(&path, LIVE_FIXTURE).unwrap();
+    assert_config_validates(&path);
+}
+
+/// Negative control: the guard only means something if a stray key in a
+/// deep section actually fails validation — a typoed camera key must be
+/// refused by `deny_unknown_fields`, not silently ignored.
+#[test]
+fn unknown_camera_key_fails_config_validate() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("falcon-bad.toml");
+    let bad = LIVE_FIXTURE.replace("motion_gating = true", "motion_gaating = true");
+    assert_ne!(bad, LIVE_FIXTURE, "the fixture must contain the key");
+    std::fs::write(&path, bad).unwrap();
 
     let output = Command::new(env!("CARGO_BIN_EXE_falcon"))
-        .args(["--config", example.to_str().unwrap(), "config-validate"])
-        // The example enables encryption with the env key vault; the validator
-        // only requires the variable to be non-empty at validation time.
+        .args(["--config", path.to_str().unwrap(), "config-validate"])
         .env("FALCON_MASTER_KEY", "drift-guard-placeholder")
         .output()
         .expect("run falcon config-validate");
-
     assert!(
-        output.status.success(),
-        "config-validate failed:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
+        !output.status.success(),
+        "an unknown camera key must fail validation"
     );
 }
