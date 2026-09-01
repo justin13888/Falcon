@@ -20,7 +20,7 @@ use falcon_cv::{
     ObjectDetector, OrtArcFaceEmbedder, OrtRetinaFaceDetector, OrtYamnetClassifier,
     OrtYoloDetector, RetinaFaceConfig, RuntimeNvdecProbe, SchedulerConfig, SchedulerKeyframe,
     StubAudioClassifier, StubFaceDetector, StubFaceEmbedder, StubObjectDetector, YamnetConfig,
-    YoloConfig, select_decode_backend,
+    YoloConfig, ensure_ort_runtime, select_decode_backend,
 };
 use falcon_db::{
     DbError, Pool, Repositories, SystemEventRepo, SystemEventRow, SystemEventSeverity,
@@ -421,6 +421,10 @@ async fn select_object_detector(
 ) -> Result<Arc<dyn ObjectDetector>, CvError> {
     match ModelStore::ensure(&detection.model_path, detection.model_sha256.as_deref()).await {
         Ok(handle) => {
+            // Preflight before the first ORT call: `ort` is `load-dynamic`
+            // and *panics* when libonnxruntime is absent, which under
+            // `panic = "abort"` kills the process instead of failing here.
+            ensure_ort_runtime()?;
             let detector = OrtYoloDetector::load(
                 &handle,
                 YoloConfig {
@@ -470,6 +474,7 @@ async fn select_face_detector(face: &FaceConfig) -> Result<Arc<dyn FaceDetector>
     .await
     {
         Ok(handle) => {
+            ensure_ort_runtime()?;
             let detector = OrtRetinaFaceDetector::load(
                 &handle,
                 RetinaFaceConfig {
@@ -516,6 +521,7 @@ async fn select_face_embedder(face: &FaceConfig) -> Result<Arc<dyn FaceEmbedder>
     .await
     {
         Ok(handle) => {
+            ensure_ort_runtime()?;
             let embedder = OrtArcFaceEmbedder::load(&handle, ArcFaceConfig::default())?;
             info!(
                 model = %handle.path.display(),
@@ -556,6 +562,7 @@ async fn select_face_embedder(face: &FaceConfig) -> Result<Arc<dyn FaceEmbedder>
 async fn select_audio_classifier(audio: &AudioConfig) -> Result<Arc<dyn AudioClassifier>, CvError> {
     match ModelStore::ensure(&audio.model_path, audio.model_sha256.as_deref()).await {
         Ok(handle) => {
+            ensure_ort_runtime()?;
             let classifier = OrtYamnetClassifier::load(
                 &handle,
                 YamnetConfig {
