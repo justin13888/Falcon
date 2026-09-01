@@ -64,7 +64,7 @@ const CHAIN_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(
 pub(crate) const RUNTIME_CAMERA_SEGMENT_DURATION_SECONDS: f32 = 2.0;
 
 /// LL-HLS part target for a DB-only camera, matching the config default
-/// ([configuration] `cameras.*.part_duration_seconds`).
+/// (configuration.md `cameras.*.part_duration_seconds`).
 pub(crate) const RUNTIME_CAMERA_PART_DURATION_SECONDS: f32 = 0.5;
 
 /// Build the [`CameraConfig`] a DB-only camera row runs with (see

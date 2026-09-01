@@ -5,6 +5,13 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+# The ops UI's npm tree lives inside this crate's directory (its built
+# output is embedded by include_dir!, docs/server/ops-ui.md), and cargo
+# fingerprints a package by walking it. Without this, `npm ci` deleting and
+# recreating node_modules races every concurrent cargo invocation into
+# "failed to determine list of files" — which is exactly what `mise run
+# check` does now that it runs both planes.
+exclude = ["ui/node_modules/**"]
 description = "Single-binary entrypoint that wires the Falcon dependency graph"
 
 [[bin]]

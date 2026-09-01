@@ -265,8 +265,8 @@ impl HlsAssembler {
         }
     }
 
-    /// Hold until the part at `target` has been published, or until
-    /// [`BLOCKING_RELOAD_TIMEOUT`] expires.
+    /// Hold until the part at `target` has been published, or until the
+    /// blocking-reload cap (6 s) expires.
     ///
     /// Returning on timeout rather than erroring is deliberate: the spec
     /// says a server should not hold a blocking reload for more than about
