@@ -79,9 +79,18 @@ jobs:
           if docker run --rm falcon:ci healthcheck --timeout 2; then
             echo "healthcheck succeeded with no server running"; exit 1
           fi
+      # The example config enables at-rest encryption with an env-sourced
+      # master key (`[storage.encryption.key_vault] source = "env"`), so
+      # validating it without that variable only proves the key check fires.
+      # The key comes from the image's own `generate-key`, which smoke-tests
+      # that subcommand in the same step and keeps the secret off disk.
       - name: config-validate accepts the example config
         run: |
-          docker run --rm -v "$PWD/deploy/falcon.example.toml:/etc/falcon/config.toml:ro" \
+          set -euo pipefail
+          key="$(docker run --rm falcon:ci generate-key)"
+          test -n "$key"
+          docker run --rm -e FALCON_MASTER_KEY="$key" \
+            -v "$PWD/deploy/falcon.example.toml:/etc/falcon/config.toml:ro" \
             falcon:ci config-validate
       # The image must carry a loadable ONNX Runtime at the exact path
       # ORT_DYLIB_PATH names. `ort` is load-dynamic and panics when it cannot
