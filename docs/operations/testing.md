@@ -120,8 +120,8 @@ true }`); production code must not depend on it
   separate hand-written mocks crate (drift) and trait-object test doubles
   per test (boilerplate).
 - **D2 — In-memory infrastructure over containers.** SQLite `:memory:` +
-  opendal memory + the in-process bus make the full pipeline testable in
-  a plain `cargo test` with no docker daemon, keeping CI trivial. The
+  opendal memory + the in-process bus make the full pipeline testable with
+  no docker daemon, keeping CI trivial. The
   compose stack ([operations/deployment](deployment.md)) covers the
   cases that genuinely need real services (RTSP, OIDC, scraping).
   Rejected: testcontainers as the default substrate.
@@ -133,7 +133,14 @@ true }`); production code must not depend on it
 
 ## Assumptions
 
-- **A1** — Tests run single-process under `cargo test`; no test assumes
+- **A1** — Tests run under `cargo nextest` (`mise run test`), which gives
+  **each test its own process**. Nothing may rely on shared process state,
+  on `static`/`thread_local` residue from another test, or on test
+  ordering; per-process isolation is what makes that guarantee real rather
+  than aspirational, and a flake is never masked with a retry. `cargo test`
+  still works and is the fallback when nextest is unavailable, but it
+  shares one process per test binary, so it is a weaker gate — a test that
+  passes only under `cargo test` is a bug in the test. No test assumes
   network access except through wiremock-served localhost endpoints.
 - **A2** — Time-sensitive tests use paused Tokio time or a test clock —
   never real sleeps calibrated by wall-clock margins.

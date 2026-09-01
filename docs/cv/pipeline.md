@@ -531,24 +531,42 @@ Catalogued in [core/observability.md](../core/observability.md).
   machines, and one binary difference (the `cuda` feature) separates the
   CPU and CUDA images. T2 stands unamended: no C is compiled in, no
   `unsafe` appears in Falcon's crates, and the dependency is optional
-  behind a default-off feature. The decode-session half is honestly
-  constrained: **no safe-Rust nvcuvid binding exists today** — `cudarc`
-  stops at the driver API, and `nvidia-video-codec-sdk` offers decode only
-  as raw `sys` bindings whose call sites would violate the workspace
-  `unsafe_code = "forbid"` (checked against crates.io at S62 time). The
-  design therefore pins `NvdecEngine` as the seam: selection, probe,
-  fallback, health, and metrics are all live and tested against it, the
-  probe's session stage reports the gap verbatim (so NVDEC is never
-  selected while it could not actually decode), and the binding lands
-  through the T2-amendment ceremony philosophy.md pins for any FFI — D7
-  resolved *its* half FFI-free (S63), so the nvcuvid binding is now the
-  one remaining openly-argued unsafe/FFI decision. Rejected: link-time SDK
-  bindings (`cargo:rustc-link-lib=nvcuvid` breaks every CUDA-less build of
-  the feature, including CI); raw `sys` bindings called from `falcon-cv`
-  (forbidden `unsafe`, and untestable on the machines that build this
-  workspace); shipping an `NvdecDecoder` that gets selected but fails per
-  frame (worse than a loud fallback — exactly the T4 failure D6 exists to
-  prevent).
+  behind a default-off feature. The decode-session half is
+  unbuilt, and the reason is **not** that no binding exists. The S62-era
+  claim recorded here — "no safe-Rust nvcuvid binding exists today" — was
+  an over-generalization from a two-crate survey and is **withdrawn**. What
+  that survey established remains true and is narrowed to it: `cudarc`
+  stops at the driver API (0.19.9 ships no nvcuvid or video module), and
+  `nvidia-video-codec-sdk` wraps NVENC safely but states plainly that
+  decode "has no safe wrapper yet", leaving only raw `sys` call sites that
+  would violate the workspace `unsafe_code = "forbid"`. Neither fact
+  generalizes: other crates do wrap NVCUVID decode behind a safe API, at
+  least one of them dlopening the CUDA driver at runtime exactly as this
+  decision requires. **The real blockers are three, and none of them is
+  the absence of a binding:** (1) every candidate surveyed needs Video
+  Codec SDK or nvcodec-headers **at build time**, which breaks the
+  `cargo check --workspace --all-features`-on-a-CUDA-less-runner invariant
+  this very decision pins; (2) supply-chain confidence — the closest fit is
+  a pre-release with a closed support channel; (3) no NVDEC hardware has
+  ever been available to verify against, so any engine would ship
+  unexercised. The design therefore still pins `NvdecEngine` as the seam:
+  selection, probe, fallback, health, and metrics are all live and tested
+  against it, and the probe's session stage reports the gap verbatim, so
+  NVDEC is never selected while it could not actually decode. Choosing a
+  binding is deliberately **not** made here: the comparison — libavcodec
+  via `hwaccel`/`*_cuvid` (which would also reopen D7's CPU-HEVC half,
+  and whose prior rejection was argued against *subprocess* ffmpeg and
+  libde265, not against libavcodec-as-library), direct SDK FFI under a
+  scoped `unsafe_code` exception, and the third-party safe wrappers — is
+  tracked as an open survey for a maintainer decision, and lands through
+  the T2-amendment ceremony philosophy.md pins for any FFI. Rejected:
+  link-time SDK bindings (`cargo:rustc-link-lib=nvcuvid` breaks every
+  CUDA-less build of the feature, including CI); raw `sys` bindings called
+  from `falcon-cv` (forbidden `unsafe`, and untestable on the machines that
+  build this workspace); shipping an `NvdecDecoder` that gets selected but
+  fails per frame (worse than a loud fallback — exactly the T4 failure D6
+  exists to prevent); and adopting any decode binding without the survey
+  above being decided.
 
 ## Assumptions
 
@@ -575,14 +593,19 @@ Catalogued in [core/observability.md](../core/observability.md).
 
 ## Current deviations
 
-- **V4 (narrowed by S62; HEVC residual folded in by S63) — The NVDEC decode
-  *session* has no engine, pending a safe nvcuvid binding.** Everything
-  around it shipped: `NvdecDecoder`, the `decode.backend` selection, the
-  staged startup probe, the loud fallback, `cv:decode`, and both decode
-  metrics. What remains is the nvcuvid session half of the probe's stage 5
-  and `NvdecEngine`'s production implementation — blocked on the
-  safe-binding gap D8 records, resolved through the T2-amendment ceremony
-  philosophy.md pins. This deviation now also carries the whole of HEVC
+- **V4 (narrowed by S62; HEVC residual folded in by S63; blocker restated
+  after the S62 survey was found over-general) — The NVDEC decode *session*
+  has no engine.** Everything around it shipped: `NvdecDecoder`, the
+  `decode.backend` selection, the staged startup probe, the loud fallback,
+  `cv:decode`, and both decode metrics. What remains is the nvcuvid session
+  half of the probe's stage 5 and `NvdecEngine`'s production
+  implementation. **This is no longer blocked on a binding not existing** —
+  D8 records the withdrawal of that claim. It is blocked on three things
+  D8 now states: build-time SDK headers versus the CUDA-less
+  `--all-features` invariant, supply-chain confidence in the candidates,
+  and the absence of NVDEC hardware to verify against. The binding choice
+  is an open survey for a maintainer decision, and lands through the
+  T2-amendment ceremony philosophy.md pins. This deviation now also carries the whole of HEVC
   analysis (folded here from V5): D7 closed the CPU path *by design*, and
   `NvdecDecoder` already declares HEVC capability, so H.265 keyframes
   decode nowhere until this engine lands — on every deployment today the
