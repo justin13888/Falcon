@@ -111,6 +111,25 @@ true }`); production code must not depend on it
 | Infra bundle — one helper returning migrated in-memory `Repositories` + memory `Storage` + `BroadcastEventBus` | collapses the copy-pasted preamble in `falcon-api/tests/*` |
 | JWT/JWKS fixtures — RSA + EC (P-256) test keypairs, a JWKS document publishing both, RS256/ES256 signed-token builders, and a wiremock-based issuer serving discovery + JWKS (with a JWKS-fetch counter) | `OidcVerifier` tests in `falcon-api/tests/oidc.rs` and the `falcon-server` boot smoke test |
 
+### Examples
+
+Each library crate carries runnable examples under `examples/`, which
+CLAUDE.md requires for each new feature group. They are not a second test
+suite -- they are executable documentation for behaviour that is
+counter-intuitive on first contact, and they compile under `cargo clippy
+--workspace --all-targets` like everything else, so they cannot rot
+silently.
+
+| Example | Demonstrates |
+|---|---|
+| `falcon-core/examples/event_bus.rs` | fan-out; publishing with no subscribers; a slow subscriber losing events and being told, rather than blocking the producer |
+| `falcon-storage/examples/encrypted_segments.rs` | the decorator stack; that bytes at rest are not the bytes written; that ciphertext is bound to its storage key, so a relocated object fails authentication |
+| `falcon-stream/examples/fmp4_segment.rs` | init and media segments from the hand-written muxer; that nothing is transcoded. Writes files `ffprobe` reads as `h264 / avc1` |
+| `falcon-cv/examples/model_gating.rs` | why a fresh install detects nothing: missing model warns and degrades, mismatched hash aborts |
+
+The selection criterion is "a first-time operator would otherwise be
+surprised by this", not API coverage.
+
 ## Decisions
 
 - **D1 — Mocks generated at the trait, gated by a feature.** `automock`
