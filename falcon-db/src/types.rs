@@ -170,6 +170,19 @@ pub struct FaceMatchRow {
     pub acknowledged_at: Option<DateTime<Utc>>,
 }
 
+/// A face match together with the identity it matched, as returned by the
+/// history queries.
+///
+/// The name comes from a SQL join rather than a per-row lookup: a page of
+/// matches would otherwise be a page of extra queries, and the join is
+/// sound because `face_matches.identity_id` cascades on identity delete, so
+/// a match cannot outlive the identity it names.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FaceMatchWithIdentity {
+    pub r#match: FaceMatchRow,
+    pub identity_name: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SystemEventRow {
     pub id: EventId,

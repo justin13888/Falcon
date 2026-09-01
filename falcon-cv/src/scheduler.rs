@@ -1059,7 +1059,7 @@ mod tests {
         }
         assert!(got_match);
         let matches = face_repo
-            .list_matches_for_identity(identity.id, 10)
+            .list_matches_for_identity(identity.id, 10, 0)
             .await
             .unwrap();
         assert_eq!(matches.len(), 1);

@@ -23,7 +23,8 @@ use crate::error::{ApiError, bad_request, graphql_db_error, not_found};
 use crate::ptz::PtzCommandError;
 use crate::routes::ClientIp;
 use crate::scalars::{
-    IntoId, parse_camera_id, parse_event_id, parse_face_identity_id, parse_recording_id,
+    IntoId, parse_camera_id, parse_event_id, parse_face_enrollment_id, parse_face_identity_id,
+    parse_recording_id,
 };
 use crate::types::{
     AddCameraInput, AudioEventOut, AudioFilterInput, AuditEntry, Camera, CameraStateChange,
@@ -493,6 +494,56 @@ impl Query {
         Ok(rows.into_iter().map(FaceIdentity::from).collect())
     }
 
+    /// Historical face matches, newest first, filtered by camera **or**
+    /// identity ([api/graphql] face surface).
+    ///
+    /// Until this existed `faceMatches` was a subscription and nothing else,
+    /// so a match five minutes old was unreachable unless a client had
+    /// happened to be subscribed when it fired -- the rows were written and
+    /// never readable. Exactly one of `cameraId`/`identityId` is required:
+    /// an unfiltered scan of every match ever recorded is not a query
+    /// anyone wants and not one this schema offers.
+    async fn face_matches<'a>(
+        &self,
+        ctx: &Context<'a>,
+        camera_id: Option<ID>,
+        identity_id: Option<ID>,
+        limit: Option<u32>,
+        offset: Option<u32>,
+    ) -> FieldResult<Vec<FaceMatch>> {
+        require_user(ctx)?;
+        let gctx = ctx.data_unchecked::<GraphQLContext>();
+        let (limit, offset) = (clamp_limit(limit), resolve_offset(offset));
+        let rows = match (camera_id, identity_id) {
+            (Some(_), Some(_)) => {
+                return Err(bad_request(
+                    "faceMatches: pass cameraId or identityId, not both",
+                ));
+            }
+            (Some(cid), None) => {
+                let cid = parse_camera_id(&cid)?;
+                gctx.repositories
+                    .faces
+                    .list_matches_for_camera(cid, limit, offset)
+                    .await
+            }
+            (None, Some(iid)) => {
+                let iid = parse_face_identity_id(&iid)?;
+                gctx.repositories
+                    .faces
+                    .list_matches_for_identity(iid, limit, offset)
+                    .await
+            }
+            (None, None) => {
+                return Err(bad_request(
+                    "faceMatches: one of cameraId or identityId is required",
+                ));
+            }
+        }
+        .map_err(graphql_db_error)?;
+        Ok(rows.into_iter().map(FaceMatch::from).collect())
+    }
+
     async fn live_stream<'a>(&self, ctx: &Context<'a>, camera_id: ID) -> FieldResult<LiveStream> {
         require_user(ctx)?;
         let gctx = ctx.data_unchecked::<GraphQLContext>();
@@ -873,6 +924,87 @@ impl Mutation {
             "face.delete",
             "face_identity",
             Some(fid.to_string()),
+        )
+        .await;
+        Ok(true)
+    }
+
+    /// Rename a face identity, optionally replacing its description.
+    ///
+    /// The embeddings are untouched, so the live matcher index needs no
+    /// refresh -- only the label a match reports changes. `description` is
+    /// a full replacement rather than a patch: `null` clears it, matching
+    /// the repository's own signature rather than inventing a
+    /// leave-unchanged sentinel the storage layer does not have.
+    async fn rename_face_identity<'a>(
+        &self,
+        ctx: &Context<'a>,
+        id: ID,
+        name: String,
+        description: Option<String>,
+    ) -> FieldResult<FaceIdentity> {
+        require_role(ctx, "admin")?;
+        let user = require_user(ctx)?;
+        let gctx = ctx.data_unchecked::<GraphQLContext>();
+        let fid = parse_face_identity_id(&id)?;
+        let name = name.trim().to_owned();
+        if name.is_empty() {
+            return Err(bad_request("renameFaceIdentity: name must not be empty"));
+        }
+        gctx.repositories
+            .faces
+            .rename_identity(fid, name, description)
+            .await
+            .map_err(graphql_db_error)?;
+        record_audit(
+            ctx,
+            user,
+            "face.rename",
+            "face_identity",
+            Some(fid.to_string()),
+        )
+        .await;
+        let row = gctx
+            .repositories
+            .faces
+            .get_identity(fid)
+            .await
+            .map_err(graphql_db_error)?
+            .ok_or_else(|| not_found("face identity not found"))?;
+        Ok(FaceIdentity::from(row))
+    }
+
+    /// Delete a single enrollment, leaving its identity in place.
+    ///
+    /// The narrower counterpart to `deleteFaceIdentity`: dropping one bad
+    /// enrollment -- a mis-cropped face poisoning the identity's matches --
+    /// should not require deleting the person and re-enrolling them. The
+    /// live matcher index is refreshed, since a removed embedding must stop
+    /// matching immediately (cv/face.md freshness contract).
+    ///
+    /// **Match history survives.** This corrects future matching; it is not
+    /// an erasure operation. The matches this enrollment already produced
+    /// stay queryable through `faceMatches`, keeping a now-dangling
+    /// `enrollmentId` exactly as a match keeps a `segmentId` whose footage
+    /// retention has since deleted (db/schema.md 0008). Erasing a person's
+    /// recorded appearances is `deleteFaceIdentity`, asked for deliberately.
+    async fn delete_face_enrollment<'a>(&self, ctx: &Context<'a>, id: ID) -> FieldResult<bool> {
+        require_role(ctx, "admin")?;
+        let user = require_user(ctx)?;
+        let gctx = ctx.data_unchecked::<GraphQLContext>();
+        let eid = parse_face_enrollment_id(&id)?;
+        gctx.repositories
+            .faces
+            .delete_enrollment(eid)
+            .await
+            .map_err(graphql_db_error)?;
+        refresh_matcher(gctx, "delete_face_enrollment").await;
+        record_audit(
+            ctx,
+            user,
+            "face.enrollment.delete",
+            "face_enrollment",
+            Some(eid.to_string()),
         )
         .await;
         Ok(true)

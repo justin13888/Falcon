@@ -11,7 +11,11 @@ describe("matchRoute", () => {
     expect(matchRoute("/ui/")).toEqual({ view: "dashboard" });
     expect(matchRoute("/ui/cameras")).toEqual({ view: "cameras" });
     expect(matchRoute("/ui/cameras/0193a")).toEqual({ view: "camera", cameraId: "0193a" });
-    expect(matchRoute("/ui/playback/0193a")).toEqual({ view: "playback", cameraId: "0193a" });
+    expect(matchRoute("/ui/playback/0193a")).toEqual({
+      view: "playback",
+      cameraId: "0193a",
+      atMs: null,
+    });
     expect(matchRoute("/ui/faces")).toEqual({ view: "faces" });
   });
 
@@ -24,5 +28,29 @@ describe("matchRoute", () => {
     expect(matchRoute("/ui/nonsense")).toEqual({ view: "dashboard" });
     expect(matchRoute("/ui/playback")).toEqual({ view: "dashboard" });
     expect(matchRoute("/ui/cameras/a/b")).toEqual({ view: "dashboard" });
+  });
+
+  // Event feeds deep-link to a moment: /ui/playback/{id}?at=<ISO instant>.
+  it("parses the ?at= instant on the playback route", () => {
+    const at = "2026-08-31T12:34:56.000Z";
+    expect(matchRoute(`/ui/playback/0193a?at=${encodeURIComponent(at)}`)).toEqual({
+      view: "playback",
+      cameraId: "0193a",
+      atMs: Date.parse(at),
+    });
+  });
+
+  // An unparseable instant must not refuse to open the timeline -- falling
+  // back to the default window is strictly better than a blank page.
+  it("falls back to no instant when ?at= is unparseable", () => {
+    expect(matchRoute("/ui/playback/0193a?at=not-a-date")).toEqual({
+      view: "playback",
+      cameraId: "0193a",
+      atMs: null,
+    });
+  });
+
+  it("ignores a query string on routes that take no instant", () => {
+    expect(matchRoute("/ui/faces?at=2026-01-01T00:00:00Z")).toEqual({ view: "faces" });
   });
 });

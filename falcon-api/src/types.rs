@@ -368,6 +368,26 @@ pub(crate) struct FaceMatch {
     pub bbox: Vec<f32>,
 }
 
+impl From<falcon_db::FaceMatchWithIdentity> for FaceMatch {
+    /// Build from a persisted row joined to its identity — the history
+    /// query's path, as opposed to `from_event`'s live-subscription one.
+    fn from(m: falcon_db::FaceMatchWithIdentity) -> Self {
+        let r = m.r#match;
+        Self {
+            id: r.id.into_id(),
+            camera_id: r.camera_id.into_id(),
+            recording_id: r.recording_id.map(IntoId::into_id),
+            segment_id: r.segment_id.map(IntoId::into_id),
+            identity_id: r.identity_id.into_id(),
+            enrollment_id: r.enrollment_id.into_id(),
+            identity_name: m.identity_name,
+            similarity: r.similarity,
+            occurred_at: r.occurred_at,
+            bbox: r.bbox.to_vec(),
+        }
+    }
+}
+
 impl FaceMatch {
     /// Build from a bus envelope. `id`/`occurred_at` come from the envelope,
     /// which the CV scheduler publishes with the persisted row's identity.

@@ -47,3 +47,8 @@ impl_parse!(parse_camera_id, CameraId, "CameraId");
 impl_parse!(parse_recording_id, RecordingId, "RecordingId");
 impl_parse!(parse_event_id, EventId, "EventId");
 impl_parse!(parse_face_identity_id, FaceIdentityId, "FaceIdentityId");
+impl_parse!(
+    parse_face_enrollment_id,
+    FaceEnrollmentId,
+    "FaceEnrollmentId"
+);

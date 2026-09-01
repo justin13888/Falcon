@@ -10,7 +10,8 @@ use uuid::Uuid;
 use crate::error::DbError;
 use crate::pool::Pool;
 use crate::types::{
-    FaceEnrollment, FaceIdentity, FaceMatchRow, decode_embedding, encode_embedding,
+    FaceEnrollment, FaceIdentity, FaceMatchRow, FaceMatchWithIdentity, decode_embedding,
+    encode_embedding,
 };
 
 #[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
@@ -43,12 +44,14 @@ pub trait FaceRepo: Send + Sync + 'static {
         &self,
         camera_id: CameraId,
         limit: u32,
-    ) -> Result<Vec<FaceMatchRow>, DbError>;
+        offset: u32,
+    ) -> Result<Vec<FaceMatchWithIdentity>, DbError>;
     async fn list_matches_for_identity(
         &self,
         identity_id: FaceIdentityId,
         limit: u32,
-    ) -> Result<Vec<FaceMatchRow>, DbError>;
+        offset: u32,
+    ) -> Result<Vec<FaceMatchWithIdentity>, DbError>;
 }
 
 #[derive(Debug, Clone)]
@@ -221,43 +224,64 @@ impl FaceRepo for SqlxFaceRepo {
         Ok(())
     }
 
-    #[instrument(skip(self), fields(camera_id = %camera_id, limit))]
+    #[instrument(skip(self), fields(camera_id = %camera_id, limit, offset))]
     async fn list_matches_for_camera(
         &self,
         camera_id: CameraId,
         limit: u32,
-    ) -> Result<Vec<FaceMatchRow>, DbError> {
+        offset: u32,
+    ) -> Result<Vec<FaceMatchWithIdentity>, DbError> {
         let rows = sqlx::query(
-            "SELECT id, camera_id, recording_id, segment_id, identity_id, enrollment_id,
-                    occurred_at, similarity,
-                    bbox_xmin, bbox_ymin, bbox_xmax, bbox_ymax, acknowledged_at
-             FROM face_matches WHERE camera_id = ? ORDER BY occurred_at DESC LIMIT ?",
+            "SELECT m.id, m.camera_id, m.recording_id, m.segment_id, m.identity_id,
+                    m.enrollment_id, m.occurred_at, m.similarity,
+                    m.bbox_xmin, m.bbox_ymin, m.bbox_xmax, m.bbox_ymax, m.acknowledged_at,
+                    i.name AS identity_name
+             FROM face_matches m
+             JOIN face_identities i ON i.id = m.identity_id
+             WHERE m.camera_id = ? ORDER BY m.occurred_at DESC LIMIT ? OFFSET ?",
         )
         .bind(camera_id.to_string())
         .bind(limit)
+        .bind(offset)
         .fetch_all(self.pool.inner())
         .await?;
-        rows.into_iter().map(row_to_match).collect()
+        rows.into_iter().map(row_to_match_with_identity).collect()
     }
 
-    #[instrument(skip(self), fields(identity_id = %identity_id, limit))]
+    #[instrument(skip(self), fields(identity_id = %identity_id, limit, offset))]
     async fn list_matches_for_identity(
         &self,
         identity_id: FaceIdentityId,
         limit: u32,
-    ) -> Result<Vec<FaceMatchRow>, DbError> {
+        offset: u32,
+    ) -> Result<Vec<FaceMatchWithIdentity>, DbError> {
         let rows = sqlx::query(
-            "SELECT id, camera_id, recording_id, segment_id, identity_id, enrollment_id,
-                    occurred_at, similarity,
-                    bbox_xmin, bbox_ymin, bbox_xmax, bbox_ymax, acknowledged_at
-             FROM face_matches WHERE identity_id = ? ORDER BY occurred_at DESC LIMIT ?",
+            "SELECT m.id, m.camera_id, m.recording_id, m.segment_id, m.identity_id,
+                    m.enrollment_id, m.occurred_at, m.similarity,
+                    m.bbox_xmin, m.bbox_ymin, m.bbox_xmax, m.bbox_ymax, m.acknowledged_at,
+                    i.name AS identity_name
+             FROM face_matches m
+             JOIN face_identities i ON i.id = m.identity_id
+             WHERE m.identity_id = ? ORDER BY m.occurred_at DESC LIMIT ? OFFSET ?",
         )
         .bind(identity_id.to_string())
         .bind(limit)
+        .bind(offset)
         .fetch_all(self.pool.inner())
         .await?;
-        rows.into_iter().map(row_to_match).collect()
+        rows.into_iter().map(row_to_match_with_identity).collect()
     }
+}
+
+/// The join's row shape: a match plus its identity's name.
+fn row_to_match_with_identity(
+    row: sqlx::sqlite::SqliteRow,
+) -> Result<FaceMatchWithIdentity, DbError> {
+    let identity_name: String = row.try_get("identity_name")?;
+    Ok(FaceMatchWithIdentity {
+        r#match: row_to_match(row)?,
+        identity_name,
+    })
 }
 
 fn row_to_identity(row: sqlx::sqlite::SqliteRow) -> Result<FaceIdentity, DbError> {
@@ -403,6 +427,71 @@ mod tests {
         }
     }
 
+    /// Deleting one enrollment must not delete the match history it
+    /// produced. `deleteFaceEnrollment` exists so an operator can drop a
+    /// single bad enrollment -- a mis-cropped face poisoning an identity's
+    /// matches -- without deleting the person; silently taking their
+    /// recorded matches with it turns a correction into destruction of
+    /// surveillance history. A match's `enrollment_id` is a hint to
+    /// resolve, exactly like the footage linkage 0007 added, so it may
+    /// dangle rather than force the row away.
+    #[tokio::test]
+    async fn deleting_an_enrollment_keeps_the_matches_it_produced() {
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let repo = SqlxFaceRepo::new(pool);
+        let identity = make_identity("Alice");
+        repo.create_identity(&identity).await.unwrap();
+        let enrollment = make_enrollment(identity.id);
+        repo.add_enrollment(&enrollment).await.unwrap();
+        repo.record_match(&make_match(CameraId::new(), identity.id, enrollment.id))
+            .await
+            .unwrap();
+
+        repo.delete_enrollment(enrollment.id).await.unwrap();
+
+        let history = repo
+            .list_matches_for_identity(identity.id, 50, 0)
+            .await
+            .unwrap();
+        assert_eq!(
+            history.len(),
+            1,
+            "deleting an enrollment destroyed the match history it produced"
+        );
+        assert_eq!(
+            history[0].r#match.enrollment_id, enrollment.id,
+            "the match must keep naming the enrollment it came from, even a deleted one"
+        );
+    }
+
+    /// The identity-level delete keeps cascading: removing a person removes
+    /// their recorded matches, which is the erasure operation an operator
+    /// asks for deliberately. This pins that the enrollment fix above did
+    /// not widen into it.
+    #[tokio::test]
+    async fn deleting_an_identity_still_removes_its_matches() {
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let repo = SqlxFaceRepo::new(pool);
+        let identity = make_identity("Bob");
+        repo.create_identity(&identity).await.unwrap();
+        let enrollment = make_enrollment(identity.id);
+        repo.add_enrollment(&enrollment).await.unwrap();
+        let cid = CameraId::new();
+        repo.record_match(&make_match(cid, identity.id, enrollment.id))
+            .await
+            .unwrap();
+
+        repo.delete_identity(identity.id).await.unwrap();
+
+        assert!(
+            repo.list_matches_for_camera(cid, 50, 0)
+                .await
+                .unwrap()
+                .is_empty(),
+            "deleting an identity must still take its matches with it"
+        );
+    }
+
     #[tokio::test]
     async fn identity_crud() {
         let pool = Pool::connect_in_memory_for_tests().await.unwrap();
@@ -475,11 +564,14 @@ mod tests {
         let m = make_match(cid, id.id, enr.id);
         repo.record_match(&m).await.unwrap();
         assert_eq!(
-            repo.list_matches_for_camera(cid, 10).await.unwrap().len(),
+            repo.list_matches_for_camera(cid, 10, 0)
+                .await
+                .unwrap()
+                .len(),
             1
         );
         assert_eq!(
-            repo.list_matches_for_identity(id.id, 10)
+            repo.list_matches_for_identity(id.id, 10, 0)
                 .await
                 .unwrap()
                 .len(),
