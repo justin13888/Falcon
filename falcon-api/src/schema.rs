@@ -1025,6 +1025,13 @@ impl Mutation {
     /// should not require deleting the person and re-enrolling them. The
     /// live matcher index is refreshed, since a removed embedding must stop
     /// matching immediately (cv/face.md freshness contract).
+    ///
+    /// **Match history survives.** This corrects future matching; it is not
+    /// an erasure operation. The matches this enrollment already produced
+    /// stay queryable through `faceMatches`, keeping a now-dangling
+    /// `enrollmentId` exactly as a match keeps a `segmentId` whose footage
+    /// retention has since deleted (db/schema.md 0008). Erasing a person's
+    /// recorded appearances is `deleteFaceIdentity`, asked for deliberately.
     async fn delete_face_enrollment<'a>(&self, ctx: &Context<'a>, id: ID) -> FieldResult<bool> {
         require_role(ctx, "admin")?;
         let user = require_user(ctx)?;
