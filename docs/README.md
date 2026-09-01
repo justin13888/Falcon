@@ -89,6 +89,7 @@ Owns line. This table is the authoritative map.
 | [core/ids-and-time.md](core/ids-and-time.md) | `falcon-core/src/ids.rs`, `falcon-core/src/clock.rs` |
 | [core/event-bus.md](core/event-bus.md) | `falcon-core/src/event_bus.rs` |
 | [core/observability.md](core/observability.md) | `falcon-core/src/observability.rs` + the workspace metrics catalog |
+| [core/recording-cursor.md](core/recording-cursor.md) | `falcon-core/src/recording_cursor.rs` — the read-only edge letting analysis events name their footage |
 | [core/shutdown.md](core/shutdown.md) | `falcon-core/src/shutdown.rs` |
 | [core/errors.md](core/errors.md) | `falcon-core/src/error.rs` + workspace error-taxonomy conventions |
 | [storage/interface.md](storage/interface.md) | `falcon-storage/src/storage.rs`, `falcon-storage/src/error.rs`, `falcon-storage/src/disk.rs` |
