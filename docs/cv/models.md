@@ -102,6 +102,18 @@ did not pass through `ensure`.
   threat model (accidental corruption, wrong-file mistakes, casual
   tampering); this is not a signature scheme and does not authenticate the
   model's origin.
+- **A4** — The ONNX Runtime shared library is present wherever a model is.
+  A verified model is necessary but not sufficient: `ort` is `load-dynamic`
+  and *panics* when `libonnxruntime` cannot be resolved, so a model without
+  a runtime kills the process rather than degrading it. Every path that
+  constructs an ORT-backed component therefore calls
+  `falcon_cv::ensure_ort_runtime` first, converting that panic into a
+  `CvError::OrtRuntimeMissing` startup abort that names the search path.
+  The check is deliberately scoped to model-present paths only — a
+  deployment with no models runs stub implementations and must not be made
+  to depend on a runtime it never touches. Provisioning the runtime is an
+  operations concern like A1
+  ([operations/deployment.md](../operations/deployment.md)).
 
 ## Current deviations
 
