@@ -689,7 +689,7 @@ reopened; each divergence is recorded on the issue it came from.
 - **Verify:** `cargo nextest run -p falcon-stream -p falcon-server` against mock SOAP endpoints — a motion notification opens the gate and releases after the cooldown; the subscription renews before expiry and re-subscribes after loss; a device with no event service degrades to the existing gate rather than failing the camera.
 
 ### S81: SQLite WAL checkpoint policy
-- [ ] **Docs:** db/repositories.md (pragma table, D9), configuration.md, core/observability.md
+- [x] **Docs:** db/repositories.md (pragma table, D9), configuration.md, core/observability.md
 - **Files:** `falcon-db/src/pool.rs`, `falcon-core/src/config.rs`, `falcon-server/src/wiring.rs`, `deploy/falcon.example.toml`
 - **Change:** Pin `wal_autocheckpoint` and `journal_size_limit` rather than inheriting SQLite's implicit defaults, and run `PRAGMA wal_checkpoint(TRUNCATE)` at graceful shutdown after every writer has drained. Closes the remaining half of [#5](https://github.com/justin13888/Falcon/issues/5); the fsync half shipped in S50/S57.
 - **Depends on:** —

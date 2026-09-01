@@ -20,6 +20,13 @@ trace_sample_ratio = 1.0
 url = "sqlite:///app/data/falcon.sqlite?mode=rwc"
 max_connections = 16
 auto_migrate = true
+# WAL checkpoint policy (docs/db/repositories.md D9). Defaults shown.
+# Lower the page threshold to shorten WAL replay after an unclean stop;
+# raise it to check point less often on flash-wear-sensitive hosts
+# (docs/operations/host-setup.md).
+# wal_autocheckpoint_pages = 1000
+# journal_size_limit_bytes = 67108864
+# checkpoint_on_shutdown = true
 
 [storage.primary]
 kind = "filesystem"

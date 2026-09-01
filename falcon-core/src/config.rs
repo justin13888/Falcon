@@ -469,6 +469,26 @@ pub struct DatabaseConfig {
     pub max_connections: u32,
     /// Run pending migrations automatically on startup.
     pub auto_migrate: bool,
+    /// WAL auto-checkpoint threshold in pages ([db/repositories] D9). SQLite
+    /// applies 1000 implicitly; Falcon states it so the durability policy is
+    /// readable in one place and tunable for flash-wear-sensitive installs
+    /// ([operations/host-setup]). `0` disables auto-checkpointing entirely,
+    /// which is only safe alongside `checkpoint_on_shutdown` plus an
+    /// operator-driven checkpoint schedule.
+    #[validate(range(max = 1_000_000))]
+    pub wal_autocheckpoint_pages: u32,
+    /// Cap on the `-wal` file after a checkpoint, in bytes
+    /// (`PRAGMA journal_size_limit`). Without it a single large write burst
+    /// leaves the WAL permanently grown, because checkpointing rewinds the
+    /// file without shrinking it. `0` means "truncate to empty"; a negative
+    /// limit (no cap) is deliberately not expressible.
+    #[validate(range(max = 68_719_476_736u64))]
+    pub journal_size_limit_bytes: u64,
+    /// Run `PRAGMA wal_checkpoint(TRUNCATE)` during graceful shutdown, after
+    /// every writer has drained ([db/repositories] D9). Leaves a clean,
+    /// empty WAL so the next boot's `quick_check` reads only the main
+    /// database file.
+    pub checkpoint_on_shutdown: bool,
 }
 
 impl Default for DatabaseConfig {
@@ -477,6 +497,9 @@ impl Default for DatabaseConfig {
             url: "sqlite://data/falcon.sqlite?mode=rwc".to_string(),
             max_connections: 16,
             auto_migrate: true,
+            wal_autocheckpoint_pages: 1000,
+            journal_size_limit_bytes: 67_108_864,
+            checkpoint_on_shutdown: true,
         }
     }
 }
@@ -1152,6 +1175,28 @@ mod tests {
     /// S68: the `[audio]` defaults are the pinned ones (configuration.md) —
     /// off by default (cv/audio.md D7), 30s debounce/cooldown, and the three
     /// non-speech trigger classes.
+    /// The WAL checkpoint policy is a pinned durability contract
+    /// ([db/repositories] D9), not an incidental default: `1000` reproduces
+    /// SQLite's implicit auto-checkpoint, `journal_size_limit_bytes` caps a
+    /// `-wal` that would otherwise never shrink, and shutdown truncates.
+    #[test]
+    fn database_checkpoint_defaults_are_pinned() {
+        let db = DatabaseConfig::default();
+        assert_eq!(db.wal_autocheckpoint_pages, 1000);
+        assert_eq!(db.journal_size_limit_bytes, 67_108_864);
+        assert!(db.checkpoint_on_shutdown);
+    }
+
+    /// Out-of-range checkpoint tuning must fail at load, not silently clamp.
+    #[test]
+    fn database_checkpoint_bounds_are_validated() {
+        let cfg = DatabaseConfig {
+            wal_autocheckpoint_pages: 1_000_001,
+            ..DatabaseConfig::default()
+        };
+        assert!(cfg.validate().is_err());
+    }
+
     #[test]
     fn audio_defaults_are_pinned() {
         let audio = AudioConfig::default();

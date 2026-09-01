@@ -1494,6 +1494,16 @@ pub(crate) async fn run_server(
             "some supervised tasks did not drain before the deadline"
         );
     }
+
+    // Checkpoint the WAL and close the pool *after* the drain
+    // ([db/repositories] D9): every writer is gone by here, so the
+    // `TRUNCATE` checkpoint takes the writer lock uncontended and the next
+    // boot's `quick_check` reads the main database file alone. Best-effort —
+    // `Pool::shutdown` logs and counts a failure rather than propagating it,
+    // because every committed transaction is already durable in the WAL
+    // (`synchronous=FULL`, D1) and a shutdown must not fail on tidying.
+    pool.shutdown(config.database.checkpoint_on_shutdown).await;
+
     drop(guard);
     Ok(())
 }
