@@ -9,8 +9,9 @@
 //!   `Stop`, `AbsoluteMove`, `RelativeMove`, `GotoPreset`, `GetPresets`).
 //!
 //! Nothing here is wired into the recording pipeline: the client is a typed
-//! library consumed by the PTZ mutations (api/graphql.md) and `falcon
-//! camera-test` (server/runtime.md) in their own slices. Credentials use
+//! library consumed by the PTZ mutations (api/graphql.md), `falcon
+//! camera-test` (server/runtime.md), and -- for [`discovery`] -- `falcon
+//! discover` and the `discoverCameras` query. Credentials use
 //! the camera-config scheme: a username plus the name of the env var
 //! holding the password (configuration.md D5).
 

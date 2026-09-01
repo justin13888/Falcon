@@ -132,6 +132,33 @@ and discovery runs SOAP-over-UDP against a local socket fixture. No test
 touches the network beyond loopback, and credential tests inject the env
 lookup rather than mutating process environment.
 
+### Consumers
+
+The client is a typed library; every consumer lives outside this module.
+
+| Surface | Uses |
+|---|---|
+| `falcon camera-test` ([../operations/camera-compatibility.md](../operations/camera-compatibility.md)) | `GetDeviceInformation`, `GetProfiles` |
+| PTZ mutations ([../api/graphql.md](../api/graphql.md)) | the PTZ service |
+| **`falcon discover`** ([../server/runtime.md](../server/runtime.md)) | `discovery::discover`/`probe`, then `GetDeviceInformation`, `GetProfiles`, `GetStreamUri` |
+| **`discoverCameras` query** ([../api/graphql.md](../api/graphql.md)) | `discovery::discover` only |
+
+`discovery` was written in S74 and had **no consumer at all** until
+`falcon discover` landed — it was never re-exported from
+`falcon-stream/src/lib.rs`, so nothing in the workspace could reach it and
+the whole module compiled to dead code, warnings included. The re-export
+architecture.md's public-surface list had already promised now exists.
+
+The two discovery consumers deliberately differ in how far they go. The CLI
+resolves each device's identity and RTSP stream URI, because it runs on the
+operator's machine where an ONVIF password lives in an environment variable.
+The GraphQL query stops at what devices broadcast: camera credentials are
+per-camera and env-indirect ([../configuration.md](../configuration.md) D5),
+an *undiscovered* camera has none by definition, and accepting them as query
+arguments would route camera passwords through a logged request path. Full
+resolution therefore stays in the CLI rather than the API growing a place to
+keep secrets.
+
 ## Decisions
 
 - **D1 — Hand-rolled minimal SOAP: string-template envelopes, quick-xml
