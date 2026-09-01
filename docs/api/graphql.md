@@ -107,6 +107,7 @@ segment rows through the same two helpers (see below).
 | `detectionEvents` | `filter: DetectionFilterInput`, limit, offset | user | `[DetectionEventOut!]!` | default 50/0, clamped to 500; absent filter = match-all |
 | `audioEvents` | `filter: AudioFilterInput`, limit, offset | user | `[AudioEventOut!]!` | default 50/0, clamped to 500; absent filter = match-all; reads `audio_events` ([db/schema](../db/schema.md) migration 0005, [cv/audio](../cv/audio.md)) |
 | `faceIdentities` | limit, offset | user | `[FaceIdentity!]!` | default 50/0, clamped to 500 |
+| `faceMatches` | `cameraId: ID` **xor** `identityId: ID`, limit, offset | user | `[FaceMatch!]!` | default 50/0, clamped to 500; newest first. **Exactly one filter is required** — neither, or both, is a `BAD_REQUEST`, because an unfiltered scan of every match ever recorded is not a query this schema offers. The identity name comes from a SQL join, not a per-row lookup |
 | `liveStream` | `cameraId: ID!` | user | `LiveStream!` | URLs `{public_origin}/streams/{cameraId}/master.m3u8` and `…/playlist.m3u8` (`schema.rs:147-157`); no existence check on the camera |
 | `playbackTimeline` | `cameraId: ID!`, `from: DateTime!`, `to: DateTime!`, limit, offset | user | `PlaybackTimeline!` | default 50/0, clamped to 500 over the window's segment rows; historical playback, below |
 | `ptzPresets` | `cameraId: ID!` | user | `[PtzPreset!]!` | presets read from the camera over ONVIF; not paginated (the device returns a fixed small set) |
@@ -213,6 +214,8 @@ than flattening every segment into one list.
 | `removeCamera` | `id: ID!` | admin | `camera.delete` | returns `true`; after the delete commits the chain is cancelled, awaited, and its resources released (HLS assembler, broadcaster, CV feed); already-written segments stay — retention owns byte deletion |
 | `enrollFace` | `input: EnrollFaceInput!` | admin | `face.enroll` | `identityId` absent → creates a new identity; present-but-unknown → `NOT_FOUND` (`schema.rs:260-281`) |
 | `deleteFaceIdentity` | `id: ID!` | admin | `face.delete` | (`schema.rs:307-322`) |
+| `renameFaceIdentity` | `id: ID!`, `name: String!`, `description: String` | admin | `face.rename` | Embeddings untouched, so the matcher index needs no refresh — only the label a match reports changes. `description` is a **full replacement**, not a patch: `null` clears it, matching `FaceRepo::rename_identity` rather than inventing a leave-unchanged sentinel the storage layer does not have. A blank or whitespace-only `name` is `BAD_REQUEST` |
+| `deleteFaceEnrollment` | `id: ID!` | admin | `face.enrollment.delete` | The narrower counterpart to `deleteFaceIdentity`: one bad enrollment poisoning an identity's matches should not force deleting the person and re-enrolling them. Refreshes the matcher index — a removed embedding must stop matching immediately ([../cv/face.md](../cv/face.md) freshness contract) |
 | `acknowledgeDetection` | `eventId: ID!` | user | — | sets `acknowledged_at = now` (`schema.rs:324-337`); no audit entry; may transiently return `NOT_FOUND` for an event whose row is deferred during a DB outage ([cv/pipeline](../cv/pipeline.md) deferred writes) |
 | `acknowledgeAudioEvent` | `eventId: ID!` | user | — | the `audio_events` twin of `acknowledgeDetection`: sets `acknowledged_at = now`, no audit entry, same deferred-write `NOT_FOUND` caveat |
 | `ptzContinuousMove` | `input: PtzContinuousMoveInput!` | **admin** | `ptz.move` | starts motion; see PTZ below |
@@ -407,7 +410,7 @@ Events with no persisted row (camera-state, system-health) keep
 | `PlaybackTimeline`, `PlaybackRecording`, `PlaybackSegment`, `PlaybackGap` | `types.rs` | assembled by the `playbackTimeline` resolver from `Segment`/`Recording` rows (`PlaybackSegment: From<&DbSegment>`) |
 | `PtzPreset` | `types.rs` (`PtzPresetOut`) | `From<falcon_stream::PtzPreset>` — the ONVIF preset list, passed through |
 | `FaceIdentity` | `types.rs:192-199` | `falcon_db::FaceIdentity` (`types.rs:201-211`) |
-| `FaceMatch` | `types.rs` | `from_event(id, occurred_at, payload)` off the bus envelope; `from_row_with_name`. Carries `recordingId`/`segmentId` since the linkage landed, matching `DetectionEventOut` and `AudioEventOut` |
+| `FaceMatch` | `types.rs` | `from_event(id, occurred_at, payload)` off the bus envelope (the subscription path) **and** `From<FaceMatchWithIdentity>` off a joined row (the `faceMatches` query path). Carries `recordingId`/`segmentId`, matching `DetectionEventOut` and `AudioEventOut` |
 | `SystemHealth` | `types.rs:272-278` | `from_event(recorded_at, payload)` off the envelope (`types.rs:280-288`) / `from_row` (`types.rs:290-302`, severity→status: Info→Up, Warn→Degraded, Error→Down) |
 | `LiveStream` | `types.rs:304-309` | built inline by the resolver |
 | `CameraStateChange` | `types.rs:311-317` | `from_event(at, payload)` off the envelope (`types.rs:319-328`) |
