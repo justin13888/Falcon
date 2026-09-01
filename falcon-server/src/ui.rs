@@ -31,7 +31,7 @@ use axum::extract::Path;
 use axum::http::header;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use falcon_core::AuthConfig;
+use falcon_core::{AuthConfig, BuildInfo};
 use include_dir::{Dir, include_dir};
 
 /// The committed Vite build output (docs/server/ops-ui.md "Build and
@@ -139,14 +139,25 @@ fn shell_response(shell: &Shell) -> Response {
 
 /// Substitute the `falcon-config` placeholder with HTML-escaped JSON: the
 /// static configuration the PKCE flow needs (ops-ui.md "Auth: browser
-/// PKCE"). Under dev-noauth the frontend sees `authEnabled: false` and skips
+/// PKCE"), plus the build identity behind the footer's AGPL-3.0 source
+/// offer. Under dev-noauth the frontend sees `authEnabled: false` and skips
 /// login entirely.
+///
+/// The build identity is injected rather than fetched so the offer renders
+/// on the very first paint, before any request could fail or be refused:
+/// licence section 13 is owed to every network user, including one who
+/// never authenticates.
 fn render_shell(template: &str, auth: &AuthConfig) -> String {
+    let build = BuildInfo::current();
     let config = serde_json::json!({
         "authEnabled": auth.enabled,
         "issuer": auth.issuer.as_ref().map(url::Url::as_str),
         "audience": auth.audience,
         "clientId": auth.browser_client_id,
+        "version": build.version,
+        "revision": build.revision,
+        "license": build.license,
+        "sourceUrl": build.source_url,
     });
     template.replace(CONFIG_PLACEHOLDER, &escape_attribute(&config.to_string()))
 }
