@@ -262,6 +262,33 @@ API reports (`Camera.ptzSupported`) — hidden entirely otherwise — and are
 admin-gated like the mutations behind them. **PTZ requires ONVIF
 Profile S** ([../architecture.md](../architecture.md) D7).
 
+### Source offer (AGPL-3.0 section 13)
+
+The app shell renders a footer carrying the licence and a link to the
+Corresponding Source, on every view. This is a licence obligation rather
+than a courtesy: Falcon is AGPL-3.0-only and its whole product surface is
+reached over a network, which is exactly the condition section 13 attaches
+to.
+
+Two properties are load-bearing and must not be optimized away:
+
+- **It names the running build.** `version` and `revision` come from
+  `falcon_core::BuildInfo`, injected into the shell config beside the auth
+  fields (`render_shell`). A bare repository link would not identify which
+  source corresponds to the running program. `revision` is `null` unless
+  the build set `FALCON_GIT_SHA`, and the footer then says so explicitly
+  rather than substituting a branch or a version — an inaccurate revision
+  is worse than an absent one, because it sends someone to source that is
+  not what they are running.
+- **It is never gated on auth.** The footer renders before login and
+  regardless of auth phase, and the same information is available
+  unauthenticated at `GET /version` ([api/http](../api/http.md)) for
+  clients that are not this frontend. The offer is owed to every network
+  user, including one who never authenticates.
+
+Injected rather than fetched, so it survives first paint and any API
+failure.
+
 ### Auth: browser PKCE
 
 Falcon stays a **pure resource server** ([../api/auth.md](../api/auth.md)
