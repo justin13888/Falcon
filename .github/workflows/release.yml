@@ -1,0 +1,116 @@
+# Falcon releases. Triggered by a `v*` tag; publishes the two container
+# image variants and a GitHub release. Owned by
+# docs/operations/deployment.md.
+#
+# Deliberately NOT triggered by a push to master: a release is a human
+# decision, and the tag is how that decision is expressed.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to (re)build, e.g. v0.1.0"
+        required: true
+
+env:
+  CARGO_TERM_COLOR: always
+  REGISTRY: ghcr.io
+
+jobs:
+  images:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+      - name: Free runner disk space
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+      # The version in the tag and the version in the manifest must agree.
+      # A release whose image reports a different version than its tag is
+      # worse than no release: `GET /version` is an AGPL section 13 source
+      # offer, and it has to name the source it was actually built from.
+      - name: Tag matches the manifest version
+        run: |
+          tag="${{ github.event.inputs.tag || github.ref_name }}"
+          manifest="v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          if [ "$tag" != "$manifest" ]; then
+            echo "tag $tag does not match workspace version $manifest"; exit 1
+          fi
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        run: |
+          tag="${{ github.event.inputs.tag || github.ref_name }}"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+          echo "repo=$(echo '${{ github.repository }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+      # NOTE: the binary's `GET /version` reports a null revision until the
+      # Dockerfile accepts a FALCON_GIT_SHA build-arg and passes it through
+      # as an env var to the build stage. That is a one-line change in
+      # deploy/Dockerfile, which a different PR owns; wiring it from here
+      # first would pass a build-arg nothing consumes and quietly claim a
+      # revision that never reaches the binary. The UI and `/version`
+      # already render an absent revision honestly, so a release is correct
+      # meanwhile -- just less specific than it should be.
+      - name: CPU image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/Dockerfile
+          target: runtime
+          push: true
+          tags: |
+            ${{ env.REGISTRY }}/${{ steps.meta.outputs.repo }}:${{ steps.meta.outputs.version }}
+            ${{ env.REGISTRY }}/${{ steps.meta.outputs.repo }}:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: CUDA image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/Dockerfile
+          target: runtime-cuda
+          push: true
+          tags: ${{ env.REGISTRY }}/${{ steps.meta.outputs.repo }}:${{ steps.meta.outputs.version }}-cuda
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  release:
+    needs: images
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag="${{ github.event.inputs.tag || github.ref_name }}"
+          version="${tag#v}"
+          repo=$(echo '${{ github.repository }}' | tr '[:upper:]' '[:lower:]')
+          {
+            echo "See [CHANGELOG.md](../blob/$tag/CHANGELOG.md) for this release's entry."
+            echo
+            echo "Images:"
+            echo "- \`ghcr.io/$repo:$version\` — CPU, distroless"
+            echo "- \`ghcr.io/$repo:$version-cuda\` — CUDA runtime; hardware decode is not"
+            echo "  functional yet (docs/cv/pipeline.md V4), so prefer the CPU image unless"
+            echo "  you specifically want the CUDA ONNX Runtime execution provider."
+          } > notes.md
+          # Idempotent: a re-run of workflow_dispatch over an existing tag
+          # updates the release instead of failing.
+          gh release create "$tag" --title "$tag" --notes-file notes.md \
+            || gh release edit "$tag" --notes-file notes.md

@@ -1,6 +1,6 @@
 # Deployment and build
 
-**Owns:** `deploy/Dockerfile`, `deploy/compose.yaml`, `deploy/dex.yaml`, `deploy/prometheus.yaml`, `deploy/prometheus-rules.yaml`, `deploy/otel-collector.yaml`, root `Cargo.toml` (workspace deps/lints/profiles), `rust-toolchain.toml`, `.cargo/config.toml`, `.github/workflows/ci.yml`, `mise.toml` (`deploy/nginx/*` is owned by [reverse-proxy](reverse-proxy.md))
+**Owns:** `deploy/Dockerfile`, `deploy/compose.yaml`, `deploy/dex.yaml`, `deploy/prometheus.yaml`, `deploy/prometheus-rules.yaml`, `deploy/otel-collector.yaml`, root `Cargo.toml` (workspace deps/lints/profiles), `rust-toolchain.toml`, `.cargo/config.toml`, `.github/workflows/ci.yml`, `.github/workflows/release.yml`, `mise.toml` (`deploy/nginx/*` is owned by [reverse-proxy](reverse-proxy.md))
 **Related:** [configuration](../configuration.md), [server/runtime](../server/runtime.md), [core/observability](../core/observability.md), [api/auth](../api/auth.md), [api/http](../api/http.md), [reverse-proxy](reverse-proxy.md), [host-setup](host-setup.md)
 
 ## Purpose
@@ -333,6 +333,31 @@ exceeds the runner's disk and kills the job mid-step). `ui`: Node 22, `npm ci` /
 the **committed-dist drift guard** — the rebuild must reproduce
 `falcon-server/ui/dist` byte-for-byte or the job fails
 ([server/ops-ui](../server/ops-ui.md) Build and embedding).
+
+### Releases (`.github/workflows/release.yml`)
+
+Triggered by a `v*` tag, never by a push to `master`: a release is a human
+decision and the tag is how that decision is expressed. `workflow_dispatch`
+can rebuild an existing tag, and re-running over an already-published
+release edits it rather than failing.
+
+The first step asserts the **tag matches the workspace version** in
+`Cargo.toml`. This is not bookkeeping: `GET /version` is an AGPL section 13
+source offer ([api/http](../api/http.md)), so an image that reports a
+different version than its tag points a user at source that is not what
+they are running.
+
+It publishes both image variants to `ghcr.io` — `:X.Y.Z` and `:latest` from
+the `runtime` target, `:X.Y.Z-cuda` from `runtime-cuda` — and a GitHub
+release whose notes point at `CHANGELOG.md` and name the CUDA image's
+current limitation, since hardware decode does not function yet
+([cv/pipeline](../cv/pipeline.md) V4).
+
+**Not yet wired:** the binary reports a null build revision, because the
+Dockerfile does not accept a `FALCON_GIT_SHA` build-arg to pass through to
+the build stage. Until it does, `GET /version` and the UI footer name the
+version but not the commit, which both render honestly as "no revision
+recorded" rather than guessing.
 
 ## Decisions
 
