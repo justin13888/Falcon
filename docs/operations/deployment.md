@@ -82,22 +82,38 @@ Note `tracing` is compiled with `release_max_level_debug`
 
 ### Container image (`deploy/Dockerfile`)
 
-Four stages, cargo-chef for dependency-layer caching:
+cargo-chef for dependency-layer caching. **Every Rust stage descends from
+one `chef` base**, so the compiler that cooks the dependencies is the
+compiler that builds against them:
 
 | Stage | Base | Does |
 |---|---|---|
-| 1 `planner` | `lukemathwalker/cargo-chef:latest-rust-1.90` | `cargo chef prepare` → `recipe.json` |
-| 2 `cacher` | same | installs `nasm`, `cargo chef cook --release` (deps only; cached while the recipe is stable) |
-| 3 `builder` | `rust:1.90-bookworm-slim` | installs `nasm`, copies target + cargo home from cacher, `cargo build --release --bin falcon` |
-| 3b `builder-cuda` | same | same copies (and `nasm`), `cargo build --release --bin falcon --features cuda` (ort CUDA EP + NVDEC probe/backend; runtime-dlopen, so no CUDA SDK in the build — [cv/pipeline](../cv/pipeline.md) D8) |
+| 1 `chef` | `lukemathwalker/cargo-chef:latest-rust-1.90` | installs `nasm`, copies `rust-toolchain.toml`, installs the pinned toolchain |
+| 2 `planner` | `chef` | `cargo chef prepare` → `recipe.json` |
+| 2a `cacher` | `chef` | `cargo chef cook --release` (deps only; cached while the recipe is stable) |
+| 3 `builder` | `cacher` | `cargo build --release --bin falcon` |
+| 3b `builder-cuda` | `cacher` | `cargo build --release --bin falcon --features cuda` (ort CUDA EP + NVDEC probe/backend; runtime-dlopen, so no CUDA SDK in the build — [cv/pipeline](../cv/pipeline.md) D8) |
 | 4b `runtime-cuda` | `nvidia/cuda:${CUDA_VERSION}-runtime-ubuntu22.04` | the CUDA variant, selected with `--target runtime-cuda` (below) |
 | 4 `runtime` | `gcr.io/distroless/cc-debian12` | binary at `/usr/local/bin/falcon` — **last stage, so a target-less build produces the CPU image** |
 
-Both compiling stages install **nasm**, matching CI and the bench workflow:
-the openh264 `source` build assembles its SIMD kernels with nasm, and
-`openh264-sys2` treats a missing nasm as non-fatal — without it the image
-silently ships the pure-C decoder, a decode-throughput regression that no
-build error would ever surface.
+The single lineage is load-bearing, not tidiness. The build stages
+previously ran on a different image from the cook stage, with `target/` and
+`CARGO_HOME` copied across and `rust-toolchain.toml` arriving only with the
+source — so the builder installed a third toolchain *after* the dependencies
+had been compiled by another and then could not see any of them
+(`error[E0463]: can't find crate for sqlx`). Descending from `cacher` means
+the cooked tree is inherited as a layer, never transplanted.
+
+`nasm` is installed once in `chef` rather than per stage: the openh264
+`source` build assembles its SIMD kernels with it, and `openh264-sys2`
+treats a missing nasm as non-fatal — without it the image silently ships the
+pure-C decoder, a decode-throughput regression that no build error would
+surface. Putting it in the base means no descendant can compile openh264
+without it.
+
+A `.dockerignore` excludes `target/` from the build context for the same
+correctness reason: a host `target/` copied in by `COPY . .` would land on
+top of the cooked dependency tree with artifacts from another toolchain.
 
 Runtime stage contract: `WORKDIR /app`, `USER 65532:65532` (distroless
 nonroot), `EXPOSE 3000`, `ENTRYPOINT ["/usr/local/bin/falcon"]`,
