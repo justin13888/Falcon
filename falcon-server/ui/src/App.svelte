@@ -14,6 +14,17 @@
   import DashboardView from "./views/DashboardView.svelte";
   import FacesView from "./views/FacesView.svelte";
   import PlaybackView from "./views/PlaybackView.svelte";
+  import { loadConfig } from "./lib/config";
+
+  // Build identity, injected into the shell so the AGPL-3.0 s13 source
+  // offer renders on first paint -- it is owed to every network user,
+  // including one who never authenticates and one whose requests all fail.
+  const build = loadConfig();
+  const buildLabel = $derived(
+    [build.version && `v${build.version}`, build.revision]
+      .filter(Boolean)
+      .join(" \u00b7 "),
+  );
 
   const ready = $derived($auth.phase === "authenticated" || $auth.phase === "disabled");
 
@@ -71,6 +82,32 @@
   {/if}
 </main>
 
+<!--
+  AGPL-3.0 section 13: a user interacting with Falcon over a network must be
+  offered the Corresponding Source of the version they are talking to. The
+  version and revision are what make the offer specific to this build; a
+  bare repository link would not identify what is running. Rendered
+  unconditionally, and never gated on auth.
+-->
+<footer>
+  {#if build.sourceUrl}
+    <span>
+      Falcon{#if buildLabel}&nbsp;{buildLabel}{/if} &mdash;
+      {build.license ?? "AGPL-3.0-only"}.
+      <a href={build.sourceUrl} rel="license noopener noreferrer" target="_blank">
+        Source code
+      </a>
+      {#if !build.revision}
+        <span class="dim">(this build recorded no revision)</span>
+      {/if}
+    </span>
+  {:else}
+    <span class="dim">
+      Falcon is AGPL-3.0-only; this build recorded no source location.
+    </span>
+  {/if}
+</footer>
+
 <style>
   header {
     display: flex;
@@ -127,5 +164,20 @@
     display: grid;
     gap: 1.5rem;
     align-content: start;
+  }
+  footer {
+    /* Matches the header's treatment (panel fill, no rule) -- app.css
+       defines no border token. */
+    margin-top: 1rem;
+    padding: 0.7rem 1rem;
+    background: var(--panel);
+    color: var(--dim);
+    font-size: 0.8rem;
+  }
+  footer a {
+    color: inherit;
+  }
+  footer a:hover {
+    color: var(--text);
   }
 </style>

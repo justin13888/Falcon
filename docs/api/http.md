@@ -1,6 +1,6 @@
 # HTTP surface
 
-**Owns:** `falcon-api/src/routes.rs`, `falcon-api/src/error.rs`
+**Owns:** `falcon-api/src/routes.rs`, `falcon-api/src/error.rs`, `falcon-core/src/build_info.rs` (the build identity behind `GET /version`; it lives in `falcon-core` so the UI shell can inject it too, but this document specifies it)
 **Related:** [api/graphql](graphql.md), [api/auth](auth.md), [stream/hls](../stream/hls.md), [server/wiring](../server/wiring.md), [core/observability](../core/observability.md), [configuration](../configuration.md), [operations/reverse-proxy](../operations/reverse-proxy.md)
 
 ## Purpose
@@ -50,6 +50,7 @@ the ops port. Both listeners render through the same
 | `GET /graphql` | main | `graphql_ws_handler` | bearer pre-upgrade **or** `connection_init` payload (see [api/auth](auth.md)) | WS upgrade, subprotocols `graphql-transport-ws`, `graphql-ws` |
 | `GET /health/live` | main **and** ops | `health_live` | none | `200 ok` (always on the main bind: orchestrator probes target the app port) |
 | `GET /health/ready` | main **and** ops | `health_ready` / `render_ready` | none | dependency checks: `200 {"status":"ready",…}` healthy, `503 {"status":"degraded",…}` on any failure |
+| `GET /version` | main | `version` | **none, deliberately** | `200` JSON `{version, revision, license, sourceUrl}`. Falcon is AGPL-3.0-only and is reached over a network, so licence section 13 owes every remote user the Corresponding Source of the version they are talking to; an offer that first demands credentials is not an offer. Carries a version, a build revision (`null` unless the build set `FALCON_GIT_SHA`), a licence identifier and a URL — no configuration, no camera, no deployment detail |
 | `GET /playground` | main | `playground` | none | HTML; route exists only when `enable_playground`; points at `/graphql` for both queries and subscriptions |
 | `GET /metrics` | ops when `metrics_bind` set, else main | `metrics_handler` / `render_metrics` | none | `Content-Type: text/plain; version=0.0.4`; route exists only where a metrics handle is passed — never on both binds |
 | `GET /streams/…` | main | merged HLS router | none | owned by [stream/hls](../stream/hls.md); merged in `falcon-server/src/wiring.rs` |
