@@ -150,7 +150,7 @@ error is a database error with `is_unique_violation()` it becomes
 | `delete_enrollment` | Idempotent; cascades that enrollment's matches. |
 | `list_enrollments`, `list_enrollments_for_identity` | `ORDER BY created_at ASC` (`face.rs:173`, `face.rs:187`). |
 | `record_match` | Plain insert. |
-| `list_matches_for_camera` / `_for_identity` | `ORDER BY occurred_at DESC LIMIT ?` (`face.rs:228`, `face.rs:246`). |
+| `list_matches_for_camera` / `_for_identity` | `ORDER BY occurred_at DESC LIMIT ? OFFSET ?`, returning `FaceMatchWithIdentity` — the match joined to its identity's name. The join, not a per-row lookup: a page of matches would otherwise be a page of extra queries, and it is sound because `face_matches.identity_id` cascades on identity delete, so a match cannot outlive the identity it names. |
 
 **`SystemEventRepo`** (`repositories/system_event.rs:16-24`): `record`
 (details serialized to `details_json`; serialization failure →

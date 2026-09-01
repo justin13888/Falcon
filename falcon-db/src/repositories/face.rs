@@ -10,7 +10,8 @@ use uuid::Uuid;
 use crate::error::DbError;
 use crate::pool::Pool;
 use crate::types::{
-    FaceEnrollment, FaceIdentity, FaceMatchRow, decode_embedding, encode_embedding,
+    FaceEnrollment, FaceIdentity, FaceMatchRow, FaceMatchWithIdentity, decode_embedding,
+    encode_embedding,
 };
 
 #[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
@@ -43,12 +44,14 @@ pub trait FaceRepo: Send + Sync + 'static {
         &self,
         camera_id: CameraId,
         limit: u32,
-    ) -> Result<Vec<FaceMatchRow>, DbError>;
+        offset: u32,
+    ) -> Result<Vec<FaceMatchWithIdentity>, DbError>;
     async fn list_matches_for_identity(
         &self,
         identity_id: FaceIdentityId,
         limit: u32,
-    ) -> Result<Vec<FaceMatchRow>, DbError>;
+        offset: u32,
+    ) -> Result<Vec<FaceMatchWithIdentity>, DbError>;
 }
 
 #[derive(Debug, Clone)]
@@ -221,43 +224,64 @@ impl FaceRepo for SqlxFaceRepo {
         Ok(())
     }
 
-    #[instrument(skip(self), fields(camera_id = %camera_id, limit))]
+    #[instrument(skip(self), fields(camera_id = %camera_id, limit, offset))]
     async fn list_matches_for_camera(
         &self,
         camera_id: CameraId,
         limit: u32,
-    ) -> Result<Vec<FaceMatchRow>, DbError> {
+        offset: u32,
+    ) -> Result<Vec<FaceMatchWithIdentity>, DbError> {
         let rows = sqlx::query(
-            "SELECT id, camera_id, recording_id, segment_id, identity_id, enrollment_id,
-                    occurred_at, similarity,
-                    bbox_xmin, bbox_ymin, bbox_xmax, bbox_ymax, acknowledged_at
-             FROM face_matches WHERE camera_id = ? ORDER BY occurred_at DESC LIMIT ?",
+            "SELECT m.id, m.camera_id, m.recording_id, m.segment_id, m.identity_id,
+                    m.enrollment_id, m.occurred_at, m.similarity,
+                    m.bbox_xmin, m.bbox_ymin, m.bbox_xmax, m.bbox_ymax, m.acknowledged_at,
+                    i.name AS identity_name
+             FROM face_matches m
+             JOIN face_identities i ON i.id = m.identity_id
+             WHERE m.camera_id = ? ORDER BY m.occurred_at DESC LIMIT ? OFFSET ?",
         )
         .bind(camera_id.to_string())
         .bind(limit)
+        .bind(offset)
         .fetch_all(self.pool.inner())
         .await?;
-        rows.into_iter().map(row_to_match).collect()
+        rows.into_iter().map(row_to_match_with_identity).collect()
     }
 
-    #[instrument(skip(self), fields(identity_id = %identity_id, limit))]
+    #[instrument(skip(self), fields(identity_id = %identity_id, limit, offset))]
     async fn list_matches_for_identity(
         &self,
         identity_id: FaceIdentityId,
         limit: u32,
-    ) -> Result<Vec<FaceMatchRow>, DbError> {
+        offset: u32,
+    ) -> Result<Vec<FaceMatchWithIdentity>, DbError> {
         let rows = sqlx::query(
-            "SELECT id, camera_id, recording_id, segment_id, identity_id, enrollment_id,
-                    occurred_at, similarity,
-                    bbox_xmin, bbox_ymin, bbox_xmax, bbox_ymax, acknowledged_at
-             FROM face_matches WHERE identity_id = ? ORDER BY occurred_at DESC LIMIT ?",
+            "SELECT m.id, m.camera_id, m.recording_id, m.segment_id, m.identity_id,
+                    m.enrollment_id, m.occurred_at, m.similarity,
+                    m.bbox_xmin, m.bbox_ymin, m.bbox_xmax, m.bbox_ymax, m.acknowledged_at,
+                    i.name AS identity_name
+             FROM face_matches m
+             JOIN face_identities i ON i.id = m.identity_id
+             WHERE m.identity_id = ? ORDER BY m.occurred_at DESC LIMIT ? OFFSET ?",
         )
         .bind(identity_id.to_string())
         .bind(limit)
+        .bind(offset)
         .fetch_all(self.pool.inner())
         .await?;
-        rows.into_iter().map(row_to_match).collect()
+        rows.into_iter().map(row_to_match_with_identity).collect()
     }
+}
+
+/// The join's row shape: a match plus its identity's name.
+fn row_to_match_with_identity(
+    row: sqlx::sqlite::SqliteRow,
+) -> Result<FaceMatchWithIdentity, DbError> {
+    let identity_name: String = row.try_get("identity_name")?;
+    Ok(FaceMatchWithIdentity {
+        r#match: row_to_match(row)?,
+        identity_name,
+    })
 }
 
 fn row_to_identity(row: sqlx::sqlite::SqliteRow) -> Result<FaceIdentity, DbError> {
@@ -475,11 +499,14 @@ mod tests {
         let m = make_match(cid, id.id, enr.id);
         repo.record_match(&m).await.unwrap();
         assert_eq!(
-            repo.list_matches_for_camera(cid, 10).await.unwrap().len(),
+            repo.list_matches_for_camera(cid, 10, 0)
+                .await
+                .unwrap()
+                .len(),
             1
         );
         assert_eq!(
-            repo.list_matches_for_identity(id.id, 10)
+            repo.list_matches_for_identity(id.id, 10, 0)
                 .await
                 .unwrap()
                 .len(),

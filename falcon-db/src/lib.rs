@@ -16,8 +16,9 @@ pub use repositories::{
 };
 pub use types::{
     AudioEventRow, AuditLogEntry, Camera, DetectionEventRow, FaceEnrollment, FaceIdentity,
-    FaceMatchRow, Recording, RecordingStatus, Segment, SystemEventRow, SystemEventSeverity,
-    camera_state_as_db_str, decode_embedding, encode_embedding, parse_camera_db_state,
+    FaceMatchRow, FaceMatchWithIdentity, Recording, RecordingStatus, Segment, SystemEventRow,
+    SystemEventSeverity, camera_state_as_db_str, decode_embedding, encode_embedding,
+    parse_camera_db_state,
 };
 
 #[cfg(any(test, feature = "mocks"))]
