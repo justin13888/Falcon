@@ -1,0 +1,24 @@
+# Build context hygiene for deploy/Dockerfile.
+#
+# `target/` matters for correctness, not just speed: the build stages inherit
+# a dependency tree that `cargo chef cook` compiled, and a `COPY . .` that
+# dragged a host `target/` in on top of it would overwrite that tree with
+# artifacts built by another toolchain on another libc.
+target/
+**/target/
+
+# Never let a host's node_modules shadow the committed production bundle
+# (falcon-server/ui/dist is what `include_dir!` embeds).
+**/node_modules/
+
+.git/
+.github/
+*.md
+!README.md
+
+# Local state that has no business in an image build.
+*.db
+*.db-shm
+*.db-wal
+.env
+.env.*
