@@ -12,6 +12,21 @@ ARG DEBIAN_VERSION=bookworm-slim
 # bindings pinned in the workspace manifest; the host driver must be at least
 # as new as this runtime (deployment.md A4).
 ARG CUDA_VERSION=12.6.3
+# ONNX Runtime for the `ort` crate. `ort` is built `load-dynamic`
+# (workspace manifest), so it dlopens libonnxruntime at *runtime* -- the
+# binary carries no copy and the runtime images must supply one, or every
+# ORT-backed component (object detection, face recognition, sound-event
+# classification) aborts the process on first use.
+#
+# 1.22.x is not a preference: ort 2.0.0-rc.10 pins ORT_API_VERSION = 22 and
+# panics outright on an older minor. Bump this only together with `ort`.
+ARG ONNXRUNTIME_VERSION=1.22.0
+# Digests are of the upstream release tarballs, verified by download; the
+# CUDA image takes the `-gpu` build because only it carries
+# libonnxruntime_providers_cuda.so, which the `cuda` feature's execution
+# provider needs at runtime.
+ARG ONNXRUNTIME_SHA256=8344d55f93d5bc5021ce342db50f62079daf39aaafb5d311a451846228be49b3
+ARG ONNXRUNTIME_GPU_SHA256=2a19dbfa403672ec27378c3d40a68f793ac7a6327712cd0e8240a86be2b10c55
 
 # -----------------------------------------------------------------------------
 # 1) Plan stage: produce a recipe.json listing all dependencies. This layer is
@@ -39,6 +54,41 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=planner /build/recipe.json recipe.json
 RUN cargo chef cook --release --recipe-path recipe.json
+
+# -----------------------------------------------------------------------------
+# 2b) ONNX Runtime fetch stages. Kept separate from the build so the download
+#     is cached independently of the Rust compile, and so the checksum gate
+#     lives in one obvious place. `--fail` matters: without it curl writes an
+#     HTML error page to the tarball and the sha256 check reports a confusing
+#     mismatch instead of a 404.
+# -----------------------------------------------------------------------------
+FROM debian:${DEBIAN_VERSION} AS onnxruntime-cpu
+ARG ONNXRUNTIME_VERSION
+ARG ONNXRUNTIME_SHA256
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/*
+RUN set -eux; \
+    curl -fsSL --retry 3 -o /tmp/ort.tgz \
+      "https://github.com/microsoft/onnxruntime/releases/download/v${ONNXRUNTIME_VERSION}/onnxruntime-linux-x64-${ONNXRUNTIME_VERSION}.tgz"; \
+    echo "${ONNXRUNTIME_SHA256}  /tmp/ort.tgz" | sha256sum -c -; \
+    mkdir -p /opt/onnxruntime; \
+    tar -xzf /tmp/ort.tgz -C /opt/onnxruntime --strip-components=1; \
+    test -f /opt/onnxruntime/lib/libonnxruntime.so
+
+FROM debian:${DEBIAN_VERSION} AS onnxruntime-gpu
+ARG ONNXRUNTIME_VERSION
+ARG ONNXRUNTIME_GPU_SHA256
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/*
+RUN set -eux; \
+    curl -fsSL --retry 3 -o /tmp/ort.tgz \
+      "https://github.com/microsoft/onnxruntime/releases/download/v${ONNXRUNTIME_VERSION}/onnxruntime-linux-x64-gpu-${ONNXRUNTIME_VERSION}.tgz"; \
+    echo "${ONNXRUNTIME_GPU_SHA256}  /tmp/ort.tgz" | sha256sum -c -; \
+    mkdir -p /opt/onnxruntime; \
+    tar -xzf /tmp/ort.tgz -C /opt/onnxruntime --strip-components=1; \
+    test -f /opt/onnxruntime/lib/libonnxruntime_providers_cuda.so
 
 # -----------------------------------------------------------------------------
 # 3) Build stage: compile the binary. There is deliberately NO node stage: the
@@ -95,24 +145,42 @@ RUN cargo build --release --bin falcon --features cuda
 FROM nvidia/cuda:${CUDA_VERSION}-runtime-ubuntu22.04 AS runtime-cuda
 WORKDIR /app
 COPY --from=builder-cuda /build/target/release/falcon /usr/local/bin/falcon
+# The GPU ONNX Runtime build: libonnxruntime.so plus the CUDA execution
+# provider the `cuda` feature registers.
+COPY --from=onnxruntime-gpu /opt/onnxruntime/lib/ /usr/local/lib/onnxruntime/
 
 # Same runtime contract as the default image: config path via FALCON_CONFIG,
 # log filter from config only (never RUST_LOG), nonroot numeric user.
-ENV FALCON_CONFIG=/etc/falcon/config.toml
+# ORT_DYLIB_PATH is absolute and explicit rather than left to the loader:
+# `ort` is `load-dynamic` and *panics* when the library is unresolvable, so
+# an exact path is the difference between a clean startup abort and a
+# process that dies inside a dependency. LD_LIBRARY_PATH covers the sibling
+# provider libraries, which ONNX Runtime loads by bare name.
+ENV FALCON_CONFIG=/etc/falcon/config.toml \
+    ORT_DYLIB_PATH=/usr/local/lib/onnxruntime/libonnxruntime.so \
+    LD_LIBRARY_PATH=/usr/local/lib/onnxruntime
 EXPOSE 3000
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/falcon"]
 CMD ["serve"]
 
 # -----------------------------------------------------------------------------
-# 4) Runtime stage: distroless cc with just the binary + (later) vendored ONNX
-#    models. The cc variant includes libgcc which `ort` and `chrono` need.
+# 4) Runtime stage: distroless cc with the binary, the ONNX Runtime shared
+#    library, and (later) vendored ONNX models. The cc variant includes
+#    libgcc and libstdc++, which `ort`, ONNX Runtime itself, and `chrono`
+#    need.
 #    Database migrations are embedded in the binary at compile time via
 #    `sqlx::migrate!` (falcon-db/src/pool.rs), so no migration files are copied.
 # -----------------------------------------------------------------------------
 FROM gcr.io/distroless/cc-debian12 AS runtime
 WORKDIR /app
 COPY --from=builder /build/target/release/falcon /usr/local/bin/falcon
+# ONNX Runtime. Without it the binary still boots and serves, but every
+# ORT-backed component -- object detection, face recognition, sound-event
+# classification -- aborts the process the moment a model is configured,
+# because `ort` is `load-dynamic` and panics rather than erroring when the
+# library is absent. Shipping it is what makes a mounted model work.
+COPY --from=onnxruntime-cpu /opt/onnxruntime/lib/ /usr/local/lib/onnxruntime/
 # Optional: copy vendored ONNX models here when they're produced by CI.
 # COPY models /app/models
 
@@ -120,7 +188,9 @@ COPY --from=builder /build/target/release/falcon /usr/local/bin/falcon
 # `observability.log_filter` (default `info,falcon=debug`), overridable as
 # FALCON_OBSERVABILITY__LOG_FILTER. See docs/core/observability.md D2.
 ENV FALCON_CONFIG=/etc/falcon/config.toml \
-    PATH=/usr/local/bin
+    PATH=/usr/local/bin \
+    ORT_DYLIB_PATH=/usr/local/lib/onnxruntime/libonnxruntime.so \
+    LD_LIBRARY_PATH=/usr/local/lib/onnxruntime
 
 EXPOSE 3000
 USER 65532:65532

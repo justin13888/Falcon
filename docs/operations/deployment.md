@@ -102,12 +102,50 @@ build error would ever surface.
 Runtime stage contract: `WORKDIR /app`, `USER 65532:65532` (distroless
 nonroot), `EXPOSE 3000`, `ENTRYPOINT ["/usr/local/bin/falcon"]`,
 `CMD ["serve"]`, `ENV FALCON_CONFIG=/etc/falcon/config.toml`. The `cc`
-distroless variant is required for the `libgcc` that `ort` and `chrono`
-need (Dockerfile stage-4 comment). Database migrations are embedded in
-the binary at compile time (`sqlx::migrate!`,
-`falcon-db/src/pool.rs:53-54`) — the image copies no migration files — and
-models are vendored under `/app/models` when CI produces them (commented
-`COPY`).
+distroless variant is required for the `libgcc` and `libstdc++` that `ort`,
+ONNX Runtime itself, and `chrono` need (Dockerfile stage-4 comment).
+Database migrations are embedded in the binary at compile time
+(`sqlx::migrate!`, `falcon-db/src/pool.rs:53-54`) — the image copies no
+migration files — and models are vendored under `/app/models` when CI
+produces them (commented `COPY`).
+
+### ONNX Runtime provisioning
+
+`ort` is built with `load-dynamic` (workspace manifest): the binary contains
+no ONNX Runtime and resolves `libonnxruntime` with `dlopen` on first use.
+That load path has **no error return** — `ort` panics, and the release
+profile's `panic = "abort"` turns that into an immediate process death with
+no typed error, no `SystemHealth` transition, and no graceful shutdown. A
+runtime that is merely absent is therefore not a degraded deployment; it is
+a crash the moment any model is configured.
+
+Both images consequently ship the runtime:
+
+| | Tarball | Installed at | `ORT_DYLIB_PATH` |
+|---|---|---|---|
+| `falcon:X.Y.Z` | `onnxruntime-linux-x64-<v>.tgz` | `/usr/local/lib/onnxruntime/` | `/usr/local/lib/onnxruntime/libonnxruntime.so` |
+| `falcon:X.Y.Z-cuda` | `onnxruntime-linux-x64-gpu-<v>.tgz` | `/usr/local/lib/onnxruntime/` | same |
+
+The CUDA image takes the `-gpu` tarball because only it carries
+`libonnxruntime_providers_cuda.so`, which the `cuda` feature's execution
+provider loads at runtime; `LD_LIBRARY_PATH` points at the same directory so
+those sibling provider libraries resolve by bare name.
+
+The version is **pinned and checksum-verified** in the fetch stage, and the
+pin is not a preference: `ort 2.0.0-rc.10` declares `ORT_API_VERSION = 22`
+and panics outright on an older ONNX Runtime minor. Bump `ONNXRUNTIME_VERSION`
+only together with the `ort` dependency, and re-verify both digests.
+
+**Running outside the image** (bare metal, or any base that is not one of
+these) means providing the runtime yourself: install onnxruntime 1.22.x and
+either place `libonnxruntime.so` on the loader path or point `ORT_DYLIB_PATH`
+at it. Falcon preflights this before constructing any ORT-backed component
+(`falcon-cv`'s `ensure_ort_runtime`), so a missing runtime is a startup
+abort naming every directory searched rather than a panic inside a
+dependency. The preflight is a presence check, not a load — a
+present-but-unloadable library (wrong architecture, missing transitive
+dependency) still reaches `ort`, and `unsafe`-free code cannot `dlopen` to
+find out (philosophy.md T2).
 
 ### Model provisioning
 
