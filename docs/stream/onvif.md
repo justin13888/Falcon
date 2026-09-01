@@ -7,8 +7,9 @@
 
 The ONVIF Profile S client is how Falcon talks to cameras about anything
 other than media frames: discovering them, resolving stream URIs, reading
-device identity, and driving PTZ. It is a typed library with no wiring into
-the recording pipeline — `falcon camera-test` consumes it through the
+device identity, driving PTZ, and subscribing to the events it publishes.
+Every surface but Events is a typed library with no wiring into the
+recording pipeline — `falcon camera-test` consumes it through the
 compatibility probe ([probe.md](probe.md),
 [../server/runtime.md](../server/runtime.md)); the PTZ mutations
 ([../api/graphql.md](../api/graphql.md)) consume it in their own slice.
@@ -26,6 +27,7 @@ compatibility probe ([probe.md](probe.md),
 | `onvif/device.rs` | Device service: `GetDeviceInformation`, `GetCapabilities`, `GetScopes` |
 | `onvif/media.rs` | Media service: `GetProfiles`, `GetStreamUri` |
 | `onvif/ptz.rs` | PTZ service: moves, stop, presets; `PtzVector`/`PanTilt`/`PtzPreset` |
+| `onvif/events.rs` | Events service: pull-point subscribe/pull/renew/unsubscribe, motion notification parsing; `PullPointSubscription`/`MotionNotification` |
 | `onvif/error.rs` | `OnvifError` |
 
 ### The client
@@ -122,6 +124,39 @@ The probe speaks the WS-Discovery revision the ONVIF core spec normatively
 references (April 2005, WS-Addressing 200408); the parser is
 namespace-agnostic and accepts the OASIS 2009 dialect equally (D5).
 
+### Pull-point events
+
+`CreatePullPointSubscription` opens a device-side queue; `PullMessages`
+long-polls it; `Renew` extends it; `Unsubscribe` closes it. The device
+answers the first call with a **subscription address that is not the events
+service URL** — commonly the same host with the subscription identity in the
+path or query — and every later call is POSTed there, carrying WS-Addressing
+`To` and `Action` headers plus the device's own `ReferenceParameters`
+verbatim (D8).
+
+Pinned constants (`falcon-stream/src/motion/onvif.rs`):
+
+| Constant | Value | Why |
+|---|---|---|
+| `SUBSCRIPTION_TERMINATION` | 60 s | short enough that a Falcon crash frees the device's queue promptly, long enough that renewal is not chatty |
+| `RENEW_MARGIN` | 20 s | renew once less than this remains |
+| `PULL_TIMEOUT` | 20 s | how long the device may hold a poll open; long-polling is the point |
+| `MESSAGE_LIMIT` | 32 | most notifications one response may carry |
+| `MIN_EMPTY_POLL_INTERVAL` | 200 ms | floor between two *empty* polls, so a device that answers an empty queue instantly cannot turn the long poll into a spin loop. A queue with events in it is drained at full speed |
+| `RETRY_INITIAL` / `RETRY_MAX` | 1 s / 60 s | re-subscription backoff, doubling |
+| `FEED_LOST_FAILURES` | 3 | consecutive failures before the feed is declared lost |
+
+The HTTP deadline for a `PullMessages` call is `PULL_TIMEOUT + the client
+timeout`, not the client timeout: a device that answers a long poll exactly
+on time must not lose a race with the transport deadline. A poll that does
+expire is logged at debug and re-issued — an empty long poll is the steady
+state of a still scene, not a failure.
+
+The driver never fails a camera. A subscription that cannot be established,
+or dies mid-flight, backs off and retries forever; after `FEED_LOST_FAILURES`
+consecutive failures it tells its sink the feed is lost, which fails the gate
+open. Recording too much is a cost; recording nothing is a lost incident.
+
 ### Testing
 
 Hermetic by construction ([../operations/testing.md](../operations/testing.md)):
@@ -216,12 +251,38 @@ keep secrets.
   Rejected: probing with 2009 namespaces (many cameras ignore it), dual
   probes (twice the multicast chatter for a dialect the parser already
   absorbs).
-- **D6 — Pull-point events are future scope.** architecture.md D7 lists
-  pull-point events in the ONVIF boundary; no Falcon surface consumes them
-  yet, and building an unconsumed subscription manager would be
-  speculation. The Events XAddr is already surfaced by `get_capabilities`
-  so the consuming slice starts from a stocked shelf. Rejected: shipping a
-  speculative pull-point loop now.
+- **D6 — Pull-point events ship, and consume exactly one topic pair.**
+  *(Superseded by S80; the original entry deferred them as future scope
+  until a Falcon surface consumed them. Recording is now that surface, so
+  the condition D6 set for building them is met and the deferral is
+  retired rather than reversed.)*
+
+  `CreatePullPointSubscription` / `PullMessages` / `Renew` / `Unsubscribe`
+  are implemented in `onvif/events.rs`, and the parser lifts exactly one
+  thing out of the queue: whether the device currently sees motion, from
+  `tns1:RuleEngine/CellMotionDetector/Motion` (data item `IsMotion`) or
+  `tns1:VideoSource/MotionAlarm` (data item `State`). Both are accepted
+  because vendors split roughly evenly between them. A device publishes its
+  whole topic set to one pull point, so everything else — tampering,
+  storage, relay outputs, audio triggers — is **parsed past, not modelled**:
+  an unconsumed event type is the speculation D6 originally refused, and
+  erroring on one would take motion down with it. Rejected: a general
+  event-to-`EventBus` bridge (every topic Falcon does not consume becomes a
+  schema and a subscriber contract to maintain), and modelling tampering now
+  (no surface consumes it — the same test D6 applied to motion).
+
+- **D8 — Reference parameters are replayed from the raw response bytes.**
+  WS-Addressing requires a subscription's `ReferenceParameters` be echoed in
+  the header of every later call *as the device wrote them*, and D2's
+  local-name-only parse tree has already discarded the namespace prefixes
+  those parameters are matched on. So `parse_subscription` takes the
+  untouched response body alongside the tree and slices the element out
+  byte for byte. Rejected: re-serializing from the parsed tree (silently
+  drops the namespace binding, and the failure mode is a device that ignores
+  every pull — invisible in fixtures, fatal on hardware), and ignoring
+  reference parameters entirely (works for devices that encode identity in
+  the subscription URL, which is most of them, and fails for the rest with
+  no diagnostic).
 - **D7 — The client has no configuration surface of its own; consumers own
   their parameter sources.** `camera-test` takes `--onvif*` CLI flags
   ([../server/runtime.md](../server/runtime.md)), with RTSP-host derivation
@@ -269,6 +330,17 @@ keep secrets.
   arrive, camera quirk tolerance (D2, D5's dialect bet, fault-shape
   coverage) rests on spec conformance and fixture realism.
 
+- **A4** — A device that advertises no Events XAddr may still serve the
+  event service at its device-service URL, so a failed `GetCapabilities`
+  does not abort the subscription attempt: the attempt itself is the better
+  test, and its failure is typed either way.
+- **A5** — Pull-point verification is fixture-bound for the same reason as
+  A3: no ONVIF hardware exists in the development environment. Topic
+  vocabulary, the two data-item spellings, renewal timing, and reference
+  parameter replay rest on the ONVIF core specification and on responses
+  shaped after real devices, not on a device that answered.
+
 ## Current deviations
 
-None. The module is new in S74 and matches this document.
+None. The module matches this document: S74 built it, S80 added the event
+service.

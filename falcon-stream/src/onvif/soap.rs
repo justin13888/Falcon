@@ -48,6 +48,17 @@ pub(crate) fn xml_escape(value: &str) -> String {
     out
 }
 
+/// Format a `Duration` as an `xs:duration` (`PT2S`, `PT0.500S`). Shared by
+/// the PTZ deadman timeout and the Events subscription/long-poll budgets.
+pub(crate) fn xsd_duration(d: std::time::Duration) -> String {
+    let ms = d.as_millis();
+    if ms.is_multiple_of(1000) {
+        format!("PT{}S", ms / 1000)
+    } else {
+        format!("PT{}.{:03}S", ms / 1000, ms % 1000)
+    }
+}
+
 /// Wrap a body (and optional header content) in a SOAP 1.2 envelope.
 pub(crate) fn envelope(header: Option<&str>, body: &str) -> String {
     let header = header

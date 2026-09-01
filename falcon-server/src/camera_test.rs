@@ -200,6 +200,7 @@ fn resolve_target(cfg: &FalconConfig, args: &CameraTestArgs) -> Result<ProbeTarg
                 username: None,
                 password_env: None,
                 onvif_url: None,
+                onvif_events: false,
                 transport,
                 segment_duration_seconds: 2.0,
                 retention_days: 0,

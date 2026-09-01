@@ -682,7 +682,7 @@ reopened; each divergence is recorded on the issue it came from.
 - **Verify:** `cargo nextest run -p falcon-stream` — playlist tag shape and hold-back arithmetic; a request for a future `_HLS_msn` parks and releases only on part publication; a stale `_HLS_msn` returns immediately; the part buffer is bounded; a plain-HLS client ignoring the new tags still parses a valid playlist.
 
 ### S80: ONVIF pull-point events
-- [ ] **Docs:** stream/onvif.md (D6 superseded, Design: event service), stream/recording.md (ONVIF trigger), architecture.md D7, configuration.md, core/observability.md
+- [x] **Docs:** stream/onvif.md (D6 superseded, D8, Design: event service), stream/recording.md (ONVIF trigger), architecture.md D7, configuration.md, core/observability.md
 - **Files:** `falcon-stream/src/onvif/events.rs`, `falcon-stream/src/motion.rs`, `falcon-server/src/wiring.rs`, `falcon-core/src/config.rs`
 - **Change:** `CreatePullPointSubscription`/`PullMessages`/`Renew`/`Unsubscribe` in the existing hand-rolled SOAP idiom, and a supervised per-camera consumer. Where a decoding motion gate exists the events force it open through the seam audio-triggered recording already uses; where one cannot run — `motion_gating` off, or H.265 on a CPU-only backend, where the gate fails open and records continuously (recording.md D11) — the subscription instead backs a standalone `OnvifMotionGate`. Closes the last surface of [#1](https://github.com/justin13888/Falcon/issues/1).
 - **Depends on:** —

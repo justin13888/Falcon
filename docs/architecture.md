@@ -237,8 +237,10 @@ becomes `pub` in `lib.rs` without a doc owning it.
   tracked as [#1](https://github.com/justin13888/Falcon/issues/1). The
   client half of that boundary is implemented in
   `falcon-stream/src/onvif/` ([stream/onvif.md](stream/onvif.md)) —
-  discovery, media, device information, and PTZ calls; pull-point events
-  and the consuming surfaces remain future slices. Falcon
+  discovery, media, device information, PTZ calls, and pull-point events,
+  the last of which feeds device-side motion into recording
+  ([stream/recording.md](stream/recording.md) "ONVIF-triggered
+  force-open"). The boundary is now implemented in full. Falcon
   never speaks vendor cloud APIs and never manages camera firmware —
   brand-specific integrations are an unbounded, untestable support matrix,
   and firmware management is a security liability that belongs to vendor

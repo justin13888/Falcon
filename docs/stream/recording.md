@@ -1,6 +1,6 @@
 # Recorder, motion gating, and muxing
 
-**Owns:** `falcon-stream/src/recorder.rs`, `falcon-stream/src/motion.rs` (+ `motion/luma.rs`, `motion/tests.rs`), `falcon-stream/src/muxer.rs` (+ `muxer/hevc.rs`)
+**Owns:** `falcon-stream/src/recorder.rs`, `falcon-stream/src/motion.rs` (+ `motion/luma.rs`, `motion/onvif.rs`, `motion/tests.rs`), `falcon-stream/src/muxer.rs` (+ `muxer/hevc.rs`)
 **Related:** [ingest.md](ingest.md) (frame contract), [supervision.md](supervision.md) (drives `Recorder::run`), [hls.md](hls.md) (consumes segments), [../storage/interface.md](../storage/interface.md) (key scheme, `put`), [../db/repositories.md](../db/repositories.md) (`SegmentRepo`, `RecordingRepo`), [../core/event-bus.md](../core/event-bus.md) (`SegmentWritten`), [keyframes.md](keyframes.md) + [../cv/pipeline.md](../cv/pipeline.md) (decoded keyframes the motion gate reuses), [../cv/audio.md](../cv/audio.md) (sound-event classification), [../configuration.md](../configuration.md) (`cameras.<label>.zones`, motion thresholds), [../server/wiring.md](../server/wiring.md)
 
 ## Purpose
@@ -313,6 +313,41 @@ rendezvous wait. The latch is **one-way for the gate's lifetime**: a
 chain rebuild (`updateCamera`, zone mutations) or restart builds a fresh
 gate and re-evaluates. `observe_keyframe` keeps analyzing throughout, but
 its verdicts no longer gate recording on a latched camera.
+
+#### ONVIF-triggered force-open
+
+A camera's own motion detector is a genuinely different sensor from Falcon's
+luma analysis: it sees the full-rate stream rather than keyframes, it often
+uses PIR or vendor rules Falcon cannot reproduce, and — decisively — it works
+on cameras Falcon cannot decode at all. With `cameras.<label>.onvif_events`
+set, an ONVIF pull-point subscription ([onvif.md](onvif.md) D6) feeds it in,
+in one of two shapes chosen by whether a visual gate exists:
+
+| `motion_gating` | Gate the recorder consults | What the subscription does |
+|---|---|---|
+| `true` | `OnvifBackedGate` (composite) | forces `LumaDeltaGate` open for `motion_cooldown_seconds` on a **start** edge, and drives the `OnvifMotionGate` that takes over if the visual gate latches fail-open |
+| `false` | `OnvifMotionGate` | is the gate: records while the device reports motion, plus `motion_cooldown_seconds` after it stops |
+
+Only the **start** edge forces the visual gate open. A device saying "motion
+ended" must never *close* a gate Falcon's own analysis is still holding open
+— the override is one-way by construction, exactly as the audio one is, and
+two sensors disagreeing has to resolve toward recording.
+
+`OnvifBackedGate` runs the visual gate first even when it expects it to be
+blind, because that call is what detects and latches an undecodable codec and
+emits the operator-facing warning; only then does it hand the verdict to the
+device. This is a **runtime** handover rather than a wiring-time choice
+between two gates, because a camera's codec is not known until after connect
+(D11). Its effect is the case D11 could previously only fail open on: an
+H.265 camera on a CPU-only host goes from recording 24/7 to gating on what
+the camera reports.
+
+`OnvifMotionGate` starts fail-open and returns there whenever the feed is
+lost, so a subscription that has not been established yet, or has died,
+records rather than holds `Skip`. Unlike D11's latch it **recovers** when the
+feed returns: D11 covers a permanent condition decided once at startup (a
+codec this backend will never decode), while a subscription is transient by
+nature and a camera reboot must not disable gating for the process lifetime.
 
 #### Audio-triggered force-open
 

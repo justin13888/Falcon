@@ -155,27 +155,116 @@ const AUDIO_FRAME_QUEUE_CAPACITY: usize = 256;
 /// the first frame of a stream whose codec the backend cannot decode at all
 /// — the camera's codec is only known post-connect, so the check lives in
 /// the gate, not here ([stream/recording] D11).
+/// What [`select_motion_gate`] built for one camera: the gate the recorder
+/// consults, plus the pieces the composition root has to keep wiring.
+pub(crate) struct SelectedMotion {
+    /// The gate handed to the `Recorder`.
+    pub(crate) gate: Arc<dyn MotionGate>,
+    /// Present when a visual gate exists, for registration in
+    /// [`MotionGateDirectory`]'s decoded-keyframe feed.
+    pub(crate) luma: Option<Arc<LumaDeltaGate>>,
+    /// Present when `cameras.*.onvif_events` is on, for the pull-point
+    /// driver to deliver into.
+    pub(crate) onvif: Option<Arc<falcon_stream::OnvifMotionGate>>,
+}
+
 pub(crate) fn select_motion_gate(
     cfg: &CameraConfig,
     analysis: &AnalysisCapability,
-) -> (Arc<dyn MotionGate>, Option<Arc<LumaDeltaGate>>) {
-    if cfg.motion_gating {
-        let gate = Arc::new(
+) -> SelectedMotion {
+    let cooldown = std::time::Duration::from_secs_f64(cfg.motion_cooldown_seconds);
+    let onvif = cfg
+        .onvif_events
+        .then(|| Arc::new(falcon_stream::OnvifMotionGate::new(cfg.id, cooldown)));
+
+    let luma = cfg.motion_gating.then(|| {
+        Arc::new(
             LumaDeltaGate::new(
                 cfg.id,
                 LumaDeltaConfig {
                     sensitivity: cfg.motion_sensitivity,
                     luma_threshold: cfg.motion_luma_threshold,
-                    cooldown: std::time::Duration::from_secs_f64(cfg.motion_cooldown_seconds),
+                    cooldown,
                     zones: resolve_motion_zones(cfg),
                 },
             )
             .with_analysis_capability(analysis.clone()),
-        );
-        (gate.clone(), Some(gate))
-    } else {
-        (Arc::new(AlwaysRecord), None)
+        )
+    });
+
+    // Four combinations, and the interesting one is the first: with both
+    // sensors the visual gate leads and the device covers for it if its
+    // codec turns out to be undecodable ([stream/recording] D11) — which is
+    // only knowable after connect, so the handover is a runtime property of
+    // the composite rather than a choice made here.
+    let gate: Arc<dyn MotionGate> = match (&luma, &onvif) {
+        (Some(luma), Some(onvif)) => Arc::new(falcon_stream::OnvifBackedGate::new(
+            luma.clone(),
+            onvif.clone(),
+        )),
+        (Some(luma), None) => luma.clone(),
+        (None, Some(onvif)) => onvif.clone(),
+        (None, None) => Arc::new(AlwaysRecord),
+    };
+
+    SelectedMotion { gate, luma, onvif }
+}
+
+/// Delivers a pull-point subscription's motion into a camera's visual gate
+/// as the same one-way force-open a qualifying sound event uses
+/// ([cv/audio] "Audio-triggered recording").
+///
+/// Only the start edge is acted on. The device saying "motion ended" must
+/// never *close* a gate that Falcon's own analysis is still holding open —
+/// the override is one-way by construction, and two sensors disagreeing has
+/// to resolve toward recording.
+pub(crate) struct LumaForceOpen {
+    gate: Arc<LumaDeltaGate>,
+    cooldown: std::time::Duration,
+}
+
+impl falcon_stream::OnvifMotionSink for LumaForceOpen {
+    fn motion(&self, active: bool) {
+        if active {
+            self.gate.force_open(self.cooldown);
+        }
     }
+
+    // The visual gate is in charge while it works, so the feed's health is
+    // not its problem: the companion `OnvifMotionGate` in the fanout is the
+    // one that has to fail open, and it does.
+    fn feed_lost(&self) {}
+    fn feed_restored(&self) {}
+}
+
+/// Build the ONVIF client and sink for one camera's pull-point driver, or
+/// `None` when the camera has not opted in.
+///
+/// The sink fans out when both sensors exist: the notification forces the
+/// visual gate open *and* updates the device-backed gate that will take over
+/// if the visual one goes blind.
+pub(crate) fn build_onvif_motion_source(
+    cfg: &CameraConfig,
+    selected: &SelectedMotion,
+) -> Option<falcon_stream::OnvifMotionSource> {
+    let onvif_gate = selected.onvif.clone()?;
+    let url = cfg.onvif_url.clone()?;
+    let mut client = falcon_stream::OnvifClient::new(url);
+    if let (Some(username), Some(password_env)) = (&cfg.username, &cfg.password_env) {
+        client = client.with_credentials(username.clone(), password_env.clone());
+    }
+
+    let sink: Arc<dyn falcon_stream::OnvifMotionSink> = match &selected.luma {
+        Some(luma) => Arc::new(falcon_stream::OnvifMotionFanout::new(vec![
+            Arc::new(LumaForceOpen {
+                gate: luma.clone(),
+                cooldown: std::time::Duration::from_secs_f64(cfg.motion_cooldown_seconds),
+            }),
+            onvif_gate,
+        ])),
+        None => onvif_gate,
+    };
+    Some(falcon_stream::OnvifMotionSource::new(cfg.id, client, sink))
 }
 
 /// Map the selected decode backend's codec capability
@@ -1890,12 +1979,61 @@ mod tests {
             motion_gating: true,
             ..cfg
         };
-        let (gate, luma) = select_motion_gate(&cfg, &cpu_capability());
-        assert_eq!(gate.name(), "luma_delta");
+        let selected = select_motion_gate(&cfg, &cpu_capability());
+        assert_eq!(selected.gate.name(), "luma_delta");
         assert!(
-            luma.is_some(),
+            selected.luma.is_some(),
             "the concrete luma handle must exist for the decoded-keyframe feed"
         );
+        assert!(selected.onvif.is_none(), "onvif_events is off by default");
+    }
+
+    /// S80: with both sensors the composite leads with vision and keeps the
+    /// device-backed gate in hand for the moment analysis turns out to be
+    /// impossible ([stream/recording] D11 handover).
+    #[test]
+    fn onvif_events_with_motion_gating_selects_the_composite() {
+        let cfg = testkit::synthetic_camera_config(falcon_core::CameraId::new());
+        let cfg = falcon_core::CameraConfig {
+            motion_gating: true,
+            onvif_events: true,
+            onvif_url: Some(url::Url::parse("http://cam.lan/onvif/device_service").unwrap()),
+            ..cfg
+        };
+        let selected = select_motion_gate(&cfg, &cpu_capability());
+        assert_eq!(selected.gate.name(), "onvif_backed_luma");
+        assert!(selected.luma.is_some());
+        assert!(selected.onvif.is_some());
+        assert!(
+            build_onvif_motion_source(&cfg, &selected).is_some(),
+            "an opted-in camera with an endpoint must get a driver"
+        );
+    }
+
+    /// With no visual gate to lead, the device's detector *is* the gate —
+    /// the shape that gives a camera Falcon cannot decode real gating
+    /// instead of unconditional recording.
+    #[test]
+    fn onvif_events_without_motion_gating_selects_the_onvif_gate() {
+        let cfg = testkit::synthetic_camera_config(falcon_core::CameraId::new());
+        let cfg = falcon_core::CameraConfig {
+            motion_gating: false,
+            onvif_events: true,
+            onvif_url: Some(url::Url::parse("http://cam.lan/onvif/device_service").unwrap()),
+            ..cfg
+        };
+        let selected = select_motion_gate(&cfg, &cpu_capability());
+        assert_eq!(selected.gate.name(), "onvif_motion");
+        assert!(selected.luma.is_none());
+        assert!(selected.onvif.is_some());
+    }
+
+    /// No opt-in, no driver — the subscription is never opened speculatively.
+    #[test]
+    fn no_onvif_events_means_no_driver() {
+        let cfg = testkit::synthetic_camera_config(falcon_core::CameraId::new());
+        let selected = select_motion_gate(&cfg, &cpu_capability());
+        assert!(build_onvif_motion_source(&cfg, &selected).is_none());
     }
 
     /// S65: `cameras.<label>.zones` reach the gate with each zone's
@@ -1940,9 +2078,12 @@ mod tests {
     fn motion_gating_off_selects_always_record() {
         // `false` selects the neutral gate, so recording is unconditional.
         let cfg = testkit::synthetic_camera_config(falcon_core::CameraId::new());
-        let (gate, luma) = select_motion_gate(&cfg, &cpu_capability());
-        assert_eq!(gate.name(), "always_record");
-        assert!(luma.is_none(), "AlwaysRecord consumes no decoded keyframes");
+        let selected = select_motion_gate(&cfg, &cpu_capability());
+        assert_eq!(selected.gate.name(), "always_record");
+        assert!(
+            selected.luma.is_none(),
+            "AlwaysRecord consumes no decoded keyframes"
+        );
     }
 
     /// S64: the `MotionGateDirectory` sink routes a decoded keyframe to the

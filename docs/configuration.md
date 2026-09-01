@@ -279,6 +279,7 @@ label, the embedded `id` is the UUID used in the database
 | `username` | unset | requires `password_env` | camera credentials |
 | `password_env` | unset | — | env var holding the password |
 | `onvif_url` | unset | scheme ∈ {http, https} | ONVIF device-service endpoint (conventionally `http://<host>/onvif/device_service`), consumed by the PTZ backend ([api/graphql](api/graphql.md) PTZ, [stream/onvif](stream/onvif.md) D7). **PTZ is opt-in per camera**: unset means the camera reports `ptzSupported: false` and PTZ commands are refused with a typed error, never a timeout. ONVIF authenticates with the same `username`/`password_env` pair as RTSP |
+| `onvif_events` | `false` | requires `onvif_url` | subscribe to the camera's ONVIF pull-point event stream and feed its motion into recording ([stream/recording](stream/recording.md) "ONVIF-triggered force-open", [stream/onvif](stream/onvif.md) D6). With `motion_gating = true` the device's motion reinforces Falcon's visual gate and takes over if that analysis proves impossible for the camera's codec; with `motion_gating = false` it becomes the gate. Opt-in per camera for the same reason `onvif_url` is: capability is declared, never guessed |
 | `transport` | `tcp` | `tcp` \| `udp` | preferred RTP transport (`falcon-core/src/config.rs:437-443`) |
 | `segment_duration_seconds` | required | `[1.0, 60.0]` | target segment length; rounded to keyframe boundaries |
 | `retention_days` | required | `[0, 3650]` | `0` = keep forever |

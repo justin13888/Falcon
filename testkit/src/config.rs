@@ -171,6 +171,7 @@ pub fn synthetic_camera_config(id: CameraId) -> CameraConfig {
         username: None,
         password_env: None,
         onvif_url: None,
+        onvif_events: false,
         transport: RtspTransport::Tcp,
         segment_duration_seconds: 2.0,
         retention_days: 7,

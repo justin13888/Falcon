@@ -28,6 +28,9 @@ pub use frame::{
 pub use hls::{HlsAssembler, HlsRegistry, WindowEntry};
 pub use ingest::{CameraIngest, FrameStream, RetinaCameraIngest, SyntheticCameraIngest};
 pub use keyframe::{KeyframeBroadcaster, KeyframeNotice, KeyframeStream};
+pub use motion::onvif::{
+    OnvifBackedGate, OnvifMotionFanout, OnvifMotionGate, OnvifMotionSink, OnvifMotionSource,
+};
 pub use motion::{
     ANALYSIS_HEIGHT, ANALYSIS_WIDTH, AlwaysRecord, AnalysisCapability, LumaDeltaConfig,
     LumaDeltaGate, MotionDecision, MotionGate, MotionZone, PayloadDeltaGate,
@@ -38,8 +41,8 @@ pub use muxer::{
     codec_info_from_init, hevc_codec_string, init_video_codec,
 };
 pub use onvif::{
-    Capabilities, DeviceInformation, DiscoveredDevice, MediaProfile, OnvifClient, OnvifError,
-    PanTilt, PtzPreset, PtzVector,
+    Capabilities, DeviceInformation, DiscoveredDevice, MediaProfile, MotionNotification,
+    OnvifClient, OnvifError, PanTilt, PtzPreset, PtzVector, PullPointSubscription,
 };
 // WS-Discovery, re-exported as a module because callers want both
 // `discover` (multicast) and `probe` (directed). architecture.md's public

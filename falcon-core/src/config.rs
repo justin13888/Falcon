@@ -853,6 +853,17 @@ pub struct CameraConfig {
     /// pair as RTSP (stream/onvif.md D3).
     #[serde(default)]
     pub onvif_url: Option<Url>,
+    /// Subscribe to the camera's ONVIF pull-point event stream and feed its
+    /// motion notifications into recording ([stream/recording] "ONVIF
+    /// -triggered force-open"). Requires `onvif_url`: capability is declared,
+    /// never guessed from the RTSP host ([stream/onvif] D7).
+    ///
+    /// With `motion_gating = true` the device's motion reinforces Falcon's
+    /// own visual gate and takes over if that analysis turns out to be
+    /// impossible for the camera's codec; with `motion_gating = false` it
+    /// becomes the gate outright.
+    #[serde(default)]
+    pub onvif_events: bool,
     /// Preferred RTP transport.
     #[serde(default)]
     pub transport: RtspTransport,
@@ -928,6 +939,11 @@ fn validate_camera_config(camera: &CameraConfig) -> Result<(), ValidationError> 
         ));
     }
     validate_camera_zones(&camera.zones)?;
+    if camera.onvif_events && camera.onvif_url.is_none() {
+        return Err(ValidationError::new(
+            "camera.onvif_events requires camera.onvif_url",
+        ));
+    }
     if let Some(onvif_url) = &camera.onvif_url
         && !matches!(onvif_url.scheme(), "http" | "https")
     {
@@ -1682,6 +1698,7 @@ mod tests {
                 username: None,
                 password_env: None,
                 onvif_url: None,
+                onvif_events: false,
                 transport: RtspTransport::Tcp,
                 segment_duration_seconds: 2.0,
                 retention_days: 1,
@@ -1755,6 +1772,7 @@ mod tests {
             username: None,
             password_env: None,
             onvif_url: Some(Url::parse("rtsp://cam.lan/onvif").unwrap()),
+            onvif_events: false,
             transport: RtspTransport::Tcp,
             segment_duration_seconds: 2.0,
             retention_days: 1,

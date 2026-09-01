@@ -8,6 +8,7 @@ use url::Url;
 
 use super::device::{self, Capabilities, DeviceInformation};
 use super::error::OnvifError;
+use super::events::{self, MotionNotification, PullPointSubscription};
 use super::media::{self, MediaProfile};
 use super::ptz::{self, PtzPreset, PtzVector};
 use super::soap::{self, XmlNode};
@@ -46,6 +47,7 @@ pub struct OnvifClient {
     device_url: Url,
     media_url: Url,
     ptz_url: Url,
+    events_url: Url,
     username: Option<String>,
     password_env: Option<String>,
     timeout: Duration,
@@ -64,6 +66,7 @@ impl OnvifClient {
             http: reqwest::Client::default(),
             media_url: device_service_url.clone(),
             ptz_url: device_service_url.clone(),
+            events_url: device_service_url.clone(),
             device_url: device_service_url,
             username: None,
             password_env: None,
@@ -107,6 +110,13 @@ impl OnvifClient {
         self
     }
 
+    /// Address Events-service requests to this URL instead of the device URL.
+    #[must_use]
+    pub fn with_events_url(mut self, url: Url) -> Self {
+        self.events_url = url;
+        self
+    }
+
     /// Override the per-request timeout budget (default 10 s).
     #[must_use]
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
@@ -130,6 +140,12 @@ impl OnvifClient {
     #[must_use]
     pub fn ptz_service_url(&self) -> &Url {
         &self.ptz_url
+    }
+
+    /// The Events-service URL this client addresses.
+    #[must_use]
+    pub fn events_service_url(&self) -> &Url {
+        &self.events_url
     }
 
     // -- Device service -----------------------------------------------------
@@ -170,6 +186,9 @@ impl OnvifClient {
         }
         if let Some(url) = &caps.ptz_xaddr {
             self.ptz_url = url.clone();
+        }
+        if let Some(url) = &caps.events_xaddr {
+            self.events_url = url.clone();
         }
         Ok(caps)
     }
@@ -264,6 +283,91 @@ impl OnvifClient {
         ptz::parse_presets(&doc)
     }
 
+    // -- Events service -----------------------------------------------------
+
+    /// ONVIF Events `CreatePullPointSubscription`: open a device-side event
+    /// queue that expires after `initial_termination` unless
+    /// [`renew`](Self::renew_subscription) extends it.
+    ///
+    /// The returned [`PullPointSubscription`] carries its own address —
+    /// every later call goes there, not to the Events service URL.
+    pub async fn create_pull_point_subscription(
+        &self,
+        initial_termination: Duration,
+    ) -> Result<PullPointSubscription, OnvifError> {
+        let body = events::create_pull_point_body(initial_termination);
+        let (doc, raw) = self
+            .call_raw(
+                self.events_url.clone(),
+                Some(events::ACTION_CREATE_PULL_POINT),
+                None,
+                &body,
+            )
+            .await?;
+        events::parse_subscription(&doc, &raw)
+    }
+
+    /// ONVIF Events `PullMessages`: long-poll the subscription for up to
+    /// `timeout`, returning at most `limit` messages.
+    ///
+    /// The device holds the request open until an event arrives or the
+    /// timeout expires, so the HTTP budget must exceed `timeout` — the
+    /// client raises its own deadline for this call rather than making the
+    /// caller reason about both.
+    ///
+    /// Only motion notifications are returned; a device publishing its whole
+    /// topic set to one pull point is normal, and the rest are parsed past.
+    pub async fn pull_messages(
+        &self,
+        subscription: &PullPointSubscription,
+        timeout: Duration,
+        limit: u32,
+    ) -> Result<Vec<MotionNotification>, OnvifError> {
+        let body = events::pull_messages_body(timeout, limit);
+        let doc = self
+            .call_subscription(
+                subscription,
+                events::ACTION_PULL_MESSAGES,
+                &body,
+                // Headroom over the device's own long-poll budget so a
+                // device that answers exactly on time is not raced by the
+                // transport deadline.
+                Some(timeout + self.timeout),
+            )
+            .await?;
+        Ok(events::parse_motion_notifications(&doc))
+    }
+
+    /// WS-BaseNotification `Renew`: extend the subscription by `termination`.
+    pub async fn renew_subscription(
+        &self,
+        subscription: &PullPointSubscription,
+        termination: Duration,
+    ) -> Result<(), OnvifError> {
+        let body = events::renew_body(termination);
+        let doc = self
+            .call_subscription(subscription, events::ACTION_RENEW, &body, None)
+            .await?;
+        expect_response(&doc, "RenewResponse")
+    }
+
+    /// WS-BaseNotification `Unsubscribe`: close the subscription and let the
+    /// device release its queue rather than waiting for expiry.
+    pub async fn unsubscribe(
+        &self,
+        subscription: &PullPointSubscription,
+    ) -> Result<(), OnvifError> {
+        let doc = self
+            .call_subscription(
+                subscription,
+                events::ACTION_UNSUBSCRIBE,
+                events::UNSUBSCRIBE_BODY,
+                None,
+            )
+            .await?;
+        expect_response(&doc, "UnsubscribeResponse")
+    }
+
     // -- request cycle ------------------------------------------------------
 
     /// Build the WS-Security header for one request: fresh 16-byte nonce,
@@ -294,20 +398,78 @@ impl OnvifClient {
             Service::Media => &self.media_url,
             Service::Ptz => &self.ptz_url,
         };
-        let envelope = soap::envelope(self.security_header()?.as_deref(), body);
+        self.call_raw(url.clone(), None, None, body)
+            .await
+            .map(|(doc, _raw)| doc)
+    }
+
+    /// A call addressed at a pull-point subscription: WS-Addressing `To` and
+    /// `Action` headers, plus the device's own reference parameters echoed
+    /// verbatim.
+    async fn call_subscription(
+        &self,
+        subscription: &PullPointSubscription,
+        action: &str,
+        body: &str,
+        deadline: Option<Duration>,
+    ) -> Result<XmlNode, OnvifError> {
+        let header = events::addressing_header(
+            &subscription.address,
+            action,
+            subscription.reference_parameters.as_deref(),
+        );
+        self.call_inner(
+            subscription.address.clone(),
+            Some(header),
+            body,
+            deadline.unwrap_or(self.timeout),
+        )
+        .await
+        .map(|(doc, _raw)| doc)
+    }
+
+    /// POST to an explicit URL, optionally carrying a WS-Addressing action,
+    /// and return the parsed document *and* the raw body — reference
+    /// parameters must be lifted from the untouched bytes
+    /// ([`events::parse_subscription`]).
+    async fn call_raw(
+        &self,
+        url: Url,
+        action: Option<&str>,
+        reference_parameters: Option<&str>,
+        body: &str,
+    ) -> Result<(XmlNode, Vec<u8>), OnvifError> {
+        let header =
+            action.map(|action| events::addressing_header(&url, action, reference_parameters));
+        self.call_inner(url, header, body, self.timeout).await
+    }
+
+    async fn call_inner(
+        &self,
+        url: Url,
+        extra_header: Option<String>,
+        body: &str,
+        deadline: Duration,
+    ) -> Result<(XmlNode, Vec<u8>), OnvifError> {
+        let header = match (self.security_header()?, extra_header) {
+            (Some(security), Some(extra)) => Some(format!("{security}{extra}")),
+            (Some(only), None) | (None, Some(only)) => Some(only),
+            (None, None) => None,
+        };
+        let envelope = soap::envelope(header.as_deref(), body);
 
         let response = self
             .http
-            .post(url.clone())
-            .timeout(self.timeout)
+            .post(url)
+            .timeout(deadline)
             .header("Content-Type", "application/soap+xml; charset=utf-8")
             .body(envelope)
             .send()
             .await
-            .map_err(|err| self.map_reqwest(err))?;
+            .map_err(|err| self.map_reqwest_with(err, deadline))?;
 
         let status = response.status().as_u16();
-        let body = read_capped(response, self.timeout).await?;
+        let body = read_capped(response, deadline).await?;
 
         // Auth refusal dominates: a 401/403 body is rarely useful SOAP.
         if status == 401 || status == 403 {
@@ -316,7 +478,7 @@ impl OnvifClient {
 
         match soap::parse_response(&body) {
             // Well-formed, fault-free.
-            Ok(doc) if (200..300).contains(&status) => Ok(doc),
+            Ok(doc) if (200..300).contains(&status) => Ok((doc, body)),
             // Non-success status but a clean body: report the status.
             Ok(_) => Err(OnvifError::Http { status }),
             // A SOAP fault is the most informative failure whatever the
@@ -334,11 +496,11 @@ impl OnvifClient {
         }
     }
 
-    fn map_reqwest(&self, err: reqwest::Error) -> OnvifError {
+    fn map_reqwest_with(&self, err: reqwest::Error, deadline: Duration) -> OnvifError {
         if err.is_timeout() {
             OnvifError::Timeout {
                 phase: "soap-call",
-                after: self.timeout,
+                after: deadline,
             }
         } else {
             OnvifError::Transport(err.to_string())
@@ -433,6 +595,162 @@ mod tests {
     </tds:GetDeviceInformationResponse>
   </SOAP-ENV:Body>
 </SOAP-ENV:Envelope>"#;
+
+    // -- Events service -----------------------------------------------------
+
+    fn create_response(uri: &str) -> String {
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope">
+ <s:Body>
+  <tev:CreatePullPointSubscriptionResponse xmlns:tev="http://www.onvif.org/ver10/events/wsdl">
+   <tev:SubscriptionReference>
+    <wsa:Address xmlns:wsa="http://www.w3.org/2005/08/addressing">{uri}/onvif/Subscription?Idx=7</wsa:Address>
+    <wsa:ReferenceParameters xmlns:wsa="http://www.w3.org/2005/08/addressing"><dev:SubId xmlns:dev="http://vendor.example/ns">7</dev:SubId></wsa:ReferenceParameters>
+   </tev:SubscriptionReference>
+   <wsnt:TerminationTime xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2">2026-09-01T10:01:00Z</wsnt:TerminationTime>
+  </tev:CreatePullPointSubscriptionResponse>
+ </s:Body>
+</s:Envelope>"#
+        )
+    }
+
+    const PULL_RESPONSE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope">
+ <s:Body>
+  <tev:PullMessagesResponse xmlns:tev="http://www.onvif.org/ver10/events/wsdl"
+      xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2"
+      xmlns:tt="http://www.onvif.org/ver10/schema">
+   <wsnt:NotificationMessage>
+    <wsnt:Topic>tns1:RuleEngine/CellMotionDetector/Motion</wsnt:Topic>
+    <wsnt:Message><tt:Message UtcTime="2026-09-01T10:00:05Z">
+     <tt:Data><tt:SimpleItem Name="IsMotion" Value="true"/></tt:Data>
+    </tt:Message></wsnt:Message>
+   </wsnt:NotificationMessage>
+  </tev:PullMessagesResponse>
+ </s:Body>
+</s:Envelope>"#;
+
+    /// The subscription's own address — not the events service URL — is
+    /// where every follow-up call goes, and the device's reference
+    /// parameters ride the header of each one.
+    #[tokio::test]
+    async fn pull_point_round_trip_addresses_the_subscription() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/onvif/device_service"))
+            .and(body_string_contains("CreatePullPointSubscription"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_raw(create_response(&server.uri()), "application/soap+xml"),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/onvif/Subscription"))
+            .and(body_string_contains("PullMessages"))
+            // The device's reference parameters must come back verbatim,
+            // namespace binding intact.
+            .and(body_string_contains(
+                r#"<dev:SubId xmlns:dev="http://vendor.example/ns">7</dev:SubId>"#,
+            ))
+            .and(body_string_contains("/PullMessagesRequest"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_raw(PULL_RESPONSE, "application/soap+xml"),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let client = client_for(&server);
+        let sub = client
+            .create_pull_point_subscription(Duration::from_secs(60))
+            .await
+            .unwrap();
+        assert!(sub.address.as_str().contains("/onvif/Subscription"));
+        assert!(sub.reference_parameters.is_some());
+
+        let events = client
+            .pull_messages(&sub, Duration::from_secs(1), 10)
+            .await
+            .unwrap();
+        assert_eq!(events.len(), 1);
+        assert!(events[0].active);
+    }
+
+    #[tokio::test]
+    async fn renew_and_unsubscribe_expect_their_responses() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/onvif/device_service"))
+            .and(body_string_contains("CreatePullPointSubscription"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_raw(create_response(&server.uri()), "application/soap+xml"),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/onvif/Subscription"))
+            .and(body_string_contains("Renew"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(
+                r#"<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body>
+                   <wsnt:RenewResponse xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2"/>
+                   </s:Body></s:Envelope>"#,
+                "application/soap+xml",
+            ))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/onvif/Subscription"))
+            .and(body_string_contains("Unsubscribe"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(
+                r#"<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body>
+                   <wsnt:UnsubscribeResponse xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2"/>
+                   </s:Body></s:Envelope>"#,
+                "application/soap+xml",
+            ))
+            .mount(&server)
+            .await;
+
+        let client = client_for(&server);
+        let sub = client
+            .create_pull_point_subscription(Duration::from_secs(60))
+            .await
+            .unwrap();
+        client
+            .renew_subscription(&sub, Duration::from_secs(60))
+            .await
+            .unwrap();
+        client.unsubscribe(&sub).await.unwrap();
+    }
+
+    /// A device that answers the subscription request with a fault must
+    /// surface it typed, not as a silent "no events" — the consumer decides
+    /// whether to fall back, and it cannot decide on a lie.
+    #[tokio::test]
+    async fn a_device_without_an_event_service_faults_cleanly() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/onvif/device_service"))
+            .respond_with(ResponseTemplate::new(500).set_body_raw(
+                r#"<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body>
+                   <s:Fault><s:Code><s:Value>s:Receiver</s:Value>
+                   <s:Subcode><s:Value>ter:ActionNotSupported</s:Value></s:Subcode></s:Code>
+                   <s:Reason><s:Text>Optional Action Not Implemented</s:Text></s:Reason>
+                   </s:Fault></s:Body></s:Envelope>"#,
+                "application/soap+xml",
+            ))
+            .mount(&server)
+            .await;
+
+        let err = client_for(&server)
+            .create_pull_point_subscription(Duration::from_secs(60))
+            .await
+            .unwrap_err();
+        assert_matches!(err, OnvifError::Fault { .. });
+    }
 
     #[tokio::test]
     async fn get_device_information_round_trip() {

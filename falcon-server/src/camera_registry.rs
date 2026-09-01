@@ -32,7 +32,10 @@ use tokio_util::sync::CancellationToken;
 use tracing::{Instrument as _, error, info, warn};
 use url::Url;
 
-use crate::wiring::{MotionGateDirectory, WiringError, build_camera_ingest, select_motion_gate};
+use crate::wiring::{
+    MotionGateDirectory, WiringError, build_camera_ingest, build_onvif_motion_source,
+    select_motion_gate,
+};
 
 /// Per-camera keyframe ring capacity ([stream/keyframes] Design): at one
 /// keyframe every ~2s this is minutes of backlog before a lagging CV
@@ -73,9 +76,11 @@ pub(crate) fn camera_config_from_row(row: &falcon_db::Camera) -> Result<CameraCo
         url,
         username: None,
         password_env: None,
-        // Runtime cameras have no ONVIF endpoint: PTZ is configured per
-        // camera in the config file only (configuration.md `onvif_url`).
+        // Runtime cameras have no ONVIF endpoint: PTZ and pull-point events
+        // are configured per camera in the config file only
+        // (configuration.md `onvif_url`).
         onvif_url: None,
+        onvif_events: false,
         transport: match row.transport.as_str() {
             "udp" => RtspTransport::Udp,
             _ => RtspTransport::Tcp,
@@ -239,12 +244,25 @@ impl CameraRegistry {
         ));
 
         let muxer = Arc::new(Mp4SegmentMuxer::new());
-        let (motion, luma_gate) = select_motion_gate(cfg, &self.deps.analysis_capability);
-        if let Some(gate) = luma_gate {
+        let selected = select_motion_gate(cfg, &self.deps.analysis_capability);
+        if let Some(gate) = selected.luma.clone() {
             // Wire the gate into the decoded-keyframe feed; the matching
             // `remove` lives in `stop`, so rebuilds re-register cleanly.
             self.deps.motion_gates.insert(cfg.id, gate);
         }
+        // The pull-point driver rides the camera's own shutdown token, so a
+        // runtime rebuild or removal tears the subscription down with the
+        // rest of the chain rather than leaking one per rebuild.
+        if let Some(source) = build_onvif_motion_source(cfg, &selected) {
+            let events_cancel = token.clone();
+            tasks.push(spawn_chain_unit(
+                "onvif-events",
+                self.deps.shutdown.clone(),
+                token.clone(),
+                source.run(events_cancel),
+            ));
+        }
+        let motion = selected.gate;
         let recorder = Arc::new(
             Recorder::new(
                 RecorderConfig {
