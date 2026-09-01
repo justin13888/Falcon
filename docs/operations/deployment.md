@@ -347,11 +347,20 @@ source offer ([api/http](../api/http.md)), so an image that reports a
 different version than its tag points a user at source that is not what
 they are running.
 
-It publishes both image variants to `ghcr.io` — `:X.Y.Z` and `:latest` from
-the `runtime` target, `:X.Y.Z-cuda` from `runtime-cuda` — and a GitHub
-release whose notes point at `CHANGELOG.md` and name the CUDA image's
-current limitation, since hardware decode does not function yet
-([cv/pipeline](../cv/pipeline.md) V4).
+It publishes both image variants to `ghcr.io` — `:X.Y.Z` from the `runtime`
+target, `:X.Y.Z-cuda` from `runtime-cuda` — and a GitHub release whose notes
+point at `CHANGELOG.md` and name the CUDA image's current limitation, since
+hardware decode does not function yet ([cv/pipeline](../cv/pipeline.md) V4).
+
+`:latest` moves **only for a plain `vX.Y.Z` tag**. A prerelease
+(`v0.2.0-rc1`) publishes its version tag and a GitHub *prerelease*, but
+never becomes what `docker pull` resolves to by default — moving `latest`
+onto a release candidate silently upgrades every deployment tracking it.
+
+Both jobs pass the tag into their shell steps through `env:` rather than
+`${{ }}` interpolation. A tag name is attacker-chosen text and these steps
+hold `packages: write` and `contents: write`; as an environment variable it
+is data the shell quotes, never script it splices.
 
 **Not yet wired:** the binary reports a null build revision, because the
 Dockerfile does not accept a `FALCON_GIT_SHA` build-arg to pass through to

@@ -35,12 +35,23 @@ jobs:
       # A release whose image reports a different version than its tag is
       # worse than no release: `GET /version` is an AGPL section 13 source
       # offer, and it has to name the source it was actually built from.
+      # Every `run:` below takes the tag through `env:` rather than `${{ }}`
+      # interpolation. A tag name is attacker-chosen text, and expanding it
+      # into a shell body splices it into a script that holds
+      # `packages: write` -- the standard Actions injection shape. As an
+      # environment variable it is data the shell quotes, never code.
       - name: Tag matches the manifest version
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
-          tag="${{ github.event.inputs.tag || github.ref_name }}"
+          set -euo pipefail
+          case "$TAG" in
+            v*) ;;
+            *) echo "tag $TAG does not start with v"; exit 1 ;;
+          esac
           manifest="v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
-          if [ "$tag" != "$manifest" ]; then
-            echo "tag $tag does not match workspace version $manifest"; exit 1
+          if [ "$TAG" != "$manifest" ]; then
+            echo "tag $TAG does not match workspace version $manifest"; exit 1
           fi
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
@@ -48,11 +59,33 @@ jobs:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      # `latest` is gated on the tag being a plain vX.Y.Z. A prerelease --
+      # v0.2.0-rc1, v1.0.0-beta.2 -- must never become what `docker pull
+      # falcon` resolves to; moving `latest` onto an RC silently upgrades
+      # every deployment that tracks it.
       - id: meta
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+          REPOSITORY: ${{ github.repository }}
         run: |
-          tag="${{ github.event.inputs.tag || github.ref_name }}"
-          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
-          echo "repo=$(echo '${{ github.repository }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          version="${TAG#v}"
+          repo="$(printf '%s' "$REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          {
+            echo "version=$version"
+            echo "repo=$repo"
+          } >> "$GITHUB_OUTPUT"
+          tags="$REGISTRY/$repo:$version"
+          if printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            tags="$tags"$'\n'"$REGISTRY/$repo:latest"
+          else
+            echo "prerelease $version: not moving :latest"
+          fi
+          {
+            echo "tags<<EOF"
+            echo "$tags"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
       # NOTE: the binary's `GET /version` reports a null revision until the
       # Dockerfile accepts a FALCON_GIT_SHA build-arg and passes it through
       # as an env var to the build stage. That is a one-line change in
@@ -68,9 +101,7 @@ jobs:
           file: deploy/Dockerfile
           target: runtime
           push: true
-          tags: |
-            ${{ env.REGISTRY }}/${{ steps.meta.outputs.repo }}:${{ steps.meta.outputs.version }}
-            ${{ env.REGISTRY }}/${{ steps.meta.outputs.repo }}:latest
+          tags: ${{ steps.meta.outputs.tags }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - name: CUDA image
@@ -93,16 +124,23 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.inputs.tag || github.ref }}
+      # Tag and repository arrive through `env:` for the same reason as in
+      # the `images` job: this step holds `contents: write`.
       - name: Publish the GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+          REPOSITORY: ${{ github.repository }}
+          SERVER_URL: ${{ github.server_url }}
         run: |
           set -euo pipefail
-          tag="${{ github.event.inputs.tag || github.ref_name }}"
-          version="${tag#v}"
-          repo=$(echo '${{ github.repository }}' | tr '[:upper:]' '[:lower:]')
+          version="${TAG#v}"
+          repo="$(printf '%s' "$REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          # Absolute: release notes render at /releases/tag/<tag>, where a
+          # relative path resolves against that directory and 404s.
+          changelog="$SERVER_URL/$REPOSITORY/blob/$TAG/CHANGELOG.md"
           {
-            echo "See [CHANGELOG.md](../blob/$tag/CHANGELOG.md) for this release's entry."
+            echo "See [CHANGELOG.md]($changelog) for this release's entry."
             echo
             echo "Images:"
             echo "- \`ghcr.io/$repo:$version\` — CPU, distroless"
@@ -110,7 +148,13 @@ jobs:
             echo "  functional yet (docs/cv/pipeline.md V4), so prefer the CPU image unless"
             echo "  you specifically want the CUDA ONNX Runtime execution provider."
           } > notes.md
+          # A prerelease tag is published as one, so it is not what the
+          # repository offers as the current release.
+          prerelease=""
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            prerelease="--prerelease"
+          fi
           # Idempotent: a re-run of workflow_dispatch over an existing tag
           # updates the release instead of failing.
-          gh release create "$tag" --title "$tag" --notes-file notes.md \
-            || gh release edit "$tag" --notes-file notes.md
+          gh release create "$TAG" --title "$TAG" --notes-file notes.md $prerelease \
+            || gh release edit "$TAG" --notes-file notes.md $prerelease
