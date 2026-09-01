@@ -48,6 +48,55 @@ jobs:
       - name: test
         run: cargo test --workspace
 
+  # Container image (deploy/Dockerfile). Until this job existed the Dockerfile
+  # was never built by CI at all, so image-only regressions -- a missing
+  # runtime library, a broken stage graph -- could only be found by an
+  # operator. The image build is the gate; the two exec-form invocations
+  # below are the smoke test, chosen because they exercise the binary in the
+  # image without needing cameras, storage, or a database.
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free runner disk space
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+      - uses: docker/setup-buildx-action@v3
+      - name: Build the CPU image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/Dockerfile
+          target: runtime
+          load: true
+          tags: falcon:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      # `falcon healthcheck` with nothing listening must fail, and must do so
+      # as a clean nonzero exit rather than a panic or a hang -- that is the
+      # contract the container HEALTHCHECK depends on.
+      - name: healthcheck exits nonzero with no server running
+        run: |
+          if docker run --rm falcon:ci healthcheck --timeout 2; then
+            echo "healthcheck succeeded with no server running"; exit 1
+          fi
+      - name: config-validate accepts the example config
+        run: |
+          docker run --rm -v "$PWD/deploy/falcon.example.toml:/etc/falcon/config.toml:ro" \
+            falcon:ci config-validate
+      # The image must carry a loadable ONNX Runtime at the exact path
+      # ORT_DYLIB_PATH names. `ort` is load-dynamic and panics when it cannot
+      # resolve the library, so an image missing it aborts the process on the
+      # first configured model -- which is precisely the regression this
+      # asserts against. distroless has no shell, so the check runs against a
+      # non-distroless stage that shares the fetch.
+      - name: ONNX Runtime is present in the image
+        run: |
+          docker run --rm --entrypoint /usr/local/bin/falcon falcon:ci --version
+          docker create --name falcon-ci falcon:ci
+          docker cp falcon-ci:/usr/local/lib/onnxruntime/libonnxruntime.so /tmp/libonnxruntime.so
+          docker rm falcon-ci
+          test -s /tmp/libonnxruntime.so
+
   # Web frontend (docs/server/ops-ui.md): typecheck, unit tests, and the
   # committed-dist drift guard — the production bundle under
   # falcon-server/ui/dist is committed and embedded at cargo build time, so
