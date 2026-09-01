@@ -3,7 +3,7 @@
 This inventory separates what Falcon does today from documented targets and
 known gaps. That distinction matters because the design documents describe the
 target system, while source code determines whether a feature is operational.
-The review covers the repository as of 2026-08-21.
+The review covers the repository as of 2026-09-01.
 
 ## Status key
 
@@ -44,7 +44,7 @@ The review covers the repository as of 2026-08-21.
 | Plain live HLS | **Implemented** | HLS v6 master/media playlists, init segment and `.m4s` routes, 12-segment live window, database bootstrap, event updates, and storage fallback (`falcon-stream/src/hls.rs`). |
 | Recording playback API | **Implemented** | Metadata, raw HLS segment routes, time-range VOD playlists, and the `playbackTimeline` query, plus the user-facing scrubbable timeline with seek, gap indicators, and range export in the frontend ([ops UI](server/ops-ui.md) playback timeline). |
 | Historical playback | **Implemented** | Time-range VOD HLS playlists over stored recordings (`vod.m3u8?start=&end=`, max 6 h span, retention gaps are gaps not errors) plus the `playbackTimeline` GraphQL query returning recording boundaries, per-segment timing, and gaps ([HLS design](stream/hls.md), [schema](api/graphql.md)). The scrubbable timeline UI shipped with S72: window pickers, click-to-seek with wall-clock→media-offset mapping, gap indicators (never errors), and drag-select range export as a plain VOD-playlist link with the 6 h span enforced client-side ([ops UI](server/ops-ui.md) playback timeline). |
-| LL-HLS | **Planned, not this generation** | Planned and tracked, but explicitly not this design generation; plain HLS is the pinned live-latency choice ([HLS decision D1](stream/hls.md), [philosophy T3](philosophy.md)). |
+| LL-HLS | **Implemented** | The live path for every camera since S78/S79 ([HLS decision D1](stream/hls.md)): segments are muxed as parts and are the byte-exact concatenation of them, the playlist carries `EXT-X-SERVER-CONTROL` / `EXT-X-PART-INF` / `EXT-X-PART` / `EXT-X-PRELOAD-HINT`, and the playlist handler honours `_HLS_msn`/`_HLS_part` blocking reload. Parts are served from a bounded in-memory buffer and never stored, so the disk write budget is unchanged ([host setup](operations/host-setup.md) "Write budget"). Glass-to-glass latency is unmeasured — no browser harness exists here — so the `< 2 s` target is a design expectation, not a measured figure. |
 | HLS discontinuities | **Implemented** | Recording switches emit `#EXT-X-DISCONTINUITY` + a per-recording `#EXT-X-MAP` (`init.m4s?rec=<id>`), with `#EXT-X-DISCONTINUITY-SEQUENCE` tracking boundaries that leave the live window ([HLS design](stream/hls.md)). |
 | H.265 (HEVC) video | **Partial** | Ingest and passthrough remux are implemented: RFC 7798 depacketization with VPS/SPS/PPS and IRAP keyframes (S60), `hvc1`/`hvcC` init segments with HEVC SPS dimension/conformance-window parsing, and `hvc1.*` HLS codec strings with a pinned fallback (S61) ([stream/ingest](stream/ingest.md), [stream/recording](stream/recording.md), [stream/hls](stream/hls.md)). CV **analysis** of HEVC is GPU-only *by design* (S63, [cv/pipeline](cv/pipeline.md) D7): a CPU H.265 decode path is deliberately absent, so on a CPU-only deployment an H.265 camera records and streams but is excluded from detection, face recognition, and motion gating v2 — loudly, once per camera (WARN + `cv:camera:{id}` degradation + a skip counter), never a per-frame failure storm. GPU HEVC analysis is declared on the NVDEC seam and pending the nvcuvid session engine ([cv/pipeline](cv/pipeline.md) V4). Passthrough only — the no-transcoding rule is not reopened. |
 | Audio recording | **Partial** | RTSP audio demux (AAC per RFC 3640, G.711 µ-law/A-law) and a passthrough second fMP4 track — `mp4a`/`esds`, `Opus`/`dOps`, `ulaw`/`alaw` sample entries, video-authoritative segment cuts, ffprobe-validated A/V sync — shipped with S67 ([stream/ingest](stream/ingest.md), [stream/recording](stream/recording.md)). Wired behind `audio.enabled` (**off by default**) since S68 — with it off nothing is demuxed. Opus ingest waits on a retina RFC 7587 depacketizer (the muxer side is ready). |
@@ -90,7 +90,7 @@ The review covers the repository as of 2026-08-21.
 | Development no-auth mode | **Implemented with guard** | Synthetic admin is available only in builds compiled with `dev-noauth`; release-safety validation prevents accidental ordinary use. |
 | MQTT publishing and Home Assistant discovery | **Implemented, opt-in** | Optional `[mqtt]` section drives a supervised publisher (QoS 1, LWT availability, in-task reconnect) for detections, face matches, camera state, and system health, with retained Home Assistant discovery for motion/person binary sensors and camera-state sensors (`falcon-server/src/mqtt.rs`; [MQTT design](server/mqtt.md)). |
 | Notification delivery (email, push, webhooks) | **Not implemented by design** | A pinned architectural boundary, not a shortfall: Falcon emits events (GraphQL subscriptions, MQTT) and Home Assistant or another automation consumer owns delivery ([MQTT design](server/mqtt.md), [philosophy T1](philosophy.md)). The honest tradeoff: a user with no Home Assistant gets less out of Falcon than a Frigate user does, and that is an accepted cost of not rebuilding a notification stack inside an NVR. |
-| REST control API, ONVIF | **Partial** | An ONVIF Profile S client library now exists — WS-Discovery, `GetProfiles`/`GetStreamUri`, `GetDeviceInformation`, and the PTZ service calls ([stream/onvif](stream/onvif.md)) — consumed at runtime by the PTZ mutation backend (`cameras.*.onvif_url`) and by `falcon camera-test`; there is no general REST management surface beyond GraphQL/HLS/health/metrics/MQTT. |
+| REST control API, ONVIF | **Partial** | The ONVIF Profile S boundary is implemented in full — WS-Discovery, `GetProfiles`/`GetStreamUri`, `GetDeviceInformation`, the PTZ service, and pull-point events ([stream/onvif](stream/onvif.md)) — consumed by the PTZ mutation backend, `falcon discover`, `falcon camera-test`, and, since S80, by recording itself: `cameras.*.onvif_events` feeds the camera's own motion detector into the gate ([recording](stream/recording.md) "ONVIF-triggered force-open"). Still **Partial** for the other half of the row: there is no general REST management surface beyond GraphQL/HLS/health/metrics/MQTT, and that remains a deliberate non-goal. Real-hardware verification is outstanding ([stream/onvif](stream/onvif.md) A3, A5). |
 | PTZ control | **Partial** | The GraphQL surface is live: `ptzPresets` plus the five admin-gated mutations, backed by the ONVIF client through the per-camera `cameras.*.onvif_url` endpoint key, with `Camera.ptzSupported` as the capability signal ([schema](api/graphql.md) PTZ, [stream/onvif](stream/onvif.md)). The UI control cluster shipped with S75 — press-and-hold pan/tilt/zoom with stop-on-release and the preset list, rendered only for PTZ cameras ([ops UI](server/ops-ui.md) PTZ controls). Real-hardware verification ([operations/camera-compatibility](operations/camera-compatibility.md)) remains pending. |
 | Trusted-proxy client IP | **Implemented** | `X-Forwarded-For` is resolved against `server.trusted_proxies` (default empty, so the header is never honored; untrusted peers are the client, trusted hops are walked right-to-left), feeding auth-failure logs and admin-mutation audit entries (`falcon-api/src/routes.rs`; [api/http](api/http.md) D7, [configuration](configuration.md)). |
 | Auth-failure logging and metrics | **Implemented** | Structured logging of credential rejections with reason and resolved client IP, plus the `falcon_auth_failures_total{reason, transport}` counter (`falcon-api/src/auth.rs`; [api/auth](api/auth.md), [core/observability](core/observability.md)). |
@@ -147,11 +147,9 @@ and owned by a document, but with no runtime path today:
    includes libavcodec-as-a-library, is an open survey awaiting a
    maintainer decision.
 2. Five-point landmark face alignment ([cv/face](cv/face.md) D4).
-3. LL-HLS — planned and tracked, explicitly not this design generation
-   ([HLS decision D1](stream/hls.md)).
-4. Opus audio ingest, waiting on a retina RFC 7587 depacketizer (the muxer
+3. Opus audio ingest, waiting on a retina RFC 7587 depacketizer (the muxer
    side is ready, [stream/ingest](stream/ingest.md)).
-5. A populated tested-camera table: the `camera-test` tooling shipped and
+4. A populated tested-camera table: the `camera-test` tooling shipped and
    submissions are open; what remains is verified reports from real
    hardware ([operations/camera-compatibility](operations/camera-compatibility.md),
    [tested cameras](cameras/tested.md)).
@@ -181,12 +179,24 @@ non-goals, as is notification delivery.
   playback, runtime camera lifecycle, the first-party web frontend with
   PKCE login, ONVIF/PTZ, and the `camera-test` compatibility tooling.
   Each is recorded as **Implemented** (or honestly **Partial**) above.
-- What remains open is narrow and mostly evidence-shaped rather than
-  feature-shaped: the nvcuvid session engine
-  ([cv/pipeline](cv/pipeline.md) V4), fault-injection confirmation of the
-  power-loss story ([benchmarks](operations/benchmarks.md) V2),
-  real-hardware camera reports
+- SLICES.md Phase 10 (S78-S83) closed the four issues Phase 9 left
+  standing, after auditing which of them the intervening work had already
+  satisfied: LL-HLS, ONVIF pull-point events feeding recording, the SQLite
+  WAL checkpoint policy, the boot-drive write budget, and the frontend's
+  entry into the pre-handoff gate. H.265 passthrough and the ops-UI PKCE
+  login needed no code — S60/S61/S63 and S71 had already delivered them.
+- What remains open is narrow and **evidence-shaped rather than
+  feature-shaped** — every item needs hardware or an environment the
+  development machine does not have, and none is a coding gap: the nvcuvid
+  session engine and with it GPU H.265 analysis
+  ([cv/pipeline](cv/pipeline.md) V4, no NVIDIA GPU), the 50-camera and
+  NVDEC-session measurements ([host setup](operations/host-setup.md) V1,
+  V3, same), fault-injection confirmation of the power-loss story
+  ([benchmarks](operations/benchmarks.md) V2, needs block-layer replay or a
+  forced VM reset), real-hardware camera reports
   ([operations/camera-compatibility](operations/camera-compatibility.md)
-  V4, [cameras/tested](cameras/tested.md) V1), and browser/Playwright
-  end-to-end coverage of the frontend (tracked by the slices, not a
-  design deviation).
+  V4, [cameras/tested](cameras/tested.md) V1) — which also leaves ONVIF
+  pull-point behaviour fixture-verified only ([stream/onvif](stream/onvif.md)
+  A5) — and browser/Playwright end-to-end coverage of the frontend, which
+  additionally caps LL-HLS verification at playlist and state-machine
+  correctness rather than measured glass-to-glass latency.
