@@ -696,7 +696,7 @@ reopened; each divergence is recorded on the issue it came from.
 - **Verify:** `cargo nextest run -p falcon-db` against a file-backed pool — both pragmas read back at their configured values; the WAL stays bounded across a write burst and grows unbounded with auto-checkpointing disabled; shutdown truncates the WAL to zero bytes and emits the catalog's checkpoint counters; the flag off emits none.
 
 ### S82: Edge-hardware write budget
-- [ ] **Docs:** operations/host-setup.md (Write budget, A-entry), storage/backends.md D7, operations/backup-restore.md
+- [x] **Docs:** operations/host-setup.md (Write budget, A5), storage/backends.md D7
 - **Files:** `docs/*` (above)
 - **Change:** State, rather than leave implied, that the service's only steady-state filesystem writers are the segment store (`storage.primary.root`) and SQLite plus its WAL (`database.url`) — models are read-only at boot and logs go to stdout/stderr with no file appender — so pointing those two keys off the boot device leaves it with no steady-state writes. Add the SD-card/eMMC write-amplification guidance the durability issue asked for, and frame `storage.fsync_on_write = false` against it.
 - **Depends on:** S79, S81
