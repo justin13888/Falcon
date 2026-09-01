@@ -1337,6 +1337,7 @@ dependencies = [
  "opentelemetry",
  "opentelemetry-otlp",
  "opentelemetry_sdk",
+ "parking_lot",
  "serde",
  "serde_json",
  "tempfile",

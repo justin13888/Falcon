@@ -32,6 +32,11 @@ metrics = { workspace = true }
 metrics-exporter-prometheus = { workspace = true }
 figment = { workspace = true }
 validator = { workspace = true }
+# Per-camera recording cursors shared with the analysis path
+# (recording_cursor.rs): a map behind an uncontended RwLock, read once per
+# keyframe. parking_lot rather than std to avoid poisoning, matching every
+# other crate in the workspace.
+parking_lot = { workspace = true }
 url = { workspace = true }
 ipnet = { workspace = true }
 mockall = { workspace = true, optional = true }

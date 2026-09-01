@@ -14,6 +14,7 @@ mod matcher;
 mod model_store;
 mod ort_arcface;
 mod ort_retinaface;
+mod ort_runtime;
 mod ort_yamnet;
 mod ort_yolo;
 mod pcm;
@@ -43,6 +44,7 @@ pub use matcher::CosineFaceMatcher;
 pub use model_store::{ModelHandle, ModelStore};
 pub use ort_arcface::{ArcFaceConfig, OrtArcFaceEmbedder};
 pub use ort_retinaface::{OrtRetinaFaceDetector, RetinaFaceConfig};
+pub use ort_runtime::{OrtRuntimeProbe, ensure_ort_runtime};
 pub use ort_yamnet::{
     OrtYamnetClassifier, YAMNET_CLASS_COUNT, YAMNET_CLASS_GROUPS, YamnetConfig, map_yamnet_scores,
 };

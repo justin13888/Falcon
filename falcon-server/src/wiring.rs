@@ -20,7 +20,7 @@ use falcon_cv::{
     ObjectDetector, OrtArcFaceEmbedder, OrtRetinaFaceDetector, OrtYamnetClassifier,
     OrtYoloDetector, RetinaFaceConfig, RuntimeNvdecProbe, SchedulerConfig, SchedulerKeyframe,
     StubAudioClassifier, StubFaceDetector, StubFaceEmbedder, StubObjectDetector, YamnetConfig,
-    YoloConfig, select_decode_backend,
+    YoloConfig, ensure_ort_runtime, select_decode_backend,
 };
 use falcon_db::{
     DbError, Pool, Repositories, SystemEventRepo, SystemEventRow, SystemEventSeverity,
@@ -421,6 +421,10 @@ async fn select_object_detector(
 ) -> Result<Arc<dyn ObjectDetector>, CvError> {
     match ModelStore::ensure(&detection.model_path, detection.model_sha256.as_deref()).await {
         Ok(handle) => {
+            // Preflight before the first ORT call: `ort` is `load-dynamic`
+            // and *panics* when libonnxruntime is absent, which under
+            // `panic = "abort"` kills the process instead of failing here.
+            ensure_ort_runtime()?;
             let detector = OrtYoloDetector::load(
                 &handle,
                 YoloConfig {
@@ -470,6 +474,7 @@ async fn select_face_detector(face: &FaceConfig) -> Result<Arc<dyn FaceDetector>
     .await
     {
         Ok(handle) => {
+            ensure_ort_runtime()?;
             let detector = OrtRetinaFaceDetector::load(
                 &handle,
                 RetinaFaceConfig {
@@ -516,6 +521,7 @@ async fn select_face_embedder(face: &FaceConfig) -> Result<Arc<dyn FaceEmbedder>
     .await
     {
         Ok(handle) => {
+            ensure_ort_runtime()?;
             let embedder = OrtArcFaceEmbedder::load(&handle, ArcFaceConfig::default())?;
             info!(
                 model = %handle.path.display(),
@@ -556,6 +562,7 @@ async fn select_face_embedder(face: &FaceConfig) -> Result<Arc<dyn FaceEmbedder>
 async fn select_audio_classifier(audio: &AudioConfig) -> Result<Arc<dyn AudioClassifier>, CvError> {
     match ModelStore::ensure(&audio.model_path, audio.model_sha256.as_deref()).await {
         Ok(handle) => {
+            ensure_ort_runtime()?;
             let classifier = OrtYamnetClassifier::load(
                 &handle,
                 YamnetConfig {
@@ -832,6 +839,11 @@ pub(crate) async fn run_server(
     // causes, and the `cv:persistence` component is one shared signal
     // across both deferred-write queues.
     let cv_health = falcon_core::HealthRegistry::new(event_bus.clone());
+    // One recording-cursor map for the process: recorders publish their
+    // position into it (via the camera registry), the CV scheduler and audio
+    // analyzer read from it to stamp events with the footage they came from
+    // ([core/recording-cursor], [cv/pipeline] "Event linkage").
+    let recording_cursors = falcon_core::RecordingCursors::new();
     let cv_persistence_health = cv_health.component("cv:persistence");
 
     // Per-camera CV cleanup hooks: the camera registry invokes these on
@@ -865,6 +877,7 @@ pub(crate) async fn run_server(
             audio_frames: audio_rig.as_ref().map(|rig| rig.frames_tx.clone()),
             camera_set: camera_set_tx,
             cv_cleanup: cv_cleanup.clone(),
+            recording_cursors: recording_cursors.clone(),
         });
 
     for (label, cam_cfg) in &config.cameras {
@@ -1103,7 +1116,12 @@ pub(crate) async fn run_server(
             .with_health_registry(cv_health.clone())
             // Decoded keyframes flow to the per-camera luma gates BEFORE the
             // sampling throttle ([stream/recording] D8).
-            .with_motion_sink(motion_gates.clone()),
+            .with_motion_sink(motion_gates.clone())
+            // Read-only view of the recorders' positions, so detection and
+            // face events name the footage they came from
+            // ([core/recording-cursor]). Read-only by construction: nothing
+            // here can influence recording (architecture.md D4).
+            .with_recording_cursors(recording_cursors.clone()),
         );
         // Camera removal drops the scheduler's per-camera state
         // ([cv/pipeline] camera removal).
@@ -1177,7 +1195,10 @@ pub(crate) async fn run_server(
         .with_deferred_queue(audio_deferred)
         // Shared with the scheduler: one `cv:camera:{id}` signal per camera
         // across both writers (core/event-bus.md `HealthSignal`).
-        .with_health_registry(cv_health.clone());
+        .with_health_registry(cv_health.clone())
+        // Same read-only recording positions the scheduler uses, so audio
+        // events link to footage identically ([core/recording-cursor]).
+        .with_recording_cursors(recording_cursors.clone());
         if config.audio.trigger_recording {
             analyzer = analyzer.with_trigger(motion_gates.clone());
         }
