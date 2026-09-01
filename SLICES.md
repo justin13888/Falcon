@@ -668,7 +668,7 @@ table and a separate `falcon-onvif` crate (stream/onvif.md D3, D7). None is
 reopened; each divergence is recorded on the issue it came from.
 
 ### S78: LL-HLS — partial fragments in the muxer
-- [ ] **Docs:** stream/recording.md ("Media segment" fragment-sequence pin, D12), stream/hls.md D1 (superseded)
+- [x] **Docs:** stream/recording.md ("Media segment" fragment-sequence pin), stream/hls.md D1 (superseded by S79)
 - **Files:** `falcon-stream/src/muxer.rs`, `falcon-stream/src/recorder.rs`
 - **Change:** `SegmentMuxer` grows a part-level API alongside `build_segment`; `build_media_segment` emits N `moof`+`mdat` fragments per segment instead of exactly one. The `mfhd.sequence_number = recorder segment sequence + 1` invariant is renegotiated to a monotonic per-recording fragment counter. `SegmentBuffer` gains a part cut at `part_target_seconds` alongside the existing keyframe and hard cuts; only the first part of a segment is independent (it carries the IDR). Passthrough is untouched — no transcoding is introduced (recording.md D6 stands unamended).
 - **Depends on:** —

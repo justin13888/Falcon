@@ -518,13 +518,21 @@ nothing in the H.265 or audio design below relaxes it.
     the H.264 path keeps its `avc1` structural brand.
   - The sample-entry choice follows `StreamParameters.video_codec`;
     `codec_info_from_init` in [hls.md](hls.md) reads it back out.
-- **Media segment** = optional `styp` + `moof` + `mdat`.
-  - `mfhd.sequence_number` = recorder segment `sequence + 1` (mfhd is
-    1-based; the recorder's sequence starts at 0). The `SegmentMuxer` trait
-    does not pass the recorder's sequence to `build_segment`, so the muxer
-    keeps an internal fragment counter that `init_segment` resets to 0 at the
-    start of each recording and `build_segment` post-increments — recovering
-    `recorder_seq + 1`, reset per recording (`muxer.rs`).
+- **Media segment** = optional `styp` + one or more `moof` + `mdat` pairs.
+  A segment is cut into **parts** of about `part_duration`
+  ([hls.md](hls.md) `EXT-X-PART`), and is the **byte-exact concatenation of
+  its parts in order** — the first part carries the segment's `styp`, later
+  parts are bare `moof`+`mdat`. A segment short enough to fit in one part is
+  the degenerate case and is byte-identical to the pre-LL-HLS output.
+  - `mfhd.sequence_number` comes from **one monotonic per-recording fragment
+    counter**, incremented once per part, that `init_segment` resets to 0 at
+    the start of each recording (mfhd is 1-based, so the first fragment is
+    1). *(Generalized from the earlier pin, `recorder segment sequence + 1`,
+    when segments gained parts: with one part per segment the two are the
+    same number, and with several the counter keeps climbing rather than
+    repeating within a segment.)* The `SegmentMuxer` trait still does not
+    pass the recorder's sequence to the muxer, which is why the counter is
+    the muxer's own (`muxer.rs`).
   - `tfdt.baseMediaDecodeTime` = first frame's `dts` in 90 kHz ticks,
     relative to the recording's first frame — derived from PTS/DTS the
     ingest already provides, never from wall clock.

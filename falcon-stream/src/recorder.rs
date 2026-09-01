@@ -19,6 +19,7 @@ use tracing::{debug, error, info, instrument, warn};
 
 use crate::error::StreamError;
 use crate::frame::{FrameKind, MediaFrame, ParameterSets, StreamParameters};
+use crate::hls::{LivePartSink, MediaPart};
 use crate::ingest::FrameStream;
 use crate::motion::{MotionDecision, MotionGate};
 use crate::muxer::SegmentMuxer;
@@ -34,6 +35,11 @@ pub struct RecorderConfig {
     /// Maximum segment length before we cut anyway, even without a keyframe.
     /// Acts as a safety net against bad ingest streams.
     pub max_segment_duration: Duration,
+    /// Target length of one LL-HLS partial segment, in media time
+    /// ([stream/hls.md] `EXT-X-PART`). Each segment is muxed as a run of
+    /// parts of about this length and is the byte-exact concatenation of
+    /// them, so this is the live-edge latency floor, not an extra encoding.
+    pub part_duration: Duration,
     /// Storage key prefix for this camera's segments. The recorder writes
     /// each segment under `{key_prefix}/recording-{rid}/seg-{seq:08}.m4s`
     /// (init at `{key_prefix}/recording-{rid}/init.m4s`); default below is
@@ -48,6 +54,7 @@ impl RecorderConfig {
             camera_id,
             target_segment_duration: Duration::from_secs(2),
             max_segment_duration: Duration::from_secs(8),
+            part_duration: Duration::from_millis(500),
             key_prefix: format!("cameras/{camera_id}/segments"),
         }
     }
@@ -67,6 +74,19 @@ pub struct Recorder {
     /// ([core/recording-cursor]). `None` leaves every event unlinked, which
     /// is the pre-existing behaviour and stays legal everywhere.
     cursors: Option<RecordingCursors>,
+    /// Where freshly-muxed parts are published for the live edge
+    /// ([stream/hls] `EXT-X-PART`). `None` — a recording-only deployment,
+    /// and every recorder unit test — muxes and stores exactly as before.
+    parts: Option<Arc<dyn LivePartSink>>,
+}
+
+/// The segment currently accumulating: the parts muxed into it so far, plus
+/// the facts fixed when its first part opened.
+struct OpenSegment {
+    body: Vec<u8>,
+    started_at: DateTime<Utc>,
+    starts_on_keyframe: bool,
+    parts: u32,
 }
 
 impl std::fmt::Debug for Recorder {
@@ -99,7 +119,18 @@ impl Recorder {
             recordings,
             event_bus,
             cursors: None,
+            parts: None,
         }
+    }
+
+    /// Publish this camera's parts to the live edge as they are muxed
+    /// ([stream/hls] `EXT-X-PART`). Without it the recorder still cuts
+    /// parts — a segment is always the concatenation of its parts — it just
+    /// has nowhere to send them.
+    #[must_use]
+    pub fn with_parts(mut self, sink: Arc<dyn LivePartSink>) -> Self {
+        self.parts = Some(sink);
+        self
     }
 
     /// Publish this recorder's position to the shared cursor map, so the
@@ -163,6 +194,7 @@ impl Recorder {
         info!(%recording_id, "recorder started");
 
         let mut buffer = SegmentBuffer::new(&self.config);
+        let mut open_segment: Option<OpenSegment> = None;
         let mut sequence: u64 = 0;
         // Whether the row `recording_id` names has ALREADY been ended: true
         // only in the window where a rollover completed the old recording
@@ -185,21 +217,26 @@ impl Recorder {
                 &mut recording_ended,
                 &mut params,
                 &mut buffer,
+                &mut open_segment,
                 &mut frames,
                 &cancel,
             )
             .await;
 
         // Flush remaining buffer if any (best-effort).
-        if let Some(final_cut) = buffer.drain() {
-            if !final_cut.frames.is_empty() {
-                if let Err(e) = self
-                    .emit_segment(recording_id, sequence, &params, final_cut)
-                    .await
-                {
-                    warn!(error = %e, "failed to flush final segment");
-                }
-            }
+        if let Some(final_cut) = buffer.drain()
+            && !final_cut.frames.is_empty()
+            && let Err(e) = self
+                .emit_part(
+                    recording_id,
+                    sequence,
+                    &params,
+                    final_cut,
+                    &mut open_segment,
+                )
+                .await
+        {
+            warn!(error = %e, "failed to flush final segment");
         }
 
         // A rollover that ended the old recording `Completed` but failed
@@ -234,6 +271,7 @@ impl Recorder {
         recording_ended: &mut bool,
         params: &mut StreamParameters,
         buffer: &mut SegmentBuffer<'_>,
+        open_segment: &mut Option<OpenSegment>,
         frames: &mut FrameStream,
         cancel: &CancellationToken,
     ) -> Result<(), StreamError> {
@@ -290,6 +328,7 @@ impl Recorder {
                                 recording_ended,
                                 params,
                                 buffer,
+                                open_segment,
                                 sets,
                                 frame.pts,
                             )
@@ -302,8 +341,11 @@ impl Recorder {
                         }
                         counter!("falcon_recorder_frames_recorded_total",
                             "camera" => self.config.camera_id.to_string()).increment(1);
-                        if let Some(cut) = buffer.push(frame) {
-                            self.emit_segment(*recording_id, *sequence, params, cut).await?;
+                        if let Some(cut) = buffer.push(frame)
+                            && self
+                                .emit_part(*recording_id, *sequence, params, cut, open_segment)
+                                .await?
+                        {
                             *sequence = sequence.saturating_add(1);
                         }
                     }
@@ -336,15 +378,19 @@ impl Recorder {
         recording_ended: &mut bool,
         params: &mut StreamParameters,
         buffer: &mut SegmentBuffer<'_>,
+        open_segment: &mut Option<OpenSegment>,
         sets: ParameterSets,
         boundary_pts: Duration,
     ) -> Result<(), StreamError> {
         if let Some(cut) = buffer.drain_before(boundary_pts)
             && !cut.frames.is_empty()
         {
-            self.emit_segment(*recording_id, *sequence, params, cut)
+            self.emit_part(*recording_id, *sequence, params, cut, open_segment)
                 .await?;
         }
+        // A rollover that could not finalize leaves nothing to append to:
+        // the new recording opens its own segment from its own first part.
+        *open_segment = None;
         self.recordings
             .end(*recording_id, Utc::now(), RecordingStatus::Completed)
             .await?;
@@ -406,18 +452,80 @@ impl Recorder {
         Ok(())
     }
 
-    async fn emit_segment(
+    /// Mux one part, append it to the open segment, publish it to the live
+    /// edge, and finalize the segment when the part closes it.
+    ///
+    /// Returns `true` when a segment was finalized, which is when the
+    /// caller advances the sequence.
+    ///
+    /// The segment is written to storage **once**, as the concatenation of
+    /// its parts: parts are published to the live edge from memory and never
+    /// stored, so LL-HLS costs the disk nothing over plain HLS
+    /// ([operations/host-setup.md] "Write budget").
+    async fn emit_part(
         &self,
         recording_id: RecordingId,
         sequence: u64,
         params: &StreamParameters,
-        cut: SegmentCut,
-    ) -> Result<(), StreamError> {
-        let body = self
+        cut: PartCut,
+        open: &mut Option<OpenSegment>,
+    ) -> Result<bool, StreamError> {
+        if let Some(SegmentOpen {
+            started_at,
+            starts_on_keyframe,
+        }) = cut.opens
+        {
+            *open = Some(OpenSegment {
+                body: Vec::new(),
+                started_at,
+                starts_on_keyframe,
+                parts: 0,
+            });
+        }
+        // A part with nothing open predates the recording's first segment
+        // (or follows a finalize that failed); there is nowhere to append it.
+        let Some(segment) = open.as_mut() else {
+            return Ok(false);
+        };
+
+        let first_in_segment = segment.parts == 0;
+        let bytes = self
             .muxer
-            .build_segment(params, &cut.frames, cut.duration)
+            .build_part(params, &cut.frames, cut.duration, first_in_segment)
             .await?;
-        let bytes_len = body.len();
+        if let Some(sink) = &self.parts {
+            sink.publish_part(MediaPart {
+                recording_id,
+                segment_sequence: sequence,
+                index: segment.parts,
+                duration: cut.duration,
+                independent: cut.independent,
+                bytes: bytes.clone(),
+            });
+        }
+        segment.body.extend_from_slice(&bytes);
+        segment.parts += 1;
+
+        let Some(segment_duration) = cut.closes else {
+            return Ok(false);
+        };
+        let segment = open.take().unwrap_or_else(|| unreachable!());
+        self.finalize_segment(recording_id, sequence, segment, segment_duration)
+            .await?;
+        Ok(true)
+    }
+
+    /// Write the accumulated segment, insert its row, and publish the event
+    /// — bytes, then row, then event ([stream/recording] D1).
+    async fn finalize_segment(
+        &self,
+        recording_id: RecordingId,
+        sequence: u64,
+        segment: OpenSegment,
+        duration: Duration,
+    ) -> Result<(), StreamError> {
+        let bytes_len = segment.body.len();
+        let body = Bytes::from(segment.body);
         // Allocated when this segment started accumulating, so an analyzer
         // that already stamped an event with it names this exact row.
         let segment_id = self.next_segment_id(recording_id);
@@ -437,19 +545,19 @@ impl Recorder {
             "muxer" => self.muxer.name())
         .record(upload_seconds);
 
-        let segment = Segment {
+        let row = Segment {
             id: segment_id,
             recording_id,
             camera_id: self.config.camera_id,
             sequence,
-            started_at: cut.started_at,
-            duration_seconds: cut.duration.as_secs_f64(),
+            started_at: segment.started_at,
+            duration_seconds: duration.as_secs_f64(),
             size_bytes: bytes_len as u64,
             storage_key: key_str.clone(),
             content_type: self.muxer.content_type().to_string(),
-            is_keyframe_aligned: cut.starts_on_keyframe,
+            is_keyframe_aligned: segment.starts_on_keyframe,
         };
-        self.segments.insert(&segment).await?;
+        self.segments.insert(&row).await?;
 
         self.event_bus
             .publish(Event::new(EventPayload::SegmentWritten(
@@ -458,7 +566,7 @@ impl Recorder {
                     recording_id,
                     segment_id,
                     sequence,
-                    duration_seconds: cut.duration.as_secs_f64(),
+                    duration_seconds: duration.as_secs_f64(),
                     size_bytes: bytes_len as u64,
                     storage_key: key_str,
                 },
@@ -467,10 +575,14 @@ impl Recorder {
         counter!("falcon_recorder_segments_total",
             "camera" => self.config.camera_id.to_string())
         .increment(1);
+        counter!("falcon_recorder_parts_total",
+            "camera" => self.config.camera_id.to_string())
+        .increment(u64::from(segment.parts));
         debug!(
             camera_id = %self.config.camera_id,
             %segment_id,
             sequence,
+            parts = segment.parts,
             bytes = bytes_len,
             "segment written"
         );
@@ -493,12 +605,39 @@ struct SegmentBuffer<'a> {
     audio: Vec<MediaFrame>,
     started_at: Option<DateTime<Utc>>,
     started_on_keyframe: bool,
+    /// PTS of the open segment's first video frame.
     first_pts: Option<Duration>,
+    /// PTS of the open *part*'s first video frame.
+    part_first_pts: Option<Duration>,
+    /// The open part starts on a keyframe.
+    part_independent: bool,
+    /// A segment is accumulating. Distinct from `frames.is_empty()`, which
+    /// is momentarily true mid-segment right after a part boundary.
+    segment_open: bool,
 }
 
-struct SegmentCut {
+/// One fragment the recorder muxes and appends to the open segment: the
+/// frames accumulated since the previous part boundary, plus where the part
+/// sits in its segment ([stream/hls.md] `EXT-X-PART`).
+///
+/// Every fragment the recorder writes is a part. A segment that fits in one
+/// part is the degenerate case, byte-identical to the pre-LL-HLS output.
+struct PartCut {
     frames: Vec<MediaFrame>,
+    /// This part's own media duration.
     duration: Duration,
+    /// The part starts on a keyframe and is therefore independently
+    /// decodable (`INDEPENDENT=YES`).
+    independent: bool,
+    /// Set when this part opens a segment.
+    opens: Option<SegmentOpen>,
+    /// Set when this part closes its segment, carrying the segment's
+    /// total media duration.
+    closes: Option<Duration>,
+}
+
+/// The segment-level facts fixed at the moment its first part opens.
+struct SegmentOpen {
     started_at: DateTime<Utc>,
     starts_on_keyframe: bool,
 }
@@ -512,6 +651,9 @@ impl<'a> SegmentBuffer<'a> {
             started_at: None,
             started_on_keyframe: false,
             first_pts: None,
+            part_first_pts: None,
+            part_independent: false,
+            segment_open: false,
         }
     }
 
@@ -522,16 +664,17 @@ impl<'a> SegmentBuffer<'a> {
     /// grow without bound on a gated camera (stream/recording.md "Audio
     /// track").
     fn push_audio(&mut self, frame: MediaFrame) {
-        if self.frames.is_empty() {
+        if !self.segment_open {
             return;
         }
         self.audio.push(frame);
     }
 
     /// Split the audio buffer at the cut boundary: frames with `pts <
-    /// boundary` belong to the emitted segment, the rest to the next one. An
-    /// audio frame straddling the boundary belongs to the segment containing
-    /// its `pts` (stream/recording.md "Audio track").
+    /// boundary` belong to the emitted fragment, the rest to the next one. An
+    /// audio frame straddling the boundary belongs to the fragment containing
+    /// its `pts` (stream/recording.md "Audio track"). Parts partition audio
+    /// by the same rule segments do, only at a finer boundary.
     fn take_audio_before(&mut self, boundary: Duration) -> Vec<MediaFrame> {
         let (out, keep) = std::mem::take(&mut self.audio)
             .into_iter()
@@ -540,74 +683,110 @@ impl<'a> SegmentBuffer<'a> {
         out
     }
 
-    fn push(&mut self, frame: MediaFrame) -> Option<SegmentCut> {
-        if self.frames.is_empty() {
-            self.started_at = Some(frame.received_at);
-            self.started_on_keyframe = frame.is_keyframe;
-            self.first_pts = Some(frame.pts);
+    /// Begin a segment (and its first part) at `frame`.
+    fn open_segment(&mut self, frame: &MediaFrame) {
+        self.started_at = Some(frame.received_at);
+        self.started_on_keyframe = frame.is_keyframe;
+        self.first_pts = Some(frame.pts);
+        self.part_first_pts = Some(frame.pts);
+        self.part_independent = frame.is_keyframe;
+        self.segment_open = true;
+    }
+
+    /// The segment-open facts, consumed by whichever part opens the segment.
+    fn take_open(&mut self, first_part: bool) -> Option<SegmentOpen> {
+        first_part.then(|| SegmentOpen {
+            started_at: self.started_at.unwrap_or_else(Utc::now),
+            starts_on_keyframe: self.started_on_keyframe,
+        })
+    }
+
+    fn push(&mut self, frame: MediaFrame) -> Option<PartCut> {
+        if !self.segment_open {
+            self.open_segment(&frame);
+            self.frames.push(frame);
+            return None;
         }
 
-        // The cut decision: we want to cut on a keyframe BOUNDARY, so we
-        // cut BEFORE adding the keyframe if the buffer has reached target.
-        let elapsed = self
+        let segment_elapsed = self
             .first_pts
             .map(|first| frame.pts.saturating_sub(first))
             .unwrap_or_default();
+        let part_elapsed = self
+            .part_first_pts
+            .map(|first| frame.pts.saturating_sub(first))
+            .unwrap_or_default();
+        // The part currently accumulating is the segment's first iff no
+        // earlier part has been emitted, which is exactly "the segment's
+        // start is still this part's start".
+        let first_part = self.first_pts == self.part_first_pts;
 
-        if !self.frames.is_empty()
-            && elapsed >= self.cfg.target_segment_duration
-            && frame.is_keyframe
-        {
-            let mut frames_out = std::mem::take(&mut self.frames);
-            let started_at = self.started_at.unwrap_or_else(Utc::now);
-            let starts_on_keyframe = self.started_on_keyframe;
-            let duration = elapsed;
-            // Audio inside the emitted span rides out with the segment
-            // (stream/recording.md "Audio track").
-            let audio_out = self.take_audio_before(frame.pts);
-            // Re-seed buffer with current keyframe so the next segment begins on it.
-            self.started_at = Some(frame.received_at);
-            self.started_on_keyframe = true;
-            self.first_pts = Some(frame.pts);
+        // The cut decision: we want to cut on a keyframe BOUNDARY, so we
+        // cut BEFORE adding the keyframe if the segment has reached target.
+        if segment_elapsed >= self.cfg.target_segment_duration && frame.is_keyframe {
+            let cut = self.close_segment(segment_elapsed, part_elapsed, frame.pts, first_part);
+            self.open_segment(&frame);
             self.frames.push(frame);
-            return Some(SegmentCut {
-                frames: {
-                    frames_out.extend(audio_out);
-                    frames_out.shrink_to_fit();
-                    frames_out
-                },
-                duration,
-                started_at,
-                starts_on_keyframe,
-            });
+            return Some(cut);
         }
 
         // Safety: also cut if max duration exceeded, even without a keyframe.
-        if !self.frames.is_empty() && elapsed >= self.cfg.max_segment_duration {
+        if segment_elapsed >= self.cfg.max_segment_duration {
             warn!(
                 "cutting segment without keyframe after {:.1}s",
-                elapsed.as_secs_f32()
+                segment_elapsed.as_secs_f32()
             );
-            let mut frames_out = std::mem::take(&mut self.frames);
-            let started_at = self.started_at.take().unwrap_or_else(Utc::now);
-            let starts_on_keyframe = self.started_on_keyframe;
-            let duration = elapsed;
-            let audio_out = self.take_audio_before(frame.pts);
-            frames_out.extend(audio_out);
-            self.started_on_keyframe = frame.is_keyframe;
-            self.started_at = Some(frame.received_at);
-            self.first_pts = Some(frame.pts);
+            let cut = self.close_segment(segment_elapsed, part_elapsed, frame.pts, first_part);
+            self.open_segment(&frame);
             self.frames.push(frame);
-            return Some(SegmentCut {
+            return Some(cut);
+        }
+
+        // Part boundary: the same cut-before-the-frame rule, one level down.
+        // A part never re-seeds with the frame that triggered it; that frame
+        // simply opens the next part.
+        if !self.frames.is_empty() && part_elapsed >= self.cfg.part_duration {
+            let audio_out = self.take_audio_before(frame.pts);
+            let mut frames_out = std::mem::take(&mut self.frames);
+            frames_out.extend(audio_out);
+            let cut = PartCut {
                 frames: frames_out,
-                duration,
-                started_at,
-                starts_on_keyframe,
-            });
+                duration: part_elapsed,
+                independent: self.part_independent,
+                opens: self.take_open(first_part),
+                closes: None,
+            };
+            self.part_first_pts = Some(frame.pts);
+            self.part_independent = frame.is_keyframe;
+            self.frames.push(frame);
+            return Some(cut);
         }
 
         self.frames.push(frame);
         None
+    }
+
+    /// Close the open segment at `boundary`, emitting its final part.
+    fn close_segment(
+        &mut self,
+        segment_elapsed: Duration,
+        part_elapsed: Duration,
+        boundary: Duration,
+        first_part: bool,
+    ) -> PartCut {
+        let audio_out = self.take_audio_before(boundary);
+        let mut frames_out = std::mem::take(&mut self.frames);
+        frames_out.extend(audio_out);
+        frames_out.shrink_to_fit();
+        let cut = PartCut {
+            frames: frames_out,
+            duration: part_elapsed,
+            independent: self.part_independent,
+            opens: self.take_open(first_part),
+            closes: Some(segment_elapsed),
+        };
+        self.segment_open = false;
+        cut
     }
 
     /// [`Self::drain`] for a parameter rollover: the buffered video drains
@@ -617,8 +796,8 @@ impl<'a> SegmentBuffer<'a> {
     /// final segment, frames at or past it stay buffered for the NEW
     /// recording's first segment (stream/recording.md "Audio track": an
     /// audio frame belongs to the segment containing its `pts`).
-    fn drain_before(&mut self, boundary: Duration) -> Option<SegmentCut> {
-        if self.frames.is_empty() {
+    fn drain_before(&mut self, boundary: Duration) -> Option<PartCut> {
+        if !self.segment_open {
             // No open segment: any buffered audio has nowhere durable in the
             // old recording; whatever is at/past the boundary still opens
             // the new recording's first segment. (Reachable only when the
@@ -626,47 +805,51 @@ impl<'a> SegmentBuffer<'a> {
             self.audio.retain(|a| a.pts >= boundary);
             return None;
         }
-        let mut frames = std::mem::take(&mut self.frames);
-        let started_at = self.started_at.take().unwrap_or_else(Utc::now);
-        let starts_on_keyframe = self.started_on_keyframe;
-        let last_pts = frames.last().map(|f| f.pts).unwrap_or_default();
-        let duration = self
-            .first_pts
-            .take()
-            .map(|first| last_pts.saturating_sub(first))
-            .unwrap_or_default();
-        let mut audio_out = self.take_audio_before(boundary);
-        frames.append(&mut audio_out);
-        Some(SegmentCut {
-            frames,
-            duration,
-            started_at,
-            starts_on_keyframe,
-        })
+        Some(self.close_final(Some(boundary)))
     }
 
-    fn drain(&mut self) -> Option<SegmentCut> {
-        if self.frames.is_empty() {
+    fn drain(&mut self) -> Option<PartCut> {
+        if !self.segment_open {
             self.audio.clear();
             return None;
         }
-        let mut frames = std::mem::take(&mut self.frames);
-        let started_at = self.started_at.take().unwrap_or_else(Utc::now);
-        let starts_on_keyframe = self.started_on_keyframe;
-        let last_pts = frames.last().map(|f| f.pts).unwrap_or_default();
-        let duration = self
+        Some(self.close_final(None))
+    }
+
+    /// Close the open segment at end-of-stream or rollover. `boundary`
+    /// partitions audio when one is given; without one the final segment
+    /// takes whatever audio is still buffered.
+    fn close_final(&mut self, boundary: Option<Duration>) -> PartCut {
+        let first_part = self.first_pts == self.part_first_pts;
+        let last_pts = self.frames.last().map(|f| f.pts).unwrap_or_default();
+        let segment_elapsed = self
             .first_pts
             .take()
             .map(|first| last_pts.saturating_sub(first))
             .unwrap_or_default();
-        // The final segment takes whatever audio is still buffered.
-        frames.append(&mut self.audio);
-        Some(SegmentCut {
+        let part_elapsed = self
+            .part_first_pts
+            .take()
+            .map(|first| last_pts.saturating_sub(first))
+            .unwrap_or_default();
+        let mut frames = std::mem::take(&mut self.frames);
+        match boundary {
+            Some(boundary) => {
+                let mut audio_out = self.take_audio_before(boundary);
+                frames.append(&mut audio_out);
+            }
+            None => frames.append(&mut self.audio),
+        }
+        let opens = self.take_open(first_part);
+        self.started_at = None;
+        self.segment_open = false;
+        PartCut {
             frames,
-            duration,
-            started_at,
-            starts_on_keyframe,
-        })
+            duration: part_elapsed,
+            independent: self.part_independent,
+            opens,
+            closes: Some(segment_elapsed),
+        }
     }
 }
 
@@ -695,7 +878,7 @@ mod tests {
     use crate::frame::VideoCodec;
     use crate::ingest::{CameraIngest, SyntheticCameraIngest};
     use crate::motion::AlwaysRecord;
-    use crate::muxer::ConcatSegmentMuxer;
+    use crate::muxer::{ConcatSegmentMuxer, Mp4SegmentMuxer};
 
     async fn setup(camera_id: CameraId) -> (Pool, Arc<dyn Storage>) {
         let pool = Pool::connect_in_memory_for_tests().await.unwrap();
@@ -828,6 +1011,162 @@ mod tests {
             cursors.get(camera_id),
             None,
             "a finished recording must not keep claiming a position"
+        );
+    }
+
+    /// Collects every published part, in order.
+    #[derive(Debug, Default)]
+    struct CollectingParts {
+        parts: std::sync::Mutex<Vec<MediaPart>>,
+    }
+
+    impl LivePartSink for CollectingParts {
+        fn publish_part(&self, part: MediaPart) {
+            self.parts.lock().expect("parts lock").push(part);
+        }
+    }
+
+    /// The two invariants LL-HLS rests on, asserted together because they
+    /// are the same claim seen from two sides ([stream/hls] `EXT-X-PART`,
+    /// [operations/host-setup] "Write budget"):
+    ///
+    /// 1. every stored segment is the byte-exact concatenation of the parts
+    ///    published for it, so the live edge and a catch-up fetch decode the
+    ///    same bytes; and
+    /// 2. cutting a segment into parts adds **no** storage writes — one
+    ///    object per segment, exactly as before LL-HLS existed. This is what
+    ///    keeps the write budget an eMMC host is sized against unchanged.
+    #[tokio::test]
+    async fn a_stored_segment_is_its_published_parts_concatenated_and_costs_one_write() {
+        let camera_id = CameraId::new();
+        let (pool, storage) = setup(camera_id).await;
+
+        let cfg = RecorderConfig {
+            target_segment_duration: Duration::from_millis(100),
+            max_segment_duration: Duration::from_millis(400),
+            part_duration: Duration::from_millis(20),
+            ..RecorderConfig::defaults_for_camera(camera_id)
+        };
+        let sink = Arc::new(CollectingParts::default());
+        let segments: Arc<dyn SegmentRepo> = Arc::new(SqlxSegmentRepo::new(pool.clone()));
+        let recorder = Recorder::new(
+            cfg,
+            storage.clone(),
+            Arc::new(Mp4SegmentMuxer::new()),
+            Arc::new(AlwaysRecord),
+            segments.clone(),
+            Arc::new(SqlxRecordingRepo::new(pool.clone())),
+            Arc::new(BroadcastEventBus::new(64)),
+        )
+        .with_parts(sink.clone());
+
+        let ingest = SyntheticCameraIngest::new(camera_id)
+            .with_frame_interval(Duration::from_millis(5))
+            .with_keyframe_every(20)
+            .with_total_frames(200);
+        let (params, stream) = ingest.start().await.unwrap();
+        let rid = recorder
+            .run(params, stream, CancellationToken::new())
+            .await
+            .unwrap();
+
+        let segs = segments.list_for_recording(rid, u32::MAX, 0).await.unwrap();
+        assert!(!segs.is_empty(), "the run must write segments");
+
+        let published = sink.parts.lock().expect("parts lock");
+        assert!(
+            published.len() > segs.len(),
+            "a 100ms segment at a 20ms part target must cut several parts per \
+             segment: {} parts for {} segments",
+            published.len(),
+            segs.len()
+        );
+
+        for seg in &segs {
+            let stored = storage
+                .get(&StorageKey::new(seg.storage_key.clone()).unwrap())
+                .await
+                .unwrap();
+            let mut concatenated = Vec::new();
+            let mut expected_index = 0;
+            for part in published
+                .iter()
+                .filter(|p| p.recording_id == rid && p.segment_sequence == seg.sequence)
+            {
+                assert_eq!(
+                    part.index, expected_index,
+                    "part indices are dense and ordered"
+                );
+                expected_index += 1;
+                concatenated.extend_from_slice(&part.bytes);
+            }
+            assert!(expected_index > 0, "every segment publishes its parts");
+            assert_eq!(
+                stored.as_ref(),
+                concatenated.as_slice(),
+                "segment {} must be the byte-exact concatenation of its parts",
+                seg.sequence
+            );
+        }
+
+        // One object per segment plus the recording's init segment: parts add
+        // nothing to the write budget.
+        let stored_keys = storage
+            .list(format!("cameras/{camera_id}/segments/"), None, usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(
+            stored_keys.len(),
+            segs.len() + 1,
+            "parts must never be written to storage"
+        );
+    }
+
+    /// Only a part that begins with a keyframe may claim `INDEPENDENT=YES`;
+    /// advertising a non-independent part as independent tells a player it
+    /// can start decoding somewhere it cannot.
+    #[tokio::test]
+    async fn only_keyframe_leading_parts_are_marked_independent() {
+        let camera_id = CameraId::new();
+        let (pool, storage) = setup(camera_id).await;
+        let sink = Arc::new(CollectingParts::default());
+        let recorder = Recorder::new(
+            RecorderConfig {
+                target_segment_duration: Duration::from_millis(100),
+                max_segment_duration: Duration::from_millis(400),
+                part_duration: Duration::from_millis(20),
+                ..RecorderConfig::defaults_for_camera(camera_id)
+            },
+            storage,
+            Arc::new(Mp4SegmentMuxer::new()),
+            Arc::new(AlwaysRecord),
+            Arc::new(SqlxSegmentRepo::new(pool.clone())),
+            Arc::new(SqlxRecordingRepo::new(pool.clone())),
+            Arc::new(BroadcastEventBus::new(64)),
+        )
+        .with_parts(sink.clone());
+
+        let ingest = SyntheticCameraIngest::new(camera_id)
+            .with_frame_interval(Duration::from_millis(5))
+            .with_keyframe_every(20)
+            .with_total_frames(200);
+        let (params, stream) = ingest.start().await.unwrap();
+        recorder
+            .run(params, stream, CancellationToken::new())
+            .await
+            .unwrap();
+
+        let published = sink.parts.lock().expect("parts lock");
+        let independent: Vec<&MediaPart> = published.iter().filter(|p| p.independent).collect();
+        assert!(!independent.is_empty(), "keyframe-aligned parts exist");
+        assert!(
+            independent.iter().all(|p| p.index == 0),
+            "only a segment's first part can be independent, since segments \
+             are cut on keyframe boundaries"
+        );
+        assert!(
+            published.iter().any(|p| !p.independent),
+            "a multi-part segment has dependent continuation parts"
         );
     }
 

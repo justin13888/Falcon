@@ -130,6 +130,7 @@ implementation names, `label` is a COCO class, `result` is the enum below.
 | `falcon_http_request_seconds` | histogram | `route` | `falcon-api/src/routes.rs` (`track_http_metrics`) |
 | `falcon_auth_failures_total` | counter | `reason` ∈ {`malformed`, `missing_kid`, `unknown_kid`, `unsupported_key`, `bad_signature`, `expired`, `bad_audience`, `bad_issuer`, `missing_claim`, `jwks_unavailable`}, `transport` ∈ {`http`, `websocket`} | `falcon-api/src/auth.rs` (every rejected credential, [api/auth](../api/auth.md)) |
 | `falcon_db_pool_connections` | gauge | `state` ∈ {`idle`, `active`} | `falcon-db/src/pool.rs` (`sample_metrics`, driven by the `db-pool-metrics` task every 60 s) |
+| `falcon_recorder_parts_total` | counter | `camera` | `falcon-stream/src/recorder.rs` (`finalize_segment` — LL-HLS parts muxed into the segments written, [stream/hls](../stream/hls.md) `EXT-X-PART`) |
 | `falcon_onvif_motion_events_total` | counter | `camera`, `state` ∈ {`start`, `end`} | `falcon-stream/src/motion/onvif.rs` (`OnvifMotionGate::motion` — one per delivered pull-point notification, [stream/recording](../stream/recording.md)) |
 | `falcon_onvif_subscription_up` | gauge | `camera` | `falcon-stream/src/motion/onvif.rs` (`OnvifMotionSource::session` — 1 while a pull-point subscription is live, 0 otherwise) |
 | `falcon_db_wal_checkpoint_total` | counter | `mode` ∈ {`truncate`}, `result` ∈ {`ok`, `busy`, `err`} | `falcon-db/src/pool.rs` (`checkpoint_truncate`, shutdown only — [db/repositories](../db/repositories.md) D9) |
