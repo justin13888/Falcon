@@ -68,6 +68,14 @@ RUN cargo build --release --bin falcon
 # -----------------------------------------------------------------------------
 FROM rust:${RUST_VERSION}-${DEBIAN_VERSION} AS builder-cuda
 WORKDIR /build
+# nasm for the same reason the CPU builder installs it: on a cache miss
+# openh264-sys2 treats a missing nasm as non-fatal and silently falls back to
+# the pure-C decoder. The CUDA image decodes H.264 on the CPU backend too
+# (NVDEC has no session engine yet, docs/cv/pipeline.md V4), so it is exactly
+# as exposed to that regression as the CPU image.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends nasm \
+    && rm -rf /var/lib/apt/lists/*
 COPY --from=cacher /build/target target
 COPY --from=cacher /usr/local/cargo /usr/local/cargo
 COPY . .
