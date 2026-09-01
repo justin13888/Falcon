@@ -1960,15 +1960,20 @@ mod tests {
         assert_eq!(sboxes[0].0, *b"styp");
     }
 
-    /// The load-bearing LL-HLS invariant ([stream/hls.md] `EXT-X-PART`): a
-    /// segment is the byte-exact concatenation of its parts. If it were not,
-    /// a player that followed the live edge through parts and one that
-    /// fetched the finished segment would be decoding different bytes.
+    /// Parts must be **concatenable**: exactly one `styp` across the run,
+    /// each part a self-contained fragment, and every access unit present
+    /// once in order. That is what lets the recorder store a segment as the
+    /// concatenation of its parts ([stream/hls.md] `EXT-X-PART`) — the
+    /// byte-equality of *that* is asserted in `recorder.rs`, against the
+    /// object actually written.
     ///
-    /// Compared against a *fresh* muxer over the same frames so both sides
-    /// start from the same fragment-counter and tfdt origin.
+    /// Note the concatenation is deliberately **not** compared against a
+    /// single-fragment `build_segment` over the same frames: that form
+    /// carries one `moof` where the part run carries several, so it is a
+    /// different (equally valid) encoding of the same media, not the same
+    /// bytes.
     #[tokio::test]
-    async fn a_segment_is_the_byte_exact_concatenation_of_its_parts() {
+    async fn parts_concatenate_into_one_well_formed_segment() {
         let params = h264_params();
         let frames = [
             frame_at(&[0, 0, 0, 1, 0x65, 1, 2], true, 0, 0),
@@ -2022,7 +2027,13 @@ mod tests {
                 "sample bytes must survive the split"
             );
         }
+        // The single-fragment form is a different encoding of the same
+        // media, not the same bytes — one `moof` instead of several.
         assert!(!whole.is_empty());
+        assert!(
+            concatenated.len() > whole.len(),
+            "each continuation part adds its own moof header"
+        );
     }
 
     /// One part per segment must reproduce the pre-LL-HLS fragment

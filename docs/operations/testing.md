@@ -125,6 +125,7 @@ silently.
 | `falcon-core/examples/event_bus.rs` | fan-out; publishing with no subscribers; a slow subscriber losing events and being told, rather than blocking the producer |
 | `falcon-storage/examples/encrypted_segments.rs` | the decorator stack; that bytes at rest are not the bytes written; that ciphertext is bound to its storage key, so a relocated object fails authentication |
 | `falcon-stream/examples/fmp4_segment.rs` | init and media segments from the hand-written muxer; that nothing is transcoded. Writes files `ffprobe` reads as `h264 / avc1` |
+| `falcon-stream/examples/llhls_parts.rs` | LL-HLS parts: that the stored segment is the concatenation of the parts published for it, that only a keyframe-leading part is `INDEPENDENT`, and what playlist rows the run produces |
 | `falcon-cv/examples/model_gating.rs` | why a fresh install detects nothing: missing model warns and degrades, mismatched hash aborts |
 
 The selection criterion is "a first-time operator would otherwise be

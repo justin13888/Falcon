@@ -520,8 +520,8 @@ nothing in the H.265 or audio design below relaxes it.
     `codec_info_from_init` in [hls.md](hls.md) reads it back out.
 - **Media segment** = optional `styp` + one or more `moof` + `mdat` pairs.
   A segment is cut into **parts** of about `part_duration`
-  ([hls.md](hls.md) `EXT-X-PART`), and is the **byte-exact concatenation of
-  its parts in order** — the first part carries the segment's `styp`, later
+  ([hls.md](hls.md) `EXT-X-PART`), and the object the recorder stores is the
+  **byte-exact concatenation of those parts in order** — the first part carries the segment's `styp`, later
   parts are bare `moof`+`mdat`. A segment short enough to fit in one part is
   the degenerate case and is byte-identical to the pre-LL-HLS output.
   - `mfhd.sequence_number` comes from **one monotonic per-recording fragment
