@@ -265,6 +265,45 @@ but `Camera` in `types.rs` deliberately does not: zones are read and
 written through the dedicated repo pair, so camera CRUD can never clobber
 an override it did not read.
 
+### Migration 0007 — event footage linkage
+
+`0007_event_footage_linkage.sql`:
+
+```sql
+ALTER TABLE face_matches ADD COLUMN recording_id TEXT;
+ALTER TABLE face_matches ADD COLUMN segment_id   TEXT;
+
+CREATE INDEX idx_detection_recording   ON detection_events(recording_id, occurred_at DESC);
+CREATE INDEX idx_audio_recording       ON audio_events(recording_id, occurred_at DESC);
+CREATE INDEX idx_face_match_recording  ON face_matches(recording_id, occurred_at DESC);
+```
+
+`detection_events` (0001) and `audio_events` (0005) have always carried
+these two nullable columns; `face_matches` never did, so a face match could
+not be resolved to video even in principle. This gives it the same shape.
+
+Until this migration all three were, in practice, **always NULL**: the
+analysis path had no way to learn where recording had got to, so it wrote
+`None` unconditionally and the GraphQL fields exposing them could never be
+anything else. [../core/recording-cursor.md](../core/recording-cursor.md) is
+the seam that fills them; the writer allocates a segment's id when the
+segment starts accumulating, so a value here can name a segment whose row
+has not landed yet.
+
+Existing rows keep NULL. There is no honest value to backfill — they were
+recorded before the linkage existed, and inferring one from timestamps would
+manufacture a precision the data never had.
+
+**Deliberately no foreign keys**, matching `detection_events` and
+`audio_events`: the two planes are not transactionally coupled, retention
+deletes segments long before the events that named them, and an event must
+outlive its footage rather than be cascaded away with it. A reference here
+is a hint to resolve, never a guarantee of existence — consumers must
+tolerate a dangling id (A-numbers below).
+
+The indexes exist because "what happened during this recording" is the
+query the linkage was added to serve, and without them it is a full scan.
+
 ### FK / cascade map
 
 | Table | FK | On camera delete… |
@@ -273,6 +312,7 @@ an override it did not read.
 | `segments.recording_id` → `recordings` | `ON DELETE CASCADE` | …and their segment rows go (transitively) |
 | `segments.camera_id` | **no FK** (denormalized query column) | — |
 | `detection_events` | **no FKs at all** (`camera_id`, `recording_id`, `segment_id` are plain TEXT) | detection events **survive** |
+| `face_matches.recording_id` / `.segment_id` | **no FK** (0007, plain TEXT) | face matches **survive**, keeping a now-dangling reference |
 | `audio_events` | **no FKs at all** (same three columns, same reason) | audio events **survive** |
 | `face_enrollments.identity_id` → `face_identities` | `ON DELETE CASCADE` | (identity delete) enrollments go |
 | `face_matches.identity_id`, `.enrollment_id` | both `ON DELETE CASCADE` | (identity delete) match history goes |
