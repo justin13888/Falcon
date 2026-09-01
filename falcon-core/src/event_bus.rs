@@ -89,6 +89,10 @@ pub struct DetectionEvent {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct FaceMatchEvent {
     pub camera_id: CameraId,
+    /// Footage this match came from, matching the persisted row. `None`
+    /// when the camera was not recording ([`crate::RecordingCursors`]).
+    pub recording_id: Option<RecordingId>,
+    pub segment_id: Option<SegmentId>,
     pub identity_id: FaceIdentityId,
     pub enrollment_id: FaceEnrollmentId,
     pub identity_name: String,

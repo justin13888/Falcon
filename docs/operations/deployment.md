@@ -82,32 +82,86 @@ Note `tracing` is compiled with `release_max_level_debug`
 
 ### Container image (`deploy/Dockerfile`)
 
-Four stages, cargo-chef for dependency-layer caching:
+cargo-chef for dependency-layer caching. **Every Rust stage descends from
+one `chef` base**, so the compiler that cooks the dependencies is the
+compiler that builds against them:
 
 | Stage | Base | Does |
 |---|---|---|
-| 1 `planner` | `lukemathwalker/cargo-chef:latest-rust-1.90` | `cargo chef prepare` → `recipe.json` |
-| 2 `cacher` | same | installs `nasm`, `cargo chef cook --release` (deps only; cached while the recipe is stable) |
-| 3 `builder` | `rust:1.90-bookworm-slim` | installs `nasm`, copies target + cargo home from cacher, `cargo build --release --bin falcon` |
-| 3b `builder-cuda` | same | same copies (and `nasm`), `cargo build --release --bin falcon --features cuda` (ort CUDA EP + NVDEC probe/backend; runtime-dlopen, so no CUDA SDK in the build — [cv/pipeline](../cv/pipeline.md) D8) |
+| 1 `chef` | `lukemathwalker/cargo-chef:latest-rust-1.90` | installs `nasm`, copies `rust-toolchain.toml`, installs the pinned toolchain |
+| 2 `planner` | `chef` | `cargo chef prepare` → `recipe.json` |
+| 2a `cacher` | `chef` | `cargo chef cook --release` (deps only; cached while the recipe is stable) |
+| 3 `builder` | `cacher` | `cargo build --release --bin falcon` |
+| 3b `builder-cuda` | `cacher` | `cargo build --release --bin falcon --features cuda` (ort CUDA EP + NVDEC probe/backend; runtime-dlopen, so no CUDA SDK in the build — [cv/pipeline](../cv/pipeline.md) D8) |
 | 4b `runtime-cuda` | `nvidia/cuda:${CUDA_VERSION}-runtime-ubuntu22.04` | the CUDA variant, selected with `--target runtime-cuda` (below) |
 | 4 `runtime` | `gcr.io/distroless/cc-debian12` | binary at `/usr/local/bin/falcon` — **last stage, so a target-less build produces the CPU image** |
 
-Both compiling stages install **nasm**, matching CI and the bench workflow:
-the openh264 `source` build assembles its SIMD kernels with nasm, and
-`openh264-sys2` treats a missing nasm as non-fatal — without it the image
-silently ships the pure-C decoder, a decode-throughput regression that no
-build error would ever surface.
+The single lineage is load-bearing, not tidiness. The build stages
+previously ran on a different image from the cook stage, with `target/` and
+`CARGO_HOME` copied across and `rust-toolchain.toml` arriving only with the
+source — so the builder installed a third toolchain *after* the dependencies
+had been compiled by another and then could not see any of them
+(`error[E0463]: can't find crate for sqlx`). Descending from `cacher` means
+the cooked tree is inherited as a layer, never transplanted.
+
+`nasm` is installed once in `chef` rather than per stage: the openh264
+`source` build assembles its SIMD kernels with it, and `openh264-sys2`
+treats a missing nasm as non-fatal — without it the image silently ships the
+pure-C decoder, a decode-throughput regression that no build error would
+surface. Putting it in the base means no descendant can compile openh264
+without it.
+
+A `.dockerignore` excludes `target/` from the build context for the same
+correctness reason: a host `target/` copied in by `COPY . .` would land on
+top of the cooked dependency tree with artifacts from another toolchain.
 
 Runtime stage contract: `WORKDIR /app`, `USER 65532:65532` (distroless
 nonroot), `EXPOSE 3000`, `ENTRYPOINT ["/usr/local/bin/falcon"]`,
 `CMD ["serve"]`, `ENV FALCON_CONFIG=/etc/falcon/config.toml`. The `cc`
-distroless variant is required for the `libgcc` that `ort` and `chrono`
-need (Dockerfile stage-4 comment). Database migrations are embedded in
-the binary at compile time (`sqlx::migrate!`,
-`falcon-db/src/pool.rs:53-54`) — the image copies no migration files — and
-models are vendored under `/app/models` when CI produces them (commented
-`COPY`).
+distroless variant is required for the `libgcc` and `libstdc++` that `ort`,
+ONNX Runtime itself, and `chrono` need (Dockerfile stage-4 comment).
+Database migrations are embedded in the binary at compile time
+(`sqlx::migrate!`, `falcon-db/src/pool.rs:53-54`) — the image copies no
+migration files — and models are vendored under `/app/models` when CI
+produces them (commented `COPY`).
+
+### ONNX Runtime provisioning
+
+`ort` is built with `load-dynamic` (workspace manifest): the binary contains
+no ONNX Runtime and resolves `libonnxruntime` with `dlopen` on first use.
+That load path has **no error return** — `ort` panics, and the release
+profile's `panic = "abort"` turns that into an immediate process death with
+no typed error, no `SystemHealth` transition, and no graceful shutdown. A
+runtime that is merely absent is therefore not a degraded deployment; it is
+a crash the moment any model is configured.
+
+Both images consequently ship the runtime:
+
+| | Tarball | Installed at | `ORT_DYLIB_PATH` |
+|---|---|---|---|
+| `falcon:X.Y.Z` | `onnxruntime-linux-x64-<v>.tgz` | `/usr/local/lib/onnxruntime/` | `/usr/local/lib/onnxruntime/libonnxruntime.so` |
+| `falcon:X.Y.Z-cuda` | `onnxruntime-linux-x64-gpu-<v>.tgz` | `/usr/local/lib/onnxruntime/` | same |
+
+The CUDA image takes the `-gpu` tarball because only it carries
+`libonnxruntime_providers_cuda.so`, which the `cuda` feature's execution
+provider loads at runtime; `LD_LIBRARY_PATH` points at the same directory so
+those sibling provider libraries resolve by bare name.
+
+The version is **pinned and checksum-verified** in the fetch stage, and the
+pin is not a preference: `ort 2.0.0-rc.10` declares `ORT_API_VERSION = 22`
+and panics outright on an older ONNX Runtime minor. Bump `ONNXRUNTIME_VERSION`
+only together with the `ort` dependency, and re-verify both digests.
+
+**Running outside the image** (bare metal, or any base that is not one of
+these) means providing the runtime yourself: install onnxruntime 1.22.x and
+either place `libonnxruntime.so` on the loader path or point `ORT_DYLIB_PATH`
+at it. Falcon preflights this before constructing any ORT-backed component
+(`falcon-cv`'s `ensure_ort_runtime`), so a missing runtime is a startup
+abort naming every directory searched rather than a panic inside a
+dependency. The preflight is a presence check, not a load — a
+present-but-unloadable library (wrong architecture, missing transitive
+dependency) still reaches `ort`, and `unsafe`-free code cannot `dlopen` to
+find out (philosophy.md T2).
 
 ### Model provisioning
 
@@ -312,23 +366,49 @@ the two values are kept in sync in `deploy/compose.yaml`.
 
 ### Continuous integration (`.github/workflows/ci.yml`)
 
-Two jobs on `ubuntu-latest` for pushes to `master` and pull requests.
-`check`: `cargo fmt --all --check`, `cargo clippy --workspace
---all-targets` (**without** `-D warnings` — the workspace deliberately
-keeps hygiene lints at `warn`, root `Cargo.toml [workspace.lints]`;
-clippy's deny-by-default correctness lints still fail the build), then
-`cargo check --workspace --all-features` — which proves on a CUDA-less
-runner that the `cuda`/`nvdec` features stay runtime-dlopen-only and never
-grow a link-time CUDA dependency ([cv/pipeline](../cv/pipeline.md) D8) —
-then `cargo test --workspace`. The toolchain comes from
-`rust-toolchain.toml` (which pins the `rustfmt`/`clippy` components —
-rustup's minimal CI profile omits them otherwise); `nasm` is installed for
-the openh264 source build; `Swatinem/rust-cache` caches the target dir.
-Two disk measures keep the job inside the hosted runner's ~14 GB free
-space: a free-disk step deletes preinstalled toolchains the job never
-uses, and `CARGO_PROFILE_DEV_DEBUG=0` / `CARGO_PROFILE_TEST_DEBUG=0`
-strip debug info from CI builds (a full workspace build with debug info
-exceeds the runner's disk and kills the job mid-step). `ui`: Node 22, `npm ci` /
+Four jobs on `ubuntu-latest` for pushes to `master` and pull requests.
+**`mise.toml` is the contract and this workflow is its CI enactment**; the
+two must not drift, and a gate that exists only in one of them is a bug.
+
+`check` (= `mise run check` plus the all-features compile): `cargo fmt
+--all --check`, `cargo clippy --workspace --all-targets` (**without** `-D
+warnings` — the workspace deliberately keeps hygiene lints at `warn`, root
+`Cargo.toml [workspace.lints]`; clippy's deny-by-default correctness lints
+still fail the build), then `cargo check --workspace --all-features` —
+which proves on a CUDA-less runner that the `cuda`/`nvdec` features stay
+runtime-dlopen-only and never grow a link-time CUDA dependency
+([cv/pipeline](../cv/pipeline.md) D8) — then **`cargo nextest run
+--workspace`** and `cargo doc --workspace --no-deps` under `RUSTDOCFLAGS=-D
+warnings`.
+
+nextest rather than `cargo test` is load-bearing, not a preference: the
+workspace's testing contract is process-per-test isolation
+([testing](testing.md) A1), and `cargo test` shares one process per test
+binary. A test that leaks `static` or thread-local state passes under
+`cargo test` and violates the contract the repository claims to hold.
+
+`features` (= `mise run features:check`): `cargo hack check --workspace
+--feature-powerset --no-dev-deps`. The `check` job's single `--all-features`
+pass proves the *union* compiles and says nothing about the combinations
+between, which is exactly where an unguarded `cfg` or a feature-gated
+import breaks. Kept a separate job because the powerset is slow and its
+failures are unrelated to the fast gates.
+
+`container`: builds `deploy/Dockerfile`'s `runtime` target and smoke-tests
+the binary inside the image — `healthcheck` must exit nonzero and cleanly
+with nothing listening, `config-validate` must accept the example config,
+and `libonnxruntime` must exist at the path `ORT_DYLIB_PATH` names (the
+regression guard for "ONNX Runtime provisioning" above).
+
+The toolchain comes from `rust-toolchain.toml` (which pins the
+`rustfmt`/`clippy` components — rustup's minimal CI profile omits them
+otherwise); `nasm` is installed for the openh264 source build;
+`Swatinem/rust-cache` caches the target dir. Two disk measures keep the
+Rust jobs inside the hosted runner's ~14 GB free space: a free-disk step
+deletes preinstalled toolchains the job never uses, and
+`CARGO_PROFILE_DEV_DEBUG=0` / `CARGO_PROFILE_TEST_DEBUG=0` strip debug info
+from CI builds (a full workspace build with debug info exceeds the runner's
+disk and kills the job mid-step). `ui`: Node 22, `npm ci` /
 `npm run check` / `npm test` / `npm run build` in `falcon-server/ui`, then
 the **committed-dist drift guard** — the rebuild must reproduce
 `falcon-server/ui/dist` byte-for-byte or the job fails

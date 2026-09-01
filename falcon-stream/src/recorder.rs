@@ -8,8 +8,8 @@ use std::time::Duration;
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use falcon_core::{
-    BroadcastEventBus, CameraId, Event, EventBus, EventPayload, RecordingId, SegmentId,
-    SegmentWrittenEvent,
+    BroadcastEventBus, CameraId, Event, EventBus, EventPayload, RecordingCursors, RecordingId,
+    SegmentId, SegmentWrittenEvent,
 };
 use falcon_db::{Recording, RecordingRepo, RecordingStatus, Segment, SegmentRepo};
 use falcon_storage::{ContentType, Storage, StorageKey};
@@ -62,6 +62,11 @@ pub struct Recorder {
     segments: Arc<dyn SegmentRepo>,
     recordings: Arc<dyn RecordingRepo>,
     event_bus: Arc<dyn EventBus>,
+    /// Where this camera's recording currently is, published for the
+    /// analysis path so detection/face/audio events can name their footage
+    /// ([core/recording-cursor]). `None` leaves every event unlinked, which
+    /// is the pre-existing behaviour and stays legal everywhere.
+    cursors: Option<RecordingCursors>,
 }
 
 impl std::fmt::Debug for Recorder {
@@ -93,6 +98,46 @@ impl Recorder {
             segments,
             recordings,
             event_bus,
+            cursors: None,
+        }
+    }
+
+    /// Publish this recorder's position to the shared cursor map, so the
+    /// analysis path can attribute its events to the footage being written.
+    ///
+    /// Opt-in rather than a constructor argument: `Recorder::new` already
+    /// carries seven dependencies, and every existing caller -- tests
+    /// included -- stays correct without linkage, which is exactly the
+    /// property that makes linkage an enrichment instead of a coupling.
+    #[must_use]
+    pub fn with_cursors(mut self, cursors: RecordingCursors) -> Self {
+        self.cursors = Some(cursors);
+        self
+    }
+
+    /// Announce a recording and pre-allocate its first segment id.
+    fn open_cursor(&self, recording_id: RecordingId) {
+        if let Some(cursors) = &self.cursors {
+            cursors.open(self.config.camera_id, recording_id, SegmentId::new());
+        }
+    }
+
+    /// The id to write the segment being cut under, advancing the published
+    /// position to the segment that starts accumulating now. Without a
+    /// cursor this is just a fresh id, which is what the recorder did
+    /// before.
+    fn next_segment_id(&self, recording_id: RecordingId) -> SegmentId {
+        let fresh = SegmentId::new();
+        self.cursors.as_ref().map_or(fresh, |cursors| {
+            cursors.advance(self.config.camera_id, recording_id, fresh)
+        })
+    }
+
+    /// Stop publishing a position. Events analyzed after this are honestly
+    /// unlinked rather than attributed to footage no longer being written.
+    fn close_cursor(&self) {
+        if let Some(cursors) = &self.cursors {
+            cursors.close(self.config.camera_id);
         }
     }
 
@@ -114,6 +159,7 @@ impl Recorder {
             .start(self.config.camera_id, started_at)
             .await?;
         let mut recording_id = recording.id;
+        self.open_cursor(recording_id);
         info!(%recording_id, "recorder started");
 
         let mut buffer = SegmentBuffer::new(&self.config);
@@ -169,6 +215,10 @@ impl Recorder {
                 warn!(error = %e, "failed to mark recording finished");
             }
         }
+        // Unconditional: whether the recording ended cleanly, failed, or was
+        // already closed by a half-finished rollover, this camera is no
+        // longer writing footage and must stop being reported as if it were.
+        self.close_cursor();
         recording_result.map(|()| recording_id)
     }
 
@@ -312,6 +362,9 @@ impl Recorder {
             .await?;
         let previous = *recording_id;
         *recording_id = recording.id;
+        // Rollover starts a new recording: republish so events analyzed
+        // after the boundary name the successor, not the completed row.
+        self.open_cursor(*recording_id);
         *recording_ended = false;
         *sequence = 0;
         // `init_segment` also resets the muxer's fragment numbering.
@@ -365,7 +418,9 @@ impl Recorder {
             .build_segment(params, &cut.frames, cut.duration)
             .await?;
         let bytes_len = body.len();
-        let segment_id = SegmentId::new();
+        // Allocated when this segment started accumulating, so an analyzer
+        // that already stamped an event with it names this exact row.
+        let segment_id = self.next_segment_id(recording_id);
         let key_str = format!(
             "{prefix}/recording-{rid}/seg-{seq:08}.m4s",
             prefix = self.config.key_prefix,
@@ -631,7 +686,7 @@ impl Recorder {
 mod tests {
     use std::time::Duration;
 
-    use falcon_core::BroadcastEventBus;
+    use falcon_core::{BroadcastEventBus, RecordingCursors};
     use falcon_db::{CameraRepo, Pool, SqlxCameraRepo, SqlxRecordingRepo, SqlxSegmentRepo};
     use falcon_storage::OpendalStorage;
     use tokio_util::sync::CancellationToken;
@@ -658,6 +713,122 @@ mod tests {
         cams.create(&cam).await.unwrap();
         let storage: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
         (pool, storage)
+    }
+
+    /// The end-to-end guarantee the linkage rests on: the id an analyzer
+    /// reads from the cursor mid-segment is the id the recorder later
+    /// writes that segment's row under. If these ever diverged, every
+    /// stamped event would point at a segment that does not exist.
+    #[tokio::test]
+    async fn a_segment_lands_under_the_id_the_cursor_published_while_it_buffered() {
+        let camera_id = CameraId::new();
+        let (pool, storage) = setup(camera_id).await;
+
+        let cfg = RecorderConfig {
+            target_segment_duration: Duration::from_millis(60),
+            max_segment_duration: Duration::from_millis(200),
+            ..RecorderConfig::defaults_for_camera(camera_id)
+        };
+        let segments: Arc<dyn SegmentRepo> = Arc::new(SqlxSegmentRepo::new(pool.clone()));
+        let recordings: Arc<dyn RecordingRepo> = Arc::new(SqlxRecordingRepo::new(pool.clone()));
+        let cursors = RecordingCursors::new();
+        let recorder = Recorder::new(
+            cfg,
+            storage,
+            Arc::new(ConcatSegmentMuxer),
+            Arc::new(AlwaysRecord),
+            segments.clone(),
+            recordings,
+            Arc::new(BroadcastEventBus::new(32)),
+        )
+        .with_cursors(cursors.clone());
+
+        // Sample the cursor while the recorder runs, exactly as an analyzer
+        // would: every observation must correspond to a segment that is
+        // written by the time the recording ends.
+        let observer = cursors.clone();
+        let sampling = tokio::spawn(async move {
+            let mut seen = Vec::new();
+            for _ in 0..60 {
+                if let Some(pos) = observer.get(camera_id) {
+                    if seen.last() != Some(&pos.segment_id) {
+                        seen.push(pos.segment_id);
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            seen
+        });
+
+        let ingest = SyntheticCameraIngest::new(camera_id)
+            .with_frame_interval(Duration::from_millis(2))
+            .with_keyframe_every(10)
+            .with_total_frames(120);
+        let (params, stream) = ingest.start().await.unwrap();
+        let rid = recorder
+            .run(params, stream, CancellationToken::new())
+            .await
+            .unwrap();
+
+        let observed = sampling.await.unwrap();
+        let written: std::collections::HashSet<_> = segments
+            .list_for_recording(rid, u32::MAX, 0)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+
+        assert!(!written.is_empty(), "recorder wrote no segments");
+        assert!(
+            observed.len() > 1,
+            "cursor never advanced; the sampler saw {} position(s)",
+            observed.len()
+        );
+        // Every observation except possibly the last names a written
+        // segment: the final published id belongs to the segment that was
+        // still accumulating when the stream ended and may never be cut.
+        let resolvable = observed.iter().filter(|id| written.contains(id)).count();
+        assert!(
+            resolvable >= observed.len() - 1,
+            "observed {observed:?} but only {resolvable} resolve to written segments {written:?}"
+        );
+    }
+
+    /// The cursor must stop reporting once the recording ends, so events
+    /// analyzed afterwards are unlinked rather than attributed to footage
+    /// nothing is writing any more.
+    #[tokio::test]
+    async fn the_cursor_is_cleared_when_the_recording_ends() {
+        let camera_id = CameraId::new();
+        let (pool, storage) = setup(camera_id).await;
+        let cursors = RecordingCursors::new();
+        let recorder = Recorder::new(
+            RecorderConfig::defaults_for_camera(camera_id),
+            storage,
+            Arc::new(ConcatSegmentMuxer),
+            Arc::new(AlwaysRecord),
+            Arc::new(SqlxSegmentRepo::new(pool.clone())),
+            Arc::new(SqlxRecordingRepo::new(pool)),
+            Arc::new(BroadcastEventBus::new(32)),
+        )
+        .with_cursors(cursors.clone());
+
+        let ingest = SyntheticCameraIngest::new(camera_id)
+            .with_frame_interval(Duration::from_millis(1))
+            .with_keyframe_every(5)
+            .with_total_frames(20);
+        let (params, stream) = ingest.start().await.unwrap();
+        recorder
+            .run(params, stream, CancellationToken::new())
+            .await
+            .unwrap();
+
+        assert_eq!(
+            cursors.get(camera_id),
+            None,
+            "a finished recording must not keep claiming a position"
+        );
     }
 
     #[tokio::test]

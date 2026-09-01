@@ -138,7 +138,14 @@ and owned by a document, but with no runtime path today:
 1. The nvcuvid decode-session engine — the missing half of
    hardware-accelerated keyframe decode, which also unlocks H.265 (HEVC)
    analysis (GPU-only **by design**; a CPU HEVC decode path is a pinned
-   non-goal, [cv/pipeline](cv/pipeline.md) V4/D7/D8).
+   non-goal, [cv/pipeline](cv/pipeline.md) V4/D7/D8). The blocker is **not**
+   that no safe nvcuvid binding exists — that earlier claim is withdrawn in
+   D8. It is that the binding has not been chosen: every candidate needs
+   Video Codec SDK headers at build time, which collides with the
+   CUDA-less `--all-features` invariant D8 pins, and no NVDEC hardware has
+   been available to verify an engine against. The comparison, which
+   includes libavcodec-as-a-library, is an open survey awaiting a
+   maintainer decision.
 2. Five-point landmark face alignment ([cv/face](cv/face.md) D4).
 3. LL-HLS — planned and tracked, explicitly not this design generation
    ([HLS decision D1](stream/hls.md)).

@@ -100,7 +100,13 @@ the event bus. Two edges cross back toward recording and are deliberately
 one-way and non-blocking, so no analysis failure can stall or stop a
 recording: the motion gate's record/skip verdict
 ([stream/recording.md](stream/recording.md)) and the audio classifier's
-force-open override ([cv/audio.md](cv/audio.md)). Each keyframe is decoded
+force-open override ([cv/audio.md](cv/audio.md)). One edge runs the other
+way, and is likewise one-way and non-blocking: the recorder publishes its
+current recording and segment per camera, which the analyzers read to stamp
+`recording_id`/`segment_id` on their events so an event can be resolved to
+the video that produced it ([core/recording-cursor.md](core/recording-cursor.md)).
+The analysis path can only *read* it, so D4's "recording never waits for
+analysis" is unaffected. Each keyframe is decoded
 **once** and the image handed to both consumers; the `detection.interval`
 sampling throttle sits after the decode and gates inference only, because
 the motion gate must see every keyframe while inference need not.

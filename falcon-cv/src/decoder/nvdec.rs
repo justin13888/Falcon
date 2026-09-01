@@ -229,17 +229,21 @@ impl NvdecProbe for RuntimeNvdecProbe {
             .name()
             .unwrap_or_else(|_| "unknown CUDA device".to_owned());
         drop(context);
-        // Stage 5 — open an NVDEC decode session. No safe-Rust nvcuvid
-        // binding exists today (cv/pipeline.md D8 records the survey), so
-        // this build carries no session engine and the probe reports exactly
-        // that: `auto` falls back loudly, `nvdec` aborts startup, and NVDEC
-        // is never selected while it could not actually decode.
+        // Stage 5 — open an NVDEC decode session. This build carries no
+        // session engine: the binding to use has not been decided yet
+        // (cv/pipeline.md D8 records the open survey and the three real
+        // blockers — build-time SDK headers against the CUDA-less
+        // `--all-features` invariant, supply-chain confidence, and no GPU
+        // to verify against). Deliberately NOT "no binding exists": that
+        // S62-era claim was over-general and is withdrawn in D8. The probe
+        // reports the gap so `auto` falls back loudly, `nvdec` aborts
+        // startup, and NVDEC is never selected while it could not decode.
         Err(NvdecProbeError::new(
             NvdecProbeStage::Session,
             format!(
                 "CUDA driver and device 0 (\"{device}\") are usable, but this build carries no \
-                 NVDEC (nvcuvid) decode-session engine: no safe nvcuvid binding exists yet \
-                 (cv/pipeline.md D8, V4)"
+                 NVDEC (nvcuvid) decode-session engine: the decode binding is an undecided \
+                 design question, not a missing capability (cv/pipeline.md D8, V4)"
             ),
         ))
     }
@@ -290,12 +294,14 @@ impl KeyframeDecoder for NvdecDecoder {
     }
 
     /// NVDEC decodes both H.264 and H.265 (the pinned codec-coverage table
-    /// in cv/pipeline.md). This is a **capability declaration on the
-    /// engine seam** (D7): an `NvdecDecoder` exists only downstream of a
-    /// successful probe, and the probe cannot succeed until the nvcuvid
-    /// session engine lands (V4/D8) — so declaring HEVC here lights up the
-    /// GPU HEVC-analysis path the moment that engine ships, with no
-    /// scheduler change.
+    /// in cv/pipeline.md). This is a **statement of intent on the engine
+    /// seam** (D7), not a verified capability: an `NvdecDecoder` exists
+    /// only downstream of a successful probe, and no probe has ever
+    /// succeeded, so nothing here has run against hardware. Declaring HEVC
+    /// is what the GPU HEVC-analysis path will hang off once a session
+    /// engine lands (V4/D8); whether that needs a scheduler change is
+    /// unproven and must be re-checked against the real engine rather than
+    /// assumed from this line.
     fn supports(&self, codec: KeyframeCodec) -> bool {
         match codec {
             KeyframeCodec::H264 | KeyframeCodec::H265 => true,

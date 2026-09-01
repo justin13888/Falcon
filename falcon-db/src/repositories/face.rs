@@ -2,7 +2,7 @@
 
 use async_trait::async_trait;
 use chrono::Utc;
-use falcon_core::{CameraId, EventId, FaceEnrollmentId, FaceIdentityId};
+use falcon_core::{CameraId, EventId, FaceEnrollmentId, FaceIdentityId, RecordingId, SegmentId};
 use sqlx::Row;
 use tracing::instrument;
 use uuid::Uuid;
@@ -198,12 +198,15 @@ impl FaceRepo for SqlxFaceRepo {
     async fn record_match(&self, m: &FaceMatchRow) -> Result<(), DbError> {
         sqlx::query(
             "INSERT INTO face_matches
-             (id, camera_id, identity_id, enrollment_id, occurred_at, similarity,
+             (id, camera_id, recording_id, segment_id, identity_id, enrollment_id,
+              occurred_at, similarity,
               bbox_xmin, bbox_ymin, bbox_xmax, bbox_ymax, acknowledged_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(m.id.to_string())
         .bind(m.camera_id.to_string())
+        .bind(m.recording_id.map(|id| id.to_string()))
+        .bind(m.segment_id.map(|id| id.to_string()))
         .bind(m.identity_id.to_string())
         .bind(m.enrollment_id.to_string())
         .bind(m.occurred_at)
@@ -225,7 +228,8 @@ impl FaceRepo for SqlxFaceRepo {
         limit: u32,
     ) -> Result<Vec<FaceMatchRow>, DbError> {
         let rows = sqlx::query(
-            "SELECT id, camera_id, identity_id, enrollment_id, occurred_at, similarity,
+            "SELECT id, camera_id, recording_id, segment_id, identity_id, enrollment_id,
+                    occurred_at, similarity,
                     bbox_xmin, bbox_ymin, bbox_xmax, bbox_ymax, acknowledged_at
              FROM face_matches WHERE camera_id = ? ORDER BY occurred_at DESC LIMIT ?",
         )
@@ -243,7 +247,8 @@ impl FaceRepo for SqlxFaceRepo {
         limit: u32,
     ) -> Result<Vec<FaceMatchRow>, DbError> {
         let rows = sqlx::query(
-            "SELECT id, camera_id, identity_id, enrollment_id, occurred_at, similarity,
+            "SELECT id, camera_id, recording_id, segment_id, identity_id, enrollment_id,
+                    occurred_at, similarity,
                     bbox_xmin, bbox_ymin, bbox_xmax, bbox_ymax, acknowledged_at
              FROM face_matches WHERE identity_id = ? ORDER BY occurred_at DESC LIMIT ?",
         )
@@ -316,9 +321,33 @@ fn row_to_match(row: sqlx::sqlite::SqliteRow) -> Result<FaceMatchRow, DbError> {
         entity: "face_match",
         source: format!("invalid enrollment_id {eid_str:?}: {e}").into(),
     })?;
+    // Optional linkage: a NULL is the ordinary case for a camera that was
+    // not recording, so an absent value must never be an error. A present
+    // but unparseable value IS an error -- it means something wrote a
+    // malformed id, which silently dropping would hide.
+    let rid_str: Option<String> = row.try_get("recording_id")?;
+    let sid_str: Option<String> = row.try_get("segment_id")?;
+    let rid = rid_str
+        .map(|s| Uuid::parse_str(&s))
+        .transpose()
+        .map_err(|e| DbError::InvalidRow {
+            entity: "face_match",
+            source: format!("invalid recording_id: {e}").into(),
+        })?
+        .map(RecordingId::from_uuid);
+    let sid = sid_str
+        .map(|s| Uuid::parse_str(&s))
+        .transpose()
+        .map_err(|e| DbError::InvalidRow {
+            entity: "face_match",
+            source: format!("invalid segment_id: {e}").into(),
+        })?
+        .map(SegmentId::from_uuid);
     Ok(FaceMatchRow {
         id: EventId::from_uuid(id),
         camera_id: CameraId::from_uuid(cid),
+        recording_id: rid,
+        segment_id: sid,
         identity_id: FaceIdentityId::from_uuid(iid),
         enrollment_id: FaceEnrollmentId::from_uuid(eid),
         occurred_at: row.try_get("occurred_at")?,
@@ -363,6 +392,8 @@ mod tests {
         FaceMatchRow {
             id: EventId::new(),
             camera_id: cid,
+            recording_id: None,
+            segment_id: None,
             identity_id: iid,
             enrollment_id: eid,
             occurred_at: Utc::now(),

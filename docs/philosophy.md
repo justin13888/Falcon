@@ -89,6 +89,23 @@ call site that std can serve.
 > crate, why the domain qualified as hard, and what the `unsafe_code`
 > exception is scoped to, in the same PR. What is not permitted is the
 > tenet quietly ceasing to describe the workspace.
+>
+> **That collision is now live, and its premise has changed.** D8 recorded
+> that no safe-Rust nvcuvid binding existed; that claim was an
+> over-generalization from a two-crate survey and has been **withdrawn**
+> there. The decision is therefore no longer "no tool exists" (a T2 case
+> where you write it or go without) but "which tool, on what terms" (a T3
+> case). The open survey D8 now carries deliberately includes
+> **libavcodec consumed as a library** — which would cover GPU H.264,
+> GPU H.265, *and* the CPU HEVC path D7 closed, with one dependency. That
+> candidate does not contradict the ffmpeg rejections above: those were
+> argued against ffmpeg as a *subprocess* in the recording path
+> ([stream/recording](stream/recording.md) D3) and against FFI *for the
+> CPU HEVC fallback alone* (D7). A library binding for analysis decode is
+> a third question, and it gets argued on its own terms or not at all. No
+> decode dependency is taken until that survey is decided by a maintainer;
+> if one is, this tenet is amended in the same PR under the ceremony
+> above.
 
 ### T3 — Right tool, pinned once
 

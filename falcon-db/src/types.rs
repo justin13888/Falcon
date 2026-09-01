@@ -156,6 +156,12 @@ pub struct FaceEnrollment {
 pub struct FaceMatchRow {
     pub id: EventId,
     pub camera_id: CameraId,
+    /// The recording and segment being written when this face was matched,
+    /// or `None` when the camera was not recording (or the analyzer had no
+    /// cursor). A hint to resolve, not a guarantee the row still exists —
+    /// retention deletes segments while their events remain.
+    pub recording_id: Option<RecordingId>,
+    pub segment_id: Option<SegmentId>,
     pub identity_id: FaceIdentityId,
     pub enrollment_id: FaceEnrollmentId,
     pub occurred_at: DateTime<Utc>,

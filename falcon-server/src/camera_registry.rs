@@ -16,7 +16,7 @@ use async_trait::async_trait;
 use falcon_api::{CameraLifecycle, CameraLifecycleError};
 use falcon_core::{
     CameraConfig, CameraId, Clock, EventBus, GracefulShutdown, HealthSignal, IngestConfig,
-    RtspTransport, await_with_timeout,
+    RecordingCursors, RtspTransport, await_with_timeout,
 };
 use falcon_cv::{KeyframeCodec, SchedulerKeyframe};
 use falcon_db::Repositories;
@@ -136,6 +136,11 @@ pub(crate) struct CameraRegistryDeps {
     /// the camera's throttle/debounce/decode-health state instead of
     /// accumulating entries for removed cameras.
     pub cv_cleanup: Arc<crate::wiring::CameraCleanupHooks>,
+    /// Shared per-camera recording positions ([core/recording-cursor]). The
+    /// recorder publishes into this map; the CV scheduler and audio analyzer
+    /// read from it to stamp `recording_id`/`segment_id` on their events.
+    /// One map for the whole process, cloned to both sides.
+    pub recording_cursors: RecordingCursors,
 }
 
 /// A running camera's handles: its chain token (a child of the root shutdown
@@ -240,20 +245,23 @@ impl CameraRegistry {
             // `remove` lives in `stop`, so rebuilds re-register cleanly.
             self.deps.motion_gates.insert(cfg.id, gate);
         }
-        let recorder = Arc::new(Recorder::new(
-            RecorderConfig {
-                target_segment_duration: std::time::Duration::from_secs_f32(
-                    cfg.segment_duration_seconds,
-                ),
-                ..RecorderConfig::defaults_for_camera(cfg.id)
-            },
-            self.deps.storage.clone(),
-            muxer,
-            motion,
-            self.deps.repos.segments.clone(),
-            self.deps.repos.recordings.clone(),
-            self.deps.event_bus.clone(),
-        ));
+        let recorder = Arc::new(
+            Recorder::new(
+                RecorderConfig {
+                    target_segment_duration: std::time::Duration::from_secs_f32(
+                        cfg.segment_duration_seconds,
+                    ),
+                    ..RecorderConfig::defaults_for_camera(cfg.id)
+                },
+                self.deps.storage.clone(),
+                muxer,
+                motion,
+                self.deps.repos.segments.clone(),
+                self.deps.repos.recordings.clone(),
+                self.deps.event_bus.clone(),
+            )
+            .with_cursors(self.deps.recording_cursors.clone()),
+        );
 
         let supervisor = CameraSupervisor::new(
             SupervisorConfig {
@@ -653,6 +661,7 @@ mod tests {
             audio_frames: None,
             camera_set,
             cv_cleanup: Arc::default(),
+            recording_cursors: RecordingCursors::new(),
         })
     }
 
