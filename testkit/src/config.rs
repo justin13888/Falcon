@@ -174,6 +174,7 @@ pub fn synthetic_camera_config(id: CameraId) -> CameraConfig {
         onvif_events: false,
         transport: RtspTransport::Tcp,
         segment_duration_seconds: 2.0,
+        part_duration_seconds: 0.5,
         retention_days: 7,
         motion_gating: false,
         motion_sensitivity: 0.02,

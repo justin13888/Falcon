@@ -203,6 +203,7 @@ fn resolve_target(cfg: &FalconConfig, args: &CameraTestArgs) -> Result<ProbeTarg
                 onvif_events: false,
                 transport,
                 segment_duration_seconds: 2.0,
+                part_duration_seconds: 0.5,
                 retention_days: 0,
                 motion_gating: false,
                 motion_sensitivity: 0.02,

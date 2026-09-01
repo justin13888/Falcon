@@ -871,6 +871,15 @@ pub struct CameraConfig {
     /// the nearest keyframe boundary.
     #[validate(range(min = 1.0, max = 60.0))]
     pub segment_duration_seconds: f32,
+    /// Target length of one LL-HLS partial segment, in seconds
+    /// ([stream/hls] `EXT-X-PART`). The live-edge latency floor: a player
+    /// can start playing a part as soon as it is muxed rather than waiting
+    /// for the whole segment. Parts are held in memory and never written to
+    /// storage, so lowering this costs CPU and RAM, never disk writes
+    /// ([operations/host-setup] "Write budget").
+    #[serde(default = "default_part_duration_seconds")]
+    #[validate(range(min = 0.1, max = 4.0))]
+    pub part_duration_seconds: f32,
     /// Keep at most this many days of recordings. 0 = forever.
     #[validate(range(min = 0, max = 3650))]
     pub retention_days: u32,
@@ -920,6 +929,10 @@ pub struct ZoneConfig {
     pub sensitivity: Option<f32>,
 }
 
+fn default_part_duration_seconds() -> f32 {
+    0.5
+}
+
 fn default_motion_sensitivity() -> f32 {
     0.02
 }
@@ -936,6 +949,11 @@ fn validate_camera_config(camera: &CameraConfig) -> Result<(), ValidationError> 
     if camera.username.is_some() && camera.password_env.is_none() {
         return Err(ValidationError::new(
             "camera.username requires camera.password_env",
+        ));
+    }
+    if camera.part_duration_seconds > camera.segment_duration_seconds {
+        return Err(ValidationError::new(
+            "camera.part_duration_seconds must not exceed camera.segment_duration_seconds",
         ));
     }
     validate_camera_zones(&camera.zones)?;
@@ -1701,6 +1719,7 @@ mod tests {
                 onvif_events: false,
                 transport: RtspTransport::Tcp,
                 segment_duration_seconds: 2.0,
+                part_duration_seconds: 0.5,
                 retention_days: 1,
                 motion_gating: false,
                 motion_sensitivity: 0.02,
@@ -1775,6 +1794,7 @@ mod tests {
             onvif_events: false,
             transport: RtspTransport::Tcp,
             segment_duration_seconds: 2.0,
+            part_duration_seconds: 0.5,
             retention_days: 1,
             motion_gating: false,
             motion_sensitivity: 0.02,

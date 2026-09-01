@@ -865,7 +865,7 @@ impl Recorder {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod tests {
     use std::time::Duration;
 
@@ -1073,7 +1073,10 @@ mod tests {
         let segs = segments.list_for_recording(rid, u32::MAX, 0).await.unwrap();
         assert!(!segs.is_empty(), "the run must write segments");
 
-        let published = sink.parts.lock().expect("parts lock");
+        // Cloned out of the guard: the loop below awaits storage reads, and
+        // holding a std Mutex across an await is a deadlock waiting for a
+        // scheduler that reuses the thread.
+        let published: Vec<MediaPart> = sink.parts.lock().expect("parts lock").clone();
         assert!(
             published.len() > segs.len(),
             "a 100ms segment at a 20ms part target must cut several parts per \

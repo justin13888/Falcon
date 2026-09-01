@@ -63,6 +63,10 @@ const CHAIN_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(
 ///   `detection.enabled` / `face.enabled` switches).
 pub(crate) const RUNTIME_CAMERA_SEGMENT_DURATION_SECONDS: f32 = 2.0;
 
+/// LL-HLS part target for a DB-only camera, matching the config default
+/// ([configuration] `cameras.*.part_duration_seconds`).
+pub(crate) const RUNTIME_CAMERA_PART_DURATION_SECONDS: f32 = 0.5;
+
 /// Build the [`CameraConfig`] a DB-only camera row runs with (see
 /// [`RUNTIME_CAMERA_SEGMENT_DURATION_SECONDS`] for the pinned defaults).
 pub(crate) fn camera_config_from_row(row: &falcon_db::Camera) -> Result<CameraConfig, WiringError> {
@@ -86,6 +90,7 @@ pub(crate) fn camera_config_from_row(row: &falcon_db::Camera) -> Result<CameraCo
             _ => RtspTransport::Tcp,
         },
         segment_duration_seconds: RUNTIME_CAMERA_SEGMENT_DURATION_SECONDS,
+        part_duration_seconds: RUNTIME_CAMERA_PART_DURATION_SECONDS,
         retention_days: 0,
         motion_gating: false,
         motion_sensitivity: 0.02,
@@ -202,14 +207,22 @@ impl CameraRegistry {
             return Err(WiringError::CameraAlreadyRunning(cfg.id));
         }
 
-        let assembler = Arc::new(HlsAssembler::new(
-            cfg.id,
-            self.deps.storage.clone(),
-            self.deps.repos.segments.clone(),
-            self.deps.repos.recordings.clone(),
-            cfg.segment_duration_seconds.ceil() as u32,
-            HLS_WINDOW_SEGMENTS,
-        ));
+        let assembler = Arc::new(
+            HlsAssembler::new(
+                cfg.id,
+                self.deps.storage.clone(),
+                self.deps.repos.segments.clone(),
+                self.deps.repos.recordings.clone(),
+                cfg.segment_duration_seconds.ceil() as u32,
+                HLS_WINDOW_SEGMENTS,
+            )
+            // PART-TARGET must match what the recorder actually cuts: the
+            // playlist's part cadence is a promise about the media
+            // ([stream/hls] `EXT-X-PART-INF`).
+            .with_part_target(std::time::Duration::from_secs_f32(
+                cfg.part_duration_seconds,
+            )),
+        );
         if let Err(e) = assembler.bootstrap().await {
             warn!(camera_id = %cfg.id, error = %e, "hls assembler bootstrap failed");
         }
@@ -221,6 +234,7 @@ impl CameraRegistry {
         // SegmentWritten bus listener keeping the assembler's window current.
         let bus_sub = self.deps.event_bus.subscribe();
         let bus_cancel = token.clone();
+        let bus_assembler = assembler.clone();
         tasks.push(spawn_chain_unit(
             "hls-bus-listener",
             self.deps.shutdown.clone(),
@@ -233,7 +247,7 @@ impl CameraRegistry {
                         evt = bus_sub.next() => match evt {
                             Some(evt) => {
                                 if let falcon_core::EventPayload::SegmentWritten(s) = &evt.payload {
-                                    assembler.ingest_event(s);
+                                    bus_assembler.ingest_event(s);
                                 }
                             }
                             None => break,
@@ -269,6 +283,7 @@ impl CameraRegistry {
                     target_segment_duration: std::time::Duration::from_secs_f32(
                         cfg.segment_duration_seconds,
                     ),
+                    part_duration: std::time::Duration::from_secs_f32(cfg.part_duration_seconds),
                     ..RecorderConfig::defaults_for_camera(cfg.id)
                 },
                 self.deps.storage.clone(),
@@ -278,7 +293,11 @@ impl CameraRegistry {
                 self.deps.repos.recordings.clone(),
                 self.deps.event_bus.clone(),
             )
-            .with_cursors(self.deps.recording_cursors.clone()),
+            .with_cursors(self.deps.recording_cursors.clone())
+            // Parts go straight to this camera's assembler, in memory: the
+            // live edge serves them while the segment they belong to is
+            // still being recorded ([stream/hls] `EXT-X-PART`).
+            .with_parts(assembler.clone()),
         );
 
         let supervisor = CameraSupervisor::new(

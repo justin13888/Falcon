@@ -40,6 +40,24 @@ use tracing::{debug, error, instrument, warn};
 
 use crate::error::StreamError;
 
+/// Default `EXT-X-PART-INF:PART-TARGET`, matching the recorder's default
+/// `part_duration`. Overridden per camera by
+/// [`HlsAssembler::with_part_target`].
+const DEFAULT_PART_TARGET: Duration = Duration::from_millis(500);
+
+/// Ceiling on how long a blocking playlist reload is held. RFC 8216bis
+/// advises a server not to hold one much beyond three target durations; past
+/// that a stale playlist beats a hung request, and the client reloads. Kept
+/// well under any sane reverse-proxy read timeout
+/// ([../operations/reverse-proxy.md]).
+const BLOCKING_RELOAD_TIMEOUT: Duration = Duration::from_secs(6);
+
+/// How many segments' worth of parts the live buffer keeps. RFC 8216bis
+/// requires parts to remain available for at least three target durations
+/// past the live edge, which is what a player rewinding to `PART-HOLD-BACK`
+/// reaches for.
+const PART_RETAIN_SEGMENTS: usize = 3;
+
 /// Codec advertised in the master playlist when no init segment is available
 /// yet or it cannot be parsed. H.264 baseline, level 3.1 — the safe common
 /// denominator most players accept. An *unknown* codec always falls back
@@ -117,6 +135,27 @@ pub struct HlsAssembler {
     segments_repo: Arc<dyn SegmentRepo>,
     recordings_repo: Arc<dyn RecordingRepo>,
     state: Arc<ArcSwap<WindowState>>,
+    /// `EXT-X-PART-INF:PART-TARGET`, and the basis for `PART-HOLD-BACK`.
+    /// Must match the recorder's `part_duration` for the same camera, or the
+    /// playlist advertises a cadence the media does not have.
+    part_target: Duration,
+    /// The live edge's parts, oldest first, bounded by
+    /// [`PART_RETAIN_SEGMENTS`]. Memory only — parts are never stored
+    /// ([../operations/host-setup.md] "Write budget").
+    parts: Arc<parking_lot::Mutex<std::collections::VecDeque<MediaPart>>>,
+    /// Wakes blocking playlist reloads. Carries the newest published part's
+    /// position, which is exactly what `_HLS_msn`/`_HLS_part` name.
+    part_signal: Arc<tokio::sync::watch::Sender<PartCursor>>,
+}
+
+/// A position in the part stream: the media sequence number of a segment and
+/// a part index within it. Ordered, so a blocking reload is a comparison.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+pub struct PartCursor {
+    /// `EXT-X-MEDIA-SEQUENCE`-relative segment number.
+    pub media_sequence: u64,
+    /// 0-based part index within that segment.
+    pub part_index: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -185,7 +224,86 @@ impl HlsAssembler {
                 discontinuity_sequence: 0,
                 media_sequence_base: 0,
             })),
+            part_target: DEFAULT_PART_TARGET,
+            parts: Arc::new(parking_lot::Mutex::new(std::collections::VecDeque::new())),
+            part_signal: Arc::new(tokio::sync::watch::Sender::new(PartCursor::default())),
         }
+    }
+
+    /// Advertise this camera's real part cadence. Must be the recorder's
+    /// `part_duration` for the same camera: `PART-TARGET` is a promise to the
+    /// player about the media it is about to fetch.
+    #[must_use]
+    pub fn with_part_target(mut self, part_target: Duration) -> Self {
+        self.part_target = part_target;
+        self
+    }
+
+    /// The newest published part's position, and a subscription to changes.
+    #[must_use]
+    pub fn part_cursor(&self) -> tokio::sync::watch::Receiver<PartCursor> {
+        self.part_signal.subscribe()
+    }
+
+    /// Where a part sits relative to `EXT-X-MEDIA-SEQUENCE`.
+    ///
+    /// A part whose segment is already in the window is numbered by its
+    /// position there; a part of the segment still being recorded belongs to
+    /// the next media sequence number, which is the one a blocking reload
+    /// asks for at the live edge.
+    fn cursor_for(&self, state: &WindowState, part: &MediaPart) -> PartCursor {
+        let index = state.entries.iter().position(|e| {
+            e.recording_id == part.recording_id && e.sequence == part.segment_sequence
+        });
+        let media_sequence = match index {
+            Some(i) => state.media_sequence_base + i as u64,
+            None => state.media_sequence_base + state.entries.len() as u64,
+        };
+        PartCursor {
+            media_sequence,
+            part_index: part.index,
+        }
+    }
+
+    /// Hold until the part at `target` has been published, or until
+    /// [`BLOCKING_RELOAD_TIMEOUT`] expires.
+    ///
+    /// Returning on timeout rather than erroring is deliberate: the spec
+    /// says a server should not hold a blocking reload for more than about
+    /// three target durations, and a stale playlist is a better answer than
+    /// a 5xx — the player simply reloads. A request for a position already
+    /// past returns immediately, which is what makes a client that fell
+    /// behind catch up rather than park.
+    pub async fn await_part(&self, target: PartCursor) {
+        let mut rx = self.part_signal.subscribe();
+        if *rx.borrow_and_update() >= target {
+            return;
+        }
+        let _ = tokio::time::timeout(BLOCKING_RELOAD_TIMEOUT, async {
+            while rx.changed().await.is_ok() {
+                if *rx.borrow_and_update() >= target {
+                    return;
+                }
+            }
+        })
+        .await;
+    }
+
+    /// Read one buffered part's bytes, if it is still at the live edge.
+    #[must_use]
+    pub fn part_bytes(
+        &self,
+        recording_id: RecordingId,
+        sequence: u64,
+        index: u32,
+    ) -> Option<Bytes> {
+        self.parts
+            .lock()
+            .iter()
+            .find(|p| {
+                p.recording_id == recording_id && p.segment_sequence == sequence && p.index == index
+            })
+            .map(|p| p.bytes.clone())
     }
 
     pub fn camera_id(&self) -> CameraId {
@@ -332,6 +450,16 @@ impl HlsAssembler {
             "#EXT-X-TARGETDURATION:{}\n",
             self.target_duration_seconds.max(1)
         ));
+        // Low-latency control (stream/hls.md D1): the playlist handler
+        // supports `_HLS_msn`/`_HLS_part` long-poll, and PART-HOLD-BACK is
+        // the spec's floor of three part targets — how far behind the live
+        // edge a player should start.
+        let part_target = self.part_target.as_secs_f64();
+        out.push_str(&format!(
+            "#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK={:.3}\n",
+            part_target * 3.0
+        ));
+        out.push_str(&format!("#EXT-X-PART-INF:PART-TARGET={part_target:.3}\n"));
         // Monotonic per-camera counter (RFC 8216 §6.2.2): the count of
         // entries evicted from the window, never a per-recording sequence
         // (those restart at 0 on a recording switch and would decrease).
@@ -354,13 +482,37 @@ impl HlsAssembler {
         // MAP for the current (newest) recording is the plain `init.m4s`; older
         // recordings still in the window are addressed by `init.m4s?rec=<id>`.
         let current = snapshot.current_recording_id;
-        render_segment_entries(&mut out, &snapshot.entries, |rid| {
+        let parts = self.parts.lock().iter().cloned().collect::<Vec<_>>();
+        render_segment_entries(&mut out, &snapshot.entries, &parts, |rid| {
             if current == Some(rid) {
                 "init.m4s".to_string()
             } else {
                 format!("init.m4s?rec={rid}")
             }
         });
+        // The segment still being recorded has no `EXTINF` yet, but its parts
+        // are already fetchable — that is the whole latency win. Emit them
+        // after the last complete segment, then hint the one being muxed now
+        // so a player can issue its request before it exists.
+        let open: Vec<&MediaPart> = parts
+            .iter()
+            .filter(|p| {
+                !snapshot
+                    .entries
+                    .iter()
+                    .any(|e| e.recording_id == p.recording_id && e.sequence == p.segment_sequence)
+            })
+            .collect();
+        if let Some(first) = open.first() {
+            for part in &open {
+                out.push_str(&render_part(part));
+            }
+            let next = open.len() as u32;
+            out.push_str(&format!(
+                "#EXT-X-PRELOAD-HINT:TYPE=PART,URI=\"parts/{}.{}.m4s?rec={}\"\n",
+                first.segment_sequence, next, first.recording_id
+            ));
+        }
         out
     }
 
@@ -421,7 +573,8 @@ impl HlsAssembler {
         // carries no cross-reload meaning. No DISCONTINUITY-SEQUENCE either —
         // nothing has slid out of a finite playlist.
         out.push_str("#EXT-X-MEDIA-SEQUENCE:0\n");
-        render_segment_entries(&mut out, &entries, |rid| format!("init.m4s?rec={rid}"));
+        // VOD has no live edge, so no parts: a completed range is fetched whole.
+        render_segment_entries(&mut out, &entries, &[], |rid| format!("init.m4s?rec={rid}"));
         out.push_str("#EXT-X-ENDLIST\n");
         Ok(out)
     }
@@ -559,9 +712,33 @@ impl HlsAssembler {
 /// per entry (D8). Only the MAP URI differs between callers — the live
 /// playlist keeps the plain `init.m4s` shorthand for the current recording;
 /// VOD always names the recording explicitly.
+/// One `EXT-X-PART` row. `INDEPENDENT=YES` is emitted only for a part that
+/// begins with a keyframe — claiming it otherwise tells a player it can
+/// start decoding where it cannot.
+fn render_part(part: &MediaPart) -> String {
+    let independent = if part.independent {
+        ",INDEPENDENT=YES"
+    } else {
+        ""
+    };
+    format!(
+        "#EXT-X-PART:DURATION={:.3},URI=\"parts/{}.{}.m4s?rec={}\"{}\n",
+        part.duration.as_secs_f64(),
+        part.segment_sequence,
+        part.index,
+        part.recording_id,
+        independent
+    )
+}
+
+/// Render the window's segments. `parts` supplies the `EXT-X-PART` rows that
+/// precede each complete segment's `EXTINF` — a player at the live edge
+/// fetches those instead of waiting for the segment. It is empty for VOD
+/// playlists, which have no live edge and must not advertise parts.
 fn render_segment_entries(
     out: &mut String,
     entries: &[WindowEntry],
+    parts: &[MediaPart],
     map_uri: impl Fn(RecordingId) -> String,
 ) {
     let mut prev_recording: Option<RecordingId> = None;
@@ -576,6 +753,11 @@ fn render_segment_entries(
             ));
             prev_recording = Some(entry.recording_id);
         }
+        for part in parts.iter().filter(|p| {
+            p.recording_id == entry.recording_id && p.segment_sequence == entry.sequence
+        }) {
+            out.push_str(&render_part(part));
+        }
         out.push_str(&format!("#EXTINF:{:.3},\n", entry.duration_seconds));
         // Sequences restart at 0 per recording, so the URI must carry the
         // recording to be unambiguous across a switch (stream/hls.md D8).
@@ -583,6 +765,37 @@ fn render_segment_entries(
             "segments/{}.m4s?rec={}\n",
             entry.sequence, entry.recording_id
         ));
+    }
+}
+
+impl LivePartSink for HlsAssembler {
+    fn publish_part(&self, part: MediaPart) {
+        let cursor = self.cursor_for(&self.state.load(), &part);
+        {
+            let mut parts = self.parts.lock();
+            parts.push_back(part);
+            // Bound the buffer by *segments*, not parts: a camera with a
+            // short part target keeps proportionally more of them, which is
+            // exactly the memory the hold-back window needs.
+            let newest: Vec<(RecordingId, u64)> = {
+                let mut seen: Vec<(RecordingId, u64)> = Vec::new();
+                for p in parts.iter().rev() {
+                    let key = (p.recording_id, p.segment_sequence);
+                    if seen.contains(&key) {
+                        continue;
+                    }
+                    if seen.len() == PART_RETAIN_SEGMENTS {
+                        break;
+                    }
+                    seen.push(key);
+                }
+                seen
+            };
+            parts.retain(|p| newest.contains(&(p.recording_id, p.segment_sequence)));
+        }
+        // Blocking reloads park on this; send_replace never fails and never
+        // blocks even with no receivers.
+        self.part_signal.send_replace(cursor);
     }
 }
 
@@ -643,6 +856,7 @@ impl HlsRegistry {
                 "/streams/{camera_id}/segments/{filename}",
                 get(segment_handler),
             )
+            .route("/streams/{camera_id}/parts/{filename}", get(part_handler))
             .with_state(self)
     }
 }
@@ -670,8 +884,12 @@ async fn master_handler(
 async fn playlist_handler(
     State(registry): State<HlsRegistry>,
     Path(camera_id): Path<CameraId>,
+    Query(query): Query<PlaylistQuery>,
 ) -> Result<Response, StatusCode> {
     let assembler = registry.get(camera_id).ok_or(StatusCode::NOT_FOUND)?;
+    if let Some(target) = query.blocking_target() {
+        assembler.await_part(target).await;
+    }
     let body = assembler.media_playlist();
     Ok((
         StatusCode::OK,
@@ -682,6 +900,32 @@ async fn playlist_handler(
         body,
     )
         .into_response())
+}
+
+/// Blocking-reload query for `GET /streams/{camera_id}/playlist.m3u8`
+/// (RFC 8216bis "Blocking Playlist Reload"). `_HLS_msn` names a media
+/// sequence number and the optional `_HLS_part` a part within it; the
+/// handler holds the request until that part exists.
+#[derive(Debug, serde::Deserialize)]
+struct PlaylistQuery {
+    #[serde(rename = "_HLS_msn")]
+    hls_msn: Option<u64>,
+    #[serde(rename = "_HLS_part")]
+    hls_part: Option<u32>,
+}
+
+impl PlaylistQuery {
+    /// The position to wait for, or `None` for an ordinary non-blocking
+    /// reload. `_HLS_part` without `_HLS_msn` is meaningless — a part index
+    /// with no segment to index into — and is treated as non-blocking rather
+    /// than rejected, since the spec's own advice is to serve the current
+    /// playlist when a directive cannot be honoured.
+    fn blocking_target(&self) -> Option<PartCursor> {
+        Some(PartCursor {
+            media_sequence: self.hls_msn?,
+            part_index: self.hls_part.unwrap_or(0),
+        })
+    }
 }
 
 /// Query for `GET /streams/{camera_id}/vod.m3u8`. Both parameters are
@@ -803,6 +1047,50 @@ struct SegmentQuery {
 }
 
 #[instrument(skip(registry))]
+/// `GET /streams/{camera_id}/parts/{sequence}.{index}.m4s?rec=<recording_id>`
+///
+/// Serves one LL-HLS part from the in-memory live buffer. A part that has
+/// aged out is a 404 rather than a fetch from storage: parts are never
+/// stored, and the segment carrying the same bytes is already in the
+/// playlist for a client that far behind.
+///
+/// `no-cache`, unlike the segment route's `max-age=3600` — a part is a
+/// live-edge artefact whose URI stops resolving once it ages out, so a
+/// cached copy would outlive the resource.
+#[instrument(skip(registry))]
+async fn part_handler(
+    State(registry): State<HlsRegistry>,
+    Path((camera_id, filename)): Path<(CameraId, String)>,
+    Query(query): Query<SegmentQuery>,
+) -> Result<Response, StatusCode> {
+    // Expected shape: "<sequence>.<index>.m4s". axum 0.8 forbids a literal
+    // suffix after a path parameter, so the handler parses it (as the
+    // segment route does).
+    let stem = filename.strip_suffix(".m4s").ok_or(StatusCode::NOT_FOUND)?;
+    let (sequence, index) = stem.split_once('.').ok_or(StatusCode::NOT_FOUND)?;
+    let sequence: u64 = sequence.parse().map_err(|_| StatusCode::NOT_FOUND)?;
+    let index: u32 = index.parse().map_err(|_| StatusCode::NOT_FOUND)?;
+    // Missing or unparseable `rec` → 404, exactly as for segments (D8).
+    let recording_id = query
+        .rec
+        .as_deref()
+        .and_then(|rec| rec.parse::<RecordingId>().ok())
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let assembler = registry.get(camera_id).ok_or(StatusCode::NOT_FOUND)?;
+    let bytes = assembler
+        .part_bytes(recording_id, sequence, index)
+        .ok_or(StatusCode::NOT_FOUND)?;
+    Ok((
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "video/iso.segment"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
 async fn segment_handler(
     State(registry): State<HlsRegistry>,
     Path((camera_id, filename)): Path<(CameraId, String)>,
@@ -839,7 +1127,7 @@ async fn segment_handler(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod tests {
     use std::time::Duration;
 
@@ -1380,6 +1668,8 @@ mod tests {
              #EXT-X-VERSION:6\n\
              #EXT-X-INDEPENDENT-SEGMENTS\n\
              #EXT-X-TARGETDURATION:2\n\
+             #EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=1.500\n\
+             #EXT-X-PART-INF:PART-TARGET=0.500\n\
              #EXT-X-MEDIA-SEQUENCE:0\n\
              #EXT-X-DISCONTINUITY-SEQUENCE:0\n\
              #EXT-X-MAP:URI=\"init.m4s\"\n\
@@ -1988,11 +2278,237 @@ mod tests {
         assert_eq!(&body[..], format!("{rec_a}-0").as_bytes());
     }
 
-    /// Regression pin for S69: the live media playlist is byte-identical to
-    /// the pre-VOD format, across a recording switch included — the VOD
-    /// machinery shares the renderer without disturbing live output.
+    // -- LL-HLS parts (S79) --------------------------------------------
+
+    fn publish(asm: &HlsAssembler, rid: RecordingId, sequence: u64, index: u32, independent: bool) {
+        asm.publish_part(MediaPart {
+            recording_id: rid,
+            segment_sequence: sequence,
+            index,
+            duration: Duration::from_millis(500),
+            independent,
+            bytes: Bytes::from(format!("{rid}-{sequence}-{index}")),
+        });
+    }
+
+    /// Parts of the segment still being recorded are what a low-latency
+    /// player fetches: they appear after the last complete segment, and the
+    /// preload hint names the one being muxed right now.
     #[tokio::test]
-    async fn live_playlist_bytes_unchanged_across_recording_switch() {
+    async fn open_segment_parts_and_preload_hint_are_advertised() {
+        let (camera_id, asm) = bare_assembler(12).await;
+        let rid = RecordingId::from_uuid(uuid::Uuid::from_u128(1));
+        ingest_seg(&asm, camera_id, rid, 0);
+        publish(&asm, rid, 1, 0, true);
+        publish(&asm, rid, 1, 1, false);
+
+        let pl = asm.media_playlist();
+        assert!(
+            pl.contains(&format!(
+                "#EXT-X-PART:DURATION=0.500,URI=\"parts/1.0.m4s?rec={rid}\",INDEPENDENT=YES\n"
+            )),
+            "{pl}"
+        );
+        assert!(
+            pl.contains(&format!(
+                "#EXT-X-PART:DURATION=0.500,URI=\"parts/1.1.m4s?rec={rid}\"\n"
+            )),
+            "a continuation part must not claim INDEPENDENT: {pl}"
+        );
+        assert!(
+            pl.contains(&format!(
+                "#EXT-X-PRELOAD-HINT:TYPE=PART,URI=\"parts/1.2.m4s?rec={rid}\"\n"
+            )),
+            "{pl}"
+        );
+        // The complete segment keeps its EXTINF; parts do not replace it.
+        assert!(
+            pl.contains(&format!("#EXTINF:2.000,\nsegments/0.m4s?rec={rid}\n")),
+            "{pl}"
+        );
+    }
+
+    /// Once a segment completes, its parts stay in the playlist ahead of its
+    /// `EXTINF` — a player inside PART-HOLD-BACK is still fetching them.
+    #[tokio::test]
+    async fn parts_of_a_completed_segment_precede_its_extinf() {
+        let (camera_id, asm) = bare_assembler(12).await;
+        let rid = RecordingId::from_uuid(uuid::Uuid::from_u128(1));
+        publish(&asm, rid, 0, 0, true);
+        publish(&asm, rid, 0, 1, false);
+        ingest_seg(&asm, camera_id, rid, 0);
+
+        let pl = asm.media_playlist();
+        let part_at = pl.find("#EXT-X-PART:").expect("part row");
+        let extinf_at = pl.find("#EXTINF:").expect("extinf row");
+        assert!(part_at < extinf_at, "parts precede their segment: {pl}");
+        assert!(
+            !pl.contains("#EXT-X-PRELOAD-HINT"),
+            "no segment is open, so nothing is being muxed to hint at: {pl}"
+        );
+    }
+
+    /// VOD playlists describe finished footage and have no live edge, so
+    /// they must never advertise parts or a preload hint.
+    #[tokio::test]
+    async fn vod_playlists_never_advertise_parts() {
+        let (camera_id, asm) = bare_assembler(12).await;
+        let rid = RecordingId::from_uuid(uuid::Uuid::from_u128(1));
+        publish(&asm, rid, 0, 0, true);
+        ingest_seg(&asm, camera_id, rid, 0);
+        let vod = asm
+            .vod_playlist(
+                Utc::now() - chrono::Duration::hours(1),
+                Utc::now() + chrono::Duration::hours(1),
+            )
+            .await
+            .unwrap();
+        assert!(!vod.contains("#EXT-X-PART"), "{vod}");
+        assert!(!vod.contains("#EXT-X-PRELOAD-HINT"), "{vod}");
+    }
+
+    /// The buffer is bounded by segments, so a long-running camera cannot
+    /// grow it without limit — parts live only in memory, and an unbounded
+    /// buffer would be a slow leak per camera.
+    #[tokio::test]
+    async fn the_part_buffer_is_bounded_by_retained_segments() {
+        let (_, asm) = bare_assembler(12).await;
+        let rid = RecordingId::from_uuid(uuid::Uuid::from_u128(1));
+        for sequence in 0..20u64 {
+            for index in 0..4u32 {
+                publish(&asm, rid, sequence, index, index == 0);
+            }
+        }
+        assert_eq!(
+            asm.parts.lock().len(),
+            PART_RETAIN_SEGMENTS * 4,
+            "only the newest {PART_RETAIN_SEGMENTS} segments' parts are kept"
+        );
+        assert!(
+            asm.part_bytes(rid, 19, 0).is_some(),
+            "the newest segment's parts are fetchable"
+        );
+        assert!(
+            asm.part_bytes(rid, 0, 0).is_none(),
+            "an aged-out part is gone, not fetched from storage"
+        );
+    }
+
+    /// A blocking reload parks until the requested part exists. Without
+    /// this the client polls, and polling is the latency LL-HLS exists to
+    /// remove.
+    #[tokio::test]
+    async fn a_blocking_reload_parks_until_the_part_is_published() {
+        let (_, asm) = bare_assembler(12).await;
+        let rid = RecordingId::from_uuid(uuid::Uuid::from_u128(1));
+        let waiter = {
+            let asm = asm.clone();
+            tokio::spawn(async move {
+                asm.await_part(PartCursor {
+                    media_sequence: 0,
+                    part_index: 2,
+                })
+                .await;
+            })
+        };
+
+        // Parts before the target must not release it.
+        publish(&asm, rid, 0, 0, true);
+        publish(&asm, rid, 0, 1, false);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(
+            !waiter.is_finished(),
+            "an earlier part must not release the wait"
+        );
+
+        publish(&asm, rid, 0, 2, false);
+        tokio::time::timeout(Duration::from_secs(2), waiter)
+            .await
+            .expect("the awaited part must release the wait")
+            .unwrap();
+    }
+
+    /// A client asking for a position already past must not park — that is
+    /// how a client that fell behind catches up instead of hanging.
+    #[tokio::test]
+    async fn a_blocking_reload_for_a_past_position_returns_at_once() {
+        let (_, asm) = bare_assembler(12).await;
+        let rid = RecordingId::from_uuid(uuid::Uuid::from_u128(1));
+        publish(&asm, rid, 0, 0, true);
+        publish(&asm, rid, 0, 1, false);
+        tokio::time::timeout(
+            Duration::from_millis(200),
+            asm.await_part(PartCursor {
+                media_sequence: 0,
+                part_index: 0,
+            }),
+        )
+        .await
+        .expect("a past position must not block");
+    }
+
+    /// The part route serves from the live buffer and 404s anything it
+    /// cannot name — a missing `rec`, a malformed filename, or a part that
+    /// has aged out (D8's addressing rule applies to parts unchanged).
+    #[tokio::test]
+    async fn part_route_serves_live_parts_and_404s_everything_else() {
+        let (camera_id, asm) = bare_assembler(12).await;
+        let rid = RecordingId::from_uuid(uuid::Uuid::from_u128(1));
+        publish(&asm, rid, 3, 1, false);
+        let registry = HlsRegistry::new();
+        registry.register(asm.clone());
+        let app = registry.router();
+
+        let get = |uri: String| {
+            let app = app.clone();
+            async move {
+                app.oneshot(
+                    axum::http::Request::builder()
+                        .uri(uri)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+            }
+        };
+
+        let ok = get(format!("/streams/{camera_id}/parts/3.1.m4s?rec={rid}")).await;
+        assert_eq!(ok.status(), StatusCode::OK);
+        assert_eq!(
+            ok.headers().get(header::CACHE_CONTROL).unwrap(),
+            "no-cache",
+            "a part's URI stops resolving when it ages out, so it must not be cached"
+        );
+        let body = axum::body::to_bytes(ok.into_body(), 1024).await.unwrap();
+        assert_eq!(&body[..], format!("{rid}-3-1").as_bytes());
+
+        for uri in [
+            format!("/streams/{camera_id}/parts/3.1.m4s"),
+            format!("/streams/{camera_id}/parts/3.m4s?rec={rid}"),
+            format!("/streams/{camera_id}/parts/3.9.m4s?rec={rid}"),
+            format!("/streams/{camera_id}/parts/nonsense?rec={rid}"),
+        ] {
+            assert_eq!(
+                get(uri.clone()).await.status(),
+                StatusCode::NOT_FOUND,
+                "{uri}"
+            );
+        }
+    }
+
+    /// Regression pin for the live media playlist's exact bytes, across a
+    /// recording switch included: the VOD renderer (S69) and the LL-HLS part
+    /// rows (S79) share this renderer, and neither may disturb what a plain
+    /// player sees.
+    ///
+    /// **Renegotiated by S79**, deliberately and once: the playlist gained
+    /// EXT-X-SERVER-CONTROL and EXT-X-PART-INF, which every conforming
+    /// player ignores if it does not implement low latency. Nothing else
+    /// about the segment rows changed — the pin exists to make exactly that
+    /// checkable.
+    #[tokio::test]
+    async fn live_playlist_bytes_are_pinned_across_a_recording_switch() {
         let (camera_id, asm) = bare_assembler(12).await;
         let rec_a = RecordingId::from_uuid(uuid::Uuid::from_u128(1));
         let rec_b = RecordingId::from_uuid(uuid::Uuid::from_u128(2));
@@ -2005,6 +2521,8 @@ mod tests {
              #EXT-X-VERSION:6\n\
              #EXT-X-INDEPENDENT-SEGMENTS\n\
              #EXT-X-TARGETDURATION:2\n\
+             #EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=1.500\n\
+             #EXT-X-PART-INF:PART-TARGET=0.500\n\
              #EXT-X-MEDIA-SEQUENCE:0\n\
              #EXT-X-DISCONTINUITY-SEQUENCE:0\n\
              #EXT-X-MAP:URI=\"init.m4s?rec={rec_a}\"\n\

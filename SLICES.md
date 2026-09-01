@@ -675,7 +675,7 @@ reopened; each divergence is recorded on the issue it came from.
 - **Verify:** `cargo nextest run -p falcon-stream` — a segment's bytes are the exact concatenation of its parts; fragment sequence numbers are monotonic across a recording; H.264 single-part output stays byte-identical to the pre-LL-HLS golden.
 
 ### S79: LL-HLS — playlist, parts route, and blocking reload
-- [ ] **Docs:** stream/hls.md (Design: `EXT-X-PART`/`EXT-X-SERVER-CONTROL`/`EXT-X-PRELOAD-HINT`, the parts route, D1 superseded, D9, D10), operations/reverse-proxy.md
+- [x] **Docs:** stream/hls.md (Design: `EXT-X-PART`/`EXT-X-SERVER-CONTROL`/`EXT-X-PRELOAD-HINT`, the parts route, D1 superseded), operations/reverse-proxy.md
 - **Files:** `falcon-stream/src/hls.rs`, `deploy/nginx/falcon.conf`, `falcon-core/src/config.rs`
 - **Change:** `HlsAssembler` gains a bounded **in-memory** part buffer for the open segment — parts are never written to storage, so the object count and byte volume reaching disk are unchanged (operations/host-setup.md "Write budget"). The live media playlist emits `EXT-X-SERVER-CONTROL` (`CAN-BLOCK-RELOAD=YES`, `PART-HOLD-BACK`), `EXT-X-PART-INF`, per-part `EXT-X-PART` rows and an `EXT-X-PRELOAD-HINT`; `playlist_handler` blocks on `_HLS_msn`/`_HLS_part` against a per-camera watch channel. VOD playlists are unchanged. The reverse-proxy doc and shipped nginx config gain the HTTP/2 + unbuffered long-poll requirements.
 - **Depends on:** S78

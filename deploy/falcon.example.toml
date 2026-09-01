@@ -142,6 +142,9 @@ audience = "falcon"
 # onvif_events = true
 # transport = "tcp"
 # segment_duration_seconds = 2.0
+# LL-HLS partial-segment target (docs/stream/hls.md). Lower for less
+# live-edge latency; parts are memory-only, so this never costs disk writes.
+# part_duration_seconds = 0.5
 # retention_days = 30
 # motion_gating = false
 # detection_enabled = true

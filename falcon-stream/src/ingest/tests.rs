@@ -80,6 +80,7 @@ fn camera_config(url: &str) -> CameraConfig {
         password_env: None,
         onvif_url: None,
         onvif_events: false,
+        part_duration_seconds: 0.5,
         transport: RtspTransport::Tcp,
         segment_duration_seconds: 4.0,
         retention_days: 7,

@@ -20,10 +20,11 @@ the segments table — it holds no coupling to the recorder.
 | Route | Handler returns | Content-Type | Cache-Control |
 |---|---|---|---|
 | `GET /streams/{camera_id}/master.m3u8` | master playlist | `application/vnd.apple.mpegurl` | `no-cache` (`hls.rs:490-491`) |
-| `GET /streams/{camera_id}/playlist.m3u8` | live media playlist | `application/vnd.apple.mpegurl` | `no-cache` (`hls.rs:508-509`) |
+| `GET /streams/{camera_id}/playlist.m3u8[?_HLS_msn=<n>[&_HLS_part=<n>]]` | live media playlist; blocks until that part exists | `application/vnd.apple.mpegurl` | `no-cache` (`hls.rs:508-509`) |
 | `GET /streams/{camera_id}/vod.m3u8?start=<RFC3339>&end=<RFC3339>` | time-range VOD playlist | `application/vnd.apple.mpegurl` | `max-age=60` |
 | `GET /streams/{camera_id}/init.m4s[?rec=<recording_id>]` | init segment bytes | `video/mp4` | `max-age=86400` (`hls.rs:546-547`) |
 | `GET /streams/{camera_id}/segments/{filename}?rec=<recording_id>` | segment bytes | `video/iso.segment` | `max-age=3600` (`hls.rs:592-593`) |
+| `GET /streams/{camera_id}/parts/{filename}?rec=<recording_id>` | partial-segment bytes from the live buffer | `video/iso.segment` | `no-cache` |
 
 axum 0.8 disallows a literal suffix after a path parameter, so the
 segment route captures `{filename}` and the handler parses the
@@ -33,6 +34,73 @@ on the segment route: sequences restart at 0 per recording, so a bare
 sequence does not name a segment (D8) — a request without `rec`, with an
 unparseable `rec`, or naming a `(recording, sequence)` pair that does not
 resolve is a 404. Unknown camera → 404; storage/DB failure → 500.
+
+### Partial segments (LL-HLS)
+
+The recorder cuts each segment into parts of about `part_duration`
+([recording.md](recording.md) "Media segment") and publishes each one to
+this camera's assembler as it is muxed, through the `LivePartSink` trait.
+Parts are held in a bounded in-memory buffer — the newest
+`PART_RETAIN_SEGMENTS` = 3 segments' worth, which is what a player rewinding
+to `PART-HOLD-BACK` reaches for — and are **never written to object
+storage**. A part that has aged out is a 404 from the parts route, not a
+fetch from storage: the segment carrying the same bytes is already in the
+playlist for a client that far behind.
+
+Pinned playlist additions, in emission order:
+
+```
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=<3 × PART-TARGET>
+#EXT-X-PART-INF:PART-TARGET=<part_duration>
+```
+
+then, interleaved with the window's segments:
+
+```
+#EXT-X-PART:DURATION=<d>,URI="parts/<sequence>.<index>.m4s?rec=<recording_id>"[,INDEPENDENT=YES]
+```
+
+`INDEPENDENT=YES` is emitted only for a part that begins with a keyframe.
+Because segments are cut on keyframe boundaries, that is exactly part 0 of a
+keyframe-aligned segment; claiming it for any other part would tell a player
+it can start decoding where it cannot.
+
+Parts of the segment *still being recorded* are emitted after the last
+complete segment's `EXTINF` — that segment has no `EXTINF` yet, and its
+parts being fetchable before it does is the entire latency win — followed by
+a hint for the part being muxed right now:
+
+```
+#EXT-X-PRELOAD-HINT:TYPE=PART,URI="parts/<sequence>.<next index>.m4s?rec=<recording_id>"
+```
+
+VOD playlists carry none of this: a completed range has no live edge, and
+advertising parts for it would point at a buffer that no longer holds them.
+
+### Blocking playlist reload
+
+`GET playlist.m3u8?_HLS_msn=<n>&_HLS_part=<n>` holds the request until that
+part has been published, then renders the playlist. `_HLS_msn` is a media
+sequence number in the `EXT-X-MEDIA-SEQUENCE` space; a part of the segment
+currently being recorded belongs to `media_sequence_base + entries.len()`,
+which is the number a player at the live edge asks for next.
+
+- A request for a position **already past** returns immediately. That is
+  what lets a client that fell behind catch up instead of parking.
+- `_HLS_part` without `_HLS_msn` is a part index with no segment to index
+  into: treated as an ordinary non-blocking reload rather than rejected,
+  following the spec's own advice to serve the current playlist when a
+  directive cannot be honoured.
+- A wait is capped at `BLOCKING_RELOAD_TIMEOUT` = 6 s, comfortably under
+  three target durations and under any sane proxy read timeout. On expiry
+  the current playlist is served: a stale playlist beats a hung request, and
+  the player simply reloads.
+
+Blocking reload is a **long-poll**, which makes it the one route in Falcon
+with a hard requirement of the reverse proxy in front of it: response
+buffering must be off, or the proxy holds the playlist until it decides the
+response is complete and hands back exactly the latency this removes
+([../operations/reverse-proxy.md](../operations/reverse-proxy.md)).
 
 ### `HlsAssembler` and the window
 
@@ -373,16 +441,34 @@ Catalogued in [../core/observability.md](../core/observability.md).
 
 ## Decisions
 
-- **D1 — Plain HLS first; LL-HLS is the planned latency path.** Plain HLS
-  version 6 shipped first — no partial segments, no
-  `#EXT-X-PART`/preload hints, no blocking playlist reload —
-  accepting ~2×segment-duration latency until the low-latency extension
-  lands. LL-HLS (partial segments + `EXT-X-SERVER-CONTROL` + blocking
-  playlist reload on this same assembler, targeting < 2 s glass-to-glass)
-  is tracked as [#2](https://github.com/justin13888/Falcon/issues/2); it
-  needs a partial-emitting muxer ([recording.md](recording.md)) and HTTP
-  long-poll semantics in the playlist handler, which is why it is staged
-  rather than concurrent.
+- **D1 — LL-HLS is the live path, for every camera.** *(Superseded by S79.
+  The original entry shipped plain HLS first and staged the low-latency
+  extension behind a partial-emitting muxer and long-poll playlist
+  semantics; both now exist, so the staging is spent rather than reversed.)*
+
+  The live playlist advertises `EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES`
+  with `PART-HOLD-BACK`, `EXT-X-PART-INF:PART-TARGET`, per-part
+  `EXT-X-PART` rows, and an `EXT-X-PRELOAD-HINT` for the part being muxed
+  now. There is **no opt-in switch**: minimum-latency live view is what a
+  surveillance operator opens the page for, and a latency path only some
+  cameras take is a latency path nobody can rely on.
+
+  The cost that would have justified an opt-in is disk, and there is none:
+  parts are held in memory and never written to storage, so a camera writes
+  exactly one object per segment with LL-HLS on, precisely as it did with it
+  off ([../operations/host-setup.md](../operations/host-setup.md) "Write
+  budget"). What it does cost is RAM — bounded by three segments' parts per
+  camera — and the muxing of more, smaller fragments. Both are cheap for a
+  passthrough remux.
+
+  Backwards compatibility is not a courtesy here, it is the fallback: every
+  tag above is one a player ignores if it does not implement low latency, so
+  a plain-HLS client gets the same `EXTINF` rows and the same segment URIs
+  it always did. That is what the byte-pinned playlist regression asserts.
+  Rejected: a per-camera or global opt-in (splits the live path in two and
+  leaves the default slow for no saving that matters), and byte-range parts
+  addressed into the open segment (the segment does not exist as an object
+  until it is finalized, so a range request has nothing to range over).
 - **D2 — Event-driven window over polling.** The window advances on
   `SegmentWritten` events (architecture D4) with the DB only for
   bootstrap and fallback; playlist rendering is a lock-free in-memory
