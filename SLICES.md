@@ -703,7 +703,7 @@ reopened; each divergence is recorded on the issue it came from.
 - **Verify:** Doc-only. The claim is checked by inspection of every production write site, and by S79's guarantee that LL-HLS parts stay in memory.
 
 ### S83: Frontend in the pre-handoff gate
-- [ ] **Docs:** operations/deployment.md (mise task table), operations/testing.md
+- [x] **Docs:** operations/deployment.md (mise task table), operations/testing.md
 - **Files:** `mise.toml`
 - **Change:** `mise run check` runs `format:check`, `lint`, `test` and `docs:check`, none of which touch `falcon-server/ui` — so a frontend regression is invisible until CI runs after a push, which is exactly the wrong side of the handoff gate. Add `node` to `[tools]` and `ui:check`/`ui:test`/`ui:build` tasks mirroring the CI job, including its `dist` drift guard, and depend `check` on them.
 - **Depends on:** —

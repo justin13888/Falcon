@@ -6,6 +6,11 @@
 "cargo:cargo-nextest" = "latest"
 "cargo:cargo-llvm-cov" = "latest"
 "cargo:cargo-hack" = "latest"
+# The ops UI is a Vite/Svelte tree whose built output is committed and
+# embedded at cargo build time (docs/server/ops-ui.md), so the frontend is
+# part of this workspace's correctness, not an adjacent project. Pinned to
+# the major CI uses.
+node = "22"
 
 [tasks.test]
 description = "Correctness: full workspace test suite, one process per test"
@@ -39,6 +44,47 @@ description = "rustdoc with warnings denied"
 run = "cargo doc --workspace --no-deps"
 env = { RUSTDOCFLAGS = "-D warnings" }
 
+# --- Ops UI (falcon-server/ui) ------------------------------------------
+# These mirror the `ui` job in .github/workflows/ci.yml. They exist here
+# because `check` is the documented pre-handoff gate: without them a
+# frontend regression is invisible until CI runs, which is after the push
+# rather than before it.
+
+[tasks."ui:install"]
+description = "Install the ops UI dependencies from the lockfile"
+dir = "falcon-server/ui"
+run = "npm ci"
+
+[tasks."ui:check"]
+description = "Ops UI typecheck (svelte-check, warnings fatal)"
+dir = "falcon-server/ui"
+depends = ["ui:install"]
+run = "npm run check"
+
+[tasks."ui:test"]
+description = "Ops UI unit tests (vitest)"
+dir = "falcon-server/ui"
+depends = ["ui:install"]
+run = "npm test"
+
+[tasks."ui:build"]
+description = "Rebuild the embedded ops UI bundle and fail on dist drift"
+dir = "falcon-server/ui"
+depends = ["ui:install"]
+# The bundle under ui/dist is committed and embedded by include_dir! at
+# cargo build time, so a source change that is not rebuilt ships stale
+# assets. --intent-to-add makes files the rebuild *added* visible to diff,
+# not just modified or deleted ones. Mirrors the CI drift guard.
+run = ["npm run build", "git add -N dist && git diff --exit-code -- dist"]
+
 [tasks.check]
-description = "Pre-handoff gate: format, lint, tests, docs"
-depends = ["format:check", "lint", "test", "docs:check"]
+description = "Pre-handoff gate: format, lint, tests, docs, ops UI"
+depends = [
+  "format:check",
+  "lint",
+  "test",
+  "docs:check",
+  "ui:check",
+  "ui:test",
+  "ui:build",
+]

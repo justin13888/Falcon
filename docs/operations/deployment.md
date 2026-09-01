@@ -34,11 +34,23 @@ proxies) for fetches.
 CLAUDE.md — `test` (nextest, one process per test), `format[:check]`,
 `lint` (clippy, mirroring CI's no-`-D warnings` stance), `coverage`
 (cargo-llvm-cov), `features:check` (cargo-hack powerset), `docs:check`
-(rustdoc with `-D warnings`), and the aggregate `check`. Its `[tools]`
-section pins the auxiliary cargo tooling (cargo-nextest, cargo-llvm-cov,
-cargo-hack); the compiler itself stays pinned by `rust-toolchain.toml`.
-CI intentionally runs the raw cargo commands rather than mise so the
-workflow has no extra bootstrap dependency.
+(rustdoc with `-D warnings`), the ops-UI trio `ui:check` / `ui:test` /
+`ui:build` (all depending on `ui:install`), and the aggregate `check`. Its
+`[tools]` section pins the auxiliary cargo tooling (cargo-nextest,
+cargo-llvm-cov, cargo-hack) and Node 22 for the frontend; the compiler
+itself stays pinned by `rust-toolchain.toml`. CI intentionally runs the raw
+cargo and npm commands rather than mise so the workflow has no extra
+bootstrap dependency.
+
+`check` depends on the frontend tasks as well as the cargo ones, because
+the ops UI is not an adjacent project: its built bundle is committed and
+embedded into the binary at cargo build time
+([ops-ui](../server/ops-ui.md)), so a Svelte type error or a stale
+`ui/dist` ships in the release artifact exactly as a Rust error would. A
+gate that catches those only after a push is on the wrong side of the
+handoff. `ui:build` therefore carries the same committed-`dist` drift guard
+CI runs (`git add -N dist && git diff --exit-code -- dist`), which is what
+makes "rebuilt from source" a checkable claim rather than a convention.
 
 ### Workspace lints (`Cargo.toml:114-137`)
 

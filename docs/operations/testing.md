@@ -152,6 +152,12 @@ surprised by this", not API coverage.
 
 ## Assumptions
 
+- **A0** — The pre-handoff gate is `mise run check`, and it covers **both**
+  language planes: the cargo gates plus the ops UI's typecheck, vitest run,
+  and committed-bundle drift guard ([deployment](deployment.md) "Task
+  interface"). The frontend's own tests live with its source under
+  `falcon-server/ui/src/**/*.test.ts` and run on Node, not through nextest,
+  so A1 below scopes to the Rust suite.
 - **A1** — Tests run under `cargo nextest` (`mise run test`), which gives
   **each test its own process**. Nothing may rely on shared process state,
   on `static`/`thread_local` residue from another test, or on test
