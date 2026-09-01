@@ -398,6 +398,24 @@ Catalogued in [core/observability.md](../core/observability.md).
 | `Database(DbError)` | repo calls from the scheduler |
 | `Io(std::io::Error)` | model file reads |
 
+### Event linkage
+
+Every row and envelope this pipeline writes — detection events, face
+matches, and the audio analyzer's sound events — carries the
+`recording_id`/`segment_id` of the footage being recorded at the time, read
+from the shared [core/recording-cursor](../core/recording-cursor.md) map
+installed by `with_recording_cursors`.
+
+The read happens **once per emitted event**, after debounce, and the same
+pair is used for both the persisted row and the published envelope. That is
+deliberate: the two share an event id, so a segment cut landing between them
+would let a subscriber and a later query resolve the same event to different
+video.
+
+Without cursors installed, or for a camera that is not recording, both are
+`None` and the event is written unlinked — the behaviour before the seam
+existed, and still correct.
+
 ## Decisions
 
 - **D1 — Mirror `KeyframeNotice`, don't depend on `falcon-stream`.**

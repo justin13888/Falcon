@@ -23,7 +23,7 @@ use bytes::Bytes;
 pub use falcon_core::AudioClass;
 use falcon_core::{
     AudioEvent, CameraId, Clock, Event, EventBus, EventId, EventPayload, HealthRegistry,
-    HealthSignal,
+    HealthSignal, RecordingCursors, RecordingId, SegmentId,
 };
 use falcon_db::{AudioEventRow, AudioRepo};
 use futures::{Stream, StreamExt as _};
@@ -232,6 +232,10 @@ pub struct AudioAnalyzer {
     /// Per-camera consecutive audio-decode failure count backing the
     /// `audio-decode` cause (cv/audio.md "Health").
     decode_failures: Mutex<HashMap<CameraId, u32>>,
+    /// Read-only view of where each camera's recording is, so audio events
+    /// name their footage ([core/recording-cursor]). `None` leaves them
+    /// unlinked, which is legal and was the only prior behaviour.
+    cursors: Option<RecordingCursors>,
 }
 
 /// Cause key for consecutive audio-decode failures on `cv:camera:{id}`.
@@ -267,6 +271,7 @@ impl AudioAnalyzer {
             trigger: None,
             deferred: None,
             decode_failures: Mutex::new(HashMap::new()),
+            cursors: None,
         }
     }
 
@@ -348,6 +353,22 @@ impl AudioAnalyzer {
     }
 
     /// Install the deferred-write queue for failed row inserts.
+    #[must_use]
+    pub fn with_recording_cursors(mut self, cursors: RecordingCursors) -> Self {
+        self.cursors = Some(cursors);
+        self
+    }
+
+    /// The recording and segment to attribute this camera's audio events
+    /// to, or `(None, None)` when it is not recording.
+    fn footage_for(&self, camera_id: CameraId) -> (Option<RecordingId>, Option<SegmentId>) {
+        self.cursors
+            .as_ref()
+            .and_then(|c| c.get(camera_id))
+            .map_or((None, None), |p| (Some(p.recording_id), Some(p.segment_id)))
+    }
+
+    /// Install the bounded deferred-write queue for failed row inserts.
     #[must_use]
     pub fn with_deferred_queue(mut self, queue: Arc<DeferredWriteQueue>) -> Self {
         self.deferred = Some(queue);
@@ -491,11 +512,15 @@ impl AudioAnalyzer {
             let occurred_at = self.clock.now()
                 - chrono::Duration::from_std(buffer_span.saturating_sub(event.offset))
                     .unwrap_or_else(|_| chrono::Duration::zero());
+            // One read shared by the row and the envelope, so a segment cut
+            // between them cannot make a subscriber and the database
+            // disagree about the same event id's footage.
+            let (recording_id, segment_id) = self.footage_for(camera_id);
             let row = AudioEventRow {
                 id: EventId::new(),
                 camera_id,
-                recording_id: None,
-                segment_id: None,
+                recording_id,
+                segment_id,
                 occurred_at,
                 label: event.class.as_str().to_string(),
                 confidence: event.confidence,
@@ -525,8 +550,8 @@ impl AudioAnalyzer {
                 row.occurred_at,
                 EventPayload::AudioEvent(AudioEvent {
                     camera_id,
-                    recording_id: None,
-                    segment_id: None,
+                    recording_id,
+                    segment_id,
                     class: event.class,
                     confidence: event.confidence,
                 }),
