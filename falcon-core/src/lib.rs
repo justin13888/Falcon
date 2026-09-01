@@ -15,6 +15,7 @@ mod error;
 mod event_bus;
 mod ids;
 mod observability;
+mod recording_cursor;
 mod shutdown;
 mod zones;
 
@@ -39,6 +40,7 @@ pub use ids::{
 pub use observability::{
     MetricsHandle, ObservabilityGuard, init, init_minimal, init_minimal_stderr,
 };
+pub use recording_cursor::{RecordingCursors, RecordingPosition};
 pub use shutdown::{GracefulShutdown, await_with_timeout, spawn_supervised, spawn_supervised_unit};
 pub use zones::{ZONE_ANALYSIS_HEIGHT, ZONE_ANALYSIS_WIDTH, ZoneMask, rasterize_polygon};
 

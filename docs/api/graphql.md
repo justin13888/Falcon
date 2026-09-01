@@ -113,6 +113,35 @@ segment rows through the same two helpers (see below).
 | `systemHealth` | limit, offset | user | `[SystemHealth!]!` | default 50/0, clamped to 500; reads `system_events`, populated by the server's `health-recorder` task from `SystemHealth` bus events ([server/wiring](../server/wiring.md)) |
 | `auditLog` | limit, offset | **admin** | `[AuditEntry!]!` | default 50/0, clamped to 500 |
 
+### Event footage linkage
+
+`DetectionEventOut`, `AudioEventOut` and `FaceMatch` each expose
+`recordingId` and `segmentId`: the footage being written when the event was
+produced.
+
+These fields existed before the linkage did, and were **always null** — the
+analysis path had no way to learn where recording had reached
+([core/recording-cursor](../core/recording-cursor.md) is the seam that
+closed that). Clients written against the old behaviour are unaffected; the
+fields simply started carrying values.
+
+Two properties clients must honour:
+
+- **Null is ordinary, not an error.** A camera that was not recording — the
+  common case under a motion gate — produces events with both fields null.
+  Linkage is an enrichment, never a guarantee.
+- **A non-null id is a hint to resolve, not a promise the row exists.** The
+  id is allocated when a segment *starts accumulating*, so an event can name
+  a segment whose row has not landed yet, and retention deletes segments
+  while the events naming them remain
+  ([db/schema](../db/schema.md) migration 0007). Resolve it and handle
+  absence; never assume a lookup succeeds.
+
+`recordingId` is the more durable of the two — a recording row outlives its
+individual segments — so a client that wants "jump to roughly here" should
+prefer it and fall back to the event's `occurredAt` against
+`playbackTimeline`.
+
 ### Historical playback: `playbackTimeline`
 
 `playbackTimeline(cameraId, from, to, limit, offset)` is the one query a
@@ -378,7 +407,7 @@ Events with no persisted row (camera-state, system-health) keep
 | `PlaybackTimeline`, `PlaybackRecording`, `PlaybackSegment`, `PlaybackGap` | `types.rs` | assembled by the `playbackTimeline` resolver from `Segment`/`Recording` rows (`PlaybackSegment: From<&DbSegment>`) |
 | `PtzPreset` | `types.rs` (`PtzPresetOut`) | `From<falcon_stream::PtzPreset>` — the ONVIF preset list, passed through |
 | `FaceIdentity` | `types.rs:192-199` | `falcon_db::FaceIdentity` (`types.rs:201-211`) |
-| `FaceMatch` | `types.rs:213-223` | `from_event(id, occurred_at, payload)` off the bus envelope (`types.rs:225-241`); `from_row_with_name` (`types.rs:243-256`) |
+| `FaceMatch` | `types.rs` | `from_event(id, occurred_at, payload)` off the bus envelope; `from_row_with_name`. Carries `recordingId`/`segmentId` since the linkage landed, matching `DetectionEventOut` and `AudioEventOut` |
 | `SystemHealth` | `types.rs:272-278` | `from_event(recorded_at, payload)` off the envelope (`types.rs:280-288`) / `from_row` (`types.rs:290-302`, severity→status: Info→Up, Warn→Degraded, Error→Down) |
 | `LiveStream` | `types.rs:304-309` | built inline by the resolver |
 | `CameraStateChange` | `types.rs:311-317` | `from_event(at, payload)` off the envelope (`types.rs:319-328`) |

@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 use falcon_core::{
     CameraId, Clock, DetectionEvent, Event, EventBus, EventId, EventPayload, FaceMatchEvent,
-    HealthRegistry, HealthSignal,
+    HealthRegistry, HealthSignal, RecordingCursors, RecordingId, SegmentId,
 };
 use falcon_db::{DetectionEventRow, DetectionRepo, FaceMatchRow, FaceRepo};
 use futures::{Stream, StreamExt as _};
@@ -156,6 +156,11 @@ pub struct DetectionScheduler {
     /// recovers (and is removed) only if the camera later delivers a
     /// supported codec — the backend itself never changes in-process (A5).
     codec_exclusions: Mutex<HashSet<CameraId>>,
+    /// Read-only view of where each camera's recording currently is, used to
+    /// stamp `recording_id`/`segment_id` on the events written here. `None`
+    /// -- or a camera that is not recording -- leaves an event unlinked,
+    /// which is legal everywhere and was the only behaviour before.
+    cursors: Option<RecordingCursors>,
     /// When present, detection/face rows whose insert fails are queued here
     /// for bounded best-effort retry instead of being lost
     /// (cv/pipeline.md deferred writes). Without a queue, insert failures
@@ -214,6 +219,7 @@ impl DetectionScheduler {
             codec_exclusions: Mutex::new(HashSet::new()),
             deferred: None,
             motion_sink: None,
+            cursors: None,
         }
     }
 
@@ -264,6 +270,28 @@ impl DetectionScheduler {
     pub fn with_motion_sink(mut self, sink: Arc<dyn DecodedKeyframeSink>) -> Self {
         self.motion_sink = Some(sink);
         self
+    }
+
+    /// Install the shared recording cursors so events name their footage
+    /// ([core/recording-cursor], [cv/pipeline] "Event linkage").
+    ///
+    /// Read-only: nothing here can influence recording, so architecture.md
+    /// D4's one-way edge between the two dataflows is preserved.
+    #[must_use]
+    pub fn with_recording_cursors(mut self, cursors: RecordingCursors) -> Self {
+        self.cursors = Some(cursors);
+        self
+    }
+
+    /// The recording and segment to attribute a camera's events to right
+    /// now, or `(None, None)` when it is not recording or no cursors are
+    /// wired. Read once per emitted event rather than per frame, and never
+    /// on a path that can block the recorder.
+    fn footage_for(&self, camera_id: CameraId) -> (Option<RecordingId>, Option<SegmentId>) {
+        self.cursors
+            .as_ref()
+            .and_then(|c| c.get(camera_id))
+            .map_or((None, None), |p| (Some(p.recording_id), Some(p.segment_id)))
     }
 
     /// Codec gate (cv/pipeline.md "Codec capability", D7): a keyframe whose
@@ -525,11 +553,16 @@ impl DetectionScheduler {
             if !should_emit {
                 continue;
             }
+            // Read the position once and use it for BOTH the row and the
+            // published envelope, so a segment cut landing between the two
+            // cannot make a subscriber and the database disagree about which
+            // footage the same event id refers to.
+            let (recording_id, segment_id) = self.footage_for(camera_id);
             let row = DetectionEventRow {
                 id: EventId::new(),
                 camera_id,
-                recording_id: None,
-                segment_id: None,
+                recording_id,
+                segment_id,
                 occurred_at: self.clock.now(),
                 label: det.label.clone(),
                 confidence: det.confidence,
@@ -564,8 +597,8 @@ impl DetectionScheduler {
                 row.occurred_at,
                 EventPayload::DetectionEvent(DetectionEvent {
                     camera_id,
-                    recording_id: None,
-                    segment_id: None,
+                    recording_id,
+                    segment_id,
                     label: det.label.clone(),
                     confidence: det.confidence,
                     bbox: det.bbox.as_array(),
@@ -601,9 +634,14 @@ impl DetectionScheduler {
                 .map(|i| i.name)
                 .unwrap_or_else(|| "unknown".to_string());
             let now = self.clock.now();
+            // One read for both the row and the envelope, as in
+            // `emit_detections`.
+            let (recording_id, segment_id) = self.footage_for(camera_id);
             let row = FaceMatchRow {
                 id: EventId::new(),
                 camera_id,
+                recording_id,
+                segment_id,
                 identity_id: m.identity_id,
                 enrollment_id: m.enrollment_id,
                 occurred_at: now,
@@ -628,6 +666,8 @@ impl DetectionScheduler {
                 row.occurred_at,
                 EventPayload::FaceMatchEvent(FaceMatchEvent {
                     camera_id,
+                    recording_id,
+                    segment_id,
                     identity_id: m.identity_id,
                     enrollment_id: m.enrollment_id,
                     identity_name: name,
@@ -663,7 +703,10 @@ mod tests {
     use std::sync::Arc;
 
     use chrono::Utc;
-    use falcon_core::{BroadcastEventBus, CameraId, EventBus, EventPayload, WallClock};
+    use falcon_core::{
+        BroadcastEventBus, CameraId, EventBus, EventPayload, RecordingCursors, RecordingId,
+        SegmentId, WallClock,
+    };
     use falcon_db::{
         FaceEnrollment, FaceIdentity, FaceRepo, Pool, SqlxDetectionRepo, SqlxFaceRepo,
     };
@@ -770,6 +813,119 @@ mod tests {
         }
         assert!(received.contains(&"person".to_string()));
         assert!(received.contains(&"car".to_string()));
+    }
+
+    /// Drive one keyframe through a scheduler wired to `cursors` and return
+    /// the persisted rows plus the published detection events.
+    async fn run_one_keyframe(
+        cursors: Option<RecordingCursors>,
+        camera_id: CameraId,
+    ) -> (Vec<DetectionEventRow>, Vec<DetectionEvent>) {
+        let detector: Arc<dyn ObjectDetector> =
+            Arc::new(StubObjectDetector::new(vec![detection("person", 0.9)]));
+        let (mut scheduler, det_repo, _faces, bus) =
+            scheduler_with(detector, None, None, None, Duration::from_millis(0)).await;
+        if let Some(cursors) = cursors {
+            scheduler = scheduler.with_recording_cursors(cursors);
+        }
+        let mut sub = bus.subscribe();
+        let keyframes = stream::iter(vec![SchedulerKeyframe {
+            camera_id,
+            codec: KeyframeCodec::H264,
+            payload: bytes::Bytes::from_static(b"key"),
+            pts: Duration::ZERO,
+        }]);
+        let cancel = CancellationToken::new();
+        let cancel_clone = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            cancel_clone.cancel();
+        });
+        scheduler.run(keyframes, cancel).await.unwrap();
+
+        let rows = det_repo
+            .list(&falcon_db::DetectionFilter::default(), 10, 0)
+            .await
+            .unwrap();
+        let mut events = Vec::new();
+        while let Ok(Some(evt)) = tokio::time::timeout(
+            Duration::from_millis(20),
+            tokio_stream::StreamExt::next(&mut sub),
+        )
+        .await
+        {
+            if let EventPayload::DetectionEvent(d) = evt.payload {
+                events.push(d);
+            }
+        }
+        (rows, events)
+    }
+
+    /// The gap this whole seam exists to close: before it, every detection
+    /// was written with `recording_id: None, segment_id: None`, so an
+    /// operator could never resolve an event to the video it came from.
+    #[tokio::test]
+    async fn detections_are_stamped_with_the_footage_being_recorded() {
+        let camera_id = CameraId::new();
+        let recording_id = RecordingId::new();
+        let segment_id = SegmentId::new();
+        let cursors = RecordingCursors::new();
+        cursors.open(camera_id, recording_id, segment_id);
+
+        let (rows, events) = run_one_keyframe(Some(cursors), camera_id).await;
+
+        let row = rows.first().expect("one detection row");
+        assert_eq!(row.recording_id, Some(recording_id));
+        assert_eq!(row.segment_id, Some(segment_id));
+
+        let event = events.first().expect("one published detection");
+        assert_eq!(event.recording_id, Some(recording_id));
+        assert_eq!(event.segment_id, Some(segment_id));
+    }
+
+    /// A camera that is not recording still produces events; they are just
+    /// honestly unlinked. Linkage is an enrichment, never a precondition.
+    #[tokio::test]
+    async fn detections_from_a_camera_that_is_not_recording_are_unlinked() {
+        let camera_id = CameraId::new();
+        // Cursors exist, but hold a position for a DIFFERENT camera.
+        let cursors = RecordingCursors::new();
+        cursors.open(CameraId::new(), RecordingId::new(), SegmentId::new());
+
+        let (rows, events) = run_one_keyframe(Some(cursors), camera_id).await;
+
+        let row = rows.first().expect("one detection row");
+        assert_eq!(row.recording_id, None);
+        assert_eq!(row.segment_id, None);
+        assert_eq!(events.first().expect("published").recording_id, None);
+    }
+
+    /// No cursors wired at all -- the pre-existing behaviour, which must
+    /// keep working so every caller that does not opt in stays correct.
+    #[tokio::test]
+    async fn detections_without_cursors_behave_exactly_as_before() {
+        let (rows, events) = run_one_keyframe(None, CameraId::new()).await;
+        let row = rows.first().expect("one detection row");
+        assert_eq!(row.recording_id, None);
+        assert_eq!(row.segment_id, None);
+        assert_eq!(events.first().expect("published").segment_id, None);
+    }
+
+    /// The row and the published envelope carry the same event id, so they
+    /// must not disagree about which footage that id refers to -- a
+    /// subscriber and a later query would resolve the same event to
+    /// different video.
+    #[tokio::test]
+    async fn the_row_and_the_event_never_disagree_about_the_footage() {
+        let camera_id = CameraId::new();
+        let cursors = RecordingCursors::new();
+        cursors.open(camera_id, RecordingId::new(), SegmentId::new());
+
+        let (rows, events) = run_one_keyframe(Some(cursors), camera_id).await;
+        let row = rows.first().expect("row");
+        let event = events.first().expect("event");
+        assert_eq!(row.recording_id, event.recording_id);
+        assert_eq!(row.segment_id, event.segment_id);
     }
 
     #[tokio::test]
