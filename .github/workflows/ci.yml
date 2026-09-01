@@ -1,5 +1,7 @@
-# Falcon CI: fmt + clippy + tests on stable (the toolchain pinned by
-# rust-toolchain.toml). Owned by docs/operations/deployment.md.
+# Falcon CI. The gates here mirror `mise run check` plus the two heavier
+# gates mise defines separately (`features:check`, and the UI/container
+# jobs below); mise.toml is the contract, this file is its CI enactment, and
+# they must not drift. Owned by docs/operations/deployment.md.
 name: ci
 
 on:
@@ -45,8 +47,44 @@ jobs:
       # exactly the point.
       - name: check all features
         run: cargo check --workspace --all-features
+      # nextest, not `cargo test`: the workspace's testing contract is
+      # process-per-test isolation (CLAUDE.md, docs/operations/testing.md
+      # A1), and `cargo test` shares one process per test binary. A test
+      # that leaks static or thread-local state passes under `cargo test`
+      # and fails under the contract we actually claim to hold.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
       - name: test
-        run: cargo test --workspace
+        run: cargo nextest run --workspace
+      # `mise run docs:check`. rustdoc warnings are how a broken intra-doc
+      # link is caught, and the doc corpus leans on those links heavily.
+      - name: docs
+        run: cargo doc --workspace --no-deps
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+  # `mise run features:check`. The `check` job's single `--all-features`
+  # pass proves the union compiles; it says nothing about the combinations
+  # in between, which is where an unguarded `cfg` or a feature-gated import
+  # actually breaks. Separate job because the powerset is slow and its
+  # failures are unrelated to the fast gates above.
+  features:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free runner disk space
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+      - name: Install toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Install nasm (openh264 source build)
+        run: sudo apt-get update && sudo apt-get install -y nasm
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-hack
+      - name: every reachable feature combination
+        run: cargo hack check --workspace --feature-powerset --no-dev-deps
 
   # Container image (deploy/Dockerfile). Until this job existed the Dockerfile
   # was never built by CI at all, so image-only regressions -- a missing
