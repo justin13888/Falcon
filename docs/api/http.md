@@ -1,6 +1,6 @@
 # HTTP surface
 
-**Owns:** `falcon-api/src/routes.rs`, `falcon-api/src/error.rs`
+**Owns:** `falcon-api/src/routes.rs`, `falcon-api/src/error.rs`, `falcon-core/src/build_info.rs` (the build identity behind `GET /version`; it lives in `falcon-core` so the UI shell can inject it too, but this document specifies it)
 **Related:** [api/graphql](graphql.md), [api/auth](auth.md), [stream/hls](../stream/hls.md), [server/wiring](../server/wiring.md), [core/observability](../core/observability.md), [configuration](../configuration.md), [operations/reverse-proxy](../operations/reverse-proxy.md)
 
 ## Purpose
