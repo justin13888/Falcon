@@ -8,7 +8,7 @@
   // a plain same-origin link the operator can open or copy. The 6 h
   // `VOD_MAX_SPAN` is enforced client-side so the limit never surfaces as a
   // server error mid-export.
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
 
   import { gql } from "../lib/graphql";
   import {
@@ -25,28 +25,44 @@
   } from "../lib/timeline";
   import Timeline from "../components/Timeline.svelte";
 
-  let { cameraId }: { cameraId: string } = $props();
+  let { cameraId, atMs = null }: { cameraId: string; atMs?: number | null } = $props();
+
+  /**
+   * When an event feed linked here with `?at=`, open a window centred on
+   * that instant instead of the last hour, and drop the playhead on it.
+   * Half an hour either side is wide enough to see context around the
+   * event and far short of the 6 h VOD span cap.
+   */
+  const AT_WINDOW_HALF_MS = 30 * 60 * 1000;
+
+  // Read once, deliberately. `at` seeds the initial window and playhead; it
+  // must not fight the window picker afterwards, so a later prop change is
+  // not meant to reset what the operator has since scrubbed to. `untrack`
+  // states that intent rather than leaving it to a lint suppression.
+  const seedAtMs = untrack(() => atMs);
+  const seedFrom = seedAtMs === null ? Date.now() - 60 * 60 * 1000 : seedAtMs - AT_WINDOW_HALF_MS;
+  const seedTo = seedAtMs === null ? Date.now() : seedAtMs + AT_WINDOW_HALF_MS;
 
   const PAGE_LIMIT = 500;
   /** 6 h at the fastest plausible cadence still fits well under this. */
   const MAX_PAGES = 48;
 
   let cameraName = $state<string | null>(null);
-  let fromMs = $state(Date.now() - 60 * 60 * 1000);
-  let toMs = $state(Date.now());
+  let fromMs = $state(seedFrom);
+  let toMs = $state(seedTo);
   let segments = $state<TimelineSegment[]>([]);
   let gaps = $state<TimelineGap[]>([]);
   let vodUrl = $state<string | null>(null);
   let loading = $state(false);
   let error = $state<string | null>(null);
   let gapNotice = $state<string | null>(null);
-  let playheadMs = $state<number | null>(null);
+  let playheadMs = $state<number | null>(seedAtMs);
   let selection = $state<{ fromMs: number; toMs: number } | null>(null);
   let copied = $state(false);
 
   // Window picker (datetime-local works in local time).
-  let fromInput = $state(toLocalInput(Date.now() - 60 * 60 * 1000));
-  let toInput = $state(toLocalInput(Date.now()));
+  let fromInput = $state(toLocalInput(seedFrom));
+  let toInput = $state(toLocalInput(seedTo));
   let windowError = $state<string | null>(null);
 
   let video: HTMLVideoElement | undefined = $state();

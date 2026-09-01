@@ -7,7 +7,7 @@ import { writable, type Readable } from "svelte/store";
 
 export type Route =
   | { view: "dashboard" }
-  | { view: "playback"; cameraId: string }
+  | { view: "playback"; cameraId: string; atMs: number | null }
   | { view: "cameras" }
   | { view: "camera"; cameraId: string }
   | { view: "faces" };
@@ -17,13 +17,17 @@ export type Route =
  * dashboard — the SPA fallback already served the shell for them, and a
  * blank page helps nobody (ops-ui.md).
  */
-export function matchRoute(pathname: string): Route {
+export function matchRoute(url: string): Route {
+  // Accept a full path with query string: the event feeds link to
+  // /ui/playback/{id}?at=<ISO instant> so a detection or face match opens
+  // the timeline already positioned at the moment it happened.
+  const [pathname = "", query = ""] = url.split("?", 2);
   const rest = pathname.replace(/^\/ui\/?/, "").replace(/\/+$/, "");
   const parts = rest === "" ? [] : rest.split("/");
   const head = parts[0];
   if (head === undefined) return { view: "dashboard" };
   if (head === "playback" && parts.length === 2 && parts[1]) {
-    return { view: "playback", cameraId: parts[1] };
+    return { view: "playback", cameraId: parts[1], atMs: parseAt(query) };
   }
   if (head === "cameras") {
     if (parts.length === 2 && parts[1]) return { view: "camera", cameraId: parts[1] };
@@ -33,8 +37,22 @@ export function matchRoute(pathname: string): Route {
   return { view: "dashboard" };
 }
 
+/**
+ * `at` as epoch milliseconds, or null when absent or unparseable. An
+ * unparseable instant is not an error: the timeline falls back to its
+ * default window, which is strictly better than refusing to open.
+ */
+function parseAt(query: string): number | null {
+  const raw = new URLSearchParams(query).get("at");
+  if (raw === null) return null;
+  const ms = Date.parse(raw);
+  return Number.isFinite(ms) ? ms : null;
+}
+
 const store = writable<Route>(
-  typeof location !== "undefined" ? matchRoute(location.pathname) : { view: "dashboard" },
+  typeof location !== "undefined"
+    ? matchRoute(location.pathname + location.search)
+    : { view: "dashboard" },
 );
 
 /** The current client-side route. */
@@ -63,6 +81,6 @@ export function link(event: MouseEvent): void {
 
 if (typeof window !== "undefined") {
   window.addEventListener("popstate", () => {
-    store.set(matchRoute(location.pathname));
+    store.set(matchRoute(location.pathname + location.search));
   });
 }

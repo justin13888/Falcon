@@ -69,7 +69,7 @@
     {#if $route.view === "dashboard"}
       <DashboardView />
     {:else if $route.view === "playback"}
-      <PlaybackView cameraId={$route.cameraId} />
+      <PlaybackView cameraId={$route.cameraId} atMs={$route.atMs} />
     {:else if $route.view === "cameras"}
       <CamerasView />
     {:else if $route.view === "camera"}

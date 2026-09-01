@@ -225,6 +225,33 @@ spot a mis-enrolled reference; the schema exposes no historical face-match
 query, and the view says so rather than pretending the feed is complete.
 Both mutations are admin-gated and audited server-side.
 
+### Match history and the footage jump
+
+The Faces view's live feed starts empty on every page load, which was the
+whole of face review until the `faceMatches` query existed: a match five
+minutes old was unreachable unless a client had happened to be subscribed
+when it fired. The view now carries a **Match history** section — pick an
+identity, get its recent matches newest-first — alongside the live feed.
+
+Every match row, live and historical, links to the footage:
+
+```
+/ui/playback/{cameraId}?at=<ISO instant>
+```
+
+The timeline opens on a window centred on that instant with the playhead
+dropped on it. **Addressed by instant, not by segment id**, deliberately:
+the event's `segmentId` says footage existed, but retention deletes
+segments while their events remain, and an instant stays resolvable against
+whatever is still stored. An unparseable `at` falls back to the default
+window rather than refusing to open. A match with a null `recordingId` — the
+camera was not recording — is labelled as such, so the link's likely
+emptiness is predicted rather than discovered.
+
+Identity administration gains **rename**, over the mutation of the same
+name; enrollment deletion is exposed by the schema
+([../api/graphql.md](../api/graphql.md)) and not yet surfaced here.
+
 ### Motion zone editing
 
 A hand-rolled SVG polygon editor overlaid on the camera's **live frame**
