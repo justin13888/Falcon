@@ -130,6 +130,8 @@ implementation names, `label` is a COCO class, `result` is the enum below.
 | `falcon_http_request_seconds` | histogram | `route` | `falcon-api/src/routes.rs` (`track_http_metrics`) |
 | `falcon_auth_failures_total` | counter | `reason` ∈ {`malformed`, `missing_kid`, `unknown_kid`, `unsupported_key`, `bad_signature`, `expired`, `bad_audience`, `bad_issuer`, `missing_claim`, `jwks_unavailable`}, `transport` ∈ {`http`, `websocket`} | `falcon-api/src/auth.rs` (every rejected credential, [api/auth](../api/auth.md)) |
 | `falcon_db_pool_connections` | gauge | `state` ∈ {`idle`, `active`} | `falcon-db/src/pool.rs` (`sample_metrics`, driven by the `db-pool-metrics` task every 60 s) |
+| `falcon_db_wal_checkpoint_total` | counter | `mode` ∈ {`truncate`}, `result` ∈ {`ok`, `busy`, `err`} | `falcon-db/src/pool.rs` (`checkpoint_truncate`, shutdown only — [db/repositories](../db/repositories.md) D9) |
+| `falcon_db_wal_checkpoint_seconds` | histogram | `mode` ∈ {`truncate`} | `falcon-db/src/pool.rs` (`checkpoint_truncate`) |
 
 Notes on `result` semantics for `falcon_storage_put_total`: `err` is used
 for both a failed primary attempt and a failed synchronous fallback attempt

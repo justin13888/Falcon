@@ -24,6 +24,8 @@ composition root as one value.
 | `synchronous` | `FULL` (`pool.rs:40`) — the WAL is fsynced at every commit, so committed rows survive power loss, not just process crash (D1) |
 | `foreign_keys` | `ON` (`pool.rs:41`) — the cascade map in [schema.md](schema.md) depends on this |
 | `busy_timeout` | 5 s (`pool.rs:42`) |
+| `wal_autocheckpoint` | `database.wal_autocheckpoint_pages`, default **1000** pages (~4 MB) — stated, not inherited from SQLite's implicit default (D9) |
+| `journal_size_limit` | `database.journal_size_limit_bytes`, default **67108864** (64 MiB) — caps the `-wal` file after a checkpoint, which otherwise never shrinks (D9) |
 | statement logging | demoted to `Debug` (`pool.rs:45`) |
 | `max_connections` | `DatabaseConfig::max_connections`, default **16** (`falcon-core/src/config.rs:465`) |
 | `acquire_timeout` | 10 s (`pool.rs:49`) |
@@ -232,6 +234,42 @@ the same struct from mocks.
   without a justified divergence ([../philosophy.md](../philosophy.md) T4).
   `quick_check` over `integrity_check`: skips index-order verification for
   speed; boot needs "is this file sane", not a full audit.
+- **D9 — The WAL checkpoint policy is stated, and shutdown truncates.**
+  SQLite auto-checkpoints at 1000 pages and applies no `journal_size_limit`
+  unless told otherwise. Both defaults are reasonable; leaving them implicit
+  is not. The durability story an operator has to reason about spans
+  `synchronous`, the auto-checkpoint threshold, and the WAL's growth bound,
+  and two of those three were invisible in the code — so an operator sizing
+  an edge host had no way to see, let alone tune, how much the metadata
+  plane writes ([../operations/host-setup.md](../operations/host-setup.md)).
+  They are now pinned in the table above and configurable.
+
+  `journal_size_limit` is the half that changes behaviour rather than merely
+  documenting it: a checkpoint rewinds the WAL but does not shrink the file,
+  so without a limit one unusually large burst leaves the `-wal` permanently
+  grown at its high-water mark. The limit caps that, at the cost of a
+  truncate syscall when the limit bites.
+
+  Graceful shutdown additionally runs `PRAGMA wal_checkpoint(TRUNCATE)`
+  (`database.checkpoint_on_shutdown`, default `true`) **after every writer
+  has drained**, so the next boot's unconditional `quick_check` (D8) reads
+  the main database file alone rather than replaying a WAL. It is
+  best-effort: `TRUNCATE` takes the writer lock, and a checkpoint that loses
+  that race is logged and counted (`falcon_db_wal_checkpoint_total`,
+  [../core/observability.md](../core/observability.md)) but never fails the
+  shutdown — every committed transaction is already durable in the WAL by
+  D1, so a skipped checkpoint costs a larger WAL on the next boot and
+  nothing else.
+
+  Rejected: leaving the pragmas implicit (the status quo — invisible policy
+  is untunable policy, and this is exactly the "no knob without a justified
+  divergence" bar D8 sets, cleared here because edge hardware is a real
+  divergence with a real cost); a periodic background checkpoint task
+  (auto-checkpoint already does this work incrementally on the committing
+  connection, and a second checkpointer would contend for the writer lock
+  against live recording for no gain); and `wal_checkpoint(FULL)`/`RESTART`
+  at shutdown (they rewind without truncating, leaving the file at its
+  high-water mark — the thing the limit exists to prevent).
 
 ## Assumptions
 

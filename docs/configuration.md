@@ -144,6 +144,17 @@ or the contents of the key file — must be present and non-empty.
 | `url` | `"sqlite://data/falcon.sqlite?mode=rwc"` | length ≥ 1 |
 | `max_connections` | `16` | `[1, 256]` |
 | `auto_migrate` | `true` | — |
+| `wal_autocheckpoint_pages` | `1000` | `≤ 1000000`; `0` disables auto-checkpointing |
+| `journal_size_limit_bytes` | `67108864` | `≤ 68719476736` (64 GiB) |
+| `checkpoint_on_shutdown` | `true` | — |
+
+The last three are the WAL checkpoint policy
+([db/repositories](db/repositories.md) D9). Defaults reproduce SQLite's own
+behaviour except for `journal_size_limit_bytes`, which caps a `-wal` file
+that would otherwise stay at its high-water mark forever, and the
+shutdown-time `TRUNCATE`. Lower `wal_autocheckpoint_pages` to shorten WAL
+replay after an unclean stop; raise it to reduce checkpoint frequency on
+flash-wear-sensitive hosts ([operations/host-setup](operations/host-setup.md)).
 
 ### `[ingest]` (`falcon-core/src/config.rs`)
 
