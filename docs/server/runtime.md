@@ -29,6 +29,7 @@ Subcommands (`cli.rs:24-49`; clap renders variants kebab-case):
 | `migrate` | load config, connect pool, apply embedded migrations, exit (`main.rs:50-61`) | **current-thread** (`main.rs:53-55`) | `init_minimal(&cfg.observability.log_filter)` (`main.rs:52`) |
 | `config-validate` | load + validate config, print `config OK ({n} cameras, bind {bind})` (`main.rs:63-71`) | none | none |
 | `generate-key` | print a base64 (standard alphabet) random 32-byte master key to stdout (`main.rs:73-78`); pairs with the `env` key vault ([storage/encryption](../storage/encryption.md)) | none | none |
+| `discover` | WS-Discovery multicast probe for ONVIF devices; prints a listing, or `[cameras.<label>]` TOML with `--toml` (below) | **multi-thread** | none |
 | `camera-test` | probe one camera and print a structured JSON compatibility report to stdout (below) | **current-thread** | `init_minimal_stderr(&cfg.observability.log_filter)` — logs to **stderr** so the stdout report pipes cleanly (A3) |
 | `healthcheck` | HTTP GET the server's own `/health/live`; exit `0` when live, nonzero otherwise (below, `main.rs:87-123`) | **current-thread** (`main.rs:113-115`) | none |
 
@@ -42,6 +43,46 @@ refuses to install it outside one
 ([core/observability](../core/observability.md) A2). Logging is still live
 for everything wiring does; a panic during runtime construction is
 reported by `color_eyre`'s hook rather than the tracing subscriber.
+
+### `discover`
+
+```
+falcon discover [--timeout 4] [--target <host[:port]>]
+                [--onvif-user U --onvif-password-env VAR] [--toml]
+```
+
+Finds ONVIF devices and, with credentials, turns them into configuration.
+Falcon has spoken WS-Discovery since S74; nothing called it until this
+subcommand, so adding a camera meant finding its IP by other means and
+hand-writing an RTSP URL.
+
+Two levels of answer, split by what each needs:
+
+- **Without credentials** — what devices broadcast: source address, the
+  `XAddrs` device-service URL, advertised scopes. Enough to learn a device
+  exists and where its device service lives.
+- **With credentials** — `GetDeviceInformation`, `GetProfiles`, and
+  `GetStreamUri` for the first profile: the three calls that turn "something
+  is at 192.0.2.10" into a config block that works when pasted. Nearly every
+  camera refuses these unauthenticated, which is why `--toml` **requires**
+  credentials rather than emitting a placeholder URL — a template that looks
+  like configuration is worse than an error.
+
+The password is env-indirect (`--onvif-password-env`), never an argument:
+process listings are world-readable ([../configuration.md](../configuration.md) D5).
+
+Enrichment is best-effort per device: one that refuses or times out still
+appears, with the reason. Hiding unreachable devices would be worse than
+useless — the unreachable one is usually the one being looked for.
+
+**`--target` exists because multicast is unreliable in practice.** It does
+not cross subnets, and managed switches routinely drop it; a camera on
+another VLAN answers a directed probe and nothing else. When no device
+answers, the subcommand says all of this rather than printing an empty list.
+
+Any `user:pass@` a device inlines in the URI it returns is **stripped**
+before output, in both modes: printing it would put a password in terminal
+scrollback and, under `--toml`, in a config file.
 
 ### `camera-test`
 

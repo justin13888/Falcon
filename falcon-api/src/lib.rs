@@ -3,6 +3,7 @@
 
 mod auth;
 mod context;
+mod discovery;
 mod error;
 mod ptz;
 mod routes;
@@ -20,6 +21,7 @@ pub use context::{
     CameraLifecycle, CameraLifecycleError, GraphQLContext, NoopCameraLifecycle, require_role,
     require_user,
 };
+pub use discovery::{DiscoveredDeviceInfo, DiscoveryBackend, DiscoveryError, NoDiscovery};
 pub use error::ApiError;
 pub use ptz::{NoPtzBackend, PtzBackend, PtzCommandError};
 pub use routes::{

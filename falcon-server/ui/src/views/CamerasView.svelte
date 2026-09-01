@@ -35,6 +35,45 @@
   let addError = $state<string | null>(null);
   let adding = $state(false);
 
+  // Discovery: find ONVIF devices on the network and pre-fill the add form.
+  interface Discovered {
+    address: string;
+    deviceUrl: string | null;
+    endpointReference: string | null;
+  }
+  let discovered = $state<Discovered[] | null>(null);
+  let discovering = $state(false);
+  let discoverError = $state<string | null>(null);
+
+  async function discover() {
+    discovering = true;
+    discoverError = null;
+    try {
+      const data = await gql<{ discoverCameras: Discovered[] }>(
+        "{ discoverCameras { address deviceUrl endpointReference } }",
+      );
+      discovered = data.discoverCameras;
+    } catch (e) {
+      discovered = null;
+      discoverError = describeError(e);
+    } finally {
+      discovering = false;
+    }
+  }
+
+  /**
+   * Seed the add form from a discovered device. Only the host is known --
+   * the stream path needs ONVIF credentials the API deliberately cannot
+   * hold -- so the URL is a starting point the operator completes, and the
+   * form makes that obvious rather than pretending it is ready.
+   */
+  function useDiscovered(d: Discovered) {
+    const host = d.address.split(":")[0] ?? d.address;
+    addName = addName === "" ? host : addName;
+    addUrl = `rtsp://${host}:554/`;
+    addError = null;
+  }
+
   // Inline edit.
   let editId = $state<string | null>(null);
   let editName = $state("");
@@ -185,6 +224,36 @@
   {/if}
 
   {#if $isAdmin}
+    <div class="discover">
+      <h3>Find cameras</h3>
+      <button type="button" onclick={() => void discover()} disabled={discovering}>
+        {discovering ? "probing…" : "probe the network"}
+      </button>
+      <p class="dim note">
+        A WS-Discovery multicast probe. It does not cross subnets or VLANs, and the API cannot
+        resolve stream URLs — that needs ONVIF credentials it has no safe place to keep. Run
+        <code>falcon discover --toml</code> on the host for full config blocks with resolved
+        RTSP URLs.
+      </p>
+      {#if discoverError !== null}
+        <p class="error">{discoverError}</p>
+      {:else if discovered !== null}
+        {#if discovered.length === 0}
+          <p class="dim">no devices answered</p>
+        {:else}
+          <ul class="found">
+            {#each discovered as device (device.address)}
+              <li>
+                <span class="name">{device.address}</span>
+                {#if device.deviceUrl}<span class="dim">{device.deviceUrl}</span>{/if}
+                <button type="button" onclick={() => useDiscovered(device)}>use</button>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      {/if}
+    </div>
+
     <form class="add" onsubmit={add}>
       <h3>Add camera</h3>
       <label>name <input type="text" bind:value={addName} required /></label>
@@ -249,6 +318,27 @@
   .actions {
     display: flex;
     gap: 0.3rem;
+  }
+  .discover {
+    margin-top: 1rem;
+    max-width: 48rem;
+  }
+  .discover h3,
+  form.add h3 {
+    margin: 0 0 0.5rem;
+    font-size: 0.95rem;
+  }
+  .found {
+    list-style: none;
+    margin: 0.5rem 0 0;
+    padding: 0;
+    display: grid;
+    gap: 0.35rem;
+  }
+  .found li {
+    display: flex;
+    align-items: baseline;
+    gap: 0.6rem;
   }
   form.add {
     margin-top: 1.25rem;

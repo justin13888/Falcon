@@ -38,9 +38,15 @@ pub use muxer::{
     codec_info_from_init, hevc_codec_string, init_video_codec,
 };
 pub use onvif::{
-    Capabilities, DeviceInformation, MediaProfile, OnvifClient, OnvifError, PanTilt, PtzPreset,
-    PtzVector,
+    Capabilities, DeviceInformation, DiscoveredDevice, MediaProfile, OnvifClient, OnvifError,
+    PanTilt, PtzPreset, PtzVector,
 };
+// WS-Discovery, re-exported as a module because callers want both
+// `discover` (multicast) and `probe` (directed). architecture.md's public
+// surface list has named `onvif::discovery` since S74; it was never
+// actually re-exported here, which is why nothing in the workspace could
+// call it and the whole module compiled to dead code.
+pub use onvif::discovery;
 pub use orphan::{OrphanConfig, OrphanSweeper};
 pub use pipeline::{AudioFrameNotice, tee_audio, tee_keyframes};
 pub use probe::{

@@ -225,6 +225,22 @@ spot a mis-enrolled reference; the schema exposes no historical face-match
 query, and the view says so rather than pretending the feed is complete.
 Both mutations are admin-gated and audited server-side.
 
+### Finding cameras
+
+Camera administration gains a **Find cameras** panel over the
+`discoverCameras` query: probe the network, get the devices that answered,
+and seed the add-camera form from one.
+
+The seeding is honest about what it knows. The API returns only what devices
+broadcast, so the form gets the host and a `rtsp://<host>:554/` starting
+point — **not** a working URL. The panel says so, and points at
+`falcon discover --toml`, which resolves real stream URIs because it runs
+where an ONVIF password can live in an environment variable
+([../stream/onvif.md](../stream/onvif.md)). Pre-filling a URL that looks
+complete and is not would be worse than pre-filling an obvious stub.
+
+The panel is admin-only, matching the query.
+
 ### Match history and the footage jump
 
 The Faces view's live feed starts empty on every page load, which was the

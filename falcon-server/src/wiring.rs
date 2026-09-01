@@ -1301,6 +1301,9 @@ pub(crate) async fn run_server(
         // PTZ over the ONVIF client, endpoint-mapped from
         // `cameras.*.onvif_url` (api/graphql.md PTZ, stream/onvif.md D7).
         ptz: Arc::new(crate::ptz::OnvifPtzBackend::from_config(&config)),
+        // WS-Discovery behind the admin-gated `discoverCameras` query
+        // (api/graphql.md discovery, stream/onvif.md).
+        discovery: Arc::new(crate::discovery_backend::OnvifDiscoveryBackend),
         // The config file's zone lists, snapshotted for the `Camera.zones`
         // fallback when no `zones_json` override exists (api/graphql.md
         // zone surface; config is immutable per process, configuration.md

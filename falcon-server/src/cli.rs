@@ -51,6 +51,11 @@ pub(crate) enum Command {
         #[arg(long, default_value_t = 2)]
         timeout: u64,
     },
+    /// Find ONVIF devices on the local network with a WS-Discovery
+    /// multicast probe and print what answered. With credentials it also
+    /// resolves each device's RTSP stream URI and emits ready-to-paste
+    /// `[cameras.<label>]` TOML (docs/stream/onvif.md).
+    Discover(DiscoverArgs),
     /// Probe one camera — RTSP stream characteristics plus ONVIF device
     /// identity — and print a `falcon-camera-report/v1` JSON document to
     /// stdout for the community compatibility program
@@ -58,6 +63,41 @@ pub(crate) enum Command {
     /// validates an existing report against the schema and consistency
     /// rules.
     CameraTest(CameraTestArgs),
+}
+
+/// Arguments for `falcon discover` (server/runtime.md, stream/onvif.md).
+#[derive(Debug, Args)]
+pub(crate) struct DiscoverArgs {
+    /// How long to listen for replies, in seconds. WS-Discovery has no
+    /// "that's everyone" signal -- the probe is broadcast and replies
+    /// trickle in -- so this is the whole stopping condition.
+    #[arg(long, default_value_t = 4)]
+    pub timeout: u64,
+
+    /// Probe one address directly instead of the multicast group. Multicast
+    /// does not cross subnets or most managed switches' IGMP settings, so a
+    /// camera on another VLAN is invisible to a broadcast probe but answers
+    /// a directed one.
+    #[arg(long)]
+    pub target: Option<String>,
+
+    /// ONVIF username used to resolve stream URIs. Without it the probe
+    /// reports what devices advertise and stops there -- almost every
+    /// camera refuses `GetProfiles` unauthenticated.
+    #[arg(long, requires = "onvif_password_env")]
+    pub onvif_user: Option<String>,
+
+    /// Name of the environment variable holding the ONVIF password. Never
+    /// the password itself: process listings are world-readable.
+    #[arg(long, requires = "onvif_user")]
+    pub onvif_password_env: Option<String>,
+
+    /// Emit `[cameras.<label>]` TOML blocks instead of the human-readable
+    /// listing. Requires credentials, since a config block without a
+    /// resolved stream URI would be a template rather than something that
+    /// works when pasted.
+    #[arg(long)]
+    pub toml: bool,
 }
 
 /// Arguments for `falcon camera-test` (server/runtime.md).
