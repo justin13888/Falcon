@@ -409,6 +409,46 @@ impl FaceMatch {
     }
 }
 
+/// One device that answered a WS-Discovery probe, enriched with whatever
+/// the configured ONVIF credentials allowed.
+///
+/// `streamUrl` is what makes this useful: it is the RTSP URI the device
+/// itself reports for its first media profile, so `addCamera` can be
+/// pre-filled with a URL that came from the camera rather than one an
+/// operator guessed.
+#[derive(Debug, Clone, SimpleObject)]
+pub(crate) struct DiscoveredCamera {
+    /// The device's stable endpoint reference, when it sent one.
+    pub endpoint_reference: Option<String>,
+    /// The socket address the reply came from.
+    pub address: String,
+    /// The ONVIF device-service URL — `onvif_url` in a camera config.
+    pub device_url: Option<String>,
+    /// Manufacturer and model, when credentials allowed `GetDeviceInformation`.
+    pub manufacturer: Option<String>,
+    pub model: Option<String>,
+    /// The RTSP URI of the device's first profile, credentials permitting.
+    /// Any `user:pass@` the device inlined is stripped.
+    pub stream_url: Option<String>,
+    /// Why enrichment stopped, when it did. Surfaced rather than swallowed:
+    /// "authentication failed" and "unreachable" need different responses.
+    pub error: Option<String>,
+}
+
+impl From<crate::discovery::DiscoveredDeviceInfo> for DiscoveredCamera {
+    fn from(d: crate::discovery::DiscoveredDeviceInfo) -> Self {
+        Self {
+            endpoint_reference: d.endpoint_reference,
+            address: d.address,
+            device_url: d.device_url,
+            manufacturer: None,
+            model: None,
+            stream_url: None,
+            error: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
 pub(crate) enum HealthStatus {
     Up,

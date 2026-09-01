@@ -78,6 +78,7 @@ async fn synthetic_camera_records_then_graphql_observes_segments() {
         matcher: Arc::new(falcon_cv::CosineFaceMatcher::new(repos.faces.clone(), 0.9)),
         camera_lifecycle: Arc::new(falcon_api::NoopCameraLifecycle),
         ptz: Arc::new(falcon_api::NoPtzBackend),
+        discovery: Arc::new(falcon_api::NoDiscovery),
         config_zones: Arc::new(std::collections::HashMap::new()),
     };
     let schema = build_schema()
@@ -162,6 +163,7 @@ async fn face_enrollment_via_graphql_is_matchable_without_restart() {
         matcher: matcher.clone(),
         camera_lifecycle: Arc::new(falcon_api::NoopCameraLifecycle),
         ptz: Arc::new(falcon_api::NoPtzBackend),
+        discovery: Arc::new(falcon_api::NoDiscovery),
         config_zones: Arc::new(std::collections::HashMap::new()),
     };
     let schema = build_schema()
@@ -404,6 +406,7 @@ async fn detection_subscription_id_matches_row_and_acknowledges() {
         matcher: Arc::new(falcon_cv::CosineFaceMatcher::new(repos.faces.clone(), 0.9)),
         camera_lifecycle: Arc::new(falcon_api::NoopCameraLifecycle),
         ptz: Arc::new(falcon_api::NoPtzBackend),
+        discovery: Arc::new(falcon_api::NoDiscovery),
         config_zones: Arc::new(std::collections::HashMap::new()),
     };
     let schema = build_schema()

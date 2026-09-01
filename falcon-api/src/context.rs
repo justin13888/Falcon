@@ -15,6 +15,7 @@ use falcon_stream::HlsRegistry;
 use url::Url;
 
 use crate::auth::User;
+use crate::discovery::DiscoveryBackend;
 use crate::ptz::PtzBackend;
 
 /// A camera lifecycle hook failed: the DB write went through but the runtime
@@ -94,6 +95,10 @@ pub struct GraphQLContext {
     /// (api/graphql.md PTZ, stream/onvif.md); tests use a stub or
     /// [`crate::NoPtzBackend`].
     pub ptz: Arc<dyn PtzBackend>,
+    /// WS-Discovery backend behind the `discoverCameras` query; the server
+    /// implements it over `falcon_stream::discovery`, tests use
+    /// [`crate::NoDiscovery`].
+    pub discovery: Arc<dyn DiscoveryBackend>,
     /// The config file's per-camera zone lists (`cameras.<label>.zones`),
     /// snapshotted at boot — configuration is immutable for the process
     /// lifetime (configuration.md A1). `Camera.zones` falls back to this

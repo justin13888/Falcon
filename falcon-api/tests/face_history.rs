@@ -39,6 +39,7 @@ async fn setup(roles: &[&str]) -> (FalconSchema, Repositories, CameraId) {
         )),
         camera_lifecycle: Arc::new(falcon_api::NoopCameraLifecycle),
         ptz: Arc::new(falcon_api::NoPtzBackend),
+        discovery: Arc::new(falcon_api::NoDiscovery),
         config_zones: Arc::new(HashMap::new()),
     };
     let schema = falcon_api::build_schema()
@@ -331,4 +332,38 @@ async fn the_new_mutations_are_admin_gated() {
         )
         .await;
     assert!(!delete.errors.is_empty(), "delete must require admin");
+}
+
+// --- Discovery -------------------------------------------------------------
+
+/// The probe makes the server emit traffic on the operator's network on
+/// request, so it is admin-gated: a query any authenticated user could fire
+/// is a multicast amplifier pointed at the camera VLAN.
+#[tokio::test]
+async fn discover_cameras_is_admin_gated() {
+    let (schema, _repos, _camera_id) = setup(&["user"]).await;
+    let resp = schema
+        .execute(Request::new("{ discoverCameras { address } }"))
+        .await;
+    assert!(!resp.errors.is_empty(), "discovery must require admin");
+}
+
+/// `NoDiscovery` reports unavailability rather than an empty list. An
+/// operator seeing "no cameras found" goes looking at switches and VLANs;
+/// they should be told the server cannot probe at all.
+#[tokio::test]
+async fn discovery_unavailable_is_not_reported_as_an_empty_network() {
+    let (schema, _repos, _camera_id) = setup(&["admin"]).await;
+    let resp = schema
+        .execute(Request::new("{ discoverCameras { address } }"))
+        .await;
+    assert!(
+        !resp.errors.is_empty(),
+        "an unavailable backend must not look like an empty network"
+    );
+    assert!(
+        resp.errors[0].message.contains("not available"),
+        "{:?}",
+        resp.errors
+    );
 }

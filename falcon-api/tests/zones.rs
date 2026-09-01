@@ -87,6 +87,7 @@ async fn setup(
         )),
         camera_lifecycle: lifecycle,
         ptz: Arc::new(falcon_api::NoPtzBackend),
+        discovery: Arc::new(falcon_api::NoDiscovery),
         config_zones: Arc::new(config_zones),
     };
     let schema = falcon_api::build_schema()

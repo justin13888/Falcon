@@ -26,6 +26,7 @@ async fn make_state() -> (ApiState, Arc<dyn EventBus>) {
         matcher,
         camera_lifecycle: Arc::new(falcon_api::NoopCameraLifecycle),
         ptz: Arc::new(falcon_api::NoPtzBackend),
+        discovery: Arc::new(falcon_api::NoDiscovery),
         config_zones: Arc::new(std::collections::HashMap::new()),
     };
     let schema = build_schema()
@@ -177,6 +178,7 @@ async fn admin_mutation_audit_entry_carries_the_client_ip() {
         matcher,
         camera_lifecycle: Arc::new(falcon_api::NoopCameraLifecycle),
         ptz: Arc::new(falcon_api::NoPtzBackend),
+        discovery: Arc::new(falcon_api::NoDiscovery),
         config_zones: Arc::new(std::collections::HashMap::new()),
     };
     let schema = build_schema()

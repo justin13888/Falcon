@@ -19,6 +19,7 @@ use falcon_stream::{PanTilt, PtzVector};
 
 use crate::auth::User;
 use crate::context::{GraphQLContext, require_role, require_user};
+use crate::discovery::DiscoveryError;
 use crate::error::{ApiError, bad_request, graphql_db_error, not_found};
 use crate::ptz::PtzCommandError;
 use crate::routes::ClientIp;
@@ -28,10 +29,11 @@ use crate::scalars::{
 };
 use crate::types::{
     AddCameraInput, AudioEventOut, AudioFilterInput, AuditEntry, Camera, CameraStateChange,
-    DetectionEventOut, DetectionFilterInput, EnrollFaceInput, FaceIdentity, FaceMatch, LiveStream,
-    MeOut, PlaybackGap, PlaybackRecording, PlaybackSegment, PlaybackTimeline, PtzAbsoluteMoveInput,
-    PtzContinuousMoveInput, PtzPresetOut, PtzRelativeMoveInput, PtzStopInput, Recording, Segment,
-    SegmentWritten, SetCameraZonesInput, SystemHealth, UpdateCameraInput, ZoneInput,
+    DetectionEventOut, DetectionFilterInput, DiscoveredCamera, EnrollFaceInput, FaceIdentity,
+    FaceMatch, LiveStream, MeOut, PlaybackGap, PlaybackRecording, PlaybackSegment,
+    PlaybackTimeline, PtzAbsoluteMoveInput, PtzContinuousMoveInput, PtzPresetOut,
+    PtzRelativeMoveInput, PtzStopInput, Recording, Segment, SegmentWritten, SetCameraZonesInput,
+    SystemHealth, UpdateCameraInput, ZoneInput,
 };
 
 pub type FalconSchema = Schema<Query, Mutation, SubscriptionRoot>;
@@ -43,6 +45,14 @@ pub fn build() -> SchemaBuilder<Query, Mutation, SubscriptionRoot> {
 /// Pagination policy (api/graphql.md Design): every list field defaults to
 /// [`DEFAULT_LIMIT`] rows and clamps a larger request down to [`MAX_LIMIT`].
 const DEFAULT_LIMIT: u32 = 50;
+
+/// Default listen window for `discoverCameras`. WS-Discovery replies
+/// trickle in with no "that's everyone" signal, so this is the whole
+/// stopping condition.
+const DISCOVERY_DEFAULT_TIMEOUT_SECS: u32 = 4;
+/// Hard cap on that window: the probe holds a GraphQL request open for its
+/// whole duration, so an operator cannot ask the server to sit there.
+const DISCOVERY_MAX_TIMEOUT_SECS: u32 = 30;
 const MAX_LIMIT: u32 = 500;
 
 /// Resolve a client-supplied `limit` under the pinned policy: absent → 50,
@@ -542,6 +552,40 @@ impl Query {
         }
         .map_err(graphql_db_error)?;
         Ok(rows.into_iter().map(FaceMatch::from).collect())
+    }
+
+    /// Probe the local network for ONVIF devices ([api/graphql] discovery,
+    /// [stream/onvif] WS-Discovery).
+    ///
+    /// **Admin-gated**, because it makes the server emit traffic on the
+    /// operator's network on request: a query any authenticated user could
+    /// fire is a multicast amplifier pointed at the camera VLAN. The
+    /// timeout is clamped for the same reason -- an unbounded listen would
+    /// hold a request open indefinitely.
+    ///
+    /// Results are what devices broadcast about themselves and are **not**
+    /// enriched with identity or stream URIs; that needs ONVIF credentials
+    /// this query has no safe way to obtain (see the `discovery` module).
+    /// `falcon discover --toml` does full resolution locally.
+    async fn discover_cameras<'a>(
+        &self,
+        ctx: &Context<'a>,
+        timeout_seconds: Option<u32>,
+    ) -> FieldResult<Vec<DiscoveredCamera>> {
+        require_role(ctx, "admin")?;
+        let gctx = ctx.data_unchecked::<GraphQLContext>();
+        let seconds = timeout_seconds
+            .unwrap_or(DISCOVERY_DEFAULT_TIMEOUT_SECS)
+            .clamp(1, DISCOVERY_MAX_TIMEOUT_SECS);
+        let devices = gctx
+            .discovery
+            .discover(std::time::Duration::from_secs(u64::from(seconds)))
+            .await
+            .map_err(|e| match e {
+                DiscoveryError::Unavailable => not_found("discovery is not available"),
+                DiscoveryError::Probe(msg) => ApiError::Internal(msg.into()).into(),
+            })?;
+        Ok(devices.into_iter().map(DiscoveredCamera::from).collect())
     }
 
     async fn live_stream<'a>(&self, ctx: &Context<'a>, camera_id: ID) -> FieldResult<LiveStream> {
