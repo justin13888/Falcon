@@ -5,6 +5,8 @@
 mod camera_registry;
 mod camera_test;
 mod cli;
+mod discover;
+mod discovery_backend;
 mod mqtt;
 mod ptz;
 mod signal;
@@ -29,6 +31,7 @@ fn main() -> Result<()> {
         Command::ConfigValidate => run_config_validate(args.config),
         Command::GenerateKey => run_generate_key(),
         Command::Healthcheck { url, timeout } => run_healthcheck(args.config, url, timeout),
+        Command::Discover(discover_args) => discover::run(discover_args),
         Command::CameraTest(camera_test_args) => camera_test::run(args.config, camera_test_args),
     }
 }
