@@ -202,10 +202,16 @@ Falcon holds, which the submitter also controls, which attests nothing.
    ([../server/runtime.md](../server/runtime.md)) and keep the JSON.
 2. Check it for site-identifying data — the redaction is automatic, the
    confirmation is yours.
-3. Open a pull request against [../cameras/tested.md](../cameras/tested.md):
+3. Verify your own report first — `falcon camera-test --verify
+   <report.json>` runs the same schema and consistency checks a reviewer
+   will.
+4. Open a pull request against [../cameras/tested.md](../cameras/tested.md):
    add one table row, and paste the full JSON in the PR description inside
-   a fenced block.
-4. Note anything the report cannot capture: quirks, firmware versions that
+   a fenced block. The **camera report issue template**
+   (`.github/ISSUE_TEMPLATE/camera_report.yml`) carries the same checklist
+   and is the route for a submitter who would rather not open a PR; a
+   maintainer adds the row from it.
+5. Note anything the report cannot capture: quirks, firmware versions that
    broke, PTZ behavior, whether the camera needed a non-default
    `CameraConfig` setting.
 

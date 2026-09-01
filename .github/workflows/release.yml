@@ -1,0 +1,160 @@
+# Falcon releases. Triggered by a `v*` tag; publishes the two container
+# image variants and a GitHub release. Owned by
+# docs/operations/deployment.md.
+#
+# Deliberately NOT triggered by a push to master: a release is a human
+# decision, and the tag is how that decision is expressed.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to (re)build, e.g. v0.1.0"
+        required: true
+
+env:
+  CARGO_TERM_COLOR: always
+  REGISTRY: ghcr.io
+
+jobs:
+  images:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+      - name: Free runner disk space
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+      # The version in the tag and the version in the manifest must agree.
+      # A release whose image reports a different version than its tag is
+      # worse than no release: `GET /version` is an AGPL section 13 source
+      # offer, and it has to name the source it was actually built from.
+      # Every `run:` below takes the tag through `env:` rather than `${{ }}`
+      # interpolation. A tag name is attacker-chosen text, and expanding it
+      # into a shell body splices it into a script that holds
+      # `packages: write` -- the standard Actions injection shape. As an
+      # environment variable it is data the shell quotes, never code.
+      - name: Tag matches the manifest version
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          case "$TAG" in
+            v*) ;;
+            *) echo "tag $TAG does not start with v"; exit 1 ;;
+          esac
+          manifest="v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          if [ "$TAG" != "$manifest" ]; then
+            echo "tag $TAG does not match workspace version $manifest"; exit 1
+          fi
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # `latest` is gated on the tag being a plain vX.Y.Z. A prerelease --
+      # v0.2.0-rc1, v1.0.0-beta.2 -- must never become what `docker pull
+      # falcon` resolves to; moving `latest` onto an RC silently upgrades
+      # every deployment that tracks it.
+      - id: meta
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          repo="$(printf '%s' "$REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          {
+            echo "version=$version"
+            echo "repo=$repo"
+          } >> "$GITHUB_OUTPUT"
+          tags="$REGISTRY/$repo:$version"
+          if printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            tags="$tags"$'\n'"$REGISTRY/$repo:latest"
+          else
+            echo "prerelease $version: not moving :latest"
+          fi
+          {
+            echo "tags<<EOF"
+            echo "$tags"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+      # NOTE: the binary's `GET /version` reports a null revision until the
+      # Dockerfile accepts a FALCON_GIT_SHA build-arg and passes it through
+      # as an env var to the build stage. That is a one-line change in
+      # deploy/Dockerfile, which a different PR owns; wiring it from here
+      # first would pass a build-arg nothing consumes and quietly claim a
+      # revision that never reaches the binary. The UI and `/version`
+      # already render an absent revision honestly, so a release is correct
+      # meanwhile -- just less specific than it should be.
+      - name: CPU image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/Dockerfile
+          target: runtime
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: CUDA image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/Dockerfile
+          target: runtime-cuda
+          push: true
+          tags: ${{ env.REGISTRY }}/${{ steps.meta.outputs.repo }}:${{ steps.meta.outputs.version }}-cuda
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  release:
+    needs: images
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+      # Tag and repository arrive through `env:` for the same reason as in
+      # the `images` job: this step holds `contents: write`.
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+          REPOSITORY: ${{ github.repository }}
+          SERVER_URL: ${{ github.server_url }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          repo="$(printf '%s' "$REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          # Absolute: release notes render at /releases/tag/<tag>, where a
+          # relative path resolves against that directory and 404s.
+          changelog="$SERVER_URL/$REPOSITORY/blob/$TAG/CHANGELOG.md"
+          {
+            echo "See [CHANGELOG.md]($changelog) for this release's entry."
+            echo
+            echo "Images:"
+            echo "- \`ghcr.io/$repo:$version\` — CPU, distroless"
+            echo "- \`ghcr.io/$repo:$version-cuda\` — CUDA runtime; hardware decode is not"
+            echo "  functional yet (docs/cv/pipeline.md V4), so prefer the CPU image unless"
+            echo "  you specifically want the CUDA ONNX Runtime execution provider."
+          } > notes.md
+          # A prerelease tag is published as one, so it is not what the
+          # repository offers as the current release.
+          prerelease=""
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            prerelease="--prerelease"
+          fi
+          # Idempotent: a re-run of workflow_dispatch over an existing tag
+          # updates the release instead of failing.
+          gh release create "$TAG" --title "$TAG" --notes-file notes.md $prerelease \
+            || gh release edit "$TAG" --notes-file notes.md $prerelease

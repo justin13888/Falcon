@@ -1,0 +1,75 @@
+name: Tested camera report
+description: Report a camera you have actually run Falcon against
+labels: [camera-report]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The compatibility table is filled in by users, not maintainers, and
+        it is currently **empty** — the tooling shipped, the reports have
+        not. This is the highest-value contribution that needs no Rust.
+
+        **Reports are never fabricated.** Reviewers do not re-verify
+        hardware; the table records that someone ran the tool and what it
+        said, which is worth something only while that stays true. The
+        manufacturer, model and serial in a report are read off the device
+        over ONVIF, never typed in.
+
+        Ideally, open a **pull request** against `docs/cameras/tested.md`
+        with the row and the JSON. Use this issue if you would rather not,
+        and a maintainer will add the row.
+  - type: textarea
+    id: report
+    attributes:
+      label: The `falcon-camera-report/v1` JSON
+      description: |
+        Produced by:
+
+        ```
+        falcon camera-test --url rtsp://… \
+          --onvif-user admin --onvif-password-env CAM_PW
+        ```
+
+        Redaction is on by default; **checking it is still yours to do.**
+        No RTSP URL, IP, hostname, or credential. Serials are hashed
+        unconditionally.
+      render: json
+    validations:
+      required: true
+  - type: checkboxes
+    id: verified
+    attributes:
+      label: Before submitting
+      options:
+        - label: "`falcon camera-test --verify report.json` passes"
+          required: true
+        - label: I ran this against a physical camera I have access to
+          required: true
+        - label: No RTSP URL, IP, hostname, credential or cleartext serial appears above
+          required: true
+  - type: input
+    id: firmware
+    attributes:
+      label: Firmware version
+      description: Especially if a different version behaved differently.
+  - type: textarea
+    id: quirks
+    attributes:
+      label: What the report cannot capture
+      description: >
+        Quirks, non-default `CameraConfig` settings the camera needed, PTZ
+        behaviour, a firmware version that broke something, awkward-but-
+        working traits like a 10 s GOP. `result.warnings` must be reflected
+        in the table notes rather than dropped, so say what you saw.
+  - type: dropdown
+    id: onvif
+    attributes:
+      label: Was ONVIF reachable?
+      description: >
+        A report with `onvif.reachable: false` is still informative, but it
+        does not qualify as verified and is marked as such.
+      options:
+        - "Yes — GetDeviceInformation succeeded"
+        - "No — RTSP only (incomplete report)"
+    validations:
+      required: true

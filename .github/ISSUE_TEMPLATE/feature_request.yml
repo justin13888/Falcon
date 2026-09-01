@@ -1,0 +1,52 @@
+name: Feature request
+description: Propose a capability Falcon does not have
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Two things worth checking first, because they will decide the
+        outcome faster than any discussion here:
+
+        - [`docs/feature-inventory.md`](../../blob/master/docs/feature-inventory.md)
+          — it may already exist, or already be designed and unbuilt.
+        - [`docs/philosophy.md`](../../blob/master/docs/philosophy.md) T1 —
+          some things are **pinned non-goals**, not gaps: notification
+          delivery (email/push/SMS), TLS termination, a user database,
+          vendor cloud APIs, firmware management, host-level backup, native
+          mobile/desktop apps, and a second (REST) API. Those are delegated
+          to composable neighbours on purpose, and the reasoning is written
+          down. Arguing against the reasoning is welcome; requesting them
+          as if the boundary were an oversight is not going to work.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem does this solve?
+      description: >
+        The situation you are actually in, not the feature you have in mind.
+        A well-described problem often has a solution nobody proposed.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would Falcon do?
+      description: Behaviour, config surface, API shape — as concretely as you can.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What can you do today instead?
+      description: >
+        Including with a composable neighbour — Home Assistant, a reverse
+        proxy, your OIDC issuer, the filesystem. If something already
+        covers it, say how well.
+  - type: textarea
+    id: tenets
+    attributes:
+      label: How does this sit with the design tenets?
+      description: >
+        Optional but persuasive. Does it need a new dependency (T2)? A new
+        config key (T4 — a key exists only where deployments genuinely
+        diverge)? Does it grow an adjacent job (T1)?
