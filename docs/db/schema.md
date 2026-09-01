@@ -139,8 +139,8 @@ CREATE TABLE face_matches (
     bbox_xmax       REAL NOT NULL,
     bbox_ymax       REAL NOT NULL,
     acknowledged_at TEXT,
-    FOREIGN KEY (identity_id)   REFERENCES face_identities(id) ON DELETE CASCADE,
-    FOREIGN KEY (enrollment_id) REFERENCES face_enrollments(id) ON DELETE CASCADE
+    FOREIGN KEY (identity_id)   REFERENCES face_identities(id) ON DELETE CASCADE
+    -- enrollment_id carried ON DELETE CASCADE until 0008 removed it.
 );
 CREATE INDEX idx_face_matches_identity_time ON face_matches(identity_id, occurred_at DESC);
 CREATE INDEX idx_face_matches_camera_time   ON face_matches(camera_id, occurred_at DESC);
@@ -304,6 +304,29 @@ tolerate a dangling id (A-numbers below).
 The indexes exist because "what happened during this recording" is the
 query the linkage was added to serve, and without them it is a full scan.
 
+### Migration 0008 — an enrollment reference is a hint
+
+`0008_face_match_enrollment_is_a_hint.sql` rebuilds `face_matches` to drop
+the `ON DELETE CASCADE` that 0002 put on `enrollment_id`.
+
+That cascade was inert while nothing deleted an enrollment. The
+`deleteFaceEnrollment` mutation makes it reachable, and because every pool
+enables `foreign_keys` (`falcon-db/src/pool.rs`), dropping one enrollment
+would silently delete every match it ever produced.
+
+That inverts the mutation's purpose. Removing a mis-cropped enrollment is a
+correction to *future* matching; the matches already recorded are history,
+and erasing a person's recorded appearances is `deleteFaceIdentity`'s job,
+asked for deliberately — so **that** cascade is unchanged.
+
+`enrollment_id` therefore becomes what `recording_id` and `segment_id`
+already are after 0007: a hint to resolve, never a guarantee the referent
+still exists. It stays `NOT NULL` — which enrollment produced a match
+remains true after that enrollment is deleted — but the reference may now
+dangle instead of taking the match with it. SQLite cannot drop a foreign key
+in place, so the table is rebuilt and its three indexes recreated; nothing
+references `face_matches`, so the drop and rename touch nothing else.
+
 ### FK / cascade map
 
 | Table | FK | On camera delete… |
@@ -315,7 +338,8 @@ query the linkage was added to serve, and without them it is a full scan.
 | `face_matches.recording_id` / `.segment_id` | **no FK** (0007, plain TEXT) | face matches **survive**, keeping a now-dangling reference |
 | `audio_events` | **no FKs at all** (same three columns, same reason) | audio events **survive** |
 | `face_enrollments.identity_id` → `face_identities` | `ON DELETE CASCADE` | (identity delete) enrollments go |
-| `face_matches.identity_id`, `.enrollment_id` | both `ON DELETE CASCADE` | (identity delete) match history goes |
+| `face_matches.identity_id` → `face_identities` | `ON DELETE CASCADE` | (identity delete) match history goes |
+| `face_matches.enrollment_id` | **no FK** (0008, plain TEXT) | (enrollment delete) matches **survive**, keeping a now-dangling reference |
 | `face_matches.camera_id` | **no FK** | face matches survive camera deletion |
 | `system_events`, `audit_log` | none | survive everything |
 

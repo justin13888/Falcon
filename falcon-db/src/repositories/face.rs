@@ -484,7 +484,10 @@ mod tests {
         repo.delete_identity(identity.id).await.unwrap();
 
         assert!(
-            repo.list_matches_for_camera(cid, 50, 0).await.unwrap().is_empty(),
+            repo.list_matches_for_camera(cid, 50, 0)
+                .await
+                .unwrap()
+                .is_empty(),
             "deleting an identity must still take its matches with it"
         );
     }
