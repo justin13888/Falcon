@@ -355,6 +355,11 @@ impl From<DbFaceIdentity> for FaceIdentity {
 pub(crate) struct FaceMatch {
     pub id: ID,
     pub camera_id: ID,
+    /// Footage this match came from. Null when the camera was not
+    /// recording; a hint to resolve, never a guarantee the segment still
+    /// exists (retention outlives nothing).
+    pub recording_id: Option<ID>,
+    pub segment_id: Option<ID>,
     pub identity_id: ID,
     pub enrollment_id: ID,
     pub identity_name: String,
@@ -372,6 +377,8 @@ impl FaceMatch {
         Self {
             id: id.into_id(),
             camera_id: m.camera_id.into_id(),
+            recording_id: m.recording_id.map(IntoId::into_id),
+            segment_id: m.segment_id.map(IntoId::into_id),
             identity_id: m.identity_id.into_id(),
             enrollment_id: m.enrollment_id.into_id(),
             identity_name: m.identity_name,
