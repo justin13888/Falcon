@@ -8,6 +8,7 @@
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
+mod build_info;
 mod clock;
 mod config;
 mod error;
@@ -17,6 +18,7 @@ mod observability;
 mod shutdown;
 mod zones;
 
+pub use build_info::{BuildInfo, LICENSE, REVISION, SOURCE_URL, VERSION};
 pub use clock::{Clock, WallClock};
 pub use config::{
     AudioConfig, AuthConfig, CameraConfig, DatabaseConfig, DecodeBackend, DecodeConfig,

@@ -9,13 +9,14 @@ use std::sync::Arc;
 
 use async_graphql::http::{GraphQLPlaygroundConfig, playground_source};
 use async_graphql_axum::{GraphQLProtocol, GraphQLRequest, GraphQLResponse, GraphQLWebSocket};
+use axum::Json;
 use axum::Router;
 use axum::extract::{ConnectInfo, Extension, MatchedPath, Request, State, WebSocketUpgrade};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
-use falcon_core::MetricsHandle;
+use falcon_core::{BuildInfo, MetricsHandle};
 use falcon_db::Repositories;
 use falcon_storage::{DiskMonitor, Storage, StorageKey};
 use ipnet::IpNet;
@@ -269,7 +270,8 @@ pub fn api_router(state: ApiState) -> Router {
     let mut r = Router::new()
         .route("/graphql", post(graphql_handler).get(graphql_ws_handler))
         .route("/health/live", get(health_live))
-        .route("/health/ready", get(health_ready));
+        .route("/health/ready", get(health_ready))
+        .route("/version", get(version));
     if state.enable_playground {
         r = r.route("/playground", get(playground));
     }
@@ -531,6 +533,20 @@ async fn playground() -> impl IntoResponse {
 
 async fn health_live() -> impl IntoResponse {
     (StatusCode::OK, "ok")
+}
+
+/// Build identity and the AGPL-3.0 source offer ([api/http] route table).
+///
+/// **Deliberately unauthenticated**, like the health probes. Falcon is
+/// AGPL-3.0-only and is reached over a network, so licence section 13
+/// requires that a remote user be offered the Corresponding Source of the
+/// version they are interacting with. An offer that first demands
+/// credentials is not an offer, so this route sits outside the auth layer
+/// and carries nothing an unauthenticated caller should not see: a version,
+/// a build revision, a licence identifier, and a URL. It exposes no
+/// configuration, no camera, and no deployment detail.
+async fn version() -> impl IntoResponse {
+    (StatusCode::OK, Json(BuildInfo::current()))
 }
 
 async fn health_ready(State(state): State<ApiState>) -> Response {
