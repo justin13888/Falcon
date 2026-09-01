@@ -427,6 +427,68 @@ mod tests {
         }
     }
 
+    /// Deleting one enrollment must not delete the match history it
+    /// produced. `deleteFaceEnrollment` exists so an operator can drop a
+    /// single bad enrollment -- a mis-cropped face poisoning an identity's
+    /// matches -- without deleting the person; silently taking their
+    /// recorded matches with it turns a correction into destruction of
+    /// surveillance history. A match's `enrollment_id` is a hint to
+    /// resolve, exactly like the footage linkage 0007 added, so it may
+    /// dangle rather than force the row away.
+    #[tokio::test]
+    async fn deleting_an_enrollment_keeps_the_matches_it_produced() {
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let repo = SqlxFaceRepo::new(pool);
+        let identity = make_identity("Alice");
+        repo.create_identity(&identity).await.unwrap();
+        let enrollment = make_enrollment(identity.id);
+        repo.add_enrollment(&enrollment).await.unwrap();
+        repo.record_match(&make_match(CameraId::new(), identity.id, enrollment.id))
+            .await
+            .unwrap();
+
+        repo.delete_enrollment(enrollment.id).await.unwrap();
+
+        let history = repo
+            .list_matches_for_identity(identity.id, 50, 0)
+            .await
+            .unwrap();
+        assert_eq!(
+            history.len(),
+            1,
+            "deleting an enrollment destroyed the match history it produced"
+        );
+        assert_eq!(
+            history[0].r#match.enrollment_id, enrollment.id,
+            "the match must keep naming the enrollment it came from, even a deleted one"
+        );
+    }
+
+    /// The identity-level delete keeps cascading: removing a person removes
+    /// their recorded matches, which is the erasure operation an operator
+    /// asks for deliberately. This pins that the enrollment fix above did
+    /// not widen into it.
+    #[tokio::test]
+    async fn deleting_an_identity_still_removes_its_matches() {
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let repo = SqlxFaceRepo::new(pool);
+        let identity = make_identity("Bob");
+        repo.create_identity(&identity).await.unwrap();
+        let enrollment = make_enrollment(identity.id);
+        repo.add_enrollment(&enrollment).await.unwrap();
+        let cid = CameraId::new();
+        repo.record_match(&make_match(cid, identity.id, enrollment.id))
+            .await
+            .unwrap();
+
+        repo.delete_identity(identity.id).await.unwrap();
+
+        assert!(
+            repo.list_matches_for_camera(cid, 50, 0).await.unwrap().is_empty(),
+            "deleting an identity must still take its matches with it"
+        );
+    }
+
     #[tokio::test]
     async fn identity_crud() {
         let pool = Pool::connect_in_memory_for_tests().await.unwrap();
