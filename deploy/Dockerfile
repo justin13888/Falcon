@@ -7,7 +7,20 @@
 ##   docker build -f deploy/Dockerfile --target runtime-cuda . -> falcon:X.Y.Z-cuda (CUDA runtime, NVDEC + CUDA EP)
 
 ARG RUST_VERSION=1.90
-ARG DEBIAN_VERSION=bookworm-slim
+# The Debian suite, WITHOUT any variant suffix, because the two image
+# families this file pulls from spell their variants differently: `debian`
+# tags slim as `<suite>-slim`, `rust` as `<version>-slim-<suite>`. Baking a
+# suffix into this value is what produced `rust:1.90-bookworm-slim` -- a tag
+# that does not exist on Docker Hub -- so the whole image failed to build.
+# The suffix belongs at each point of use.
+#
+# The build stages take the FULL rust image, not `-slim`: four dependencies
+# compile C (aws-lc-sys, ring, openh264-sys2, libsqlite3-sys) and the slim
+# variant ships no C toolchain. It is also what `lukemathwalker/cargo-chef`
+# is built from, so the `target`/`CARGO_HOME` this file copies out of the
+# cacher come from a matching environment. Nothing from these stages reaches
+# a runtime image, so their size is build-time cost only.
+ARG DEBIAN_SUITE=bookworm
 # CUDA runtime for the -cuda variant. 12.6 matches the cudarc `cuda-12060`
 # bindings pinned in the workspace manifest; the host driver must be at least
 # as new as this runtime (deployment.md A4).
@@ -62,7 +75,7 @@ RUN cargo chef cook --release --recipe-path recipe.json
 #     HTML error page to the tarball and the sha256 check reports a confusing
 #     mismatch instead of a 404.
 # -----------------------------------------------------------------------------
-FROM debian:${DEBIAN_VERSION} AS onnxruntime-cpu
+FROM debian:${DEBIAN_SUITE}-slim AS onnxruntime-cpu
 ARG ONNXRUNTIME_VERSION
 ARG ONNXRUNTIME_SHA256
 RUN apt-get update \
@@ -76,7 +89,7 @@ RUN set -eux; \
     tar -xzf /tmp/ort.tgz -C /opt/onnxruntime --strip-components=1; \
     test -f /opt/onnxruntime/lib/libonnxruntime.so
 
-FROM debian:${DEBIAN_VERSION} AS onnxruntime-gpu
+FROM debian:${DEBIAN_SUITE}-slim AS onnxruntime-gpu
 ARG ONNXRUNTIME_VERSION
 ARG ONNXRUNTIME_GPU_SHA256
 RUN apt-get update \
@@ -97,7 +110,7 @@ RUN set -eux; \
 #    (docs/server/ops-ui.md "Build and embedding"); CI rebuilds the bundle
 #    from source and fails when the committed dist has drifted.
 # -----------------------------------------------------------------------------
-FROM rust:${RUST_VERSION}-${DEBIAN_VERSION} AS builder
+FROM rust:${RUST_VERSION}-${DEBIAN_SUITE} AS builder
 WORKDIR /build
 # nasm for the same reason as the cacher stage: a rebuild of openh264 here
 # (e.g. on a cache miss) must never silently produce the slow pure-C decoder.
@@ -116,7 +129,7 @@ RUN cargo build --release --bin falcon
 #     load-dynamic), so this stage needs no CUDA SDK — only the runtime image
 #     and the host driver differ (docs/cv/pipeline.md D8).
 # -----------------------------------------------------------------------------
-FROM rust:${RUST_VERSION}-${DEBIAN_VERSION} AS builder-cuda
+FROM rust:${RUST_VERSION}-${DEBIAN_SUITE} AS builder-cuda
 WORKDIR /build
 # nasm for the same reason the CPU builder installs it: on a cache miss
 # openh264-sys2 treats a missing nasm as non-fatal and silently falls back to
