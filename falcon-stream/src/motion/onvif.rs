@@ -396,7 +396,16 @@ impl OnvifMotionSource {
             // a still scene" — so a factory-state camera whose events never
             // come would otherwise never reach this and would record
             // continuously with no diagnostic at all.
-            if !delivered_any && !silence_warned && subscribed_at.elapsed() >= SILENCE_WARN_AFTER {
+            // Skipped when this very poll carried notifications: `delivered_any`
+            // is only set once the batch below is handled, so checking it
+            // alone would log "has delivered nothing" with a camera's first
+            // notification already in hand.
+            let carried_notifications = matches!(&pull, Ok(n) if !n.is_empty());
+            if !delivered_any
+                && !carried_notifications
+                && !silence_warned
+                && subscribed_at.elapsed() >= SILENCE_WARN_AFTER
+            {
                 silence_warned = true;
                 counter!("falcon_onvif_silent_subscriptions_total",
                     "camera" => self.camera.clone())

@@ -295,7 +295,12 @@ keep secrets.
   (`::ffff:127.0.0.1`) that reach the embedded address on a dual-stack host
   while `Ipv6Addr::is_loopback` reads false. The configured endpoint is
   trusted by host *and port*, so a camera behind a loopback tunnel keeps
-  working without being handed every other port on the Falcon host.
+  working without being handed every other port on the Falcon host — an
+  operator proxying a device's services on *several* loopback ports must
+  therefore name the one the pull point uses. Not covered: a hostname that
+  only resolves to loopback through DNS, the IPv4-compatible and
+  IPv4-translated IPv6 forms, and HTTP redirects, which `reqwest` follows
+  after the screen has passed.
   Before S80 the client ran solely on operator action; it now loops
   unattended for the process lifetime, which is what turns an unscreened
   redirect into a durable POST primitive aimed at whatever Falcon can reach

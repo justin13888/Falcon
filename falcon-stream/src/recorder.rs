@@ -758,10 +758,28 @@ impl<'a> SegmentBuffer<'a> {
         // A hole is three times the worst interval seen *and* longer than a
         // part. Until an interval has been seen at all there is no yardstick
         // and nothing is a gap.
-        let gap = self.max_interval > Duration::ZERO
-            && interval > self.cfg.part_duration.max(self.max_interval * 3);
+        // Three times the widest interval seen, floored at a whole part. Before
+        // any interval has been seen there is no yardstick, so a hole has to
+        // clear four part targets to count — enough that a camera slower than
+        // its part target is not mistaken for a stalled one on its very first
+        // interval, while a genuine stall at the head of a recording still
+        // registers.
+        let gap = if self.max_interval.is_zero() {
+            interval > self.cfg.part_duration * 4
+        } else {
+            interval > self.cfg.part_duration.max(self.max_interval * 3)
+        };
+        // The hole ends the last frame's display, one typical interval after
+        // its PTS — not at the PTS itself, which would emit a zero-length
+        // `EXT-X-PART` row whenever the hole landed on a part boundary.
+        let frame_display = if self.max_interval.is_zero() {
+            interval.min(self.cfg.part_duration)
+        } else {
+            self.max_interval
+        };
         let part_boundary = if gap {
-            self.last_pts.unwrap_or(frame.pts)
+            self.last_pts
+                .map_or(frame.pts, |last| last.saturating_add(frame_display))
         } else {
             frame.pts
         };
@@ -773,6 +791,22 @@ impl<'a> SegmentBuffer<'a> {
         // earlier part has been emitted, which is exactly "the segment's
         // start is still this part's start".
         let first_part = self.first_pts == self.part_first_pts;
+
+        // A discontinuity ends the segment, not merely the open part. A
+        // segment whose `EXTINF` spans a hole cannot be tiled by parts that
+        // exclude it, and it reports a duration no player can reconcile with
+        // `TARGETDURATION`. Closing here is what `EXT-X-DISCONTINUITY` is
+        // for, and it leaves every segment's parts summing to its own length.
+        if gap && !self.frames.is_empty() {
+            let segment_elapsed = self
+                .first_pts
+                .map(|first| part_boundary.saturating_sub(first))
+                .unwrap_or_default();
+            let cut = self.close_segment(segment_elapsed, part_elapsed, part_boundary, first_part);
+            self.open_segment(&frame);
+            self.frames.push(frame);
+            return Some(cut);
+        }
 
         // The cut decision: we want to cut on a keyframe BOUNDARY, so we
         // cut BEFORE adding the keyframe if the segment has reached target.
@@ -819,7 +853,7 @@ impl<'a> SegmentBuffer<'a> {
         // published ([stream/hls.md] `EXT-X-PART-INF`), so an interval that
         // outruns the estimate widens the promise instead of breaking it.
         let predicted = part_elapsed + self.max_interval.max(interval);
-        if !self.frames.is_empty() && (gap || predicted > self.cfg.part_duration) {
+        if !self.frames.is_empty() && predicted > self.cfg.part_duration {
             let audio_out = self.take_audio_before(part_boundary);
             let mut frames_out = std::mem::take(&mut self.frames);
             frames_out.extend(audio_out);
@@ -947,6 +981,162 @@ impl Recorder {
 mod tests {
     use proptest::prelude::*;
 
+    /// Scenarios a discontinuity must survive, each one a defect found in
+    /// review of an earlier attempt at this code.
+    ///
+    /// A hole is not evidence about how fast the camera runs, and an earlier
+    /// version folded the hole's own length into the interval estimate. That
+    /// single line made every later frame its own part (the estimate now
+    /// exceeded the part target on its own) and simultaneously blinded the
+    /// gap detector, so a second, larger hole was billed to a part verbatim —
+    /// the 300-second `EXT-X-PART` row this whole mechanism exists to stop.
+    #[test]
+    fn a_discontinuity_does_not_poison_what_follows_it() {
+        fn video(pts_ms: u64, is_keyframe: bool) -> MediaFrame {
+            MediaFrame {
+                payload: Bytes::from_static(b"x"),
+                kind: FrameKind::Video(VideoCodec::H264),
+                pts: Duration::from_millis(pts_ms),
+                dts: Duration::from_millis(pts_ms),
+                is_keyframe,
+                received_at: Utc::now(),
+            }
+        }
+        let camera_id = CameraId::new();
+        let cfg = RecorderConfig {
+            target_segment_duration: Duration::from_secs(2),
+            max_segment_duration: Duration::from_secs(8),
+            part_duration: Duration::from_millis(500),
+            ..RecorderConfig::defaults_for_camera(camera_id)
+        };
+
+        // A 3s hole mid-recording, then 60 ordinary 30fps frames.
+        let mut buffer = SegmentBuffer::new(&cfg);
+        let mut cuts = Vec::new();
+        for i in 0..15u64 {
+            if let Some(c) = buffer.push(video(i * 33, i == 0)) {
+                cuts.push(c);
+            }
+        }
+        // A 3s hole: past the part target, but under `max_segment_duration`,
+        // so it reaches the gap branch rather than the segment-overrun path.
+        for i in 0..60u64 {
+            let pts = 3_000 + 15 * 33 + i * 33;
+            if let Some(c) = buffer.push(video(pts, false)) {
+                cuts.push(c);
+            }
+        }
+        // Everything after the hole should still be cut at roughly the part
+        // target. A single frame's worth is the signature of a poisoned
+        // interval estimate: the predictor believes one more frame will
+        // always overrun, so it cuts on every frame forever.
+        let one_frame_parts = cuts
+            .iter()
+            .filter(|c| c.duration <= Duration::from_millis(40))
+            .count();
+        assert!(
+            one_frame_parts <= 2,
+            "a hole must not shrink every later part to a single frame; got {one_frame_parts} \
+             one-frame parts out of {} ({:?})",
+            cuts.len(),
+            cuts.iter()
+                .map(|c| c.duration.as_millis())
+                .collect::<Vec<_>>(),
+        );
+
+        // Two holes: the second must still be recognised as a hole.
+        let mut buffer = SegmentBuffer::new(&cfg);
+        buffer.push(video(0, true));
+        for i in 1..10u64 {
+            buffer.push(video(i * 33, false));
+        }
+        buffer.push(video(3_000, false));
+        for i in 1..10u64 {
+            buffer.push(video(3_000 + i * 33, false));
+        }
+        let mut worst = Duration::ZERO;
+        if let Some(c) = buffer.push(video(20_000, false)) {
+            worst = worst.max(c.duration);
+        }
+        assert!(
+            worst < Duration::from_secs(5),
+            "a second, larger hole was billed to a part: {worst:?}"
+        );
+    }
+
+    /// A stall before any interval has been observed is still a stall.
+    #[test]
+    fn a_hole_at_the_very_start_of_a_recording_is_a_discontinuity() {
+        fn video(pts_ms: u64, is_keyframe: bool) -> MediaFrame {
+            MediaFrame {
+                payload: Bytes::from_static(b"x"),
+                kind: FrameKind::Video(VideoCodec::H264),
+                pts: Duration::from_millis(pts_ms),
+                dts: Duration::from_millis(pts_ms),
+                is_keyframe,
+                received_at: Utc::now(),
+            }
+        }
+        let camera_id = CameraId::new();
+        let cfg = RecorderConfig {
+            target_segment_duration: Duration::from_secs(2),
+            max_segment_duration: Duration::from_secs(8),
+            part_duration: Duration::from_millis(500),
+            ..RecorderConfig::defaults_for_camera(camera_id)
+        };
+        let mut buffer = SegmentBuffer::new(&cfg);
+        buffer.push(video(0, true));
+        let cut = buffer
+            .push(video(300_000, false))
+            .expect("a 5-minute stall must close something");
+        assert!(
+            cut.duration < Duration::from_secs(5),
+            "the stall was billed to the part: {:?}",
+            cut.duration
+        );
+    }
+
+    /// A camera whose every frame is its own part must not emit an
+    /// `EXT-X-PART` row of length zero when a hole lands on a boundary.
+    #[test]
+    fn no_part_is_ever_zero_length() {
+        fn video(pts_ms: u64, is_keyframe: bool) -> MediaFrame {
+            MediaFrame {
+                payload: Bytes::from_static(b"x"),
+                kind: FrameKind::Video(VideoCodec::H264),
+                pts: Duration::from_millis(pts_ms),
+                dts: Duration::from_millis(pts_ms),
+                is_keyframe,
+                received_at: Utc::now(),
+            }
+        }
+        let camera_id = CameraId::new();
+        let cfg = RecorderConfig {
+            target_segment_duration: Duration::from_secs(2),
+            max_segment_duration: Duration::from_secs(8),
+            part_duration: Duration::from_millis(500),
+            ..RecorderConfig::defaults_for_camera(camera_id)
+        };
+        // 1 fps: each frame is its own part. Then a real gap.
+        let mut buffer = SegmentBuffer::new(&cfg);
+        let mut cuts = Vec::new();
+        for i in 0..4u64 {
+            if let Some(c) = buffer.push(video(i * 1000, i == 0)) {
+                cuts.push(c);
+            }
+        }
+        if let Some(c) = buffer.push(video(304_000, false)) {
+            cuts.push(c);
+        }
+        for c in &cuts {
+            assert!(
+                c.duration > Duration::ZERO,
+                "a zero-length part was emitted: {:?}",
+                cuts.iter().map(|c| c.duration).collect::<Vec<_>>()
+            );
+        }
+    }
+
     /// The parts of a segment must **tile** it: consecutive parts abut, and
     /// their durations sum to the segment's own.
     ///
@@ -978,6 +1168,14 @@ mod tests {
             part_ms in 100u64..2001,
             frames in 4usize..300,
             keyframe_every in 2usize..40,
+            // Real streams are not metronomes. Dropped frames, a rate that
+            // halves under low light, and outright holes are all ordinary,
+            // and each one has broken a previous version of this cutter — a
+            // property that generates only uniform intervals cannot see any
+            // of them.
+            drop_every in 3usize..40,
+            slow_after in 2usize..300,
+            hole_at in 2usize..300,
         )| {
             let camera_id = CameraId::new();
             let cfg = RecorderConfig {
@@ -989,8 +1187,18 @@ mod tests {
             let mut buffer = SegmentBuffer::new(&cfg);
             let interval_us = 1_000_000 / fps;
             let mut open = Duration::ZERO;
+            let mut pts_us: u64 = 0;
             for i in 0..frames {
-                let pts_ms = (i as u64 * interval_us) / 1000;
+                if i > 0 {
+                    // Halve the rate partway through, drop the occasional
+                    // frame, and punch one real hole.
+                    let step = if i >= slow_after { interval_us * 2 } else { interval_us };
+                    pts_us += if i % drop_every == 0 { step * 2 } else { step };
+                    if i == hole_at {
+                        pts_us += 30_000_000;
+                    }
+                }
+                let pts_ms = pts_us / 1000;
                 let Some(cut) = buffer.push(video(pts_ms, i % keyframe_every == 0)) else {
                     continue;
                 };
@@ -1051,8 +1259,15 @@ mod tests {
         );
         assert_eq!(
             cut.duration,
-            Duration::from_millis(100),
-            "the part should span only the frames it actually holds"
+            Duration::from_millis(200),
+            "the part spans the frames it holds plus the last one's display \
+             time — ending exactly on the final PTS would emit a zero-length \
+             part whenever a hole landed on a part boundary"
+        );
+        assert!(
+            cut.closes.is_some(),
+            "a discontinuity closes the segment, not just the part: an EXTINF \
+             spanning the hole could not be tiled by parts that exclude it"
         );
     }
     use std::time::Duration;

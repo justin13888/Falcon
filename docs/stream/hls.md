@@ -80,20 +80,30 @@ prediction uses the widest interval seen so far in the recording, since a
 per-part estimate restarts at zero exactly when a cut is imminent.
 
 But the recorder cannot always reach the target: a camera slower than
-`part_duration` cannot cut a part shorter than one frame, and a rate that
-drops can outrun any estimate. So the assembler advertises
-`PART-TARGET = max(configured, widest part actually published)`. Conformance
-is kept by widening the promise, never by clamping media out of a part —
-clamping held the ceiling but silently dropped the time between the clamped
-frame and the next, and parts then stopped tiling their segment.
+`part_duration` cannot cut a part shorter than one frame. So the assembler
+advertises `PART-TARGET = max(configured, widest part in the buffer it is
+rendering)`, capped at `TARGETDURATION`. It is taken over that same snapshot
+rather than a running high-water mark, so it follows the buffer back down;
+latching the widest part ever seen let one anomaly pin `PART-TARGET` — and
+`PART-HOLD-BACK`, three times it — for the assembler's whole life, telling
+players to start minutes behind live and putting every ordinary part under
+the spec's 85% floor. Conformance is kept by widening the promise, never by
+clamping media out of a part: clamping held the ceiling but dropped the time
+between the clamped frame and the next, and parts then stopped tiling.
 
-A **discontinuity** is the one case where time is legitimately dropped, since
-there is no media in it: the open part ends at the last frame it holds, so an
-idle motion-gated camera cannot publish a part claiming to span its idle
-period. A hole counts as a discontinuity only when it exceeds both a whole
-part and three times the widest interval seen — measured against how fast the
-camera actually runs, never against the part target alone, or a 1 fps camera
-against a 0.5 s target would emit one zero-duration part per frame.
+A **discontinuity** closes the whole **segment**, not just the open part.
+There is no media in a hole, so nothing may be billed for it — and a segment
+whose `EXTINF` spanned one could not be tiled by parts that excluded it, nor
+reconciled with `TARGETDURATION`. Closing there is what
+`EXT-X-DISCONTINUITY` is for. The segment ends one typical interval after its
+last frame, so the closing part is never zero-length.
+
+A hole counts as a discontinuity only when it exceeds both a whole part and
+**three times the widest interval seen**, and that yardstick is never updated
+from the hole itself. Measuring against the part target alone made a 1 fps
+camera on a 0.5 s target treat every frame as a hole; folding the hole's own
+length into the estimate made every later frame its own part *and* blinded
+the detector to the next, larger hole.
 
 `INDEPENDENT=YES` is emitted only for a part that begins with a keyframe.
 Because segments are cut on keyframe boundaries, that is exactly part 0 of a
@@ -125,7 +135,9 @@ which is the number a player at the live edge asks for next.
 - `_HLS_part` without `_HLS_msn` is a part index with no segment to index
   into, and RFC 8216bis §6.2.5.2 requires **400 Bad Request** for it.
 - `_HLS_msn` beyond the last segment plus two, **and `_HLS_part` beyond the
-  parts a segment can hold**, are each refused with **400**. Both bounds are
+  parts a segment can hold** (sized from `max_segment_duration`, since a
+  segment that misses its keyframe runs past its target and holds
+  proportionally more), are each refused with **400**. Both bounds are
   load-bearing rather than pedantic: `/streams/*` is unauthenticated by
   design ([../operations/reverse-proxy.md]), so any directive left unbounded
   lets a client park a connection for the whole cap by naming a position that

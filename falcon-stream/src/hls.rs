@@ -46,6 +46,13 @@ use crate::error::StreamError;
 /// that a stale playlist beats a hung request, and the client reloads. Kept
 /// well under any sane reverse-proxy read timeout
 /// ([../operations/reverse-proxy.md]).
+/// How far past its target a segment may run before the recorder force-cuts
+/// it without a keyframe (`max_segment_duration / target_segment_duration`
+/// for the shipped defaults, [stream/recording.md] "Media segment"). The
+/// blocking-reload part bound is sized from it, because a segment that misses
+/// its keyframe holds proportionally more parts than TARGETDURATION suggests.
+const MAX_SEGMENT_OVERRUN_FACTOR: f64 = 4.0;
+
 const BLOCKING_RELOAD_TIMEOUT: Duration = Duration::from_secs(6);
 
 /// How many segments' worth of parts the live buffer keeps. RFC 8216bis
@@ -139,18 +146,6 @@ pub struct HlsAssembler {
     /// [`PART_RETAIN_SEGMENTS`]. Memory only — parts are never stored
     /// ([../operations/host-setup.md] "Write budget").
     parts: Arc<parking_lot::Mutex<std::collections::VecDeque<MediaPart>>>,
-    /// Widest part duration this camera has actually published, in
-    /// nanoseconds.
-    ///
-    /// `PART-TARGET` is a ceiling every `EXT-X-PART` row must honour (RFC
-    /// 8216bis §4.4.4.9), and the recorder cannot always keep to the
-    /// configured one — a camera slower than the target cannot cut a part
-    /// shorter than a single frame, and a rate that drops can outrun the
-    /// interval estimate the cutter predicts with. Advertising the maximum
-    /// of the configured value and what was really published keeps the
-    /// playlist conformant by widening the promise rather than by clamping
-    /// media out of the parts, which would stop them tiling their segment.
-    observed_max_part_nanos: Arc<std::sync::atomic::AtomicU64>,
     /// Wakes blocking playlist reloads. Carries the newest published part's
     /// position, which is exactly what `_HLS_msn`/`_HLS_part` name.
     part_signal: Arc<tokio::sync::watch::Sender<PartCursor>>,
@@ -234,7 +229,6 @@ impl HlsAssembler {
             })),
             part_target: None,
             parts: Arc::new(parking_lot::Mutex::new(std::collections::VecDeque::new())),
-            observed_max_part_nanos: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             part_signal: Arc::new(tokio::sync::watch::Sender::new(PartCursor::default())),
         }
     }
@@ -301,15 +295,19 @@ impl HlsAssembler {
         if *rx.borrow_and_update() >= target {
             return true;
         }
+        // The inner block reports whether the target was actually reached: it
+        // also exits when the sender is dropped, and treating that as success
+        // would serve the stale 200 the 503 exists to prevent.
         tokio::time::timeout(BLOCKING_RELOAD_TIMEOUT, async {
             while rx.changed().await.is_ok() {
                 if *rx.borrow_and_update() >= target {
-                    return;
+                    return true;
                 }
             }
+            false
         })
         .await
-        .is_ok()
+        .unwrap_or(false)
     }
 
     /// The highest part index a segment of this camera could hold, with
@@ -324,8 +322,15 @@ impl HlsAssembler {
         let Some(part_target) = self.part_target else {
             return 0;
         };
-        let per_segment =
-            (f64::from(self.target_duration_seconds) / part_target.as_secs_f64().max(0.001)).ceil();
+        // From the length a segment may actually reach, not its target: a
+        // segment that misses its keyframe runs on to `max_segment_duration`
+        // and legitimately holds proportionally more parts. Sizing this off
+        // TARGETDURATION refused part indices a camera with a long GOP really
+        // reaches, so a player asking for the next part at the live edge got
+        // a 400 instead of the blocking wait it asked for.
+        let per_segment = (f64::from(self.target_duration_seconds) * MAX_SEGMENT_OVERRUN_FACTOR
+            / part_target.as_secs_f64().max(0.001))
+        .ceil();
         // Saturating: a pathological target must widen the bound, never wrap it.
         let doubled = (per_segment * 2.0).min(f64::from(u32::MAX));
         (doubled as u32).max(4)
@@ -497,6 +502,16 @@ impl HlsAssembler {
     /// Render the media playlist for the current window.
     pub fn media_playlist(&self) -> String {
         let snapshot = self.state.load();
+        // One snapshot, used both to size `PART-TARGET` and to render the
+        // rows it must cover. A plain-HLS camera advertises no parts at all:
+        // the rows would promise a live edge whose `PART-TARGET` was never
+        // published, and the parts route is a live-buffer artefact its
+        // players never fetch.
+        let parts = if self.low_latency() {
+            self.parts.lock().iter().cloned().collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
         let mut out = String::with_capacity(512);
         out.push_str("#EXTM3U\n");
         out.push_str("#EXT-X-VERSION:6\n");
@@ -510,11 +525,24 @@ impl HlsAssembler {
         // the spec's floor of three part targets — how far behind the live
         // edge a player should start.
         if let Some(configured) = self.part_target {
-            let observed = Duration::from_nanos(
-                self.observed_max_part_nanos
-                    .load(std::sync::atomic::Ordering::Relaxed),
-            );
-            let part_target = configured.max(observed).as_secs_f64();
+            // Taken over the very parts this playlist renders, so no part can
+            // slip in between reading the ceiling and writing the rows, and
+            // so an old anomaly stops inflating the target the moment it
+            // leaves the buffer. Capped at TARGETDURATION: a part longer than
+            // a segment is incoherent, and letting one drag PART-HOLD-BACK
+            // (three times this) up with it would tell players to start
+            // minutes behind the live edge.
+            let widest = parts
+                .iter()
+                .map(|p| p.duration)
+                .max()
+                .unwrap_or(Duration::ZERO);
+            let part_target = configured
+                .max(widest)
+                .min(Duration::from_secs(
+                    u64::from(self.target_duration_seconds).max(1),
+                ))
+                .as_secs_f64();
             out.push_str(&format!(
                 "#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK={:.3}\n",
                 part_target * 3.0
@@ -543,14 +571,6 @@ impl HlsAssembler {
         // MAP for the current (newest) recording is the plain `init.m4s`; older
         // recordings still in the window are addressed by `init.m4s?rec=<id>`.
         let current = snapshot.current_recording_id;
-        // A plain-HLS camera advertises no parts at all: the rows would
-        // promise a live edge whose `PART-TARGET` was never published, and
-        // the parts route is a live-buffer artefact its players never fetch.
-        let parts = if self.low_latency() {
-            self.parts.lock().iter().cloned().collect::<Vec<_>>()
-        } else {
-            Vec::new()
-        };
         render_segment_entries(&mut out, &snapshot.entries, &parts, |rid| {
             if current == Some(rid) {
                 "init.m4s".to_string()
@@ -837,10 +857,6 @@ impl LivePartSink for HlsAssembler {
             return;
         }
         let cursor = self.cursor_for(&self.state.load(), &part);
-        self.observed_max_part_nanos.fetch_max(
-            u64::try_from(part.duration.as_nanos()).unwrap_or(u64::MAX),
-            std::sync::atomic::Ordering::Relaxed,
-        );
         {
             let mut parts = self.parts.lock();
             parts.push_back(part);
@@ -2832,6 +2848,62 @@ mod tests {
                 "EXT-X-PART:DURATION={d} exceeds PART-TARGET={target}:\n{pl}"
             );
         }
+    }
+
+    /// `PART-TARGET` is capped at `TARGETDURATION` and follows the buffer.
+    ///
+    /// It widens to cover what was published — a camera slower than its part
+    /// target cannot cut a part shorter than one frame — but an earlier
+    /// version latched the widest part ever seen into an atomic that was
+    /// never reset. One anomalous part then pinned `PART-TARGET` (and
+    /// `PART-HOLD-BACK`, three times it) at that value for the assembler's
+    /// whole life, across recording switches, telling players to start
+    /// minutes behind live and putting every ordinary part below the spec's
+    /// 85% floor.
+    #[tokio::test]
+    async fn part_target_is_capped_and_follows_the_buffer() {
+        let (camera_id, asm) = ll_assembler(12).await;
+        let rid = RecordingId::from_uuid(uuid::Uuid::from_u128(1));
+        ingest_seg(&asm, camera_id, rid, 0);
+        let target_of = |pl: &str| -> f64 {
+            pl.lines()
+                .find_map(|l| l.strip_prefix("#EXT-X-PART-INF:PART-TARGET="))
+                .expect("an LL playlist advertises PART-TARGET")
+                .parse()
+                .unwrap()
+        };
+
+        asm.publish_part(MediaPart {
+            recording_id: rid,
+            segment_sequence: 1,
+            index: 0,
+            duration: Duration::from_secs(300),
+            independent: true,
+            bytes: Bytes::from_static(b"x"),
+        });
+        let inflated = target_of(&asm.media_playlist());
+        assert!(
+            inflated <= 2.0,
+            "PART-TARGET must not exceed TARGETDURATION, got {inflated}"
+        );
+
+        // Push the anomaly out of the retained window; the target must come
+        // back down rather than staying latched.
+        for seq in 2..=6u64 {
+            asm.publish_part(MediaPart {
+                recording_id: rid,
+                segment_sequence: seq,
+                index: 0,
+                duration: Duration::from_millis(500),
+                independent: true,
+                bytes: Bytes::from_static(b"x"),
+            });
+        }
+        let settled = target_of(&asm.media_playlist());
+        assert!(
+            (settled - 0.5).abs() < f64::EPSILON,
+            "PART-TARGET must follow the buffer back down, got {settled}"
+        );
     }
 
     /// A camera that never opted in must not buffer or serve parts: its
