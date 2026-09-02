@@ -66,17 +66,40 @@ pub(crate) fn check_device_supplied_url(
     // a local proxy means it, and refusing that would break a deployment
     // Falcon supports to guard against nothing. What is screened below is a
     // device *escalating* off its own address onto a more sensitive one.
-    if Some(&host) == configured.host().as_ref() {
+    // The camera's own host *and port* are already trusted: the operator
+    // pointed Falcon at exactly that endpoint. Matching on host alone would
+    // hand a camera configured behind a loopback tunnel every other port on
+    // the Falcon host, which is the escalation this screen exists to stop.
+    if Some(&host) == configured.host().as_ref()
+        && url.port_or_known_default() == configured.port_or_known_default()
+    {
         return Ok(());
     }
-    // A domain we cannot resolve here is allowed through: resolution is the
-    // resolver's job, and refusing every hostname would reject conforming
-    // devices. Literal addresses are what an attacker aiming at the host's
-    // own services has to use, and those are screened.
-    let ip = match host {
-        url::Host::Ipv4(v4) => Some(IpAddr::V4(v4)),
-        url::Host::Ipv6(v6) => Some(IpAddr::V6(v6)),
-        url::Host::Domain(_) => None,
+    let ip = match &host {
+        url::Host::Ipv4(v4) => Some(IpAddr::V4(*v4)),
+        // An IPv4-mapped v6 literal reaches the v4 address it embeds on a
+        // dual-stack host, and `Ipv6Addr::is_loopback` is false for
+        // `::ffff:127.0.0.1` — so unwrap the mapping before judging it,
+        // rather than letting the longer spelling of loopback through.
+        url::Host::Ipv6(v6) => Some(match v6.to_ipv4_mapped() {
+            Some(v4) => IpAddr::V4(v4),
+            None => IpAddr::V6(*v6),
+        }),
+        // `localhost` is loopback by name on every platform Falcon runs on,
+        // and is the obvious spelling to reach for. Other names are left to
+        // the resolver: refusing every hostname would reject conforming
+        // devices, and a name that resolves to loopback only by DNS is a
+        // different (and much narrower) problem than a literal.
+        url::Host::Domain(name) => {
+            let name = name.trim_end_matches('.');
+            if name == "localhost" || name.ends_with(".localhost") {
+                return Err(OnvifError::Parse(format!(
+                    "{what} {url} names localhost; a camera must not redirect Falcon at the \
+                     host's own network"
+                )));
+            }
+            None
+        }
     };
     if let Some(ip) = ip {
         let blocked = match ip {
@@ -677,29 +700,45 @@ mod tests {
         assert!(ok("http://192.168.1.50:8000/onvif/events"));
         assert!(ok("http://192.168.1.77/events"));
         assert!(ok("https://camera.example.net/events"));
-        // ...but not the Falcon host's own services, nor cloud metadata.
+        // ...but not the Falcon host's own services, nor cloud metadata,
+        // in any spelling. The v4-mapped v6 forms matter because they reach
+        // the embedded v4 address on a dual-stack host while
+        // `Ipv6Addr::is_loopback` is false for them, and `localhost` matters
+        // because it is the obvious name to reach for.
         assert!(!ok("http://127.0.0.1:8080/admin"));
         assert!(!ok("http://169.254.169.254/latest/meta-data/"));
         assert!(!ok("http://[::1]:9000/"));
         assert!(!ok("http://0.0.0.0/"));
+        assert!(!ok("http://localhost:8080/admin"));
+        assert!(!ok("http://LOCALHOST:8080/admin"));
+        assert!(!ok("http://localhost./admin"));
+        assert!(!ok("http://foo.localhost/admin"));
+        assert!(!ok("http://[::ffff:127.0.0.1]:8080/admin"));
+        assert!(!ok("http://[::ffff:169.254.169.254]/latest/meta-data/"));
+        assert!(!ok("http://[0:0:0:0:0:ffff:7f00:1]/"));
+        // Alternate integer spellings of 127.0.0.1 normalize in `Url`.
+        assert!(!ok("http://2130706433/"));
+        assert!(!ok("http://0x7f000001/"));
+        assert!(!ok("http://127.1/"));
         // ...and not a scheme that is not SOAP over HTTP at all.
         assert!(!ok("file:///etc/passwd"));
         assert!(!ok("gopher://192.168.1.77/"));
     }
 
     /// An operator who points Falcon at a camera through a loopback tunnel
-    /// means it: the configured host is already trusted, so screening must
-    /// not break that deployment.
+    /// means it — but only at the endpoint they named. Trusting the host
+    /// alone would hand that camera every other port on the Falcon host,
+    /// which is the escalation the screen exists to stop.
     #[test]
-    fn the_configured_host_is_trusted_even_on_loopback() {
+    fn the_configured_endpoint_is_trusted_but_only_that_endpoint() {
         let configured = Url::parse("http://127.0.0.1:8080/onvif/device_service").unwrap();
+        let check = |u: &str| {
+            check_device_supplied_url(&Url::parse(u).unwrap(), &configured, "test").is_ok()
+        };
+        assert!(check("http://127.0.0.1:8080/onvif/events"));
         assert!(
-            check_device_supplied_url(
-                &Url::parse("http://127.0.0.1:8080/onvif/events").unwrap(),
-                &configured,
-                "test"
-            )
-            .is_ok()
+            !check("http://127.0.0.1:22/anything"),
+            "another port on the loopback host is an escalation, not the configured camera"
         );
     }
     use assert_matches::assert_matches;

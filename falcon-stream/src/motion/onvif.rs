@@ -390,26 +390,29 @@ impl OnvifMotionSource {
                 () = cancel.cancelled() => break SessionOutcome::Cancelled,
                 pull = client.pull_messages(&subscription, PULL_TIMEOUT, MESSAGE_LIMIT) => pull,
             };
+            // Checked for every poll outcome, not just an empty batch. A
+            // device that lets the long poll expire takes the `Timeout` arm
+            // below — the code's own comment calls that "the steady state of
+            // a still scene" — so a factory-state camera whose events never
+            // come would otherwise never reach this and would record
+            // continuously with no diagnostic at all.
+            if !delivered_any && !silence_warned && subscribed_at.elapsed() >= SILENCE_WARN_AFTER {
+                silence_warned = true;
+                counter!("falcon_onvif_silent_subscriptions_total",
+                    "camera" => self.camera.clone())
+                .increment(1);
+                warn!(
+                    camera = %self.camera,
+                    seconds = SILENCE_WARN_AFTER.as_secs(),
+                    "ONVIF event subscription is established but has delivered nothing. This is \
+                     normal for a still scene, but it is also what a camera with no motion rule \
+                     enabled looks like — and until a first notification arrives this camera \
+                     records continuously. Remedy: enable a motion rule (commonly \
+                     CellMotionDetector) in the camera's own configuration"
+                );
+            }
             match pull {
                 Ok(notifications) if notifications.is_empty() => {
-                    if !delivered_any
-                        && !silence_warned
-                        && subscribed_at.elapsed() >= SILENCE_WARN_AFTER
-                    {
-                        silence_warned = true;
-                        counter!("falcon_onvif_silent_subscriptions_total",
-                            "camera" => self.camera.clone())
-                        .increment(1);
-                        warn!(
-                            camera = %self.camera,
-                            seconds = SILENCE_WARN_AFTER.as_secs(),
-                            "ONVIF event subscription is established but has delivered nothing. \
-                             This is normal for a still scene, but it is also what a camera with \
-                             no motion rule enabled looks like — and until a first notification \
-                             arrives this camera records continuously. Remedy: enable a motion \
-                             rule (commonly CellMotionDetector) in the camera's own configuration"
-                        );
-                    }
                     let elapsed = started.elapsed();
                     if elapsed < MIN_EMPTY_POLL_INTERVAL {
                         tokio::select! {

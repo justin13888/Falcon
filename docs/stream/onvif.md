@@ -289,8 +289,13 @@ keep secrets.
   WS-BaseNotification legitimately permits the subscription address to name a
   different host, so pinning them to `onvif_url` would break conforming
   devices. What is refused is the shape that only ever means trouble: a
-  non-`http(s)` scheme, or a literal loopback, link-local, or unspecified
-  address that the configured `onvif_url` does not itself already name.
+  non-`http(s)` scheme, or a loopback, link-local, or unspecified target that
+  the configured `onvif_url` does not itself already name — including the
+  spellings that hide one: `localhost` by name, and the IPv4-mapped IPv6 forms
+  (`::ffff:127.0.0.1`) that reach the embedded address on a dual-stack host
+  while `Ipv6Addr::is_loopback` reads false. The configured endpoint is
+  trusted by host *and port*, so a camera behind a loopback tunnel keeps
+  working without being handed every other port on the Falcon host.
   Before S80 the client ran solely on operator action; it now loops
   unattended for the process lifetime, which is what turns an unscreened
   redirect into a durable POST primitive aimed at whatever Falcon can reach

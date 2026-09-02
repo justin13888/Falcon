@@ -139,6 +139,18 @@ pub struct HlsAssembler {
     /// [`PART_RETAIN_SEGMENTS`]. Memory only — parts are never stored
     /// ([../operations/host-setup.md] "Write budget").
     parts: Arc<parking_lot::Mutex<std::collections::VecDeque<MediaPart>>>,
+    /// Widest part duration this camera has actually published, in
+    /// nanoseconds.
+    ///
+    /// `PART-TARGET` is a ceiling every `EXT-X-PART` row must honour (RFC
+    /// 8216bis §4.4.4.9), and the recorder cannot always keep to the
+    /// configured one — a camera slower than the target cannot cut a part
+    /// shorter than a single frame, and a rate that drops can outrun the
+    /// interval estimate the cutter predicts with. Advertising the maximum
+    /// of the configured value and what was really published keeps the
+    /// playlist conformant by widening the promise rather than by clamping
+    /// media out of the parts, which would stop them tiling their segment.
+    observed_max_part_nanos: Arc<std::sync::atomic::AtomicU64>,
     /// Wakes blocking playlist reloads. Carries the newest published part's
     /// position, which is exactly what `_HLS_msn`/`_HLS_part` name.
     part_signal: Arc<tokio::sync::watch::Sender<PartCursor>>,
@@ -222,6 +234,7 @@ impl HlsAssembler {
             })),
             part_target: None,
             parts: Arc::new(parking_lot::Mutex::new(std::collections::VecDeque::new())),
+            observed_max_part_nanos: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             part_signal: Arc::new(tokio::sync::watch::Sender::new(PartCursor::default())),
         }
     }
@@ -297,6 +310,25 @@ impl HlsAssembler {
         })
         .await
         .is_ok()
+    }
+
+    /// The highest part index a segment of this camera could hold, with
+    /// generous headroom.
+    ///
+    /// Derived from the advertised target duration over the part target
+    /// rather than pinned, so a camera with a short part target is not
+    /// refused positions it will genuinely reach, and doubled so that a
+    /// segment running over its target still resolves.
+    #[must_use]
+    pub fn max_parts_per_segment(&self) -> u32 {
+        let Some(part_target) = self.part_target else {
+            return 0;
+        };
+        let per_segment =
+            (f64::from(self.target_duration_seconds) / part_target.as_secs_f64().max(0.001)).ceil();
+        // Saturating: a pathological target must widen the bound, never wrap it.
+        let doubled = (per_segment * 2.0).min(f64::from(u32::MAX));
+        (doubled as u32).max(4)
     }
 
     /// The media sequence number a blocking reload may legitimately ask for
@@ -477,8 +509,12 @@ impl HlsAssembler {
         // supports `_HLS_msn`/`_HLS_part` long-poll, and PART-HOLD-BACK is
         // the spec's floor of three part targets — how far behind the live
         // edge a player should start.
-        if let Some(part_target) = self.part_target {
-            let part_target = part_target.as_secs_f64();
+        if let Some(configured) = self.part_target {
+            let observed = Duration::from_nanos(
+                self.observed_max_part_nanos
+                    .load(std::sync::atomic::Ordering::Relaxed),
+            );
+            let part_target = configured.max(observed).as_secs_f64();
             out.push_str(&format!(
                 "#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK={:.3}\n",
                 part_target * 3.0
@@ -793,7 +829,18 @@ fn render_segment_entries(
 
 impl LivePartSink for HlsAssembler {
     fn publish_part(&self, part: MediaPart) {
+        // A camera that never opted in still muxes parts (that is how a
+        // segment is built) but must not buffer or serve them: its playlist
+        // advertises none, so a live parts surface for it is memory nobody
+        // can address.
+        if !self.low_latency() {
+            return;
+        }
         let cursor = self.cursor_for(&self.state.load(), &part);
+        self.observed_max_part_nanos.fetch_max(
+            u64::try_from(part.duration.as_nanos()).unwrap_or(u64::MAX),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         {
             let mut parts = self.parts.lock();
             parts.push_back(part);
@@ -921,7 +968,10 @@ async fn playlist_handler(
         )
             .into_response());
     }
-    match query.blocking_target(assembler.max_blocking_media_sequence()) {
+    match query.blocking_target(
+        assembler.max_blocking_media_sequence(),
+        assembler.max_parts_per_segment(),
+    ) {
         Err(msg) => return Ok((StatusCode::BAD_REQUEST, msg).into_response()),
         // A hold that expires without the part arriving is Service
         // Unavailable, not a stale 200 (RFC 8216bis §6.2.5.2). A player that
@@ -961,22 +1011,27 @@ struct PlaylistQuery {
 }
 
 impl PlaylistQuery {
-    /// The position to wait for, or `None` for an ordinary non-blocking
-    /// reload.
-    ///
-    /// `Err` is a 400. RFC 8216bis §6.2.5.2 requires one for `_HLS_part`
-    /// without `_HLS_msn` — a part index with no segment to index into — and
-    /// asks for one when `_HLS_msn` reaches beyond the last segment plus
-    /// two. The upper bound is not pedantry: `/streams/*` is unauthenticated
-    /// by design ([../operations/reverse-proxy.md]), so without it any
-    /// client can park a request for the full blocking cap by naming a
-    /// sequence number that will not exist for years, as often as it likes.
     /// Whether the request carries any blocking-reload directive at all.
     fn has_directive(&self) -> bool {
         self.hls_msn.is_some() || self.hls_part.is_some()
     }
 
-    fn blocking_target(&self, max_media_sequence: u64) -> Result<Option<PartCursor>, &'static str> {
+    /// The position to wait for, or `None` for an ordinary non-blocking
+    /// reload.
+    ///
+    /// `Err` is a 400. RFC 8216bis §6.2.5.2 requires one for `_HLS_part`
+    /// without `_HLS_msn` — a part index with no segment to index into — and
+    /// asks for one when a directive reaches beyond what the server could
+    /// produce next. Both bounds matter rather than just the sequence one:
+    /// `/streams/*` is unauthenticated by design
+    /// ([../operations/reverse-proxy.md]), so any directive left unbounded
+    /// lets a client park a request for the whole blocking cap, as often as
+    /// it likes, by naming a position that will never arrive.
+    fn blocking_target(
+        &self,
+        max_media_sequence: u64,
+        max_parts_per_segment: u32,
+    ) -> Result<Option<PartCursor>, &'static str> {
         let Some(media_sequence) = self.hls_msn else {
             if self.hls_part.is_some() {
                 return Err("_HLS_part requires _HLS_msn");
@@ -986,9 +1041,17 @@ impl PlaylistQuery {
         if media_sequence > max_media_sequence {
             return Err("_HLS_msn is beyond the next expected media sequence number");
         }
+        // An in-range `_HLS_msn` with an absurd `_HLS_part` parks just as
+        // hard as an out-of-range sequence number did: the cursor is simply
+        // never reached. The spec bounds the Part Index for the same reason
+        // it bounds the sequence number.
+        let part_index = self.hls_part.unwrap_or(0);
+        if part_index > max_parts_per_segment {
+            return Err("_HLS_part is beyond the parts a segment can hold");
+        }
         Ok(Some(PartCursor {
             media_sequence,
-            part_index: self.hls_part.unwrap_or(0),
+            part_index,
         }))
     }
 }
@@ -2722,6 +2785,97 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+
+    /// RFC 8216bis §4.4.4.9 at the level it is actually observable: no
+    /// `EXT-X-PART` row in a rendered playlist may declare a DURATION above
+    /// the `PART-TARGET` that same playlist advertises.
+    ///
+    /// Asserted on the playlist rather than on the cutter because that is
+    /// where the promise is made. The recorder cuts early to keep parts near
+    /// the configured target, but it cannot always reach it — a camera
+    /// slower than the target cannot cut a part shorter than one frame — so
+    /// the assembler widens `PART-TARGET` to cover what was really
+    /// published. Either mechanism failing shows up here.
+    #[tokio::test]
+    async fn no_part_row_exceeds_the_playlists_own_part_target() {
+        let (camera_id, asm) = ll_assembler(12).await;
+        let rid = RecordingId::from_uuid(uuid::Uuid::from_u128(1));
+        ingest_seg(&asm, camera_id, rid, 0);
+        // A part far wider than the 0.5s configured target, as a camera
+        // slower than its part target would produce.
+        asm.publish_part(MediaPart {
+            recording_id: rid,
+            segment_sequence: 1,
+            index: 0,
+            duration: Duration::from_millis(1800),
+            independent: true,
+            bytes: Bytes::from_static(b"x"),
+        });
+        let pl = asm.media_playlist();
+
+        let target: f64 = pl
+            .lines()
+            .find_map(|l| l.strip_prefix("#EXT-X-PART-INF:PART-TARGET="))
+            .expect("an LL playlist must advertise PART-TARGET")
+            .parse()
+            .unwrap();
+        let durations: Vec<f64> = pl
+            .lines()
+            .filter_map(|l| l.strip_prefix("#EXT-X-PART:DURATION="))
+            .map(|rest| rest.split(',').next().unwrap().parse().unwrap())
+            .collect();
+        assert!(!durations.is_empty(), "expected part rows:\n{pl}");
+        for d in &durations {
+            assert!(
+                *d <= target,
+                "EXT-X-PART:DURATION={d} exceeds PART-TARGET={target}:\n{pl}"
+            );
+        }
+    }
+
+    /// A camera that never opted in must not buffer or serve parts: its
+    /// playlist advertises none, so a live parts surface for it is memory
+    /// nobody can address and a route nobody is told about.
+    #[tokio::test]
+    async fn a_plain_camera_buffers_no_parts() {
+        let (_, asm) = bare_assembler(12).await;
+        let rid = RecordingId::from_uuid(uuid::Uuid::from_u128(1));
+        publish(&asm, rid, 3, 0, true);
+        assert!(
+            asm.part_bytes(rid, 3, 0).is_none(),
+            "llhls off must not retain parts in memory"
+        );
+    }
+
+    /// An in-range `_HLS_msn` with an absurd `_HLS_part` parks exactly as
+    /// hard as an out-of-range sequence number did — the cursor is simply
+    /// never reached — so the spec bounds the part index too.
+    #[tokio::test]
+    async fn an_unreachable_part_index_is_refused_rather_than_parked_on() {
+        let (camera_id, asm) = ll_assembler(12).await;
+        let rid = RecordingId::from_uuid(uuid::Uuid::from_u128(1));
+        ingest_seg(&asm, camera_id, rid, 0);
+        let registry = HlsRegistry::new();
+        registry.register(asm.clone());
+        let app = registry.router();
+        let started = std::time::Instant::now();
+        let response = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri(format!(
+                        "/streams/{camera_id}/playlist.m3u8?_HLS_msn=0&_HLS_part=4294967295"
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "an unreachable part index must be refused, not held for the blocking cap"
+        );
     }
 
     /// stream/hls.md init resolution: the legacy (pre-0004, NULL init key)
