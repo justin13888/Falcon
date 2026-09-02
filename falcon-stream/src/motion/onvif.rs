@@ -73,6 +73,19 @@ const RETRY_MAX: Duration = Duration::from_secs(60);
 /// backoff schedule is a camera whose events are not coming back soon.
 const FEED_LOST_FAILURES: u32 = 3;
 
+/// How long a *successfully subscribed* device may say nothing before the
+/// operator is told about it.
+///
+/// This is a diagnostic, not a gate input. Silence is genuinely ambiguous —
+/// a still scene and a camera whose motion rule was never enabled look
+/// identical from here — so it must never move the gate: inferring "broken"
+/// from silence would force continuous recording on exactly the quiet
+/// scenes gating exists to skip. The gate is already safe across this window
+/// because [`GateState::ever_delivered`] holds it open until a first verdict
+/// arrives; what was missing is any way for an operator to find out why a
+/// camera is recording continuously.
+const SILENCE_WARN_AFTER: Duration = Duration::from_secs(180);
+
 /// Where the driver delivers what it pulls. Implemented by
 /// [`OnvifMotionGate`] for the gate shape, and by the composition root for
 /// the trigger shape ([server/wiring.md]).
@@ -97,6 +110,16 @@ struct GateState {
     cooldown_until: Option<Instant>,
     /// The feed is gone; record unconditionally until it returns.
     fail_open: bool,
+    /// Whether this gate has ever had a verdict from the device.
+    ///
+    /// An established subscription proves the Events *service* answered, not
+    /// that the device's motion *rule* is enabled — a camera in its factory
+    /// state subscribes cleanly and then publishes nothing, forever. Closing
+    /// the gate on subscription alone therefore silently records nothing at
+    /// all, so [`OnvifMotionSink::feed_restored`] may only lift the initial
+    /// fail-open once this is set, which happens on the first delivered
+    /// notification and never again.
+    ever_delivered: bool,
 }
 
 /// A [`MotionGate`] whose verdict is the camera's own motion detector.
@@ -127,6 +150,7 @@ impl OnvifMotionGate {
                 // starting up closed would silently drop footage during
                 // subscription setup.
                 fail_open: true,
+                ever_delivered: false,
             }),
         }
     }
@@ -141,7 +165,21 @@ impl OnvifMotionSink for OnvifMotionGate {
         } else {
             state.cooldown_until = Some(Instant::now() + self.cooldown);
         }
+        // The first delivered verdict is what proves the device's motion
+        // rule is live, and it is the only thing that may close the initial
+        // fail-open. A subscription answering is not evidence of a detector.
+        let first = !state.ever_delivered;
+        state.ever_delivered = true;
+        if first {
+            state.fail_open = false;
+        }
         drop(state);
+        if first {
+            info!(
+                camera = %self.camera,
+                "first ONVIF motion notification received; gating on the device's detector"
+            );
+        }
         counter!(
             "falcon_onvif_motion_events_total",
             "camera" => self.camera.clone(),
@@ -173,6 +211,21 @@ impl OnvifMotionSink for OnvifMotionGate {
     fn feed_restored(&self) {
         let mut state = self.state.lock();
         if !state.fail_open {
+            return;
+        }
+        // A subscription that answers proves the Events service is reachable
+        // — nothing more. Until this camera has delivered at least one
+        // notification the gate still has no verdict to gate on, so lifting
+        // the fail-open here would close the gate on a device that may never
+        // speak, and record nothing at all until someone noticed the missing
+        // footage.
+        if !state.ever_delivered {
+            drop(state);
+            debug!(
+                camera = %self.camera,
+                "ONVIF subscription established but no notification yet; still recording \
+                 unconditionally"
+            );
             return;
         }
         // Deliberately recoverable, unlike D11's latch. That latch covers a
@@ -247,7 +300,7 @@ impl OnvifMotionSource {
             if cancel.is_cancelled() {
                 return;
             }
-            match self.session(&cancel).await {
+            match self.session(&cancel, &mut consecutive_failures).await {
                 SessionOutcome::Cancelled => return,
                 SessionOutcome::Failed(err) => {
                     consecutive_failures += 1;
@@ -268,16 +321,24 @@ impl OnvifMotionSource {
                 () = cancel.cancelled() => return,
                 () = tokio::time::sleep(backoff) => {}
             }
-            backoff = (backoff * 2).min(RETRY_MAX);
-            if consecutive_failures == 0 {
-                backoff = RETRY_INITIAL;
-            }
+            // `session` zeroes the counter once a subscription establishes,
+            // so a camera that has been healthy since its last blip retries
+            // from the floor rather than inheriting an hours-old ceiling.
+            backoff = if consecutive_failures == 0 {
+                RETRY_INITIAL
+            } else {
+                (backoff * 2).min(RETRY_MAX)
+            };
         }
     }
 
     /// One subscription's whole life. Returns only when cancelled or when
     /// the subscription is unusable.
-    async fn session(&self, cancel: &CancellationToken) -> SessionOutcome {
+    async fn session(
+        &self,
+        cancel: &CancellationToken,
+        consecutive_failures: &mut u32,
+    ) -> SessionOutcome {
         // Resolve the Events XAddr per session rather than once at
         // construction: a device that reboots may move it, and a session is
         // long enough that one extra GetCapabilities is free. A device that
@@ -299,9 +360,16 @@ impl OnvifMotionSource {
         info!(camera = %self.camera, address = %subscription.address,
             "ONVIF pull-point subscription established");
         gauge!("falcon_onvif_subscription_up", "camera" => self.camera.clone()).set(1);
+        // A subscription that establishes clears the failure history: the
+        // retry ceiling describes a camera that is failing now, not one that
+        // failed three times yesterday.
+        *consecutive_failures = 0;
         self.sink.feed_restored();
 
         let mut renew_at = Instant::now() + SUBSCRIPTION_TERMINATION.saturating_sub(RENEW_MARGIN);
+        let subscribed_at = Instant::now();
+        let mut silence_warned = false;
+        let mut delivered_any = false;
         let outcome = loop {
             if cancel.is_cancelled() {
                 break SessionOutcome::Cancelled;
@@ -324,6 +392,24 @@ impl OnvifMotionSource {
             };
             match pull {
                 Ok(notifications) if notifications.is_empty() => {
+                    if !delivered_any
+                        && !silence_warned
+                        && subscribed_at.elapsed() >= SILENCE_WARN_AFTER
+                    {
+                        silence_warned = true;
+                        counter!("falcon_onvif_silent_subscriptions_total",
+                            "camera" => self.camera.clone())
+                        .increment(1);
+                        warn!(
+                            camera = %self.camera,
+                            seconds = SILENCE_WARN_AFTER.as_secs(),
+                            "ONVIF event subscription is established but has delivered nothing. \
+                             This is normal for a still scene, but it is also what a camera with \
+                             no motion rule enabled looks like — and until a first notification \
+                             arrives this camera records continuously. Remedy: enable a motion \
+                             rule (commonly CellMotionDetector) in the camera's own configuration"
+                        );
+                    }
                     let elapsed = started.elapsed();
                     if elapsed < MIN_EMPTY_POLL_INTERVAL {
                         tokio::select! {
@@ -332,7 +418,10 @@ impl OnvifMotionSource {
                         }
                     }
                 }
-                Ok(notifications) => self.deliver(&notifications),
+                Ok(notifications) => {
+                    delivered_any = true;
+                    self.deliver(&notifications);
+                }
                 // A device that answers a long poll with a timeout is
                 // quiet, not broken — the poll expiring empty-handed is the
                 // steady state of a still scene.
@@ -497,6 +586,43 @@ mod tests {
     async fn a_fresh_gate_records_until_the_feed_speaks() {
         let gate = OnvifMotionGate::new(CameraId::new(), Duration::from_secs(5));
         assert_eq!(verdict(&gate).await, MotionDecision::Record);
+    }
+
+    /// H1: an established subscription proves the Events *service* answered,
+    /// never that the device's motion *rule* is enabled. A camera in its
+    /// factory state subscribes cleanly and then publishes nothing forever;
+    /// closing the gate on subscription alone recorded absolutely nothing,
+    /// silently and indefinitely, on exactly the H.265-on-CPU camera this
+    /// feature exists to improve.
+    #[tokio::test]
+    async fn a_subscribed_but_silent_device_keeps_recording() {
+        let gate = OnvifMotionGate::new(CameraId::new(), Duration::from_secs(5));
+        gate.feed_restored();
+        assert_eq!(
+            verdict(&gate).await,
+            MotionDecision::Record,
+            "a subscription that has delivered nothing must not close the gate"
+        );
+        // Still nothing after a second successful re-subscription.
+        gate.feed_lost();
+        gate.feed_restored();
+        assert_eq!(verdict(&gate).await, MotionDecision::Record);
+    }
+
+    /// ...and the first real verdict is what hands control to the device.
+    #[tokio::test]
+    async fn the_first_notification_is_what_closes_the_gate() {
+        let gate = OnvifMotionGate::new(CameraId::new(), Duration::from_secs(5));
+        gate.feed_restored();
+        assert_eq!(verdict(&gate).await, MotionDecision::Record);
+        gate.motion(true);
+        gate.motion(false);
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        assert_eq!(
+            verdict(&gate).await,
+            MotionDecision::Skip,
+            "once the device has spoken, a quiet scene must gate closed"
+        );
     }
 
     #[tokio::test(start_paused = true)]

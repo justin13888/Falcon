@@ -349,6 +349,23 @@ feed returns: D11 covers a permanent condition decided once at startup (a
 codec this backend will never decode), while a subscription is transient by
 nature and a camera reboot must not disable gating for the process lifetime.
 
+The fail-open is lifted by the **first delivered notification**, not by the
+subscription establishing. An established subscription proves only that the
+device's Events *service* answered; it says nothing about whether its motion
+*rule* is enabled, and a camera in its factory state subscribes cleanly and
+then publishes nothing forever. Closing the gate on subscription alone
+therefore recorded nothing at all — silently, indefinitely, and on exactly
+the H.265-on-a-CPU-host camera this feature exists to improve.
+
+Silence after that first notification is left alone, deliberately. A still
+scene and a detector that was switched off are indistinguishable from here,
+so treating silence as a fault would force continuous recording on precisely
+the quiet scenes gating exists to skip. What a subscribed-but-silent camera
+gets instead is a `warn` after three minutes and a
+`falcon_onvif_silent_subscriptions_total` increment, naming the likely cause
+— the gate is already safely open, and the operator is the one who can tell
+a quiet driveway from a disabled rule.
+
 #### Audio-triggered force-open
 
 `LumaDeltaGate::force_open(cooldown)` (`motion.rs`) is the gate's one
