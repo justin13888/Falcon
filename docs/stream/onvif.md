@@ -283,6 +283,22 @@ keep secrets.
   reference parameters entirely (works for devices that encode identity in
   the subscription URL, which is most of them, and fails for the rest with
   no diagnostic).
+- **D9 — A device may redirect Falcon off its own host, but not onto the
+  host's own network.** The Capabilities XAddrs and a pull point's
+  `SubscriptionReference/Address` are URLs the *camera* chooses, and
+  WS-BaseNotification legitimately permits the subscription address to name a
+  different host, so pinning them to `onvif_url` would break conforming
+  devices. What is refused is the shape that only ever means trouble: a
+  non-`http(s)` scheme, or a literal loopback, link-local, or unspecified
+  address that the configured `onvif_url` does not itself already name.
+  Before S80 the client ran solely on operator action; it now loops
+  unattended for the process lifetime, which is what turns an unscreened
+  redirect into a durable POST primitive aimed at whatever Falcon can reach
+  and the camera cannot. Rejected: pinning to the configured host (breaks
+  spec-legal devices, and no real hardware has exercised this — A5);
+  resolving hostnames here (that is the resolver's job, and a literal is what
+  an attacker aiming at the host's own services has to use).
+
 - **D7 — The client has no configuration surface of its own; consumers own
   their parameter sources.** `camera-test` takes `--onvif*` CLI flags
   ([../server/runtime.md](../server/runtime.md)), with RTSP-host derivation

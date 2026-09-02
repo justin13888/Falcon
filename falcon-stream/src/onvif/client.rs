@@ -1,9 +1,11 @@
 //! The ONVIF client: one HTTP/SOAP request cycle shared by the Device,
 //! Media, and PTZ services (stream/onvif.md).
 
+use std::net::IpAddr;
 use std::time::Duration;
 
 use chrono::{SecondsFormat, Utc};
+use tracing::warn;
 use url::Url;
 
 use super::device::{self, Capabilities, DeviceInformation};
@@ -26,6 +28,73 @@ enum Service {
     Device,
     Media,
     Ptz,
+}
+
+/// Screen a URL the *device* supplied before Falcon sends anything to it.
+///
+/// ONVIF hands the device three chances to redirect Falcon — the Capabilities
+/// XAddrs and the `SubscriptionReference/Address` of a pull point — and
+/// WS-BaseNotification legitimately permits the last of these to name a
+/// different host, so this cannot be pinned to the configured endpoint
+/// without breaking conforming devices ([stream/onvif.md] D9).
+///
+/// What it does block is the shape that only ever means trouble. Before
+/// pull-point events the client ran solely on operator action; it now loops
+/// unattended for the process lifetime, which turns a hostile or spoofed
+/// camera into a durable POST primitive aimed at whatever Falcon can reach
+/// and the camera cannot — the loopback interface of the Falcon host, or a
+/// cloud instance's link-local metadata endpoint. Cameras are the least
+/// trustworthy devices on a surveillance network and the usual way onto one,
+/// so those targets are refused unless the configured device URL already
+/// names that same host, and everything else is allowed through.
+pub(crate) fn check_device_supplied_url(
+    url: &Url,
+    configured: &Url,
+    what: &str,
+) -> Result<(), OnvifError> {
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(OnvifError::Parse(format!(
+            "{what} {url} uses scheme {:?}; only http and https are accepted",
+            url.scheme()
+        )));
+    }
+    let Some(host) = url.host() else {
+        return Err(OnvifError::Parse(format!("{what} {url} has no host")));
+    };
+    // The camera's own host is already trusted: the operator pointed Falcon
+    // at it. An operator who configures a camera behind a loopback tunnel or
+    // a local proxy means it, and refusing that would break a deployment
+    // Falcon supports to guard against nothing. What is screened below is a
+    // device *escalating* off its own address onto a more sensitive one.
+    if Some(&host) == configured.host().as_ref() {
+        return Ok(());
+    }
+    // A domain we cannot resolve here is allowed through: resolution is the
+    // resolver's job, and refusing every hostname would reject conforming
+    // devices. Literal addresses are what an attacker aiming at the host's
+    // own services has to use, and those are screened.
+    let ip = match host {
+        url::Host::Ipv4(v4) => Some(IpAddr::V4(v4)),
+        url::Host::Ipv6(v6) => Some(IpAddr::V6(v6)),
+        url::Host::Domain(_) => None,
+    };
+    if let Some(ip) = ip {
+        let blocked = match ip {
+            IpAddr::V4(v4) => {
+                v4.is_loopback() || v4.is_link_local() || v4.is_unspecified() || v4.is_broadcast()
+            }
+            IpAddr::V6(v6) => {
+                v6.is_loopback() || v6.is_unspecified() || (v6.segments()[0] & 0xffc0) == 0xfe80
+            }
+        };
+        if blocked {
+            return Err(OnvifError::Parse(format!(
+                "{what} {url} points at {ip}, which is loopback, link-local, or unspecified; \
+                 a camera must not redirect Falcon at the host's own network"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// A typed ONVIF Profile S client for one device.
@@ -181,15 +250,30 @@ impl OnvifClient {
     /// (e.g. `ptz_xaddr: None` means the device has no PTZ service).
     pub async fn resolve_service_endpoints(&mut self) -> Result<Capabilities, OnvifError> {
         let caps = self.get_capabilities().await?;
-        if let Some(url) = &caps.media_xaddr {
-            self.media_url = url.clone();
-        }
-        if let Some(url) = &caps.ptz_xaddr {
-            self.ptz_url = url.clone();
-        }
-        if let Some(url) = &caps.events_xaddr {
-            self.events_url = url.clone();
-        }
+        let device_url = self.device_url.clone();
+        // Every XAddr here is a URL the *device* chose. Adopting one moves
+        // where Falcon sends authenticated SOAP, so each is screened before
+        // it is trusted; a device that names somewhere implausible keeps the
+        // configured endpoint rather than failing the camera outright.
+        let adopt = |target: &mut Url, candidate: Option<&Url>, what: &'static str| {
+            if let Some(url) = candidate {
+                match check_device_supplied_url(url, &device_url, what) {
+                    Ok(()) => *target = url.clone(),
+                    Err(err) => warn!(%url, what, error = %err, "ignoring device-supplied XAddr"),
+                }
+            }
+        };
+        adopt(
+            &mut self.media_url,
+            caps.media_xaddr.as_ref(),
+            "media XAddr",
+        );
+        adopt(&mut self.ptz_url, caps.ptz_xaddr.as_ref(), "ptz XAddr");
+        adopt(
+            &mut self.events_url,
+            caps.events_xaddr.as_ref(),
+            "events XAddr",
+        );
         Ok(caps)
     }
 
@@ -304,7 +388,13 @@ impl OnvifClient {
                 &body,
             )
             .await?;
-        events::parse_subscription(&doc, &raw)
+        let subscription = events::parse_subscription(&doc, &raw)?;
+        check_device_supplied_url(
+            &subscription.address,
+            &self.device_url,
+            "subscription address",
+        )?;
+        Ok(subscription)
     }
 
     /// ONVIF Events `PullMessages`: long-poll the subscription for up to
@@ -571,6 +661,47 @@ fn resolve_credentials(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
+
+    /// 4c: the Events loop runs unattended for the process lifetime, so a
+    /// camera that answers with somewhere else must not become a durable POST
+    /// primitive aimed at the Falcon host's own network.
+    #[test]
+    fn device_supplied_urls_may_not_escalate_off_the_camera() {
+        let configured = Url::parse("http://192.168.1.50/onvif/device_service").unwrap();
+        let ok = |u: &str| {
+            check_device_supplied_url(&Url::parse(u).unwrap(), &configured, "test").is_ok()
+        };
+
+        // The camera's own host, and an ordinary peer, are fine — a device
+        // may legitimately serve events from another host (WS-BaseNotification).
+        assert!(ok("http://192.168.1.50:8000/onvif/events"));
+        assert!(ok("http://192.168.1.77/events"));
+        assert!(ok("https://camera.example.net/events"));
+        // ...but not the Falcon host's own services, nor cloud metadata.
+        assert!(!ok("http://127.0.0.1:8080/admin"));
+        assert!(!ok("http://169.254.169.254/latest/meta-data/"));
+        assert!(!ok("http://[::1]:9000/"));
+        assert!(!ok("http://0.0.0.0/"));
+        // ...and not a scheme that is not SOAP over HTTP at all.
+        assert!(!ok("file:///etc/passwd"));
+        assert!(!ok("gopher://192.168.1.77/"));
+    }
+
+    /// An operator who points Falcon at a camera through a loopback tunnel
+    /// means it: the configured host is already trusted, so screening must
+    /// not break that deployment.
+    #[test]
+    fn the_configured_host_is_trusted_even_on_loopback() {
+        let configured = Url::parse("http://127.0.0.1:8080/onvif/device_service").unwrap();
+        assert!(
+            check_device_supplied_url(
+                &Url::parse("http://127.0.0.1:8080/onvif/events").unwrap(),
+                &configured,
+                "test"
+            )
+            .is_ok()
+        );
+    }
     use assert_matches::assert_matches;
     use wiremock::matchers::{body_string_contains, header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
