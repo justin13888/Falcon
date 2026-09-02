@@ -537,12 +537,13 @@ impl HlsAssembler {
                 .map(|p| p.duration)
                 .max()
                 .unwrap_or(Duration::ZERO);
-            let part_target = configured
-                .max(widest)
-                .min(Duration::from_secs(
-                    u64::from(self.target_duration_seconds).max(1),
-                ))
-                .as_secs_f64();
+            // Deliberately uncapped. Clamping this to TARGETDURATION traded
+            // one violation for another — a part wider than a segment then
+            // rendered above the ceiling its own playlist advertised — and
+            // the runaway it was meant to stop is already gone: the maximum
+            // is taken over the parts being rendered, so it falls back as
+            // soon as an anomaly leaves the buffer instead of latching.
+            let part_target = configured.max(widest).as_secs_f64();
             out.push_str(&format!(
                 "#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK={:.3}\n",
                 part_target * 3.0
@@ -2850,7 +2851,7 @@ mod tests {
         }
     }
 
-    /// `PART-TARGET` is capped at `TARGETDURATION` and follows the buffer.
+    /// `PART-TARGET` follows the buffer it is rendering, in both directions.
     ///
     /// It widens to cover what was published — a camera slower than its part
     /// target cannot cut a part shorter than one frame — but an earlier
@@ -2861,7 +2862,7 @@ mod tests {
     /// minutes behind live and putting every ordinary part below the spec's
     /// 85% floor.
     #[tokio::test]
-    async fn part_target_is_capped_and_follows_the_buffer() {
+    async fn part_target_follows_the_buffer_back_down() {
         let (camera_id, asm) = ll_assembler(12).await;
         let rid = RecordingId::from_uuid(uuid::Uuid::from_u128(1));
         ingest_seg(&asm, camera_id, rid, 0);
@@ -2883,8 +2884,8 @@ mod tests {
         });
         let inflated = target_of(&asm.media_playlist());
         assert!(
-            inflated <= 2.0,
-            "PART-TARGET must not exceed TARGETDURATION, got {inflated}"
+            inflated >= 300.0,
+            "PART-TARGET must cover the widest part on show, got {inflated}"
         );
 
         // Push the anomaly out of the retained window; the target must come
@@ -2904,6 +2905,54 @@ mod tests {
             (settled - 0.5).abs() < f64::EPSILON,
             "PART-TARGET must follow the buffer back down, got {settled}"
         );
+    }
+
+    /// A part wider than the playlist's own `TARGETDURATION` must still be
+    /// covered by `PART-TARGET`.
+    ///
+    /// Capping the advertised target at `TARGETDURATION` looked like prudence
+    /// and broke the invariant it was protecting: the playlist rendered
+    /// `PART-TARGET=1` above an `EXT-X-PART:DURATION=2.000`.
+    #[tokio::test]
+    async fn part_target_covers_a_part_wider_than_the_target_duration() {
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let cams = SqlxCameraRepo::new(pool.clone());
+        let camera_id = CameraId::new();
+        insert_camera(&cams, camera_id).await;
+        let recordings: Arc<dyn RecordingRepo> = Arc::new(SqlxRecordingRepo::new(pool.clone()));
+        let segments: Arc<dyn SegmentRepo> = Arc::new(SqlxSegmentRepo::new(pool.clone()));
+        let storage: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
+        let asm = Arc::new(
+            HlsAssembler::new(camera_id, storage, segments, recordings, 1, 12)
+                .with_part_target(Duration::from_millis(500)),
+        );
+        let rid = RecordingId::from_uuid(uuid::Uuid::from_u128(1));
+        ingest_seg(&asm, camera_id, rid, 0);
+        asm.publish_part(MediaPart {
+            recording_id: rid,
+            segment_sequence: 1,
+            index: 0,
+            duration: Duration::from_millis(2000),
+            independent: true,
+            bytes: Bytes::from_static(b"x"),
+        });
+        let pl = asm.media_playlist();
+        let target: f64 = pl
+            .lines()
+            .find_map(|l| l.strip_prefix("#EXT-X-PART-INF:PART-TARGET="))
+            .unwrap()
+            .parse()
+            .unwrap();
+        for d in pl
+            .lines()
+            .filter_map(|l| l.strip_prefix("#EXT-X-PART:DURATION="))
+            .map(|r| r.split(',').next().unwrap().parse::<f64>().unwrap())
+        {
+            assert!(
+                d <= target,
+                "DURATION={d} exceeds PART-TARGET={target}:\n{pl}"
+            );
+        }
     }
 
     /// A camera that never opted in must not buffer or serve parts: its

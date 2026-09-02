@@ -82,12 +82,14 @@ per-part estimate restarts at zero exactly when a cut is imminent.
 But the recorder cannot always reach the target: a camera slower than
 `part_duration` cannot cut a part shorter than one frame. So the assembler
 advertises `PART-TARGET = max(configured, widest part in the buffer it is
-rendering)`, capped at `TARGETDURATION`. It is taken over that same snapshot
-rather than a running high-water mark, so it follows the buffer back down;
+rendering)`, uncapped. It is taken over that same snapshot rather than a
+running high-water mark, so it follows the buffer back down;
 latching the widest part ever seen let one anomaly pin `PART-TARGET` — and
 `PART-HOLD-BACK`, three times it — for the assembler's whole life, telling
 players to start minutes behind live and putting every ordinary part under
-the spec's 85% floor. Conformance is kept by widening the promise, never by
+the spec's 85% floor. Clamping it to `TARGETDURATION` is *not* the answer and
+was tried: it renders a `PART-TARGET` below an `EXT-X-PART` on show, breaking
+the one invariant the mechanism exists for. Conformance is kept by widening the promise, never by
 clamping media out of a part: clamping held the ceiling but dropped the time
 between the clamped frame and the next, and parts then stopped tiling.
 
@@ -97,6 +99,13 @@ whose `EXTINF` spanned one could not be tiled by parts that excluded it, nor
 reconciled with `TARGETDURATION`. Closing there is what
 `EXT-X-DISCONTINUITY` is for. The segment ends one typical interval after its
 last frame, so the closing part is never zero-length.
+
+Closing the segment does mean a gated camera writes a segment per motion
+burst rather than per target interval. That is bounded, not a storm: both
+gates hold recording open for `motion_cooldown_seconds` (default 10 s) after
+motion stops, so holes are at least a cooldown apart and segments stay near
+their target. A camera whose bursts are shorter than its segment target will
+write proportionally more, smaller objects.
 
 A hole counts as a discontinuity only when it exceeds both a whole part and
 **three times the widest interval seen**, and that yardstick is never updated
