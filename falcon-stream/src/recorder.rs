@@ -611,6 +611,25 @@ struct SegmentBuffer<'a> {
     part_first_pts: Option<Duration>,
     /// The open part starts on a keyframe.
     part_independent: bool,
+    /// PTS of the last video frame accepted into the open segment.
+    ///
+    /// Two things need it, both of them about the part row Falcon publishes.
+    /// A part's media duration runs to where the *next* part begins, so the
+    /// cut has to be taken one frame early to keep that span inside
+    /// `PART-TARGET` ([stream/hls.md] `EXT-X-PART-INF`, RFC 8216bis
+    /// §4.4.4.9); predicting where the next frame lands needs the previous
+    /// interval. And a motion gate that skips frames leaves a hole in PTS
+    /// that is not media this part contains, so a part must be closed at the
+    /// last frame it actually holds rather than stretched across the gap.
+    last_pts: Option<Duration>,
+    /// Largest inter-frame interval seen in the open part.
+    ///
+    /// The predictor for "would one more frame overrun `PART-TARGET`" has to
+    /// be the *worst* interval, not the last one. Integer-millisecond PTS
+    /// makes a nominally constant rate alternate — 28 fps lands on 35, 36,
+    /// 36, 35 — and a predictor holding the last value picks 35 exactly when
+    /// the next gap is 36, then overshoots the target by a millisecond.
+    part_max_interval: Duration,
     /// A segment is accumulating. Distinct from `frames.is_empty()`, which
     /// is momentarily true mid-segment right after a part boundary.
     segment_open: bool,
@@ -653,6 +672,8 @@ impl<'a> SegmentBuffer<'a> {
             first_pts: None,
             part_first_pts: None,
             part_independent: false,
+            last_pts: None,
+            part_max_interval: Duration::ZERO,
             segment_open: false,
         }
     }
@@ -690,6 +711,8 @@ impl<'a> SegmentBuffer<'a> {
         self.first_pts = Some(frame.pts);
         self.part_first_pts = Some(frame.pts);
         self.part_independent = frame.is_keyframe;
+        self.last_pts = Some(frame.pts);
+        self.part_max_interval = Duration::ZERO;
         self.segment_open = true;
     }
 
@@ -712,9 +735,25 @@ impl<'a> SegmentBuffer<'a> {
             .first_pts
             .map(|first| frame.pts.saturating_sub(first))
             .unwrap_or_default();
+        let interval = self
+            .last_pts
+            .map(|last| frame.pts.saturating_sub(last))
+            .unwrap_or_default();
+        // A hole longer than a whole part is not media the open part
+        // contains — it is a motion gate that was closed, or a stream that
+        // stalled. The part ends at the last frame it actually holds; the
+        // gap belongs to neither side of it. Without this a camera idle for
+        // five minutes publishes `EXT-X-PART:DURATION=300.000` under a
+        // `PART-TARGET` of 0.5.
+        let gap = interval > self.cfg.part_duration;
+        let part_boundary = if gap {
+            self.last_pts.unwrap_or(frame.pts)
+        } else {
+            frame.pts
+        };
         let part_elapsed = self
             .part_first_pts
-            .map(|first| frame.pts.saturating_sub(first))
+            .map(|first| part_boundary.saturating_sub(first))
             .unwrap_or_default();
         // The part currently accumulating is the segment's first iff no
         // earlier part has been emitted, which is exactly "the segment's
@@ -745,8 +784,36 @@ impl<'a> SegmentBuffer<'a> {
         // Part boundary: the same cut-before-the-frame rule, one level down.
         // A part never re-seeds with the frame that triggered it; that frame
         // simply opens the next part.
-        if !self.frames.is_empty() && part_elapsed >= self.cfg.part_duration {
-            let audio_out = self.take_audio_before(frame.pts);
+        //
+        // Where this differs from the segment rule is that the emitted
+        // duration is a *promise*: `PART-TARGET` advertises a ceiling every
+        // `EXT-X-PART` row must honour (RFC 8216bis §4.4.4.9, "MUST be less
+        // than or equal to"). A part's span runs to where the next part
+        // starts, so cutting once the span has already reached the target
+        // always overshoots by whatever the frame interval is — invisible at
+        // 20/25/30 fps where 0.5 s divides evenly, a violation at 15 fps
+        // (0.533) or 12.5 fps (0.560). So the cut is taken one frame early:
+        // if landing another frame would carry the span past the target,
+        // this part ends here instead.
+        // Predict with the worst interval this part has seen, then keep a
+        // hard backstop: if the span has already passed the target the part
+        // closes at the last frame it holds, so the emitted duration cannot
+        // exceed what was advertised even when the rate changes underneath
+        // the estimate.
+        let predicted = part_elapsed + self.part_max_interval.max(interval);
+        let overrun = part_elapsed > self.cfg.part_duration;
+        if !self.frames.is_empty() && (gap || overrun || predicted > self.cfg.part_duration) {
+            let (part_boundary, part_elapsed) = if gap || overrun {
+                let boundary = self.last_pts.unwrap_or(frame.pts);
+                let elapsed = self
+                    .part_first_pts
+                    .map(|first| boundary.saturating_sub(first))
+                    .unwrap_or_default();
+                (boundary, elapsed)
+            } else {
+                (part_boundary, part_elapsed)
+            };
+            let audio_out = self.take_audio_before(part_boundary);
             let mut frames_out = std::mem::take(&mut self.frames);
             frames_out.extend(audio_out);
             let cut = PartCut {
@@ -758,10 +825,14 @@ impl<'a> SegmentBuffer<'a> {
             };
             self.part_first_pts = Some(frame.pts);
             self.part_independent = frame.is_keyframe;
+            self.last_pts = Some(frame.pts);
+            self.part_max_interval = Duration::ZERO;
             self.frames.push(frame);
             return Some(cut);
         }
 
+        self.last_pts = Some(frame.pts);
+        self.part_max_interval = self.part_max_interval.max(interval);
         self.frames.push(frame);
         None
     }
@@ -867,6 +938,98 @@ impl Recorder {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod tests {
+    use proptest::prelude::*;
+
+    /// RFC 8216bis §4.4.4.9: every `EXT-X-PART` DURATION must be **≤** the
+    /// advertised PART-TARGET.
+    ///
+    /// A property test rather than a fixture because the defect this pins
+    /// was invisible to fixtures: the cut emitted the first frame boundary
+    /// at or past the target, which lands exactly on it whenever the frame
+    /// interval divides `part_duration` — true at 20, 25 and 30 fps and the
+    /// 0.5 s default, and false at 15 fps (0.533) and 12.5 fps (0.560).
+    /// Hand-picked rates could not have found it; a generated one does.
+    #[test]
+    fn no_part_ever_exceeds_the_advertised_part_target() {
+        fn video(pts_ms: u64, is_keyframe: bool) -> MediaFrame {
+            MediaFrame {
+                payload: Bytes::from_static(b"x"),
+                kind: FrameKind::Video(VideoCodec::H264),
+                pts: Duration::from_millis(pts_ms),
+                dts: Duration::from_millis(pts_ms),
+                is_keyframe,
+                received_at: Utc::now(),
+            }
+        }
+        proptest!(|(
+            fps in 1u64..61,
+            part_ms in 100u64..2001,
+            frames in 2usize..400,
+        )| {
+            let camera_id = CameraId::new();
+            let cfg = RecorderConfig {
+                target_segment_duration: Duration::from_secs(3600),
+                max_segment_duration: Duration::from_secs(7200),
+                part_duration: Duration::from_millis(part_ms),
+                ..RecorderConfig::defaults_for_camera(camera_id)
+            };
+            let mut buffer = SegmentBuffer::new(&cfg);
+            let interval_us = 1_000_000 / fps;
+            for i in 0..frames {
+                let pts_ms = (i as u64 * interval_us) / 1000;
+                if let Some(cut) = buffer.push(video(pts_ms, i == 0)) {
+                    prop_assert!(
+                        cut.duration <= cfg.part_duration,
+                        "part duration {:?} exceeds PART-TARGET {:?} at {fps} fps",
+                        cut.duration,
+                        cfg.part_duration,
+                    );
+                }
+            }
+        });
+    }
+
+    /// A motion gate that closes leaves a hole in PTS. That hole is not
+    /// media any part contains, so it must not be billed to one — before
+    /// this was fixed a camera idle for five minutes published
+    /// `EXT-X-PART:DURATION=300.000` under a PART-TARGET of 0.5.
+    #[test]
+    fn a_gating_gap_is_not_billed_to_the_part_that_spans_it() {
+        fn video(pts_ms: u64, is_keyframe: bool) -> MediaFrame {
+            MediaFrame {
+                payload: Bytes::from_static(b"x"),
+                kind: FrameKind::Video(VideoCodec::H264),
+                pts: Duration::from_millis(pts_ms),
+                dts: Duration::from_millis(pts_ms),
+                is_keyframe,
+                received_at: Utc::now(),
+            }
+        }
+        let camera_id = CameraId::new();
+        let cfg = RecorderConfig {
+            target_segment_duration: Duration::from_secs(3600),
+            max_segment_duration: Duration::from_secs(7200),
+            part_duration: Duration::from_millis(500),
+            ..RecorderConfig::defaults_for_camera(camera_id)
+        };
+        let mut buffer = SegmentBuffer::new(&cfg);
+        // Two frames, then the gate shuts for five minutes, then it reopens.
+        buffer.push(video(0, true));
+        buffer.push(video(100, false));
+        let cut = buffer
+            .push(video(300_100, false))
+            .expect("the gap must close the open part");
+        assert!(
+            cut.duration <= cfg.part_duration,
+            "a 5-minute gating gap was billed to the part: {:?}",
+            cut.duration
+        );
+        assert_eq!(
+            cut.duration,
+            Duration::from_millis(100),
+            "the part should span only the frames it actually holds"
+        );
+    }
     use std::time::Duration;
 
     use falcon_core::{BroadcastEventBus, RecordingCursors};
