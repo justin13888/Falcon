@@ -37,8 +37,14 @@ resolve is a 404. Unknown camera → 404; storage/DB failure → 500.
 
 ### Partial segments (LL-HLS)
 
-The recorder cuts each segment into parts of about `part_duration`
-([recording.md](recording.md) "Media segment") and publishes each one to
+Low-latency serving is per camera and off unless `cameras.*.llhls = true`
+(D1). Everything in this section describes a camera that opted in; one that
+did not serves the plain version-6 playlist unchanged, advertises no parts,
+and refuses blocking-reload directives with a 400.
+
+On an opted-in camera the recorder cuts each segment into parts of about
+`part_duration` ([recording.md](recording.md) "Media segment") and publishes
+each one to
 this camera's assembler as it is muxed, through the `LivePartSink` trait.
 Parts are held in a bounded in-memory buffer — the newest
 `PART_RETAIN_SEGMENTS` = 3 segments' worth, which is what a player rewinding
@@ -59,6 +65,18 @@ then, interleaved with the window's segments:
 ```
 #EXT-X-PART:DURATION=<d>,URI="parts/<sequence>.<index>.m4s?rec=<recording_id>"[,INDEPENDENT=YES]
 ```
+
+Every `EXT-X-PART:DURATION` is **≤ `PART-TARGET`**, which RFC 8216bis
+§4.4.4.9 requires. The cut is therefore taken one frame *early* — a part's
+span runs to where the next part begins, so ending it once the span has
+already reached the target would overshoot by one frame interval. That is
+invisible wherever the interval divides `part_duration` (20, 25 and 30 fps
+against the 0.5 s default) and a violation where it does not (15 fps → 0.533,
+12.5 fps → 0.560), so the property is asserted across generated frame rates
+rather than pinned by a fixture. A motion gate that closes leaves a hole in
+PTS which belongs to no part: the open part is closed at the last frame it
+actually holds, so an idle camera cannot publish a part claiming to span its
+idle period.
 
 `INDEPENDENT=YES` is emitted only for a part that begins with a keyframe.
 Because segments are cut on keyframe boundaries, that is exactly part 0 of a
@@ -88,13 +106,19 @@ which is the number a player at the live edge asks for next.
 - A request for a position **already past** returns immediately. That is
   what lets a client that fell behind catch up instead of parking.
 - `_HLS_part` without `_HLS_msn` is a part index with no segment to index
-  into: treated as an ordinary non-blocking reload rather than rejected,
-  following the spec's own advice to serve the current playlist when a
-  directive cannot be honoured.
+  into, and RFC 8216bis §6.2.5.2 requires **400 Bad Request** for it.
+- `_HLS_msn` beyond the last segment plus two is refused with **400** by the
+  same section. The bound is load-bearing rather than pedantic: `/streams/*`
+  is unauthenticated by design ([../operations/reverse-proxy.md]), so
+  without it any client parks a connection for the whole cap by naming a
+  sequence number that will not exist for years.
 - A wait is capped at `BLOCKING_RELOAD_TIMEOUT` = 6 s, comfortably under
   three target durations and under any sane proxy read timeout. On expiry
-  the current playlist is served: a stale playlist beats a hung request, and
-  the player simply reloads.
+  the answer is **503 Service Unavailable**, not a stale 200: a player handed
+  a playlist without the part it asked for cannot tell "not yet" from
+  "never", and 503 is the retry signal it is built for.
+- A camera with `llhls` off never advertises `CAN-BLOCK-RELOAD`, so a
+  directive aimed at one is answered 400 rather than held.
 
 Blocking reload is a **long-poll**, which makes it the one route in Falcon
 with a hard requirement of the reverse proxy in front of it: response
@@ -441,24 +465,38 @@ Catalogued in [../core/observability.md](../core/observability.md).
 
 ## Decisions
 
-- **D1 — LL-HLS is the live path, for every camera.** *(Superseded by S79.
+- **D1 — LL-HLS is the live path, per camera, opt-in.** *(Superseded by S79.
   The original entry shipped plain HLS first and staged the low-latency
   extension behind a partial-emitting muxer and long-poll playlist
   semantics; both now exist, so the staging is spent rather than reversed.)*
 
-  The live playlist advertises `EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES`
-  with `PART-HOLD-BACK`, `EXT-X-PART-INF:PART-TARGET`, per-part
-  `EXT-X-PART` rows, and an `EXT-X-PRELOAD-HINT` for the part being muxed
-  now. There is **no opt-in switch**: minimum-latency live view is what a
-  surveillance operator opens the page for, and a latency path only some
-  cameras take is a latency path nobody can rely on.
+  With `cameras.*.llhls = true` the live playlist advertises
+  `EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES` with `PART-HOLD-BACK`,
+  `EXT-X-PART-INF:PART-TARGET`, per-part `EXT-X-PART` rows, and an
+  `EXT-X-PRELOAD-HINT` for the part being muxed now.
 
-  The cost that would have justified an opt-in is disk, and there is none:
-  parts are held in memory and never written to storage, so a camera writes
-  exactly one object per segment with LL-HLS on, precisely as it did with it
-  off ([../operations/host-setup.md](../operations/host-setup.md) "Write
-  budget"). What it does cost is RAM — bounded by three segments' parts per
-  camera — and the muxing of more, smaller fragments. Both are cheap for a
+  **Off by default.** Disk is not what justifies the switch — there is no
+  disk cost: parts are held in memory and never written to storage, so a
+  camera writes exactly one object per segment either way
+  ([../operations/host-setup.md](../operations/host-setup.md) "Write
+  budget"). What justifies it is that turning it on changes the *on-disk
+  shape* of every segment the camera writes, from one `moof`+`mdat` to a run
+  of parts, and Falcon has no browser harness: the playlists are checked
+  against the RFC's text and the container against a demuxer, never against
+  a real player ([../feature-inventory.md](../feature-inventory.md)). An
+  unvalidated format change applied by default lands on footage that is
+  already written and cannot be re-recorded, whereas flipping the default
+  once a player has confirmed the format costs one line. The reversible
+  direction wins.
+
+  With it off the recorder still cuts parts — that is how it muxes — but one
+  per segment, the degenerate case that is byte-identical to the pre-LL-HLS
+  output. Nothing publishes them, and the playlist is byte-identical too;
+  `live_playlist_bytes_are_pinned_across_a_recording_switch` pins exactly
+  that.
+
+  What it costs when on is RAM — bounded by three segments' parts per camera
+  — and the muxing of more, smaller fragments. Both are cheap for a
   passthrough remux.
 
   Backwards compatibility is not a courtesy here, it is the fallback: every

@@ -871,6 +871,23 @@ pub struct CameraConfig {
     /// the nearest keyframe boundary.
     #[validate(range(min = 1.0, max = 60.0))]
     pub segment_duration_seconds: f32,
+    /// Serve this camera's live stream as Low-Latency HLS
+    /// ([stream/hls] D1).
+    ///
+    /// Off by default, and deliberately so. Turning it on changes the shape
+    /// of every segment this camera writes — one `moof`+`mdat` becomes a run
+    /// of parts — and adds `EXT-X-PART` rows plus blocking playlist reload
+    /// to its live playlist. Falcon has no browser harness, so the playlists
+    /// are verified against the RFC's text and the muxer against a demuxer,
+    /// never against a real player ([feature-inventory] LL-HLS). Shipping
+    /// that on by default would apply an unvalidated format change to
+    /// footage that is already written and cannot be re-recorded; flipping
+    /// the default later, once a player has confirmed it, costs one line.
+    ///
+    /// With this off the recorder emits exactly one part per segment, which
+    /// is byte-identical to the pre-LL-HLS output.
+    #[serde(default)]
+    pub llhls: bool,
     /// Target length of one LL-HLS partial segment, in seconds
     /// ([stream/hls] `EXT-X-PART`). The live-edge latency floor: a player
     /// can start playing a part as soon as it is muxed rather than waiting
@@ -1226,6 +1243,90 @@ mod tests {
             ..DatabaseConfig::default()
         };
         assert!(cfg.validate().is_err());
+    }
+
+    /// LL-HLS is opt-in: a camera nobody configured must serve plain HLS,
+    /// because turning it on changes the on-disk shape of every segment that
+    /// camera writes ([stream/hls.md] D1).
+    #[test]
+    fn llhls_is_off_unless_a_camera_asks_for_it() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [auth]
+                    enabled = false
+                    [cameras.front]
+                    id = "11111111-1111-1111-1111-111111111111"
+                    name = "front"
+                    url = "rtsp://example/stream"
+                    retention_days = 7
+                    motion_gating = false
+                    segment_duration_seconds = 2.0
+                    detection_enabled = false
+                    face_enabled = false
+                "#,
+            )?;
+            let cfg = FalconConfig::load(Some(Path::new("config.toml")))
+                .map_err(|e| figment::Error::from(e.to_string()))?;
+            let camera = &cfg.cameras["front"];
+            assert!(!camera.llhls, "llhls must default off");
+            assert!(
+                (camera.part_duration_seconds - 0.5).abs() < f32::EPSILON,
+                "the part target keeps its pinned default"
+            );
+            Ok(())
+        });
+    }
+
+    /// The struct every cross-field test starts from.
+    fn sample_camera() -> CameraConfig {
+        CameraConfig {
+            id: CameraId::new(),
+            name: "x".into(),
+            url: Url::parse("rtsp://example/stream").unwrap(),
+            username: None,
+            password_env: None,
+            onvif_url: None,
+            onvif_events: false,
+            transport: RtspTransport::Tcp,
+            segment_duration_seconds: 2.0,
+            llhls: false,
+            part_duration_seconds: 0.5,
+            retention_days: 1,
+            motion_gating: false,
+            motion_sensitivity: 0.02,
+            motion_luma_threshold: 12,
+            motion_cooldown_seconds: 10.0,
+            zones: Vec::new(),
+            detection_enabled: false,
+            face_enabled: false,
+        }
+    }
+
+    /// The two cross-field rules S78-S80 introduced must fail at load rather
+    /// than produce a playlist that promises what the recorder cannot cut, or
+    /// a subscription with nowhere to connect.
+    #[test]
+    fn camera_cross_field_rules_are_enforced() {
+        let base = sample_camera();
+
+        let mut too_long = base.clone();
+        too_long.part_duration_seconds = 3.0;
+        assert!(
+            validate_camera_config(&too_long).is_err(),
+            "a part longer than its segment must be refused"
+        );
+
+        let mut events_without_url = base.clone();
+        events_without_url.onvif_events = true;
+        events_without_url.onvif_url = None;
+        assert!(
+            validate_camera_config(&events_without_url).is_err(),
+            "onvif_events without onvif_url must be refused"
+        );
+
+        assert!(validate_camera_config(&base).is_ok());
     }
 
     /// S68: the `[audio]` defaults are the pinned ones (configuration.md) —
@@ -1719,6 +1820,7 @@ mod tests {
                 onvif_events: false,
                 transport: RtspTransport::Tcp,
                 segment_duration_seconds: 2.0,
+                llhls: false,
                 part_duration_seconds: 0.5,
                 retention_days: 1,
                 motion_gating: false,
@@ -1794,6 +1896,7 @@ mod tests {
             onvif_events: false,
             transport: RtspTransport::Tcp,
             segment_duration_seconds: 2.0,
+            llhls: false,
             part_duration_seconds: 0.5,
             retention_days: 1,
             motion_gating: false,

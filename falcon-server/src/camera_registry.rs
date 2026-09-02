@@ -90,6 +90,7 @@ pub(crate) fn camera_config_from_row(row: &falcon_db::Camera) -> Result<CameraCo
             _ => RtspTransport::Tcp,
         },
         segment_duration_seconds: RUNTIME_CAMERA_SEGMENT_DURATION_SECONDS,
+        llhls: false,
         part_duration_seconds: RUNTIME_CAMERA_PART_DURATION_SECONDS,
         retention_days: 0,
         motion_gating: false,
@@ -207,22 +208,25 @@ impl CameraRegistry {
             return Err(WiringError::CameraAlreadyRunning(cfg.id));
         }
 
-        let assembler = Arc::new(
-            HlsAssembler::new(
-                cfg.id,
-                self.deps.storage.clone(),
-                self.deps.repos.segments.clone(),
-                self.deps.repos.recordings.clone(),
-                cfg.segment_duration_seconds.ceil() as u32,
-                HLS_WINDOW_SEGMENTS,
-            )
-            // PART-TARGET must match what the recorder actually cuts: the
-            // playlist's part cadence is a promise about the media
-            // ([stream/hls] `EXT-X-PART-INF`).
-            .with_part_target(std::time::Duration::from_secs_f32(
-                cfg.part_duration_seconds,
-            )),
+        let mut built = HlsAssembler::new(
+            cfg.id,
+            self.deps.storage.clone(),
+            self.deps.repos.segments.clone(),
+            self.deps.repos.recordings.clone(),
+            cfg.segment_duration_seconds.ceil() as u32,
+            HLS_WINDOW_SEGMENTS,
         );
+        // PART-TARGET must match what the recorder actually cuts: the
+        // playlist's part cadence is a promise about the media
+        // ([stream/hls] `EXT-X-PART-INF`). Opt-in per camera, so a plain-HLS
+        // camera advertises nothing it does not serve (configuration.md
+        // `cameras.*.llhls`).
+        if cfg.llhls {
+            built = built.with_part_target(std::time::Duration::from_secs_f32(
+                cfg.part_duration_seconds,
+            ));
+        }
+        let assembler = Arc::new(built);
         if let Err(e) = assembler.bootstrap().await {
             warn!(camera_id = %cfg.id, error = %e, "hls assembler bootstrap failed");
         }
@@ -283,7 +287,15 @@ impl CameraRegistry {
                     target_segment_duration: std::time::Duration::from_secs_f32(
                         cfg.segment_duration_seconds,
                     ),
-                    part_duration: std::time::Duration::from_secs_f32(cfg.part_duration_seconds),
+                    // With LL-HLS off the recorder still cuts parts — that
+                    // is how it muxes — but one per segment, which is the
+                    // degenerate case that is byte-identical to the
+                    // pre-LL-HLS output. Nothing publishes them.
+                    part_duration: if cfg.llhls {
+                        std::time::Duration::from_secs_f32(cfg.part_duration_seconds)
+                    } else {
+                        std::time::Duration::from_secs_f32(cfg.segment_duration_seconds)
+                    },
                     ..RecorderConfig::defaults_for_camera(cfg.id)
                 },
                 self.deps.storage.clone(),
