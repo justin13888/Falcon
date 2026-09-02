@@ -703,15 +703,6 @@ impl HlsAssembler {
     }
 }
 
-/// Shared playlist-body renderer for the live and VOD playlists
-/// (stream/hls.md: discontinuity and per-recording `#EXT-X-MAP` placement is
-/// identical between the two). Walks entries already in
-/// `(recording_id, sequence)` order, emitting an `#EXT-X-MAP` before the
-/// first segment of each recording group, `#EXT-X-DISCONTINUITY` between
-/// groups, and `#EXTINF` + `segments/<sequence>.m4s?rec=<recording_id>`
-/// per entry (D8). Only the MAP URI differs between callers — the live
-/// playlist keeps the plain `init.m4s` shorthand for the current recording;
-/// VOD always names the recording explicitly.
 /// One `EXT-X-PART` row. `INDEPENDENT=YES` is emitted only for a part that
 /// begins with a keyframe — claiming it otherwise tells a player it can
 /// start decoding where it cannot.
@@ -1046,7 +1037,6 @@ struct SegmentQuery {
     rec: Option<String>,
 }
 
-#[instrument(skip(registry))]
 /// `GET /streams/{camera_id}/parts/{sequence}.{index}.m4s?rec=<recording_id>`
 ///
 /// Serves one LL-HLS part from the in-memory live buffer. A part that has
@@ -1091,6 +1081,7 @@ async fn part_handler(
         .into_response())
 }
 
+#[instrument(skip(registry))]
 async fn segment_handler(
     State(registry): State<HlsRegistry>,
     Path((camera_id, filename)): Path<(CameraId, String)>,

@@ -1206,9 +1206,6 @@ mod tests {
         });
     }
 
-    /// S68: the `[audio]` defaults are the pinned ones (configuration.md) —
-    /// off by default (cv/audio.md D7), 30s debounce/cooldown, and the three
-    /// non-speech trigger classes.
     /// The WAL checkpoint policy is a pinned durability contract
     /// ([db/repositories] D9), not an incidental default: `1000` reproduces
     /// SQLite's implicit auto-checkpoint, `journal_size_limit_bytes` caps a
@@ -1231,6 +1228,9 @@ mod tests {
         assert!(cfg.validate().is_err());
     }
 
+    /// S68: the `[audio]` defaults are the pinned ones (configuration.md) —
+    /// off by default (cv/audio.md D7), 30s debounce/cooldown, and the three
+    /// non-speech trigger classes.
     #[test]
     fn audio_defaults_are_pinned() {
         let audio = AudioConfig::default();
