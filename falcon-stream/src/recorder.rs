@@ -622,14 +622,22 @@ struct SegmentBuffer<'a> {
     /// that is not media this part contains, so a part must be closed at the
     /// last frame it actually holds rather than stretched across the gap.
     last_pts: Option<Duration>,
-    /// Largest inter-frame interval seen in the open part.
+    /// Largest inter-frame interval seen so far in this recording.
     ///
-    /// The predictor for "would one more frame overrun `PART-TARGET`" has to
-    /// be the *worst* interval, not the last one. Integer-millisecond PTS
-    /// makes a nominally constant rate alternate — 28 fps lands on 35, 36,
-    /// 36, 35 — and a predictor holding the last value picks 35 exactly when
-    /// the next gap is 36, then overshoots the target by a millisecond.
-    part_max_interval: Duration,
+    /// Two jobs, and both need it to span the whole recording rather than
+    /// reset per part. It is the predictor for "would one more frame carry
+    /// this part past `PART-TARGET`", which has to use the *worst* interval:
+    /// integer-millisecond PTS makes a nominally constant rate alternate —
+    /// 28 fps lands on 35, 36, 36, 35 — so a predictor holding the last
+    /// value picks 35 exactly when the next gap is 36. A per-part estimate
+    /// restarts at zero every few frames and is wrong precisely when a cut
+    /// is imminent.
+    ///
+    /// It is also the yardstick for what counts as a *discontinuity*. A
+    /// slow camera is not a gap: at 1 fps every interval exceeds a 0.5 s
+    /// part target, and treating those as holes emitted one zero-duration
+    /// part per frame.
+    max_interval: Duration,
     /// A segment is accumulating. Distinct from `frames.is_empty()`, which
     /// is momentarily true mid-segment right after a part boundary.
     segment_open: bool,
@@ -673,7 +681,7 @@ impl<'a> SegmentBuffer<'a> {
             part_first_pts: None,
             part_independent: false,
             last_pts: None,
-            part_max_interval: Duration::ZERO,
+            max_interval: Duration::ZERO,
             segment_open: false,
         }
     }
@@ -712,7 +720,6 @@ impl<'a> SegmentBuffer<'a> {
         self.part_first_pts = Some(frame.pts);
         self.part_independent = frame.is_keyframe;
         self.last_pts = Some(frame.pts);
-        self.part_max_interval = Duration::ZERO;
         self.segment_open = true;
     }
 
@@ -739,13 +746,20 @@ impl<'a> SegmentBuffer<'a> {
             .last_pts
             .map(|last| frame.pts.saturating_sub(last))
             .unwrap_or_default();
-        // A hole longer than a whole part is not media the open part
-        // contains — it is a motion gate that was closed, or a stream that
-        // stalled. The part ends at the last frame it actually holds; the
-        // gap belongs to neither side of it. Without this a camera idle for
-        // five minutes publishes `EXT-X-PART:DURATION=300.000` under a
-        // `PART-TARGET` of 0.5.
-        let gap = interval > self.cfg.part_duration;
+        // A discontinuity — a motion gate that was closed, or a stream that
+        // stalled — is media that does not exist, so it belongs to no part:
+        // the open part ends at the last frame it actually holds. Without
+        // this a camera idle for five minutes publishes
+        // `EXT-X-PART:DURATION=300.000`.
+        //
+        // Measured against how fast this camera actually runs, never against
+        // the part target: at 1 fps every interval exceeds a 0.5 s target,
+        // and calling those holes emitted one zero-duration part per frame.
+        // A hole is three times the worst interval seen *and* longer than a
+        // part. Until an interval has been seen at all there is no yardstick
+        // and nothing is a gap.
+        let gap = self.max_interval > Duration::ZERO
+            && interval > self.cfg.part_duration.max(self.max_interval * 3);
         let part_boundary = if gap {
             self.last_pts.unwrap_or(frame.pts)
         } else {
@@ -795,24 +809,17 @@ impl<'a> SegmentBuffer<'a> {
         // (0.533) or 12.5 fps (0.560). So the cut is taken one frame early:
         // if landing another frame would carry the span past the target,
         // this part ends here instead.
-        // Predict with the worst interval this part has seen, then keep a
-        // hard backstop: if the span has already passed the target the part
-        // closes at the last frame it holds, so the emitted duration cannot
-        // exceed what was advertised even when the rate changes underneath
-        // the estimate.
-        let predicted = part_elapsed + self.part_max_interval.max(interval);
-        let overrun = part_elapsed > self.cfg.part_duration;
-        if !self.frames.is_empty() && (gap || overrun || predicted > self.cfg.part_duration) {
-            let (part_boundary, part_elapsed) = if gap || overrun {
-                let boundary = self.last_pts.unwrap_or(frame.pts);
-                let elapsed = self
-                    .part_first_pts
-                    .map(|first| boundary.saturating_sub(first))
-                    .unwrap_or_default();
-                (boundary, elapsed)
-            } else {
-                (part_boundary, part_elapsed)
-            };
+        // Outside a discontinuity the cut always lands on `frame.pts`, so
+        // consecutive parts abut and their durations sum to the segment's.
+        // Clamping a contiguous part back to its last frame would keep the
+        // ceiling but silently drop the media time between them, and an
+        // LL-HLS player derives the live edge from parts tiling the segment.
+        // Conformance is not this function's to guarantee alone: the
+        // assembler advertises a `PART-TARGET` that covers what was actually
+        // published ([stream/hls.md] `EXT-X-PART-INF`), so an interval that
+        // outruns the estimate widens the promise instead of breaking it.
+        let predicted = part_elapsed + self.max_interval.max(interval);
+        if !self.frames.is_empty() && (gap || predicted > self.cfg.part_duration) {
             let audio_out = self.take_audio_before(part_boundary);
             let mut frames_out = std::mem::take(&mut self.frames);
             frames_out.extend(audio_out);
@@ -826,13 +833,13 @@ impl<'a> SegmentBuffer<'a> {
             self.part_first_pts = Some(frame.pts);
             self.part_independent = frame.is_keyframe;
             self.last_pts = Some(frame.pts);
-            self.part_max_interval = Duration::ZERO;
+            self.max_interval = self.max_interval.max(interval);
             self.frames.push(frame);
             return Some(cut);
         }
 
         self.last_pts = Some(frame.pts);
-        self.part_max_interval = self.part_max_interval.max(interval);
+        self.max_interval = self.max_interval.max(interval);
         self.frames.push(frame);
         None
     }
@@ -940,17 +947,22 @@ impl Recorder {
 mod tests {
     use proptest::prelude::*;
 
-    /// RFC 8216bis §4.4.4.9: every `EXT-X-PART` DURATION must be **≤** the
-    /// advertised PART-TARGET.
+    /// The parts of a segment must **tile** it: consecutive parts abut, and
+    /// their durations sum to the segment's own.
     ///
-    /// A property test rather than a fixture because the defect this pins
-    /// was invisible to fixtures: the cut emitted the first frame boundary
-    /// at or past the target, which lands exactly on it whenever the frame
-    /// interval divides `part_duration` — true at 20, 25 and 30 fps and the
-    /// 0.5 s default, and false at 15 fps (0.533) and 12.5 fps (0.560).
-    /// Hand-picked rates could not have found it; a generated one does.
+    /// A property test rather than a fixture because the failures here are
+    /// rate-dependent and invisible to hand-picked numbers. An earlier cut
+    /// rule clamped an over-long part back to its last frame, which held a
+    /// ceiling but silently dropped the media time between that frame and
+    /// the next — on a 30 fps stream with an occasional dropped frame it lost
+    /// 18% of the segment. An LL-HLS player derives the live edge from parts
+    /// tiling their segment, so that drift is the defect, not a rounding
+    /// detail. `target_segment_duration` is deliberately short so the
+    /// property actually exercises segment closes; a long one made an earlier
+    /// version of this test step over the segment-close path entirely, which
+    /// is exactly where a conformance bug was hiding.
     #[test]
-    fn no_part_ever_exceeds_the_advertised_part_target() {
+    fn a_segments_parts_tile_it_exactly() {
         fn video(pts_ms: u64, is_keyframe: bool) -> MediaFrame {
             MediaFrame {
                 payload: Bytes::from_static(b"x"),
@@ -964,26 +976,39 @@ mod tests {
         proptest!(|(
             fps in 1u64..61,
             part_ms in 100u64..2001,
-            frames in 2usize..400,
+            frames in 4usize..300,
+            keyframe_every in 2usize..40,
         )| {
             let camera_id = CameraId::new();
             let cfg = RecorderConfig {
-                target_segment_duration: Duration::from_secs(3600),
-                max_segment_duration: Duration::from_secs(7200),
+                target_segment_duration: Duration::from_secs(2),
+                max_segment_duration: Duration::from_secs(4),
                 part_duration: Duration::from_millis(part_ms),
                 ..RecorderConfig::defaults_for_camera(camera_id)
             };
             let mut buffer = SegmentBuffer::new(&cfg);
             let interval_us = 1_000_000 / fps;
+            let mut open = Duration::ZERO;
             for i in 0..frames {
                 let pts_ms = (i as u64 * interval_us) / 1000;
-                if let Some(cut) = buffer.push(video(pts_ms, i == 0)) {
-                    prop_assert!(
-                        cut.duration <= cfg.part_duration,
-                        "part duration {:?} exceeds PART-TARGET {:?} at {fps} fps",
-                        cut.duration,
-                        cfg.part_duration,
+                let Some(cut) = buffer.push(video(pts_ms, i % keyframe_every == 0)) else {
+                    continue;
+                };
+                // A contiguous stream never produces an empty part: one
+                // frame is the floor, and a zero-length EXT-X-PART row is
+                // meaningless to a player.
+                prop_assert!(
+                    cut.duration > Duration::ZERO,
+                    "zero-duration part at {fps} fps with a {part_ms}ms target",
+                );
+                open += cut.duration;
+                if let Some(segment) = cut.closes {
+                    prop_assert_eq!(
+                        open, segment,
+                        "parts summing {:?} do not tile their {:?} segment at {} fps",
+                        open, segment, fps,
                     );
+                    open = Duration::ZERO;
                 }
             }
         });

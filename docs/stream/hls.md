@@ -66,17 +66,34 @@ then, interleaved with the window's segments:
 #EXT-X-PART:DURATION=<d>,URI="parts/<sequence>.<index>.m4s?rec=<recording_id>"[,INDEPENDENT=YES]
 ```
 
-Every `EXT-X-PART:DURATION` is **≤ `PART-TARGET`**, which RFC 8216bis
-§4.4.4.9 requires. The cut is therefore taken one frame *early* — a part's
-span runs to where the next part begins, so ending it once the span has
-already reached the target would overshoot by one frame interval. That is
-invisible wherever the interval divides `part_duration` (20, 25 and 30 fps
-against the 0.5 s default) and a violation where it does not (15 fps → 0.533,
-12.5 fps → 0.560), so the property is asserted across generated frame rates
-rather than pinned by a fixture. A motion gate that closes leaves a hole in
-PTS which belongs to no part: the open part is closed at the last frame it
-actually holds, so an idle camera cannot publish a part claiming to span its
-idle period.
+Every `EXT-X-PART:DURATION` is **≤ the `PART-TARGET` the same playlist
+advertises**, which RFC 8216bis §4.4.4.9 requires, and consecutive parts
+**tile** their segment — their durations sum to its `EXTINF`, which is how an
+LL-HLS player locates the live edge.
+
+Two mechanisms, because one cannot do it alone. The recorder cuts one frame
+*early*: a part's span runs to where the next part begins, so ending it once
+the span has already reached the target overshoots by a frame interval —
+invisible where the interval divides `part_duration` (20, 25, 30 fps against
+the 0.5 s default), a violation where it does not (15 fps → 0.533). The
+prediction uses the widest interval seen so far in the recording, since a
+per-part estimate restarts at zero exactly when a cut is imminent.
+
+But the recorder cannot always reach the target: a camera slower than
+`part_duration` cannot cut a part shorter than one frame, and a rate that
+drops can outrun any estimate. So the assembler advertises
+`PART-TARGET = max(configured, widest part actually published)`. Conformance
+is kept by widening the promise, never by clamping media out of a part —
+clamping held the ceiling but silently dropped the time between the clamped
+frame and the next, and parts then stopped tiling their segment.
+
+A **discontinuity** is the one case where time is legitimately dropped, since
+there is no media in it: the open part ends at the last frame it holds, so an
+idle motion-gated camera cannot publish a part claiming to span its idle
+period. A hole counts as a discontinuity only when it exceeds both a whole
+part and three times the widest interval seen — measured against how fast the
+camera actually runs, never against the part target alone, or a 1 fps camera
+against a 0.5 s target would emit one zero-duration part per frame.
 
 `INDEPENDENT=YES` is emitted only for a part that begins with a keyframe.
 Because segments are cut on keyframe boundaries, that is exactly part 0 of a
@@ -107,11 +124,14 @@ which is the number a player at the live edge asks for next.
   what lets a client that fell behind catch up instead of parking.
 - `_HLS_part` without `_HLS_msn` is a part index with no segment to index
   into, and RFC 8216bis §6.2.5.2 requires **400 Bad Request** for it.
-- `_HLS_msn` beyond the last segment plus two is refused with **400** by the
-  same section. The bound is load-bearing rather than pedantic: `/streams/*`
-  is unauthenticated by design ([../operations/reverse-proxy.md]), so
-  without it any client parks a connection for the whole cap by naming a
-  sequence number that will not exist for years.
+- `_HLS_msn` beyond the last segment plus two, **and `_HLS_part` beyond the
+  parts a segment can hold**, are each refused with **400**. Both bounds are
+  load-bearing rather than pedantic: `/streams/*` is unauthenticated by
+  design ([../operations/reverse-proxy.md]), so any directive left unbounded
+  lets a client park a connection for the whole cap by naming a position that
+  will never arrive. Bounding only the sequence number leaves the same attack
+  one query parameter away, since an in-window `_HLS_msn` with an absurd
+  `_HLS_part` is just as unreachable.
 - A wait is capped at `BLOCKING_RELOAD_TIMEOUT` = 6 s, comfortably under
   three target durations and under any sane proxy read timeout. On expiry
   the answer is **503 Service Unavailable**, not a stale 200: a player handed
@@ -489,11 +509,13 @@ Catalogued in [../core/observability.md](../core/observability.md).
   once a player has confirmed the format costs one line. The reversible
   direction wins.
 
-  With it off the recorder still cuts parts — that is how it muxes — but one
-  per segment, the degenerate case that is byte-identical to the pre-LL-HLS
-  output. Nothing publishes them, and the playlist is byte-identical too;
+  With it off the recorder still cuts parts — that is how it muxes — but
+  against a part target equal to the segment target, so a segment is normally
+  one fragment. Timestamp jitter can still split one, which is why the claim
+  here is about the *playlist*, not the bytes: nothing is published, buffered,
+  or served, and the playlist is byte-identical to the pre-LL-HLS output.
   `live_playlist_bytes_are_pinned_across_a_recording_switch` pins exactly
-  that.
+  that, and `a_plain_camera_buffers_no_parts` pins the buffer staying empty.
 
   What it costs when on is RAM — bounded by three segments' parts per camera
   — and the muxing of more, smaller fragments. Both are cheap for a

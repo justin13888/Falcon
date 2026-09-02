@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc c18c9697191ccf7855cda0657df9dba32c50d7f86999f1d3d768139cc74e5bbb # shrinks to fps = 28, part_ms = 249, frames = 20
+cc 205cd2564810534081fb4ebfdd9a16c214edc34bceea2d772a63f454eb24b3e5 # shrinks to fps = 1, part_ms = 100, frames = 4, keyframe_every = 2

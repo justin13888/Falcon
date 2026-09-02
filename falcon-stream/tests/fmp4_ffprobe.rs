@@ -754,15 +754,21 @@ async fn a_multi_fragment_segment_validates_with_ffprobe() {
     file.write_all(&body).unwrap();
     file.flush().unwrap();
 
+    // Count *packets*, which ffprobe reports without decoding, and assert on
+    // a parsed integer. An earlier version of this test asserted
+    // `csv.contains('8')` against a CSV that also carried the height 480, so
+    // it passed with one part, and passed with the fragment body omitted
+    // altogether — it only ever proved the `moov` in the init segment was
+    // readable.
     let out = Command::new("ffprobe")
         .args([
             "-v",
             "error",
             "-select_streams",
             "v:0",
-            "-count_frames",
             "-show_entries",
-            "stream=codec_name,width,height,nb_read_frames",
+            "stream=codec_name,width,height,nb_read_packets",
+            "-count_packets",
             "-of",
             "csv=p=0",
             file.path().to_str().unwrap(),
@@ -775,10 +781,22 @@ async fn a_multi_fragment_segment_validates_with_ffprobe() {
         String::from_utf8_lossy(&out.stderr)
     );
     let csv = String::from_utf8_lossy(&out.stdout);
-    assert!(csv.contains("h264"), "expected an h264 track, got {csv}");
-    assert!(csv.contains("640"), "expected 640x480, got {csv}");
-    assert!(
-        csv.contains('8'),
-        "all 8 frames across the 4 parts must be readable, got {csv}"
+    let fields: Vec<&str> = csv.trim().split(',').collect();
+    assert_eq!(fields[0], "h264", "expected an h264 track, got {csv}");
+    assert_eq!(fields[1], "640", "{csv}");
+    assert_eq!(fields[2], "480", "{csv}");
+    let packets: usize = fields[3]
+        .parse()
+        .unwrap_or_else(|_| panic!("ffprobe reported no packet count: {csv}"));
+    assert_eq!(
+        packets, 8,
+        "all 8 frames across the 4 fragments must be readable, got {packets} ({csv})"
     );
+
+    // ...and the file really does carry four `moof` boxes, so a regression
+    // that emitted one fragment could not satisfy the packet count by
+    // accident.
+    let body_bytes = std::fs::read(file.path()).unwrap();
+    let moofs = body_bytes.windows(4).filter(|w| *w == b"moof").count();
+    assert_eq!(moofs, 4, "expected 4 fragments, found {moofs}");
 }
