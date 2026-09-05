@@ -128,7 +128,12 @@ an explicit `after` cursor.
   direct `sync_all` on the final path after `close` — an NVR's reason to
   exist is footage that survives the power event that took the building
   down, so the default is `true` and `storage.fsync_on_write = false` is
-  the explicit opt-out (flash-wear-sensitive installs). Rejected: a custom
+  the explicit opt-out (flash-wear-sensitive installs — though
+  [../operations/host-setup.md](../operations/host-setup.md) "Write budget"
+  argues that on flash the right move is to relocate the segment store
+  rather than to trade away the durability guarantee, since a segment fsync
+  flushes megabytes and it is the metadata plane's small, frequent commits
+  that consume endurance). Rejected: a custom
   non-opendal fs backend (duplicates a whole service for one syscall) and
   fsync-off-by-default (silent data-loss window as the shipped posture).
 

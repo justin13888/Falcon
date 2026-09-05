@@ -46,11 +46,23 @@ network policy for the unauthenticated surfaces.
    name the proxy** ([../api/http.md](../api/http.md) A4), or client IPs
    never appear in Falcon's audit and auth-failure logs. See the
    forwarded-headers section.
-8. Forward-looking (LL-HLS,
-   [#2](https://github.com/justin13888/Falcon/issues/2)): the client-facing
-   listener should speak **HTTP/2**, and blocking playlist reloads are
-   long-held GET requests — the unbuffered-playlist rule above already
-   covers them.
+8. **LL-HLS is live, so these two are requirements rather than advice**
+   ([../stream/hls.md](../stream/hls.md) D1):
+   - **Response buffering must be off on the playlist route.** A blocking
+     reload (`playlist.m3u8?_HLS_msn=…`) is a long-held GET the server
+     answers the instant a part is published. A buffering proxy holds that
+     response until it decides it is complete, which hands back exactly the
+     latency the blocking reload removes. The unbuffered-playlist rule
+     above is what enforces this; it is no longer merely a nicety.
+   - **The client-facing listener should speak HTTP/2.** A low-latency
+     player keeps a blocking playlist reload parked *while* fetching parts,
+     so it needs more concurrent requests per camera than HTTP/1.1's
+     per-origin connection limit comfortably gives — and a wall view
+     multiplies that by every tile.
+
+   Proxy read timeouts must also exceed Falcon's own 6 s blocking-reload
+   cap, or the proxy severs a request the server was about to answer. The
+   shipped nginx configuration's 60 s default is far clear of it.
 
 ### nginx
 
@@ -263,8 +275,9 @@ http:
       loadBalancer:
         servers:
           - url: "http://127.0.0.1:3000"
-        # Flush streamed responses promptly so live playlists and long-held
-        # (future LL-HLS) requests are not held back by buffering.
+        # Flush streamed responses promptly so live playlists and the
+        # long-held LL-HLS blocking reloads are not held back by buffering
+        # (../stream/hls.md "Blocking playlist reload").
         responseForwarding:
           flushInterval: 100ms
 ```

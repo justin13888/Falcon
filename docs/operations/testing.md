@@ -125,6 +125,7 @@ silently.
 | `falcon-core/examples/event_bus.rs` | fan-out; publishing with no subscribers; a slow subscriber losing events and being told, rather than blocking the producer |
 | `falcon-storage/examples/encrypted_segments.rs` | the decorator stack; that bytes at rest are not the bytes written; that ciphertext is bound to its storage key, so a relocated object fails authentication |
 | `falcon-stream/examples/fmp4_segment.rs` | init and media segments from the hand-written muxer; that nothing is transcoded. Writes files `ffprobe` reads as `h264 / avc1` |
+| `falcon-stream/examples/llhls_parts.rs` | LL-HLS parts: that the stored segment is the concatenation of the parts published for it, that only a keyframe-leading part is `INDEPENDENT`, and what playlist rows the run produces |
 | `falcon-cv/examples/model_gating.rs` | why a fresh install detects nothing: missing model warns and degrades, mismatched hash aborts |
 
 The selection criterion is "a first-time operator would otherwise be
@@ -152,6 +153,12 @@ surprised by this", not API coverage.
 
 ## Assumptions
 
+- **A0** — The pre-handoff gate is `mise run check`, and it covers **both**
+  language planes: the cargo gates plus the ops UI's typecheck, vitest run,
+  and committed-bundle drift guard ([deployment](deployment.md) "Task
+  interface"). The frontend's own tests live with its source under
+  `falcon-server/ui/src/**/*.test.ts` and run on Node, not through nextest,
+  so A1 below scopes to the Rust suite.
 - **A1** — Tests run under `cargo nextest` (`mise run test`), which gives
   **each test its own process**. Nothing may rely on shared process state,
   on `static`/`thread_local` residue from another test, or on test

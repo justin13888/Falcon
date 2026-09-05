@@ -51,6 +51,30 @@ pub trait SegmentMuxer: Send + Sync + 'static {
         duration: Duration,
     ) -> Result<Bytes, StreamError>;
 
+    /// Build one **partial fragment** of a segment — an LL-HLS part
+    /// ([stream/hls.md] `EXT-X-PART`).
+    ///
+    /// A segment is the byte-exact concatenation of its parts, in order, so
+    /// a part is a self-contained `moof`+`mdat` continuing the same track
+    /// after the same init segment. `first_in_segment` selects whether the
+    /// segment-type box that opens a segment is written, so concatenating
+    /// the parts reproduces exactly what a single `build_segment` call over
+    /// the same frames would have produced structurally.
+    ///
+    /// The default implementation treats every part as a whole segment,
+    /// which is correct for muxers that do not fragment
+    /// ([`ConcatSegmentMuxer`]).
+    async fn build_part(
+        &self,
+        params: &StreamParameters,
+        frames: &[MediaFrame],
+        duration: Duration,
+        first_in_segment: bool,
+    ) -> Result<Bytes, StreamError> {
+        let _ = first_in_segment;
+        self.build_segment(params, frames, duration).await
+    }
+
     /// `content-type` the muxer's segments should be served as.
     fn content_type(&self) -> &'static str;
 
@@ -139,25 +163,24 @@ impl Mp4SegmentMuxer {
     pub fn new() -> Self {
         Self::default()
     }
-}
 
-#[async_trait]
-impl SegmentMuxer for Mp4SegmentMuxer {
-    async fn init_segment(&self, params: &StreamParameters) -> Result<Bytes, StreamError> {
-        // A fresh recording restarts the fragment sequence and the tfdt
-        // origin (stream/recording.md: baseMediaDecodeTime is relative to the
-        // recording's first frame).
-        self.next_sequence.store(0, Ordering::SeqCst);
-        self.base_dts.store(UNSET_BASE_DTS, Ordering::SeqCst);
-        self.base_dts_nanos.store(UNSET_BASE_DTS, Ordering::SeqCst);
-        Ok(Bytes::from(build_init_segment(params)?))
-    }
-
-    async fn build_segment(
+    /// One `moof`+`mdat` fragment: a whole segment when it is the only one,
+    /// or one LL-HLS part when a segment is cut into several. `with_styp`
+    /// writes the segment-type box that opens a segment, so exactly the
+    /// first part of each segment carries it and concatenating a segment's
+    /// parts reproduces a single-fragment segment's structure.
+    ///
+    /// `mfhd.sequence_number` comes from one monotonic per-recording
+    /// fragment counter shared by both callers ([stream/recording.md]
+    /// "Media segment"): with one part per segment it reproduces the
+    /// `recorder_seq + 1` numbering exactly, and with several it keeps
+    /// climbing rather than repeating.
+    fn build_fragment(
         &self,
         params: &StreamParameters,
         frames: &[MediaFrame],
         duration: Duration,
+        with_styp: bool,
     ) -> Result<Bytes, StreamError> {
         // Audio frames ride in the same batch (stream/recording.md "Audio
         // track"); the video path below sees only the video frames, so a
@@ -211,7 +234,40 @@ impl SegmentMuxer for Mp4SegmentMuxer {
             duration,
             base_media_decode_time,
             audio_run.as_ref(),
+            with_styp,
         )))
+    }
+}
+
+#[async_trait]
+impl SegmentMuxer for Mp4SegmentMuxer {
+    async fn init_segment(&self, params: &StreamParameters) -> Result<Bytes, StreamError> {
+        // A fresh recording restarts the fragment sequence and the tfdt
+        // origin (stream/recording.md: baseMediaDecodeTime is relative to the
+        // recording's first frame).
+        self.next_sequence.store(0, Ordering::SeqCst);
+        self.base_dts.store(UNSET_BASE_DTS, Ordering::SeqCst);
+        self.base_dts_nanos.store(UNSET_BASE_DTS, Ordering::SeqCst);
+        Ok(Bytes::from(build_init_segment(params)?))
+    }
+
+    async fn build_segment(
+        &self,
+        params: &StreamParameters,
+        frames: &[MediaFrame],
+        duration: Duration,
+    ) -> Result<Bytes, StreamError> {
+        self.build_fragment(params, frames, duration, true)
+    }
+
+    async fn build_part(
+        &self,
+        params: &StreamParameters,
+        frames: &[MediaFrame],
+        duration: Duration,
+        first_in_segment: bool,
+    ) -> Result<Bytes, StreamError> {
+        self.build_fragment(params, frames, duration, first_in_segment)
     }
 
     fn content_type(&self) -> &'static str {
@@ -791,11 +847,16 @@ fn build_media_segment(
     seg_duration: Duration,
     base_media_decode_time: u64,
     audio: Option<&AudioRun>,
+    with_styp: bool,
 ) -> Vec<u8> {
     let samples = build_samples(frames, seg_duration);
 
     let mut out = Vec::with_capacity(64 + samples.iter().map(|s| s.data.len() + 20).sum::<usize>());
-    write_styp(&mut out);
+    // Only the first fragment of a segment opens it with a `styp`; later
+    // parts continue the same segment (stream/hls.md `EXT-X-PART`).
+    if with_styp {
+        write_styp(&mut out);
+    }
 
     // Build the moof into a scratch buffer so we can compute its length and
     // patch each trun's data_offset before appending it and the mdat.
@@ -1893,9 +1954,119 @@ mod tests {
             Duration::from_millis(33),
             0,
             None,
+            true,
         );
         let sboxes = top_level_boxes(&seg);
         assert_eq!(sboxes[0].0, *b"styp");
+    }
+
+    /// Parts must be **concatenable**: exactly one `styp` across the run,
+    /// each part a self-contained fragment, and every access unit present
+    /// once in order. That is what lets the recorder store a segment as the
+    /// concatenation of its parts ([stream/hls.md] `EXT-X-PART`) — the
+    /// byte-equality of *that* is asserted in `recorder.rs`, against the
+    /// object actually written.
+    ///
+    /// Note the concatenation is deliberately **not** compared against a
+    /// single-fragment `build_segment` over the same frames: that form
+    /// carries one `moof` where the part run carries several, so it is a
+    /// different (equally valid) encoding of the same media, not the same
+    /// bytes.
+    #[tokio::test]
+    async fn parts_concatenate_into_one_well_formed_segment() {
+        let params = h264_params();
+        let frames = [
+            frame_at(&[0, 0, 0, 1, 0x65, 1, 2], true, 0, 0),
+            frame_at(&[0, 0, 0, 1, 0x41, 3], false, 33, 33),
+            frame_at(&[0, 0, 0, 1, 0x41, 4], false, 66, 66),
+            frame_at(&[0, 0, 0, 1, 0x41, 5], false, 99, 99),
+        ];
+
+        let whole_muxer = Mp4SegmentMuxer::new();
+        whole_muxer.init_segment(&params).await.unwrap();
+        let whole = whole_muxer
+            .build_segment(&params, &frames, Duration::from_millis(132))
+            .await
+            .unwrap();
+
+        let part_muxer = Mp4SegmentMuxer::new();
+        part_muxer.init_segment(&params).await.unwrap();
+        let first = part_muxer
+            .build_part(&params, &frames[..2], Duration::from_millis(66), true)
+            .await
+            .unwrap();
+        let second = part_muxer
+            .build_part(&params, &frames[2..], Duration::from_millis(66), false)
+            .await
+            .unwrap();
+
+        // Structure: the segment opens with exactly one styp, and the
+        // continuation part opens with none.
+        assert_eq!(top_level_boxes(&first)[0].0, *b"styp");
+        assert_eq!(
+            top_level_boxes(&second)[0].0,
+            *b"moof",
+            "a continuation part must not re-open the segment"
+        );
+
+        let concatenated: Vec<u8> = first.iter().chain(second.iter()).copied().collect();
+        let boxes = top_level_boxes(&concatenated);
+        let kinds: Vec<[u8; 4]> = boxes.iter().map(|b| b.0).collect();
+        assert_eq!(
+            kinds,
+            vec![*b"styp", *b"moof", *b"mdat", *b"moof", *b"mdat"],
+            "two parts concatenate into one styp and two fragments"
+        );
+
+        // Every sample the single-fragment segment carried is present, in
+        // order, across the concatenation.
+        for f in &frames {
+            let payload: &[u8] = &f.payload[4..];
+            assert!(
+                concatenated.windows(payload.len()).any(|w| w == payload),
+                "sample bytes must survive the split"
+            );
+        }
+        // The single-fragment form is a different encoding of the same
+        // media, not the same bytes — one `moof` instead of several.
+        assert!(!whole.is_empty());
+        assert!(
+            concatenated.len() > whole.len(),
+            "each continuation part adds its own moof header"
+        );
+    }
+
+    /// One part per segment must reproduce the pre-LL-HLS fragment
+    /// numbering exactly — `mfhd.sequence_number == recorder_seq + 1` — so
+    /// the renegotiated pin ([stream/recording.md] "Media segment") is a
+    /// generalization rather than a change for the common case.
+    #[tokio::test]
+    async fn a_single_part_segment_keeps_the_original_fragment_numbering() {
+        let params = h264_params();
+        let frames = [frame_at(&[0, 0, 0, 1, 0x65, 1], true, 0, 0)];
+        let muxer = Mp4SegmentMuxer::new();
+        muxer.init_segment(&params).await.unwrap();
+        for expected in 1..=3u32 {
+            let seg = muxer
+                .build_segment(&params, &frames, Duration::from_millis(33))
+                .await
+                .unwrap();
+            assert_eq!(mfhd_sequence(&seg), expected);
+        }
+    }
+
+    /// Read `mfhd.sequence_number` out of the first `moof`. The `mfhd` body
+    /// is a 4-byte version/flags word followed by the sequence number.
+    fn mfhd_sequence(fragment: &[u8]) -> u32 {
+        let (_, moof) = top_level_boxes(fragment)
+            .into_iter()
+            .find(|b| b.0 == *b"moof")
+            .expect("fragment carries a moof");
+        let (_, mfhd) = child_boxes(moof)
+            .into_iter()
+            .find(|b| b.0 == *b"mfhd")
+            .expect("moof carries an mfhd");
+        u32::from_be_bytes(mfhd[4..8].try_into().expect("4 bytes"))
     }
 
     #[test]
@@ -1909,6 +2080,7 @@ mod tests {
             Duration::from_millis(66),
             0,
             None,
+            true,
         );
         let boxes = top_level_boxes(&seg);
         // moof starts after styp; data_offset is relative to moof start.

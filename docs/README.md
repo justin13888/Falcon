@@ -100,7 +100,7 @@ Owns line. This table is the authoritative map.
 | [db/schema.md](db/schema.md) | `falcon-db/migrations/*.sql`, `falcon-db/src/types.rs` |
 | [db/repositories.md](db/repositories.md) | `falcon-db/src/pool.rs`, `falcon-db/src/error.rs`, `falcon-db/src/repositories.rs`, `falcon-db/src/repositories/*.rs` |
 | [stream/ingest.md](stream/ingest.md) | `falcon-stream/src/frame.rs`, `falcon-stream/src/ingest.rs` (+ `ingest/h265.rs`, `ingest/tests.rs`), `falcon-stream/src/error.rs` |
-| [stream/recording.md](stream/recording.md) | `falcon-stream/src/recorder.rs`, `falcon-stream/src/motion.rs` (+ `motion/luma.rs`, `motion/tests.rs`), `falcon-stream/src/muxer.rs` (+ `muxer/hevc.rs`) |
+| [stream/recording.md](stream/recording.md) | `falcon-stream/src/recorder.rs`, `falcon-stream/src/motion.rs` (+ `motion/luma.rs`, `motion/onvif.rs`, `motion/tests.rs`), `falcon-stream/src/muxer.rs` (+ `muxer/hevc.rs`) |
 | [stream/keyframes.md](stream/keyframes.md) | `falcon-stream/src/keyframe.rs`, `falcon-stream/src/pipeline.rs` |
 | [stream/hls.md](stream/hls.md) | `falcon-stream/src/hls.rs` |
 | [stream/retention.md](stream/retention.md) | `falcon-stream/src/retention.rs`, `falcon-stream/src/orphan.rs` |

@@ -1,13 +1,16 @@
 //! The ONVIF client: one HTTP/SOAP request cycle shared by the Device,
 //! Media, and PTZ services (stream/onvif.md).
 
+use std::net::IpAddr;
 use std::time::Duration;
 
 use chrono::{SecondsFormat, Utc};
+use tracing::warn;
 use url::Url;
 
 use super::device::{self, Capabilities, DeviceInformation};
 use super::error::OnvifError;
+use super::events::{self, MotionNotification, PullPointSubscription};
 use super::media::{self, MediaProfile};
 use super::ptz::{self, PtzPreset, PtzVector};
 use super::soap::{self, XmlNode};
@@ -25,6 +28,96 @@ enum Service {
     Device,
     Media,
     Ptz,
+}
+
+/// Screen a URL the *device* supplied before Falcon sends anything to it.
+///
+/// ONVIF hands the device three chances to redirect Falcon — the Capabilities
+/// XAddrs and the `SubscriptionReference/Address` of a pull point — and
+/// WS-BaseNotification legitimately permits the last of these to name a
+/// different host, so this cannot be pinned to the configured endpoint
+/// without breaking conforming devices ([stream/onvif.md] D9).
+///
+/// What it does block is the shape that only ever means trouble. Before
+/// pull-point events the client ran solely on operator action; it now loops
+/// unattended for the process lifetime, which turns a hostile or spoofed
+/// camera into a durable POST primitive aimed at whatever Falcon can reach
+/// and the camera cannot — the loopback interface of the Falcon host, or a
+/// cloud instance's link-local metadata endpoint. Cameras are the least
+/// trustworthy devices on a surveillance network and the usual way onto one,
+/// so those targets are refused unless the configured device URL already
+/// names that same host, and everything else is allowed through.
+pub(crate) fn check_device_supplied_url(
+    url: &Url,
+    configured: &Url,
+    what: &str,
+) -> Result<(), OnvifError> {
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(OnvifError::Parse(format!(
+            "{what} {url} uses scheme {:?}; only http and https are accepted",
+            url.scheme()
+        )));
+    }
+    let Some(host) = url.host() else {
+        return Err(OnvifError::Parse(format!("{what} {url} has no host")));
+    };
+    // The camera's own host is already trusted: the operator pointed Falcon
+    // at it. An operator who configures a camera behind a loopback tunnel or
+    // a local proxy means it, and refusing that would break a deployment
+    // Falcon supports to guard against nothing. What is screened below is a
+    // device *escalating* off its own address onto a more sensitive one.
+    // The camera's own host *and port* are already trusted: the operator
+    // pointed Falcon at exactly that endpoint. Matching on host alone would
+    // hand a camera configured behind a loopback tunnel every other port on
+    // the Falcon host, which is the escalation this screen exists to stop.
+    if Some(&host) == configured.host().as_ref()
+        && url.port_or_known_default() == configured.port_or_known_default()
+    {
+        return Ok(());
+    }
+    let ip = match &host {
+        url::Host::Ipv4(v4) => Some(IpAddr::V4(*v4)),
+        // An IPv4-mapped v6 literal reaches the v4 address it embeds on a
+        // dual-stack host, and `Ipv6Addr::is_loopback` is false for
+        // `::ffff:127.0.0.1` — so unwrap the mapping before judging it,
+        // rather than letting the longer spelling of loopback through.
+        url::Host::Ipv6(v6) => Some(match v6.to_ipv4_mapped() {
+            Some(v4) => IpAddr::V4(v4),
+            None => IpAddr::V6(*v6),
+        }),
+        // `localhost` is loopback by name on every platform Falcon runs on,
+        // and is the obvious spelling to reach for. Other names are left to
+        // the resolver: refusing every hostname would reject conforming
+        // devices, and a name that resolves to loopback only by DNS is a
+        // different (and much narrower) problem than a literal.
+        url::Host::Domain(name) => {
+            let name = name.trim_end_matches('.');
+            if name == "localhost" || name.ends_with(".localhost") {
+                return Err(OnvifError::Parse(format!(
+                    "{what} {url} names localhost; a camera must not redirect Falcon at the \
+                     host's own network"
+                )));
+            }
+            None
+        }
+    };
+    if let Some(ip) = ip {
+        let blocked = match ip {
+            IpAddr::V4(v4) => {
+                v4.is_loopback() || v4.is_link_local() || v4.is_unspecified() || v4.is_broadcast()
+            }
+            IpAddr::V6(v6) => {
+                v6.is_loopback() || v6.is_unspecified() || (v6.segments()[0] & 0xffc0) == 0xfe80
+            }
+        };
+        if blocked {
+            return Err(OnvifError::Parse(format!(
+                "{what} {url} points at {ip}, which is loopback, link-local, or unspecified; \
+                 a camera must not redirect Falcon at the host's own network"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// A typed ONVIF Profile S client for one device.
@@ -46,6 +139,7 @@ pub struct OnvifClient {
     device_url: Url,
     media_url: Url,
     ptz_url: Url,
+    events_url: Url,
     username: Option<String>,
     password_env: Option<String>,
     timeout: Duration,
@@ -64,6 +158,7 @@ impl OnvifClient {
             http: reqwest::Client::default(),
             media_url: device_service_url.clone(),
             ptz_url: device_service_url.clone(),
+            events_url: device_service_url.clone(),
             device_url: device_service_url,
             username: None,
             password_env: None,
@@ -107,6 +202,13 @@ impl OnvifClient {
         self
     }
 
+    /// Address Events-service requests to this URL instead of the device URL.
+    #[must_use]
+    pub fn with_events_url(mut self, url: Url) -> Self {
+        self.events_url = url;
+        self
+    }
+
     /// Override the per-request timeout budget (default 10 s).
     #[must_use]
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
@@ -130,6 +232,12 @@ impl OnvifClient {
     #[must_use]
     pub fn ptz_service_url(&self) -> &Url {
         &self.ptz_url
+    }
+
+    /// The Events-service URL this client addresses.
+    #[must_use]
+    pub fn events_service_url(&self) -> &Url {
+        &self.events_url
     }
 
     // -- Device service -----------------------------------------------------
@@ -165,12 +273,30 @@ impl OnvifClient {
     /// (e.g. `ptz_xaddr: None` means the device has no PTZ service).
     pub async fn resolve_service_endpoints(&mut self) -> Result<Capabilities, OnvifError> {
         let caps = self.get_capabilities().await?;
-        if let Some(url) = &caps.media_xaddr {
-            self.media_url = url.clone();
-        }
-        if let Some(url) = &caps.ptz_xaddr {
-            self.ptz_url = url.clone();
-        }
+        let device_url = self.device_url.clone();
+        // Every XAddr here is a URL the *device* chose. Adopting one moves
+        // where Falcon sends authenticated SOAP, so each is screened before
+        // it is trusted; a device that names somewhere implausible keeps the
+        // configured endpoint rather than failing the camera outright.
+        let adopt = |target: &mut Url, candidate: Option<&Url>, what: &'static str| {
+            if let Some(url) = candidate {
+                match check_device_supplied_url(url, &device_url, what) {
+                    Ok(()) => *target = url.clone(),
+                    Err(err) => warn!(%url, what, error = %err, "ignoring device-supplied XAddr"),
+                }
+            }
+        };
+        adopt(
+            &mut self.media_url,
+            caps.media_xaddr.as_ref(),
+            "media XAddr",
+        );
+        adopt(&mut self.ptz_url, caps.ptz_xaddr.as_ref(), "ptz XAddr");
+        adopt(
+            &mut self.events_url,
+            caps.events_xaddr.as_ref(),
+            "events XAddr",
+        );
         Ok(caps)
     }
 
@@ -264,6 +390,97 @@ impl OnvifClient {
         ptz::parse_presets(&doc)
     }
 
+    // -- Events service -----------------------------------------------------
+
+    /// ONVIF Events `CreatePullPointSubscription`: open a device-side event
+    /// queue that expires after `initial_termination` unless
+    /// [`renew`](Self::renew_subscription) extends it.
+    ///
+    /// The returned [`PullPointSubscription`] carries its own address —
+    /// every later call goes there, not to the Events service URL.
+    pub async fn create_pull_point_subscription(
+        &self,
+        initial_termination: Duration,
+    ) -> Result<PullPointSubscription, OnvifError> {
+        let body = events::create_pull_point_body(initial_termination);
+        let (doc, raw) = self
+            .call_raw(
+                self.events_url.clone(),
+                Some(events::ACTION_CREATE_PULL_POINT),
+                None,
+                &body,
+            )
+            .await?;
+        let subscription = events::parse_subscription(&doc, &raw)?;
+        check_device_supplied_url(
+            &subscription.address,
+            &self.device_url,
+            "subscription address",
+        )?;
+        Ok(subscription)
+    }
+
+    /// ONVIF Events `PullMessages`: long-poll the subscription for up to
+    /// `timeout`, returning at most `limit` messages.
+    ///
+    /// The device holds the request open until an event arrives or the
+    /// timeout expires, so the HTTP budget must exceed `timeout` — the
+    /// client raises its own deadline for this call rather than making the
+    /// caller reason about both.
+    ///
+    /// Only motion notifications are returned; a device publishing its whole
+    /// topic set to one pull point is normal, and the rest are parsed past.
+    pub async fn pull_messages(
+        &self,
+        subscription: &PullPointSubscription,
+        timeout: Duration,
+        limit: u32,
+    ) -> Result<Vec<MotionNotification>, OnvifError> {
+        let body = events::pull_messages_body(timeout, limit);
+        let doc = self
+            .call_subscription(
+                subscription,
+                events::ACTION_PULL_MESSAGES,
+                &body,
+                // Headroom over the device's own long-poll budget so a
+                // device that answers exactly on time is not raced by the
+                // transport deadline.
+                Some(timeout + self.timeout),
+            )
+            .await?;
+        Ok(events::parse_motion_notifications(&doc))
+    }
+
+    /// WS-BaseNotification `Renew`: extend the subscription by `termination`.
+    pub async fn renew_subscription(
+        &self,
+        subscription: &PullPointSubscription,
+        termination: Duration,
+    ) -> Result<(), OnvifError> {
+        let body = events::renew_body(termination);
+        let doc = self
+            .call_subscription(subscription, events::ACTION_RENEW, &body, None)
+            .await?;
+        expect_response(&doc, "RenewResponse")
+    }
+
+    /// WS-BaseNotification `Unsubscribe`: close the subscription and let the
+    /// device release its queue rather than waiting for expiry.
+    pub async fn unsubscribe(
+        &self,
+        subscription: &PullPointSubscription,
+    ) -> Result<(), OnvifError> {
+        let doc = self
+            .call_subscription(
+                subscription,
+                events::ACTION_UNSUBSCRIBE,
+                events::UNSUBSCRIBE_BODY,
+                None,
+            )
+            .await?;
+        expect_response(&doc, "UnsubscribeResponse")
+    }
+
     // -- request cycle ------------------------------------------------------
 
     /// Build the WS-Security header for one request: fresh 16-byte nonce,
@@ -294,20 +511,78 @@ impl OnvifClient {
             Service::Media => &self.media_url,
             Service::Ptz => &self.ptz_url,
         };
-        let envelope = soap::envelope(self.security_header()?.as_deref(), body);
+        self.call_raw(url.clone(), None, None, body)
+            .await
+            .map(|(doc, _raw)| doc)
+    }
+
+    /// A call addressed at a pull-point subscription: WS-Addressing `To` and
+    /// `Action` headers, plus the device's own reference parameters echoed
+    /// verbatim.
+    async fn call_subscription(
+        &self,
+        subscription: &PullPointSubscription,
+        action: &str,
+        body: &str,
+        deadline: Option<Duration>,
+    ) -> Result<XmlNode, OnvifError> {
+        let header = events::addressing_header(
+            &subscription.address,
+            action,
+            subscription.reference_parameters.as_deref(),
+        );
+        self.call_inner(
+            subscription.address.clone(),
+            Some(header),
+            body,
+            deadline.unwrap_or(self.timeout),
+        )
+        .await
+        .map(|(doc, _raw)| doc)
+    }
+
+    /// POST to an explicit URL, optionally carrying a WS-Addressing action,
+    /// and return the parsed document *and* the raw body — reference
+    /// parameters must be lifted from the untouched bytes
+    /// ([`events::parse_subscription`]).
+    async fn call_raw(
+        &self,
+        url: Url,
+        action: Option<&str>,
+        reference_parameters: Option<&str>,
+        body: &str,
+    ) -> Result<(XmlNode, Vec<u8>), OnvifError> {
+        let header =
+            action.map(|action| events::addressing_header(&url, action, reference_parameters));
+        self.call_inner(url, header, body, self.timeout).await
+    }
+
+    async fn call_inner(
+        &self,
+        url: Url,
+        extra_header: Option<String>,
+        body: &str,
+        deadline: Duration,
+    ) -> Result<(XmlNode, Vec<u8>), OnvifError> {
+        let header = match (self.security_header()?, extra_header) {
+            (Some(security), Some(extra)) => Some(format!("{security}{extra}")),
+            (Some(only), None) | (None, Some(only)) => Some(only),
+            (None, None) => None,
+        };
+        let envelope = soap::envelope(header.as_deref(), body);
 
         let response = self
             .http
-            .post(url.clone())
-            .timeout(self.timeout)
+            .post(url)
+            .timeout(deadline)
             .header("Content-Type", "application/soap+xml; charset=utf-8")
             .body(envelope)
             .send()
             .await
-            .map_err(|err| self.map_reqwest(err))?;
+            .map_err(|err| self.map_reqwest_with(err, deadline))?;
 
         let status = response.status().as_u16();
-        let body = read_capped(response, self.timeout).await?;
+        let body = read_capped(response, deadline).await?;
 
         // Auth refusal dominates: a 401/403 body is rarely useful SOAP.
         if status == 401 || status == 403 {
@@ -316,7 +591,7 @@ impl OnvifClient {
 
         match soap::parse_response(&body) {
             // Well-formed, fault-free.
-            Ok(doc) if (200..300).contains(&status) => Ok(doc),
+            Ok(doc) if (200..300).contains(&status) => Ok((doc, body)),
             // Non-success status but a clean body: report the status.
             Ok(_) => Err(OnvifError::Http { status }),
             // A SOAP fault is the most informative failure whatever the
@@ -334,11 +609,11 @@ impl OnvifClient {
         }
     }
 
-    fn map_reqwest(&self, err: reqwest::Error) -> OnvifError {
+    fn map_reqwest_with(&self, err: reqwest::Error, deadline: Duration) -> OnvifError {
         if err.is_timeout() {
             OnvifError::Timeout {
                 phase: "soap-call",
-                after: self.timeout,
+                after: deadline,
             }
         } else {
             OnvifError::Transport(err.to_string())
@@ -409,6 +684,63 @@ fn resolve_credentials(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
+
+    /// 4c: the Events loop runs unattended for the process lifetime, so a
+    /// camera that answers with somewhere else must not become a durable POST
+    /// primitive aimed at the Falcon host's own network.
+    #[test]
+    fn device_supplied_urls_may_not_escalate_off_the_camera() {
+        let configured = Url::parse("http://192.168.1.50/onvif/device_service").unwrap();
+        let ok = |u: &str| {
+            check_device_supplied_url(&Url::parse(u).unwrap(), &configured, "test").is_ok()
+        };
+
+        // The camera's own host, and an ordinary peer, are fine — a device
+        // may legitimately serve events from another host (WS-BaseNotification).
+        assert!(ok("http://192.168.1.50:8000/onvif/events"));
+        assert!(ok("http://192.168.1.77/events"));
+        assert!(ok("https://camera.example.net/events"));
+        // ...but not the Falcon host's own services, nor cloud metadata,
+        // in any spelling. The v4-mapped v6 forms matter because they reach
+        // the embedded v4 address on a dual-stack host while
+        // `Ipv6Addr::is_loopback` is false for them, and `localhost` matters
+        // because it is the obvious name to reach for.
+        assert!(!ok("http://127.0.0.1:8080/admin"));
+        assert!(!ok("http://169.254.169.254/latest/meta-data/"));
+        assert!(!ok("http://[::1]:9000/"));
+        assert!(!ok("http://0.0.0.0/"));
+        assert!(!ok("http://localhost:8080/admin"));
+        assert!(!ok("http://LOCALHOST:8080/admin"));
+        assert!(!ok("http://localhost./admin"));
+        assert!(!ok("http://foo.localhost/admin"));
+        assert!(!ok("http://[::ffff:127.0.0.1]:8080/admin"));
+        assert!(!ok("http://[::ffff:169.254.169.254]/latest/meta-data/"));
+        assert!(!ok("http://[0:0:0:0:0:ffff:7f00:1]/"));
+        // Alternate integer spellings of 127.0.0.1 normalize in `Url`.
+        assert!(!ok("http://2130706433/"));
+        assert!(!ok("http://0x7f000001/"));
+        assert!(!ok("http://127.1/"));
+        // ...and not a scheme that is not SOAP over HTTP at all.
+        assert!(!ok("file:///etc/passwd"));
+        assert!(!ok("gopher://192.168.1.77/"));
+    }
+
+    /// An operator who points Falcon at a camera through a loopback tunnel
+    /// means it — but only at the endpoint they named. Trusting the host
+    /// alone would hand that camera every other port on the Falcon host,
+    /// which is the escalation the screen exists to stop.
+    #[test]
+    fn the_configured_endpoint_is_trusted_but_only_that_endpoint() {
+        let configured = Url::parse("http://127.0.0.1:8080/onvif/device_service").unwrap();
+        let check = |u: &str| {
+            check_device_supplied_url(&Url::parse(u).unwrap(), &configured, "test").is_ok()
+        };
+        assert!(check("http://127.0.0.1:8080/onvif/events"));
+        assert!(
+            !check("http://127.0.0.1:22/anything"),
+            "another port on the loopback host is an escalation, not the configured camera"
+        );
+    }
     use assert_matches::assert_matches;
     use wiremock::matchers::{body_string_contains, header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -433,6 +765,162 @@ mod tests {
     </tds:GetDeviceInformationResponse>
   </SOAP-ENV:Body>
 </SOAP-ENV:Envelope>"#;
+
+    // -- Events service -----------------------------------------------------
+
+    fn create_response(uri: &str) -> String {
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope">
+ <s:Body>
+  <tev:CreatePullPointSubscriptionResponse xmlns:tev="http://www.onvif.org/ver10/events/wsdl">
+   <tev:SubscriptionReference>
+    <wsa:Address xmlns:wsa="http://www.w3.org/2005/08/addressing">{uri}/onvif/Subscription?Idx=7</wsa:Address>
+    <wsa:ReferenceParameters xmlns:wsa="http://www.w3.org/2005/08/addressing"><dev:SubId xmlns:dev="http://vendor.example/ns">7</dev:SubId></wsa:ReferenceParameters>
+   </tev:SubscriptionReference>
+   <wsnt:TerminationTime xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2">2026-09-01T10:01:00Z</wsnt:TerminationTime>
+  </tev:CreatePullPointSubscriptionResponse>
+ </s:Body>
+</s:Envelope>"#
+        )
+    }
+
+    const PULL_RESPONSE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope">
+ <s:Body>
+  <tev:PullMessagesResponse xmlns:tev="http://www.onvif.org/ver10/events/wsdl"
+      xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2"
+      xmlns:tt="http://www.onvif.org/ver10/schema">
+   <wsnt:NotificationMessage>
+    <wsnt:Topic>tns1:RuleEngine/CellMotionDetector/Motion</wsnt:Topic>
+    <wsnt:Message><tt:Message UtcTime="2026-09-01T10:00:05Z">
+     <tt:Data><tt:SimpleItem Name="IsMotion" Value="true"/></tt:Data>
+    </tt:Message></wsnt:Message>
+   </wsnt:NotificationMessage>
+  </tev:PullMessagesResponse>
+ </s:Body>
+</s:Envelope>"#;
+
+    /// The subscription's own address — not the events service URL — is
+    /// where every follow-up call goes, and the device's reference
+    /// parameters ride the header of each one.
+    #[tokio::test]
+    async fn pull_point_round_trip_addresses_the_subscription() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/onvif/device_service"))
+            .and(body_string_contains("CreatePullPointSubscription"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_raw(create_response(&server.uri()), "application/soap+xml"),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/onvif/Subscription"))
+            .and(body_string_contains("PullMessages"))
+            // The device's reference parameters must come back verbatim,
+            // namespace binding intact.
+            .and(body_string_contains(
+                r#"<dev:SubId xmlns:dev="http://vendor.example/ns">7</dev:SubId>"#,
+            ))
+            .and(body_string_contains("/PullMessagesRequest"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_raw(PULL_RESPONSE, "application/soap+xml"),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let client = client_for(&server);
+        let sub = client
+            .create_pull_point_subscription(Duration::from_secs(60))
+            .await
+            .unwrap();
+        assert!(sub.address.as_str().contains("/onvif/Subscription"));
+        assert!(sub.reference_parameters.is_some());
+
+        let events = client
+            .pull_messages(&sub, Duration::from_secs(1), 10)
+            .await
+            .unwrap();
+        assert_eq!(events.len(), 1);
+        assert!(events[0].active);
+    }
+
+    #[tokio::test]
+    async fn renew_and_unsubscribe_expect_their_responses() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/onvif/device_service"))
+            .and(body_string_contains("CreatePullPointSubscription"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_raw(create_response(&server.uri()), "application/soap+xml"),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/onvif/Subscription"))
+            .and(body_string_contains("Renew"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(
+                r#"<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body>
+                   <wsnt:RenewResponse xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2"/>
+                   </s:Body></s:Envelope>"#,
+                "application/soap+xml",
+            ))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/onvif/Subscription"))
+            .and(body_string_contains("Unsubscribe"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(
+                r#"<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body>
+                   <wsnt:UnsubscribeResponse xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2"/>
+                   </s:Body></s:Envelope>"#,
+                "application/soap+xml",
+            ))
+            .mount(&server)
+            .await;
+
+        let client = client_for(&server);
+        let sub = client
+            .create_pull_point_subscription(Duration::from_secs(60))
+            .await
+            .unwrap();
+        client
+            .renew_subscription(&sub, Duration::from_secs(60))
+            .await
+            .unwrap();
+        client.unsubscribe(&sub).await.unwrap();
+    }
+
+    /// A device that answers the subscription request with a fault must
+    /// surface it typed, not as a silent "no events" — the consumer decides
+    /// whether to fall back, and it cannot decide on a lie.
+    #[tokio::test]
+    async fn a_device_without_an_event_service_faults_cleanly() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/onvif/device_service"))
+            .respond_with(ResponseTemplate::new(500).set_body_raw(
+                r#"<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body>
+                   <s:Fault><s:Code><s:Value>s:Receiver</s:Value>
+                   <s:Subcode><s:Value>ter:ActionNotSupported</s:Value></s:Subcode></s:Code>
+                   <s:Reason><s:Text>Optional Action Not Implemented</s:Text></s:Reason>
+                   </s:Fault></s:Body></s:Envelope>"#,
+                "application/soap+xml",
+            ))
+            .mount(&server)
+            .await;
+
+        let err = client_for(&server)
+            .create_pull_point_subscription(Duration::from_secs(60))
+            .await
+            .unwrap_err();
+        assert_matches!(err, OnvifError::Fault { .. });
+    }
 
     #[tokio::test]
     async fn get_device_information_round_trip() {

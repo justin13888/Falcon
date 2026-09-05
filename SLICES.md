@@ -30,7 +30,9 @@ own mechanism for adding scope honestly (see
 [`docs/README.md`](docs/README.md): Design sections describe the target
 system, and anything not yet built is a `V` entry). Phase 7 hardens what
 already runs, Phase 8 expands what Falcon can ingest and analyze, and
-Phase 9 turns it into something an operator uses directly.
+Phase 9 turns it into something an operator uses directly. **Phase 10**
+closes the issues S30 filed that Phase 9 left open, after auditing which of
+them the intervening work had already satisfied.
 
 ---
 
@@ -642,6 +644,70 @@ operator uses directly.
 - **Change:** GraphQL zone mutations plus the frontend polygon editor drawn over a camera's frame. Last capability in the phase by design: zones are configuration-managed until this lands (api/graphql.md D8), so the editor cannot precede the mutations. **[backend landed — ebf9f06:** `Camera.zones`/`zonesSource` + `setCameraZones`/`clearCameraZones` with falcon-core's pinned validation, persisted as the `cameras.zones_json` override (migration 0006; non-NULL beats config — the pinned precedence rule) and applied to the running camera via `camera_zones_changed`/`rebuild_current`; ops-ui.md V6 narrowed to the polygon editor canvas.**]** **[UI landed:** `components/ZoneEditor.svelte`, a hand-rolled SVG overlay on the camera-detail live player — click-to-draw, close-at-first-vertex, draggable vertices, per-zone name/sensitivity, normalized [0,1] state submitted verbatim through `setCameraZones`, `clearCameraZones` "return to config", `zonesSource` shown with an overwrite warning; the pinned validation messages are mirrored client-side (`src/lib/zones.ts`, vitest-covered) and the server's surface inline. V6 discharged.**]**
 - **Depends on:** S65, S71
 - **Verify:** A zone drawn in the UI persists, takes effect on the running camera without a restart, and produces the same gating behavior as the equivalent configuration file entry.
+
+---
+
+## Phase 10 — Latency, the last camera-integration surface, and durability policy
+
+The four issues filed by S30 that were still open after Phase 9 close here,
+plus the two gaps auditing them exposed. Like Phases 5–9 these slices build
+new capability rather than discharging recorded deviations, so each lands its
+doc change and code change in the same PR and **no `V<n>` entries are created
+or discharged**.
+
+Auditing the five issues against the code first was load-bearing: three of
+them were already satisfied. [#3 H.265 passthrough](https://github.com/justin13888/Falcon/issues/3)
+shipped in S60/S61/S63 and [#4 ops-UI PKCE login](https://github.com/justin13888/Falcon/issues/4)
+in S71, both closed here with evidence rather than reimplemented; the fsync
+half of [#5](https://github.com/justin13888/Falcon/issues/5) shipped in
+S50/S57, leaving only the checkpoint policy (S81). Each of those issues also
+asked for something the shipped design had deliberately decided against —
+`hev1` codec strings (stream/recording.md D10), `auth.ui_client_id`
+(S71's `auth.browser_client_id`), a nested `cameras.*.onvif` credential
+table and a separate `falcon-onvif` crate (stream/onvif.md D3, D7). None is
+reopened; each divergence is recorded on the issue it came from.
+
+### S78: LL-HLS — partial fragments in the muxer
+- [x] **Docs:** stream/recording.md ("Media segment" fragment-sequence pin), stream/hls.md D1 (superseded by S79)
+- **Files:** `falcon-stream/src/muxer.rs`, `falcon-stream/src/recorder.rs`
+- **Change:** `SegmentMuxer` grows a part-level API alongside `build_segment`; `build_media_segment` emits N `moof`+`mdat` fragments per segment instead of exactly one. The `mfhd.sequence_number = recorder segment sequence + 1` invariant is renegotiated to a monotonic per-recording fragment counter. `SegmentBuffer` gains a part cut at `part_target_seconds` alongside the existing keyframe and hard cuts; only the first part of a segment is independent (it carries the IDR). Passthrough is untouched — no transcoding is introduced (recording.md D6 stands unamended).
+- **Depends on:** —
+- **Verify:** `cargo nextest run -p falcon-stream` — a segment's bytes are the exact concatenation of its parts; fragment sequence numbers are monotonic across a recording; H.264 single-part output stays byte-identical to the pre-LL-HLS golden.
+
+### S79: LL-HLS — playlist, parts route, and blocking reload
+- [x] **Docs:** stream/hls.md (Design: `EXT-X-PART`/`EXT-X-SERVER-CONTROL`/`EXT-X-PRELOAD-HINT`, the parts route, D1 superseded), operations/reverse-proxy.md
+- **Files:** `falcon-stream/src/hls.rs`, `deploy/nginx/falcon.conf`, `falcon-core/src/config.rs`
+- **Change:** `HlsAssembler` gains a bounded **in-memory** part buffer for the open segment — parts are never written to storage, so the object count and byte volume reaching disk are unchanged (operations/host-setup.md "Write budget"). The live media playlist emits `EXT-X-SERVER-CONTROL` (`CAN-BLOCK-RELOAD=YES`, `PART-HOLD-BACK`), `EXT-X-PART-INF`, per-part `EXT-X-PART` rows and an `EXT-X-PRELOAD-HINT`; `playlist_handler` blocks on `_HLS_msn`/`_HLS_part` against a per-camera watch channel. VOD playlists are unchanged. The reverse-proxy doc and shipped nginx config gain the HTTP/2 + unbuffered long-poll requirements.
+- **Depends on:** S78
+- **Verify:** `cargo nextest run -p falcon-stream` — playlist tag shape and hold-back arithmetic; a request for a future `_HLS_msn` parks and releases only on part publication; a stale `_HLS_msn` returns immediately; the part buffer is bounded; a plain-HLS client ignoring the new tags still parses a valid playlist.
+
+### S80: ONVIF pull-point events
+- [x] **Docs:** stream/onvif.md (D6 superseded, D8, Design: event service), stream/recording.md (ONVIF trigger), architecture.md D7, configuration.md, core/observability.md
+- **Files:** `falcon-stream/src/onvif/events.rs`, `falcon-stream/src/motion.rs`, `falcon-server/src/wiring.rs`, `falcon-core/src/config.rs`
+- **Change:** `CreatePullPointSubscription`/`PullMessages`/`Renew`/`Unsubscribe` in the existing hand-rolled SOAP idiom, and a supervised per-camera consumer. Where a decoding motion gate exists the events force it open through the seam audio-triggered recording already uses; where one cannot run — `motion_gating` off, or H.265 on a CPU-only backend, where the gate fails open and records continuously (recording.md D11) — the subscription instead backs a standalone `OnvifMotionGate`. Closes the last surface of [#1](https://github.com/justin13888/Falcon/issues/1).
+- **Depends on:** —
+- **Verify:** `cargo nextest run -p falcon-stream -p falcon-server` against mock SOAP endpoints — a motion notification opens the gate and releases after the cooldown; the subscription renews before expiry and re-subscribes after loss; a device with no event service degrades to the existing gate rather than failing the camera.
+
+### S81: SQLite WAL checkpoint policy
+- [x] **Docs:** db/repositories.md (pragma table, D9), configuration.md, core/observability.md
+- **Files:** `falcon-db/src/pool.rs`, `falcon-core/src/config.rs`, `falcon-server/src/wiring.rs`, `deploy/falcon.example.toml`
+- **Change:** Pin `wal_autocheckpoint` and `journal_size_limit` rather than inheriting SQLite's implicit defaults, and run `PRAGMA wal_checkpoint(TRUNCATE)` at graceful shutdown after every writer has drained. Closes the remaining half of [#5](https://github.com/justin13888/Falcon/issues/5); the fsync half shipped in S50/S57.
+- **Depends on:** —
+- **Verify:** `cargo nextest run -p falcon-db` against a file-backed pool — both pragmas read back at their configured values; the WAL stays bounded across a write burst and grows unbounded with auto-checkpointing disabled; shutdown truncates the WAL to zero bytes and emits the catalog's checkpoint counters; the flag off emits none.
+
+### S82: Edge-hardware write budget
+- [x] **Docs:** operations/host-setup.md (Write budget, A5), storage/backends.md D7
+- **Files:** `docs/*` (above)
+- **Change:** State, rather than leave implied, that the service's only steady-state filesystem writers are the segment store (`storage.primary.root`) and SQLite plus its WAL (`database.url`) — models are read-only at boot and logs go to stdout/stderr with no file appender — so pointing those two keys off the boot device leaves it with no steady-state writes. Add the SD-card/eMMC write-amplification guidance the durability issue asked for, and frame `storage.fsync_on_write = false` against it.
+- **Depends on:** S79, S81
+- **Verify:** Doc-only. The claim is checked by inspection of every production write site, and by S79's guarantee that LL-HLS parts stay in memory.
+
+### S83: Frontend in the pre-handoff gate
+- [x] **Docs:** operations/deployment.md (mise task table), operations/testing.md
+- **Files:** `mise.toml`
+- **Change:** `mise run check` runs `format:check`, `lint`, `test` and `docs:check`, none of which touch `falcon-server/ui` — so a frontend regression is invisible until CI runs after a push, which is exactly the wrong side of the handoff gate. Add `node` to `[tools]` and `ui:check`/`ui:test`/`ui:build` tasks mirroring the CI job, including its `dist` drift guard, and depend `check` on them.
+- **Depends on:** —
+- **Verify:** `mise run check` fails on a deliberately broken Svelte type and on a stale `ui/dist`, and passes on a clean tree.
 
 ---
 

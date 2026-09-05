@@ -6,6 +6,7 @@
 //! gate ([stream/recording](../../docs/stream/recording.md) Design).
 
 mod luma;
+pub(crate) mod onvif;
 #[cfg(test)]
 mod tests;
 
@@ -516,6 +517,19 @@ impl LumaDeltaGate {
         self.state.lock().forced_open_until = Some(until);
         debug!(camera = %self.camera, cooldown_ms = cooldown.as_millis(),
             "motion gate forced open by sound event");
+    }
+
+    /// Whether this gate has latched fail-open because analysis can never
+    /// produce a verdict for the camera ([stream/recording] D11) — an
+    /// undecodable codec on the selected backend, or verdict starvation.
+    ///
+    /// Public so a composite gate can hand the decision to a *different*
+    /// sensor once this one is known blind, rather than accepting the
+    /// fail-open's unconditional recording as final
+    /// ([`crate::OnvifBackedGate`]).
+    #[must_use]
+    pub fn analysis_unavailable(&self) -> bool {
+        self.state.lock().fail_open
     }
 
     /// Whether the audio force-open window is currently armed.

@@ -201,6 +201,62 @@ Other filesystem settings worth setting on the segment array:
 | Segments (`data/segments`) | **bulk array** (CMR HDD, RAID6/RAIDZ2) | large, sequential, throughput-bound |
 | Config, models | either | small, read at boot |
 
+### Write budget
+
+Falcon has exactly **two** steady-state filesystem writers, and both are
+config-relocatable:
+
+| Writer | Path | Key |
+|---|---|---|
+| Segment bytes | `data/segments` | `storage.primary.root` |
+| SQLite + its WAL | `data/falcon.sqlite` | `database.url` |
+
+Nothing else writes to disk in steady state. Models are opened read-only at
+boot ([../cv/models.md](../cv/models.md)); logs and traces go to
+stdout/stderr with no file appender, so log durability belongs to the init
+system or container runtime, not to Falcon; configuration is read once.
+**Point those two keys at real storage and the boot device takes no
+steady-state writes at all** — which is what makes an SD-card or eMMC boot
+device viable under a service that records continuously.
+
+LL-HLS does not change this. Partial segments are held in memory and served
+from there; the only object written per segment is the finished segment,
+exactly as before low latency existed ([../stream/hls.md](../stream/hls.md)
+D1). Lowering `cameras.<label>.part_duration_seconds` costs CPU and RAM, and
+never a disk write.
+
+**On SD cards and eMMC.** These are the flash classes where the write budget
+stops being an abstraction: they have small erase blocks, shallow
+over-provisioning, and controllers whose wear levelling is far weaker than
+an SSD's, so write amplification — a small logical write costing a whole
+erase-block rewrite — is the failure mechanism that ends them. Two of
+Falcon's defaults are worth reading with that in mind:
+
+- `storage.fsync_on_write` (default `true`,
+  [../storage/backends.md](../storage/backends.md) D7) fsyncs each segment
+  file and its parent directory on close. On a 2-second segment that is one
+  fsync pair per camera every two seconds — negligible against the segment
+  bytes themselves on any medium, because the data being flushed is
+  megabytes, not a few hundred bytes. **Leave it on**, and if the segment
+  store genuinely is on flash you care about, the answer is to move the
+  segment store, not to disable the durability guarantee.
+- The metadata plane is the one that writes small and often: one committed
+  row per segment, each fsyncing the WAL (`synchronous=FULL`,
+  [../db/repositories.md](../db/repositories.md) D1). At ~0.5 rows/s per
+  camera that is ~6 commits/s at 50 cameras — small writes at a steady
+  cadence, which is precisely the profile flash wear levelling handles
+  worst. `database.wal_autocheckpoint_pages` and
+  `database.journal_size_limit_bytes` (D9) bound how much the WAL rewrites
+  behind those commits; raising the page threshold trades a longer WAL
+  replay after an unclean stop for fewer checkpoint rewrites.
+
+The honest summary for an edge box: put SQLite on the best flash in the
+machine — an NVMe or SATA SSD if one exists — and the segments wherever the
+capacity is. If the *only* storage is the eMMC the system boots from,
+Falcon will run, but the metadata plane's commit cadence is what will
+consume that device's endurance, and that should be a decision made
+knowingly rather than discovered.
+
 Why the split matters beyond speed:
 
 - **Failure isolation.** The two planes are already not transactionally
@@ -355,6 +411,11 @@ its own storage is trusting the failure domain it is meant to survive.
   the default `detection.interval` (500 ms) with NVDEC decode. Raising the
   interval, or disabling detection on a subset, raises the ceiling
   proportionally.
+- **A5** — Flash endurance is not modelled. The write-budget section above
+  names the mechanism and the cadence; it does not translate them into a
+  drive-lifetime figure, because that needs the specific device's erase
+  block size, over-provisioning, and controller behaviour, none of which a
+  document can assume. No endurance number is claimed anywhere.
 - **A4** — One Falcon process per host. There is no multi-node
   coordination; scaling past a node's ceiling means another node with its
   own camera set and its own storage.

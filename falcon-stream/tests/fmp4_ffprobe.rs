@@ -707,3 +707,96 @@ async fn opus_audio_track_validates_with_ffprobe() {
     );
     assert_eq!(field_for_stream(&stdout, "opus", "channels"), Some("1"));
 }
+
+/// The recorder no longer writes one `moof`+`mdat` per segment — it writes a
+/// run of parts and stores their concatenation, so the on-disk format of
+/// every segment changed. Nothing here validated that: the suite exercised
+/// `build_segment`, which is the path the recorder stopped taking.
+///
+/// This closes that gap by muxing a segment the way the recorder does and
+/// handing the result to a real demuxer, which is the only check that a
+/// multi-fragment file is actually playable rather than merely well-shaped
+/// to our own box reader.
+#[tokio::test]
+async fn a_multi_fragment_segment_validates_with_ffprobe() {
+    if !ffprobe_available() {
+        eprintln!("ffprobe not installed; skipping multi-fragment container validation");
+        return;
+    }
+
+    let muxer = Mp4SegmentMuxer::new();
+    let params = params();
+    let init = muxer.init_segment(&params).await.unwrap();
+
+    let mut idr = Vec::new();
+    idr.extend_from_slice(SPS);
+    idr.extend_from_slice(PPS);
+    idr.extend_from_slice(&[0, 0, 0, 1, 0x65, 0x88, 0x84, 0x00, 0x10]);
+    let inter = [0, 0, 0, 1, 0x41, 0x9a, 0x00, 0x20];
+
+    // Four parts of two frames each, exactly as the recorder cuts them.
+    let mut body = Vec::new();
+    for part in 0..4u64 {
+        let base = part * 66;
+        let frames = [
+            frame(&idr, part == 0, base),
+            frame(&inter, false, base + 33),
+        ];
+        let bytes = muxer
+            .build_part(&params, &frames, Duration::from_millis(66), part == 0)
+            .await
+            .unwrap();
+        body.extend_from_slice(&bytes);
+    }
+
+    let mut file = tempfile::Builder::new().suffix(".mp4").tempfile().unwrap();
+    file.write_all(&init).unwrap();
+    file.write_all(&body).unwrap();
+    file.flush().unwrap();
+
+    // Count *packets*, which ffprobe reports without decoding, and assert on
+    // a parsed integer. An earlier version of this test asserted
+    // `csv.contains('8')` against a CSV that also carried the height 480, so
+    // it passed with one part, and passed with the fragment body omitted
+    // altogether — it only ever proved the `moov` in the init segment was
+    // readable.
+    let out = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=codec_name,width,height,nb_read_packets",
+            "-count_packets",
+            "-of",
+            "csv=p=0",
+            file.path().to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "ffprobe rejected the multi-fragment segment: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let csv = String::from_utf8_lossy(&out.stdout);
+    let fields: Vec<&str> = csv.trim().split(',').collect();
+    assert_eq!(fields[0], "h264", "expected an h264 track, got {csv}");
+    assert_eq!(fields[1], "640", "{csv}");
+    assert_eq!(fields[2], "480", "{csv}");
+    let packets: usize = fields[3]
+        .parse()
+        .unwrap_or_else(|_| panic!("ffprobe reported no packet count: {csv}"));
+    assert_eq!(
+        packets, 8,
+        "all 8 frames across the 4 fragments must be readable, got {packets} ({csv})"
+    );
+
+    // ...and the file really does carry four `moof` boxes, so a regression
+    // that emitted one fragment could not satisfy the packet count by
+    // accident.
+    let body_bytes = std::fs::read(file.path()).unwrap();
+    let moofs = body_bytes.windows(4).filter(|w| *w == b"moof").count();
+    assert_eq!(moofs, 4, "expected 4 fragments, found {moofs}");
+}

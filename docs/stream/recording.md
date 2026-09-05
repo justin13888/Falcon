@@ -1,6 +1,6 @@
 # Recorder, motion gating, and muxing
 
-**Owns:** `falcon-stream/src/recorder.rs`, `falcon-stream/src/motion.rs` (+ `motion/luma.rs`, `motion/tests.rs`), `falcon-stream/src/muxer.rs` (+ `muxer/hevc.rs`)
+**Owns:** `falcon-stream/src/recorder.rs`, `falcon-stream/src/motion.rs` (+ `motion/luma.rs`, `motion/onvif.rs`, `motion/tests.rs`), `falcon-stream/src/muxer.rs` (+ `muxer/hevc.rs`)
 **Related:** [ingest.md](ingest.md) (frame contract), [supervision.md](supervision.md) (drives `Recorder::run`), [hls.md](hls.md) (consumes segments), [../storage/interface.md](../storage/interface.md) (key scheme, `put`), [../db/repositories.md](../db/repositories.md) (`SegmentRepo`, `RecordingRepo`), [../core/event-bus.md](../core/event-bus.md) (`SegmentWritten`), [keyframes.md](keyframes.md) + [../cv/pipeline.md](../cv/pipeline.md) (decoded keyframes the motion gate reuses), [../cv/audio.md](../cv/audio.md) (sound-event classification), [../configuration.md](../configuration.md) (`cameras.<label>.zones`, motion thresholds), [../server/wiring.md](../server/wiring.md)
 
 ## Purpose
@@ -314,6 +314,58 @@ chain rebuild (`updateCamera`, zone mutations) or restart builds a fresh
 gate and re-evaluates. `observe_keyframe` keeps analyzing throughout, but
 its verdicts no longer gate recording on a latched camera.
 
+#### ONVIF-triggered force-open
+
+A camera's own motion detector is a genuinely different sensor from Falcon's
+luma analysis: it sees the full-rate stream rather than keyframes, it often
+uses PIR or vendor rules Falcon cannot reproduce, and — decisively — it works
+on cameras Falcon cannot decode at all. With `cameras.<label>.onvif_events`
+set, an ONVIF pull-point subscription ([onvif.md](onvif.md) D6) feeds it in,
+in one of two shapes chosen by whether a visual gate exists:
+
+| `motion_gating` | Gate the recorder consults | What the subscription does |
+|---|---|---|
+| `true` | `OnvifBackedGate` (composite) | forces `LumaDeltaGate` open for `motion_cooldown_seconds` on a **start** edge, and drives the `OnvifMotionGate` that takes over if the visual gate latches fail-open |
+| `false` | `OnvifMotionGate` | is the gate: records while the device reports motion, plus `motion_cooldown_seconds` after it stops |
+
+Only the **start** edge forces the visual gate open. A device saying "motion
+ended" must never *close* a gate Falcon's own analysis is still holding open
+— the override is one-way by construction, exactly as the audio one is, and
+two sensors disagreeing has to resolve toward recording.
+
+`OnvifBackedGate` runs the visual gate first even when it expects it to be
+blind, because that call is what detects and latches an undecodable codec and
+emits the operator-facing warning; only then does it hand the verdict to the
+device. This is a **runtime** handover rather than a wiring-time choice
+between two gates, because a camera's codec is not known until after connect
+(D11). Its effect is the case D11 could previously only fail open on: an
+H.265 camera on a CPU-only host goes from recording 24/7 to gating on what
+the camera reports.
+
+`OnvifMotionGate` starts fail-open and returns there whenever the feed is
+lost, so a subscription that has not been established yet, or has died,
+records rather than holds `Skip`. Unlike D11's latch it **recovers** when the
+feed returns: D11 covers a permanent condition decided once at startup (a
+codec this backend will never decode), while a subscription is transient by
+nature and a camera reboot must not disable gating for the process lifetime.
+
+The fail-open is lifted by the **first delivered notification**, not by the
+subscription establishing. An established subscription proves only that the
+device's Events *service* answered; it says nothing about whether its motion
+*rule* is enabled, and a camera in its factory state subscribes cleanly and
+then publishes nothing forever. Closing the gate on subscription alone
+therefore recorded nothing at all — silently, indefinitely, and on exactly
+the H.265-on-a-CPU-host camera this feature exists to improve.
+
+Silence after that first notification is left alone, deliberately. A still
+scene and a detector that was switched off are indistinguishable from here,
+so treating silence as a fault would force continuous recording on precisely
+the quiet scenes gating exists to skip. What a subscribed-but-silent camera
+gets instead is a `warn` after three minutes and a
+`falcon_onvif_silent_subscriptions_total` increment, naming the likely cause
+— the gate is already safely open, and the operator is the one who can tell
+a quiet driveway from a disabled rule.
+
 #### Audio-triggered force-open
 
 `LumaDeltaGate::force_open(cooldown)` (`motion.rs`) is the gate's one
@@ -483,13 +535,21 @@ nothing in the H.265 or audio design below relaxes it.
     the H.264 path keeps its `avc1` structural brand.
   - The sample-entry choice follows `StreamParameters.video_codec`;
     `codec_info_from_init` in [hls.md](hls.md) reads it back out.
-- **Media segment** = optional `styp` + `moof` + `mdat`.
-  - `mfhd.sequence_number` = recorder segment `sequence + 1` (mfhd is
-    1-based; the recorder's sequence starts at 0). The `SegmentMuxer` trait
-    does not pass the recorder's sequence to `build_segment`, so the muxer
-    keeps an internal fragment counter that `init_segment` resets to 0 at the
-    start of each recording and `build_segment` post-increments — recovering
-    `recorder_seq + 1`, reset per recording (`muxer.rs`).
+- **Media segment** = optional `styp` + one or more `moof` + `mdat` pairs.
+  A segment is cut into **parts** of about `part_duration`
+  ([hls.md](hls.md) `EXT-X-PART`), and the object the recorder stores is the
+  **byte-exact concatenation of those parts in order** — the first part carries the segment's `styp`, later
+  parts are bare `moof`+`mdat`. A segment short enough to fit in one part is
+  the degenerate case and is byte-identical to the pre-LL-HLS output.
+  - `mfhd.sequence_number` comes from **one monotonic per-recording fragment
+    counter**, incremented once per part, that `init_segment` resets to 0 at
+    the start of each recording (mfhd is 1-based, so the first fragment is
+    1). *(Generalized from the earlier pin, `recorder segment sequence + 1`,
+    when segments gained parts: with one part per segment the two are the
+    same number, and with several the counter keeps climbing rather than
+    repeating within a segment.)* The `SegmentMuxer` trait still does not
+    pass the recorder's sequence to the muxer, which is why the counter is
+    the muxer's own (`muxer.rs`).
   - `tfdt.baseMediaDecodeTime` = first frame's `dts` in 90 kHz ticks,
     relative to the recording's first frame — derived from PTS/DTS the
     ingest already provides, never from wall clock.

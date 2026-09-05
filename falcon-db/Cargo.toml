@@ -30,6 +30,9 @@ tempfile = { workspace = true }
 assert_matches = { workspace = true }
 mockall = { workspace = true }
 falcon-core = { workspace = true, features = ["mocks"] }
+# Asserts the WAL-checkpoint counters land with the labels the metrics
+# catalog pins (docs/core/observability.md).
+metrics-util = { workspace = true }
 
 [lints]
 workspace = true

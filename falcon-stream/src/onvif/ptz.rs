@@ -9,7 +9,7 @@
 use std::time::Duration;
 
 use super::error::OnvifError;
-use super::soap::{XmlNode, xml_escape};
+use super::soap::{XmlNode, xml_escape, xsd_duration};
 
 /// A pan/tilt pair in the device's normalized space (`tt:PanTilt`'s `x` and
 /// `y` attributes).
@@ -74,16 +74,6 @@ fn speed_xml(speed: Option<PtzVector>) -> String {
     match speed {
         Some(s) if !s.is_empty() => format!("<tptz:Speed>{}</tptz:Speed>", vector_xml(s)),
         _ => String::new(),
-    }
-}
-
-/// Format a `Duration` as an `xs:duration` (`PT2S`, `PT0.500S`).
-fn xsd_duration(d: Duration) -> String {
-    let ms = d.as_millis();
-    if ms.is_multiple_of(1000) {
-        format!("PT{}S", ms / 1000)
-    } else {
-        format!("PT{}.{:03}S", ms / 1000, ms % 1000)
     }
 }
 

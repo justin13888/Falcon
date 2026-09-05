@@ -32,7 +32,10 @@ use tokio_util::sync::CancellationToken;
 use tracing::{Instrument as _, error, info, warn};
 use url::Url;
 
-use crate::wiring::{MotionGateDirectory, WiringError, build_camera_ingest, select_motion_gate};
+use crate::wiring::{
+    MotionGateDirectory, WiringError, build_camera_ingest, build_onvif_motion_source,
+    select_motion_gate,
+};
 
 /// Per-camera keyframe ring capacity ([stream/keyframes] Design): at one
 /// keyframe every ~2s this is minutes of backlog before a lagging CV
@@ -60,6 +63,10 @@ const CHAIN_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(
 ///   `detection.enabled` / `face.enabled` switches).
 pub(crate) const RUNTIME_CAMERA_SEGMENT_DURATION_SECONDS: f32 = 2.0;
 
+/// LL-HLS part target for a DB-only camera, matching the config default
+/// (configuration.md `cameras.*.part_duration_seconds`).
+pub(crate) const RUNTIME_CAMERA_PART_DURATION_SECONDS: f32 = 0.5;
+
 /// Build the [`CameraConfig`] a DB-only camera row runs with (see
 /// [`RUNTIME_CAMERA_SEGMENT_DURATION_SECONDS`] for the pinned defaults).
 pub(crate) fn camera_config_from_row(row: &falcon_db::Camera) -> Result<CameraConfig, WiringError> {
@@ -73,14 +80,18 @@ pub(crate) fn camera_config_from_row(row: &falcon_db::Camera) -> Result<CameraCo
         url,
         username: None,
         password_env: None,
-        // Runtime cameras have no ONVIF endpoint: PTZ is configured per
-        // camera in the config file only (configuration.md `onvif_url`).
+        // Runtime cameras have no ONVIF endpoint: PTZ and pull-point events
+        // are configured per camera in the config file only
+        // (configuration.md `onvif_url`).
         onvif_url: None,
+        onvif_events: false,
         transport: match row.transport.as_str() {
             "udp" => RtspTransport::Udp,
             _ => RtspTransport::Tcp,
         },
         segment_duration_seconds: RUNTIME_CAMERA_SEGMENT_DURATION_SECONDS,
+        llhls: false,
+        part_duration_seconds: RUNTIME_CAMERA_PART_DURATION_SECONDS,
         retention_days: 0,
         motion_gating: false,
         motion_sensitivity: 0.02,
@@ -197,14 +208,25 @@ impl CameraRegistry {
             return Err(WiringError::CameraAlreadyRunning(cfg.id));
         }
 
-        let assembler = Arc::new(HlsAssembler::new(
+        let mut built = HlsAssembler::new(
             cfg.id,
             self.deps.storage.clone(),
             self.deps.repos.segments.clone(),
             self.deps.repos.recordings.clone(),
             cfg.segment_duration_seconds.ceil() as u32,
             HLS_WINDOW_SEGMENTS,
-        ));
+        );
+        // PART-TARGET must match what the recorder actually cuts: the
+        // playlist's part cadence is a promise about the media
+        // ([stream/hls] `EXT-X-PART-INF`). Opt-in per camera, so a plain-HLS
+        // camera advertises nothing it does not serve (configuration.md
+        // `cameras.*.llhls`).
+        if cfg.llhls {
+            built = built.with_part_target(std::time::Duration::from_secs_f32(
+                cfg.part_duration_seconds,
+            ));
+        }
+        let assembler = Arc::new(built);
         if let Err(e) = assembler.bootstrap().await {
             warn!(camera_id = %cfg.id, error = %e, "hls assembler bootstrap failed");
         }
@@ -216,6 +238,7 @@ impl CameraRegistry {
         // SegmentWritten bus listener keeping the assembler's window current.
         let bus_sub = self.deps.event_bus.subscribe();
         let bus_cancel = token.clone();
+        let bus_assembler = assembler.clone();
         tasks.push(spawn_chain_unit(
             "hls-bus-listener",
             self.deps.shutdown.clone(),
@@ -228,7 +251,7 @@ impl CameraRegistry {
                         evt = bus_sub.next() => match evt {
                             Some(evt) => {
                                 if let falcon_core::EventPayload::SegmentWritten(s) = &evt.payload {
-                                    assembler.ingest_event(s);
+                                    bus_assembler.ingest_event(s);
                                 }
                             }
                             None => break,
@@ -239,18 +262,40 @@ impl CameraRegistry {
         ));
 
         let muxer = Arc::new(Mp4SegmentMuxer::new());
-        let (motion, luma_gate) = select_motion_gate(cfg, &self.deps.analysis_capability);
-        if let Some(gate) = luma_gate {
+        let selected = select_motion_gate(cfg, &self.deps.analysis_capability);
+        if let Some(gate) = selected.luma.clone() {
             // Wire the gate into the decoded-keyframe feed; the matching
             // `remove` lives in `stop`, so rebuilds re-register cleanly.
             self.deps.motion_gates.insert(cfg.id, gate);
         }
+        // The pull-point driver rides the camera's own shutdown token, so a
+        // runtime rebuild or removal tears the subscription down with the
+        // rest of the chain rather than leaking one per rebuild.
+        if let Some(source) = build_onvif_motion_source(cfg, &selected) {
+            let events_cancel = token.clone();
+            tasks.push(spawn_chain_unit(
+                "onvif-events",
+                self.deps.shutdown.clone(),
+                token.clone(),
+                source.run(events_cancel),
+            ));
+        }
+        let motion = selected.gate;
         let recorder = Arc::new(
             Recorder::new(
                 RecorderConfig {
                     target_segment_duration: std::time::Duration::from_secs_f32(
                         cfg.segment_duration_seconds,
                     ),
+                    // With LL-HLS off the recorder still cuts parts — that
+                    // is how it muxes — but one per segment, which is the
+                    // degenerate case that is byte-identical to the
+                    // pre-LL-HLS output. Nothing publishes them.
+                    part_duration: if cfg.llhls {
+                        std::time::Duration::from_secs_f32(cfg.part_duration_seconds)
+                    } else {
+                        std::time::Duration::from_secs_f32(cfg.segment_duration_seconds)
+                    },
                     ..RecorderConfig::defaults_for_camera(cfg.id)
                 },
                 self.deps.storage.clone(),
@@ -260,7 +305,11 @@ impl CameraRegistry {
                 self.deps.repos.recordings.clone(),
                 self.deps.event_bus.clone(),
             )
-            .with_cursors(self.deps.recording_cursors.clone()),
+            .with_cursors(self.deps.recording_cursors.clone())
+            // Parts go straight to this camera's assembler, in memory: the
+            // live edge serves them while the segment they belong to is
+            // still being recorded ([stream/hls] `EXT-X-PART`).
+            .with_parts(assembler.clone()),
         );
 
         let supervisor = CameraSupervisor::new(

@@ -144,6 +144,17 @@ or the contents of the key file — must be present and non-empty.
 | `url` | `"sqlite://data/falcon.sqlite?mode=rwc"` | length ≥ 1 |
 | `max_connections` | `16` | `[1, 256]` |
 | `auto_migrate` | `true` | — |
+| `wal_autocheckpoint_pages` | `1000` | `≤ 1000000`; `0` disables auto-checkpointing |
+| `journal_size_limit_bytes` | `67108864` | `≤ 68719476736` (64 GiB) |
+| `checkpoint_on_shutdown` | `true` | — |
+
+The last three are the WAL checkpoint policy
+([db/repositories](db/repositories.md) D9). Defaults reproduce SQLite's own
+behaviour except for `journal_size_limit_bytes`, which caps a `-wal` file
+that would otherwise stay at its high-water mark forever, and the
+shutdown-time `TRUNCATE`. Lower `wal_autocheckpoint_pages` to shorten WAL
+replay after an unclean stop; raise it to reduce checkpoint frequency on
+flash-wear-sensitive hosts ([operations/host-setup](operations/host-setup.md)).
 
 ### `[ingest]` (`falcon-core/src/config.rs`)
 
@@ -268,8 +279,11 @@ label, the embedded `id` is the UUID used in the database
 | `username` | unset | requires `password_env` | camera credentials |
 | `password_env` | unset | — | env var holding the password |
 | `onvif_url` | unset | scheme ∈ {http, https} | ONVIF device-service endpoint (conventionally `http://<host>/onvif/device_service`), consumed by the PTZ backend ([api/graphql](api/graphql.md) PTZ, [stream/onvif](stream/onvif.md) D7). **PTZ is opt-in per camera**: unset means the camera reports `ptzSupported: false` and PTZ commands are refused with a typed error, never a timeout. ONVIF authenticates with the same `username`/`password_env` pair as RTSP |
+| `onvif_events` | `false` | requires `onvif_url` | subscribe to the camera's ONVIF pull-point event stream and feed its motion into recording ([stream/recording](stream/recording.md) "ONVIF-triggered force-open", [stream/onvif](stream/onvif.md) D6). With `motion_gating = true` the device's motion reinforces Falcon's visual gate and takes over if that analysis proves impossible for the camera's codec; with `motion_gating = false` it becomes the gate. Opt-in per camera for the same reason `onvif_url` is: capability is declared, never guessed |
 | `transport` | `tcp` | `tcp` \| `udp` | preferred RTP transport (`falcon-core/src/config.rs:437-443`) |
 | `segment_duration_seconds` | required | `[1.0, 60.0]` | target segment length; rounded to keyframe boundaries |
+| `llhls` | `false` | bool | serve this camera as Low-Latency HLS ([stream/hls](stream/hls.md) D1). Off by default: turning it on changes the on-disk shape of every segment the camera writes (one `moof`+`mdat` becomes a run of parts) and Falcon has no browser harness, so the format is verified against the RFC and a demuxer rather than a real player. With it off the camera serves a byte-identical plain HLS playlist |
+| `part_duration_seconds` | `0.5` | `[0.1, 4.0]`, `≤ segment_duration_seconds` | target LL-HLS partial-segment length ([stream/hls](stream/hls.md) `EXT-X-PART`) — the live-edge latency floor. Parts are held in memory and never written to storage, so lowering this costs CPU and RAM, never disk writes ([operations/host-setup](operations/host-setup.md) "Write budget") |
 | `retention_days` | required | `[0, 3650]` | `0` = keep forever |
 | `motion_gating` | required | — | gate recording on motion; off = always record |
 | `motion_sensitivity` | `0.02` | f32, `(0.0, 1.0]` | fraction of a zone's pixels that must change before the zone fires ([stream/recording](stream/recording.md)) |

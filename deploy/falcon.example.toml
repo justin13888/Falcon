@@ -20,6 +20,13 @@ trace_sample_ratio = 1.0
 url = "sqlite:///app/data/falcon.sqlite?mode=rwc"
 max_connections = 16
 auto_migrate = true
+# WAL checkpoint policy (docs/db/repositories.md D9). Defaults shown.
+# Lower the page threshold to shorten WAL replay after an unclean stop;
+# raise it to check point less often on flash-wear-sensitive hosts
+# (docs/operations/host-setup.md).
+# wal_autocheckpoint_pages = 1000
+# journal_size_limit_bytes = 67108864
+# checkpoint_on_shutdown = true
 
 [storage.primary]
 kind = "filesystem"
@@ -130,8 +137,14 @@ audience = "falcon"
 # name = "Front door"
 # url = "rtsp://mediamtx:8554/cam"   # or synthetic://test?fps=30 for dev
 # onvif_url = "http://mediamtx/onvif/device_service"  # opt-in: enables PTZ (docs/configuration.md)
+# Subscribe to the camera's ONVIF pull-point events and gate recording on
+# the motion it reports (docs/stream/recording.md). Requires onvif_url.
+# onvif_events = true
 # transport = "tcp"
 # segment_duration_seconds = 2.0
+# LL-HLS partial-segment target (docs/stream/hls.md). Lower for less
+# live-edge latency; parts are memory-only, so this never costs disk writes.
+# part_duration_seconds = 0.5
 # retention_days = 30
 # motion_gating = false
 # detection_enabled = true

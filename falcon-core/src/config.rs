@@ -469,6 +469,26 @@ pub struct DatabaseConfig {
     pub max_connections: u32,
     /// Run pending migrations automatically on startup.
     pub auto_migrate: bool,
+    /// WAL auto-checkpoint threshold in pages ([db/repositories] D9). SQLite
+    /// applies 1000 implicitly; Falcon states it so the durability policy is
+    /// readable in one place and tunable for flash-wear-sensitive installs
+    /// ([operations/host-setup]). `0` disables auto-checkpointing entirely,
+    /// which is only safe alongside `checkpoint_on_shutdown` plus an
+    /// operator-driven checkpoint schedule.
+    #[validate(range(max = 1_000_000))]
+    pub wal_autocheckpoint_pages: u32,
+    /// Cap on the `-wal` file after a checkpoint, in bytes
+    /// (`PRAGMA journal_size_limit`). Without it a single large write burst
+    /// leaves the WAL permanently grown, because checkpointing rewinds the
+    /// file without shrinking it. `0` means "truncate to empty"; a negative
+    /// limit (no cap) is deliberately not expressible.
+    #[validate(range(max = 68_719_476_736u64))]
+    pub journal_size_limit_bytes: u64,
+    /// Run `PRAGMA wal_checkpoint(TRUNCATE)` during graceful shutdown, after
+    /// every writer has drained ([db/repositories] D9). Leaves a clean,
+    /// empty WAL so the next boot's `quick_check` reads only the main
+    /// database file.
+    pub checkpoint_on_shutdown: bool,
 }
 
 impl Default for DatabaseConfig {
@@ -477,6 +497,9 @@ impl Default for DatabaseConfig {
             url: "sqlite://data/falcon.sqlite?mode=rwc".to_string(),
             max_connections: 16,
             auto_migrate: true,
+            wal_autocheckpoint_pages: 1000,
+            journal_size_limit_bytes: 67_108_864,
+            checkpoint_on_shutdown: true,
         }
     }
 }
@@ -830,6 +853,17 @@ pub struct CameraConfig {
     /// pair as RTSP (stream/onvif.md D3).
     #[serde(default)]
     pub onvif_url: Option<Url>,
+    /// Subscribe to the camera's ONVIF pull-point event stream and feed its
+    /// motion notifications into recording ([stream/recording] "ONVIF
+    /// -triggered force-open"). Requires `onvif_url`: capability is declared,
+    /// never guessed from the RTSP host ([stream/onvif] D7).
+    ///
+    /// With `motion_gating = true` the device's motion reinforces Falcon's
+    /// own visual gate and takes over if that analysis turns out to be
+    /// impossible for the camera's codec; with `motion_gating = false` it
+    /// becomes the gate outright.
+    #[serde(default)]
+    pub onvif_events: bool,
     /// Preferred RTP transport.
     #[serde(default)]
     pub transport: RtspTransport,
@@ -837,6 +871,32 @@ pub struct CameraConfig {
     /// the nearest keyframe boundary.
     #[validate(range(min = 1.0, max = 60.0))]
     pub segment_duration_seconds: f32,
+    /// Serve this camera's live stream as Low-Latency HLS
+    /// ([stream/hls] D1).
+    ///
+    /// Off by default, and deliberately so. Turning it on changes the shape
+    /// of every segment this camera writes — one `moof`+`mdat` becomes a run
+    /// of parts — and adds `EXT-X-PART` rows plus blocking playlist reload
+    /// to its live playlist. Falcon has no browser harness, so the playlists
+    /// are verified against the RFC's text and the muxer against a demuxer,
+    /// never against a real player ([feature-inventory] LL-HLS). Shipping
+    /// that on by default would apply an unvalidated format change to
+    /// footage that is already written and cannot be re-recorded; flipping
+    /// the default later, once a player has confirmed it, costs one line.
+    ///
+    /// With this off the recorder emits exactly one part per segment, which
+    /// is byte-identical to the pre-LL-HLS output.
+    #[serde(default)]
+    pub llhls: bool,
+    /// Target length of one LL-HLS partial segment, in seconds
+    /// ([stream/hls] `EXT-X-PART`). The live-edge latency floor: a player
+    /// can start playing a part as soon as it is muxed rather than waiting
+    /// for the whole segment. Parts are held in memory and never written to
+    /// storage, so lowering this costs CPU and RAM, never disk writes
+    /// ([operations/host-setup] "Write budget").
+    #[serde(default = "default_part_duration_seconds")]
+    #[validate(range(min = 0.1, max = 4.0))]
+    pub part_duration_seconds: f32,
     /// Keep at most this many days of recordings. 0 = forever.
     #[validate(range(min = 0, max = 3650))]
     pub retention_days: u32,
@@ -886,6 +946,10 @@ pub struct ZoneConfig {
     pub sensitivity: Option<f32>,
 }
 
+fn default_part_duration_seconds() -> f32 {
+    0.5
+}
+
 fn default_motion_sensitivity() -> f32 {
     0.02
 }
@@ -904,7 +968,17 @@ fn validate_camera_config(camera: &CameraConfig) -> Result<(), ValidationError> 
             "camera.username requires camera.password_env",
         ));
     }
+    if camera.part_duration_seconds > camera.segment_duration_seconds {
+        return Err(ValidationError::new(
+            "camera.part_duration_seconds must not exceed camera.segment_duration_seconds",
+        ));
+    }
     validate_camera_zones(&camera.zones)?;
+    if camera.onvif_events && camera.onvif_url.is_none() {
+        return Err(ValidationError::new(
+            "camera.onvif_events requires camera.onvif_url",
+        ));
+    }
     if let Some(onvif_url) = &camera.onvif_url
         && !matches!(onvif_url.scheme(), "http" | "https")
     {
@@ -1147,6 +1221,112 @@ mod tests {
             assert!(cfg.storage.fallback_budget.as_secs() == 10);
             Ok(())
         });
+    }
+
+    /// The WAL checkpoint policy is a pinned durability contract
+    /// ([db/repositories] D9), not an incidental default: `1000` reproduces
+    /// SQLite's implicit auto-checkpoint, `journal_size_limit_bytes` caps a
+    /// `-wal` that would otherwise never shrink, and shutdown truncates.
+    #[test]
+    fn database_checkpoint_defaults_are_pinned() {
+        let db = DatabaseConfig::default();
+        assert_eq!(db.wal_autocheckpoint_pages, 1000);
+        assert_eq!(db.journal_size_limit_bytes, 67_108_864);
+        assert!(db.checkpoint_on_shutdown);
+    }
+
+    /// Out-of-range checkpoint tuning must fail at load, not silently clamp.
+    #[test]
+    fn database_checkpoint_bounds_are_validated() {
+        let cfg = DatabaseConfig {
+            wal_autocheckpoint_pages: 1_000_001,
+            ..DatabaseConfig::default()
+        };
+        assert!(cfg.validate().is_err());
+    }
+
+    /// LL-HLS is opt-in: a camera nobody configured must serve plain HLS,
+    /// because turning it on changes the on-disk shape of every segment that
+    /// camera writes ([stream/hls.md] D1).
+    #[test]
+    fn llhls_is_off_unless_a_camera_asks_for_it() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [auth]
+                    enabled = false
+                    [cameras.front]
+                    id = "11111111-1111-1111-1111-111111111111"
+                    name = "front"
+                    url = "rtsp://example/stream"
+                    retention_days = 7
+                    motion_gating = false
+                    segment_duration_seconds = 2.0
+                    detection_enabled = false
+                    face_enabled = false
+                "#,
+            )?;
+            let cfg = FalconConfig::load(Some(Path::new("config.toml")))
+                .map_err(|e| figment::Error::from(e.to_string()))?;
+            let camera = &cfg.cameras["front"];
+            assert!(!camera.llhls, "llhls must default off");
+            assert!(
+                (camera.part_duration_seconds - 0.5).abs() < f32::EPSILON,
+                "the part target keeps its pinned default"
+            );
+            Ok(())
+        });
+    }
+
+    /// The struct every cross-field test starts from.
+    fn sample_camera() -> CameraConfig {
+        CameraConfig {
+            id: CameraId::new(),
+            name: "x".into(),
+            url: Url::parse("rtsp://example/stream").unwrap(),
+            username: None,
+            password_env: None,
+            onvif_url: None,
+            onvif_events: false,
+            transport: RtspTransport::Tcp,
+            segment_duration_seconds: 2.0,
+            llhls: false,
+            part_duration_seconds: 0.5,
+            retention_days: 1,
+            motion_gating: false,
+            motion_sensitivity: 0.02,
+            motion_luma_threshold: 12,
+            motion_cooldown_seconds: 10.0,
+            zones: Vec::new(),
+            detection_enabled: false,
+            face_enabled: false,
+        }
+    }
+
+    /// The two cross-field rules S78-S80 introduced must fail at load rather
+    /// than produce a playlist that promises what the recorder cannot cut, or
+    /// a subscription with nowhere to connect.
+    #[test]
+    fn camera_cross_field_rules_are_enforced() {
+        let base = sample_camera();
+
+        let mut too_long = base.clone();
+        too_long.part_duration_seconds = 3.0;
+        assert!(
+            validate_camera_config(&too_long).is_err(),
+            "a part longer than its segment must be refused"
+        );
+
+        let mut events_without_url = base.clone();
+        events_without_url.onvif_events = true;
+        events_without_url.onvif_url = None;
+        assert!(
+            validate_camera_config(&events_without_url).is_err(),
+            "onvif_events without onvif_url must be refused"
+        );
+
+        assert!(validate_camera_config(&base).is_ok());
     }
 
     /// S68: the `[audio]` defaults are the pinned ones (configuration.md) —
@@ -1637,8 +1817,11 @@ mod tests {
                 username: None,
                 password_env: None,
                 onvif_url: None,
+                onvif_events: false,
                 transport: RtspTransport::Tcp,
                 segment_duration_seconds: 2.0,
+                llhls: false,
+                part_duration_seconds: 0.5,
                 retention_days: 1,
                 motion_gating: false,
                 motion_sensitivity: 0.02,
@@ -1710,8 +1893,11 @@ mod tests {
             username: None,
             password_env: None,
             onvif_url: Some(Url::parse("rtsp://cam.lan/onvif").unwrap()),
+            onvif_events: false,
             transport: RtspTransport::Tcp,
             segment_duration_seconds: 2.0,
+            llhls: false,
+            part_duration_seconds: 0.5,
             retention_days: 1,
             motion_gating: false,
             motion_sensitivity: 0.02,
