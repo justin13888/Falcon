@@ -34,29 +34,27 @@ proxies) for fetches.
 CLAUDE.md — `test` (nextest, one process per test), `format[:check]`,
 `lint` (clippy, mirroring CI's no-`-D warnings` stance), `coverage`
 (cargo-llvm-cov), `features:check` (cargo-hack powerset), `docs:check`
-(rustdoc with `-D warnings`), `clean:stale` (cargo-sweep, size-bounded,
-D8), the ops-UI
+(rustdoc with `-D warnings`), the ops-UI
 trio `ui:check` / `ui:test` / `ui:build` (all depending on `ui:install`),
 and the aggregate `check`. Its `[tools]` section pins the auxiliary cargo
-tooling (cargo-nextest, cargo-llvm-cov, cargo-hack, cargo-sweep) and Node
-22 for the frontend; the compiler itself stays pinned by
-`rust-toolchain.toml`. These are developer tools invoked by tasks, not
-entries in the dependency graph, so [philosophy](../philosophy.md) T2 does
-not weigh against them — nothing they do reaches a shipped artifact.
+tooling (cargo-nextest, cargo-llvm-cov, cargo-hack) and Node 22 for the
+frontend; the compiler itself stays pinned by `rust-toolchain.toml`.
 
 The four one-shot gates (`lint`, `coverage`, `features:check`,
-`docs:check`) set `CARGO_INCREMENTAL=0`. Incremental caches earn their
-space only when a later build reuses them; a gate writes them once per run
-and never reads them back, and they were 32 GB of `target/` when measured
-(D8). `test` keeps incremental on deliberately — it is the task developers
-re-run against small edits.
+`docs:check`) set `CARGO_INCREMENTAL=0`. A gate pays for the cache on every
+run and collects on it only when the same gate is re-run against a small
+edit, which is not how these four are used; `incremental/` was 32 GB of
+`target/` when measured (D8). `test` keeps incremental on deliberately —
+it is the one developers do re-run against small edits.
 
 CI intentionally runs the raw cargo and npm commands rather than mise so
 the workflow has no extra bootstrap dependency. `CARGO_INCREMENTAL=0` is
 deliberately *not* mirrored into `ci.yml` despite the no-drift rule there:
-`Swatinem/rust-cache` already sets it on every job that runs cargo, and the
-`container` and `ui` jobs run none. Mirroring it would restate a setting
-the cache action owns.
+`Swatinem/rust-cache` already sets it on every host cargo job. The
+`container` job does run cargo, but inside `docker build`, where a host
+environment variable does not reach it and where the `--release` builds are
+non-incremental anyway. Mirroring it would restate a setting the cache
+action owns.
 
 `check` depends on the frontend tasks as well as the cargo ones, because
 the ops UI is not an adjacent project: its built bundle is committed and
@@ -128,13 +126,16 @@ The dependency override is written under `dev` and there is deliberately no
 `[profile.test.package."*"]`: `test` inherits `dev`'s package overrides, so
 one entry covers both. This is load-bearing rather than incidental — the
 486 MB artifact that motivated the change was an integration-test binary,
-built under `test`, and it is stripped only through that inheritance. Do
-not "clarify" it by duplicating the override under `test`, and do not
-assume the `dev` glob is confined to `cargo build`.
+built under `test`, and its dependency half — 69% of the `.debug_info` —
+is stripped only through that inheritance (`[profile.test] debug` handles
+the workspace half). Do not "clarify" it by duplicating the override under
+`test`, and do not assume the `dev` glob is confined to `cargo build`.
 
 Shrinking each artifact does not bound how many are kept — cargo never
-collects the artifacts a rebuild supersedes. `mise run clean:stale` is the
-other half (D8).
+collects the artifacts a rebuild supersedes, and 84% of `target/debug` was
+superseded hashes when this was measured. No task reclaims them yet; D8
+records why the obvious ones are wrong here and `cargo clean` remains the
+blunt instrument.
 
 ### Key shared dependency versions (`Cargo.toml:22-103`)
 
@@ -589,23 +590,38 @@ recorded" rather than guessing.
   `[profile.dev.package."*"] debug = false` drops dependency DWARF outright
   — the glob matches dependencies only, so workspace crates keep their line
   tables. The cost is variable inspection under a debugger, and it is
-  recoverable per-command via `CARGO_PROFILE_DEV_DEBUG` (see "Profiles").
-  The second half is that cargo has no target-dir GC — 84% of
-  `target/debug` was superseded hashes it will never collect — so
-  `mise run clean:stale` bounds the total while the profile bounds each
-  artifact, and the four one-shot gates set `CARGO_INCREMENTAL=0` because
-  they pay for incremental every run and collect on it only when re-run
+  recoverable per-command via `CARGO_PROFILE_TEST_DEBUG` for tests and
+  `CARGO_PROFILE_DEV_DEBUG` for binaries (see "Profiles" — the two are not
+  interchangeable, and reaching for the wrong one silently does nothing).
+  Cargo has no target-dir GC — 84% of `target/debug` was superseded hashes
+  it will never collect — so the size of the directory is bounded here only
+  through the size of each artifact. **Reclaiming the stale ones is
+  deliberately left unsolved**, because both obvious mechanisms are wrong
+  for this repository and a wrong one is worse than none: it silently
+  destroys the warm dependency tree (openh264 compiled from source through
+  nasm, `ort`, `sqlx`) and turns every run into the cold rebuild this
+  decision rejects `cargo clean` for. `cargo clean` stays the blunt,
+  honest instrument until something better is measured. The four one-shot
+  gates do set `CARGO_INCREMENTAL=0`, which is independent of any of this:
+  they pay for the cache every run and collect on it only when re-run
   against a small edit, which is not how they are used.
 
-  That task is `cargo sweep --maxsize 20GB`, not `--time N`: cargo-sweep
-  reads *access* time to decide age, and this project's own storage
-  guidance mounts `noatime` ([host-setup](host-setup.md) "Filesystem
-  choice"), where atime never advances on read. Under `--time 7` the warm
-  dependency tree — openh264 compiled from source through nasm, ort, sqlx
-  — reads as untouched and is deleted, forcing exactly the cold rebuild
-  this decision rejects `cargo clean` for. A size budget is a no-op below
-  the budget and needs no timestamp semantics to be safe.
-  Rejected: leaving the profiles alone and reaching for `cargo clean` (it
+  Rejected for reclamation, both measured against cargo-sweep 0.8.0:
+  `cargo sweep --time N`, because cargo-sweep reads *access* time and this
+  developer's build volume is mounted `noatime`, where atime never advances
+  on read — "older than 7 days" silently becomes "not recompiled in 7
+  days", which is the warm tree (with atime backdated and mtime current,
+  `--time 7` reported it would delete in-use artifacts). And `cargo sweep
+  --maxsize N`, because the budget is measured against the whole `target/`
+  while removal only ever touches hashed artifacts: `incremental/`, `doc/`
+  and the top-level hardlinked binaries are counted and unreclaimable. At
+  the measured 4.98 GiB, `--maxsize 1` reclaims 3.14 GiB and stops; once
+  the unreclaimable share exceeds the budget the task deletes every
+  artifact on every run and still never reaches it. Its victim ordering is
+  the same `accessed()` call, so it inherits the atime defect too.
+
+  Rejected as a substitute for shrinking the artifacts: leaving the
+  profiles alone and reaching for `cargo clean` whenever the disk fills (it
   refills within a week of ordinary development, and CI had already needed
   `CARGO_PROFILE_DEV_DEBUG=0` to fit the runner's ~14 GB — the workaround
   existed because the default was wrong); `split-debuginfo = "unpacked"`

@@ -6,11 +6,6 @@
 "cargo:cargo-nextest" = "latest"
 "cargo:cargo-llvm-cov" = "latest"
 "cargo:cargo-hack" = "latest"
-# Reclaims superseded build artifacts. Cargo never collects the artifacts a
-# rebuild supersedes, so hashes accumulate one set per changed flag or
-# feature resolution; 84% of `target/debug` was stale copies when this was
-# measured (deployment.md D8).
-"cargo:cargo-sweep" = "latest"
 # The ops UI is a Vite/Svelte tree whose built output is committed and
 # embedded at cargo build time (docs/server/ops-ui.md), so the frontend is
 # part of this workspace's correctness, not an adjacent project. Pinned to
@@ -56,22 +51,6 @@ env = { CARGO_INCREMENTAL = "0" }
 description = "rustdoc with warnings denied"
 run = "cargo doc --workspace --no-deps"
 env = { RUSTDOCFLAGS = "-D warnings", CARGO_INCREMENTAL = "0" }
-
-[tasks."clean:stale"]
-# Cargo has no target-dir GC: a rebuild writes a new hash and leaves the old
-# artifacts behind forever, so `target/` grows without bound across feature
-# resolutions, flag changes and toolchain bumps. The profile settings in
-# `Cargo.toml` shrink each artifact; this bounds the total.
-#
-# `--maxsize`, deliberately, and not `--time N`: cargo-sweep decides "old"
-# from the *access* time, and this workspace lives on a `noatime` mount
-# (host-setup.md "Filesystem choice"), where atime never advances on read.
-# `--time 7` there means "not recompiled in 7 days", which is precisely the
-# warm dependency tree — openh264 built from source through nasm, ort, sqlx
-# — so it would force the cold rebuild D8 rejects `cargo clean` for.
-# `--maxsize` is a no-op below the budget and only ever trims down to it.
-description = "Trim target/ back to 20 GB, oldest artifacts first"
-run = "cargo sweep --maxsize 20GB"
 
 # --- Ops UI (falcon-server/ui) ------------------------------------------
 # These mirror the `ui` job in .github/workflows/ci.yml. They exist here
