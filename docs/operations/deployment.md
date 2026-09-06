@@ -581,44 +581,61 @@ recorded" rather than guessing.
 
 - **D8 — Debug builds carry line tables; dependencies carry no debug info
   at all.** Measured on this workspace: a debug integration-test binary was
-  486 MB, of which 459 MB (94.6%) was `.debug_*` against 13 MB of `.text`,
-  and attributing `.debug_info` by originating crate put 69% in
+  485.7 MB, of which 459.3 MB (94.6%) was `.debug_*` against 13.0 MB of
+  `.text`, and attributing `.debug_info` by originating crate put 69% in
   dependencies against 31% in workspace crates. Across ~30 test and example
   targets, each linking its own copy of that DWARF, `target/` reached
-  112 GB and filled the disk. `debug = "line-tables-only"` on `dev`/`test`
-  keeps the `file:line` a panic, a backtrace or a failing test reports, and
+  112 GB and filled the disk, 32 GB of it `incremental/`. Percentages in
+  this paragraph are of that 112 GB measurement; later figures taken after
+  the change say so.
+
+  `debug = "line-tables-only"` on `dev`/`test` keeps the `file:line` a
+  panic, a backtrace or a failing test reports, and
   `[profile.dev.package."*"] debug = false` drops dependency DWARF outright
   — the glob matches dependencies only, so workspace crates keep their line
-  tables. The cost is variable inspection under a debugger, and it is
-  recoverable per-command via `CARGO_PROFILE_TEST_DEBUG` for tests and
-  `CARGO_PROFILE_DEV_DEBUG` for binaries (see "Profiles" — the two are not
-  interchangeable, and reaching for the wrong one silently does nothing).
-  Cargo has no target-dir GC — 84% of `target/debug` was superseded hashes
-  it will never collect — so the size of the directory is bounded here only
-  through the size of each artifact. **Reclaiming the stale ones is
-  deliberately left unsolved**, because both obvious mechanisms are wrong
-  for this repository and a wrong one is worse than none: it silently
-  destroys the warm dependency tree (openh264 compiled from source through
-  nasm, `ort`, `sqlx`) and turns every run into the cold rebuild this
-  decision rejects `cargo clean` for. `cargo clean` stays the blunt,
-  honest instrument until something better is measured. The four one-shot
-  gates do set `CARGO_INCREMENTAL=0`, which is independent of any of this:
-  they pay for the cache every run and collect on it only when re-run
-  against a small edit, which is not how they are used.
+  tables. The cost is variable inspection under a debugger, recoverable
+  per-command **for workspace crates only**, via `CARGO_PROFILE_TEST_DEBUG`
+  for tests and `CARGO_PROFILE_DEV_DEBUG` for binaries (see "Profiles" —
+  the two are not interchangeable, and reaching for the wrong one silently
+  does nothing). No environment variable reaches a `package."*"` override,
+  so stepping into a dependency means relaxing that entry in `Cargo.toml`
+  and rebuilding the graph.
 
-  Rejected for reclamation, both measured against cargo-sweep 0.8.0:
-  `cargo sweep --time N`, because cargo-sweep reads *access* time and this
-  developer's build volume is mounted `noatime`, where atime never advances
-  on read — "older than 7 days" silently becomes "not recompiled in 7
-  days", which is the warm tree (with atime backdated and mtime current,
-  `--time 7` reported it would delete in-use artifacts). And `cargo sweep
-  --maxsize N`, because the budget is measured against the whole `target/`
-  while removal only ever touches hashed artifacts: `incremental/`, `doc/`
-  and the top-level hardlinked binaries are counted and unreclaimable. At
-  the measured 4.98 GiB, `--maxsize 1` reclaims 3.14 GiB and stops; once
-  the unreclaimable share exceeds the budget the task deletes every
+  Cargo has no target-dir GC — 84% of `target/debug` was superseded hashes
+  it will never collect, in that same 112 GB measurement — so the directory
+  is bounded here only through the size of each artifact. **Reclaiming the
+  stale ones is deliberately left unsolved**, because both obvious
+  mechanisms are wrong for this repository, and a wrong one is worse than
+  none: it silently destroys the warm dependency tree (openh264 compiled
+  from source through nasm, `ort`, `sqlx`) and turns every run into the
+  cold rebuild this decision rejects `cargo clean` for. `cargo clean` stays
+  the blunt, honest instrument until something better is measured.
+
+  The four one-shot gates do set `CARGO_INCREMENTAL=0`, independently of
+  all that: they pay for the cache every run and collect on it only when
+  re-run against a small edit. `lint` is the weak case — `check` depends on
+  it, so clippy is re-run often — so the trade is deliberate rather than
+  free: 32 GB of `incremental/` against re-running those four gates cold.
+
+  Rejected for reclamation, both measured against cargo-sweep 0.8.0.
+  `cargo sweep --time N` reads *access* time, and the build volume it was
+  measured on is mounted `noatime`, where atime never advances on read, so
+  "older than 7 days" silently becomes "not recompiled in 7 days" — the
+  warm tree. With atime backdated and mtime current, `--time 7` flipped
+  from reporting nothing to reporting it would delete the in-use
+  artifacts. Nothing in this repository requires `noatime` and Linux
+  defaults to `relatime`, so that rejection is conditional on the host;
+  a future task must not silently assume either mount.
+
+  `cargo sweep --maxsize N` fails unconditionally instead. Its budget is
+  measured against the whole `target/`, but removal only ever touches
+  hashed artifacts, so `incremental/`, `doc/` and the top-level hardlinked
+  binaries are counted and unreclaimable. Against a post-change `target/`
+  of 4.98 GiB, `--maxsize 1` (the unit is MB — reclaim everything
+  possible) reclaims 3.14 GiB and stops, 60% of the tree. Once the
+  unreclaimable share alone exceeds the budget, the task deletes every
   artifact on every run and still never reaches it. Its victim ordering is
-  the same `accessed()` call, so it inherits the atime defect too.
+  the same `accessed()` call, so it inherits the atime defect as well.
 
   Rejected as a substitute for shrinking the artifacts: leaving the
   profiles alone and reaching for `cargo clean` whenever the disk fills (it
