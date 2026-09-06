@@ -6,6 +6,11 @@
 "cargo:cargo-nextest" = "latest"
 "cargo:cargo-llvm-cov" = "latest"
 "cargo:cargo-hack" = "latest"
+# Reclaims superseded build artifacts. Cargo never collects the artifacts a
+# rebuild supersedes, so hashes accumulate one set per changed flag or
+# feature resolution; 84% of `target/debug` was stale copies when this was
+# measured (deployment.md D8).
+"cargo:cargo-sweep" = "latest"
 # The ops UI is a Vite/Svelte tree whose built output is committed and
 # embedded at cargo build time (docs/server/ops-ui.md), so the frontend is
 # part of this workspace's correctness, not an adjacent project. Pinned to
@@ -30,19 +35,34 @@ run = "cargo fmt --all"
 # lints still fail on real bugs. Mirrors .github/workflows/ci.yml.
 description = "Clippy (deny-by-default correctness lints)"
 run = "cargo clippy --workspace --all-targets"
+# One-shot gate: its incremental caches are written once and never reused,
+# so they are pure disk cost (deployment.md D8). Same for the three gates
+# below. `test` is deliberately left incremental — it is run iteratively.
+env = { CARGO_INCREMENTAL = "0" }
 
 [tasks.coverage]
 description = "LLVM coverage"
 run = "cargo llvm-cov nextest --workspace"
+env = { CARGO_INCREMENTAL = "0" }
 
 [tasks."features:check"]
 description = "Every reachable feature combination"
 run = "cargo hack check --workspace --feature-powerset --no-dev-deps"
+env = { CARGO_INCREMENTAL = "0" }
 
 [tasks."docs:check"]
 description = "rustdoc with warnings denied"
 run = "cargo doc --workspace --no-deps"
-env = { RUSTDOCFLAGS = "-D warnings" }
+env = { RUSTDOCFLAGS = "-D warnings", CARGO_INCREMENTAL = "0" }
+
+[tasks."clean:stale"]
+# Cargo has no target-dir GC: a rebuild writes a new hash and leaves the old
+# artifacts behind forever, so `target/` grows without bound across feature
+# resolutions, flag changes and toolchain bumps. The profile settings in
+# `Cargo.toml` shrink each artifact; this bounds how many are kept. Seven
+# days keeps the current checkout and a week of branch-switching warm.
+description = "Reclaim build artifacts unused for 7 days"
+run = "cargo sweep --time 7"
 
 # --- Ops UI (falcon-server/ui) ------------------------------------------
 # These mirror the `ui` job in .github/workflows/ci.yml. They exist here
