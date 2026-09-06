@@ -35,9 +35,11 @@ run = "cargo fmt --all"
 # lints still fail on real bugs. Mirrors .github/workflows/ci.yml.
 description = "Clippy (deny-by-default correctness lints)"
 run = "cargo clippy --workspace --all-targets"
-# One-shot gate: its incremental caches are written once and never reused,
-# so they are pure disk cost (deployment.md D8). Same for the three gates
-# below. `test` is deliberately left incremental — it is run iteratively.
+# Gates pay for incremental unconditionally and collect on it only when the
+# same gate is re-run against a small edit, which is not how these four are
+# used; `incremental/` was 32 GB when measured (deployment.md D8). Applies
+# to the three gates below too. `test` is deliberately left incremental —
+# it is the one developers do re-run against small edits.
 env = { CARGO_INCREMENTAL = "0" }
 
 [tasks.coverage]
@@ -59,10 +61,17 @@ env = { RUSTDOCFLAGS = "-D warnings", CARGO_INCREMENTAL = "0" }
 # Cargo has no target-dir GC: a rebuild writes a new hash and leaves the old
 # artifacts behind forever, so `target/` grows without bound across feature
 # resolutions, flag changes and toolchain bumps. The profile settings in
-# `Cargo.toml` shrink each artifact; this bounds how many are kept. Seven
-# days keeps the current checkout and a week of branch-switching warm.
-description = "Reclaim build artifacts unused for 7 days"
-run = "cargo sweep --time 7"
+# `Cargo.toml` shrink each artifact; this bounds the total.
+#
+# `--maxsize`, deliberately, and not `--time N`: cargo-sweep decides "old"
+# from the *access* time, and this workspace lives on a `noatime` mount
+# (host-setup.md "Filesystem choice"), where atime never advances on read.
+# `--time 7` there means "not recompiled in 7 days", which is precisely the
+# warm dependency tree — openh264 built from source through nasm, ort, sqlx
+# — so it would force the cold rebuild D8 rejects `cargo clean` for.
+# `--maxsize` is a no-op below the budget and only ever trims down to it.
+description = "Trim target/ back to 20 GB, oldest artifacts first"
+run = "cargo sweep --maxsize 20GB"
 
 # --- Ops UI (falcon-server/ui) ------------------------------------------
 # These mirror the `ui` job in .github/workflows/ci.yml. They exist here

@@ -28,6 +28,7 @@ mise run lint          # Clippy (hygiene lints stay at warn; correctness lints d
 mise run coverage      # LLVM coverage
 mise run features:check # every reachable feature combination
 mise run docs:check    # rustdoc with warnings denied
+mise run clean:stale   # trim target/ back to its size budget
 ```
 
 Run `mise run check` before handing off changes.
