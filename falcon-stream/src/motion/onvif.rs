@@ -28,6 +28,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use metrics::{counter, gauge};
 use parking_lot::Mutex;
 use tokio::time::Instant;
@@ -68,10 +69,46 @@ const MIN_EMPTY_POLL_INTERVAL: Duration = Duration::from_millis(200);
 const RETRY_INITIAL: Duration = Duration::from_secs(1);
 const RETRY_MAX: Duration = Duration::from_secs(60);
 
+/// Floor for a subscription term. A device that grants nothing usable — a
+/// termination time already in the past, or seconds away — would otherwise
+/// drive the renewal lead to zero and spin.
+const MIN_SUBSCRIPTION_TERM: Duration = Duration::from_secs(2);
+
+/// Floor for a single poll's budget, so shortening it against an imminent
+/// renewal can never degenerate into a busy loop.
+const MIN_POLL_BUDGET: Duration = Duration::from_secs(1);
+
 /// How long after establishing or renewing a subscription granted for `term`
 /// the next renewal falls due.
+///
+/// The lead is [`RENEW_MARGIN`], but never more than half the term: a device
+/// is free to grant less than we asked for, and 10 s is a common firmware
+/// minimum. Subtracting a flat 20 s from that leaves no lead at all, so
+/// renewal fell due the instant the subscription opened.
 fn renew_after(term: Duration) -> Duration {
-    term.saturating_sub(RENEW_MARGIN)
+    term.saturating_sub(RENEW_MARGIN.min(term / 2))
+}
+
+/// The subscription term actually in force.
+///
+/// `requested` is what we asked for; a device may grant less, and the grant
+/// is what expires. Clamped below because a device that answers with a
+/// termination time already in the past has told us nothing usable.
+fn effective_term(requested: Duration, granted: Option<DateTime<Utc>>) -> Duration {
+    let Some(until) = granted else {
+        return requested;
+    };
+    let remaining = (until - Utc::now()).to_std().unwrap_or(Duration::ZERO);
+    remaining.clamp(MIN_SUBSCRIPTION_TERM, requested)
+}
+
+/// How long this poll may block without pushing renewal past its deadline.
+///
+/// A long poll occupies the loop, and the renewal check only runs between
+/// polls: a full-length poll starting just before the deadline returned after
+/// the subscription had already expired.
+fn poll_budget(until_renew: Duration) -> Duration {
+    PULL_TIMEOUT.min(until_renew).max(MIN_POLL_BUDGET)
 }
 
 /// Doubling retry delay for the `n`th consecutive session failure.
@@ -374,7 +411,9 @@ impl OnvifMotionSource {
             "ONVIF pull-point subscription established");
         gauge!("falcon_onvif_subscription_up", "camera" => self.camera.clone()).set(1);
 
-        let mut renew_at = Instant::now() + renew_after(SUBSCRIPTION_TERMINATION);
+        // The device's grant, not our request, is what expires.
+        let term = effective_term(SUBSCRIPTION_TERMINATION, subscription.termination_time);
+        let mut renew_at = Instant::now() + renew_after(term);
         let subscribed_at = Instant::now();
         let mut silence_warned = false;
         let mut delivered_any = false;
@@ -393,13 +432,14 @@ impl OnvifMotionSource {
             {
                 break SessionOutcome::Failed(err);
             } else if Instant::now() >= renew_at {
-                renew_at = Instant::now() + renew_after(SUBSCRIPTION_TERMINATION);
+                renew_at = Instant::now() + renew_after(term);
             }
 
             let started = Instant::now();
+            let budget = poll_budget(renew_at.saturating_duration_since(started));
             let pull = tokio::select! {
                 () = cancel.cancelled() => break SessionOutcome::Cancelled,
-                pull = client.pull_messages(&subscription, PULL_TIMEOUT, MESSAGE_LIMIT) => pull,
+                pull = client.pull_messages(&subscription, budget, MESSAGE_LIMIT) => pull,
             };
             // Checked for every poll outcome, not just an empty batch. A
             // device that lets the long poll expire takes the `Timeout` arm
