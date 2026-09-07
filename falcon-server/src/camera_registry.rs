@@ -287,15 +287,14 @@ impl CameraRegistry {
                     target_segment_duration: std::time::Duration::from_secs_f32(
                         cfg.segment_duration_seconds,
                     ),
-                    // With LL-HLS off the recorder still cuts parts — that
-                    // is how it muxes — but one per segment, which is the
-                    // degenerate case that is byte-identical to the
-                    // pre-LL-HLS output. Nothing publishes them.
-                    part_duration: if cfg.llhls {
-                        std::time::Duration::from_secs_f32(cfg.part_duration_seconds)
-                    } else {
-                        std::time::Duration::from_secs_f32(cfg.segment_duration_seconds)
-                    },
+                    // With LL-HLS off the recorder does not cut parts at
+                    // all, so the segment it stores is the single
+                    // `moof`+`mdat` the pre-LL-HLS recorder wrote. Passing
+                    // the segment target here instead only made the part cut
+                    // fire first whenever the GOP did not divide it evenly.
+                    part_duration: cfg
+                        .llhls
+                        .then(|| std::time::Duration::from_secs_f32(cfg.part_duration_seconds)),
                     ..RecorderConfig::defaults_for_camera(cfg.id)
                 },
                 self.deps.storage.clone(),
