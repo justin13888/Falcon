@@ -17,9 +17,15 @@
 //! - `GET /streams/{camera_id}/vod.m3u8?start=<RFC3339>&end=<RFC3339>` —
 //!   time-range VOD playlist for historical playback (stream/hls.md D6)
 //!
-//! Low-latency HLS partial segments are NOT implemented yet (tracked as
-//! issue #2 — see stream/hls.md D1); the playlist `EXT-X-VERSION` is 6 and
-//! the `EXT-X-TARGETDURATION` reflects the configured segment length.
+//! - `GET /streams/{camera_id}/parts/{seq}.{index}.m4s?rec=<recording_id>` —
+//!   an LL-HLS partial segment, served from memory and never stored
+//!
+//! Low-latency HLS is per-camera and opt-in (`cameras.*.llhls`,
+//! [stream/hls.md] D1). A camera with it off serves the plain playlist
+//! unchanged and buffers no parts; one with it on additionally advertises
+//! `EXT-X-SERVER-CONTROL`, `EXT-X-PART-INF`, `EXT-X-PART` and
+//! `EXT-X-PRELOAD-HINT`, and honours `_HLS_msn`/`_HLS_part` blocking
+//! reload.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -41,11 +47,6 @@ use tracing::{debug, error, instrument, warn};
 
 use crate::error::StreamError;
 
-/// Ceiling on how long a blocking playlist reload is held. RFC 8216bis
-/// advises a server not to hold one much beyond three target durations; past
-/// that a stale playlist beats a hung request, and the client reloads. Kept
-/// well under any sane reverse-proxy read timeout
-/// ([../operations/reverse-proxy.md]).
 /// How far past its target a segment may run before the recorder force-cuts
 /// it without a keyframe (`max_segment_duration / target_segment_duration`
 /// for the shipped defaults, [stream/recording.md] "Media segment"). The
@@ -53,6 +54,11 @@ use crate::error::StreamError;
 /// its keyframe holds proportionally more parts than TARGETDURATION suggests.
 const MAX_SEGMENT_OVERRUN_FACTOR: f64 = 4.0;
 
+/// Ceiling on how long a blocking playlist reload is held. RFC 8216bis
+/// advises a server not to hold one much beyond three target durations; past
+/// that a stale playlist beats a hung request, and the client reloads. Kept
+/// well under any sane reverse-proxy read timeout
+/// ([../operations/reverse-proxy.md]).
 const BLOCKING_RELOAD_TIMEOUT: Duration = Duration::from_secs(6);
 
 /// How many segments' worth of parts the live buffer keeps. RFC 8216bis
@@ -528,10 +534,7 @@ impl HlsAssembler {
             // Taken over the very parts this playlist renders, so no part can
             // slip in between reading the ceiling and writing the rows, and
             // so an old anomaly stops inflating the target the moment it
-            // leaves the buffer. Capped at TARGETDURATION: a part longer than
-            // a segment is incoherent, and letting one drag PART-HOLD-BACK
-            // (three times this) up with it would tell players to start
-            // minutes behind the live edge.
+            // leaves the buffer.
             let widest = parts
                 .iter()
                 .map(|p| p.duration)
