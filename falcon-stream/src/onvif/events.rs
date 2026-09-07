@@ -59,6 +59,58 @@ pub struct PullPointSubscription {
     /// `TerminationTime`, when the device reported a parseable one. Drives
     /// renewal scheduling; absent means "renew on the caller's own cadence".
     pub termination_time: Option<DateTime<Utc>>,
+    /// `CurrentTime` — the device's own clock at the moment it stamped
+    /// `termination_time`. WS-BaseNotification carries it precisely so the
+    /// remaining term can be measured as `termination - current` on the
+    /// device's clock rather than against ours: surveillance hardware
+    /// routinely runs without a working RTC or NTP, and a camera hours off
+    /// would otherwise look like it granted a term already expired.
+    pub current_time: Option<DateTime<Utc>>,
+}
+
+/// What a device granted, from a `CreatePullPointSubscription` or a `Renew`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SubscriptionTerm {
+    /// `TerminationTime`, if the device reported a parseable one.
+    pub termination_time: Option<DateTime<Utc>>,
+    /// `CurrentTime`, if the device reported a parseable one.
+    pub current_time: Option<DateTime<Utc>>,
+}
+
+impl SubscriptionTerm {
+    /// How long the grant runs, measured on whichever clock is coherent.
+    ///
+    /// `termination - current` when the device stamped both, so its own skew
+    /// cancels. Falling back to our clock when it did not, and to `None` when
+    /// it named no termination at all.
+    #[must_use]
+    pub fn remaining(&self) -> Option<Duration> {
+        let until = self.termination_time?;
+        let from = self.current_time.unwrap_or_else(Utc::now);
+        (until - from).to_std().ok()
+    }
+}
+
+/// Parse the times out of a response that grants or extends a subscription.
+fn parse_term(node: &XmlNode) -> SubscriptionTerm {
+    let at = |name: &str| {
+        node.find(name)
+            .map(XmlNode::text)
+            .filter(|text| !text.is_empty())
+            .and_then(|text| DateTime::parse_from_rfc3339(text).ok())
+            .map(|dt| dt.with_timezone(&Utc))
+    };
+    SubscriptionTerm {
+        termination_time: at("TerminationTime"),
+        current_time: at("CurrentTime"),
+    }
+}
+
+/// The term a `RenewResponse` grants. A device may cap a renewal shorter than
+/// the original subscription, so this is read on every renewal rather than
+/// assumed constant from the create.
+pub(crate) fn parse_renew_term(doc: &XmlNode) -> Result<SubscriptionTerm, OnvifError> {
+    Ok(parse_term(doc.require("RenewResponse")?))
 }
 
 /// One motion notification pulled from the device's queue.
@@ -146,16 +198,12 @@ pub(crate) fn parse_subscription(
             "subscription address {address_text:?} is not a valid url: {err}"
         ))
     })?;
-    let termination_time = response
-        .find("TerminationTime")
-        .map(XmlNode::text)
-        .filter(|text| !text.is_empty())
-        .and_then(|text| DateTime::parse_from_rfc3339(text).ok())
-        .map(|dt| dt.with_timezone(&Utc));
+    let term = parse_term(response);
     Ok(PullPointSubscription {
         address,
         reference_parameters: extract_reference_parameters(raw),
-        termination_time,
+        termination_time: term.termination_time,
+        current_time: term.current_time,
     })
 }
 

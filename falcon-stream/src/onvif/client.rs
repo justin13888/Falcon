@@ -506,12 +506,14 @@ impl OnvifClient {
         &self,
         subscription: &PullPointSubscription,
         termination: Duration,
-    ) -> Result<(), OnvifError> {
+    ) -> Result<events::SubscriptionTerm, OnvifError> {
         let body = events::renew_body(termination);
         let doc = self
             .call_subscription(subscription, events::ACTION_RENEW, &body, None)
             .await?;
-        expect_response(&doc, "RenewResponse")
+        // The renewal's own grant, not the create's: a device is free to cap
+        // a renewal shorter than the subscription it first handed out.
+        events::parse_renew_term(&doc)
     }
 
     /// WS-BaseNotification `Unsubscribe`: close the subscription and let the

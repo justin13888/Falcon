@@ -43,6 +43,7 @@ pub use muxer::{
 pub use onvif::{
     Capabilities, DeviceInformation, DiscoveredDevice, MediaProfile, MotionNotification,
     OnvifClient, OnvifError, PanTilt, PtzPreset, PtzVector, PullPointSubscription,
+    SubscriptionTerm,
 };
 // WS-Discovery, re-exported as a module because callers want both
 // `discover` (multicast) and `probe` (directed). architecture.md's public

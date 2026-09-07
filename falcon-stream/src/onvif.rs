@@ -34,6 +34,6 @@ pub use client::OnvifClient;
 pub use device::{Capabilities, DeviceInformation};
 pub use discovery::DiscoveredDevice;
 pub use error::OnvifError;
-pub use events::{MotionNotification, PullPointSubscription};
+pub use events::{MotionNotification, PullPointSubscription, SubscriptionTerm};
 pub use media::MediaProfile;
 pub use ptz::{PanTilt, PtzPreset, PtzVector};
