@@ -186,9 +186,23 @@ debug = false
 
 [profile.dev]
 opt-level = 0
-debug = true
+# Line tables, not full DWARF. A debug integration-test binary measured
+# 486 MB, of which 459 MB was `.debug_*` and 13 MB was `.text`; with ~30
+# test/example targets and the stale hashes cargo never collects, `target/`
+# reached 112 GB. Line tables keep the `file:line` that panics, backtraces
+# and test failures actually report, and drop the variable-inspection DWARF
+# that costs the space (deployment.md D8).
+debug = "line-tables-only"
 incremental = true
+
+# Dependencies contributed 69% of the measured `.debug_info` and are not
+# what anyone single-steps. Frame *names* in a backtrace come from the
+# symbol table rather than DWARF, so they survive; only `file:line` within
+# a dependency frame is lost. The `*` glob matches dependencies only —
+# workspace members keep the line tables set above (deployment.md D8).
+[profile.dev.package."*"]
+debug = false
 
 [profile.test]
 opt-level = 1
-debug = true
+debug = "line-tables-only"

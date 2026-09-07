@@ -34,13 +34,27 @@ proxies) for fetches.
 CLAUDE.md — `test` (nextest, one process per test), `format[:check]`,
 `lint` (clippy, mirroring CI's no-`-D warnings` stance), `coverage`
 (cargo-llvm-cov), `features:check` (cargo-hack powerset), `docs:check`
-(rustdoc with `-D warnings`), the ops-UI trio `ui:check` / `ui:test` /
-`ui:build` (all depending on `ui:install`), and the aggregate `check`. Its
-`[tools]` section pins the auxiliary cargo tooling (cargo-nextest,
-cargo-llvm-cov, cargo-hack) and Node 22 for the frontend; the compiler
-itself stays pinned by `rust-toolchain.toml`. CI intentionally runs the raw
-cargo and npm commands rather than mise so the workflow has no extra
-bootstrap dependency.
+(rustdoc with `-D warnings`), the ops-UI
+trio `ui:check` / `ui:test` / `ui:build` (all depending on `ui:install`),
+and the aggregate `check`. Its `[tools]` section pins the auxiliary cargo
+tooling (cargo-nextest, cargo-llvm-cov, cargo-hack) and Node 22 for the
+frontend; the compiler itself stays pinned by `rust-toolchain.toml`.
+
+The four one-shot gates (`lint`, `coverage`, `features:check`,
+`docs:check`) set `CARGO_INCREMENTAL=0`. A gate pays for the cache on every
+run and collects on it only when the same gate is re-run against a small
+edit, which is not how these four are used; `incremental/` was 32 GB of
+`target/` when measured (D8). `test` keeps incremental on deliberately —
+it is the one developers do re-run against small edits.
+
+CI intentionally runs the raw cargo and npm commands rather than mise so
+the workflow has no extra bootstrap dependency. `CARGO_INCREMENTAL=0` is
+deliberately *not* mirrored into `ci.yml` despite the no-drift rule there:
+`Swatinem/rust-cache` already sets it on every host cargo job. The
+`container` job does run cargo, but inside `docker build`, where a host
+environment variable does not reach it and where the `--release` builds are
+non-incremental anyway. Mirroring it would restate a setting the cache
+action owns.
 
 `check` depends on the frontend tasks as well as the cargo ones, because
 the ops UI is not an adjacent project: its built bundle is committed and
@@ -66,18 +80,62 @@ Pedantic/nursery groups are deliberately excluded (`Cargo.toml:121-124`).
 Test modules opt out locally with `#![allow(clippy::unwrap_used, …)]`
 ([operations/testing](testing.md)).
 
-### Profiles (`Cargo.toml:139-155`)
+### Profiles (`Cargo.toml:179-208`)
 
 | Profile | Settings |
 |---|---|
-| `release` | `lto = "thin"`, `codegen-units = 1`, `panic = "abort"`, `strip = "symbols"`, `opt-level = 3` |
-| `dev` | `opt-level = 0`, incremental |
-| `test` | `opt-level = 1` |
+| `release` | `lto = "thin"`, `codegen-units = 1`, `panic = "abort"`, `strip = "symbols"`, `opt-level = 3`, `debug = false` |
+| `dev` | `opt-level = 0`, incremental, `debug = "line-tables-only"` |
+| `dev.package."*"` | `debug = false` — dependencies only, the glob does not match workspace members; **inherited by `test`** |
+| `test` | `opt-level = 1`, `debug = "line-tables-only"` |
 
 `panic = "abort"` is deliberate: it pairs with the fail-fast/restart-whole
 philosophy ([architecture](../architecture.md) D5) and shrinks the binary.
 Note `tracing` is compiled with `release_max_level_debug`
-(`Cargo.toml:47`): `trace!` sites vanish from release binaries.
+(`Cargo.toml:45`): `trace!` sites vanish from release binaries.
+
+The debug-info settings are a **disk budget**, not a preference. Full DWARF
+put a debug integration-test binary at 486 MB — 459 MB of `.debug_*`
+against 13 MB of `.text` — and `target/` at 112 GB (D8). Line tables keep
+the `file:line` that a panic, a backtrace or a failing test reports;
+dependency frames keep their *names*, which come from the symbol table
+rather than DWARF. What is gone is variable inspection under a debugger.
+A developer who needs it restores full DWARF for the workspace crates for
+one command, without editing the manifest — **but the variable depends on
+the command**, because `cargo test` builds every unit under `test` and this
+manifest sets `test`'s `debug` explicitly, so the `dev` value is never
+inherited:
+
+```bash
+CARGO_PROFILE_TEST_DEBUG=full cargo nextest run -p falcon-stream  # tests
+CARGO_PROFILE_DEV_DEBUG=full  cargo run -p falcon-server          # binaries
+```
+
+Reaching for `CARGO_PROFILE_DEV_DEBUG` on a `cargo test` invocation is the
+easy mistake: it is accepted, changes nothing, and looks like the setting
+is stuck. Either variable reaches its profile's `debug` key only; the
+`package."*"` override is separate, so dependencies stay stripped and the
+rebuild stays proportional to the workspace rather than the whole graph.
+Stepping into a dependency needs that override itself relaxed in
+`Cargo.toml`. The same mechanism is how CI drives debug info *below* this
+baseline — `CARGO_PROFILE_DEV_DEBUG=0` **and**
+`CARGO_PROFILE_TEST_DEBUG=0` in `ci.yml`, both needed for the same reason,
+see "Continuous integration".
+
+The dependency override is written under `dev` and there is deliberately no
+`[profile.test.package."*"]`: `test` inherits `dev`'s package overrides, so
+one entry covers both. This is load-bearing rather than incidental — the
+486 MB artifact that motivated the change was an integration-test binary,
+built under `test`, and its dependency half — 69% of the `.debug_info` —
+is stripped only through that inheritance (`[profile.test] debug` handles
+the workspace half). Do not "clarify" it by duplicating the override under
+`test`, and do not assume the `dev` glob is confined to `cargo build`.
+
+Shrinking each artifact does not bound how many are kept — cargo never
+collects the artifacts a rebuild supersedes, and 84% of `target/debug` was
+superseded hashes when this was measured. No task reclaims them yet; D8
+records why the obvious ones are wrong here and `cargo clean` remains the
+blunt instrument.
 
 ### Key shared dependency versions (`Cargo.toml:22-103`)
 
@@ -420,7 +478,13 @@ Rust jobs inside the hosted runner's ~14 GB free space: a free-disk step
 deletes preinstalled toolchains the job never uses, and
 `CARGO_PROFILE_DEV_DEBUG=0` / `CARGO_PROFILE_TEST_DEBUG=0` strip debug info
 from CI builds (a full workspace build with debug info exceeds the runner's
-disk and kills the job mid-step). `ui`: Node 22, `npm ci` /
+disk and kills the job mid-step). These are kept even though the profiles
+now default to line tables (D8): CI needs green tests, not `file:line`, so
+it takes the one step further that the local baseline deliberately does
+not. They also stay correct as written — the variables reach
+`profile.dev.debug` and `profile.test.debug`, which is strictly below the
+manifest baseline, and the `package."*"` override that strips dependencies
+is a separate key they do not touch. `ui`: Node 22, `npm ci` /
 `npm run check` / `npm test` / `npm run build` in `falcon-server/ui`, then
 the **committed-dist drift guard** — the rebuild must reproduce
 `falcon-server/ui/dist` byte-for-byte or the job fails
@@ -514,6 +578,77 @@ recorded" rather than guessing.
   ([host-setup](host-setup.md)). Rejected: one fat image with runtime
   feature detection (pays the size cost universally), and a CUDA image as
   the only image (breaks CPU-only deployments outright).
+
+- **D8 — Debug builds carry line tables; dependencies carry no debug info
+  at all.** Measured on this workspace: a debug integration-test binary was
+  485.7 MB, of which 459.3 MB (94.6%) was `.debug_*` against 13.0 MB of
+  `.text`, and attributing `.debug_info` by originating crate put 69% in
+  dependencies against 31% in workspace crates. Across ~30 test and example
+  targets, each linking its own copy of that DWARF, `target/` reached
+  112 GB and filled the disk, 32 GB of it `incremental/`. Percentages in
+  this paragraph are of that 112 GB measurement; later figures taken after
+  the change say so.
+
+  `debug = "line-tables-only"` on `dev`/`test` keeps the `file:line` a
+  panic, a backtrace or a failing test reports, and
+  `[profile.dev.package."*"] debug = false` drops dependency DWARF outright
+  — the glob matches dependencies only, so workspace crates keep their line
+  tables. The cost is variable inspection under a debugger, recoverable
+  per-command **for workspace crates only**, via `CARGO_PROFILE_TEST_DEBUG`
+  for tests and `CARGO_PROFILE_DEV_DEBUG` for binaries (see "Profiles" —
+  the two are not interchangeable, and reaching for the wrong one silently
+  does nothing). No environment variable reaches a `package."*"` override,
+  so stepping into a dependency means relaxing that entry in `Cargo.toml`
+  and rebuilding the graph.
+
+  Cargo has no target-dir GC — 84% of `target/debug` was superseded hashes
+  it will never collect, in that same 112 GB measurement — so the directory
+  is bounded here only through the size of each artifact. **Reclaiming the
+  stale ones is deliberately left unsolved**, because both obvious
+  mechanisms are wrong for this repository, and a wrong one is worse than
+  none: it silently destroys the warm dependency tree (openh264 compiled
+  from source through nasm, `ort`, `sqlx`) and turns every run into the
+  cold rebuild this decision rejects `cargo clean` for. `cargo clean` stays
+  the blunt, honest instrument until something better is measured.
+
+  The four one-shot gates do set `CARGO_INCREMENTAL=0`, independently of
+  all that: they pay for the cache every run and collect on it only when
+  re-run against a small edit. `lint` is the weak case — `check` depends on
+  it, so clippy is re-run often — so the trade is deliberate rather than
+  free: 32 GB of `incremental/` against re-running those four gates cold.
+
+  Rejected for reclamation, both measured against cargo-sweep 0.8.0.
+  `cargo sweep --time N` reads *access* time, and the build volume it was
+  measured on is mounted `noatime`, where atime never advances on read, so
+  "older than 7 days" silently becomes "not recompiled in 7 days" — the
+  warm tree. With atime backdated and mtime current, `--time 7` flipped
+  from reporting nothing to reporting it would delete the in-use
+  artifacts. Nothing in this repository requires `noatime` and Linux
+  defaults to `relatime`, so that rejection is conditional on the host;
+  a future task must not silently assume either mount.
+
+  `cargo sweep --maxsize N` fails unconditionally instead. Its budget is
+  measured against the whole `target/`, but removal only ever touches
+  hashed artifacts, so `incremental/`, `doc/` and the top-level hardlinked
+  binaries are counted and unreclaimable. Against a post-change `target/`
+  of 4.98 GiB, `--maxsize 1` (the unit is MB — reclaim everything
+  possible) reclaims 3.14 GiB and stops, 60% of the tree. Once the
+  unreclaimable share alone exceeds the budget, the task deletes every
+  artifact on every run and still never reaches it. Its victim ordering is
+  the same `accessed()` call, so it inherits the atime defect as well.
+
+  Rejected as a substitute for shrinking the artifacts: leaving the
+  profiles alone and reaching for `cargo clean` whenever the disk fills (it
+  refills within a week of ordinary development, and CI had already needed
+  `CARGO_PROFILE_DEV_DEBUG=0` to fit the runner's ~14 GB — the workaround
+  existed because the default was wrong); `split-debuginfo = "unpacked"`
+  (once dependency DWARF is gone its only remaining job is deduplicating
+  the workspace line tables across binaries, single-digit GB at most,
+  bought with loose `.o` files that the binaries then depend on and that
+  break when a binary is moved or the directory is swept); and `debug = 0`
+  workspace-wide as CI uses (a test failure that cannot name the line it
+  failed on costs a developer more than the line tables cost the disk —
+  CI can afford it because nobody debugs on the runner).
 
 ## Assumptions
 

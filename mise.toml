@@ -30,19 +30,27 @@ run = "cargo fmt --all"
 # lints still fail on real bugs. Mirrors .github/workflows/ci.yml.
 description = "Clippy (deny-by-default correctness lints)"
 run = "cargo clippy --workspace --all-targets"
+# Gates pay for incremental unconditionally and collect on it only when the
+# same gate is re-run against a small edit, which is not how these four are
+# used; `incremental/` was 32 GB when measured (deployment.md D8). Applies
+# to the three gates below too. `test` is deliberately left incremental —
+# it is the one developers do re-run against small edits.
+env = { CARGO_INCREMENTAL = "0" }
 
 [tasks.coverage]
 description = "LLVM coverage"
 run = "cargo llvm-cov nextest --workspace"
+env = { CARGO_INCREMENTAL = "0" }
 
 [tasks."features:check"]
 description = "Every reachable feature combination"
 run = "cargo hack check --workspace --feature-powerset --no-dev-deps"
+env = { CARGO_INCREMENTAL = "0" }
 
 [tasks."docs:check"]
 description = "rustdoc with warnings denied"
 run = "cargo doc --workspace --no-deps"
-env = { RUSTDOCFLAGS = "-D warnings" }
+env = { RUSTDOCFLAGS = "-D warnings", CARGO_INCREMENTAL = "0" }
 
 # --- Ops UI (falcon-server/ui) ------------------------------------------
 # These mirror the `ui` job in .github/workflows/ci.yml. They exist here
