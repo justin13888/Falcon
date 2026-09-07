@@ -1291,6 +1291,81 @@ mod tests {
         }
     }
 
+    /// `max_interval` is the cadence estimate the part cutter predicts with.
+    /// It only ever rises, and it spans the whole recording, so one bad
+    /// interval is remembered forever: every later part is cut early by that
+    /// much, and once the estimate reaches the part target the cutter emits
+    /// one part per frame for the rest of the run. That is a `moof` per frame
+    /// in the stored object and an `EXT-X-PART` row per frame in the
+    /// playlist, each far under the `PART-TARGET` the playlist advertises.
+    ///
+    /// Both shapes of bad interval are covered: a stutter just under the gap
+    /// bar, which is absorbed into the estimate, and a real hole, which
+    /// [stream/hls.md] says the estimate is "never updated from".
+    #[test]
+    fn a_stutter_does_not_permanently_destroy_the_part_cadence() {
+        fn video(pts_ms: u64, is_keyframe: bool) -> MediaFrame {
+            MediaFrame {
+                payload: Bytes::from_static(b"x"),
+                kind: FrameKind::Video(VideoCodec::H264),
+                pts: Duration::from_millis(pts_ms),
+                dts: Duration::from_millis(pts_ms),
+                is_keyframe,
+                received_at: Utc::now(),
+            }
+        }
+        // 30 fps with a 2 s segment target and a 0.5 s part target. The
+        // nominal cadence is whatever an undisturbed run produces; what must
+        // not change is that a hiccup changes it.
+        let cadence = |hiccup_ms: u64| {
+            let cfg = RecorderConfig {
+                target_segment_duration: Duration::from_secs(2),
+                part_duration: Some(Duration::from_millis(500)),
+                ..RecorderConfig::defaults_for_camera(CameraId::new())
+            };
+            let mut buffer = SegmentBuffer::new(&cfg);
+            let mut pts_us: u64 = 0;
+            let mut parts = 0usize;
+            let mut per_segment = Vec::new();
+            for i in 0..300 {
+                if i > 0 {
+                    pts_us += 33_333;
+                    if i == 45 {
+                        pts_us += hiccup_ms * 1000;
+                    }
+                }
+                let Some(cut) = buffer.push(video(pts_us / 1000, i % 60 == 0)) else {
+                    continue;
+                };
+                parts += 1;
+                if cut.closes.is_some() {
+                    per_segment.push(parts);
+                    parts = 0;
+                }
+            }
+            per_segment
+        };
+
+        let undisturbed = cadence(0);
+        let steady = *undisturbed.last().expect("the run closes segments");
+        assert!(
+            undisturbed[1..].iter().all(|&n| n == steady),
+            "the undisturbed run must itself be steady, got {undisturbed:?}",
+        );
+        for hiccup_ms in [400u64, 30_000] {
+            let observed = cadence(hiccup_ms);
+            // A hiccup adds media time, so the run may close a different
+            // number of segments. The segment holding the hiccup is also
+            // allowed to be odd. What must not differ is the cadence every
+            // segment after it settles at.
+            assert!(
+                observed[2..].iter().all(|&n| n == steady),
+                "a {hiccup_ms}ms hiccup outlived its own segment: ran {observed:?}, \
+                 expected {steady} parts per segment after it as in {undisturbed:?}",
+            );
+        }
+    }
+
     /// A motion gate that closes leaves a hole in PTS. That hole is not
     /// media any part contains, so it must not be billed to one — before
     /// this was fixed a camera idle for five minutes published
