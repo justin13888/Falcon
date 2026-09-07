@@ -68,6 +68,22 @@ const MIN_EMPTY_POLL_INTERVAL: Duration = Duration::from_millis(200);
 const RETRY_INITIAL: Duration = Duration::from_secs(1);
 const RETRY_MAX: Duration = Duration::from_secs(60);
 
+/// Doubling retry delay for the `n`th consecutive session failure.
+///
+/// Derived from the failure count rather than carried in a separate
+/// accumulator. `session` zeroes that count once a poll answers, so a camera
+/// healthy since its last blip retries from [`RETRY_INITIAL`] instead of
+/// inheriting an hours-old ceiling. A carried accumulator could not express
+/// that: the only path to the doubling site is a failure, which has just
+/// incremented the count, so the branch meant to reset the delay was
+/// unreachable and the ceiling was permanent for the process lifetime.
+fn retry_delay(consecutive_failures: u32) -> Duration {
+    let doublings = consecutive_failures.saturating_sub(1).min(16);
+    RETRY_INITIAL
+        .saturating_mul(2u32.saturating_pow(doublings))
+        .min(RETRY_MAX)
+}
+
 /// Consecutive subscription failures tolerated before the gate is declared
 /// starved and latches open. One is a blip; three in a row spanning the
 /// backoff schedule is a camera whose events are not coming back soon.
@@ -293,7 +309,6 @@ impl OnvifMotionSource {
 
     /// Subscribe, pull, renew, and re-subscribe until cancelled.
     pub async fn run(self, cancel: CancellationToken) {
-        let mut backoff = RETRY_INITIAL;
         let mut consecutive_failures: u32 = 0;
 
         loop {
@@ -319,16 +334,8 @@ impl OnvifMotionSource {
 
             tokio::select! {
                 () = cancel.cancelled() => return,
-                () = tokio::time::sleep(backoff) => {}
+                () = tokio::time::sleep(retry_delay(consecutive_failures)) => {}
             }
-            // `session` zeroes the counter once a subscription establishes,
-            // so a camera that has been healthy since its last blip retries
-            // from the floor rather than inheriting an hours-old ceiling.
-            backoff = if consecutive_failures == 0 {
-                RETRY_INITIAL
-            } else {
-                (backoff * 2).min(RETRY_MAX)
-            };
         }
     }
 
@@ -360,16 +367,14 @@ impl OnvifMotionSource {
         info!(camera = %self.camera, address = %subscription.address,
             "ONVIF pull-point subscription established");
         gauge!("falcon_onvif_subscription_up", "camera" => self.camera.clone()).set(1);
-        // A subscription that establishes clears the failure history: the
-        // retry ceiling describes a camera that is failing now, not one that
-        // failed three times yesterday.
-        *consecutive_failures = 0;
-        self.sink.feed_restored();
 
         let mut renew_at = Instant::now() + SUBSCRIPTION_TERMINATION.saturating_sub(RENEW_MARGIN);
         let subscribed_at = Instant::now();
         let mut silence_warned = false;
         let mut delivered_any = false;
+        // Whether a poll has actually returned this session. See the reset
+        // below for why establishing a subscription is not enough.
+        let mut healthy = false;
         let outcome = loop {
             if cancel.is_cancelled() {
                 break SessionOutcome::Cancelled;
@@ -401,6 +406,23 @@ impl OnvifMotionSource {
             // alone would log "has delivered nothing" with a camera's first
             // notification already in hand.
             let carried_notifications = matches!(&pull, Ok(n) if !n.is_empty());
+            // A subscription that establishes proves only that the device
+            // accepts `CreatePullPointSubscription`. It is not evidence of a
+            // live feed: an expired subscription, an events service that
+            // implements Create but not Pull, and an auth regression after a
+            // firmware update all keep answering Create forever while
+            // delivering nothing. Clearing the failure history there made
+            // `FEED_LOST_FAILURES` unreachable — the counter was zeroed by
+            // the very call that proves nothing — so a gated camera that had
+            // delivered once stayed dark indefinitely with no diagnostic.
+            // A long poll that expires counts: that is a quiet camera
+            // answering, which is exactly what a healthy feed looks like.
+            let pull_answered = matches!(&pull, Ok(_) | Err(OnvifError::Timeout { .. }));
+            if pull_answered && !healthy {
+                healthy = true;
+                *consecutive_failures = 0;
+                self.sink.feed_restored();
+            }
             if !delivered_any
                 && !carried_notifications
                 && !silence_warned
@@ -594,6 +616,18 @@ mod tests {
     /// Before the first notification the gate knows nothing, and "nothing"
     /// must mean record — a gate that started closed would silently drop
     /// footage for the whole subscription-setup window.
+    #[test]
+    fn the_retry_delay_doubles_from_the_floor_and_returns_to_it() {
+        assert_eq!(retry_delay(1), RETRY_INITIAL);
+        assert_eq!(retry_delay(2), RETRY_INITIAL * 2);
+        assert_eq!(retry_delay(3), RETRY_INITIAL * 4);
+        assert_eq!(retry_delay(30), RETRY_MAX, "the schedule is capped");
+        // The point of deriving this from the count: a camera whose feed
+        // came back is at zero again, so its next blip waits a second, not
+        // the minute its last outage escalated to.
+        assert_eq!(retry_delay(0), RETRY_INITIAL);
+    }
+
     #[tokio::test]
     async fn a_fresh_gate_records_until_the_feed_speaks() {
         let gate = OnvifMotionGate::new(CameraId::new(), Duration::from_secs(5));
