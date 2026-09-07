@@ -155,7 +155,16 @@ impl OnvifClient {
     #[must_use]
     pub fn new(device_service_url: Url) -> Self {
         Self {
-            http: reqwest::Client::default(),
+            // Redirects are never followed. ONVIF's own redirection is the
+            // Capabilities XAddrs and a pull point's SubscriptionReference,
+            // both of which are screened before they are adopted; an HTTP 3xx
+            // moves the target after that screen has passed. `build` fails
+            // only on TLS or resolver initialization, which is a
+            // process-level fault rather than a per-camera one.
+            http: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .expect("reqwest client with a redirect policy and no other configuration"),
             media_url: device_service_url.clone(),
             ptz_url: device_service_url.clone(),
             events_url: device_service_url.clone(),
