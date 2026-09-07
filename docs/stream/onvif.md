@@ -303,7 +303,11 @@ keep secrets.
   benign and one loopback address is otherwise a bypass. Leaving names to the
   resolver was the original decision and it was wrong: it needed no DNS
   rebinding window to defeat, only a name whose `A` record is `127.0.0.1`,
-  which is a record the attacker publishes once.
+  which is a record the attacker publishes once. A name that does not
+  resolve, or does not resolve inside `RESOLVE_TIMEOUT`, is **refused**: it
+  reaches nothing anyway, and reading "no answer" as "no blocked address"
+  would let a camera pass by answering the screen's query with `SERVFAIL`
+  and the connect's with loopback.
 
   HTTP redirects are not followed at all. The screen runs against the URL
   about to be requested, and a 3xx moves the target after it has passed; 307
@@ -318,12 +322,18 @@ keep secrets.
   and the camera cannot. Rejected: pinning to the configured host (breaks
   spec-legal devices, and no real hardware has exercised this — A5).
 
-  Still not covered: the IPv4-compatible (`::7f00:1`) and IPv4-translated
-  (`64:ff9b::7f00:1`) IPv6 forms, which pass the screen because
-  `to_ipv4_mapped` covers only `::ffff:0:0/96` and `is_loopback` is false for
-  both. Neither is reachable on Linux without a NAT64 gateway on-path or a
-  deprecated address family the kernel does not translate on `connect`, so
-  they are recorded rather than screened.
+  Still not covered, and both recorded rather than screened:
+
+  - **The screen and the connection resolve separately.** `reqwest` performs
+    its own lookup when it connects, so a name whose authoritative server
+    answers the two queries differently is screened on one address and
+    reached on another. Closing it means pinning the connection to the
+    address the screen judged, which the client does not currently do.
+  - **The IPv4-compatible (`::7f00:1`) and IPv4-translated
+    (`64:ff9b::7f00:1`) IPv6 forms**, which pass because `to_ipv4_mapped`
+    covers only `::ffff:0:0/96` and `is_loopback` is false for both. Neither
+    is reachable on Linux without a NAT64 gateway on-path or a deprecated
+    address family the kernel does not translate on `connect`.
 
 - **D7 — The client has no configuration surface of its own; consumers own
   their parameter sources.** `camera-test` takes `--onvif*` CLI flags
