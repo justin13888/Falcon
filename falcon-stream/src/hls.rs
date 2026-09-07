@@ -2444,6 +2444,37 @@ mod tests {
         });
     }
 
+    /// The open-part run is the segment being muxed *now*. It was selected
+    /// as "every buffered part the window does not already cover", which is
+    /// the same thing only while the window is current — and the window is
+    /// fed by a `SegmentWritten` broadcast handled on another task, so it can
+    /// lag a segment behind or drop the event outright.
+    #[tokio::test]
+    async fn a_lagging_segment_event_does_not_advertise_two_segments_of_parts() {
+        let (camera_id, asm) = ll_assembler(12).await;
+        let rid = RecordingId::from_uuid(uuid::Uuid::from_u128(1));
+        ingest_seg(&asm, camera_id, rid, 0);
+        // Segment 1 is muxed and its parts published...
+        publish(&asm, rid, 1, 0, true);
+        publish(&asm, rid, 1, 1, false);
+        // ...and the recorder opens segment 2 before the SegmentWritten event
+        // for 1 has been ingested.
+        publish(&asm, rid, 2, 0, true);
+
+        let pl = asm.media_playlist();
+        assert!(
+            pl.contains(&format!(
+                "#EXT-X-PRELOAD-HINT:TYPE=PART,URI=\"parts/2.1.m4s?rec={rid}\""
+            )),
+            "the hint must name the next part of the segment being muxed now, and \
+             segment 1's parts must not be counted into its index: {pl}"
+        );
+        assert!(
+            !pl.contains("parts/1.0.m4s"),
+            "a segment that is no longer being muxed must not be advertised as open: {pl}"
+        );
+    }
+
     /// Parts of the segment still being recorded are what a low-latency
     /// player fetches: they appear after the last complete segment, and the
     /// preload hint names the one being muxed right now.
