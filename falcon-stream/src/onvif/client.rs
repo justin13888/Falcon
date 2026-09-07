@@ -814,6 +814,58 @@ mod tests {
         assert!(!ok("gopher://192.168.1.77/").await);
     }
 
+    /// The screen judges literals and rejects the name `localhost`, and
+    /// leaves every other name to the resolver — but never asks it. A camera
+    /// that answers with a name it controls, pointed at 127.0.0.1, therefore
+    /// walks straight through on the first attempt. No DNS-rebinding race is
+    /// needed: the name resolves to loopback the one and only time it is
+    /// looked up.
+    #[tokio::test]
+    async fn a_hostname_that_resolves_to_loopback_is_refused() {
+        let configured = Url::parse("http://192.168.1.50/onvif/device_service").unwrap();
+        let candidate = Url::parse("http://events.camera.example/onvif/events").unwrap();
+
+        let verdict = check_device_supplied_url_resolving(
+            &candidate,
+            &configured,
+            "subscription address",
+            |_name, _port| async { vec![IpAddr::from([127, 0, 0, 1])] },
+        )
+        .await;
+        assert_matches!(
+            verdict,
+            Err(OnvifError::Parse(_)),
+            "a name is only as safe as what it resolves to",
+        );
+
+        // A name that resolves somewhere ordinary is still accepted — the
+        // screen must not reject every hostname.
+        let verdict = check_device_supplied_url_resolving(
+            &candidate,
+            &configured,
+            "subscription address",
+            |_name, _port| async { vec![IpAddr::from([192, 168, 1, 77])] },
+        )
+        .await;
+        assert!(verdict.is_ok(), "conforming devices may name another host");
+
+        // Every address the name reaches is judged, not just the first: a
+        // name with one benign and one loopback address is a bypass.
+        let verdict = check_device_supplied_url_resolving(
+            &candidate,
+            &configured,
+            "subscription address",
+            |_name, _port| async {
+                vec![
+                    IpAddr::from([192, 168, 1, 77]),
+                    IpAddr::from([169, 254, 169, 254]),
+                ]
+            },
+        )
+        .await;
+        assert_matches!(verdict, Err(OnvifError::Parse(_)));
+    }
+
     /// An operator who points Falcon at a camera through a loopback tunnel
     /// means it — but only at the endpoint they named. Trusting the host
     /// alone would hand that camera every other port on the Falcon host,
