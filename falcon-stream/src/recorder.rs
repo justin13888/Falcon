@@ -723,6 +723,10 @@ impl<'a> SegmentBuffer<'a> {
 
     /// Begin a segment (and its first part) at `frame`.
     fn open_segment(&mut self, frame: &MediaFrame) {
+        // The cadence estimate describes the segment being cut, not the
+        // recording. Carrying it across segments meant one stutter was
+        // remembered until the stream ended.
+        self.max_interval = Duration::ZERO;
         self.started_at = Some(frame.received_at);
         self.started_on_keyframe = frame.is_keyframe;
         self.first_pts = Some(frame.pts);
@@ -870,7 +874,13 @@ impl<'a> SegmentBuffer<'a> {
         // published ([stream/hls.md] `EXT-X-PART-INF`), so an interval that
         // outruns the estimate widens the promise instead of breaking it.
         if let Some(part_target) = self.cfg.part_duration {
-            let predicted = part_elapsed + self.max_interval.max(interval);
+            // Clamped to the target: an estimate at or above it makes
+            // `predicted` exceed the target for every frame past the first,
+            // which is one part per frame. A camera genuinely slower than its
+            // part target still gets one frame per part — that is honest —
+            // but a hiccup must not put a fast camera there.
+            let estimate = self.max_interval.max(interval).min(part_target);
+            let predicted = part_elapsed + estimate;
             if !self.frames.is_empty() && predicted > part_target {
                 let audio_out = self.take_audio_before(part_boundary);
                 let mut frames_out = std::mem::take(&mut self.frames);
@@ -885,14 +895,22 @@ impl<'a> SegmentBuffer<'a> {
                 self.part_first_pts = Some(frame.pts);
                 self.part_independent = frame.is_keyframe;
                 self.last_pts = Some(frame.pts);
-                self.max_interval = self.max_interval.max(interval);
+                if !gap {
+                    self.max_interval = self.max_interval.max(interval);
+                }
                 self.frames.push(frame);
                 return Some(cut);
             }
         }
 
         self.last_pts = Some(frame.pts);
-        self.max_interval = self.max_interval.max(interval);
+        // A hole is not evidence of how fast this camera runs, and
+        // [stream/hls.md] already says the estimate is never updated from
+        // one. Both assignment sites took every interval, so a gated
+        // camera's idle period became the cadence estimate.
+        if !gap {
+            self.max_interval = self.max_interval.max(interval);
+        }
         self.frames.push(frame);
         None
     }
