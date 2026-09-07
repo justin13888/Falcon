@@ -76,7 +76,6 @@ where
     F: FnOnce(String, u16) -> Fut,
     Fut: std::future::Future<Output = Vec<IpAddr>>,
 {
-    let _ = &resolve;
     if !matches!(url.scheme(), "http" | "https") {
         return Err(OnvifError::Parse(format!(
             "{what} {url} uses scheme {:?}; only http and https are accepted",
@@ -111,10 +110,11 @@ where
             None => IpAddr::V6(*v6),
         }),
         // `localhost` is loopback by name on every platform Falcon runs on,
-        // and is the obvious spelling to reach for. Other names are left to
-        // the resolver: refusing every hostname would reject conforming
-        // devices, and a name that resolves to loopback only by DNS is a
-        // different (and much narrower) problem than a literal.
+        // and is the obvious spelling to reach for — but it is only the
+        // obvious one. A name is worth exactly what it resolves to, so every
+        // other name is resolved and each address it reaches is judged
+        // below. Refusing names outright would break conforming devices,
+        // which WS-BaseNotification permits to name another host.
         url::Host::Domain(name) => {
             let name = name.trim_end_matches('.');
             if name == "localhost" || name.ends_with(".localhost") {
@@ -122,6 +122,11 @@ where
                     "{what} {url} names localhost; a camera must not redirect Falcon at the \
                      host's own network"
                 )));
+            }
+            for ip in resolve(name.to_owned(), url.port_or_known_default().unwrap_or(80)).await {
+                if is_blocked(ip) {
+                    return Err(blocked_error(url, what, ip));
+                }
             }
             None
         }
