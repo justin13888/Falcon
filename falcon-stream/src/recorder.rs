@@ -36,10 +36,19 @@ pub struct RecorderConfig {
     /// Acts as a safety net against bad ingest streams.
     pub max_segment_duration: Duration,
     /// Target length of one LL-HLS partial segment, in media time
-    /// ([stream/hls.md] `EXT-X-PART`). Each segment is muxed as a run of
-    /// parts of about this length and is the byte-exact concatenation of
-    /// them, so this is the live-edge latency floor, not an extra encoding.
-    pub part_duration: Duration,
+    /// ([stream/hls.md] `EXT-X-PART`), or `None` for a camera that does not
+    /// serve LL-HLS. Each segment is muxed as a run of parts of about this
+    /// length and is the byte-exact concatenation of them, so this is the
+    /// live-edge latency floor, not an extra encoding.
+    ///
+    /// `None` is not "a part as long as a segment": it turns part cutting off
+    /// outright, so the recorder emits one fragment per segment exactly as it
+    /// did before LL-HLS existed. Spelling the off state as a duration made
+    /// that promise depend on the GOP dividing the segment target evenly,
+    /// which it usually does not — the part cut fires one frame interval
+    /// early while the segment close also waits for a keyframe, so the part
+    /// won and the stored object grew a second `moof`+`mdat`.
+    pub part_duration: Option<Duration>,
     /// Storage key prefix for this camera's segments. The recorder writes
     /// each segment under `{key_prefix}/recording-{rid}/seg-{seq:08}.m4s`
     /// (init at `{key_prefix}/recording-{rid}/init.m4s`); default below is
@@ -54,7 +63,7 @@ impl RecorderConfig {
             camera_id,
             target_segment_duration: Duration::from_secs(2),
             max_segment_duration: Duration::from_secs(8),
-            part_duration: Duration::from_millis(500),
+            part_duration: None,
             key_prefix: format!("cameras/{camera_id}/segments"),
         }
     }
@@ -764,16 +773,24 @@ impl<'a> SegmentBuffer<'a> {
         // its part target is not mistaken for a stalled one on its very first
         // interval, while a genuine stall at the head of a recording still
         // registers.
+        // With LL-HLS off there is no part target, but a hole is still a
+        // hole: a gated camera's idle period must not be billed to the
+        // segment's only fragment. The segment target stands in as the
+        // yardstick there.
+        let gap_yardstick = self
+            .cfg
+            .part_duration
+            .unwrap_or(self.cfg.target_segment_duration);
         let gap = if self.max_interval.is_zero() {
-            interval > self.cfg.part_duration * 4
+            interval > gap_yardstick * 4
         } else {
-            interval > self.cfg.part_duration.max(self.max_interval * 3)
+            interval > gap_yardstick.max(self.max_interval * 3)
         };
         // The hole ends the last frame's display, one typical interval after
         // its PTS — not at the PTS itself, which would emit a zero-length
         // `EXT-X-PART` row whenever the hole landed on a part boundary.
         let frame_display = if self.max_interval.is_zero() {
-            interval.min(self.cfg.part_duration)
+            interval.min(gap_yardstick)
         } else {
             self.max_interval
         };
@@ -852,24 +869,26 @@ impl<'a> SegmentBuffer<'a> {
         // assembler advertises a `PART-TARGET` that covers what was actually
         // published ([stream/hls.md] `EXT-X-PART-INF`), so an interval that
         // outruns the estimate widens the promise instead of breaking it.
-        let predicted = part_elapsed + self.max_interval.max(interval);
-        if !self.frames.is_empty() && predicted > self.cfg.part_duration {
-            let audio_out = self.take_audio_before(part_boundary);
-            let mut frames_out = std::mem::take(&mut self.frames);
-            frames_out.extend(audio_out);
-            let cut = PartCut {
-                frames: frames_out,
-                duration: part_elapsed,
-                independent: self.part_independent,
-                opens: self.take_open(first_part),
-                closes: None,
-            };
-            self.part_first_pts = Some(frame.pts);
-            self.part_independent = frame.is_keyframe;
-            self.last_pts = Some(frame.pts);
-            self.max_interval = self.max_interval.max(interval);
-            self.frames.push(frame);
-            return Some(cut);
+        if let Some(part_target) = self.cfg.part_duration {
+            let predicted = part_elapsed + self.max_interval.max(interval);
+            if !self.frames.is_empty() && predicted > part_target {
+                let audio_out = self.take_audio_before(part_boundary);
+                let mut frames_out = std::mem::take(&mut self.frames);
+                frames_out.extend(audio_out);
+                let cut = PartCut {
+                    frames: frames_out,
+                    duration: part_elapsed,
+                    independent: self.part_independent,
+                    opens: self.take_open(first_part),
+                    closes: None,
+                };
+                self.part_first_pts = Some(frame.pts);
+                self.part_independent = frame.is_keyframe;
+                self.last_pts = Some(frame.pts);
+                self.max_interval = self.max_interval.max(interval);
+                self.frames.push(frame);
+                return Some(cut);
+            }
         }
 
         self.last_pts = Some(frame.pts);
@@ -1006,7 +1025,7 @@ mod tests {
         let cfg = RecorderConfig {
             target_segment_duration: Duration::from_secs(2),
             max_segment_duration: Duration::from_secs(8),
-            part_duration: Duration::from_millis(500),
+            part_duration: Some(Duration::from_millis(500)),
             ..RecorderConfig::defaults_for_camera(camera_id)
         };
 
@@ -1081,7 +1100,7 @@ mod tests {
         let cfg = RecorderConfig {
             target_segment_duration: Duration::from_secs(2),
             max_segment_duration: Duration::from_secs(8),
-            part_duration: Duration::from_millis(500),
+            part_duration: Some(Duration::from_millis(500)),
             ..RecorderConfig::defaults_for_camera(camera_id)
         };
         let mut buffer = SegmentBuffer::new(&cfg);
@@ -1114,7 +1133,7 @@ mod tests {
         let cfg = RecorderConfig {
             target_segment_duration: Duration::from_secs(2),
             max_segment_duration: Duration::from_secs(8),
-            part_duration: Duration::from_millis(500),
+            part_duration: Some(Duration::from_millis(500)),
             ..RecorderConfig::defaults_for_camera(camera_id)
         };
         // 1 fps: each frame is its own part. Then a real gap.
@@ -1181,7 +1200,7 @@ mod tests {
             let cfg = RecorderConfig {
                 target_segment_duration: Duration::from_secs(2),
                 max_segment_duration: Duration::from_secs(4),
-                part_duration: Duration::from_millis(part_ms),
+                part_duration: Some(Duration::from_millis(part_ms)),
                 ..RecorderConfig::defaults_for_camera(camera_id)
             };
             let mut buffer = SegmentBuffer::new(&cfg);
@@ -1247,7 +1266,7 @@ mod tests {
             // Exactly what `camera_registry` builds when `llhls = false`.
             let cfg = RecorderConfig {
                 target_segment_duration: Duration::from_secs(2),
-                part_duration: Duration::from_secs(2),
+                part_duration: None,
                 ..RecorderConfig::defaults_for_camera(CameraId::new())
             };
             let mut buffer = SegmentBuffer::new(&cfg);
@@ -1292,7 +1311,7 @@ mod tests {
         let cfg = RecorderConfig {
             target_segment_duration: Duration::from_secs(3600),
             max_segment_duration: Duration::from_secs(7200),
-            part_duration: Duration::from_millis(500),
+            part_duration: Some(Duration::from_millis(500)),
             ..RecorderConfig::defaults_for_camera(camera_id)
         };
         let mut buffer = SegmentBuffer::new(&cfg);
@@ -1303,7 +1322,7 @@ mod tests {
             .push(video(300_100, false))
             .expect("the gap must close the open part");
         assert!(
-            cut.duration <= cfg.part_duration,
+            cut.duration <= cfg.part_duration.unwrap(),
             "a 5-minute gating gap was billed to the part: {:?}",
             cut.duration
         );
@@ -1497,7 +1516,7 @@ mod tests {
         let cfg = RecorderConfig {
             target_segment_duration: Duration::from_millis(100),
             max_segment_duration: Duration::from_millis(400),
-            part_duration: Duration::from_millis(20),
+            part_duration: Some(Duration::from_millis(20)),
             ..RecorderConfig::defaults_for_camera(camera_id)
         };
         let sink = Arc::new(CollectingParts::default());
@@ -1590,7 +1609,7 @@ mod tests {
             RecorderConfig {
                 target_segment_duration: Duration::from_millis(100),
                 max_segment_duration: Duration::from_millis(400),
-                part_duration: Duration::from_millis(20),
+                part_duration: Some(Duration::from_millis(20)),
                 ..RecorderConfig::defaults_for_camera(camera_id)
             },
             storage,
