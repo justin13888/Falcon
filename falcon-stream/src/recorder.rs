@@ -1384,6 +1384,58 @@ mod tests {
         }
     }
 
+    /// The hole bar is "three times the widest interval seen", and before any
+    /// interval has been seen there is no yardstick so a tighter bootstrap
+    /// bar of four part targets applies. Resetting the cadence estimate at
+    /// each segment therefore re-arms that bootstrap bar once per segment —
+    /// and for any camera slower than about two thirds of its part target the
+    /// bootstrap bar is *tighter* than the learned one, so an ordinary slow
+    /// frame at the head of a segment is misread as a hole: a spurious
+    /// discontinuity and a segment cut far short of its target.
+    #[test]
+    fn a_slow_camera_keeps_its_cadence_across_a_segment_boundary() {
+        fn video(pts_ms: u64, is_keyframe: bool) -> MediaFrame {
+            MediaFrame {
+                payload: Bytes::from_static(b"x"),
+                kind: FrameKind::Video(VideoCodec::H264),
+                pts: Duration::from_millis(pts_ms),
+                dts: Duration::from_millis(pts_ms),
+                is_keyframe,
+                received_at: Utc::now(),
+            }
+        }
+        // 1 fps against a 0.5 s part target. The stuttering frame arrives
+        // 2.5 s after its predecessor: two and a half times this camera's own
+        // interval, inside its 3 s learned hole bar but outside the 2 s
+        // bootstrap bar. It lands on the first interval of a fresh segment,
+        // which is the only place the bootstrap bar can apply mid-stream.
+        let cfg = RecorderConfig {
+            target_segment_duration: Duration::from_secs(2),
+            part_duration: Some(Duration::from_millis(500)),
+            ..RecorderConfig::defaults_for_camera(CameraId::new())
+        };
+        let mut buffer = SegmentBuffer::new(&cfg);
+        let mut pts_ms: u64 = 0;
+        let mut closed = Vec::new();
+        for i in 0..12 {
+            if i > 0 {
+                pts_ms += 1_000;
+                if i == 3 {
+                    pts_ms += 1_500;
+                }
+            }
+            if let Some(cut) = buffer.push(video(pts_ms, i % 2 == 0))
+                && let Some(segment) = cut.closes
+            {
+                closed.push(segment);
+            }
+        }
+        assert!(
+            closed.iter().all(|d| *d >= cfg.target_segment_duration),
+            "a slow frame was misread as a hole and cut a segment short: {closed:?}",
+        );
+    }
+
     /// A motion gate that closes leaves a hole in PTS. That hole is not
     /// media any part contains, so it must not be billed to one — before
     /// this was fixed a camera idle for five minutes published
