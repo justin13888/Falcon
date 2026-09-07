@@ -33,7 +33,8 @@ proxies) for fetches.
 `mise.toml` at the root defines the developer task interface referenced by
 CLAUDE.md — `test` (nextest, one process per test), `format[:check]`,
 `lint` (clippy, mirroring CI's no-`-D warnings` stance), `coverage`
-(cargo-llvm-cov), `features:check` (cargo-hack powerset), `docs:check`
+(cargo-llvm-cov), `all-features` (the CUDA-less feature-union compile),
+`features:check` (cargo-hack powerset), `docs:check`
 (rustdoc with `-D warnings`), the ops-UI trio `ui:check` / `ui:test` /
 `ui:build` (all depending on `ui:install`), and the aggregate `check`. Its
 `[tools]` section pins the auxiliary cargo tooling (cargo-nextest,
@@ -382,7 +383,7 @@ Four jobs on `ubuntu-latest` for pushes to `master` and pull requests.
 **`mise.toml` is the contract and this workflow is its CI enactment**; the
 two must not drift, and a gate that exists only in one of them is a bug.
 
-`check` (= `mise run check` plus the all-features compile): `cargo fmt
+`check` (= `mise run check`): `cargo fmt
 --all --check`, `cargo clippy --workspace --all-targets` (**without** `-D
 warnings` — the workspace deliberately keeps hygiene lints at `warn`, root
 `Cargo.toml [workspace.lints]`; clippy's deny-by-default correctness lints
