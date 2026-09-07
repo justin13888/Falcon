@@ -158,8 +158,10 @@ surprised by this", not API coverage.
   compile the `cuda`/`nvdec` dlopen invariant rests on — plus the ops UI's
   typecheck, vitest run, and committed-bundle drift guard
   ([deployment](deployment.md) "Task interface"). It is the whole of CI's
-  `check`, `features` and `ui` jobs; only `container` needs a Docker daemon
-  and so lives in CI alone. The frontend's own tests live with its source under
+  `check` and `ui` jobs. The other two are separate on purpose: `features`
+  is `mise run features:check`, held out of the gate because the powerset is
+  slow, and `container` needs a Docker daemon a developer machine cannot be
+  assumed to have, so it exists only in CI. The frontend's own tests live with its source under
   `falcon-server/ui/src/**/*.test.ts` and run on Node, not through nextest,
   so A1 below scopes to the Rust suite.
 - **A1** — Tests run under `cargo nextest` (`mise run test`), which gives

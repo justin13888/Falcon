@@ -41,6 +41,10 @@ pub struct RecorderConfig {
     /// length and is the byte-exact concatenation of them, so this is the
     /// live-edge latency floor, not an extra encoding.
     ///
+    /// This defaults to `None` — LL-HLS is opt-in per camera — so a
+    /// `..RecorderConfig::defaults_for_camera(..)` that does not set it gets
+    /// a recorder that cuts no parts.
+    ///
     /// `None` is not "a part as long as a segment": it turns part cutting off
     /// outright, so the recorder emits one fragment per segment exactly as it
     /// did before LL-HLS existed. Spelling the off state as a duration made
