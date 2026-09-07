@@ -685,6 +685,48 @@ fn resolve_credentials(
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
 
+    /// The screen runs once, on the URL we are about to request. An HTTP
+    /// redirect moves the target *after* it has passed, so following one
+    /// hands a camera the whole screen for free — and 307 preserves the
+    /// method and body, which for ONVIF means the WS-UsernameToken digest
+    /// and nonce are replayed to whatever the camera named.
+    #[tokio::test]
+    async fn a_device_redirect_is_not_followed() {
+        let internal = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(
+                r#"<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body/></s:Envelope>"#,
+                "application/soap+xml",
+            ))
+            .mount(&internal)
+            .await;
+
+        let camera = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(307).insert_header(
+                "location",
+                format!("{}/onvif/device_service", internal.uri()),
+            ))
+            .mount(&camera)
+            .await;
+
+        let client = OnvifClient::new(
+            Url::parse(&format!("{}/onvif/device_service", camera.uri())).unwrap(),
+        );
+        let _ = client
+            .create_pull_point_subscription(Duration::from_secs(60))
+            .await;
+
+        let reached = internal.received_requests().await.unwrap_or_default();
+        assert!(
+            reached.is_empty(),
+            "a camera redirected Falcon to {} and it followed, carrying {} request(s) \
+             worth of authenticated body to a host the screen never saw",
+            internal.uri(),
+            reached.len(),
+        );
+    }
+
     /// 4c: the Events loop runs unattended for the process lifetime, so a
     /// camera that answers with somewhere else must not become a durable POST
     /// primitive aimed at the Falcon host's own network.
