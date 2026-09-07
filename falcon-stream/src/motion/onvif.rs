@@ -108,11 +108,14 @@ fn effective_term(requested: Duration, granted: SubscriptionTerm) -> Duration {
     })
 }
 
-/// How long this poll may block without pushing renewal past its deadline.
+/// How long this poll asks the *device* to hold the request.
 ///
-/// A long poll occupies the loop, and the renewal check only runs between
-/// polls: a full-length poll starting just before the deadline returned after
-/// the subscription had already expired.
+/// A long poll occupies the loop and the renewal check only runs between
+/// polls, so a full-length poll starting just before the deadline returned
+/// after the subscription had already expired. Bounding the ask by the time
+/// left closes most of that, but not all of it: the HTTP deadline is this
+/// budget plus the client's own request timeout, so a device that stops
+/// answering mid-poll still overshoots by that much.
 fn poll_budget(until_renew: Duration) -> Duration {
     PULL_TIMEOUT.min(until_renew).max(MIN_POLL_BUDGET)
 }
@@ -482,6 +485,11 @@ impl OnvifMotionSource {
             // delivered once stayed dark indefinitely with no diagnostic.
             // A long poll that expires counts: that is a quiet camera
             // answering, which is exactly what a healthy feed looks like.
+            // A transport error is deliberately not "answered". A middlebox
+            // that resets every long poll is a feed this camera cannot gate
+            // on, even though each individual request reached the device, so
+            // failing open with the loud warning attached is the outcome
+            // wanted — recording more, and saying why.
             let pull_answered = matches!(&pull, Ok(_) | Err(OnvifError::Timeout { .. }));
             if pull_answered && !healthy {
                 healthy = true;
@@ -687,8 +695,10 @@ mod tests {
         assert_eq!(retry_delay(2), RETRY_INITIAL * 2);
         assert_eq!(retry_delay(3), RETRY_INITIAL * 4);
         assert_eq!(retry_delay(30), RETRY_MAX, "the schedule is capped");
-        // The point of deriving this from the count: a camera whose feed
-        // came back is at zero again, so its next blip waits a second, not
+        // `run` only asks after an increment, so zero is unreachable there;
+        // it is pinned anyway so the floor is total. The point of deriving
+        // the delay from the count at all is that a camera whose feed came
+        // back is reset to zero, so its next blip waits a second rather than
         // the minute its last outage escalated to.
         assert_eq!(retry_delay(0), RETRY_INITIAL);
     }
