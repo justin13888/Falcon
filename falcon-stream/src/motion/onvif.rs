@@ -68,6 +68,12 @@ const MIN_EMPTY_POLL_INTERVAL: Duration = Duration::from_millis(200);
 const RETRY_INITIAL: Duration = Duration::from_secs(1);
 const RETRY_MAX: Duration = Duration::from_secs(60);
 
+/// How long after establishing or renewing a subscription granted for `term`
+/// the next renewal falls due.
+fn renew_after(term: Duration) -> Duration {
+    term.saturating_sub(RENEW_MARGIN)
+}
+
 /// Doubling retry delay for the `n`th consecutive session failure.
 ///
 /// Derived from the failure count rather than carried in a separate
@@ -368,7 +374,7 @@ impl OnvifMotionSource {
             "ONVIF pull-point subscription established");
         gauge!("falcon_onvif_subscription_up", "camera" => self.camera.clone()).set(1);
 
-        let mut renew_at = Instant::now() + SUBSCRIPTION_TERMINATION.saturating_sub(RENEW_MARGIN);
+        let mut renew_at = Instant::now() + renew_after(SUBSCRIPTION_TERMINATION);
         let subscribed_at = Instant::now();
         let mut silence_warned = false;
         let mut delivered_any = false;
@@ -387,7 +393,7 @@ impl OnvifMotionSource {
             {
                 break SessionOutcome::Failed(err);
             } else if Instant::now() >= renew_at {
-                renew_at = Instant::now() + SUBSCRIPTION_TERMINATION.saturating_sub(RENEW_MARGIN);
+                renew_at = Instant::now() + renew_after(SUBSCRIPTION_TERMINATION);
             }
 
             let started = Instant::now();
