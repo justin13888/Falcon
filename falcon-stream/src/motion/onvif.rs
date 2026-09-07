@@ -793,6 +793,51 @@ mod tests {
         // The Unsubscribe mock's `expect(1..)` is verified on drop.
     }
 
+    /// The failure that actually loses footage is not a device that never
+    /// answers — that one never closes the gate. It is a device that
+    /// subscribes, delivers once (closing the gate on its detector), and
+    /// then starts faulting `PullMessages`: an expired subscription, an
+    /// events service that implements Create but not Pull, an auth
+    /// regression after a firmware update. The gate has a verdict, so it
+    /// stops recording; if nothing re-opens it the camera is dark
+    /// indefinitely and nothing says so.
+    #[tokio::test]
+    async fn a_device_that_subscribes_but_cannot_pull_fails_the_gate_open() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(body_string_contains("CreatePullPointSubscription"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_raw(create_body(&server.uri()), "application/soap+xml"),
+            )
+            .mount(&server)
+            .await;
+        // Subscribing works every time; pulling never does.
+        Mock::given(method("POST"))
+            .and(body_string_contains("PullMessages"))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+
+        let sink = Arc::new(RecordingSink::default());
+        let client =
+            OnvifClient::new(Url::parse(&format!("{}/onvif/events", server.uri())).unwrap());
+        let source = OnvifMotionSource::new(CameraId::new(), client, sink.clone());
+        let cancel = CancellationToken::new();
+        let task = tokio::spawn(source.run(cancel.clone()));
+
+        // A subscription that establishes is not evidence of a live feed, so
+        // repeated pull failures must still reach `feed_lost` and re-open the
+        // gate — otherwise the counter is reset by the very call that proves
+        // nothing.
+        wait_for(&sink.lost, 1).await;
+        cancel.cancel();
+        tokio::time::timeout(Duration::from_secs(10), task)
+            .await
+            .expect("driver must stop on cancel")
+            .unwrap();
+    }
+
     /// A device that never answers must not fail the camera — it must latch
     /// the gate open and keep trying.
     #[tokio::test]
