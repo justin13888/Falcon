@@ -647,6 +647,10 @@ struct SegmentBuffer<'a> {
     /// part target, and treating those as holes emitted one zero-duration
     /// part per frame.
     max_interval: Duration,
+    /// The most recent ordinary (non-hole) interval, carried across segment
+    /// boundaries so a fresh segment starts from this camera's known cadence
+    /// rather than from no yardstick at all.
+    last_interval: Duration,
     /// A segment is accumulating. Distinct from `frames.is_empty()`, which
     /// is momentarily true mid-segment right after a part boundary.
     segment_open: bool,
@@ -691,6 +695,7 @@ impl<'a> SegmentBuffer<'a> {
             part_independent: false,
             last_pts: None,
             max_interval: Duration::ZERO,
+            last_interval: Duration::ZERO,
             segment_open: false,
         }
     }
@@ -724,9 +729,15 @@ impl<'a> SegmentBuffer<'a> {
     /// Begin a segment (and its first part) at `frame`.
     fn open_segment(&mut self, frame: &MediaFrame) {
         // The cadence estimate describes the segment being cut, not the
-        // recording. Carrying it across segments meant one stutter was
-        // remembered until the stream ended.
-        self.max_interval = Duration::ZERO;
+        // recording: carrying the running maximum across segments meant one
+        // stutter was remembered until the stream ended. It is re-seeded from
+        // this camera's most recent ordinary interval rather than zeroed,
+        // because zero is not "no stutter", it is "no yardstick" — and the
+        // bootstrap bar that stands in for a missing yardstick is the tighter
+        // of the two for any camera slower than about two thirds of its part
+        // target, which turned an ordinary slow frame into a hole once per
+        // segment.
+        self.max_interval = self.last_interval;
         self.started_at = Some(frame.received_at);
         self.started_on_keyframe = frame.is_keyframe;
         self.first_pts = Some(frame.pts);
@@ -895,22 +906,19 @@ impl<'a> SegmentBuffer<'a> {
                 self.part_first_pts = Some(frame.pts);
                 self.part_independent = frame.is_keyframe;
                 self.last_pts = Some(frame.pts);
-                if !gap {
-                    self.max_interval = self.max_interval.max(interval);
-                }
+                self.last_interval = interval;
+                self.max_interval = self.max_interval.max(interval);
                 self.frames.push(frame);
                 return Some(cut);
             }
         }
 
         self.last_pts = Some(frame.pts);
-        // A hole is not evidence of how fast this camera runs, and
-        // [stream/hls.md] already says the estimate is never updated from
-        // one. Both assignment sites took every interval, so a gated
-        // camera's idle period became the cadence estimate.
-        if !gap {
-            self.max_interval = self.max_interval.max(interval);
-        }
+        // Both sites are reached only when this frame is not a hole — a hole
+        // returns above, having closed the segment — so the estimate is
+        // already never learned from one, as [stream/hls.md] says.
+        self.last_interval = interval;
+        self.max_interval = self.max_interval.max(interval);
         self.frames.push(frame);
         None
     }
