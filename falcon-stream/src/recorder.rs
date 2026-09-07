@@ -1222,6 +1222,56 @@ mod tests {
         });
     }
 
+    /// `cameras.*.llhls` defaults off, and `config.rs` justifies that default
+    /// by promising the stored bytes do not change: "the recorder emits
+    /// exactly one part per segment, which is byte-identical to the
+    /// pre-LL-HLS output". That promise is what makes the flag safe to
+    /// default off and flip on later, so it is worth a test rather than a
+    /// comment — footage that is already written cannot be re-recorded.
+    #[test]
+    fn a_camera_not_serving_ll_hls_stores_one_fragment_per_segment() {
+        fn video(pts_ms: u64, is_keyframe: bool) -> MediaFrame {
+            MediaFrame {
+                payload: Bytes::from_static(b"x"),
+                kind: FrameKind::Video(VideoCodec::H264),
+                pts: Duration::from_millis(pts_ms),
+                dts: Duration::from_millis(pts_ms),
+                is_keyframe,
+                received_at: Utc::now(),
+            }
+        }
+        // A GOP is rarely an exact multiple of the segment target: 25 fps
+        // with a 60-frame GOP is 2.4 s against a 2 s target, and is an
+        // ordinary surveillance setting rather than a corner case.
+        for (fps, gop) in [(30u64, 45usize), (25, 60), (30, 60), (15, 45)] {
+            // Exactly what `camera_registry` builds when `llhls = false`.
+            let cfg = RecorderConfig {
+                target_segment_duration: Duration::from_secs(2),
+                part_duration: Duration::from_secs(2),
+                ..RecorderConfig::defaults_for_camera(CameraId::new())
+            };
+            let mut buffer = SegmentBuffer::new(&cfg);
+            let interval_us = 1_000_000 / fps;
+            let mut parts_in_segment = 0usize;
+            for i in 0..(fps as usize * 12) {
+                let pts_ms = (i as u64 * interval_us) / 1000;
+                let Some(cut) = buffer.push(video(pts_ms, i % gop == 0)) else {
+                    continue;
+                };
+                parts_in_segment += 1;
+                if cut.closes.is_some() {
+                    assert_eq!(
+                        parts_in_segment, 1,
+                        "a camera with LL-HLS off stored a segment of {parts_in_segment} \
+                         fragments at {fps} fps with a {gop}-frame GOP; every fragment past \
+                         the first is a moof+mdat the pre-LL-HLS recorder never wrote",
+                    );
+                    parts_in_segment = 0;
+                }
+            }
+        }
+    }
+
     /// A motion gate that closes leaves a hole in PTS. That hole is not
     /// media any part contains, so it must not be billed to one — before
     /// this was fixed a camera idle for five minutes published
