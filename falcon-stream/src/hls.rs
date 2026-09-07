@@ -583,15 +583,28 @@ impl HlsAssembler {
         // are already fetchable — that is the whole latency win. Emit them
         // after the last complete segment, then hint the one being muxed now
         // so a player can issue its request before it exists.
+        // Selected by the segment the newest buffered part belongs to, not
+        // by "whatever the window does not cover". Those agree only while the
+        // window is current, and it is fed by a lossy broadcast on another
+        // task: a late or dropped `SegmentWritten` otherwise ran two
+        // segments' parts together with no `EXTINF` between them and hinted
+        // an index spanning both, which no fetch can ever satisfy.
         let open: Vec<&MediaPart> = parts
-            .iter()
-            .filter(|p| {
+            .last()
+            .map(|newest| (newest.recording_id, newest.segment_sequence))
+            .filter(|(rid, seq)| {
                 !snapshot
                     .entries
                     .iter()
-                    .any(|e| e.recording_id == p.recording_id && e.sequence == p.segment_sequence)
+                    .any(|e| e.recording_id == *rid && e.sequence == *seq)
             })
-            .collect();
+            .map(|key| {
+                parts
+                    .iter()
+                    .filter(|p| (p.recording_id, p.segment_sequence) == key)
+                    .collect()
+            })
+            .unwrap_or_default();
         if let Some(first) = open.first() {
             for part in &open {
                 out.push_str(&render_part(part));
