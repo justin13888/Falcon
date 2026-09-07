@@ -634,6 +634,111 @@ mod tests {
         assert_eq!(retry_delay(0), RETRY_INITIAL);
     }
 
+    /// A device is free to grant a shorter subscription than we asked for,
+    /// and 10 s is a common firmware minimum. The renewal lead is subtracted
+    /// from the term, so a term at or under the margin collapses the lead to
+    /// nothing: renewal is then due the instant the subscription opens, which
+    /// is either a spin or — once the term has elapsed — too late.
+    #[test]
+    fn a_short_grant_still_leaves_time_to_renew() {
+        for secs in [2u64, 5, 10, 20] {
+            let term = Duration::from_secs(secs);
+            let lead = renew_after(term);
+            assert!(
+                lead > Duration::ZERO,
+                "a {secs}s subscription must be renewed before it expires, not at expiry",
+            );
+            assert!(
+                lead < term,
+                "a {secs}s subscription must be renewed inside its own term",
+            );
+        }
+        // The long case is unchanged: 60 s asked, renewed at 40 s.
+        assert_eq!(
+            renew_after(SUBSCRIPTION_TERMINATION),
+            Duration::from_secs(40)
+        );
+    }
+
+    /// Wait until the device has been sent a request whose body contains
+    /// `needle`, or give up.
+    async fn wait_for_request(server: &MockServer, needle: &str, within: Duration) -> bool {
+        tokio::time::timeout(within, async {
+            loop {
+                let seen = server
+                    .received_requests()
+                    .await
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|req| String::from_utf8_lossy(&req.body).contains(needle));
+                if seen {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .is_ok()
+    }
+
+    fn create_body_granting(uri: &str, term: Duration) -> String {
+        let until = (Utc::now() + chrono::Duration::from_std(term).unwrap()).to_rfc3339();
+        format!(
+            r#"<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body>
+  <tev:CreatePullPointSubscriptionResponse xmlns:tev="http://www.onvif.org/ver10/events/wsdl"
+      xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2">
+   <tev:SubscriptionReference>
+    <wsa:Address xmlns:wsa="http://www.w3.org/2005/08/addressing">{uri}/onvif/Subscription</wsa:Address>
+   </tev:SubscriptionReference>
+   <wsnt:TerminationTime>{until}</wsnt:TerminationTime>
+  </tev:CreatePullPointSubscriptionResponse></s:Body></s:Envelope>"#
+        )
+    }
+
+    const EMPTY_PULL_BODY: &str = r#"<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body>
+  <tev:PullMessagesResponse xmlns:tev="http://www.onvif.org/ver10/events/wsdl"/>
+  </s:Body></s:Envelope>"#;
+
+    /// The device's granted `TerminationTime` is parsed and its field is
+    /// documented as driving renewal scheduling. A device that grants three
+    /// seconds must therefore be renewed inside three seconds — not on this
+    /// module's own 40 s cadence, which lets the subscription lapse and every
+    /// later poll fault against a subscription the device has forgotten.
+    #[tokio::test]
+    async fn a_device_granted_term_drives_renewal() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(body_string_contains("CreatePullPointSubscription"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(
+                create_body_granting(&server.uri(), Duration::from_secs(3)),
+                "application/soap+xml",
+            ))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(body_string_contains("PullMessages"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_raw(EMPTY_PULL_BODY, "application/soap+xml"),
+            )
+            .mount(&server)
+            .await;
+
+        let sink = Arc::new(RecordingSink::default());
+        let client =
+            OnvifClient::new(Url::parse(&format!("{}/onvif/events", server.uri())).unwrap());
+        let source = OnvifMotionSource::new(CameraId::new(), client, sink.clone());
+        let cancel = CancellationToken::new();
+        let task = tokio::spawn(source.run(cancel.clone()));
+
+        let renewed = wait_for_request(&server, "Renew", Duration::from_secs(6)).await;
+        cancel.cancel();
+        let _ = tokio::time::timeout(Duration::from_secs(10), task).await;
+        assert!(
+            renewed,
+            "a subscription the device granted for 3s was never renewed inside it",
+        );
+    }
+
     #[tokio::test]
     async fn a_fresh_gate_records_until_the_feed_speaks() {
         let gate = OnvifMotionGate::new(CameraId::new(), Duration::from_secs(5));
