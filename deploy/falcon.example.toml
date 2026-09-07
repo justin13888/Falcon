@@ -142,8 +142,16 @@ audience = "falcon"
 # onvif_events = true
 # transport = "tcp"
 # segment_duration_seconds = 2.0
+# Serve this camera as Low-Latency HLS (docs/stream/hls.md D1). Off by
+# default: turning it on changes the shape of every segment this camera
+# writes, and Falcon has no browser harness, so the format is verified
+# against the RFC and a demuxer rather than a real player. With it off the
+# camera serves a byte-identical plain HLS playlist and stores exactly the
+# segments it did before.
+# llhls = false
 # LL-HLS partial-segment target (docs/stream/hls.md). Lower for less
 # live-edge latency; parts are memory-only, so this never costs disk writes.
+# Has no effect unless `llhls = true`.
 # part_duration_seconds = 0.5
 # retention_days = 30
 # motion_gating = false
