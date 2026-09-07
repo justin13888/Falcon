@@ -55,13 +55,22 @@ pub(crate) async fn check_device_supplied_url(
     check_device_supplied_url_resolving(url, configured, what, resolve_host).await
 }
 
-/// Resolve a host to every address it names, or nothing when it does not
-/// resolve. A name that cannot be resolved is not a name Falcon can reach.
-async fn resolve_host(name: String, port: u16) -> Vec<IpAddr> {
-    tokio::net::lookup_host((name, port))
+/// How long a device-supplied hostname is given to resolve. `getaddrinfo`
+/// runs on a blocking thread that dropping this future does not cancel, and
+/// glibc will sit on an unreachable resolver for tens of seconds — long
+/// enough for a camera naming a black-holed nameserver to hold up the
+/// shutdown drain.
+const RESOLVE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Every address a host names, or `None` when it names none — a name that
+/// does not resolve, or that does not resolve in time.
+async fn resolve_host(name: String, port: u16) -> Option<Vec<IpAddr>> {
+    let resolved = tokio::time::timeout(RESOLVE_TIMEOUT, tokio::net::lookup_host((name, port)))
         .await
-        .map(|addrs| addrs.map(|addr| addr.ip()).collect())
-        .unwrap_or_default()
+        .ok()?
+        .ok()?;
+    let addrs: Vec<IpAddr> = resolved.map(|addr| addr.ip()).collect();
+    (!addrs.is_empty()).then_some(addrs)
 }
 
 /// [`check_device_supplied_url`] with the resolver injected, so the screen
@@ -74,7 +83,7 @@ async fn check_device_supplied_url_resolving<F, Fut>(
 ) -> Result<(), OnvifError>
 where
     F: FnOnce(String, u16) -> Fut,
-    Fut: std::future::Future<Output = Vec<IpAddr>>,
+    Fut: std::future::Future<Output = Option<Vec<IpAddr>>>,
 {
     if !matches!(url.scheme(), "http" | "https") {
         return Err(OnvifError::Parse(format!(
@@ -123,7 +132,20 @@ where
                      host's own network"
                 )));
             }
-            for ip in resolve(name.to_owned(), url.port_or_known_default().unwrap_or(80)).await {
+            // Failing closed. An unresolvable name is one Falcon cannot
+            // reach anyway, so refusing it costs nothing — and treating "no
+            // answer" as "no blocked address" would let a camera pass the
+            // screen by having its own nameserver answer this query with
+            // SERVFAIL and the connect's query with loopback.
+            let Some(addrs) =
+                resolve(name.to_owned(), url.port_or_known_default().unwrap_or(80)).await
+            else {
+                return Err(OnvifError::Parse(format!(
+                    "{what} {url} does not resolve; a device-supplied host is screened by \
+                     the addresses it names, and one that names none cannot be screened"
+                )));
+            };
+            for ip in addrs {
                 if is_blocked(ip) {
                     return Err(blocked_error(url, what, ip));
                 }
@@ -795,7 +817,10 @@ mod tests {
         // may legitimately serve events from another host (WS-BaseNotification).
         assert!(ok("http://192.168.1.50:8000/onvif/events").await);
         assert!(ok("http://192.168.1.77/events").await);
-        assert!(ok("https://camera.example.net/events").await);
+        // A hostname's verdict is whatever it resolves to, so it is asserted
+        // against an injected resolver in
+        // `a_hostname_that_resolves_to_loopback_is_refused` rather than here,
+        // where it would depend on what DNS says today.
         // ...but not the Falcon host's own services, nor cloud metadata,
         // in any spelling. The v4-mapped v6 forms matter because they reach
         // the embedded v4 address on a dual-stack host while
@@ -836,7 +861,7 @@ mod tests {
             &candidate,
             &configured,
             "subscription address",
-            |_name, _port| async { vec![IpAddr::from([127, 0, 0, 1])] },
+            |_name, _port| async { Some(vec![IpAddr::from([127, 0, 0, 1])]) },
         )
         .await;
         assert_matches!(
@@ -851,7 +876,7 @@ mod tests {
             &candidate,
             &configured,
             "subscription address",
-            |_name, _port| async { vec![IpAddr::from([192, 168, 1, 77])] },
+            |_name, _port| async { Some(vec![IpAddr::from([192, 168, 1, 77])]) },
         )
         .await;
         assert!(verdict.is_ok(), "conforming devices may name another host");
@@ -863,11 +888,24 @@ mod tests {
             &configured,
             "subscription address",
             |_name, _port| async {
-                vec![
+                Some(vec![
                     IpAddr::from([192, 168, 1, 77]),
                     IpAddr::from([169, 254, 169, 254]),
-                ]
+                ])
             },
+        )
+        .await;
+        assert_matches!(verdict, Err(OnvifError::Parse(_)));
+
+        // A name that resolves to nothing is refused rather than waved
+        // through: "no answer" is not "no blocked address", and a camera
+        // whose own nameserver answers this query with SERVFAIL and the
+        // connect's query with loopback would otherwise walk straight past.
+        let verdict = check_device_supplied_url_resolving(
+            &candidate,
+            &configured,
+            "subscription address",
+            |_name, _port| async { None },
         )
         .await;
         assert_matches!(verdict, Err(OnvifError::Parse(_)));
