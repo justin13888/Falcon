@@ -283,16 +283,22 @@ no production path derives codec info without an init segment);
 code (`avc1` vs `hvc1`), so the assembler stays a pure consumer of the
 bytes actually served and never needs the camera config to know the codec.
 
-Media (`hls.rs` `media_playlist`), in exact order:
+Media (`hls.rs` `media_playlist`), in exact order. The rows marked *(llhls)*
+are emitted only for a camera with `cameras.*.llhls` on (D1); with it off the
+playlist is exactly what it was before LL-HLS existed:
 
 ```
 #EXTM3U
 #EXT-X-VERSION:6
 #EXT-X-INDEPENDENT-SEGMENTS
 #EXT-X-TARGETDURATION:<target_duration_seconds, min 1>
+#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=<3 × PART-TARGET>   (llhls)
+#EXT-X-PART-INF:PART-TARGET=<max(configured, widest part rendered)>           (llhls)
 #EXT-X-MEDIA-SEQUENCE:<media_sequence_base>
 #EXT-X-DISCONTINUITY-SEQUENCE:<discontinuity_sequence>
 #EXT-X-MAP:URI="init.m4s"            (first recording group)
+#EXT-X-PART:DURATION=<%.3f>,URI="parts/<seq>.<index>.m4s?rec=<id>"[,INDEPENDENT=YES]  (llhls)
+…                                    (the parts of the segment below, in order)
 #EXTINF:<duration %.3f>,
 segments/<sequence>.m4s?rec=<recording_id>
 …
@@ -301,7 +307,14 @@ segments/<sequence>.m4s?rec=<recording_id>
 #EXTINF:<duration %.3f>,
 segments/<sequence>.m4s?rec=<recording_id>
 …
+#EXT-X-PART:…                        (the open segment's parts, no EXTINF yet) (llhls)
+#EXT-X-PRELOAD-HINT:TYPE=PART,URI="parts/<seq>.<next index>.m4s?rec=<id>"      (llhls)
 ```
+
+The trailing `EXT-X-PART` run and its hint are the segment being muxed right
+now, chosen by the segment the newest buffered part belongs to — not by
+whatever the live window does not yet cover, which disagrees whenever the
+`SegmentWritten` event is late or dropped.
 
 **Every media-segment URI carries its recording** as
 `segments/<sequence>.m4s?rec=<recording_id>` — matching the `init.m4s?rec=`
@@ -546,10 +559,12 @@ Catalogued in [../core/observability.md](../core/observability.md).
   tag above is one a player ignores if it does not implement low latency, so
   a plain-HLS client gets the same `EXTINF` rows and the same segment URIs
   it always did. That is what the byte-pinned playlist regression asserts.
-  Rejected: a per-camera or global opt-in (splits the live path in two and
-  leaves the default slow for no saving that matters), and byte-range parts
-  addressed into the open segment (the segment does not exist as an object
-  until it is finalized, so a range request has nothing to range over).
+  Rejected: on for every camera with no switch (an unvalidated change to the
+  shape of footage that cannot be re-recorded, applied by default and without
+  a real player having confirmed the format — flipping the default the other
+  way once one has costs a line), and byte-range parts addressed into the
+  open segment (the segment does not exist as an object until it is
+  finalized, so a range request has nothing to range over).
 - **D2 — Event-driven window over polling.** The window advances on
   `SegmentWritten` events (architecture D4) with the DB only for
   bootstrap and fallback; playlist rendering is a lock-free in-memory

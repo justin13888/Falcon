@@ -73,6 +73,9 @@ metrics_bind = "127.0.0.1:9464"
 url = "sqlite://data/falcon.sqlite?mode=rwc"
 max_connections = 16
 auto_migrate = true
+wal_autocheckpoint_pages = 1000
+journal_size_limit_bytes = 67108864
+checkpoint_on_shutdown = true
 
 [storage]
 fallback_budget = "10s"
@@ -170,8 +173,11 @@ url = "rtsp://cam.lan:8554/stream"
 username = "viewer"
 password_env = "FALCON_CAM_FRONT_PASSWORD"
 onvif_url = "http://cam.lan/onvif/device_service"
+onvif_events = true
 transport = "udp"
 segment_duration_seconds = 2.0
+llhls = true
+part_duration_seconds = 0.5
 retention_days = 30
 motion_gating = true
 motion_sensitivity = 0.02

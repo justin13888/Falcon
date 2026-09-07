@@ -17,9 +17,15 @@
 //! - `GET /streams/{camera_id}/vod.m3u8?start=<RFC3339>&end=<RFC3339>` —
 //!   time-range VOD playlist for historical playback (stream/hls.md D6)
 //!
-//! Low-latency HLS partial segments are NOT implemented yet (tracked as
-//! issue #2 — see stream/hls.md D1); the playlist `EXT-X-VERSION` is 6 and
-//! the `EXT-X-TARGETDURATION` reflects the configured segment length.
+//! - `GET /streams/{camera_id}/parts/{seq}.{index}.m4s?rec=<recording_id>` —
+//!   an LL-HLS partial segment, served from memory and never stored
+//!
+//! Low-latency HLS is per-camera and opt-in (`cameras.*.llhls`,
+//! [stream/hls.md] D1). A camera with it off serves the plain playlist
+//! unchanged and buffers no parts; one with it on additionally advertises
+//! `EXT-X-SERVER-CONTROL`, `EXT-X-PART-INF`, `EXT-X-PART` and
+//! `EXT-X-PRELOAD-HINT`, and honours `_HLS_msn`/`_HLS_part` blocking
+//! reload.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -41,11 +47,6 @@ use tracing::{debug, error, instrument, warn};
 
 use crate::error::StreamError;
 
-/// Ceiling on how long a blocking playlist reload is held. RFC 8216bis
-/// advises a server not to hold one much beyond three target durations; past
-/// that a stale playlist beats a hung request, and the client reloads. Kept
-/// well under any sane reverse-proxy read timeout
-/// ([../operations/reverse-proxy.md]).
 /// How far past its target a segment may run before the recorder force-cuts
 /// it without a keyframe (`max_segment_duration / target_segment_duration`
 /// for the shipped defaults, [stream/recording.md] "Media segment"). The
@@ -53,6 +54,11 @@ use crate::error::StreamError;
 /// its keyframe holds proportionally more parts than TARGETDURATION suggests.
 const MAX_SEGMENT_OVERRUN_FACTOR: f64 = 4.0;
 
+/// Ceiling on how long a blocking playlist reload is held. RFC 8216bis
+/// advises a server not to hold one much beyond three target durations; past
+/// that a stale playlist beats a hung request, and the client reloads. Kept
+/// well under any sane reverse-proxy read timeout
+/// ([../operations/reverse-proxy.md]).
 const BLOCKING_RELOAD_TIMEOUT: Duration = Duration::from_secs(6);
 
 /// How many segments' worth of parts the live buffer keeps. RFC 8216bis
@@ -528,10 +534,7 @@ impl HlsAssembler {
             // Taken over the very parts this playlist renders, so no part can
             // slip in between reading the ceiling and writing the rows, and
             // so an old anomaly stops inflating the target the moment it
-            // leaves the buffer. Capped at TARGETDURATION: a part longer than
-            // a segment is incoherent, and letting one drag PART-HOLD-BACK
-            // (three times this) up with it would tell players to start
-            // minutes behind the live edge.
+            // leaves the buffer.
             let widest = parts
                 .iter()
                 .map(|p| p.duration)
@@ -583,15 +586,28 @@ impl HlsAssembler {
         // are already fetchable — that is the whole latency win. Emit them
         // after the last complete segment, then hint the one being muxed now
         // so a player can issue its request before it exists.
+        // Selected by the segment the newest buffered part belongs to, not
+        // by "whatever the window does not cover". Those agree only while the
+        // window is current, and it is fed by a lossy broadcast on another
+        // task: a late or dropped `SegmentWritten` otherwise ran two
+        // segments' parts together with no `EXTINF` between them and hinted
+        // an index spanning both, which no fetch can ever satisfy.
         let open: Vec<&MediaPart> = parts
-            .iter()
-            .filter(|p| {
+            .last()
+            .map(|newest| (newest.recording_id, newest.segment_sequence))
+            .filter(|(rid, seq)| {
                 !snapshot
                     .entries
                     .iter()
-                    .any(|e| e.recording_id == p.recording_id && e.sequence == p.segment_sequence)
+                    .any(|e| e.recording_id == *rid && e.sequence == *seq)
             })
-            .collect();
+            .map(|key| {
+                parts
+                    .iter()
+                    .filter(|p| (p.recording_id, p.segment_sequence) == key)
+                    .collect()
+            })
+            .unwrap_or_default();
         if let Some(first) = open.first() {
             for part in &open {
                 out.push_str(&render_part(part));
@@ -2442,6 +2458,37 @@ mod tests {
             independent,
             bytes: Bytes::from(format!("{rid}-{sequence}-{index}")),
         });
+    }
+
+    /// The open-part run is the segment being muxed *now*. It was selected
+    /// as "every buffered part the window does not already cover", which is
+    /// the same thing only while the window is current — and the window is
+    /// fed by a `SegmentWritten` broadcast handled on another task, so it can
+    /// lag a segment behind or drop the event outright.
+    #[tokio::test]
+    async fn a_lagging_segment_event_does_not_advertise_two_segments_of_parts() {
+        let (camera_id, asm) = ll_assembler(12).await;
+        let rid = RecordingId::from_uuid(uuid::Uuid::from_u128(1));
+        ingest_seg(&asm, camera_id, rid, 0);
+        // Segment 1 is muxed and its parts published...
+        publish(&asm, rid, 1, 0, true);
+        publish(&asm, rid, 1, 1, false);
+        // ...and the recorder opens segment 2 before the SegmentWritten event
+        // for 1 has been ingested.
+        publish(&asm, rid, 2, 0, true);
+
+        let pl = asm.media_playlist();
+        assert!(
+            pl.contains(&format!(
+                "#EXT-X-PRELOAD-HINT:TYPE=PART,URI=\"parts/2.1.m4s?rec={rid}\""
+            )),
+            "the hint must name the next part of the segment being muxed now, and \
+             segment 1's parts must not be counted into its index: {pl}"
+        );
+        assert!(
+            !pl.contains("parts/1.0.m4s"),
+            "a segment that is no longer being muxed must not be advertised as open: {pl}"
+        );
     }
 
     /// Parts of the segment still being recorded are what a low-latency

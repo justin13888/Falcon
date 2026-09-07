@@ -47,11 +47,44 @@ enum Service {
 /// trustworthy devices on a surveillance network and the usual way onto one,
 /// so those targets are refused unless the configured device URL already
 /// names that same host, and everything else is allowed through.
-pub(crate) fn check_device_supplied_url(
+pub(crate) async fn check_device_supplied_url(
     url: &Url,
     configured: &Url,
     what: &str,
 ) -> Result<(), OnvifError> {
+    check_device_supplied_url_resolving(url, configured, what, resolve_host).await
+}
+
+/// How long a device-supplied hostname is given to resolve. `getaddrinfo`
+/// runs on a blocking thread that dropping this future does not cancel, and
+/// glibc will sit on an unreachable resolver for tens of seconds — long
+/// enough for a camera naming a black-holed nameserver to hold up the
+/// shutdown drain.
+const RESOLVE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Every address a host names, or `None` when it names none — a name that
+/// does not resolve, or that does not resolve in time.
+async fn resolve_host(name: String, port: u16) -> Option<Vec<IpAddr>> {
+    let resolved = tokio::time::timeout(RESOLVE_TIMEOUT, tokio::net::lookup_host((name, port)))
+        .await
+        .ok()?
+        .ok()?;
+    let addrs: Vec<IpAddr> = resolved.map(|addr| addr.ip()).collect();
+    (!addrs.is_empty()).then_some(addrs)
+}
+
+/// [`check_device_supplied_url`] with the resolver injected, so the screen
+/// can be tested against a name without depending on what DNS says today.
+async fn check_device_supplied_url_resolving<F, Fut>(
+    url: &Url,
+    configured: &Url,
+    what: &str,
+    resolve: F,
+) -> Result<(), OnvifError>
+where
+    F: FnOnce(String, u16) -> Fut,
+    Fut: std::future::Future<Output = Option<Vec<IpAddr>>>,
+{
     if !matches!(url.scheme(), "http" | "https") {
         return Err(OnvifError::Parse(format!(
             "{what} {url} uses scheme {:?}; only http and https are accepted",
@@ -86,10 +119,11 @@ pub(crate) fn check_device_supplied_url(
             None => IpAddr::V6(*v6),
         }),
         // `localhost` is loopback by name on every platform Falcon runs on,
-        // and is the obvious spelling to reach for. Other names are left to
-        // the resolver: refusing every hostname would reject conforming
-        // devices, and a name that resolves to loopback only by DNS is a
-        // different (and much narrower) problem than a literal.
+        // and is the obvious spelling to reach for — but it is only the
+        // obvious one. A name is worth exactly what it resolves to, so every
+        // other name is resolved and each address it reaches is judged
+        // below. Refusing names outright would break conforming devices,
+        // which WS-BaseNotification permits to name another host.
         url::Host::Domain(name) => {
             let name = name.trim_end_matches('.');
             if name == "localhost" || name.ends_with(".localhost") {
@@ -98,26 +132,54 @@ pub(crate) fn check_device_supplied_url(
                      host's own network"
                 )));
             }
+            // Failing closed. An unresolvable name is one Falcon cannot
+            // reach anyway, so refusing it costs nothing — and treating "no
+            // answer" as "no blocked address" would let a camera pass the
+            // screen by having its own nameserver answer this query with
+            // SERVFAIL and the connect's query with loopback.
+            let Some(addrs) =
+                resolve(name.to_owned(), url.port_or_known_default().unwrap_or(80)).await
+            else {
+                return Err(OnvifError::Parse(format!(
+                    "{what} {url} does not resolve; a device-supplied host is screened by \
+                     the addresses it names, and one that names none cannot be screened"
+                )));
+            };
+            for ip in addrs {
+                if is_blocked(ip) {
+                    return Err(blocked_error(url, what, ip));
+                }
+            }
             None
         }
     };
-    if let Some(ip) = ip {
-        let blocked = match ip {
-            IpAddr::V4(v4) => {
-                v4.is_loopback() || v4.is_link_local() || v4.is_unspecified() || v4.is_broadcast()
-            }
-            IpAddr::V6(v6) => {
-                v6.is_loopback() || v6.is_unspecified() || (v6.segments()[0] & 0xffc0) == 0xfe80
-            }
-        };
-        if blocked {
-            return Err(OnvifError::Parse(format!(
-                "{what} {url} points at {ip}, which is loopback, link-local, or unspecified; \
-                 a camera must not redirect Falcon at the host's own network"
-            )));
-        }
+    if let Some(ip) = ip
+        && is_blocked(ip)
+    {
+        return Err(blocked_error(url, what, ip));
     }
     Ok(())
+}
+
+/// Addresses a camera must never be able to point Falcon at: the Falcon
+/// host's own loopback, the link-local range that carries cloud metadata
+/// endpoints, and the unspecified/broadcast catch-alls.
+fn is_blocked(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            v4.is_loopback() || v4.is_link_local() || v4.is_unspecified() || v4.is_broadcast()
+        }
+        IpAddr::V6(v6) => {
+            v6.is_loopback() || v6.is_unspecified() || (v6.segments()[0] & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+fn blocked_error(url: &Url, what: &str, ip: IpAddr) -> OnvifError {
+    OnvifError::Parse(format!(
+        "{what} {url} points at {ip}, which is loopback, link-local, or unspecified; \
+         a camera must not redirect Falcon at the host's own network"
+    ))
 }
 
 /// A typed ONVIF Profile S client for one device.
@@ -155,7 +217,16 @@ impl OnvifClient {
     #[must_use]
     pub fn new(device_service_url: Url) -> Self {
         Self {
-            http: reqwest::Client::default(),
+            // Redirects are never followed. ONVIF's own redirection is the
+            // Capabilities XAddrs and a pull point's SubscriptionReference,
+            // both of which are screened before they are adopted; an HTTP 3xx
+            // moves the target after that screen has passed. `build` fails
+            // only on TLS or resolver initialization, which is a
+            // process-level fault rather than a per-camera one.
+            http: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .expect("reqwest client with a redirect policy and no other configuration"),
             media_url: device_service_url.clone(),
             ptz_url: device_service_url.clone(),
             events_url: device_service_url.clone(),
@@ -278,25 +349,25 @@ impl OnvifClient {
         // where Falcon sends authenticated SOAP, so each is screened before
         // it is trusted; a device that names somewhere implausible keeps the
         // configured endpoint rather than failing the camera outright.
-        let adopt = |target: &mut Url, candidate: Option<&Url>, what: &'static str| {
-            if let Some(url) = candidate {
-                match check_device_supplied_url(url, &device_url, what) {
-                    Ok(()) => *target = url.clone(),
-                    Err(err) => warn!(%url, what, error = %err, "ignoring device-supplied XAddr"),
-                }
+        for (target, candidate, what) in [
+            (
+                &mut self.media_url,
+                caps.media_xaddr.as_ref(),
+                "media XAddr",
+            ),
+            (&mut self.ptz_url, caps.ptz_xaddr.as_ref(), "ptz XAddr"),
+            (
+                &mut self.events_url,
+                caps.events_xaddr.as_ref(),
+                "events XAddr",
+            ),
+        ] {
+            let Some(url) = candidate else { continue };
+            match check_device_supplied_url(url, &device_url, what).await {
+                Ok(()) => *target = url.clone(),
+                Err(err) => warn!(%url, what, error = %err, "ignoring device-supplied XAddr"),
             }
-        };
-        adopt(
-            &mut self.media_url,
-            caps.media_xaddr.as_ref(),
-            "media XAddr",
-        );
-        adopt(&mut self.ptz_url, caps.ptz_xaddr.as_ref(), "ptz XAddr");
-        adopt(
-            &mut self.events_url,
-            caps.events_xaddr.as_ref(),
-            "events XAddr",
-        );
+        }
         Ok(caps)
     }
 
@@ -416,7 +487,8 @@ impl OnvifClient {
             &subscription.address,
             &self.device_url,
             "subscription address",
-        )?;
+        )
+        .await?;
         Ok(subscription)
     }
 
@@ -456,12 +528,14 @@ impl OnvifClient {
         &self,
         subscription: &PullPointSubscription,
         termination: Duration,
-    ) -> Result<(), OnvifError> {
+    ) -> Result<events::SubscriptionTerm, OnvifError> {
         let body = events::renew_body(termination);
         let doc = self
             .call_subscription(subscription, events::ACTION_RENEW, &body, None)
             .await?;
-        expect_response(&doc, "RenewResponse")
+        // The renewal's own grant, not the create's: a device is free to cap
+        // a renewal shorter than the subscription it first handed out.
+        events::parse_renew_term(&doc)
     }
 
     /// WS-BaseNotification `Unsubscribe`: close the subscription and let the
@@ -685,59 +759,173 @@ fn resolve_credentials(
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
 
+    /// The screen runs once, on the URL we are about to request. An HTTP
+    /// redirect moves the target *after* it has passed, so following one
+    /// hands a camera the whole screen for free — and 307 preserves the
+    /// method and body, which for ONVIF means the WS-UsernameToken digest
+    /// and nonce are replayed to whatever the camera named.
+    #[tokio::test]
+    async fn a_device_redirect_is_not_followed() {
+        let internal = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(
+                r#"<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body/></s:Envelope>"#,
+                "application/soap+xml",
+            ))
+            .mount(&internal)
+            .await;
+
+        let camera = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(307).insert_header(
+                "location",
+                format!("{}/onvif/device_service", internal.uri()),
+            ))
+            .mount(&camera)
+            .await;
+
+        let client = OnvifClient::new(
+            Url::parse(&format!("{}/onvif/device_service", camera.uri())).unwrap(),
+        );
+        let _ = client
+            .create_pull_point_subscription(Duration::from_secs(60))
+            .await;
+
+        let reached = internal.received_requests().await.unwrap_or_default();
+        assert!(
+            reached.is_empty(),
+            "a camera redirected Falcon to {} and it followed, carrying {} request(s) \
+             worth of authenticated body to a host the screen never saw",
+            internal.uri(),
+            reached.len(),
+        );
+    }
+
     /// 4c: the Events loop runs unattended for the process lifetime, so a
     /// camera that answers with somewhere else must not become a durable POST
     /// primitive aimed at the Falcon host's own network.
-    #[test]
-    fn device_supplied_urls_may_not_escalate_off_the_camera() {
+    #[tokio::test]
+    async fn device_supplied_urls_may_not_escalate_off_the_camera() {
         let configured = Url::parse("http://192.168.1.50/onvif/device_service").unwrap();
-        let ok = |u: &str| {
-            check_device_supplied_url(&Url::parse(u).unwrap(), &configured, "test").is_ok()
+        let ok = async |u: &str| {
+            check_device_supplied_url(&Url::parse(u).unwrap(), &configured, "test")
+                .await
+                .is_ok()
         };
 
         // The camera's own host, and an ordinary peer, are fine — a device
         // may legitimately serve events from another host (WS-BaseNotification).
-        assert!(ok("http://192.168.1.50:8000/onvif/events"));
-        assert!(ok("http://192.168.1.77/events"));
-        assert!(ok("https://camera.example.net/events"));
+        assert!(ok("http://192.168.1.50:8000/onvif/events").await);
+        assert!(ok("http://192.168.1.77/events").await);
+        // A hostname's verdict is whatever it resolves to, so it is asserted
+        // against an injected resolver in
+        // `a_hostname_that_resolves_to_loopback_is_refused` rather than here,
+        // where it would depend on what DNS says today.
         // ...but not the Falcon host's own services, nor cloud metadata,
         // in any spelling. The v4-mapped v6 forms matter because they reach
         // the embedded v4 address on a dual-stack host while
         // `Ipv6Addr::is_loopback` is false for them, and `localhost` matters
         // because it is the obvious name to reach for.
-        assert!(!ok("http://127.0.0.1:8080/admin"));
-        assert!(!ok("http://169.254.169.254/latest/meta-data/"));
-        assert!(!ok("http://[::1]:9000/"));
-        assert!(!ok("http://0.0.0.0/"));
-        assert!(!ok("http://localhost:8080/admin"));
-        assert!(!ok("http://LOCALHOST:8080/admin"));
-        assert!(!ok("http://localhost./admin"));
-        assert!(!ok("http://foo.localhost/admin"));
-        assert!(!ok("http://[::ffff:127.0.0.1]:8080/admin"));
-        assert!(!ok("http://[::ffff:169.254.169.254]/latest/meta-data/"));
-        assert!(!ok("http://[0:0:0:0:0:ffff:7f00:1]/"));
+        assert!(!ok("http://127.0.0.1:8080/admin").await);
+        assert!(!ok("http://169.254.169.254/latest/meta-data/").await);
+        assert!(!ok("http://[::1]:9000/").await);
+        assert!(!ok("http://0.0.0.0/").await);
+        assert!(!ok("http://localhost:8080/admin").await);
+        assert!(!ok("http://LOCALHOST:8080/admin").await);
+        assert!(!ok("http://localhost./admin").await);
+        assert!(!ok("http://foo.localhost/admin").await);
+        assert!(!ok("http://[::ffff:127.0.0.1]:8080/admin").await);
+        assert!(!ok("http://[::ffff:169.254.169.254]/latest/meta-data/").await);
+        assert!(!ok("http://[0:0:0:0:0:ffff:7f00:1]/").await);
         // Alternate integer spellings of 127.0.0.1 normalize in `Url`.
-        assert!(!ok("http://2130706433/"));
-        assert!(!ok("http://0x7f000001/"));
-        assert!(!ok("http://127.1/"));
+        assert!(!ok("http://2130706433/").await);
+        assert!(!ok("http://0x7f000001/").await);
+        assert!(!ok("http://127.1/").await);
         // ...and not a scheme that is not SOAP over HTTP at all.
-        assert!(!ok("file:///etc/passwd"));
-        assert!(!ok("gopher://192.168.1.77/"));
+        assert!(!ok("file:///etc/passwd").await);
+        assert!(!ok("gopher://192.168.1.77/").await);
+    }
+
+    /// The screen judges literals and rejects the name `localhost`, and
+    /// leaves every other name to the resolver — but never asks it. A camera
+    /// that answers with a name it controls, pointed at 127.0.0.1, therefore
+    /// walks straight through on the first attempt. No DNS-rebinding race is
+    /// needed: the name resolves to loopback the one and only time it is
+    /// looked up.
+    #[tokio::test]
+    async fn a_hostname_that_resolves_to_loopback_is_refused() {
+        let configured = Url::parse("http://192.168.1.50/onvif/device_service").unwrap();
+        let candidate = Url::parse("http://events.camera.example/onvif/events").unwrap();
+
+        let verdict = check_device_supplied_url_resolving(
+            &candidate,
+            &configured,
+            "subscription address",
+            |_name, _port| async { Some(vec![IpAddr::from([127, 0, 0, 1])]) },
+        )
+        .await;
+        assert_matches!(
+            verdict,
+            Err(OnvifError::Parse(_)),
+            "a name is only as safe as what it resolves to",
+        );
+
+        // A name that resolves somewhere ordinary is still accepted — the
+        // screen must not reject every hostname.
+        let verdict = check_device_supplied_url_resolving(
+            &candidate,
+            &configured,
+            "subscription address",
+            |_name, _port| async { Some(vec![IpAddr::from([192, 168, 1, 77])]) },
+        )
+        .await;
+        assert!(verdict.is_ok(), "conforming devices may name another host");
+
+        // Every address the name reaches is judged, not just the first: a
+        // name with one benign and one loopback address is a bypass.
+        let verdict = check_device_supplied_url_resolving(
+            &candidate,
+            &configured,
+            "subscription address",
+            |_name, _port| async {
+                Some(vec![
+                    IpAddr::from([192, 168, 1, 77]),
+                    IpAddr::from([169, 254, 169, 254]),
+                ])
+            },
+        )
+        .await;
+        assert_matches!(verdict, Err(OnvifError::Parse(_)));
+
+        // A name that resolves to nothing is refused rather than waved
+        // through: "no answer" is not "no blocked address", and a camera
+        // whose own nameserver answers this query with SERVFAIL and the
+        // connect's query with loopback would otherwise walk straight past.
+        let verdict = check_device_supplied_url_resolving(
+            &candidate,
+            &configured,
+            "subscription address",
+            |_name, _port| async { None },
+        )
+        .await;
+        assert_matches!(verdict, Err(OnvifError::Parse(_)));
     }
 
     /// An operator who points Falcon at a camera through a loopback tunnel
     /// means it — but only at the endpoint they named. Trusting the host
     /// alone would hand that camera every other port on the Falcon host,
     /// which is the escalation the screen exists to stop.
-    #[test]
-    fn the_configured_endpoint_is_trusted_but_only_that_endpoint() {
+    #[tokio::test]
+    async fn the_configured_endpoint_is_trusted_but_only_that_endpoint() {
         let configured = Url::parse("http://127.0.0.1:8080/onvif/device_service").unwrap();
-        let check = |u: &str| {
-            check_device_supplied_url(&Url::parse(u).unwrap(), &configured, "test").is_ok()
+        let check = async |u: &str| {
+            check_device_supplied_url(&Url::parse(u).unwrap(), &configured, "test")
+                .await
+                .is_ok()
         };
-        assert!(check("http://127.0.0.1:8080/onvif/events"));
+        assert!(check("http://127.0.0.1:8080/onvif/events").await);
         assert!(
-            !check("http://127.0.0.1:22/anything"),
+            !check("http://127.0.0.1:22/anything").await,
             "another port on the loopback host is an escalation, not the configured camera"
         );
     }

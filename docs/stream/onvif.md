@@ -35,13 +35,12 @@ compatibility probe ([probe.md](probe.md),
 `OnvifClient::new(device_service_url)` is I/O-free construction
 (conventional URL: `http://<host>/onvif/device_service`). Builder setters:
 `with_credentials(username, password_env)`, `with_media_url`,
-`with_ptz_url`, `with_timeout` (default **10 s** per request). Media and
-PTZ requests default to the device-service URL;
-`resolve_service_endpoints()` fetches `GetCapabilities` and retargets them
-at the advertised XAddrs, returning the capabilities so a caller can see
-`ptz_xaddr: None` (no PTZ service) without a second round trip. The Events
-XAddr is surfaced for the future pull-point consumer (D6) but nothing here
-uses it.
+`with_ptz_url`, `with_events_url`, `with_timeout` (default **10 s** per
+request). Media, PTZ and Events requests default to the device-service URL;
+`resolve_service_endpoints()` fetches `GetCapabilities` and retargets all
+three at the advertised XAddrs (each screened first — D9), returning the
+capabilities so a caller can see `ptz_xaddr: None` (no PTZ service) without
+a second round trip. The client follows no HTTP redirects (D9).
 
 Credentials are the camera-config scheme ([../configuration.md](../configuration.md)
 D5): a username plus the *name* of the env var holding the password. The
@@ -297,17 +296,44 @@ keep secrets.
   trusted by host *and port*, so a camera behind a loopback tunnel keeps
   working without being handed every other port on the Falcon host — an
   operator proxying a device's services on *several* loopback ports must
-  therefore name the one the pull point uses. Not covered: a hostname that
-  only resolves to loopback through DNS, the IPv4-compatible and
-  IPv4-translated IPv6 forms, and HTTP redirects, which `reqwest` follows
-  after the screen has passed.
+  therefore name the one the pull point uses.
+
+  A hostname is worth exactly what it resolves to, so every name other than
+  `localhost` is resolved and *each* address it reaches is judged — one
+  benign and one loopback address is otherwise a bypass. Leaving names to the
+  resolver was the original decision and it was wrong: it needed no DNS
+  rebinding window to defeat, only a name whose `A` record is `127.0.0.1`,
+  which is a record the attacker publishes once. A name that does not
+  resolve, or does not resolve inside `RESOLVE_TIMEOUT`, is **refused**: it
+  reaches nothing anyway, and reading "no answer" as "no blocked address"
+  would let a camera pass by answering the screen's query with `SERVFAIL`
+  and the connect's with loopback.
+
+  HTTP redirects are not followed at all. The screen runs against the URL
+  about to be requested, and a 3xx moves the target after it has passed; 307
+  and 308 preserve the body, which for ONVIF carries the WS-UsernameToken
+  digest and its nonce, so following one replayed credential material to a
+  host the screen never saw. Nothing conforming needs it — ONVIF redirects
+  Falcon through the XAddrs and the `SubscriptionReference`, both screened.
+
   Before S80 the client ran solely on operator action; it now loops
   unattended for the process lifetime, which is what turns an unscreened
   redirect into a durable POST primitive aimed at whatever Falcon can reach
   and the camera cannot. Rejected: pinning to the configured host (breaks
-  spec-legal devices, and no real hardware has exercised this — A5);
-  resolving hostnames here (that is the resolver's job, and a literal is what
-  an attacker aiming at the host's own services has to use).
+  spec-legal devices, and no real hardware has exercised this — A5).
+
+  Still not covered, and both recorded rather than screened:
+
+  - **The screen and the connection resolve separately.** `reqwest` performs
+    its own lookup when it connects, so a name whose authoritative server
+    answers the two queries differently is screened on one address and
+    reached on another. Closing it means pinning the connection to the
+    address the screen judged, which the client does not currently do.
+  - **The IPv4-compatible (`::7f00:1`) and IPv4-translated
+    (`64:ff9b::7f00:1`) IPv6 forms**, which pass because `to_ipv4_mapped`
+    covers only `::ffff:0:0/96` and `is_loopback` is false for both. Neither
+    is reachable on Linux without a NAT64 gateway on-path or a deprecated
+    address family the kernel does not translate on `connect`.
 
 - **D7 — The client has no configuration surface of its own; consumers own
   their parameter sources.** `camera-test` takes `--onvif*` CLI flags
@@ -368,5 +394,10 @@ keep secrets.
 
 ## Current deviations
 
-None. The module matches this document: S74 built it, S80 added the event
+- **V1 — The pull-point client is fixture-verified only.** No ONVIF hardware
+  is available, so the event service, its renewal schedule and the URL screen
+  are exercised against recorded responses and a mock server rather than a
+  device (A5). Blocked on hardware, not on code.
+
+Otherwise the module matches this document: S74 built it, S80 added the event
 service.

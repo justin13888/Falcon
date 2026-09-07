@@ -36,10 +36,23 @@ pub struct RecorderConfig {
     /// Acts as a safety net against bad ingest streams.
     pub max_segment_duration: Duration,
     /// Target length of one LL-HLS partial segment, in media time
-    /// ([stream/hls.md] `EXT-X-PART`). Each segment is muxed as a run of
-    /// parts of about this length and is the byte-exact concatenation of
-    /// them, so this is the live-edge latency floor, not an extra encoding.
-    pub part_duration: Duration,
+    /// ([stream/hls.md] `EXT-X-PART`), or `None` for a camera that does not
+    /// serve LL-HLS. Each segment is muxed as a run of parts of about this
+    /// length and is the byte-exact concatenation of them, so this is the
+    /// live-edge latency floor, not an extra encoding.
+    ///
+    /// This defaults to `None` — LL-HLS is opt-in per camera — so a
+    /// `..RecorderConfig::defaults_for_camera(..)` that does not set it gets
+    /// a recorder that cuts no parts.
+    ///
+    /// `None` is not "a part as long as a segment": it turns part cutting off
+    /// outright, so the recorder emits one fragment per segment exactly as it
+    /// did before LL-HLS existed. Spelling the off state as a duration made
+    /// that promise depend on the GOP dividing the segment target evenly,
+    /// which it usually does not — the part cut fires one frame interval
+    /// early while the segment close also waits for a keyframe, so the part
+    /// won and the stored object grew a second `moof`+`mdat`.
+    pub part_duration: Option<Duration>,
     /// Storage key prefix for this camera's segments. The recorder writes
     /// each segment under `{key_prefix}/recording-{rid}/seg-{seq:08}.m4s`
     /// (init at `{key_prefix}/recording-{rid}/init.m4s`); default below is
@@ -54,7 +67,7 @@ impl RecorderConfig {
             camera_id,
             target_segment_duration: Duration::from_secs(2),
             max_segment_duration: Duration::from_secs(8),
-            part_duration: Duration::from_millis(500),
+            part_duration: None,
             key_prefix: format!("cameras/{camera_id}/segments"),
         }
     }
@@ -638,6 +651,10 @@ struct SegmentBuffer<'a> {
     /// part target, and treating those as holes emitted one zero-duration
     /// part per frame.
     max_interval: Duration,
+    /// The most recent ordinary (non-hole) interval, carried across segment
+    /// boundaries so a fresh segment starts from this camera's known cadence
+    /// rather than from no yardstick at all.
+    last_interval: Duration,
     /// A segment is accumulating. Distinct from `frames.is_empty()`, which
     /// is momentarily true mid-segment right after a part boundary.
     segment_open: bool,
@@ -682,6 +699,7 @@ impl<'a> SegmentBuffer<'a> {
             part_independent: false,
             last_pts: None,
             max_interval: Duration::ZERO,
+            last_interval: Duration::ZERO,
             segment_open: false,
         }
     }
@@ -714,6 +732,16 @@ impl<'a> SegmentBuffer<'a> {
 
     /// Begin a segment (and its first part) at `frame`.
     fn open_segment(&mut self, frame: &MediaFrame) {
+        // The cadence estimate describes the segment being cut, not the
+        // recording: carrying the running maximum across segments meant one
+        // stutter was remembered until the stream ended. It is re-seeded from
+        // this camera's most recent ordinary interval rather than zeroed,
+        // because zero is not "no stutter", it is "no yardstick" — and the
+        // bootstrap bar that stands in for a missing yardstick is the tighter
+        // of the two for any camera slower than about two thirds of its part
+        // target, which turned an ordinary slow frame into a hole once per
+        // segment.
+        self.max_interval = self.last_interval;
         self.started_at = Some(frame.received_at);
         self.started_on_keyframe = frame.is_keyframe;
         self.first_pts = Some(frame.pts);
@@ -764,16 +792,24 @@ impl<'a> SegmentBuffer<'a> {
         // its part target is not mistaken for a stalled one on its very first
         // interval, while a genuine stall at the head of a recording still
         // registers.
+        // With LL-HLS off there is no part target, but a hole is still a
+        // hole: a gated camera's idle period must not be billed to the
+        // segment's only fragment. The segment target stands in as the
+        // yardstick there.
+        let gap_yardstick = self
+            .cfg
+            .part_duration
+            .unwrap_or(self.cfg.target_segment_duration);
         let gap = if self.max_interval.is_zero() {
-            interval > self.cfg.part_duration * 4
+            interval > gap_yardstick * 4
         } else {
-            interval > self.cfg.part_duration.max(self.max_interval * 3)
+            interval > gap_yardstick.max(self.max_interval * 3)
         };
         // The hole ends the last frame's display, one typical interval after
         // its PTS — not at the PTS itself, which would emit a zero-length
         // `EXT-X-PART` row whenever the hole landed on a part boundary.
         let frame_display = if self.max_interval.is_zero() {
-            interval.min(self.cfg.part_duration)
+            interval.min(gap_yardstick)
         } else {
             self.max_interval
         };
@@ -852,27 +888,40 @@ impl<'a> SegmentBuffer<'a> {
         // assembler advertises a `PART-TARGET` that covers what was actually
         // published ([stream/hls.md] `EXT-X-PART-INF`), so an interval that
         // outruns the estimate widens the promise instead of breaking it.
-        let predicted = part_elapsed + self.max_interval.max(interval);
-        if !self.frames.is_empty() && predicted > self.cfg.part_duration {
-            let audio_out = self.take_audio_before(part_boundary);
-            let mut frames_out = std::mem::take(&mut self.frames);
-            frames_out.extend(audio_out);
-            let cut = PartCut {
-                frames: frames_out,
-                duration: part_elapsed,
-                independent: self.part_independent,
-                opens: self.take_open(first_part),
-                closes: None,
-            };
-            self.part_first_pts = Some(frame.pts);
-            self.part_independent = frame.is_keyframe;
-            self.last_pts = Some(frame.pts);
-            self.max_interval = self.max_interval.max(interval);
-            self.frames.push(frame);
-            return Some(cut);
+        if let Some(part_target) = self.cfg.part_duration {
+            // Clamped to the target: an estimate at or above it makes
+            // `predicted` exceed the target for every frame past the first,
+            // which is one part per frame. A camera genuinely slower than its
+            // part target still gets one frame per part — that is honest —
+            // but a hiccup must not put a fast camera there.
+            let estimate = self.max_interval.max(interval).min(part_target);
+            let predicted = part_elapsed + estimate;
+            if !self.frames.is_empty() && predicted > part_target {
+                let audio_out = self.take_audio_before(part_boundary);
+                let mut frames_out = std::mem::take(&mut self.frames);
+                frames_out.extend(audio_out);
+                let cut = PartCut {
+                    frames: frames_out,
+                    duration: part_elapsed,
+                    independent: self.part_independent,
+                    opens: self.take_open(first_part),
+                    closes: None,
+                };
+                self.part_first_pts = Some(frame.pts);
+                self.part_independent = frame.is_keyframe;
+                self.last_pts = Some(frame.pts);
+                self.last_interval = interval;
+                self.max_interval = self.max_interval.max(interval);
+                self.frames.push(frame);
+                return Some(cut);
+            }
         }
 
         self.last_pts = Some(frame.pts);
+        // Both sites are reached only when this frame is not a hole — a hole
+        // returns above, having closed the segment — so the estimate is
+        // already never learned from one, as [stream/hls.md] says.
+        self.last_interval = interval;
         self.max_interval = self.max_interval.max(interval);
         self.frames.push(frame);
         None
@@ -1006,7 +1055,7 @@ mod tests {
         let cfg = RecorderConfig {
             target_segment_duration: Duration::from_secs(2),
             max_segment_duration: Duration::from_secs(8),
-            part_duration: Duration::from_millis(500),
+            part_duration: Some(Duration::from_millis(500)),
             ..RecorderConfig::defaults_for_camera(camera_id)
         };
 
@@ -1081,7 +1130,7 @@ mod tests {
         let cfg = RecorderConfig {
             target_segment_duration: Duration::from_secs(2),
             max_segment_duration: Duration::from_secs(8),
-            part_duration: Duration::from_millis(500),
+            part_duration: Some(Duration::from_millis(500)),
             ..RecorderConfig::defaults_for_camera(camera_id)
         };
         let mut buffer = SegmentBuffer::new(&cfg);
@@ -1114,7 +1163,7 @@ mod tests {
         let cfg = RecorderConfig {
             target_segment_duration: Duration::from_secs(2),
             max_segment_duration: Duration::from_secs(8),
-            part_duration: Duration::from_millis(500),
+            part_duration: Some(Duration::from_millis(500)),
             ..RecorderConfig::defaults_for_camera(camera_id)
         };
         // 1 fps: each frame is its own part. Then a real gap.
@@ -1181,7 +1230,7 @@ mod tests {
             let cfg = RecorderConfig {
                 target_segment_duration: Duration::from_secs(2),
                 max_segment_duration: Duration::from_secs(4),
-                part_duration: Duration::from_millis(part_ms),
+                part_duration: Some(Duration::from_millis(part_ms)),
                 ..RecorderConfig::defaults_for_camera(camera_id)
             };
             let mut buffer = SegmentBuffer::new(&cfg);
@@ -1222,6 +1271,183 @@ mod tests {
         });
     }
 
+    /// `cameras.*.llhls` defaults off, and `config.rs` justifies that default
+    /// by promising the stored bytes do not change: "the recorder emits
+    /// exactly one part per segment, which is byte-identical to the
+    /// pre-LL-HLS output". That promise is what makes the flag safe to
+    /// default off and flip on later, so it is worth a test rather than a
+    /// comment — footage that is already written cannot be re-recorded.
+    #[test]
+    fn a_camera_not_serving_ll_hls_stores_one_fragment_per_segment() {
+        fn video(pts_ms: u64, is_keyframe: bool) -> MediaFrame {
+            MediaFrame {
+                payload: Bytes::from_static(b"x"),
+                kind: FrameKind::Video(VideoCodec::H264),
+                pts: Duration::from_millis(pts_ms),
+                dts: Duration::from_millis(pts_ms),
+                is_keyframe,
+                received_at: Utc::now(),
+            }
+        }
+        // A GOP is rarely an exact multiple of the segment target: 25 fps
+        // with a 60-frame GOP is 2.4 s against a 2 s target, and is an
+        // ordinary surveillance setting rather than a corner case.
+        for (fps, gop) in [(30u64, 45usize), (25, 60), (30, 60), (15, 45)] {
+            // Exactly what `camera_registry` builds when `llhls = false`.
+            let cfg = RecorderConfig {
+                target_segment_duration: Duration::from_secs(2),
+                part_duration: None,
+                ..RecorderConfig::defaults_for_camera(CameraId::new())
+            };
+            let mut buffer = SegmentBuffer::new(&cfg);
+            let interval_us = 1_000_000 / fps;
+            let mut parts_in_segment = 0usize;
+            for i in 0..(fps as usize * 12) {
+                let pts_ms = (i as u64 * interval_us) / 1000;
+                let Some(cut) = buffer.push(video(pts_ms, i % gop == 0)) else {
+                    continue;
+                };
+                parts_in_segment += 1;
+                if cut.closes.is_some() {
+                    assert_eq!(
+                        parts_in_segment, 1,
+                        "a camera with LL-HLS off stored a segment of {parts_in_segment} \
+                         fragments at {fps} fps with a {gop}-frame GOP; every fragment past \
+                         the first is a moof+mdat the pre-LL-HLS recorder never wrote",
+                    );
+                    parts_in_segment = 0;
+                }
+            }
+        }
+    }
+
+    /// `max_interval` is the cadence estimate the part cutter predicts with.
+    /// It only ever rises, and it spans the whole recording, so one bad
+    /// interval is remembered forever: every later part is cut early by that
+    /// much, and once the estimate reaches the part target the cutter emits
+    /// one part per frame for the rest of the run. That is a `moof` per frame
+    /// in the stored object and an `EXT-X-PART` row per frame in the
+    /// playlist, each far under the `PART-TARGET` the playlist advertises.
+    ///
+    /// Both shapes of bad interval are covered: a stutter just under the gap
+    /// bar, which is absorbed into the estimate, and a real hole, which
+    /// [stream/hls.md] says the estimate is "never updated from".
+    #[test]
+    fn a_stutter_does_not_permanently_destroy_the_part_cadence() {
+        fn video(pts_ms: u64, is_keyframe: bool) -> MediaFrame {
+            MediaFrame {
+                payload: Bytes::from_static(b"x"),
+                kind: FrameKind::Video(VideoCodec::H264),
+                pts: Duration::from_millis(pts_ms),
+                dts: Duration::from_millis(pts_ms),
+                is_keyframe,
+                received_at: Utc::now(),
+            }
+        }
+        // 30 fps with a 2 s segment target and a 0.5 s part target. The
+        // nominal cadence is whatever an undisturbed run produces; what must
+        // not change is that a hiccup changes it.
+        let cadence = |hiccup_ms: u64| {
+            let cfg = RecorderConfig {
+                target_segment_duration: Duration::from_secs(2),
+                part_duration: Some(Duration::from_millis(500)),
+                ..RecorderConfig::defaults_for_camera(CameraId::new())
+            };
+            let mut buffer = SegmentBuffer::new(&cfg);
+            let mut pts_us: u64 = 0;
+            let mut parts = 0usize;
+            let mut per_segment = Vec::new();
+            for i in 0..300 {
+                if i > 0 {
+                    pts_us += 33_333;
+                    if i == 45 {
+                        pts_us += hiccup_ms * 1000;
+                    }
+                }
+                let Some(cut) = buffer.push(video(pts_us / 1000, i % 60 == 0)) else {
+                    continue;
+                };
+                parts += 1;
+                if cut.closes.is_some() {
+                    per_segment.push(parts);
+                    parts = 0;
+                }
+            }
+            per_segment
+        };
+
+        let undisturbed = cadence(0);
+        let steady = *undisturbed.last().expect("the run closes segments");
+        assert!(
+            undisturbed[1..].iter().all(|&n| n == steady),
+            "the undisturbed run must itself be steady, got {undisturbed:?}",
+        );
+        for hiccup_ms in [400u64, 30_000] {
+            let observed = cadence(hiccup_ms);
+            // A hiccup adds media time, so the run may close a different
+            // number of segments. The segment holding the hiccup is also
+            // allowed to be odd. What must not differ is the cadence every
+            // segment after it settles at.
+            assert!(
+                observed[2..].iter().all(|&n| n == steady),
+                "a {hiccup_ms}ms hiccup outlived its own segment: ran {observed:?}, \
+                 expected {steady} parts per segment after it as in {undisturbed:?}",
+            );
+        }
+    }
+
+    /// The hole bar is "three times the widest interval seen", and before any
+    /// interval has been seen there is no yardstick so a tighter bootstrap
+    /// bar of four part targets applies. Resetting the cadence estimate at
+    /// each segment therefore re-arms that bootstrap bar once per segment —
+    /// and for any camera slower than about two thirds of its part target the
+    /// bootstrap bar is *tighter* than the learned one, so an ordinary slow
+    /// frame at the head of a segment is misread as a hole: a spurious
+    /// discontinuity and a segment cut far short of its target.
+    #[test]
+    fn a_slow_camera_keeps_its_cadence_across_a_segment_boundary() {
+        fn video(pts_ms: u64, is_keyframe: bool) -> MediaFrame {
+            MediaFrame {
+                payload: Bytes::from_static(b"x"),
+                kind: FrameKind::Video(VideoCodec::H264),
+                pts: Duration::from_millis(pts_ms),
+                dts: Duration::from_millis(pts_ms),
+                is_keyframe,
+                received_at: Utc::now(),
+            }
+        }
+        // 1 fps against a 0.5 s part target. The stuttering frame arrives
+        // 2.5 s after its predecessor: two and a half times this camera's own
+        // interval, inside its 3 s learned hole bar but outside the 2 s
+        // bootstrap bar. It lands on the first interval of a fresh segment,
+        // which is the only place the bootstrap bar can apply mid-stream.
+        let cfg = RecorderConfig {
+            target_segment_duration: Duration::from_secs(2),
+            part_duration: Some(Duration::from_millis(500)),
+            ..RecorderConfig::defaults_for_camera(CameraId::new())
+        };
+        let mut buffer = SegmentBuffer::new(&cfg);
+        let mut pts_ms: u64 = 0;
+        let mut closed = Vec::new();
+        for i in 0..12 {
+            if i > 0 {
+                pts_ms += 1_000;
+                if i == 3 {
+                    pts_ms += 1_500;
+                }
+            }
+            if let Some(cut) = buffer.push(video(pts_ms, i % 2 == 0))
+                && let Some(segment) = cut.closes
+            {
+                closed.push(segment);
+            }
+        }
+        assert!(
+            closed.iter().all(|d| *d >= cfg.target_segment_duration),
+            "a slow frame was misread as a hole and cut a segment short: {closed:?}",
+        );
+    }
+
     /// A motion gate that closes leaves a hole in PTS. That hole is not
     /// media any part contains, so it must not be billed to one — before
     /// this was fixed a camera idle for five minutes published
@@ -1242,7 +1468,7 @@ mod tests {
         let cfg = RecorderConfig {
             target_segment_duration: Duration::from_secs(3600),
             max_segment_duration: Duration::from_secs(7200),
-            part_duration: Duration::from_millis(500),
+            part_duration: Some(Duration::from_millis(500)),
             ..RecorderConfig::defaults_for_camera(camera_id)
         };
         let mut buffer = SegmentBuffer::new(&cfg);
@@ -1253,7 +1479,7 @@ mod tests {
             .push(video(300_100, false))
             .expect("the gap must close the open part");
         assert!(
-            cut.duration <= cfg.part_duration,
+            cut.duration <= cfg.part_duration.unwrap(),
             "a 5-minute gating gap was billed to the part: {:?}",
             cut.duration
         );
@@ -1447,7 +1673,7 @@ mod tests {
         let cfg = RecorderConfig {
             target_segment_duration: Duration::from_millis(100),
             max_segment_duration: Duration::from_millis(400),
-            part_duration: Duration::from_millis(20),
+            part_duration: Some(Duration::from_millis(20)),
             ..RecorderConfig::defaults_for_camera(camera_id)
         };
         let sink = Arc::new(CollectingParts::default());
@@ -1540,7 +1766,7 @@ mod tests {
             RecorderConfig {
                 target_segment_duration: Duration::from_millis(100),
                 max_segment_duration: Duration::from_millis(400),
-                part_duration: Duration::from_millis(20),
+                part_duration: Some(Duration::from_millis(20)),
                 ..RecorderConfig::defaults_for_camera(camera_id)
             },
             storage,

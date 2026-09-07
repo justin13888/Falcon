@@ -28,6 +28,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+
 use metrics::{counter, gauge};
 use parking_lot::Mutex;
 use tokio::time::Instant;
@@ -37,7 +38,7 @@ use tracing::{debug, info, warn};
 use falcon_core::CameraId;
 
 use crate::frame::MediaFrame;
-use crate::onvif::{MotionNotification, OnvifClient, OnvifError};
+use crate::onvif::{MotionNotification, OnvifClient, OnvifError, SubscriptionTerm};
 use crate::{MotionDecision, MotionGate, StreamError};
 
 /// How long a subscription is asked to live, and the renewal cadence derived
@@ -67,6 +68,73 @@ const MIN_EMPTY_POLL_INTERVAL: Duration = Duration::from_millis(200);
 /// Backoff bounds for re-establishing a lost subscription.
 const RETRY_INITIAL: Duration = Duration::from_secs(1);
 const RETRY_MAX: Duration = Duration::from_secs(60);
+
+/// Floor for a subscription term. A device that grants nothing usable — a
+/// termination time already in the past, or seconds away — would otherwise
+/// drive the renewal lead to zero and spin.
+const MIN_SUBSCRIPTION_TERM: Duration = Duration::from_secs(2);
+
+/// Floor for a single poll's budget, so shortening it against an imminent
+/// renewal can never degenerate into a busy loop.
+const MIN_POLL_BUDGET: Duration = Duration::from_secs(1);
+
+/// How long after establishing or renewing a subscription granted for `term`
+/// the next renewal falls due.
+///
+/// The lead is [`RENEW_MARGIN`], but never more than half the term: a device
+/// is free to grant less than we asked for, and 10 s is a common firmware
+/// minimum. Subtracting a flat 20 s from that leaves no lead at all, so
+/// renewal fell due the instant the subscription opened.
+fn renew_after(term: Duration) -> Duration {
+    term.saturating_sub(RENEW_MARGIN.min(term / 2))
+}
+
+/// The subscription term actually in force.
+///
+/// `requested` is what we asked for; a device may grant less, and the grant is
+/// what expires. The grant is measured on the device's own clock when it sent
+/// one ([`SubscriptionTerm::remaining`]), because surveillance hardware
+/// routinely runs without a working RTC: a camera an hour behind reports a
+/// termination time in our past, and reading that as "already expired" would
+/// collapse the term to its floor and renew at 1 Hz forever.
+///
+/// A device that named no termination — or named one we cannot read, which
+/// on a clockless device is the same thing — keeps our own cadence. A grant
+/// we *can* read is clamped below, because a term of milliseconds is not a
+/// reason to spin.
+fn effective_term(requested: Duration, granted: SubscriptionTerm) -> Duration {
+    granted.remaining().map_or(requested, |remaining| {
+        remaining.clamp(MIN_SUBSCRIPTION_TERM, requested)
+    })
+}
+
+/// How long this poll asks the *device* to hold the request.
+///
+/// A long poll occupies the loop and the renewal check only runs between
+/// polls, so a full-length poll starting just before the deadline returned
+/// after the subscription had already expired. Bounding the ask by the time
+/// left closes most of that, but not all of it: the HTTP deadline is this
+/// budget plus the client's own request timeout, so a device that stops
+/// answering mid-poll still overshoots by that much.
+fn poll_budget(until_renew: Duration) -> Duration {
+    PULL_TIMEOUT.min(until_renew).max(MIN_POLL_BUDGET)
+}
+
+/// Doubling retry delay for the `n`th consecutive session failure.
+///
+/// Derived from the failure count rather than carried in a separate
+/// accumulator. `session` zeroes that count once a poll answers, so a camera
+/// healthy since its last blip retries from [`RETRY_INITIAL`] instead of
+/// inheriting an hours-old ceiling. A carried accumulator could not express
+/// that: the only path to the doubling site is a failure, which has just
+/// incremented the count, so the branch meant to reset the delay was
+/// unreachable and the ceiling was permanent for the process lifetime.
+fn retry_delay(consecutive_failures: u32) -> Duration {
+    let doublings = consecutive_failures.saturating_sub(1).min(16);
+    RETRY_INITIAL
+        .saturating_mul(2u32.saturating_pow(doublings))
+        .min(RETRY_MAX)
+}
 
 /// Consecutive subscription failures tolerated before the gate is declared
 /// starved and latches open. One is a blip; three in a row spanning the
@@ -293,7 +361,6 @@ impl OnvifMotionSource {
 
     /// Subscribe, pull, renew, and re-subscribe until cancelled.
     pub async fn run(self, cancel: CancellationToken) {
-        let mut backoff = RETRY_INITIAL;
         let mut consecutive_failures: u32 = 0;
 
         loop {
@@ -319,16 +386,8 @@ impl OnvifMotionSource {
 
             tokio::select! {
                 () = cancel.cancelled() => return,
-                () = tokio::time::sleep(backoff) => {}
+                () = tokio::time::sleep(retry_delay(consecutive_failures)) => {}
             }
-            // `session` zeroes the counter once a subscription establishes,
-            // so a camera that has been healthy since its last blip retries
-            // from the floor rather than inheriting an hours-old ceiling.
-            backoff = if consecutive_failures == 0 {
-                RETRY_INITIAL
-            } else {
-                (backoff * 2).min(RETRY_MAX)
-            };
         }
     }
 
@@ -360,35 +419,49 @@ impl OnvifMotionSource {
         info!(camera = %self.camera, address = %subscription.address,
             "ONVIF pull-point subscription established");
         gauge!("falcon_onvif_subscription_up", "camera" => self.camera.clone()).set(1);
-        // A subscription that establishes clears the failure history: the
-        // retry ceiling describes a camera that is failing now, not one that
-        // failed three times yesterday.
-        *consecutive_failures = 0;
-        self.sink.feed_restored();
 
-        let mut renew_at = Instant::now() + SUBSCRIPTION_TERMINATION.saturating_sub(RENEW_MARGIN);
+        // The device's grant, not our request, is what expires.
+        let mut term = effective_term(
+            SUBSCRIPTION_TERMINATION,
+            SubscriptionTerm {
+                termination_time: subscription.termination_time,
+                current_time: subscription.current_time,
+            },
+        );
+        let mut renew_at = Instant::now() + renew_after(term);
         let subscribed_at = Instant::now();
         let mut silence_warned = false;
         let mut delivered_any = false;
+        // Whether a poll has actually returned this session. See the reset
+        // below for why establishing a subscription is not enough.
+        let mut healthy = false;
         let outcome = loop {
             if cancel.is_cancelled() {
                 break SessionOutcome::Cancelled;
             }
-            if Instant::now() >= renew_at
-                && let Err(err) = self
+            if Instant::now() >= renew_at {
+                match self
                     .client
                     .renew_subscription(&subscription, SUBSCRIPTION_TERMINATION)
                     .await
-            {
-                break SessionOutcome::Failed(err);
-            } else if Instant::now() >= renew_at {
-                renew_at = Instant::now() + SUBSCRIPTION_TERMINATION.saturating_sub(RENEW_MARGIN);
+                {
+                    // A device may cap a renewal shorter than the
+                    // subscription it first granted, so the schedule is
+                    // re-derived from what this renewal actually gave rather
+                    // than assumed constant from the create.
+                    Ok(granted) => {
+                        term = effective_term(SUBSCRIPTION_TERMINATION, granted);
+                        renew_at = Instant::now() + renew_after(term);
+                    }
+                    Err(err) => break SessionOutcome::Failed(err),
+                }
             }
 
             let started = Instant::now();
+            let budget = poll_budget(renew_at.saturating_duration_since(started));
             let pull = tokio::select! {
                 () = cancel.cancelled() => break SessionOutcome::Cancelled,
-                pull = client.pull_messages(&subscription, PULL_TIMEOUT, MESSAGE_LIMIT) => pull,
+                pull = client.pull_messages(&subscription, budget, MESSAGE_LIMIT) => pull,
             };
             // Checked for every poll outcome, not just an empty batch. A
             // device that lets the long poll expire takes the `Timeout` arm
@@ -401,6 +474,28 @@ impl OnvifMotionSource {
             // alone would log "has delivered nothing" with a camera's first
             // notification already in hand.
             let carried_notifications = matches!(&pull, Ok(n) if !n.is_empty());
+            // A subscription that establishes proves only that the device
+            // accepts `CreatePullPointSubscription`. It is not evidence of a
+            // live feed: an expired subscription, an events service that
+            // implements Create but not Pull, and an auth regression after a
+            // firmware update all keep answering Create forever while
+            // delivering nothing. Clearing the failure history there made
+            // `FEED_LOST_FAILURES` unreachable — the counter was zeroed by
+            // the very call that proves nothing — so a gated camera that had
+            // delivered once stayed dark indefinitely with no diagnostic.
+            // A long poll that expires counts: that is a quiet camera
+            // answering, which is exactly what a healthy feed looks like.
+            // A transport error is deliberately not "answered". A middlebox
+            // that resets every long poll is a feed this camera cannot gate
+            // on, even though each individual request reached the device, so
+            // failing open with the loud warning attached is the outcome
+            // wanted — recording more, and saying why.
+            let pull_answered = matches!(&pull, Ok(_) | Err(OnvifError::Timeout { .. }));
+            if pull_answered && !healthy {
+                healthy = true;
+                *consecutive_failures = 0;
+                self.sink.feed_restored();
+            }
             if !delivered_any
                 && !carried_notifications
                 && !silence_warned
@@ -594,6 +689,261 @@ mod tests {
     /// Before the first notification the gate knows nothing, and "nothing"
     /// must mean record — a gate that started closed would silently drop
     /// footage for the whole subscription-setup window.
+    #[test]
+    fn the_retry_delay_doubles_from_the_floor_and_returns_to_it() {
+        assert_eq!(retry_delay(1), RETRY_INITIAL);
+        assert_eq!(retry_delay(2), RETRY_INITIAL * 2);
+        assert_eq!(retry_delay(3), RETRY_INITIAL * 4);
+        assert_eq!(retry_delay(30), RETRY_MAX, "the schedule is capped");
+        // `run` only asks after an increment, so zero is unreachable there;
+        // it is pinned anyway so the floor is total. The point of deriving
+        // the delay from the count at all is that a camera whose feed came
+        // back is reset to zero, so its next blip waits a second rather than
+        // the minute its last outage escalated to.
+        assert_eq!(retry_delay(0), RETRY_INITIAL);
+    }
+
+    /// Surveillance hardware routinely runs with no working RTC. A camera
+    /// whose clock is an hour behind stamps a termination time in our past,
+    /// and reading that against *our* clock says "already expired" — which
+    /// collapses the term to its floor and renews at 1 Hz for the process
+    /// lifetime, defeating the long poll the subscription exists for.
+    /// WS-BaseNotification sends `CurrentTime` so the grant can be measured
+    /// on the clock that stamped it.
+    #[test]
+    fn a_skewed_device_clock_does_not_collapse_the_term() {
+        let granted_for = |skew: chrono::Duration, term_secs: i64| {
+            let device_now = Utc::now() + skew;
+            effective_term(
+                SUBSCRIPTION_TERMINATION,
+                SubscriptionTerm {
+                    termination_time: Some(device_now + chrono::Duration::seconds(term_secs)),
+                    current_time: Some(device_now),
+                },
+            )
+        };
+        for skew in [
+            chrono::Duration::hours(-1),
+            chrono::Duration::zero(),
+            chrono::Duration::hours(1),
+        ] {
+            assert_eq!(
+                granted_for(skew, 30),
+                Duration::from_secs(30),
+                "a device {skew} off still granted thirty seconds",
+            );
+        }
+        // A device that sends no clock of its own is still measured against
+        // ours, and one that names no termination keeps our cadence.
+        assert_eq!(
+            effective_term(SUBSCRIPTION_TERMINATION, SubscriptionTerm::default()),
+            SUBSCRIPTION_TERMINATION,
+        );
+        // A termination time in our past with no device clock to measure it
+        // against is unreadable, not a grant of zero: the likeliest cause is
+        // the very skew this test is about. Keeping our own cadence is the
+        // conservative reading — the alternative renews at the floor forever
+        // on exactly the hardware that cannot tell us it is fine.
+        assert_eq!(
+            effective_term(
+                SUBSCRIPTION_TERMINATION,
+                SubscriptionTerm {
+                    termination_time: Some(Utc::now() - chrono::Duration::hours(1)),
+                    current_time: None,
+                },
+            ),
+            SUBSCRIPTION_TERMINATION,
+        );
+        // A grant that is readable but tiny is floored rather than allowed to
+        // spin.
+        assert_eq!(
+            effective_term(
+                SUBSCRIPTION_TERMINATION,
+                SubscriptionTerm {
+                    termination_time: Some(Utc::now() + chrono::Duration::milliseconds(50)),
+                    current_time: None,
+                },
+            ),
+            MIN_SUBSCRIPTION_TERM,
+        );
+    }
+
+    /// A device is free to grant a shorter subscription than we asked for,
+    /// and 10 s is a common firmware minimum. The renewal lead is subtracted
+    /// from the term, so a term at or under the margin collapses the lead to
+    /// nothing: renewal is then due the instant the subscription opens, which
+    /// is either a spin or — once the term has elapsed — too late.
+    #[test]
+    fn a_short_grant_still_leaves_time_to_renew() {
+        for secs in [2u64, 5, 10, 20] {
+            let term = Duration::from_secs(secs);
+            let lead = renew_after(term);
+            assert!(
+                lead > Duration::ZERO,
+                "a {secs}s subscription must be renewed before it expires, not at expiry",
+            );
+            assert!(
+                lead < term,
+                "a {secs}s subscription must be renewed inside its own term",
+            );
+        }
+        // The long case is unchanged: 60 s asked, renewed at 40 s.
+        assert_eq!(
+            renew_after(SUBSCRIPTION_TERMINATION),
+            Duration::from_secs(40)
+        );
+    }
+
+    /// Wait until the device has been sent a request whose body contains
+    /// `needle`, or give up.
+    async fn wait_for_request(server: &MockServer, needle: &str, within: Duration) -> bool {
+        tokio::time::timeout(within, async {
+            loop {
+                let seen = server
+                    .received_requests()
+                    .await
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|req| String::from_utf8_lossy(&req.body).contains(needle));
+                if seen {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .is_ok()
+    }
+
+    fn create_body_granting(uri: &str, term: Duration) -> String {
+        let until = (Utc::now() + chrono::Duration::from_std(term).unwrap()).to_rfc3339();
+        format!(
+            r#"<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body>
+  <tev:CreatePullPointSubscriptionResponse xmlns:tev="http://www.onvif.org/ver10/events/wsdl"
+      xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2">
+   <tev:SubscriptionReference>
+    <wsa:Address xmlns:wsa="http://www.w3.org/2005/08/addressing">{uri}/onvif/Subscription</wsa:Address>
+   </tev:SubscriptionReference>
+   <wsnt:TerminationTime>{until}</wsnt:TerminationTime>
+  </tev:CreatePullPointSubscriptionResponse></s:Body></s:Envelope>"#
+        )
+    }
+
+    fn renew_body_granting(term: Duration) -> String {
+        let now = Utc::now();
+        let until = (now + chrono::Duration::from_std(term).unwrap()).to_rfc3339();
+        let now = now.to_rfc3339();
+        format!(
+            r#"<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body>
+  <wsnt:RenewResponse xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2">
+   <wsnt:TerminationTime>{until}</wsnt:TerminationTime>
+   <wsnt:CurrentTime>{now}</wsnt:CurrentTime>
+  </wsnt:RenewResponse></s:Body></s:Envelope>"#
+        )
+    }
+
+    const EMPTY_PULL_BODY: &str = r#"<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body>
+  <tev:PullMessagesResponse xmlns:tev="http://www.onvif.org/ver10/events/wsdl"/>
+  </s:Body></s:Envelope>"#;
+
+    /// The device's granted `TerminationTime` is parsed and its field is
+    /// documented as driving renewal scheduling. A device that grants three
+    /// seconds must therefore be renewed inside three seconds — not on this
+    /// module's own 40 s cadence, which lets the subscription lapse and every
+    /// later poll fault against a subscription the device has forgotten.
+    #[tokio::test]
+    async fn a_device_granted_term_drives_renewal() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(body_string_contains("CreatePullPointSubscription"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(
+                create_body_granting(&server.uri(), Duration::from_secs(3)),
+                "application/soap+xml",
+            ))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(body_string_contains("PullMessages"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_raw(EMPTY_PULL_BODY, "application/soap+xml"),
+            )
+            .mount(&server)
+            .await;
+
+        let sink = Arc::new(RecordingSink::default());
+        let client =
+            OnvifClient::new(Url::parse(&format!("{}/onvif/events", server.uri())).unwrap());
+        let source = OnvifMotionSource::new(CameraId::new(), client, sink.clone());
+        let cancel = CancellationToken::new();
+        let task = tokio::spawn(source.run(cancel.clone()));
+
+        let renewed = wait_for_request(&server, "Renew", Duration::from_secs(6)).await;
+        cancel.cancel();
+        let _ = tokio::time::timeout(Duration::from_secs(10), task).await;
+        assert!(
+            renewed,
+            "a subscription the device granted for 3s was never renewed inside it",
+        );
+    }
+
+    /// A device may hand out a generous subscription and then cap every
+    /// renewal at its firmware minimum. Scheduling from the create's grant
+    /// forever lets the subscription lapse exactly as ignoring the grant
+    /// did — the renewal's own `TerminationTime` is what is in force after
+    /// the first renewal.
+    #[tokio::test]
+    async fn a_renewal_reschedules_from_what_it_granted() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(body_string_contains("CreatePullPointSubscription"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(
+                create_body_granting(&server.uri(), Duration::from_secs(10)),
+                "application/soap+xml",
+            ))
+            .mount(&server)
+            .await;
+        // Every renewal is capped at two seconds, so the next one is due one
+        // second later — not five, which is what the create implied.
+        Mock::given(method("POST"))
+            .and(body_string_contains("Renew"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(
+                renew_body_granting(Duration::from_secs(2)),
+                "application/soap+xml",
+            ))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(body_string_contains("PullMessages"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_raw(EMPTY_PULL_BODY, "application/soap+xml"),
+            )
+            .mount(&server)
+            .await;
+
+        let sink = Arc::new(RecordingSink::default());
+        let client =
+            OnvifClient::new(Url::parse(&format!("{}/onvif/events", server.uri())).unwrap());
+        let source = OnvifMotionSource::new(CameraId::new(), client, sink.clone());
+        let cancel = CancellationToken::new();
+        let task = tokio::spawn(source.run(cancel.clone()));
+
+        tokio::time::sleep(Duration::from_secs(8)).await;
+        let renewals = server
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .iter()
+            .filter(|req| String::from_utf8_lossy(&req.body).contains("Renew"))
+            .count();
+        cancel.cancel();
+        let _ = tokio::time::timeout(Duration::from_secs(10), task).await;
+        assert!(
+            renewals >= 3,
+            "a device capping renewals at 2s was renewed {renewals} time(s) in 8s; \
+             scheduling still follows the 10s the create granted",
+        );
+    }
+
     #[tokio::test]
     async fn a_fresh_gate_records_until_the_feed_speaks() {
         let gate = OnvifMotionGate::new(CameraId::new(), Duration::from_secs(5));
@@ -791,6 +1141,51 @@ mod tests {
             .expect("driver must stop on cancel")
             .unwrap();
         // The Unsubscribe mock's `expect(1..)` is verified on drop.
+    }
+
+    /// The failure that actually loses footage is not a device that never
+    /// answers — that one never closes the gate. It is a device that
+    /// subscribes, delivers once (closing the gate on its detector), and
+    /// then starts faulting `PullMessages`: an expired subscription, an
+    /// events service that implements Create but not Pull, an auth
+    /// regression after a firmware update. The gate has a verdict, so it
+    /// stops recording; if nothing re-opens it the camera is dark
+    /// indefinitely and nothing says so.
+    #[tokio::test]
+    async fn a_device_that_subscribes_but_cannot_pull_fails_the_gate_open() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(body_string_contains("CreatePullPointSubscription"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_raw(create_body(&server.uri()), "application/soap+xml"),
+            )
+            .mount(&server)
+            .await;
+        // Subscribing works every time; pulling never does.
+        Mock::given(method("POST"))
+            .and(body_string_contains("PullMessages"))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+
+        let sink = Arc::new(RecordingSink::default());
+        let client =
+            OnvifClient::new(Url::parse(&format!("{}/onvif/events", server.uri())).unwrap());
+        let source = OnvifMotionSource::new(CameraId::new(), client, sink.clone());
+        let cancel = CancellationToken::new();
+        let task = tokio::spawn(source.run(cancel.clone()));
+
+        // A subscription that establishes is not evidence of a live feed, so
+        // repeated pull failures must still reach `feed_lost` and re-open the
+        // gate — otherwise the counter is reset by the very call that proves
+        // nothing.
+        wait_for(&sink.lost, 1).await;
+        cancel.cancel();
+        tokio::time::timeout(Duration::from_secs(10), task)
+            .await
+            .expect("driver must stop on cancel")
+            .unwrap();
     }
 
     /// A device that never answers must not fail the camera — it must latch
