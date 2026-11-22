@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use falcon_db::DbError;
+use falcon_core::PortError;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CvError {
@@ -39,8 +39,10 @@ pub enum CvError {
     #[error("detection scheduler: {0}")]
     Scheduler(String),
 
-    #[error("database error: {0}")]
-    Database(#[from] DbError),
+    /// A port adapter (the database, in production) failed
+    /// (adr/0029-crate-topology.pkl).
+    #[error("persistence error: {0}")]
+    Persistence(#[from] PortError),
 
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),

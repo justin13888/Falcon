@@ -18,9 +18,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use falcon_core::{Clock, HealthSignal};
-use falcon_db::{
-    AudioEventRow, AudioRepo, DetectionEventRow, DetectionRepo, FaceMatchRow, FaceRepo,
+use falcon_core::{
+    AudioEventRow, Clock, DetectionEventRow, DetectionSink, FaceMatchRow, HealthSignal,
 };
 use jiff::Timestamp;
 use metrics::{counter, gauge};
@@ -60,19 +59,6 @@ impl DeferredWrite {
             ),
         }
     }
-}
-
-/// The repository bundle one flush pass writes through. The CV scheduler's
-/// queue holds detection/face rows; the audio analyzer's queue holds audio
-/// rows ([cv/audio](../../docs/cv/audio.md) deferred-write posture). A write
-/// whose kind has no matching repo in the bundle is treated as a retry
-/// failure — never a silent drop.
-enum FlushRepos<'a> {
-    Cv {
-        detections: &'a Arc<dyn DetectionRepo>,
-        faces: &'a Arc<dyn FaceRepo>,
-    },
-    Audio(&'a Arc<dyn AudioRepo>),
 }
 
 /// A queued entry: the deferred write plus its enqueue time and a monotonic
@@ -164,21 +150,14 @@ impl DeferredWriteQueue {
         }
     }
 
-    /// Retry queued writes FIFO, stopping at the first failure (the flush
-    /// interval provides the backoff). Entries older than `max_age` are
-    /// dropped first. Draining to empty recovers `cv:persistence`.
-    pub async fn flush(&self, detections: &Arc<dyn DetectionRepo>, faces: &Arc<dyn FaceRepo>) {
-        self.flush_inner(FlushRepos::Cv { detections, faces }).await;
-    }
-
-    /// [`Self::flush`] for a queue holding audio-event rows — the audio
-    /// analyzer's flush tick ([cv/audio](../../docs/cv/audio.md)). Shares the
-    /// expiry / overflow / health machinery with the CV flush.
-    pub async fn flush_audio(&self, audio: &Arc<dyn AudioRepo>) {
-        self.flush_inner(FlushRepos::Audio(audio)).await;
-    }
-
-    async fn flush_inner(&self, repos: FlushRepos<'_>) {
+    /// Retry queued writes FIFO through `sink`, stopping at the first
+    /// failure (the flush interval provides the backoff). Entries older than
+    /// `max_age` are dropped first. Draining to empty recovers
+    /// `cv:persistence`. The CV scheduler's queue holds detection/face rows
+    /// and the audio analyzer's holds audio rows
+    /// ([cv/audio](../../docs/cv/audio.md) deferred-write posture); the one
+    /// sink serves every kind.
+    pub async fn flush(&self, sink: &Arc<dyn DetectionSink>) {
         // Phase 1: expire. FIFO order means expired entries sit at the front.
         let now = self.clock.now();
         loop {
@@ -216,25 +195,10 @@ impl DeferredWriteQueue {
             else {
                 break;
             };
-            let result = match (&write, &repos) {
-                (DeferredWrite::Detection(row), FlushRepos::Cv { detections, .. }) => {
-                    detections.insert(row).await
-                }
-                (DeferredWrite::FaceMatch(row), FlushRepos::Cv { faces, .. }) => {
-                    faces.record_match(row).await
-                }
-                (DeferredWrite::Audio(row), FlushRepos::Audio(audio)) => audio.insert(row).await,
-                // A write whose kind the caller's repo bundle cannot serve
-                // (a wiring bug — the two queues hold disjoint kinds): stop
-                // this pass so it is retried, never silently discarded.
-                (write, _) => {
-                    warn!(
-                        kind = write.kind(),
-                        "deferred write kind does not match the flushing repo bundle; \
-                         leaving it queued"
-                    );
-                    return;
-                }
+            let result = match &write {
+                DeferredWrite::Detection(row) => sink.insert_detection(row).await,
+                DeferredWrite::FaceMatch(row) => sink.record_face_match(row).await,
+                DeferredWrite::Audio(row) => sink.insert_sound_event(row).await,
             };
             match result {
                 Ok(()) => {
@@ -296,9 +260,9 @@ fn age_of(enqueued_at: Timestamp, now: Timestamp) -> Duration {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use falcon_core::MockDetectionSink;
     use falcon_core::{BroadcastEventBus, CameraId, EventBus, EventId, EventPayload};
     use falcon_core::{HealthStatus, SystemHealthEvent};
-    use falcon_db::{MockDetectionRepo, MockFaceRepo};
     use tokio_stream::StreamExt as _;
 
     use super::*;
@@ -377,21 +341,19 @@ mod tests {
         let clock = ManualClock::new();
         let (q, mut sub) = queue(8, Duration::from_secs(300), clock);
 
-        let mut detections = MockDetectionRepo::new();
+        let mut detections = MockDetectionSink::new();
         let mut fail_twice = 0u32;
-        detections.expect_insert().returning(move |_| {
+        detections.expect_insert_detection().returning(move |_| {
             fail_twice += 1;
             if fail_twice <= 2 {
-                Err(falcon_db::DbError::InvalidRow {
-                    entity: "detection_event",
-                    source: "synthetic outage".into(),
-                })
+                Err(falcon_core::PortError::from_boxed(
+                    "synthetic outage".into(),
+                ))
             } else {
                 Ok(())
             }
         });
-        let detections: Arc<dyn DetectionRepo> = Arc::new(detections);
-        let faces: Arc<dyn FaceRepo> = Arc::new(MockFaceRepo::new());
+        let detections: Arc<dyn DetectionSink> = Arc::new(detections);
 
         q.enqueue(DeferredWrite::Detection(detection_row()));
         q.enqueue(DeferredWrite::Detection(detection_row()));
@@ -401,11 +363,11 @@ mod tests {
         // no-drop path: flushes fail (repo down), then succeed.
         assert_eq!(q.depth(), 2);
 
-        q.flush(&detections, &faces).await; // first insert fails; nothing lands
+        q.flush(&detections).await; // first insert fails; nothing lands
         assert_eq!(q.depth(), 2);
-        q.flush(&detections, &faces).await; // fails again (second call)
+        q.flush(&detections).await; // fails again (second call)
         assert_eq!(q.depth(), 2);
-        q.flush(&detections, &faces).await; // both land
+        q.flush(&detections).await; // both land
         assert_eq!(q.depth(), 0);
 
         // No drops happened, so no Degraded (and recover without degrade is
@@ -427,17 +389,16 @@ mod tests {
         q.enqueue(DeferredWrite::Detection(detection_row())); // drops `first`
         assert_eq!(q.depth(), 2);
 
-        let mut detections = MockDetectionRepo::new();
+        let mut detections = MockDetectionSink::new();
         let mut inserted: Vec<EventId> = Vec::new();
         let inserted_ref = std::sync::Arc::new(Mutex::new(Vec::new()));
         let inserted_clone = inserted_ref.clone();
-        detections.expect_insert().returning(move |row| {
+        detections.expect_insert_detection().returning(move |row| {
             inserted_clone.lock().push(row.id);
             Ok(())
         });
-        let detections: Arc<dyn DetectionRepo> = Arc::new(detections);
-        let faces: Arc<dyn FaceRepo> = Arc::new(MockFaceRepo::new());
-        q.flush(&detections, &faces).await;
+        let detections: Arc<dyn DetectionSink> = Arc::new(detections);
+        q.flush(&detections).await;
         assert_eq!(q.depth(), 0);
         inserted.extend(inserted_ref.lock().iter().copied());
         assert_eq!(inserted.len(), 2);
@@ -480,8 +441,8 @@ mod tests {
         let inserted_clone = inserted.clone();
         let q_clone = q.clone();
         let first_call = std::sync::atomic::AtomicBool::new(true);
-        let mut detections = MockDetectionRepo::new();
-        detections.expect_insert().returning(move |row| {
+        let mut detections = MockDetectionSink::new();
+        detections.expect_insert_detection().returning(move |row| {
             inserted_clone.lock().push(row.id);
             if first_call.swap(false, std::sync::atomic::Ordering::SeqCst) {
                 // While the flush writes row A outside the lock, an
@@ -491,12 +452,11 @@ mod tests {
             }
             Ok(())
         });
-        let detections: Arc<dyn DetectionRepo> = Arc::new(detections);
-        let faces: Arc<dyn FaceRepo> = Arc::new(MockFaceRepo::new());
+        let detections: Arc<dyn DetectionSink> = Arc::new(detections);
 
-        q.flush(&detections, &faces).await;
+        q.flush(&detections).await;
         // Backstop tick in case an implementation defers C to the next flush.
-        q.flush(&detections, &faces).await;
+        q.flush(&detections).await;
 
         let inserted = inserted.lock().clone();
         assert!(inserted.contains(&a_id), "row A was retried");
@@ -546,8 +506,8 @@ mod tests {
 
         // The (empty) audio queue's routine flush must NOT publish Up: the
         // CV queue's drop episode is still open.
-        let audio_repo: Arc<dyn AudioRepo> = Arc::new(falcon_db::MockAudioRepo::new());
-        audio_q.flush_audio(&audio_repo).await;
+        let audio_sink: Arc<dyn DetectionSink> = Arc::new(MockDetectionSink::new());
+        audio_q.flush(&audio_sink).await;
         assert!(
             health_statuses(&mut sub).await.is_empty(),
             "a healthy queue's flush must not mask the degraded queue"
@@ -555,11 +515,10 @@ mod tests {
         assert!(health.is_degraded());
 
         // The CV queue drains: now (last cause cleared) exactly one Up.
-        let mut detections = MockDetectionRepo::new();
-        detections.expect_insert().returning(|_| Ok(()));
-        let detections: Arc<dyn DetectionRepo> = Arc::new(detections);
-        let faces: Arc<dyn FaceRepo> = Arc::new(MockFaceRepo::new());
-        cv_q.flush(&detections, &faces).await;
+        let mut detections = MockDetectionSink::new();
+        detections.expect_insert_detection().returning(|_| Ok(()));
+        let detections: Arc<dyn DetectionSink> = Arc::new(detections);
+        cv_q.flush(&detections).await;
         assert_eq!(health_statuses(&mut sub).await, vec![HealthStatus::Up]);
         assert!(!health.is_degraded());
     }
@@ -575,16 +534,15 @@ mod tests {
         clock.advance(Duration::from_secs(120)); // beyond max_age
         q.enqueue(DeferredWrite::Detection(detection_row())); // fresh
 
-        let mut detections = MockDetectionRepo::new();
+        let mut detections = MockDetectionSink::new();
         let inserted = std::sync::Arc::new(Mutex::new(0usize));
         let inserted_clone = inserted.clone();
-        detections.expect_insert().returning(move |_| {
+        detections.expect_insert_detection().returning(move |_| {
             *inserted_clone.lock() += 1;
             Ok(())
         });
-        let detections: Arc<dyn DetectionRepo> = Arc::new(detections);
-        let faces: Arc<dyn FaceRepo> = Arc::new(MockFaceRepo::new());
-        q.flush(&detections, &faces).await;
+        let detections: Arc<dyn DetectionSink> = Arc::new(detections);
+        q.flush(&detections).await;
 
         assert_eq!(q.depth(), 0);
         assert_eq!(*inserted.lock(), 1, "only the fresh entry may land");

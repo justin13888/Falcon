@@ -76,7 +76,10 @@ async fn synthetic_camera_records_then_graphql_observes_segments() {
         event_bus: bus.clone(),
         hls_registry: HlsRegistry::new(),
         public_origin: Url::parse("http://localhost:3000").unwrap(),
-        matcher: Arc::new(falcon_cv::CosineFaceMatcher::new(repos.faces.clone(), 0.9)),
+        matcher: Arc::new(falcon_cv::CosineFaceMatcher::new(
+            Arc::new(repos.clone()),
+            0.9,
+        )),
         camera_lifecycle: Arc::new(falcon_api::NoopCameraLifecycle),
         ptz: Arc::new(falcon_api::NoPtzBackend),
         discovery: Arc::new(falcon_api::NoDiscovery),
@@ -155,7 +158,10 @@ async fn face_enrollment_via_graphql_is_matchable_without_restart() {
     let bus = infra.bus.clone();
     // The same matcher handle lives in the context (so mutations refresh it)
     // and is asserted against directly below.
-    let matcher = Arc::new(falcon_cv::CosineFaceMatcher::new(repos.faces.clone(), 0.9));
+    let matcher = Arc::new(falcon_cv::CosineFaceMatcher::new(
+        Arc::new(repos.clone()),
+        0.9,
+    ));
     let gctx = GraphQLContext {
         repositories: repos.clone(),
         event_bus: bus,
@@ -325,8 +331,8 @@ async fn supervised_camera_feeds_scheduler_and_persists_detections() {
         None,
         None,
         None,
-        repos.detections.clone(),
-        repos.faces.clone(),
+        Arc::new(repos.clone()),
+        Arc::new(repos.clone()),
         bus.clone(),
         WallClock::shared(),
     );
@@ -405,7 +411,10 @@ async fn detection_subscription_id_matches_row_and_acknowledges() {
         event_bus: bus.clone(),
         hls_registry: HlsRegistry::new(),
         public_origin: Url::parse("http://localhost:3000").unwrap(),
-        matcher: Arc::new(falcon_cv::CosineFaceMatcher::new(repos.faces.clone(), 0.9)),
+        matcher: Arc::new(falcon_cv::CosineFaceMatcher::new(
+            Arc::new(repos.clone()),
+            0.9,
+        )),
         camera_lifecycle: Arc::new(falcon_api::NoopCameraLifecycle),
         ptz: Arc::new(falcon_api::NoPtzBackend),
         discovery: Arc::new(falcon_api::NoDiscovery),
@@ -449,8 +458,8 @@ async fn detection_subscription_id_matches_row_and_acknowledges() {
         None,
         None,
         None,
-        repos.detections.clone(),
-        repos.faces.clone(),
+        Arc::new(repos.clone()),
+        Arc::new(repos.clone()),
         bus.clone(),
         WallClock::shared(),
     );

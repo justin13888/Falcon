@@ -868,7 +868,7 @@ pub(crate) async fn run_server(
     // to `refresh()` after they commit (cv/face.md freshness contract). It is
     // only handed to the scheduler for live matching when `face.enabled`.
     let face_matcher: Arc<dyn FaceMatcher> = Arc::new(CosineFaceMatcher::new(
-        repos.faces.clone(),
+        Arc::new(repos.clone()),
         config.face.match_threshold,
     ));
     if let Err(e) = face_matcher.refresh().await {
@@ -1193,8 +1193,10 @@ pub(crate) async fn run_server(
                 face_detector,
                 face_embedder,
                 scheduler_face_matcher,
-                repos.detections.clone(),
-                repos.faces.clone(),
+                // The vision ports' database adapter
+                // (adr/0029-crate-topology.pkl).
+                Arc::new(repos.clone()),
+                Arc::new(repos.clone()),
                 event_bus.clone(),
                 clock.clone(),
             )
@@ -1277,7 +1279,7 @@ pub(crate) async fn run_server(
                 decode_failure_threshold: config.detection.decode_failure_threshold,
             },
             classifier,
-            repos.audio.clone(),
+            Arc::new(repos.clone()),
             event_bus.clone(),
             clock.clone(),
         )

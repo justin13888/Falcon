@@ -27,7 +27,7 @@ async fn setup() -> (FalconSchema, Repositories, Arc<dyn falcon_core::EventBus>)
         hls_registry: HlsRegistry::new(),
         public_origin: Url::parse("http://localhost:3000").unwrap(),
         matcher: Arc::new(falcon_cv::CosineFaceMatcher::new(
-            infra.repos.faces.clone(),
+            Arc::new(infra.repos.clone()),
             0.9,
         )),
         camera_lifecycle: Arc::new(falcon_api::NoopCameraLifecycle),
@@ -180,7 +180,7 @@ async fn audio_subscription_id_matches_row_and_acknowledges() {
             ..AudioAnalyzerConfig::default()
         },
         classifier,
-        repos.audio.clone(),
+        Arc::new(repos.clone()),
         bus,
         WallClock::shared(),
     );

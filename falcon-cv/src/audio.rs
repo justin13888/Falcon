@@ -22,10 +22,9 @@ use bytes::Bytes;
 // core IDs (cv/audio.md "Types").
 pub use falcon_core::AudioClass;
 use falcon_core::{
-    AudioEvent, CameraId, Clock, Event, EventBus, EventId, EventPayload, HealthRegistry,
-    HealthSignal, RecordingCursors, RecordingId, SegmentId,
+    AudioEvent, AudioEventRow, CameraId, Clock, DetectionSink, Event, EventBus, EventId,
+    EventPayload, HealthRegistry, HealthSignal, RecordingCursors, RecordingId, SegmentId,
 };
-use falcon_db::{AudioEventRow, AudioRepo};
 use futures::{Stream, StreamExt as _};
 use metrics::{counter, histogram};
 use parking_lot::Mutex;
@@ -210,7 +209,9 @@ enum CameraSlot {
 pub struct AudioAnalyzer {
     config: AudioAnalyzerConfig,
     classifier: Arc<dyn AudioClassifier>,
-    repo: Arc<dyn AudioRepo>,
+    /// Where sound events are persisted (adr/0029-crate-topology.pkl
+    /// `DetectionSink` port).
+    sink: Arc<dyn DetectionSink>,
     event_bus: Arc<dyn EventBus>,
     clock: Arc<dyn Clock>,
     /// Per-(camera, class) debounce (cv/audio.md D2): monotonic `Instant`,
@@ -255,14 +256,14 @@ impl AudioAnalyzer {
     pub fn new(
         config: AudioAnalyzerConfig,
         classifier: Arc<dyn AudioClassifier>,
-        repo: Arc<dyn AudioRepo>,
+        sink: Arc<dyn DetectionSink>,
         event_bus: Arc<dyn EventBus>,
         clock: Arc<dyn Clock>,
     ) -> Self {
         Self {
             config,
             classifier,
-            repo,
+            sink,
             health: HealthRegistry::new(event_bus.clone()),
             event_bus,
             clock,
@@ -408,7 +409,7 @@ impl AudioAnalyzer {
                 },
                 _ = flush_tick.tick(), if self.deferred.is_some() => {
                     if let Some(queue) = &self.deferred {
-                        queue.flush_audio(&self.repo).await;
+                        queue.flush(&self.sink).await;
                     }
                 }
             }
@@ -531,7 +532,7 @@ impl AudioAnalyzer {
             // defers the row (the event still publishes — alert timeliness
             // beats row/event consistency); with no queue, nothing was
             // persisted or published, so the debounce is NOT armed.
-            if let Err(e) = self.repo.insert(&row).await {
+            if let Err(e) = self.sink.insert_sound_event(&row).await {
                 match &self.deferred {
                     Some(queue) => {
                         warn!(error = %e, row_id = %row.id,
@@ -596,7 +597,7 @@ fn build_camera_state(spec: &AudioStreamSpec) -> Result<CameraAudioState, CvErro
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod tests {
     use falcon_core::{BroadcastEventBus, HealthSignal, WallClock};
-    use falcon_db::{AudioFilter, SqlxAudioRepo};
+    use falcon_db::{AudioFilter, AudioRepo, Repositories};
     use futures::stream;
 
     use super::*;
@@ -637,15 +638,11 @@ mod tests {
         let pool = falcon_db::Pool::connect_in_memory_for_tests()
             .await
             .unwrap();
-        let repo: Arc<dyn AudioRepo> = Arc::new(SqlxAudioRepo::new(pool));
+        let bundle = Arc::new(Repositories::from_pool(pool));
+        let repo: Arc<dyn AudioRepo> = bundle.audio.clone();
         let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(64));
-        let analyzer = AudioAnalyzer::new(
-            config,
-            classifier,
-            repo.clone(),
-            bus.clone(),
-            WallClock::shared(),
-        );
+        let analyzer =
+            AudioAnalyzer::new(config, classifier, bundle, bus.clone(), WallClock::shared());
         (analyzer, repo, bus)
     }
 
@@ -797,14 +794,13 @@ mod tests {
     /// fires — a DB outage can never stop a recording trigger.
     #[tokio::test]
     async fn insert_failure_defers_but_still_publishes_and_triggers() {
-        let mut repo = falcon_db::MockAudioRepo::new();
-        repo.expect_insert().returning(|_| {
-            Err(falcon_db::DbError::InvalidRow {
-                entity: "audio_event",
-                source: "synthetic outage".into(),
-            })
+        let mut repo = falcon_core::MockDetectionSink::new();
+        repo.expect_insert_sound_event().returning(|_| {
+            Err(falcon_core::PortError::from_boxed(
+                "synthetic outage".into(),
+            ))
         });
-        let repo: Arc<dyn AudioRepo> = Arc::new(repo);
+        let repo: Arc<dyn DetectionSink> = Arc::new(repo);
         let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(64));
         let mut sub = bus.subscribe();
         let queue = Arc::new(DeferredWriteQueue::new(
@@ -907,7 +903,7 @@ mod tests {
         let pool = falcon_db::Pool::connect_in_memory_for_tests()
             .await
             .unwrap();
-        let repo: Arc<dyn AudioRepo> = Arc::new(SqlxAudioRepo::new(pool));
+        let repo = Arc::new(Repositories::from_pool(pool));
         let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(64));
         let mut sub = bus.subscribe();
         let analyzer = AudioAnalyzer::new(

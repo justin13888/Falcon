@@ -1,0 +1,63 @@
+//! Port traits: the seams subsystem crates talk through
+//! (adr/0029-crate-topology.pkl).
+//!
+//! A subsystem that needs something another subsystem provides depends on a
+//! trait here instead of on that subsystem's crate. The composition root
+//! (`falcon-server`) hands it an adapter; tests hand it a fake. So
+//! `falcon-vision` persists what it finds through [`DetectionSink`] and
+//! reads enrolled faces through [`FaceGallery`] without a `falcon-db`
+//! dependency, and `falcon-db` implements both.
+
+use std::error::Error as StdError;
+
+use async_trait::async_trait;
+
+use crate::FaceIdentityId;
+use crate::records::{
+    AudioEventRow, DetectionEventRow, FaceEnrollment, FaceIdentity, FaceMatchRow,
+};
+
+/// A failure inside a port's adapter, carried opaquely to the caller.
+///
+/// Callers of a port only ever log, count or retry such a failure; none
+/// branch on what the adapter was. The source is kept so its message and
+/// chain survive. Display is the adapter's own message.
+#[derive(Debug, thiserror::Error)]
+#[error(transparent)]
+pub struct PortError(Box<dyn StdError + Send + Sync + 'static>);
+
+impl PortError {
+    /// Wrap an adapter's error.
+    pub fn new(source: impl StdError + Send + Sync + 'static) -> Self {
+        Self(Box::new(source))
+    }
+
+    /// Wrap an already-boxed adapter error.
+    #[must_use]
+    pub fn from_boxed(source: Box<dyn StdError + Send + Sync + 'static>) -> Self {
+        Self(source)
+    }
+}
+
+/// Where the vision subsystem writes what it found: object detections,
+/// face matches and classified sound events.
+#[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
+#[async_trait]
+pub trait DetectionSink: Send + Sync + 'static {
+    /// Persist one object detection.
+    async fn insert_detection(&self, row: &DetectionEventRow) -> Result<(), PortError>;
+    /// Persist one face match.
+    async fn record_face_match(&self, row: &FaceMatchRow) -> Result<(), PortError>;
+    /// Persist one classified sound event.
+    async fn insert_sound_event(&self, row: &AudioEventRow) -> Result<(), PortError>;
+}
+
+/// The enrolled faces the vision subsystem matches against.
+#[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
+#[async_trait]
+pub trait FaceGallery: Send + Sync + 'static {
+    /// Every enrollment, across all identities.
+    async fn list_enrollments(&self) -> Result<Vec<FaceEnrollment>, PortError>;
+    /// One identity by id, or `None` if it no longer exists.
+    async fn get_identity(&self, id: FaceIdentityId) -> Result<Option<FaceIdentity>, PortError>;
+}

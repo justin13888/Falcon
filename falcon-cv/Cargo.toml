@@ -23,7 +23,6 @@ nvdec = ["dep:cudarc"]
 
 [dependencies]
 falcon-core = { workspace = true }
-falcon-db = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
 tokio-stream = { workspace = true }
@@ -58,7 +57,10 @@ mockall = { workspace = true }
 assert_matches = { workspace = true }
 metrics-util = { workspace = true }
 falcon-core = { workspace = true, features = ["mocks"] }
-falcon-db = { workspace = true, features = ["mocks"] }
+# Tests drive the vision ports through the real database adapter
+# (`falcon_db::Repositories`); production code never depends on falcon-db
+# (adr/0029-crate-topology.pkl).
+falcon-db = { workspace = true }
 
 [lints]
 workspace = true

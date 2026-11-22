@@ -15,7 +15,7 @@ use url::Url;
 async fn make_state() -> (ApiState, Arc<dyn EventBus>) {
     let infra = TestInfra::new().await.unwrap();
     let matcher = Arc::new(falcon_cv::CosineFaceMatcher::new(
-        infra.repos.faces.clone(),
+        Arc::new(infra.repos.clone()),
         0.9,
     ));
     let gctx = GraphQLContext {
@@ -167,7 +167,7 @@ async fn admin_mutation_audit_entry_carries_the_client_ip() {
     // omitted, not blanked.
     let infra = TestInfra::new().await.unwrap();
     let matcher = Arc::new(falcon_cv::CosineFaceMatcher::new(
-        infra.repos.faces.clone(),
+        Arc::new(infra.repos.clone()),
         0.9,
     ));
     let gctx = GraphQLContext {

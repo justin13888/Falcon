@@ -4,8 +4,12 @@
 //! from [`falcon_core`] so callers can't, e.g., pass a `RecordingId` where
 //! a `SegmentId` is expected.
 
-use falcon_core::{
-    CameraId, CameraState, EventId, FaceEnrollmentId, FaceIdentityId, RecordingId, SegmentId,
+use falcon_core::{CameraId, CameraState, EventId, RecordingId, SegmentId};
+// The analysis records cross the vision/db boundary, so they are defined in
+// `falcon-core` (adr/0029-crate-topology.pkl) and re-exported here for the
+// repositories that persist them.
+pub use falcon_core::{
+    AudioEventRow, DetectionEventRow, FaceEnrollment, FaceIdentity, FaceMatchRow,
 };
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -102,72 +106,6 @@ pub struct Segment {
     pub storage_key: String,
     pub content_type: String,
     pub is_keyframe_aligned: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct DetectionEventRow {
-    pub id: EventId,
-    pub camera_id: CameraId,
-    pub recording_id: Option<RecordingId>,
-    pub segment_id: Option<SegmentId>,
-    pub occurred_at: Timestamp,
-    pub label: String,
-    pub confidence: f32,
-    pub bbox: [f32; 4],
-    pub acknowledged_at: Option<Timestamp>,
-}
-
-/// One classified sound event (db/schema.md migration 0005). Mirrors the
-/// `audio_events` table 1:1 — `detection_events`' structural twin without
-/// the bbox columns. `label` holds an [`falcon_core::AudioClass`] snake_case
-/// name; validity is enforced by the writer, not `CHECK` (D5).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct AudioEventRow {
-    pub id: EventId,
-    pub camera_id: CameraId,
-    pub recording_id: Option<RecordingId>,
-    pub segment_id: Option<SegmentId>,
-    pub occurred_at: Timestamp,
-    pub label: String,
-    pub confidence: f32,
-    pub acknowledged_at: Option<Timestamp>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct FaceIdentity {
-    pub id: FaceIdentityId,
-    pub name: String,
-    pub description: Option<String>,
-    pub created_at: Timestamp,
-    pub updated_at: Timestamp,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct FaceEnrollment {
-    pub id: FaceEnrollmentId,
-    pub identity_id: FaceIdentityId,
-    /// Length 512 (f32 little-endian on disk, owned `Vec<f32>` in memory).
-    pub embedding: Vec<f32>,
-    pub source_storage_key: Option<String>,
-    pub created_at: Timestamp,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct FaceMatchRow {
-    pub id: EventId,
-    pub camera_id: CameraId,
-    /// The recording and segment being written when this face was matched,
-    /// or `None` when the camera was not recording (or the analyzer had no
-    /// cursor). A hint to resolve, not a guarantee the row still exists —
-    /// retention deletes segments while their events remain.
-    pub recording_id: Option<RecordingId>,
-    pub segment_id: Option<SegmentId>,
-    pub identity_id: FaceIdentityId,
-    pub enrollment_id: FaceEnrollmentId,
-    pub occurred_at: Timestamp,
-    pub similarity: f32,
-    pub bbox: [f32; 4],
-    pub acknowledged_at: Option<Timestamp>,
 }
 
 /// A face match together with the identity it matched, as returned by the

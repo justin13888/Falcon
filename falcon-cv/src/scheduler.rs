@@ -23,10 +23,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use falcon_core::{
-    CameraId, Clock, DetectionEvent, Event, EventBus, EventId, EventPayload, FaceMatchEvent,
-    HealthRegistry, HealthSignal, RecordingCursors, RecordingId, SegmentId,
+    CameraId, Clock, DetectionEvent, DetectionEventRow, DetectionSink, Event, EventBus, EventId,
+    EventPayload, FaceGallery, FaceMatchEvent, FaceMatchRow, HealthRegistry, HealthSignal,
+    RecordingCursors, RecordingId, SegmentId,
 };
-use falcon_db::{DetectionEventRow, DetectionRepo, FaceMatchRow, FaceRepo};
 use futures::{Stream, StreamExt as _};
 use image::DynamicImage;
 use jiff::Timestamp;
@@ -127,8 +127,11 @@ pub struct DetectionScheduler {
     face_detector: Option<Arc<dyn FaceDetector>>,
     face_embedder: Option<Arc<dyn FaceEmbedder>>,
     face_matcher: Option<Arc<dyn FaceMatcher>>,
-    detections_repo: Arc<dyn DetectionRepo>,
-    faces_repo: Arc<dyn FaceRepo>,
+    /// Where detections and face matches are persisted
+    /// (adr/0029-crate-topology.pkl `DetectionSink` port).
+    sink: Arc<dyn DetectionSink>,
+    /// Enrolled identities, for naming a face match.
+    gallery: Arc<dyn FaceGallery>,
     event_bus: Arc<dyn EventBus>,
     clock: Arc<dyn Clock>,
     last_emit: Mutex<HashMap<(CameraId, String), Instant>>,
@@ -196,8 +199,8 @@ impl DetectionScheduler {
         face_detector: Option<Arc<dyn FaceDetector>>,
         face_embedder: Option<Arc<dyn FaceEmbedder>>,
         face_matcher: Option<Arc<dyn FaceMatcher>>,
-        detections_repo: Arc<dyn DetectionRepo>,
-        faces_repo: Arc<dyn FaceRepo>,
+        sink: Arc<dyn DetectionSink>,
+        gallery: Arc<dyn FaceGallery>,
         event_bus: Arc<dyn EventBus>,
         clock: Arc<dyn Clock>,
     ) -> Self {
@@ -208,8 +211,8 @@ impl DetectionScheduler {
             face_detector,
             face_embedder,
             face_matcher,
-            detections_repo,
-            faces_repo,
+            sink,
+            gallery,
             health: HealthRegistry::new(event_bus.clone()),
             event_bus,
             clock,
@@ -435,7 +438,7 @@ impl DetectionScheduler {
                 },
                 _ = flush_tick.tick(), if self.deferred.is_some() => {
                     if let Some(queue) = &self.deferred {
-                        queue.flush(&self.detections_repo, &self.faces_repo).await;
+                        queue.flush(&self.sink).await;
                     }
                 }
             }
@@ -566,7 +569,7 @@ impl DetectionScheduler {
                 bbox: det.bbox.as_array(),
                 acknowledged_at: None,
             };
-            if let Err(e) = self.detections_repo.insert(&row).await {
+            if let Err(e) = self.sink.insert_detection(&row).await {
                 match &self.deferred {
                     Some(queue) => {
                         warn!(error = %e, row_id = %row.id,
@@ -626,7 +629,7 @@ impl DetectionScheduler {
             let Some(m) = matcher.match_face(&embedding).await? else {
                 continue;
             };
-            let identity = self.faces_repo.get_identity(m.identity_id).await?;
+            let identity = self.gallery.get_identity(m.identity_id).await?;
             let name = identity
                 .map(|i| i.name)
                 .unwrap_or_else(|| "unknown".to_string());
@@ -646,7 +649,7 @@ impl DetectionScheduler {
                 bbox: face.bbox.as_array(),
                 acknowledged_at: None,
             };
-            if let Err(e) = self.faces_repo.record_match(&row).await {
+            if let Err(e) = self.sink.record_face_match(&row).await {
                 match &self.deferred {
                     Some(queue) => {
                         warn!(error = %e, row_id = %row.id,
@@ -703,9 +706,8 @@ mod tests {
         BroadcastEventBus, CameraId, EventBus, EventPayload, RecordingCursors, RecordingId,
         SegmentId, WallClock,
     };
-    use falcon_db::{
-        FaceEnrollment, FaceIdentity, FaceRepo, Pool, SqlxDetectionRepo, SqlxFaceRepo,
-    };
+    use falcon_core::{FaceEnrollment, FaceIdentity};
+    use falcon_db::{DetectionRepo, FaceRepo, Pool, Repositories, SqlxFaceRepo};
     use futures::stream;
     use jiff::Timestamp;
     use tokio_util::sync::CancellationToken;
@@ -715,6 +717,11 @@ mod tests {
     use crate::detector::{BoundingBox, Detection, StubObjectDetector};
     use crate::face::{FaceDetection, StubFaceDetector, StubFaceEmbedder};
     use crate::matcher::CosineFaceMatcher;
+
+    /// The real database adapter for both vision ports.
+    fn repos(pool: &Pool) -> Arc<Repositories> {
+        Arc::new(Repositories::from_pool(pool.clone()))
+    }
 
     fn detection(label: &str, conf: f32) -> Detection {
         Detection {
@@ -742,8 +749,9 @@ mod tests {
         Arc<dyn EventBus>,
     ) {
         let pool = Pool::connect_in_memory_for_tests().await.unwrap();
-        let detections: Arc<dyn DetectionRepo> = Arc::new(SqlxDetectionRepo::new(pool.clone()));
-        let faces: Arc<dyn FaceRepo> = Arc::new(SqlxFaceRepo::new(pool));
+        let bundle = repos(&pool);
+        let detections: Arc<dyn DetectionRepo> = bundle.detections.clone();
+        let faces: Arc<dyn FaceRepo> = bundle.faces.clone();
         let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(64));
         let scheduler = DetectionScheduler::new(
             SchedulerConfig {
@@ -759,8 +767,8 @@ mod tests {
             face_detector,
             face_embedder,
             face_matcher,
-            detections.clone(),
-            faces.clone(),
+            bundle.clone(),
+            bundle,
             bus.clone(),
             WallClock::shared(),
         );
@@ -1002,7 +1010,7 @@ mod tests {
             }],
         });
         let face_embedder: Arc<dyn FaceEmbedder> = Arc::new(StubFaceEmbedder::one_hot(4, 0));
-        let matcher = CosineFaceMatcher::new(face_repo.clone(), 0.9);
+        let matcher = CosineFaceMatcher::new(repos(&pool), 0.9);
         matcher.refresh().await.unwrap();
         let face_matcher: Arc<dyn FaceMatcher> = Arc::new(matcher);
 
@@ -1021,8 +1029,8 @@ mod tests {
             Some(face_detector),
             Some(face_embedder),
             Some(face_matcher),
-            Arc::new(SqlxDetectionRepo::new(pool.clone())),
-            face_repo.clone(),
+            repos(&pool),
+            repos(&pool),
             bus.clone(),
             WallClock::shared(),
         );
@@ -1113,8 +1121,8 @@ mod tests {
             None,
             None,
             None,
-            Arc::new(SqlxDetectionRepo::new(pool.clone())),
-            Arc::new(SqlxFaceRepo::new(pool)),
+            repos(&pool),
+            repos(&pool),
             bus.clone(),
             WallClock::shared(),
         );
@@ -1218,8 +1226,8 @@ mod tests {
             None,
             None,
             None,
-            Arc::new(SqlxDetectionRepo::new(pool.clone())),
-            Arc::new(SqlxFaceRepo::new(pool)),
+            repos(&pool),
+            repos(&pool),
             bus.clone(),
             WallClock::shared(),
         );
@@ -1296,8 +1304,8 @@ mod tests {
             None,
             None,
             None,
-            Arc::new(SqlxDetectionRepo::new(pool.clone())),
-            Arc::new(SqlxFaceRepo::new(pool)),
+            repos(&pool),
+            repos(&pool),
             bus.clone(),
             WallClock::shared(),
         );
@@ -1418,17 +1426,16 @@ mod tests {
     async fn failed_insert_without_deferred_queue_does_not_arm_debounce() {
         let detector: Arc<dyn ObjectDetector> =
             Arc::new(StubObjectDetector::new(vec![detection("person", 0.9)]));
-        let mut det_repo = falcon_db::MockDetectionRepo::new();
+        let mut det_repo = falcon_core::MockDetectionSink::new();
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let calls_clone = calls.clone();
         // First insert fails (synthetic outage); the second succeeds.
-        det_repo.expect_insert().returning(move |_| {
+        det_repo.expect_insert_detection().returning(move |_| {
             let n = calls_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             if n == 0 {
-                Err(falcon_db::DbError::InvalidRow {
-                    entity: "detection_event",
-                    source: "synthetic outage".into(),
-                })
+                Err(falcon_core::PortError::from_boxed(
+                    "synthetic outage".into(),
+                ))
             } else {
                 Ok(())
             }
@@ -1450,7 +1457,7 @@ mod tests {
             None,
             None,
             Arc::new(det_repo),
-            Arc::new(SqlxFaceRepo::new(pool)),
+            repos(&pool),
             bus,
             WallClock::shared(),
         );
@@ -1510,8 +1517,8 @@ mod tests {
             None,
             None,
             None,
-            Arc::new(SqlxDetectionRepo::new(pool.clone())),
-            Arc::new(SqlxFaceRepo::new(pool)),
+            repos(&pool),
+            repos(&pool),
             bus,
             Arc::new(MicroStepClock {
                 start: Timestamp::UNIX_EPOCH,
@@ -1566,8 +1573,8 @@ mod tests {
             None,
             None,
             None,
-            Arc::new(SqlxDetectionRepo::new(pool.clone())),
-            Arc::new(SqlxFaceRepo::new(pool)),
+            repos(&pool),
+            repos(&pool),
             bus,
             Arc::new(StepClock::new(100)),
         );
@@ -1630,8 +1637,8 @@ mod tests {
             None,
             None,
             None,
-            Arc::new(SqlxDetectionRepo::new(pool.clone())),
-            Arc::new(SqlxFaceRepo::new(pool)),
+            repos(&pool),
+            repos(&pool),
             bus,
             Arc::new(StepClock::new(100)),
         )
@@ -1736,8 +1743,8 @@ mod tests {
             None,
             None,
             None,
-            Arc::new(SqlxDetectionRepo::new(pool.clone())),
-            Arc::new(SqlxFaceRepo::new(pool)),
+            repos(&pool),
+            repos(&pool),
             bus.clone(),
             WallClock::shared(),
         );
@@ -1818,8 +1825,8 @@ mod tests {
             None,
             None,
             None,
-            Arc::new(SqlxDetectionRepo::new(pool.clone())),
-            Arc::new(SqlxFaceRepo::new(pool)),
+            repos(&pool),
+            repos(&pool),
             bus.clone(),
             WallClock::shared(),
         );
@@ -1876,8 +1883,8 @@ mod tests {
             None,
             None,
             None,
-            Arc::new(SqlxDetectionRepo::new(pool.clone())),
-            Arc::new(SqlxFaceRepo::new(pool)),
+            repos(&pool),
+            repos(&pool),
             bus.clone(),
             WallClock::shared(),
         );
@@ -1961,8 +1968,8 @@ mod tests {
             None,
             None,
             None,
-            Arc::new(SqlxDetectionRepo::new(pool.clone())),
-            Arc::new(SqlxFaceRepo::new(pool)),
+            repos(&pool),
+            repos(&pool),
             bus,
             WallClock::shared(),
         )

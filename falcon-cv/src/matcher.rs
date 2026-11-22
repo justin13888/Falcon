@@ -5,8 +5,7 @@ use std::sync::Arc;
 
 use arc_swap::ArcSwap;
 use async_trait::async_trait;
-use falcon_core::{FaceEnrollmentId, FaceIdentityId};
-use falcon_db::{FaceEnrollment, FaceRepo};
+use falcon_core::{FaceEnrollment, FaceEnrollmentId, FaceGallery, FaceIdentityId};
 use tracing::{debug, instrument};
 
 use crate::error::CvError;
@@ -15,7 +14,7 @@ use crate::face::{FaceMatch, FaceMatcher, cosine_similarity};
 #[derive(Clone)]
 pub struct CosineFaceMatcher {
     threshold: f32,
-    faces: Arc<dyn FaceRepo>,
+    faces: Arc<dyn FaceGallery>,
     index: Arc<ArcSwap<Vec<IndexEntry>>>,
 }
 
@@ -36,7 +35,7 @@ struct IndexEntry {
 }
 
 impl CosineFaceMatcher {
-    pub fn new(faces: Arc<dyn FaceRepo>, threshold: f32) -> Self {
+    pub fn new(faces: Arc<dyn FaceGallery>, threshold: f32) -> Self {
         Self {
             threshold,
             faces,
@@ -97,15 +96,16 @@ impl FaceMatcher for CosineFaceMatcher {
 mod tests {
     use std::sync::Arc;
 
-    use falcon_core::{FaceEnrollmentId, FaceIdentityId};
-    use falcon_db::{FaceEnrollment, FaceIdentity, FaceRepo, Pool, SqlxFaceRepo};
+    use falcon_core::{FaceEnrollmentId, FaceIdentity, FaceIdentityId};
+    use falcon_db::{FaceRepo, Pool, Repositories};
     use jiff::Timestamp;
 
     use super::*;
 
-    async fn setup() -> (Arc<dyn FaceRepo>, FaceIdentityId, FaceEnrollmentId) {
+    async fn setup() -> (Arc<Repositories>, FaceIdentityId, FaceEnrollmentId) {
         let pool = Pool::connect_in_memory_for_tests().await.unwrap();
-        let repo: Arc<dyn FaceRepo> = Arc::new(SqlxFaceRepo::new(pool));
+        let repos = Arc::new(Repositories::from_pool(pool));
+        let repo: Arc<dyn FaceRepo> = repos.faces.clone();
         let identity = FaceIdentity {
             id: FaceIdentityId::new(),
             name: "Alice".into(),
@@ -122,7 +122,7 @@ mod tests {
             created_at: Timestamp::now(),
         };
         repo.add_enrollment(&enrollment).await.unwrap();
-        (repo, identity.id, enrollment.id)
+        (repos, identity.id, enrollment.id)
     }
 
     #[tokio::test]
@@ -152,8 +152,7 @@ mod tests {
     #[tokio::test]
     async fn empty_index_returns_none() {
         let pool = Pool::connect_in_memory_for_tests().await.unwrap();
-        let repo: Arc<dyn FaceRepo> = Arc::new(SqlxFaceRepo::new(pool));
-        let matcher = CosineFaceMatcher::new(repo, 0.5);
+        let matcher = CosineFaceMatcher::new(Arc::new(Repositories::from_pool(pool)), 0.5);
         matcher.refresh().await.unwrap();
         assert!(
             matcher

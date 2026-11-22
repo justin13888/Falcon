@@ -81,3 +81,62 @@ impl std::fmt::Debug for Repositories {
         f.debug_struct("Repositories").finish_non_exhaustive()
     }
 }
+
+// The vision subsystem's ports (adr/0029-crate-topology.pkl): the bundle is
+// the adapter the composition root hands `falcon-vision`, so analysis never
+// depends on this crate. Each method forwards to the one repository that
+// owns the row.
+#[async_trait::async_trait]
+impl falcon_core::DetectionSink for Repositories {
+    async fn insert_detection(
+        &self,
+        row: &falcon_core::DetectionEventRow,
+    ) -> Result<(), falcon_core::PortError> {
+        self.detections
+            .insert(row)
+            .await
+            .map_err(falcon_core::PortError::new)
+    }
+
+    async fn record_face_match(
+        &self,
+        row: &falcon_core::FaceMatchRow,
+    ) -> Result<(), falcon_core::PortError> {
+        self.faces
+            .record_match(row)
+            .await
+            .map_err(falcon_core::PortError::new)
+    }
+
+    async fn insert_sound_event(
+        &self,
+        row: &falcon_core::AudioEventRow,
+    ) -> Result<(), falcon_core::PortError> {
+        self.audio
+            .insert(row)
+            .await
+            .map_err(falcon_core::PortError::new)
+    }
+}
+
+#[async_trait::async_trait]
+impl falcon_core::FaceGallery for Repositories {
+    async fn list_enrollments(
+        &self,
+    ) -> Result<Vec<falcon_core::FaceEnrollment>, falcon_core::PortError> {
+        self.faces
+            .list_enrollments()
+            .await
+            .map_err(falcon_core::PortError::new)
+    }
+
+    async fn get_identity(
+        &self,
+        id: falcon_core::FaceIdentityId,
+    ) -> Result<Option<falcon_core::FaceIdentity>, falcon_core::PortError> {
+        self.faces
+            .get_identity(id)
+            .await
+            .map_err(falcon_core::PortError::new)
+    }
+}
