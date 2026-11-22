@@ -1,6 +1,9 @@
-//! Falcon vision: motion gating (luma delta, ONVIF events), and computer vision: `ObjectDetector`, `FaceDetector`, `FaceEmbedder`,
-//! `FaceMatcher` traits and ONNX Runtime backed implementations, plus a
+//! Falcon vision: the motion gates (luma delta, ONVIF events), the
+//! `ObjectDetector`, `FaceDetector`, `FaceEmbedder` and `FaceMatcher` traits
+//! with their ONNX Runtime implementations, audio classification, and the
 //! `DetectionScheduler` that runs the CV pipeline against a keyframe stream.
+//! Findings leave through the `falcon-core` ports, never the database
+//! (adr/0029-crate-topology.pkl).
 
 mod audio;
 mod coco;
