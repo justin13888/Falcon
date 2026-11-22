@@ -21,6 +21,10 @@ import { fileURLToPath } from "node:url";
 
 export const REPO_URL = "https://github.com/justin13888/Falcon";
 
+/** The site route the pages are served under: the docs site's link
+ * validator refuses relative links, so pages link by absolute route. */
+export const ROUTE = "/developer/decisions/";
+
 /** A record file name, as adr/index.pkl's stray-file rule accepts it. */
 const RECORD_FILE = /^(\d{4})(-[a-z0-9]+)+\.pkl$/;
 
@@ -46,15 +50,18 @@ export function renderRecord(file, record, slugs) {
   const link = (id) => {
     const slug = slugs.get(id);
     if (slug === undefined) throw new Error(`${file}: links to unknown record ${id}`);
-    return `[ADR ${pad(id)}](../${slug}/)`;
+    return `[ADR ${pad(id)}](${ROUTE}${slug}/)`;
   };
   const meta = [`**Status:** ${record.status}`, `**Date:** ${record.date}`];
   if (record.supersedes != null) meta.push(`**Supersedes:** ${link(record.supersedes)}`);
   if (record.supersededBy != null) meta.push(`**Superseded by:** ${link(record.supersededBy)}`);
   if (record.issues.length > 0) {
-    meta.push(`**Issues:** ${record.issues.map((n) => `[#${n}](${REPO_URL}/issues/${n})`).join(", ")}`);
+    meta.push(
+      `**Issues:** ${record.issues.map((n) => `[#${n}](${REPO_URL}/issues/${n})`).join(", ")}`,
+    );
   }
-  if (record.tags.length > 0) meta.push(`**Tags:** ${record.tags.map((t) => `\`${t}\``).join(", ")}`);
+  if (record.tags.length > 0)
+    meta.push(`**Tags:** ${record.tags.map((t) => `\`${t}\``).join(", ")}`);
 
   const sections = [
     ["Context", bullets(record.context)],
@@ -75,6 +82,8 @@ export function renderRecord(file, record, slugs) {
     `  label: ${yamlString(`${pad(record.id)} ${record.title}`)}`,
     `  order: ${record.id}`,
     `generated: ${yamlString(`adr/${file}`)}`,
+    // The page is gitignored output: "Edit page" opens the record instead.
+    `editUrl: ${yamlString(`${REPO_URL}/edit/master/adr/${file}`)}`,
     "---",
     "",
     `<!-- Generated from adr/${file} by falcon-docs/scripts/gen-adr.mjs; edit the record, not this page. -->`,
@@ -88,7 +97,8 @@ export function renderRecord(file, record, slugs) {
 /** The section's landing page: every record in id order with its status. */
 export function renderIndex(entries) {
   const rows = entries.map(
-    ([file, r]) => `| [${pad(r.id)}](./${pageSlug(file)}/) | ${r.title.replaceAll("|", "\\|")} | ${r.status} |`,
+    ([file, r]) =>
+      `| [${pad(r.id)}](${ROUTE}${pageSlug(file)}/) | ${r.title.replaceAll("|", "\\|")} | ${r.status} |`,
   );
   return [
     "---",
@@ -96,6 +106,8 @@ export function renderIndex(entries) {
     "sidebar:",
     "  order: 0",
     `generated: "adr/index.pkl"`,
+    // An index of every record has no one file to edit.
+    "editUrl: false",
     "---",
     "",
     "<!-- Generated from adr/ by falcon-docs/scripts/gen-adr.mjs; edit the records, not this page. -->",
@@ -120,7 +132,8 @@ export function renderAll(index) {
   const entries = Object.entries(index.records).sort(([, a], [, b]) => a.id - b.id);
   const slugs = new Map(entries.map(([file, r]) => [r.id, pageSlug(file)]));
   const pages = new Map([["index.md", renderIndex(entries)]]);
-  for (const [file, record] of entries) pages.set(`${pageSlug(file)}.md`, renderRecord(file, record, slugs));
+  for (const [file, record] of entries)
+    pages.set(`${pageSlug(file)}.md`, renderRecord(file, record, slugs));
   return pages;
 }
 
@@ -217,7 +230,9 @@ function main([command, ...args]) {
     console.log(path);
     return;
   }
-  console.error("usage: gen-adr.mjs render <index.json|-> <out-dir>\n       gen-adr.mjs new <title> <adr-dir> [date]");
+  console.error(
+    "usage: gen-adr.mjs render <index.json|-> <out-dir>\n       gen-adr.mjs new <title> <adr-dir> [date]",
+  );
   process.exitCode = 2;
 }
 
