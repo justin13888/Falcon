@@ -1,0 +1,6 @@
+# Build output and Astro's generated types
+dist/
+.astro/
+
+# Dependencies
+node_modules/
