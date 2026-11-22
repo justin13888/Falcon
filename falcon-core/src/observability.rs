@@ -13,12 +13,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusHandle};
-use opentelemetry::KeyValue;
 use opentelemetry::trace::TracerProvider as _;
 use opentelemetry_otlp::WithExportConfig as _;
 use opentelemetry_sdk::Resource;
-use opentelemetry_sdk::runtime::Tokio as TokioRuntime;
-use opentelemetry_sdk::trace::{Config as TraceConfig, Sampler};
+use opentelemetry_sdk::trace::{Sampler, SdkTracerProvider};
 use tracing::Subscriber;
 use tracing_subscriber::Layer;
 use tracing_subscriber::filter::EnvFilter;
@@ -34,7 +32,9 @@ use crate::error::ObservabilityError;
 /// shutdown to flush queued spans/metrics.
 #[derive(Debug)]
 pub struct ObservabilityGuard {
-    otlp_enabled: bool,
+    /// The OTLP tracer provider, when an endpoint is configured. Shutting it
+    /// down flushes the batch processor's queued spans.
+    tracer_provider: Option<SdkTracerProvider>,
     /// Latch consulted by both `shutdown` and `Drop`: whichever path runs
     /// first flips it, so the OTLP exporter is shut down exactly once even
     /// though `shutdown(self)` is immediately followed by `Drop`.
@@ -58,8 +58,14 @@ impl ObservabilityGuard {
     }
 
     fn shutdown_otlp_once(&self) {
-        if self.otlp_enabled && !self.otlp_shut_down.swap(true, Ordering::SeqCst) {
-            opentelemetry::global::shutdown_tracer_provider();
+        if let Some(provider) = &self.tracer_provider
+            && !self.otlp_shut_down.swap(true, Ordering::SeqCst)
+        {
+            // Best effort: an exporter that cannot flush at shutdown has
+            // nowhere left to report it but the log it is part of.
+            if let Err(error) = provider.shutdown() {
+                tracing::warn!(%error, "OTLP tracer provider shutdown failed");
+            }
         }
     }
 }
@@ -74,7 +80,7 @@ impl Drop for ObservabilityGuard {
 pub fn init(config: &ObservabilityConfig) -> Result<ObservabilityGuard, ObservabilityError> {
     let filter = build_filter(&config.log_filter)?;
     let fmt_layer = build_fmt_layer(config.log_json);
-    let (otel_layer, otlp_enabled) = build_otel_layer(config)?;
+    let (otel_layer, tracer_provider) = build_otel_layer(config)?;
 
     let subscriber = tracing_subscriber::registry().with(filter).with(fmt_layer);
     if let Some(otel) = otel_layer {
@@ -93,7 +99,7 @@ pub fn init(config: &ObservabilityConfig) -> Result<ObservabilityGuard, Observab
         .map_err(|e| ObservabilityError::Prometheus(e.to_string()))?;
 
     Ok(ObservabilityGuard {
-        otlp_enabled,
+        tracer_provider,
         otlp_shut_down: AtomicBool::new(false),
         metrics,
     })
@@ -113,7 +119,7 @@ pub fn init_minimal(filter: &str) -> Result<ObservabilityGuard, ObservabilityErr
         .install_recorder()
         .map_err(|e| ObservabilityError::Prometheus(e.to_string()))?;
     Ok(ObservabilityGuard {
-        otlp_enabled: false,
+        tracer_provider: None,
         otlp_shut_down: AtomicBool::new(false),
         metrics,
     })
@@ -139,7 +145,7 @@ pub fn init_minimal_stderr(filter: &str) -> Result<ObservabilityGuard, Observabi
         .install_recorder()
         .map_err(|e| ObservabilityError::Prometheus(e.to_string()))?;
     Ok(ObservabilityGuard {
-        otlp_enabled: false,
+        tracer_provider: None,
         otlp_shut_down: AtomicBool::new(false),
         metrics,
     })
@@ -185,16 +191,16 @@ type BoxedLayer<S> = Box<dyn Layer<S> + Send + Sync + 'static>;
 
 fn build_otel_layer<S>(
     config: &ObservabilityConfig,
-) -> Result<(Option<BoxedLayer<S>>, bool), ObservabilityError>
+) -> Result<(Option<BoxedLayer<S>>, Option<SdkTracerProvider>), ObservabilityError>
 where
     S: Subscriber + for<'a> LookupSpan<'a> + Send + Sync,
 {
     let Some(endpoint) = config.otlp_endpoint.as_ref() else {
-        return Ok((None, false));
+        return Ok((None, None));
     };
 
-    // The batch exporter spawns its worker via `install_batch(TokioRuntime)`,
-    // which calls `tokio::spawn` and panics outside a runtime context. Refuse
+    // The tonic exporter's channel spawns its worker with `tokio::spawn`,
+    // which panics outside a runtime context. Refuse
     // with a typed startup error instead so the requirement (A2 in
     // core/observability.md) is enforced rather than assumed; `serve` builds
     // its runtime first and calls `init` under `Runtime::enter`.
@@ -208,29 +214,27 @@ where
 
     let sampler = sampler_for(config.trace_sample_ratio);
 
-    let resource = Resource::new(vec![KeyValue::new(
-        "service.name",
-        config.service_name.clone(),
-    )]);
-    let trace_config = TraceConfig::default()
-        .with_resource(resource)
-        .with_sampler(sampler);
-
-    let provider = opentelemetry_otlp::new_pipeline()
-        .tracing()
-        .with_exporter(
-            opentelemetry_otlp::new_exporter()
-                .tonic()
-                .with_endpoint(endpoint.as_str()),
-        )
-        .with_trace_config(trace_config)
-        .install_batch(TokioRuntime)
+    // `builder_empty`, not `builder`: the default detectors read
+    // `OTEL_*` environment variables, and the resource comes from config
+    // only, as the log filter does (D2).
+    let resource = Resource::builder_empty()
+        .with_service_name(config.service_name.clone())
+        .build();
+    let exporter = opentelemetry_otlp::SpanExporter::builder()
+        .with_tonic()
+        .with_endpoint(endpoint.as_str())
+        .build()
         .map_err(|e| ObservabilityError::Otlp(e.to_string()))?;
+    let provider = SdkTracerProvider::builder()
+        .with_batch_exporter(exporter)
+        .with_sampler(sampler)
+        .with_resource(resource)
+        .build();
     let tracer = provider.tracer(config.service_name.clone());
-    opentelemetry::global::set_tracer_provider(provider);
+    opentelemetry::global::set_tracer_provider(provider.clone());
     let layer = tracing_opentelemetry::layer().with_tracer(tracer);
 
-    Ok((Some(Box::new(layer) as BoxedLayer<S>), true))
+    Ok((Some(Box::new(layer) as BoxedLayer<S>), Some(provider)))
 }
 
 /// Shared metrics handle wrapper for ergonomic axum state.
@@ -319,8 +323,9 @@ mod tests {
     fn guard_shutdown_latch_fires_once() {
         // A non-installed recorder keeps this test free of global state.
         let metrics = PrometheusBuilder::new().build_recorder().handle();
+        // A provider with no exporter: shutting it down touches no network.
         let guard = ObservabilityGuard {
-            otlp_enabled: true,
+            tracer_provider: Some(SdkTracerProvider::builder().build()),
             otlp_shut_down: AtomicBool::new(false),
             metrics,
         };
@@ -357,9 +362,10 @@ mod tests {
                 assert!(msg.contains("Tokio runtime"), "unexpected message: {msg}");
             }
             Err(other) => panic!("expected ObservabilityError::Otlp, got {other}"),
-            Ok((layer, enabled)) => panic!(
-                "exporter must not install outside a runtime (layer: {}, enabled: {enabled})",
-                layer.is_some()
+            Ok((layer, provider)) => panic!(
+                "exporter must not install outside a runtime (layer: {}, provider: {})",
+                layer.is_some(),
+                provider.is_some()
             ),
         }
     }
@@ -375,12 +381,14 @@ mod tests {
             .build()
             .unwrap();
         let _context = runtime.enter();
-        let (layer, enabled) = build_otel_layer::<tracing_subscriber::Registry>(&otlp_config())
+        let (layer, provider) = build_otel_layer::<tracing_subscriber::Registry>(&otlp_config())
             .expect("install inside runtime context");
         assert!(layer.is_some(), "OTLP layer must be produced");
-        assert!(enabled, "otlp_enabled must be reported");
-        // Reap the spawned batch worker and clear the global provider.
-        opentelemetry::global::shutdown_tracer_provider();
+        // Reap the batch worker; nothing was recorded, so nothing is sent.
+        provider
+            .expect("the provider must be returned for shutdown")
+            .shutdown()
+            .unwrap();
     }
 
     /// Without an OTLP endpoint the branch is a no-op and must stay callable
@@ -389,9 +397,9 @@ mod tests {
     #[test]
     fn no_endpoint_needs_no_runtime() {
         let config = ObservabilityConfig::default();
-        let (layer, enabled) =
+        let (layer, provider) =
             build_otel_layer::<tracing_subscriber::Registry>(&config).expect("no-op branch");
         assert!(layer.is_none());
-        assert!(!enabled);
+        assert!(provider.is_none());
     }
 }

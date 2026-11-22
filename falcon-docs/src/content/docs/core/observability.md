@@ -65,8 +65,8 @@ logs stay visible.
 Both constructors return an `ObservabilityGuard`
 (`falcon-core/src/observability.rs:35-62`) that must be held for the
 process lifetime. Dropping it (or calling the idempotent `shutdown()`)
-calls `opentelemetry::global::shutdown_tracer_provider()` when OTLP was
-installed, flushing queued spans; when OTLP is off, drop is a no-op.
+shuts down the `SdkTracerProvider` it holds when OTLP was installed,
+flushing queued spans; when OTLP is off, drop is a no-op.
 `metrics_handle()` clones out the `PrometheusHandle`.
 
 ### Serving `/metrics`
@@ -190,9 +190,8 @@ Deeper GraphQL introspection belongs to tracing, not metrics.
   process; `init`/`init_minimal` are never called twice (second call fails
   with `ObservabilityError::Subscriber`/`Prometheus`). Tests that need
   tracing use their own scoped subscribers.
-- **A2** — A tokio runtime is running when `init` installs the OTLP batch
-  exporter (`install_batch(TokioRuntime)`,
-  `falcon-core/src/observability.rs:183`). This is **enforced, not
+- **A2** — A tokio runtime is running when `init` builds the OTLP tonic
+  exporter, whose channel spawns its worker onto the runtime. This is **enforced, not
   assumed**: the OTLP branch refuses to install outside a runtime context
   with `ObservabilityError::Otlp` (`observability.rs:151-157`,
   regression-tested in the module's tests), and `serve` provides the

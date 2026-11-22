@@ -48,15 +48,15 @@ arc-swap = "1"
 # Logging / observability
 tracing = { version = "0.1", features = ["release_max_level_debug"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
-tracing-opentelemetry = "0.27"
-opentelemetry = "0.26"
-opentelemetry_sdk = { version = "0.26", features = ["rt-tokio"] }
-opentelemetry-otlp = { version = "0.26", features = ["grpc-tonic"] }
+tracing-opentelemetry = "0.34"
+opentelemetry = "0.33"
+opentelemetry_sdk = "0.33"
+opentelemetry-otlp = { version = "0.33", default-features = false, features = ["grpc-tonic", "trace"] }
 metrics = "0.24"
-metrics-exporter-prometheus = "0.16"
+metrics-exporter-prometheus = { version = "0.18", default-features = false }
 # Dev-only: DebuggingRecorder/Snapshotter for asserting metric emission in
 # unit tests (core/observability.md catalog rows are contract).
-metrics-util = "0.19"
+metrics-util = "0.20"
 
 # HTTP / GraphQL / Auth
 axum = { version = "0.8", features = ["tracing", "http2", "macros", "ws"] }
