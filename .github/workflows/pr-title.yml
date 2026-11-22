@@ -1,0 +1,36 @@
+# The PR title is the commit master keeps: pull requests merge by squash
+# only, under their title (adr/0024). This checks it against the same rule
+# and the same command the commit-msg hook ends in, `mise run
+# commits:message`, which reads .convco. It has no merge exemption: a title
+# starting `Merge ` is refused like any other non-conventional title.
+#
+# A workflow of its own, not a job in ci.yml, because it must re-run when the
+# title is edited, and re-running the full gates on every title or body edit
+# would be waste.
+name: pr-title
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  contents: read
+
+jobs:
+  conventional-title:
+    runs-on: ubuntu-latest
+    env:
+      # Only convco is installed; this keeps `mise run` from installing the
+      # rest of mise.toml's tools for a one-line check.
+      MISE_TASK_RUN_AUTO_INSTALL: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+        with:
+          install_args: github:convco/convco
+      # The title arrives through the environment, never interpolated into
+      # the script, so a title cannot inject shell.
+      - name: PR title is a Conventional Commit
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: printf '%s\n' "$PR_TITLE" | mise run commits:message

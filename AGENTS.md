@@ -4,7 +4,7 @@ Falcon is a modern, open surveillance service. It ingests surveillance streams o
 
 ## Development Guidelines
 
-- Pushing code: Atomic, semantic commits are strictly required. All PRs are *usually* merged rather than being squashed/rebased.
+- Pushing code: Pull requests merge by squash only (ADR 0024). The PR title must be a Conventional Commit; it becomes the one commit master keeps and the line the changelog is generated from. Commits inside a PR are still atomic and semantic, because they are what a reviewer reads.
 - New features: Code implementation must be code-complete. Feature flag(s) must be modified when justified. When feasible, new features must be additive. Requirements are often missing context about the repository so all features must identify and finalize all technical ambiguity. Assert all decisions and standards-compliant behavior via the most appropriate testing method (e.g. property tests). When appropriate, each new group of feature should be demonstrated in some minimal example(s) in the appropriate crate's examples directory.
 - Bug fixes: Correctness is strict. The offending code must be testable so refactor adjacent code to expose the internals for unit testing if required. Push strictly in order: red tests targetting failure case and asserting the correct invariants; implementation that addresses the red case with evidence the tests turned green.
 - Framework documentation is intentionally curated and minimal. The API should be mostly self-documenting so documentation serve to fill in the gaps such as design decisions and highlighting the important concepts and design patterns for beginners.
@@ -37,8 +37,10 @@ mise run features:check # every reachable feature combination
 mise run docs:check    # rustdoc with warnings denied
 mise run adr:check     # decision records against the schema and each other
 mise run adr:test      # decision-record renderer and scaffolder tests
+mise run commits:check # Conventional Commits over origin/master..HEAD
+mise run hooks:install # hk git hooks (ADR 0025), launched through mise
 ```
 
 Run `mise run check` before handing off changes.
 
-Commits must follow Conventional Commits (i.e. semantic commits). Convco enforces this through git hooks and CI; merge commits are exempt.
+Commits must follow Conventional Commits (i.e. semantic commits); the rule is `.convco`. convco enforces it through the hk `commit-msg` and `pre-push` hooks and CI's PR-title check; merge commits are exempt. Hooks run formatters on commit and checks on push, never tests: CI runs the tests.

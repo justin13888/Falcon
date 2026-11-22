@@ -1,0 +1,7 @@
+feat(storage): seal fragments independently
+
+A byte range now decrypts on its own, so HLS can serve EXT-X-BYTERANGE
+reads without the whole chunk.
+
+BREAKING CHANGE: footage written by the previous format is not readable.
+Closes #10

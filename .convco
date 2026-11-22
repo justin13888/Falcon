@@ -1,0 +1,49 @@
+# The commit-message rule (adr/0024). Read by convco everywhere a message is
+# checked: the hk commit-msg hook (`mise run commits:hook`, which ends in
+# `mise run commits:message`), the hk
+# pre-push hook and `mise run commits:check`, and the PR-title CI check. A
+# pull request is squash-merged under its title, so the title is the commit
+# master keeps and the one the changelog is generated from.
+#
+# Only the types below are accepted. `feat` and `fix` are the ones that bump
+# a release; the rest are recorded but bump nothing. `!` after the type or
+# scope, or a `BREAKING CHANGE:` footer, marks a breaking change.
+types:
+  - type: feat
+    section: Features
+  - type: fix
+    section: Fixes
+  - type: perf
+    section: Performance
+  - type: revert
+    section: Reverts
+  - type: refactor
+    section: Other
+    hidden: true
+  - type: docs
+    section: Documentation
+    hidden: true
+  - type: test
+    section: Other
+    hidden: true
+  - type: build
+    section: Other
+    hidden: true
+  - type: ci
+    section: Other
+    hidden: true
+  - type: chore
+    section: Other
+    hidden: true
+  - type: style
+    section: Other
+    hidden: true
+# A scope is one or more comma-separated lowercase kebab-case words, each
+# optionally nested with `/` (`stream`, `phase-10`, `ui/timeline`,
+# `stream,core`), the forms this history already uses.
+scopeRegex: "^[a-z0-9]+(?:[-/][a-z0-9]+)*(?:,[a-z0-9]+(?:[-/][a-z0-9]+)*)*$"
+# Merge commits are exempt, by their parents and never by their subject: a
+# range check skips commits with more than one parent (`merges` is off), and
+# the commit-msg hook (`mise run commits:hook`) skips a commit git is
+# recording as a merge. No ignoreMessagePattern: one matching `^Merge ` would
+# let an ordinary commit, or a PR title, past the rule.

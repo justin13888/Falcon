@@ -1,6 +1,6 @@
-# Falcon CI. The `check`, `adr` and `ui` jobs together are `mise run check`; the
-# `features` job is `mise run features:check`, which mise defines separately
-# because the powerset is slow. mise.toml is the contract, this file is its
+# Falcon CI. The `check`, `adr`, `commits` and `ui` jobs together are
+# `mise run check`; the `features` job is `mise run features:check`, which
+# mise defines separately because the powerset is slow. mise.toml is the contract, this file is its
 # CI enactment, and they must not drift. The one gate mise does not define is
 # the `container` job: it needs a Docker daemon, which a pre-handoff gate on a
 # developer machine cannot assume. Owned by docs/operations/deployment.md.
@@ -176,6 +176,22 @@ jobs:
         run: mise run adr:check
       - name: adr:test
         run: mise run adr:test
+
+  # Commit-message rule (.convco, adr/0024): `mise run commits:test`, part of
+  # `mise run check`. Only convco is installed, for the reason the `adr` job
+  # gives; git is preinstalled on the runner, and the fixtures isolate their
+  # throwaway repository from its global configuration.
+  commits:
+    runs-on: ubuntu-latest
+    env:
+      MISE_TASK_RUN_AUTO_INSTALL: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+        with:
+          install_args: github:convco/convco
+      - name: commits:test
+        run: mise run commits:test
 
   # Web frontend (docs/server/ops-ui.md): typecheck, unit tests, and the
   # committed-dist drift guard — the production bundle under
