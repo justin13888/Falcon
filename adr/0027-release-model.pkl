@@ -16,6 +16,7 @@ decision {
   "falcon-server carries the one tag and the one root CHANGELOG.md; every crate is in one release-plz version group, and the previous release is the newest tag (`git_only`)."
   "release-plz pushes the tag with RELEASE_PLZ_TOKEN when it exists; otherwise it pushes with GITHUB_TOKEN and starts release.yml through workflow_dispatch."
   "Images are built with `FALCON_GIT_SHA` set to the tagged commit; each architecture builds on a native runner and pushes by digest, and one manifest joins them."
+  "The Helm chart's `version` and `appVersion` are both set to the release version at packaging, so chart `X.Y.Z` always deploys image `X.Y.Z`; the chart has no version line of its own."
   "Prerelease tags (`vX.Y.Z-rc.N`) never move `latest` and publish as GitHub prereleases."
   "The chart and docs steps skip with a notice while `deploy/helm/falcon` or the `falcon-docs` site and its Cloudflare secrets are absent."
 }
@@ -35,6 +36,11 @@ alternatives {
     option = "Build arm64 images under QEMU on an amd64 runner"
     rejectedBecause =
       "Emulated compilation of the workspace takes hours; native arm64 runners build it at amd64 speed."
+  }
+  new {
+    option = "Version the Helm chart independently of the release"
+    rejectedBecause =
+      "The chart ships only with a release and deploys only that release's image; a second version line would need its own bumps and a compatibility table for no consumer."
   }
   new {
     option = "Let release-plz create the GitHub Release"
