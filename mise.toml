@@ -156,6 +156,19 @@ description = "Commit-message rule fixtures: accepted, refused, comment strippin
 # Fixtures under commits/fixtures/, like adr/fixtures/ for the records.
 run = "bash commits/fixtures_test.sh"
 
+# --- CI path filters (.github/ci) -----------------------------------------
+# The PR tier skips gate groups a change cannot reach (adr/0026). The
+# classifier is a script so CI and a developer run the same rule, and its
+# cases are a gate of their own, like the commit-message fixtures.
+
+[tasks."ci:changes"]
+description = "Print the PR-tier gate groups the changed paths on stdin reach"
+run = "bash .github/ci/changes.sh"
+
+[tasks."ci:test"]
+description = "PR-tier path-filter cases"
+run = "bash .github/ci/changes_test.sh"
+
 [tasks."hooks:install"]
 description = "Install the hk git hooks (commit-msg, pre-commit, pre-push), launched through mise"
 # Explicit rather than a mise postinstall hook: `mise install` also runs in
@@ -197,7 +210,7 @@ depends = ["ui:install"]
 run = ["npm run build", "git add -N dist && git diff --exit-code -- dist"]
 
 [tasks.check]
-description = "Pre-handoff gate: format, lint, tests, feature union, docs, decision records, ops UI"
+description = "Pre-handoff gate: format, lint, tests, feature union, docs, decision records, commit rule, CI path filters, ops UI"
 depends = [
     "format:check",
     "lint",
@@ -207,6 +220,7 @@ depends = [
     "adr:check",
     "adr:test",
     "commits:test",
+    "ci:test",
     "ui:check",
     "ui:test",
     "ui:build",

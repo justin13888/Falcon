@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# Path filters for the PR tier (adr/0026): reads changed paths, one per
+# line, on stdin and prints which gate groups they reach, as `key=true` or
+# `key=false` lines a workflow appends to $GITHUB_OUTPUT. Run by
+# `mise run ci:changes`; asserted by `mise run ci:test`.
+#
+#   rust     fmt, clippy, the feature union, nextest, rustdoc, OpenAPI drift
+#   ui       the ops UI (falcon-server/ui): typecheck, tests, dist drift
+#   site     the docs site build (falcon-docs, docs, adr)
+#   adr      decision records and their renderer
+#   commits  the commit-message rule and its fixtures
+#
+# Conservative by construction: `rust` is the complement of a short list of
+# paths known not to reach a Rust build, so a path nobody classified runs
+# the Rust gates rather than skipping them. A change to CI itself
+# (.github/) or to the task interface (mise.toml) reaches every group.
+#
+# `--all` prints every group true without reading stdin: the master and
+# release-PR tiers run everything.
+set -euo pipefail
+
+groups=(rust ui site adr commits)
+declare -A hit=()
+for g in "${groups[@]}"; do hit[$g]=false; done
+
+all() { for g in "${groups[@]}"; do hit[$g]=true; done; }
+
+if [[ ${1:-} == --all ]]; then
+  all
+else
+  while IFS= read -r path || [[ -n $path ]]; do
+    [[ -z $path ]] && continue
+    case "$path" in
+      .github/* | mise.toml)
+        all
+        continue
+        ;;
+    esac
+
+    case "$path" in
+      falcon-server/ui/*) hit[ui]=true ;;
+    esac
+    case "$path" in
+      falcon-docs/* | docs/* | docs | adr/*) hit[site]=true ;;
+    esac
+    case "$path" in
+      adr/* | falcon-docs/scripts/*) hit[adr]=true ;;
+    esac
+    case "$path" in
+      .convco | commits/* | hk.pkl) hit[commits]=true ;;
+    esac
+
+    # Paths no crate compiles, embeds, or reads in a test. The ops UI's
+    # built `dist/` and `vendor/` are embedded by include_dir!/include_bytes!
+    # in falcon-server, so only its sources are excluded. Markdown counts
+    # only at the root: a crate may `include_str!` its own README as rustdoc.
+    case "$path" in
+      falcon-server/ui/dist/* | falcon-server/ui/vendor/*) hit[rust]=true ;;
+      falcon-server/ui/*) ;;
+      docs | docs/* | falcon-docs/* | adr/* | commits/* | .convco | hk.pkl) ;;
+      LICENSE | cliff.toml | release-plz.toml | .gitignore) ;;
+      */*) hit[rust]=true ;;
+      *.md) ;;
+      *) hit[rust]=true ;;
+    esac
+  done
+fi
+
+for g in "${groups[@]}"; do printf '%s=%s\n' "$g" "${hit[$g]}"; done
