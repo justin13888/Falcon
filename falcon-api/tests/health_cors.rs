@@ -41,7 +41,6 @@ async fn make_state(readiness: Option<ReadinessProbe>) -> (ApiState, Repositorie
         schema,
         verifier: Arc::new(falcon_api::NoAuthVerifier),
         metrics: None,
-        enable_playground: false,
         dev_noauth: true,
         readiness,
     };
@@ -56,6 +55,17 @@ async fn serve(router: Router) -> String {
         axum::serve(listener, router).await.unwrap();
     });
     format!("http://{addr}")
+}
+
+/// The GraphQL Playground is gone (#27): `/playground` is not a route, so it
+/// answers 404 like any other unknown path rather than serving an IDE.
+#[tokio::test]
+async fn playground_route_is_not_mounted() {
+    let (state, _repos) = make_state(None).await;
+    let base = serve(api_router(state)).await;
+
+    let resp = reqwest::get(format!("{base}/playground")).await.unwrap();
+    assert_eq!(resp.status().as_u16(), 404);
 }
 
 #[tokio::test]

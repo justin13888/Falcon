@@ -4,7 +4,6 @@
 [server]
 bind = "0.0.0.0:3000"
 public_origin = "http://localhost:3000"
-enable_playground = true
 enable_ui = true # ops UI at /ui (docs/server/ops-ui.md)
 
 [observability]

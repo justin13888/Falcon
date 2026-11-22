@@ -75,7 +75,6 @@ Duration-typed keys: `storage.fallback_budget`, `storage.orphan_grace`,
 | `bind` | `"0.0.0.0:3000"` | length ≥ 3 | `host:port` for the HTTP/GraphQL/HLS server |
 | `public_origin` | unset | valid URL | origin used to materialize absolute URLs (HLS `liveStream`); falls back to `http://{bind}` (`falcon-server/src/wiring.rs:222`) |
 | `cors_allow_origins` | `[]` | valid URLs | CORS origins; empty = same-origin only |
-| `enable_playground` | `true` | — | expose GraphQL Playground at `/playground` |
 | `enable_ui` | `true` | — | expose the ops UI at `/ui` ([server/ops-ui](server/ops-ui.md)); disabled ⇒ routes not mounted (404) |
 | `trusted_proxies` | `[]` | valid CIDR strings | proxy addresses whose `X-Forwarded-For` is honored when resolving the client IP ([api/http](api/http.md)). IPv4 and IPv6; a bare address means `/32` or `/128`. An entry that fails to parse is a **startup** validation error, not a silently-dropped rule |
 
@@ -349,7 +348,7 @@ parameters the cadence is one keyframe per target segment duration
 - **A2** — The process environment is trusted: anyone able to set
   `FALCON_*` env vars is an operator.
 - **A3** — Defaults are development-oriented (`bind` on 3000, relative
-  `data/` paths, playground on); production deployments always supply a
+  `data/` paths, ops UI on); production deployments always supply a
   TOML file (`deploy/falcon.example.toml` is the template).
 
 ## Current deviations

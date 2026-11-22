@@ -57,7 +57,6 @@ const LIVE_FIXTURE: &str = r#"
 bind = "0.0.0.0:3000"
 public_origin = "http://localhost:3000"
 cors_allow_origins = ["http://localhost:5173"]
-enable_playground = true
 enable_ui = true
 trusted_proxies = ["10.0.0.0/8", "192.0.2.1"]
 

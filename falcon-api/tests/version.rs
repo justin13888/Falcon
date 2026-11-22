@@ -38,7 +38,6 @@ async fn auth_enforcing_state() -> ApiState {
         schema,
         verifier: Arc::new(falcon_api::NoAuthVerifier),
         metrics: None,
-        enable_playground: false,
         dev_noauth: false,
         readiness: None,
     }

@@ -149,7 +149,6 @@ async fn anonymous_http_request_is_401_before_schema_execution() {
         schema,
         verifier: Arc::new(NoAuthVerifier),
         metrics: None,
-        enable_playground: false,
         dev_noauth: false,
         readiness: None,
     };
@@ -182,7 +181,6 @@ async fn malformed_authorization_header_is_401() {
         schema,
         verifier: Arc::new(NoAuthVerifier),
         metrics: None,
-        enable_playground: false,
         dev_noauth: false,
         readiness: None,
     };

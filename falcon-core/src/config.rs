@@ -151,8 +151,6 @@ pub struct ServerConfig {
     pub public_origin: Option<Url>,
     /// Comma-separated CORS origins; empty means same-origin only.
     pub cors_allow_origins: Vec<Url>,
-    /// Whether to expose the GraphQL Playground at `/playground`.
-    pub enable_playground: bool,
     /// Whether to expose the ops UI at `/ui` (status, live view,
     /// diagnostics — docs/server/ops-ui.md). Disabled ⇒ 404.
     pub enable_ui: bool,
@@ -182,7 +180,6 @@ impl Default for ServerConfig {
             bind: "0.0.0.0:3000".to_string(),
             public_origin: None,
             cors_allow_origins: Vec::new(),
-            enable_playground: true,
             enable_ui: true,
             trusted_proxies: Vec::new(),
         }
@@ -1273,7 +1270,7 @@ mod tests {
                 r#"
                     [server]
                     bind = "127.0.0.1:8081"
-                    enable_playground = false
+                    enable_ui = false
 
                     [auth]
                     enabled = false
@@ -1304,7 +1301,7 @@ mod tests {
             )?;
             let cfg = FalconConfig::load(Some(Path::new("config.toml"))).unwrap();
             assert_eq!(cfg.server.bind, "127.0.0.1:8081");
-            assert!(!cfg.server.enable_playground);
+            assert!(!cfg.server.enable_ui);
             assert_eq!(cfg.storage.fallback_budget, Duration::from_secs(8));
             assert!(cfg.storage.encryption.enabled);
             assert_eq!(cfg.cameras.len(), 1);

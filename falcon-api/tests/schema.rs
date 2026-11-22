@@ -36,7 +36,6 @@ async fn make_state() -> (ApiState, Arc<dyn EventBus>) {
         schema,
         verifier: Arc::new(falcon_api::NoAuthVerifier),
         metrics: None,
-        enable_playground: false,
         dev_noauth: true,
         readiness: None,
     };

@@ -452,7 +452,6 @@ fn post_rejected_graphql(
                     schema: build_schema().finish(),
                     verifier: Arc::new(RejectAllVerifier),
                     metrics: None,
-                    enable_playground: false,
                     dev_noauth: false,
                     readiness: None,
                 };

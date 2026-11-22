@@ -150,7 +150,6 @@ pub(super) async fn build_router(
         } else {
             Some(metrics.clone())
         },
-        enable_playground: config.server.enable_playground,
         dev_noauth,
         readiness: Some(readiness.clone()),
     };

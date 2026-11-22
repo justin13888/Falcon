@@ -10,7 +10,7 @@ status: draft
 
 One axum router serves everything Falcon exposes over HTTP: the GraphQL
 endpoint (POST + WebSocket), health probes, the Prometheus scrape target,
-the optional playground, and — merged in by the composition root — the HLS
+and — merged in by the composition root — the HLS
 streaming routes. This document pins the route table, `ApiState`, the
 request-auth flow, the error-to-status mapping, and the CORS policy.
 
@@ -25,7 +25,6 @@ The router state (`falcon-api/src/routes.rs:20-27`):
 | `schema` | `FalconSchema` | the built GraphQL schema |
 | `verifier` | `Arc<dyn TokenVerifier>` | bearer-token verifier ([api/auth](auth.md)) |
 | `metrics` | `Option<MetricsHandle>` | Prometheus render handle; `None` ⇒ no `/metrics` route. The composition root passes `None` whenever `observability.metrics_bind` is set, so the scrape target exists only on the ops listener |
-| `enable_playground` | `bool` | from `server.enable_playground` (default `true`) |
 | `dev_noauth` | `bool` | runtime no-auth switch (= `!auth.enabled`, `falcon-server/src/wiring.rs`) |
 | `readiness` | `Option<ReadinessProbe>` | composition-root-provided dependency probe for `/health/ready`; `None` ⇒ readiness collapses to liveness (tests/embeddings with nothing to probe) |
 
@@ -54,7 +53,6 @@ the ops port. Both listeners render through the same
 | `GET /health/live` | main **and** ops | `health_live` | none | `200 ok` (always on the main bind: orchestrator probes target the app port) |
 | `GET /health/ready` | main **and** ops | `health_ready` / `render_ready` | none | dependency checks: `200 {"status":"ready",…}` healthy, `503 {"status":"degraded",…}` on any failure |
 | `GET /version` | main | `version` | **none, deliberately** | `200` JSON `{version, revision, license, sourceUrl}`. Falcon is AGPL-3.0-only and is reached over a network, so licence section 13 owes every remote user the Corresponding Source of the version they are talking to; an offer that first demands credentials is not an offer. Carries a version, a build revision (`null` unless the build set `FALCON_GIT_SHA`), a licence identifier and a URL — no configuration, no camera, no deployment detail |
-| `GET /playground` | main | `playground` | none | HTML; route exists only when `enable_playground`; points at `/graphql` for both queries and subscriptions |
 | `GET /metrics` | ops when `metrics_bind` set, else main | `metrics_handler` / `render_metrics` | none | `Content-Type: text/plain; version=0.0.4`; route exists only where a metrics handle is passed — never on both binds |
 | `GET /streams/…` | main | merged HLS router | none | owned by [stream/hls](../stream/hls.md); merged in `falcon-server/src/wiring.rs` |
 | `GET /ui`, `GET /ui/*` | main | merged ops-UI router | none (page content; its GraphQL calls authenticate normally) | owned by [../server/ops-ui.md](../server/ops-ui.md); merged only when `server.enable_ui`. Unmatched `/ui/*` paths return the app shell (SPA fallback) — including `/ui/auth/callback`, which is a static route: **no handler here parses an authorization code** |
@@ -222,8 +220,8 @@ only 500-class leftovers like `ApiError::Internal` still convert through
   unauthenticated traffic is rejected with 401 before any schema work
   (`routes.rs:74-84`). The `me`-as-anonymous-probe pattern is given up on
   the POST path; `dev-noauth` and the WS path retain it.
-- **D3 — Conditional routes over guarded handlers.** `/playground` and
-  `/metrics` are not mounted at all when disabled (`routes.rs:52-57`),
+- **D3 — Conditional routes over guarded handlers.** `/metrics` and `/ui`
+  are not mounted at all when disabled (`routes.rs:52-57`),
   yielding 404. A surveillance server should not advertise the existence
   of disabled surfaces. Rejected: always-mounted handlers returning
   403/503.
