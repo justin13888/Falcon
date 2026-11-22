@@ -1,0 +1,5 @@
+amends "../base.pkl"
+
+id = 16
+// A carriage return would break the rendered status line.
+tags = new Listing { "process\r\n## Injected heading" }

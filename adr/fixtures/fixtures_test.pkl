@@ -61,6 +61,24 @@ facts {
       "Type constraint `length <= 280` violated.",
     )
   }
+  ["a bullet that spans lines"] {
+    refusal(
+      () -> import("multiline-bullet/index.pkl").output.text,
+      "Type constraint `isOneLine(this)` violated.",
+    )
+  }
+  ["a tag that spans lines"] {
+    refusal(
+      () -> import("multiline-tag/index.pkl").output.text,
+      "Type constraint `isOneLine(this)` violated.",
+    )
+  }
+  ["a title that spans lines"] {
+    refusal(
+      () -> import("multiline-title/index.pkl").output.text,
+      "Type constraint `isOneLine(this)` violated.",
+    )
+  }
   ["a file in adr/ that the record glob would skip"] {
     import("../index.pkl").strayFiles(
       List(
