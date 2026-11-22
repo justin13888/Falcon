@@ -1,0 +1,26 @@
+amends "Adr.pkl"
+
+id = 27
+title = "release-plz release PRs and tag-driven publishing"
+status = "accepted"
+date = "2026-11-21"
+context {
+  "Falcon has never been released, and its changelog is written by hand."
+}
+decision {
+  "release-plz opens a release PR that bumps the workspace version and generates the changelog from conventional commits with git-cliff; merging it tags `vX.Y.Z`."
+  "The tag publishes multi-arch GHCR images, static musl CLI binaries, the Helm chart, a versioned docs deploy and a GitHub Release."
+  "Server, web UI and CLI share one version; native apps use `app-vX.Y.Z` tags; Falcon stays 0.x until 1.0.0."
+}
+consequences {
+  "Releasing is merging a pull request."
+  "Crates are not published to crates.io, except possibly `falcon-client` later."
+}
+alternatives {
+  new {
+    option = "Manual tagging and a hand-written changelog"
+    rejectedBecause = "It is the irregular process this decision replaces."
+  }
+}
+issues { 24 }
+tags { "release" }

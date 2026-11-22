@@ -1,0 +1,25 @@
+amends "Adr.pkl"
+
+id = 20
+title = "Keep YAMNet audio classification, off by default"
+status = "accepted"
+date = "2026-11-21"
+context {
+  "Audio classification is cheap and differentiates Falcon from most NVRs."
+  "Every enabled feature competes for the CPU budget on the target hardware."
+}
+decision {
+  "Keep YAMNet audio classification, disabled by default, running on batched windows."
+}
+consequences {
+  "Installs that do not want audio pay nothing for it."
+  "Operators must opt in per deployment."
+}
+alternatives {
+  new {
+    option = "Remove audio classification"
+    rejectedBecause = "It is cheap to keep and a distinguishing feature."
+  }
+}
+issues { 35 }
+tags { "vision"; "audio" }

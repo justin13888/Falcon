@@ -1,0 +1,26 @@
+amends "Adr.pkl"
+
+id = 22
+title = "Do not commit the built web UI; embed it behind a feature"
+status = "accepted"
+date = "2026-11-21"
+context {
+  "The built UI under `dist/` is committed, which needs a drift guard and produces large diffs."
+}
+decision {
+  "Keep Svelte 5 and Vite, and stop committing `dist/`."
+  "An `embed-ui` cargo feature embeds a built UI; the Docker build builds the UI in its own stage."
+  "Without the feature, `/ui` serves a stub."
+}
+consequences {
+  "The dist drift guard goes away, and diffs stay source-only."
+  "A Rust-only build has no UI unless it builds the frontend first."
+}
+alternatives {
+  new {
+    option = "Keep committing the bundle"
+    rejectedBecause = "It needs a drift guard and bloats every UI change."
+  }
+}
+issues { 50 }
+tags { "ui"; "build" }

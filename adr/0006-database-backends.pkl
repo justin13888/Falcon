@@ -1,0 +1,31 @@
+amends "Adr.pkl"
+
+id = 6
+title = "SQLite and PostgreSQL behind repository traits"
+status = "accepted"
+date = "2026-11-21"
+context {
+  "Kubernetes is a first-class target and high availability needs a database every replica shares."
+  "Compose and single-box installs should stay one container with no database server."
+}
+decision {
+  "Persistence goes through repository traits with two backends: SQLite for a single node and PostgreSQL for HA."
+  "Both use sqlx 0.9, and each backend has its own migrations directory."
+  "One repository contract-test suite runs against both backends, each test on its own database."
+}
+consequences {
+  "SQLite stays the compose default; PostgreSQL is required only for more than one replica."
+  "Every query exists twice where the dialects differ, and the contract tests hold them equal."
+}
+alternatives {
+  new {
+    option = "PostgreSQL only"
+    rejectedBecause = "It makes every single-box install run and back up a database server."
+  }
+  new {
+    option = "SQLite with a replication layer such as LiteFS"
+    rejectedBecause = "It adds infrastructure and still has a single writer."
+  }
+}
+issues { 34 }
+tags { "database" }

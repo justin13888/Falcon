@@ -1,0 +1,29 @@
+amends "Adr.pkl"
+
+id = 9
+title = "Envelope encryption with per-fragment sealing and key rotation"
+status = "accepted"
+date = "2026-11-21"
+context {
+  "The key file is re-read on every seal and open, and there is no way to rotate the master key."
+  "Chunked storage serves byte ranges, so each range must be decryptable on its own."
+}
+decision {
+  "A master key (KEK) with a key ID wraps per-camera, per-day data keys (DEKs) stored in the database."
+  "Each fragment is sealed independently with XChaCha20-Poly1305; the AAD binds camera, chunk and fragment index."
+  "`falcon keys rotate` re-wraps the DEKs without touching footage; keys are cached in memory and zeroized."
+}
+consequences {
+  "A byte range decrypts without reading the rest of its chunk."
+  "A fragment moved to another position or camera fails authentication."
+  "Losing the database loses the wrapped DEKs, so database backups are as critical as footage."
+}
+alternatives {
+  new {
+    option = "Encrypt whole chunks with the master key"
+    rejectedBecause =
+      "Range reads would decrypt the whole chunk and rotation would rewrite all footage."
+  }
+}
+issues { 29 }
+tags { "storage"; "security" }

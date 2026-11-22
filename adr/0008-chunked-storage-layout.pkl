@@ -1,0 +1,29 @@
+amends "Adr.pkl"
+
+id = 8
+title = "Fragments appended into minute-long chunk objects"
+status = "accepted"
+date = "2026-11-21"
+context {
+  "Eight cameras write about four files a second, each with a file fsync, a directory fsync and a full SQLite commit."
+  "Per-segment objects make S3 storage expensive and make retention delete thousands of objects an hour."
+}
+decision {
+  "Fragmented MP4 fragments of about 2 s are appended into chunk objects of about 60 s per camera, configurable."
+  "The database indexes each fragment's byte range, and HLS addresses fragments with `EXT-X-BYTERANGE`."
+  "The filesystem and S3-compatible stores (MinIO, Garage, SeaweedFS) are equal backends."
+  "The live edge is served from memory and a local spool; finished chunks are uploaded."
+}
+consequences {
+  "About 30 times fewer objects and fsyncs; retention deletes one object per minute of footage."
+  "Object storage becomes practical as a primary store."
+  "A crash can truncate the open chunk, so recovery must reconcile the index with the bytes on disk."
+}
+alternatives {
+  new {
+    option = "Keep one object per segment"
+    rejectedBecause = "It is the IO and object-count load this decision exists to remove."
+  }
+}
+issues { 28 }
+tags { "storage" }

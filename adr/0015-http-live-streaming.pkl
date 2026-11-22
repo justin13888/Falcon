@@ -1,0 +1,31 @@
+amends "Adr.pkl"
+
+id = 15
+title = "HTTP-only live streaming with signed stream tokens"
+status = "accepted"
+date = "2026-11-21"
+context {
+  "`/streams/*` is unauthenticated today."
+  "Live view must work through proxies, firewalls and other middleboxes."
+}
+decision {
+  "Live streaming is HTTP only: fMP4 HLS, with LL-HLS on by default for the substream and the main stream on demand."
+  "Access uses short-lived signed stream tokens (HMAC, camera-scoped, at most 10 minutes, renewable) in the query string, validated on every playlist and segment request."
+  "No WebRTC and no RTSP restream."
+}
+consequences {
+  "Closes the unauthenticated `/streams/*` hole."
+  "Latency is LL-HLS latency, higher than WebRTC would give."
+}
+alternatives {
+  new {
+    option = "WebRTC"
+    rejectedBecause = "It needs STUN or TURN and UDP paths that middleboxes routinely break."
+  }
+  new {
+    option = "RTSP restream"
+    rejectedBecause = "Browsers cannot play it, and it is another unauthenticated protocol surface."
+  }
+}
+issues { 39 }
+tags { "live"; "security" }

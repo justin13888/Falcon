@@ -1,0 +1,27 @@
+amends "Adr.pkl"
+
+id = 12
+title = "ONNX Runtime with OpenVINO and INT8 320-pixel models"
+status = "accepted"
+date = "2026-11-21"
+context {
+  "FP32 YOLO at 640 pixels is too expensive for eight cameras on four cores."
+  "A default install ships with detection inert because no model is fetched."
+}
+decision {
+  "ONNX Runtime rc.15 uses the OpenVINO execution provider when available and falls back to the CPU provider with tuned threads."
+  "The default detector is YOLO11n or YOLOv8n ONNX at 320x320, INT8; faces use SCRFD-500M and ArcFace-mobile."
+  "`falcon models fetch` pulls pinned URLs with sha256 checks, and the container image bundles the models."
+}
+consequences {
+  "INT8 at 320 is about 4 to 6 times cheaper than FP32 at 640, at some accuracy cost on small objects."
+  "Ultralytics weights are AGPL, which is compatible with Falcon's AGPL licence."
+}
+alternatives {
+  new {
+    option = "FP32 models at 640 pixels"
+    rejectedBecause = "They exceed the CPU budget on the target hardware."
+  }
+}
+issues { 35; 37 }
+tags { "vision"; "models" }

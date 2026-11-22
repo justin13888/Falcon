@@ -1,0 +1,28 @@
+amends "Adr.pkl"
+
+id = 17
+title = "Kubernetes probes and a separate ops port"
+status = "accepted"
+date = "2026-11-21"
+context {
+  "Kubernetes is a first-class target and needs distinct liveness, readiness and startup signals."
+  "Metrics should not share the public API listener."
+}
+decision {
+  "`/livez` reports that the process loop is alive."
+  "`/readyz` checks the database, storage, and that at least one camera lease is owned or none is expected; it never checks disk."
+  "`/startupz` reports migrations, model load and key unwrap done; `/metrics` is served on a separate ops port."
+}
+consequences {
+  "A slow startup is not killed as unhealthy, and a degraded replica leaves the load balancer without being restarted."
+  "Operators expose two ports."
+}
+alternatives {
+  new {
+    option = "A single `/health` endpoint"
+    rejectedBecause =
+      "It cannot tell a slow start from a hung process or a replica that should only stop taking traffic."
+  }
+}
+issues { 45 }
+tags { "deploy"; "operations" }

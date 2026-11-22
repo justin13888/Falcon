@@ -1,0 +1,31 @@
+amends "Adr.pkl"
+
+id = 11
+title = "CPU-first analysis on substreams with a fair inference scheduler"
+status = "accepted"
+date = "2026-11-21"
+context {
+  "The target is eight 1080p cameras with object detection on an Intel i5-6500: four cores and an HD 530 iGPU."
+  "Analysis today is serial, decodes every keyframe at main-stream resolution, and manages 3 to 6 keyframes a second against a need of at least 8."
+}
+decision {
+  "Each camera has a recorded main stream and an analysed substream; a persistent decoder runs on the substream at a configurable 5 fps."
+  "A Y-plane motion detector yields regions, and one global scheduler runs inference on them with fair round-robin and micro-batching."
+  "Inference gets a dedicated pool of 3 of the 4 cores; tracking avoids re-inferring stationary objects, and faces run only on tracked person crops."
+}
+consequences {
+  "Target: 8 x 1080p cameras on an i5-6500 at no more than 70% CPU, enforced by a CPU-budget benchmark on release PRs."
+  "A camera without a usable substream gets degraded analysis."
+}
+alternatives {
+  new {
+    option = "Keep analysing main-stream keyframes"
+    rejectedBecause = "Decoding 1080p keyframes alone exceeds the CPU budget at eight cameras."
+  }
+  new {
+    option = "Require a GPU for analysis"
+    rejectedBecause = "The target hardware has none worth using."
+  }
+}
+issues { 35 }
+tags { "vision"; "performance" }

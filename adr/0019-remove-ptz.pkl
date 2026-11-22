@@ -1,0 +1,27 @@
+amends "Adr.pkl"
+
+id = 19
+title = "Remove PTZ control until it is asked for"
+status = "accepted"
+date = "2026-11-21"
+context {
+  "The ONVIF PTZ code, API and UI are untested on real hardware and not needed for v1."
+}
+decision {
+  "Remove the ONVIF PTZ code, API and UI."
+  "ONVIF discovery, device information and pull-point events stay."
+  "A future issue tracks restoring PTZ on demand."
+}
+consequences {
+  "A smaller v1 surface with no untested hardware control."
+  "PTZ cameras record and analyse, but cannot be steered from Falcon."
+}
+alternatives {
+  new {
+    option = "Keep PTZ behind a feature flag"
+    rejectedBecause =
+      "Untested code behind a flag still has to be maintained through the v1 rewrite."
+  }
+}
+issues { 27; 61 }
+tags { "ingest" }

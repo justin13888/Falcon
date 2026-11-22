@@ -1,0 +1,28 @@
+amends "Adr.pkl"
+
+id = 26
+title = "Tiered CI: PR, master, release PR and nightly"
+status = "accepted"
+date = "2026-11-21"
+context {
+  "Running every check on every pull request is slow; running too few lets master break."
+  "Master is never considered stable; release pull requests formalise the checks."
+}
+decision {
+  "PR tier: fmt, clippy, nextest, rustdoc, UI check and test, docs-site build, PR-title lint and OpenAPI drift."
+  "Master adds the feature powerset, coverage, container build and smoke test, Helm lint with a kind e2e, and cargo-deny."
+  "Release PRs add multi-arch images, the CPU-budget benchmark gate and the full e2e against mediamtx; benchmarks run nightly."
+}
+consequences {
+  "Pull requests get fast feedback; expensive checks run less often."
+  "A regression only the master tier catches lands before it is found."
+}
+alternatives {
+  new {
+    option = "One tier running everything on every pull request"
+    rejectedBecause =
+      "Multi-arch builds and the kind e2e make every pull request wait far too long."
+  }
+}
+issues { 23 }
+tags { "ci" }

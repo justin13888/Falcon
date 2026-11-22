@@ -1,0 +1,26 @@
+amends "Adr.pkl"
+
+id = 25
+title = "Fast hk hooks: formatters on commit, lints on push, no tests"
+status = "accepted"
+date = "2026-11-21"
+context {
+  "Slow hooks get bypassed, and CI already runs the tests."
+}
+decision {
+  "hk pre-commit runs fix-mode formatters only: rustfmt, taplo, and biome for the UI and docs site."
+  "hk pre-push runs `cargo fmt --check`, `cargo clippy`, biome check and `convco check origin/master..HEAD`."
+  "No tests run in hooks."
+}
+consequences {
+  "Hooks stay fast enough that nobody needs to skip them."
+  "A test failure is found by CI, after the push."
+}
+alternatives {
+  new {
+    option = "Run the test suite in pre-push"
+    rejectedBecause = "It makes every push slow, and CI runs it anyway."
+  }
+}
+issues { 22 }
+tags { "process"; "tooling" }

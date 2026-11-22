@@ -1,0 +1,27 @@
+amends "Adr.pkl"
+
+id = 18
+title = "A Helm chart first, with a barebones compose alternative"
+status = "accepted"
+date = "2026-11-21"
+context {
+  "There are no Kubernetes manifests, and Kubernetes is now first-class."
+  "The compose setup mixes the product with a development observability stack."
+}
+decision {
+  "A Helm chart in `deploy/helm/falcon`, published to GHCR as an OCI chart, covers single-node (SQLite, PVC, Recreate) and HA (PostgreSQL, S3, N replicas)."
+  "The chart ships a ServiceMonitor, NetworkPolicy, PDB and the startup, readiness and liveness probes."
+  "Compose is falcon plus Caddy, with optional postgres and minio profiles; the dev observability stack moves to `deploy/dev/`."
+}
+consequences {
+  "A kind end-to-end test of the chart runs in CI on master."
+  "Compose users get no bundled monitoring stack."
+}
+alternatives {
+  new {
+    option = "Raw Kubernetes manifests or Kustomize"
+    rejectedBecause = "The single-node and HA variants need templating that Helm already provides."
+  }
+}
+issues { 47 }
+tags { "deploy" }

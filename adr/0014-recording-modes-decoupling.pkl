@@ -1,0 +1,26 @@
+amends "Adr.pkl"
+
+id = 14
+title = "Recording never waits on analysis; gating applies at retention"
+status = "accepted"
+date = "2026-11-21"
+context {
+  "The motion gate waits up to 250 ms for analysis, and that coupling loses the onset of motion."
+  "Retention deletes 200 segments an hour while eight cameras write about 14,400."
+}
+decision {
+  "Recording modes are continuous, motion and events, with retention tiers: continuous footage N days, event-overlapping footage M days, and a per-camera quota."
+  "The recorder never waits on analysis: it keeps a pre-roll ring, and gating decisions apply later, at chunk-retention time."
+}
+consequences {
+  "Analysis latency can no longer stall or drop recording."
+  "Footage is written before it is known to matter, so disk use is bounded by retention rather than by the gate."
+}
+alternatives {
+  new {
+    option = "Gate writes on analysis results"
+    rejectedBecause = "It couples the record path to inference latency and loses motion onset."
+  }
+}
+issues { 31; 43 }
+tags { "recording" }

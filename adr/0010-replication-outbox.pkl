@@ -1,0 +1,32 @@
+amends "Adr.pkl"
+
+id = 10
+title = "Off-site backup through a durable replication outbox"
+status = "accepted"
+date = "2026-11-21"
+context {
+  "Footage must survive the NVR being burned or stolen."
+  "Replica writes today are unbounded fire-and-forget, so a failed copy is never retried."
+}
+decision {
+  "A durable per-target queue table replicates finished chunks and database backups to one or more secondary stores in near real time, with retry, backoff and backfill."
+  "Built-in scheduled database snapshots go to the same targets, and `falcon backup verify` checks them."
+  "The docs also bless relying on bucket-native replication instead."
+}
+consequences {
+  "Replication lag is measurable and exported as a metric."
+  "A target outage queues work rather than losing it, so the outbox table can grow during long outages."
+}
+alternatives {
+  new {
+    option = "Keep fire-and-forget replica writes"
+    rejectedBecause =
+      "A failed copy is silently lost, so the replica cannot be trusted for restore."
+  }
+  new {
+    option = "Leave backup entirely to the operating system"
+    rejectedBecause = "Host snapshots share the failure domain of a stolen or destroyed box."
+  }
+}
+issues { 30 }
+tags { "storage"; "backup" }
