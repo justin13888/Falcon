@@ -27,9 +27,9 @@ gap between what is designed and what runs.
 ## Getting set up
 
 ```bash
-mise install          # cargo tooling, node, pkl, hk, convco, taplo, biome
+mise install           # cargo tooling, node, pkl, hk, convco, taplo, biome
 mise run hooks:install # the hk git hooks, launched through mise
-mise run check        # format, lint, tests, docs — the pre-handoff gate
+mise run check         # format, lint, tests, docs — the pre-handoff gate
 ```
 
 `rust-toolchain.toml` pins the compiler; mise pins the rest. The web
@@ -56,8 +56,9 @@ types and scope form in [`.convco`](.convco). Merge commits are exempt.
 **Pull requests merge by squash only** (ADR 0024). The PR title becomes
 the single commit master keeps, and the changelog is generated from it, so
 the title must be a Conventional Commit — `feat(stream): …`, `fix!: …` —
-and CI checks it. Write it for someone reading `git log` in two years:
-what changed and why, not "Fix bug". Mark a breaking change with `!`.
+and CI checks it. The PR description becomes the commit body. Write both
+for someone reading `git log` in two years: what changed and why, not
+"Fix bug". Mark a breaking change with `!`.
 
 **Commits inside a PR are still atomic and semantic.** One concern per
 commit — a refactor and the behaviour change it enables are two commits,
