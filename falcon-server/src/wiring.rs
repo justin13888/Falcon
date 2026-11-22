@@ -13,7 +13,18 @@ use falcon_core::{
     FaceConfig, FalconConfig, GracefulShutdown, MetricsHandle, ObservabilityGuard, ServerConfig,
     StorageBackendConfig, WallClock, await_with_timeout, spawn_supervised, spawn_supervised_unit,
 };
-use falcon_cv::{
+use falcon_db::{
+    DbError, Pool, Repositories, SystemEventRepo, SystemEventRow, SystemEventSeverity,
+};
+use falcon_live::HlsRegistry;
+use falcon_media::{AlwaysRecord, MotionGate, VideoCodec};
+use falcon_record::{CameraRetention, RetentionConfig, RetentionSweeper};
+use falcon_storage::{
+    ChaCha20Encryption, DiskMonitor, EncryptedStorage, OpendalStorage, RedundantStorage, Storage,
+    StorageError, build_key_vault,
+};
+use falcon_vision::{AnalysisCapability, LumaDeltaConfig, LumaDeltaGate};
+use falcon_vision::{
     AnalyzerAudioFrame, ArcFaceConfig, AudioAnalyzer, AudioAnalyzerConfig, AudioClass,
     AudioClassifier, AudioStreamSpec, CosineFaceMatcher, CvError, DecodeBackendSelection,
     DetectionScheduler, FaceDetector, FaceEmbedder, FaceMatcher, G711Law, ModelStore,
@@ -21,18 +32,6 @@ use falcon_cv::{
     OrtYoloDetector, RetinaFaceConfig, RuntimeNvdecProbe, SchedulerConfig, SchedulerKeyframe,
     StubAudioClassifier, StubFaceDetector, StubFaceEmbedder, StubObjectDetector, YamnetConfig,
     YoloConfig, ensure_ort_runtime, select_decode_backend,
-};
-use falcon_db::{
-    DbError, Pool, Repositories, SystemEventRepo, SystemEventRow, SystemEventSeverity,
-};
-use falcon_storage::{
-    ChaCha20Encryption, DiskMonitor, EncryptedStorage, OpendalStorage, RedundantStorage, Storage,
-    StorageError, build_key_vault,
-};
-use falcon_stream::{
-    AlwaysRecord, AnalysisCapability, CameraIngest, CameraRetention, HlsRegistry, LumaDeltaConfig,
-    LumaDeltaGate, MotionGate, RetentionConfig, RetentionSweeper, RetinaCameraIngest,
-    SyntheticCameraIngest, VideoCodec,
 };
 use futures::StreamExt as _;
 use tower_http::trace::TraceLayer;
@@ -52,11 +51,8 @@ pub(crate) enum WiringError {
     Database(#[from] DbError),
     #[error("{0}")]
     PublicOrigin(String),
-    #[error(
-        "unsupported camera URL scheme `{0}` reached wiring; config validation accepts only \
-         rtsp:// and synthetic:// (configuration.md `[cameras.<label>]`)"
-    )]
-    UnsupportedCameraScheme(String),
+    #[error(transparent)]
+    UnsupportedCameraScheme(#[from] falcon_ingest::UnsupportedCameraScheme),
     #[error("camera {0} already has a running chain")]
     CameraAlreadyRunning(falcon_core::CameraId),
     #[error("camera row carries an unparsable URL `{url}`: {reason}")]
@@ -165,7 +161,7 @@ pub(crate) struct SelectedMotion {
     pub(crate) luma: Option<Arc<LumaDeltaGate>>,
     /// Present when `cameras.*.onvif_events` is on, for the pull-point
     /// driver to deliver into.
-    pub(crate) onvif: Option<Arc<falcon_stream::OnvifMotionGate>>,
+    pub(crate) onvif: Option<Arc<falcon_vision::OnvifMotionGate>>,
 }
 
 pub(crate) fn select_motion_gate(
@@ -175,7 +171,7 @@ pub(crate) fn select_motion_gate(
     let cooldown = std::time::Duration::from_secs_f64(cfg.motion_cooldown_seconds);
     let onvif = cfg
         .onvif_events
-        .then(|| Arc::new(falcon_stream::OnvifMotionGate::new(cfg.id, cooldown)));
+        .then(|| Arc::new(falcon_vision::OnvifMotionGate::new(cfg.id, cooldown)));
 
     let luma = cfg.motion_gating.then(|| {
         Arc::new(
@@ -198,7 +194,7 @@ pub(crate) fn select_motion_gate(
     // only knowable after connect, so the handover is a runtime property of
     // the composite rather than a choice made here.
     let gate: Arc<dyn MotionGate> = match (&luma, &onvif) {
-        (Some(luma), Some(onvif)) => Arc::new(falcon_stream::OnvifBackedGate::new(
+        (Some(luma), Some(onvif)) => Arc::new(falcon_vision::OnvifBackedGate::new(
             luma.clone(),
             onvif.clone(),
         )),
@@ -223,7 +219,7 @@ pub(crate) struct LumaForceOpen {
     cooldown: std::time::Duration,
 }
 
-impl falcon_stream::OnvifMotionSink for LumaForceOpen {
+impl falcon_vision::OnvifMotionSink for LumaForceOpen {
     fn motion(&self, active: bool) {
         if active {
             self.gate.force_open(self.cooldown);
@@ -246,16 +242,16 @@ impl falcon_stream::OnvifMotionSink for LumaForceOpen {
 pub(crate) fn build_onvif_motion_source(
     cfg: &CameraConfig,
     selected: &SelectedMotion,
-) -> Option<falcon_stream::OnvifMotionSource> {
+) -> Option<falcon_vision::OnvifMotionSource> {
     let onvif_gate = selected.onvif.clone()?;
     let url = cfg.onvif_url.clone()?;
-    let mut client = falcon_stream::OnvifClient::new(url);
+    let mut client = falcon_ingest::OnvifClient::new(url);
     if let (Some(username), Some(password_env)) = (&cfg.username, &cfg.password_env) {
         client = client.with_credentials(username.clone(), password_env.clone());
     }
 
-    let sink: Arc<dyn falcon_stream::OnvifMotionSink> = match &selected.luma {
-        Some(luma) => Arc::new(falcon_stream::OnvifMotionFanout::new(vec![
+    let sink: Arc<dyn falcon_vision::OnvifMotionSink> = match &selected.luma {
+        Some(luma) => Arc::new(falcon_vision::OnvifMotionFanout::new(vec![
             Arc::new(LumaForceOpen {
                 gate: luma.clone(),
                 cooldown: std::time::Duration::from_secs_f64(cfg.motion_cooldown_seconds),
@@ -264,7 +260,7 @@ pub(crate) fn build_onvif_motion_source(
         ])),
         None => onvif_gate,
     };
-    Some(falcon_stream::OnvifMotionSource::new(cfg.id, client, sink))
+    Some(falcon_vision::OnvifMotionSource::new(cfg.id, client, sink))
 }
 
 /// Map the selected decode backend's codec capability
@@ -274,14 +270,14 @@ pub(crate) fn build_onvif_motion_source(
 /// ways: a new stream codec is a compile error here, never a codec the gate
 /// silently believes analyzable.
 pub(crate) fn analysis_capability_from_decoder(
-    decoder: &Arc<dyn falcon_cv::KeyframeDecoder>,
+    decoder: &Arc<dyn falcon_vision::KeyframeDecoder>,
 ) -> AnalysisCapability {
     let codecs = [VideoCodec::H264, VideoCodec::H265]
         .into_iter()
         .filter(|codec| {
             decoder.supports(match codec {
-                VideoCodec::H264 => falcon_cv::KeyframeCodec::H264,
-                VideoCodec::H265 => falcon_cv::KeyframeCodec::H265,
+                VideoCodec::H264 => falcon_vision::KeyframeCodec::H264,
+                VideoCodec::H265 => falcon_vision::KeyframeCodec::H265,
             })
         })
         .collect();
@@ -298,10 +294,10 @@ pub(crate) fn analysis_capability_from_decoder(
 /// [stream/recording] "Per-camera polygon zones"). Geometry and range
 /// validation (and the empty-mask rasterization rule) already ran at config
 /// load. Pure, like [`select_motion_gate`], for unit testing.
-fn resolve_motion_zones(cfg: &CameraConfig) -> Vec<falcon_stream::MotionZone> {
+fn resolve_motion_zones(cfg: &CameraConfig) -> Vec<falcon_vision::MotionZone> {
     cfg.zones
         .iter()
-        .map(|z| falcon_stream::MotionZone {
+        .map(|z| falcon_vision::MotionZone {
             name: z.name.clone(),
             sensitivity: z.sensitivity.unwrap_or(cfg.motion_sensitivity),
             polygon: z.polygon.clone(),
@@ -310,8 +306,7 @@ fn resolve_motion_zones(cfg: &CameraConfig) -> Vec<falcon_stream::MotionZone> {
 }
 
 /// Live map from camera to its `LumaDeltaGate`, bridging the CV scheduler's
-/// decoded-keyframe feed (falcon-cv's [`falcon_cv::DecodedKeyframeSink`],
-/// which deliberately knows nothing of `falcon-stream`) to the per-camera
+/// decoded-keyframe feed ([`falcon_vision::DecodedKeyframeSink`]) to the per-camera
 /// gates the recorders consult ([stream/recording] D8,
 /// [stream/keyframes] "Two consumers"). The camera registry inserts a gate
 /// when it starts a `motion_gating = true` chain and removes it on stop, so
@@ -332,7 +327,7 @@ impl MotionGateDirectory {
     }
 }
 
-impl falcon_cv::DecodedKeyframeSink for MotionGateDirectory {
+impl falcon_vision::DecodedKeyframeSink for MotionGateDirectory {
     fn keyframe_decoded(
         &self,
         camera_id: falcon_core::CameraId,
@@ -352,7 +347,7 @@ impl falcon_cv::DecodedKeyframeSink for MotionGateDirectory {
 /// A camera with no registered gate — `motion_gating = false`, i.e.
 /// `AlwaysRecord` — is already recording unconditionally, so the no-op is
 /// correct, not a loss.
-impl falcon_cv::RecordingTrigger for MotionGateDirectory {
+impl falcon_vision::RecordingTrigger for MotionGateDirectory {
     fn force_open(&self, camera_id: falcon_core::CameraId, cooldown: std::time::Duration) {
         let gate = self.gates.read().get(&camera_id).cloned();
         if let Some(gate) = gate {
@@ -392,101 +387,6 @@ impl std::fmt::Debug for CameraCleanupHooks {
             .field("hooks", &self.hooks.lock().len())
             .finish()
     }
-}
-
-/// Which ingest implementation a camera's URL selects
-/// ([server/wiring](../../docs/server/wiring.md) matrix). Pure so the scheme
-/// dispatch is unit-testable without opening any connection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum IngestKind {
-    /// Production RTSP ingest (`rtsp://`).
-    Retina,
-    /// Synthetic test-pattern ingest, selected only by an explicit
-    /// `synthetic://` URL (dev/test/bench configs).
-    Synthetic,
-}
-
-fn select_ingest_kind(url: &Url) -> Result<IngestKind, WiringError> {
-    match url.scheme() {
-        "rtsp" => Ok(IngestKind::Retina),
-        "synthetic" => Ok(IngestKind::Synthetic),
-        other => Err(WiringError::UnsupportedCameraScheme(other.to_owned())),
-    }
-}
-
-/// Cadence of a `synthetic://` camera. Without parameters: keyframe every 30
-/// frames at a frame interval of `segment_duration / 30`, i.e. exactly one
-/// keyframe (and one segment cut) per target segment duration. `?fps=`
-/// overrides the frame interval to `1/fps`; `?keyframe_every=` overrides the
-/// keyframe cadence. Both were range-checked at config load
-/// (configuration.md `[cameras.<label>]`), so unparsable values here keep the
-/// defaults defensively.
-fn synthetic_cadence(cam_cfg: &CameraConfig) -> (u32, std::time::Duration) {
-    let mut keyframe_every = 30u32;
-    let mut frame_interval =
-        std::time::Duration::from_secs_f64(f64::from(cam_cfg.segment_duration_seconds) / 30.0);
-    for (key, value) in cam_cfg.url.query_pairs() {
-        match (key.as_ref(), value.parse::<u32>()) {
-            ("fps", Ok(fps)) if fps > 0 => {
-                frame_interval = std::time::Duration::from_secs_f64(1.0 / f64::from(fps));
-            }
-            ("keyframe_every", Ok(n)) if n > 0 => keyframe_every = n,
-            _ => {}
-        }
-    }
-    (keyframe_every, frame_interval)
-}
-
-/// The concrete ingest [`construct_camera_ingest`] built — kept typed (not
-/// yet erased to `dyn CameraIngest`) so tests can assert the wiring reached
-/// the constructed value (e.g. the audio flag on the Retina ingest) rather
-/// than merely observing that dispatch compiled.
-pub(crate) enum BuiltCameraIngest {
-    Retina(RetinaCameraIngest),
-    Synthetic(SyntheticCameraIngest),
-}
-
-/// Build the camera's ingest per the selection matrix. `rtsp://` cameras get
-/// the production `RetinaCameraIngest`; `synthetic://` cameras get the
-/// `SyntheticCameraIngest` with [`synthetic_cadence`]; anything else is a
-/// defensive error (unreachable past config validation). `audio_enabled`
-/// wires `audio.enabled` to `RetinaCameraIngest::with_audio`
-/// ([stream/ingest] "Audio demux"): with the subsystem off (the default) no
-/// audio stream is ever SETUP — ingest audio stays off end to end.
-pub(crate) fn construct_camera_ingest(
-    cam_cfg: &CameraConfig,
-    ingest_cfg: &falcon_core::IngestConfig,
-    audio_enabled: bool,
-) -> Result<BuiltCameraIngest, WiringError> {
-    Ok(match select_ingest_kind(&cam_cfg.url)? {
-        IngestKind::Retina => BuiltCameraIngest::Retina(
-            RetinaCameraIngest::new(cam_cfg.id, cam_cfg)
-                .with_ingest_config(ingest_cfg.clone())
-                .with_audio(audio_enabled),
-        ),
-        IngestKind::Synthetic => {
-            let (keyframe_every, frame_interval) = synthetic_cadence(cam_cfg);
-            BuiltCameraIngest::Synthetic(
-                SyntheticCameraIngest::new(cam_cfg.id)
-                    .with_keyframe_every(keyframe_every)
-                    .with_frame_interval(frame_interval),
-            )
-        }
-    })
-}
-
-/// [`construct_camera_ingest`], type-erased for the supervised chain.
-pub(crate) fn build_camera_ingest(
-    cam_cfg: &CameraConfig,
-    ingest_cfg: &falcon_core::IngestConfig,
-    audio_enabled: bool,
-) -> Result<Arc<dyn CameraIngest>, WiringError> {
-    Ok(
-        match construct_camera_ingest(cam_cfg, ingest_cfg, audio_enabled)? {
-            BuiltCameraIngest::Retina(ingest) => Arc::new(ingest),
-            BuiltCameraIngest::Synthetic(ingest) => Arc::new(ingest),
-        },
-    )
 }
 
 /// Resolve the object detector per the [server/wiring] implementation-selection
@@ -687,8 +587,8 @@ async fn select_audio_classifier(audio: &AudioConfig) -> Result<Arc<dyn AudioCla
 /// analyzer task ([server/wiring] step 8; the S68 Verify line).
 struct AudioRig {
     classifier: Arc<dyn AudioClassifier>,
-    frames_tx: tokio::sync::mpsc::Sender<falcon_stream::AudioFrameNotice>,
-    frames_rx: tokio::sync::mpsc::Receiver<falcon_stream::AudioFrameNotice>,
+    frames_tx: tokio::sync::mpsc::Sender<falcon_ingest::AudioFrameNotice>,
+    frames_rx: tokio::sync::mpsc::Receiver<falcon_ingest::AudioFrameNotice>,
 }
 
 impl std::fmt::Debug for AudioRig {
@@ -713,25 +613,25 @@ async fn build_audio_rig(audio: &AudioConfig) -> Result<Option<AudioRig>, CvErro
 }
 
 /// Map one teed audio frame onto the analyzer's crate-local shape
-/// (cv/audio.md `AudioStreamSpec` — mirrored so `falcon-cv` never depends
-/// on `falcon-stream`). Frames from a session whose audio parameters the
+/// (cv/audio.md `AudioStreamSpec`, the analyzer's own decode contract).
+/// Frames from a session whose audio parameters the
 /// analyzer cannot decode from (no audio params at all, Opus, or PCM with
 /// no companding law) are skipped; ingest only SETUPs supported codecs, so
 /// these are defensive.
-fn analyzer_audio_frame(n: falcon_stream::AudioFrameNotice) -> Option<AnalyzerAudioFrame> {
+fn analyzer_audio_frame(n: falcon_ingest::AudioFrameNotice) -> Option<AnalyzerAudioFrame> {
     let params = n.params.audio.as_ref()?;
     let spec = match params.codec {
-        falcon_stream::AudioCodec::Aac => AudioStreamSpec::Aac {
+        falcon_media::AudioCodec::Aac => AudioStreamSpec::Aac {
             audio_specific_config: params.audio_specific_config.clone(),
         },
-        falcon_stream::AudioCodec::Pcm => AudioStreamSpec::G711 {
+        falcon_media::AudioCodec::Pcm => AudioStreamSpec::G711 {
             law: match params.law? {
-                falcon_stream::PcmLaw::Ulaw => G711Law::Ulaw,
-                falcon_stream::PcmLaw::Alaw => G711Law::Alaw,
+                falcon_media::PcmLaw::Ulaw => G711Law::Ulaw,
+                falcon_media::PcmLaw::Alaw => G711Law::Alaw,
             },
         },
         // Opus is never SETUP today ([stream/ingest] "Audio demux").
-        falcon_stream::AudioCodec::Opus => return None,
+        falcon_media::AudioCodec::Opus => return None,
     };
     Some(AnalyzerAudioFrame {
         camera_id: n.camera_id,
@@ -1103,7 +1003,7 @@ pub(crate) async fn run_server(
         (Some(monitor), true) => {
             sweeper = sweeper.with_eviction(
                 monitor.clone() as Arc<dyn falcon_storage::DiskPressure>,
-                falcon_stream::EvictionConfig {
+                falcon_record::EvictionConfig {
                     watermark_bytes: config.storage.disk_min_free_bytes,
                     hysteresis_bytes: config.storage.disk_evict_hysteresis_bytes,
                 },
@@ -1127,8 +1027,8 @@ pub(crate) async fn run_server(
     // under `cameras/` that no DB row references (crash-mid-put garbage).
     // One pass shortly after boot, then every `storage.orphan_sweep_interval`.
     let orphan_handle = if config.storage.orphan_sweep_enabled {
-        let orphan_sweeper = falcon_stream::OrphanSweeper::new(
-            falcon_stream::OrphanConfig {
+        let orphan_sweeper = falcon_record::OrphanSweeper::new(
+            falcon_record::OrphanConfig {
                 grace: config.storage.orphan_grace,
                 sweep_interval: config.storage.orphan_sweep_interval,
                 max_delete_per_sweep: config.storage.orphan_max_delete_per_sweep,
@@ -1166,7 +1066,7 @@ pub(crate) async fn run_server(
         // during a DB outage are retried best-effort within bounds; drops
         // are loud and degrade `cv:persistence` ([cv/pipeline] deferred
         // writes, [core/event-bus] component table).
-        let deferred_queue = Arc::new(falcon_cv::DeferredWriteQueue::new(
+        let deferred_queue = Arc::new(falcon_vision::DeferredWriteQueue::new(
             config.detection.write_retry_capacity as usize,
             config.detection.write_retry_max_age,
             clock.clone(),
@@ -1254,7 +1154,7 @@ pub(crate) async fn run_server(
             frames_tx,
             frames_rx,
         } = rig;
-        let audio_deferred = Arc::new(falcon_cv::DeferredWriteQueue::new(
+        let audio_deferred = Arc::new(falcon_vision::DeferredWriteQueue::new(
             config.detection.write_retry_capacity as usize,
             config.detection.write_retry_max_age,
             clock.clone(),
@@ -1487,7 +1387,7 @@ pub(crate) async fn run_server(
             Some(spawn_supervised_unit(
                 "mqtt-publisher",
                 shutdown.clone(),
-                crate::mqtt::run_publisher(
+                falcon_alerts::run_publisher(
                     mqtt_cfg,
                     password,
                     config.audio.enabled,
@@ -1892,7 +1792,7 @@ mod tests {
 
         let probe_reason = "nvdec probe failed at stage `kernel-driver`: no NVIDIA kernel driver";
         let selection = DecodeBackendSelection {
-            decoder: Arc::new(falcon_cv::OpenH264Decoder::new()),
+            decoder: Arc::new(falcon_vision::OpenH264Decoder::new()),
             backend: "openh264",
             fallback_reason: Some(probe_reason.to_owned()),
         };
@@ -1924,7 +1824,7 @@ mod tests {
         let mut sub = bus.subscribe();
 
         let selection = DecodeBackendSelection {
-            decoder: Arc::new(falcon_cv::OpenH264Decoder::new()),
+            decoder: Arc::new(falcon_vision::OpenH264Decoder::new()),
             backend: "openh264",
             fallback_reason: None,
         };
@@ -1959,8 +1859,8 @@ mod tests {
     /// ([stream/recording] D11).
     #[test]
     fn analysis_capability_mirrors_decoder_supports() {
-        let decoder: Arc<dyn falcon_cv::KeyframeDecoder> =
-            Arc::new(falcon_cv::OpenH264Decoder::new());
+        let decoder: Arc<dyn falcon_vision::KeyframeDecoder> =
+            Arc::new(falcon_vision::OpenH264Decoder::new());
         let cap = analysis_capability_from_decoder(&decoder);
         assert_eq!(cap.backend, "openh264");
         assert!(cap.supports(VideoCodec::H264));
@@ -2092,7 +1992,7 @@ mod tests {
     /// right camera's gate and ignores cameras with no registered gate.
     #[test]
     fn motion_gate_directory_routes_by_camera() {
-        use falcon_cv::DecodedKeyframeSink as _;
+        use falcon_vision::DecodedKeyframeSink as _;
 
         let dir = MotionGateDirectory::default();
         let gated = falcon_core::CameraId::new();
@@ -2136,7 +2036,7 @@ mod tests {
             .expect("missing model must not abort")
             .expect("enabled audio builds a rig");
         assert_eq!(rig.classifier.name(), "stub");
-        assert_eq!(rig.classifier.classes(), &falcon_cv::AudioClass::ALL);
+        assert_eq!(rig.classifier.classes(), &falcon_vision::AudioClass::ALL);
     }
 
     /// cv/models.md D2: an integrity failure aborts startup — a wrong-hash
@@ -2162,8 +2062,8 @@ mod tests {
     /// a camera with no registered gate (AlwaysRecord) is a no-op.
     #[tokio::test]
     async fn recording_trigger_forces_only_the_target_gate() {
-        use falcon_cv::RecordingTrigger as _;
-        use falcon_stream::{FrameKind, MediaFrame, MotionDecision, MotionGate as _, VideoCodec};
+        use falcon_media::{FrameKind, MediaFrame, MotionDecision, MotionGate as _, VideoCodec};
+        use falcon_vision::RecordingTrigger as _;
 
         let dir = MotionGateDirectory::default();
         let (gated, other) = (falcon_core::CameraId::new(), falcon_core::CameraId::new());
@@ -2199,48 +2099,13 @@ mod tests {
         );
     }
 
-    /// [stream/ingest] "Audio demux": `audio.enabled` reaches
-    /// `RetinaCameraIngest::with_audio` through the wiring's own dispatch
-    /// (`construct_camera_ingest`) — asserted on the constructed concrete
-    /// ingest for both flag values — and stays off by default.
-    #[test]
-    fn camera_ingest_wires_the_audio_flag() {
-        let mut cfg = testkit::synthetic_camera_config(falcon_core::CameraId::new());
-        cfg.url = Url::parse("rtsp://cam.example/stream").unwrap();
-        let ingest_cfg = falcon_core::IngestConfig::default();
-        // The direct constructor defaults off; the wiring's flag is what
-        // flips it.
-        let direct = RetinaCameraIngest::new(cfg.id, &cfg).with_ingest_config(ingest_cfg.clone());
-        assert!(!direct.audio_enabled());
-        for enabled in [false, true] {
-            let built = construct_camera_ingest(&cfg, &ingest_cfg, enabled).unwrap();
-            match built {
-                BuiltCameraIngest::Retina(ingest) => {
-                    assert_eq!(
-                        ingest.audio_enabled(),
-                        enabled,
-                        "the wiring must pass audio.enabled through"
-                    );
-                }
-                BuiltCameraIngest::Synthetic(_) => panic!("rtsp:// must build the Retina ingest"),
-            }
-        }
-        // The synthetic ingest carries no audio path; the dispatch still
-        // selects it for synthetic:// regardless of the flag.
-        let synthetic_cfg = testkit::synthetic_camera_config(falcon_core::CameraId::new());
-        assert!(matches!(
-            construct_camera_ingest(&synthetic_cfg, &ingest_cfg, true).unwrap(),
-            BuiltCameraIngest::Synthetic(_)
-        ));
-    }
-
     /// The tee-notice → analyzer-frame mapping carries codec parameters
     /// faithfully and skips what the analyzer cannot decode.
     #[test]
     fn analyzer_frame_mapping_covers_the_supported_codecs() {
-        use falcon_stream::{AudioCodec, AudioParameters, PcmLaw, StreamParameters};
+        use falcon_media::{AudioCodec, AudioParameters, PcmLaw, StreamParameters};
 
-        let notice = |audio: Option<AudioParameters>| falcon_stream::AudioFrameNotice {
+        let notice = |audio: Option<AudioParameters>| falcon_ingest::AudioFrameNotice {
             camera_id: falcon_core::CameraId::new(),
             payload: bytes::Bytes::from_static(b"au"),
             pts: std::time::Duration::ZERO,
@@ -2290,56 +2155,6 @@ mod tests {
             law: None,
         };
         assert!(analyzer_audio_frame(notice(Some(opus))).is_none());
-    }
-
-    #[test]
-    fn rtsp_scheme_selects_retina_ingest() {
-        // `cameras.*.url` with an `rtsp://` scheme selects the production ingest
-        // ([server/wiring] matrix, Camera ingest row).
-        let url = Url::parse("rtsp://cam.example/stream").unwrap();
-        assert_eq!(select_ingest_kind(&url).unwrap(), IngestKind::Retina);
-    }
-
-    #[test]
-    fn synthetic_scheme_selects_synthetic_ingest() {
-        // Only the explicit `synthetic://` scheme selects the test-pattern
-        // generator ([server/wiring] matrix, Camera ingest row).
-        let url = Url::parse("synthetic://cam/stream").unwrap();
-        assert_eq!(select_ingest_kind(&url).unwrap(), IngestKind::Synthetic);
-    }
-
-    #[test]
-    fn unknown_schemes_are_wiring_errors() {
-        // No silent fallback: a scheme config validation would reject must be
-        // a defensive error here too, never a synthetic ingest.
-        for u in ["http://cam.example/mjpeg", "https://cam.example/mjpeg"] {
-            let url = Url::parse(u).unwrap();
-            assert!(
-                matches!(
-                    select_ingest_kind(&url),
-                    Err(WiringError::UnsupportedCameraScheme(_))
-                ),
-                "{u}"
-            );
-        }
-    }
-
-    #[test]
-    fn synthetic_cadence_defaults_are_one_keyframe_per_segment() {
-        let cam = testkit::synthetic_camera_config(falcon_core::CameraId::new());
-        let (keyframe_every, interval) = synthetic_cadence(&cam);
-        assert_eq!(keyframe_every, 30);
-        // 2 s segments / 30 frames ≈ 66.7 ms per frame.
-        assert_eq!(interval, std::time::Duration::from_secs_f64(2.0 / 30.0));
-    }
-
-    #[test]
-    fn synthetic_cadence_reads_url_parameters() {
-        let mut cam = testkit::synthetic_camera_config(falcon_core::CameraId::new());
-        cam.url = Url::parse("synthetic://cam/stream?fps=10&keyframe_every=5").unwrap();
-        let (keyframe_every, interval) = synthetic_cadence(&cam);
-        assert_eq!(keyframe_every, 5);
-        assert_eq!(interval, std::time::Duration::from_secs_f64(0.1));
     }
 
     #[test]

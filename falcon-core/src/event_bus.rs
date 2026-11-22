@@ -116,7 +116,7 @@ pub struct AudioEvent {
 /// "Class taxonomy"): four classes, stable as an API contract — they appear
 /// in `audio_events.label`, in GraphQL filters, and on the bus. The enum is
 /// canonical here (the bus payload carries it and `falcon-core` sits below
-/// every consumer); `falcon-cv` re-exports it as part of its audio surface,
+/// every consumer); `falcon-vision` re-exports it as part of its audio surface,
 /// mirroring how `CameraState` is the one camera-lifecycle enum.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]

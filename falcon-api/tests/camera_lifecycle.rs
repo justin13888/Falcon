@@ -13,7 +13,7 @@ use async_trait::async_trait;
 use falcon_api::{CameraLifecycle, CameraLifecycleError, FalconSchema, GraphQLContext};
 use falcon_core::CameraId;
 use falcon_db::{Camera, Repositories};
-use falcon_stream::HlsRegistry;
+use falcon_live::HlsRegistry;
 use serde_json::json;
 use testkit::TestInfra;
 use url::Url;
@@ -79,7 +79,7 @@ async fn setup(lifecycle: Arc<RecordingLifecycle>) -> (FalconSchema, Repositorie
         event_bus: infra.bus.clone(),
         hls_registry: HlsRegistry::new(),
         public_origin: Url::parse("http://localhost:3000").unwrap(),
-        matcher: Arc::new(falcon_cv::CosineFaceMatcher::new(
+        matcher: Arc::new(falcon_vision::CosineFaceMatcher::new(
             Arc::new(infra.repos.clone()),
             0.9,
         )),

@@ -13,7 +13,7 @@ use async_graphql::Request;
 use falcon_api::{FalconSchema, GraphQLContext, build_schema};
 use falcon_core::{CameraId, EventId};
 use falcon_db::{AudioEventRow, Repositories};
-use falcon_stream::HlsRegistry;
+use falcon_live::HlsRegistry;
 use jiff::Timestamp;
 use testkit::TestInfra;
 use tokio_util::sync::CancellationToken;
@@ -26,7 +26,7 @@ async fn setup() -> (FalconSchema, Repositories, Arc<dyn falcon_core::EventBus>)
         event_bus: infra.bus.clone(),
         hls_registry: HlsRegistry::new(),
         public_origin: Url::parse("http://localhost:3000").unwrap(),
-        matcher: Arc::new(falcon_cv::CosineFaceMatcher::new(
+        matcher: Arc::new(falcon_vision::CosineFaceMatcher::new(
             Arc::new(infra.repos.clone()),
             0.9,
         )),
@@ -153,11 +153,11 @@ async fn acknowledge_audio_event_marks_the_row() {
 #[tokio::test]
 async fn audio_subscription_id_matches_row_and_acknowledges() {
     use falcon_core::WallClock;
-    use falcon_cv::{
+    use falcon_db::AudioFilter;
+    use falcon_vision::{
         AnalyzerAudioFrame, AudioAnalyzer, AudioAnalyzerConfig, AudioClass, AudioClassifier,
         AudioStreamSpec, G711Law, SoundEvent, StubAudioClassifier,
     };
-    use falcon_db::AudioFilter;
     use futures::StreamExt as _;
 
     let (schema, repos, bus) = setup().await;

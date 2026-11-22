@@ -9,9 +9,9 @@ use std::sync::Arc;
 use async_graphql::ErrorExtensions;
 use async_trait::async_trait;
 use falcon_core::{CameraId, EventBus};
-use falcon_cv::FaceMatcher;
 use falcon_db::{Camera, Repositories};
-use falcon_stream::HlsRegistry;
+use falcon_live::HlsRegistry;
+use falcon_vision::FaceMatcher;
 use url::Url;
 
 use crate::auth::User;
@@ -96,7 +96,7 @@ pub struct GraphQLContext {
     /// [`crate::NoPtzBackend`].
     pub ptz: Arc<dyn PtzBackend>,
     /// WS-Discovery backend behind the `discoverCameras` query; the server
-    /// implements it over `falcon_stream::discovery`, tests use
+    /// implements it over `falcon_ingest::discovery`, tests use
     /// [`crate::NoDiscovery`].
     pub discovery: Arc<dyn DiscoveryBackend>,
     /// The config file's per-camera zone lists (`cameras.<label>.zones`),

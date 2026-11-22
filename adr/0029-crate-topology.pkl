@@ -11,11 +11,16 @@ context {
 decision {
   "Split the workspace into core, media, ingest, storage, db, record, vision, alerts, live, api, client, server and cli crates."
   "Subsystems talk through `falcon-core` port traits and domain events; `falcon-vision` writes through a `DetectionSink` port, never `falcon-db` directly."
+  "A port whose signature needs media types (`MotionGate`, `LivePartSink`) lives in `falcon-media`, the lowest crate that can name them; the gates implement it in `falcon-vision`."
+  "`falcon-media` is pure: no network, storage or database dependency. Each subsystem that adds IO wraps its `StreamError` in its own error."
+  "The allowed workspace dependency edges are an allowlist asserted by a test over `cargo metadata`; a new edge changes that list and this record together."
   "`wiring.rs` splits into per-subsystem `wire_*` modules, and the unused `mocks` features are removed."
+  "`falcon-cli` is a library of the operator subcommands, dispatched by the one `falcon` binary in `falcon-server` until the admin CLI ships."
 }
 consequences {
   "Each subsystem can be tested against fakes of its ports."
   "More crates, and a one-time move with no behaviour change."
+  "`falcon-client` is created with the generated OpenAPI client (#33), not as an empty crate."
 }
 alternatives {
   new {
@@ -23,6 +28,11 @@ alternatives {
     rejectedBecause =
       "The cross-crate coupling would survive as long as the boundaries stay where they are."
   }
+  new {
+    option = "Put every port, including the motion gate, in `falcon-core`"
+    rejectedBecause =
+      "Core sits below media, so it would have to own the frame types too, and media would no longer be the one home of the frame contract."
+  }
 }
-issues { 26 }
+issues { 26 33 }
 tags { "architecture" }

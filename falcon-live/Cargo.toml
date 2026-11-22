@@ -1,0 +1,36 @@
+[package]
+name = "falcon-live"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "HLS and LL-HLS assembly for live edges and recorded playback"
+
+[dependencies]
+falcon-core = { workspace = true }
+falcon-media = { workspace = true }
+falcon-storage = { workspace = true }
+falcon-db = { workspace = true }
+tokio = { workspace = true }
+bytes = { workspace = true }
+serde = { workspace = true }
+jiff = { workspace = true }
+uuid = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+metrics = { workspace = true }
+parking_lot = { workspace = true }
+dashmap = { workspace = true }
+arc-swap = { workspace = true }
+axum = { workspace = true }
+http = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
+# `tower::ServiceExt::oneshot` drives the HLS router in hls.rs unit tests.
+tower = { workspace = true, features = ["util"] }
+
+[lints]
+workspace = true

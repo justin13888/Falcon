@@ -29,7 +29,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use falcon_api::{PtzBackend, PtzCommandError};
 use falcon_core::{CameraId, FalconConfig};
-use falcon_stream::{OnvifClient, OnvifError, PtzPreset, PtzVector};
+use falcon_ingest::{OnvifClient, OnvifError, PtzPreset, PtzVector};
 use tokio::sync::OnceCell;
 use tracing::info;
 use url::Url;
@@ -275,7 +275,7 @@ impl PtzBackend for OnvifPtzBackend {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod tests {
     use assert_matches::assert_matches;
-    use falcon_stream::PanTilt;
+    use falcon_ingest::PanTilt;
     use wiremock::matchers::{body_string_contains, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 

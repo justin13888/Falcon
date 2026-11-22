@@ -3,7 +3,7 @@ title: "System architecture"
 status: draft
 ---
 
-**Owns:** `falcon-core/src/lib.rs`, `falcon-storage/src/lib.rs`, `falcon-db/src/lib.rs`, `falcon-stream/src/lib.rs`, `falcon-cv/src/lib.rs`, `falcon-api/src/lib.rs` — the crate boundaries, layering rule, and each crate's public re-export surface.
+**Owns:** every crate's `src/lib.rs` and `Cargo.toml` workspace edges, and `falcon-server/tests/topology.rs` — the crate boundaries, the dependency allowlist, the port rule, and each crate's public re-export surface.
 **Related:** every other document; start here.
 
 ## Purpose
@@ -20,32 +20,75 @@ the per-component documents.
 
 ### Workspace layout and layering rule
 
-Eight crates, one binary:
+Subsystem crates, one binary ([ADR 0029](https://github.com/justin13888/Falcon/blob/master/adr/0029-crate-topology.pkl)):
 
-| Crate | Role | May depend on (workspace) |
-|---|---|---|
-| `falcon-core` | IDs, clock, config, errors, event bus, observability, shutdown | — (nothing) |
-| `falcon-storage` | `Storage` trait, fs/S3/memory backends, redundancy, encryption | core |
-| `falcon-db` | SQLite pool, migrations, per-aggregate repositories | core |
-| `falcon-stream` | Camera ingest, recorder, muxing, HLS, retention, supervision, ONVIF client | core, storage, db |
-| `falcon-cv` | Detection scheduler, keyframe decode backends, YOLO/ArcFace ONNX, face matching, audio classification | core, db |
-| `falcon-api` | GraphQL schema, OIDC auth, axum routes | core, storage, db, stream, cv |
-| `falcon-server` | Composition root: CLI, wiring, signals | all of the above |
-| `testkit` | Shared test fixtures | all of the above (dev only) |
+| Crate | Role |
+|---|---|
+| `falcon-core` | IDs, clock, config schema, errors, event bus, observability, shutdown, port traits (`DetectionSink`, `FaceGallery`) and the analysis records they carry |
+| `falcon-media` | Frame contract, H.264/H.265 parsing, fMP4 muxer, the recorder's media-typed ports (`MotionGate`, `LivePartSink`); no IO |
+| `falcon-ingest` | RTSP and synthetic ingest, keyframe and audio tees, stream probe, ONVIF client and WS-Discovery |
+| `falcon-storage` | `Storage` trait, fs/S3/memory backends, redundancy, encryption |
+| `falcon-db` | SQLite pool, migrations, repositories; the adapter for the vision ports |
+| `falcon-record` | Recorder, per-camera chain supervision, retention and orphan sweeps |
+| `falcon-vision` | Motion gates, keyframe decode, detection scheduler, faces, audio classification |
+| `falcon-alerts` | Event delivery to external consumers (MQTT today) |
+| `falcon-live` | HLS / LL-HLS assembly for live edges and playback |
+| `falcon-api` | HTTP surface, auth |
+| `falcon-cli` | Operator subcommands: discovery, camera-compatibility probe |
+| `falcon-server` | Composition root: the `falcon` binary, `wire_*` modules, signals |
+| `testkit` | Shared test fixtures (dev only) |
 
-The layering rule (stated in `falcon-core/src/lib.rs`): **every crate may
-depend on `falcon-core`; `falcon-core` depends on nothing in the
-workspace** and must stay free of DB drivers, HTTP, and ONNX. `falcon-cv`
-deliberately does not depend on `falcon-stream` (it mirrors the keyframe
-type instead — see [cv/pipeline.md](cv/pipeline.md)) and does not depend on
-`falcon-storage` (models load from the local filesystem).
+```mermaid
+flowchart LR
+  core[falcon-core]
+  media[falcon-media]
+  ingest[falcon-ingest]
+  storage[falcon-storage]
+  db[falcon-db]
+  record[falcon-record]
+  vision[falcon-vision]
+  alerts[falcon-alerts]
+  live[falcon-live]
+  api[falcon-api]
+  cli[falcon-cli]
+  server[falcon-server]
+  core --> media & storage & db & alerts
+  media --> ingest & record & live & vision
+  ingest --> record & vision & cli
+  storage --> record & live & api
+  db --> record & live & api
+  vision -. DetectionSink / FaceGallery ports .-> db
+  record & vision & alerts & live & cli --> server
+  media & ingest & live & vision --> api --> server
+```
+
+Rules:
+
+- **`falcon-core` depends on nothing in the workspace**, and every crate may
+  depend on it. It stays free of DB drivers, HTTP and ONNX.
+- **Subsystems talk through ports.** A subsystem that needs another's work
+  depends on a trait, never on that subsystem's crate: `falcon-vision`
+  writes detections, face matches and sound events through
+  `DetectionSink` and reads enrollments through `FaceGallery`, both in
+  `falcon-core`; `falcon-db` implements them on `Repositories`, which the
+  composition root hands over. The recorder consults a `MotionGate` and
+  publishes LL-HLS parts to a `LivePartSink`; both live in `falcon-media`
+  because their signatures name media types, and are implemented in
+  `falcon-vision` and `falcon-live`.
+- **`falcon-media` is pure.** It has no network, storage or database
+  dependency. `StreamError` is the stream's own vocabulary; `RecordError`
+  and `LiveError` wrap it with the storage and database failures their
+  crates add.
+- **The edges are an allowlist.** `falcon-server/tests/topology.rs` reads
+  `cargo metadata` and fails on any workspace dependency edge not listed
+  there, so a new edge is a reviewed change to that list.
 
 Each library crate's `lib.rs` is a flat re-export hub: modules are private
 implementation detail; the public surface is what `lib.rs` re-exports.
-Every library crate exposes a `mocks` cargo feature that enables
-`mockall`-generated `Mock*` types for its traits; downstream crates consume
-these in dev-dependencies. This is the workspace-wide testing convention
-(see [operations/testing.md](operations/testing.md)).
+Traits are `mockall`-mocked under `cfg(test)`; a crate exposes a `mocks`
+feature only where another crate's tests consume its mocks (`falcon-core`,
+`falcon-storage`, `falcon-db`, `falcon-vision`). See
+[operations/testing.md](operations/testing.md).
 
 ### Dataflow 1 — recording path
 
@@ -185,24 +228,11 @@ components are written to tolerate one plane leading the other (see
 
 ### Public crate surfaces
 
-The re-export lists in each `lib.rs` are the inter-crate contract. In
-brief: `falcon-core` exports IDs, `Clock`, `FalconConfig` + sub-configs,
-error types, `Event`/`EventPayload`/`EventBus`/`BroadcastEventBus`,
-observability init, and `GracefulShutdown`; `falcon-storage` exports
-`Storage`, `StorageKey`, `ContentType`, backends, `RedundantStorage`,
-`EncryptedStorage`, key vaults; `falcon-db` exports `Pool`, `DbError`,
-domain row types, repository traits and their `Sqlx*` impls, and the
-`Repositories` bundle; `falcon-stream` exports the ingest/muxer/motion
-traits and impls, `Recorder`, `CameraSupervisor`, `RetentionSweeper`,
-`KeyframeBroadcaster`, HLS types, the ONVIF client
-(`OnvifClient`, `OnvifError`, `onvif::discovery`), and the compatibility
-probe (`probe_stream`/`probe_onvif` + observation types,
-[stream/probe.md](stream/probe.md)); `falcon-cv` exports the five CV traits,
-their ORT and stub impls, and `DetectionScheduler`; `falcon-api` exports
-`build_schema`-adjacent types, `api_router`, `ApiState`, the verifiers.
-Additions to a public surface belong to the doc that owns the module being
-exported, but the *existence* of the export is governed here: nothing
-becomes `pub` in `lib.rs` without a doc owning it.
+The re-export lists in each `lib.rs` are the inter-crate contract; the
+table above names what each crate is for. Additions to a public surface
+belong to the doc that owns the module being exported, but the *existence*
+of the export is governed here: nothing becomes `pub` in `lib.rs` without a
+doc owning it.
 
 ## Decisions
 
@@ -239,7 +269,7 @@ becomes `pub` in `lib.rs` without a doc owning it.
   Profile S (WS-Discovery, GetStreamUri/profiles, PTZ, pull-point events)
   tracked as [#1](https://github.com/justin13888/Falcon/issues/1). The
   client half of that boundary is implemented in
-  `falcon-stream/src/onvif/` ([stream/onvif.md](stream/onvif.md)) —
+  `falcon-ingest/src/onvif/` ([stream/onvif.md](stream/onvif.md)) —
   discovery, media, device information, PTZ calls, and pull-point events,
   the last of which feeds device-side motion into recording
   ([stream/recording.md](stream/recording.md) "ONVIF-triggered

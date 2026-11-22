@@ -8,7 +8,8 @@ use std::time::Duration;
 use bytes::Bytes;
 use falcon_core::{CameraId, CameraState};
 use falcon_db::Camera;
-use falcon_stream::{FrameKind, MediaFrame, StreamParameters, SyntheticCameraIngest, VideoCodec};
+use falcon_ingest::SyntheticCameraIngest;
+use falcon_media::{FrameKind, MediaFrame, StreamParameters, VideoCodec};
 use jiff::Timestamp;
 
 /// H.264 Annex-B start code (`0x00000001`).

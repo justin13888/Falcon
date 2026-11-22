@@ -31,10 +31,10 @@ pub enum ApiError {
     Storage(#[from] falcon_storage::StorageError),
 
     #[error("cv: {0}")]
-    Cv(#[from] falcon_cv::CvError),
+    Cv(#[from] falcon_vision::CvError),
 
     #[error("stream: {0}")]
-    Stream(#[from] falcon_stream::StreamError),
+    Stream(#[from] falcon_media::StreamError),
 }
 
 impl ApiError {

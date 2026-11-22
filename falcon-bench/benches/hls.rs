@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use falcon_core::{CameraId, RecordingId, SegmentId, SegmentWrittenEvent};
-use falcon_stream::HlsAssembler;
+use falcon_live::HlsAssembler;
 
 fn hls_benches(c: &mut Criterion) {
     let rt = tokio::runtime::Builder::new_current_thread()

@@ -1,5 +1,5 @@
 //! The composition root's [`DiscoveryBackend`]: the `discoverCameras` query
-//! over `falcon_stream`'s WS-Discovery probe.
+//! over `falcon_ingest`'s WS-Discovery probe.
 //!
 //! Thin by design. The API contract deliberately returns only what devices
 //! broadcast about themselves (see `falcon-api`'s `discovery` module for
@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use falcon_api::{DiscoveredDeviceInfo, DiscoveryBackend, DiscoveryError};
-use falcon_stream::discovery;
+use falcon_ingest::discovery;
 
 /// Probes the local network over WS-Discovery multicast.
 #[derive(Debug, Default, Clone, Copy)]

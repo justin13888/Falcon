@@ -2,7 +2,7 @@
 //!
 //! The schema's PTZ mutations translate their normalized inputs into calls
 //! on this trait; the composition root implements it over the ONVIF Profile
-//! S client (`falcon_stream::onvif`, server/wiring.md), and tests inject a
+//! S client (`falcon_ingest::onvif`, server/wiring.md), and tests inject a
 //! stub — exactly the [`crate::CameraLifecycle`] pattern. The trait speaks
 //! the ONVIF client's own vector types so the GraphQL layer stays a
 //! translation, not a reinterpretation (stream/onvif.md).
@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use falcon_core::CameraId;
-use falcon_stream::{PtzPreset, PtzVector};
+use falcon_ingest::{PtzPreset, PtzVector};
 
 /// Why a PTZ command could not be executed. The GraphQL layer maps this onto
 /// the pinned error contract (api/graphql.md PTZ): [`NotSupported`] becomes

@@ -14,8 +14,8 @@ default = []
 falcon-core = { workspace = true, features = ["mocks"] }
 falcon-storage = { workspace = true, features = ["mocks"] }
 falcon-db = { workspace = true, features = ["mocks"] }
-falcon-stream = { workspace = true, features = ["mocks"] }
-falcon-cv = { workspace = true, features = ["mocks"] }
+falcon-media = { workspace = true }
+falcon-ingest = { workspace = true }
 tokio = { workspace = true, features = ["sync"] }
 tokio-stream = { workspace = true }
 async-trait = { workspace = true }

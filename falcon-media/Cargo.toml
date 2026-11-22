@@ -1,0 +1,26 @@
+[package]
+name = "falcon-media"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Frame contract, H.264/H.265 parsing and the fMP4 muxer; no IO"
+
+[dependencies]
+falcon-core = { workspace = true }
+async-trait = { workspace = true }
+bytes = { workspace = true }
+serde = { workspace = true }
+jiff = { workspace = true }
+thiserror = { workspace = true }
+h264-reader = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

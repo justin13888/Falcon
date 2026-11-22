@@ -9,10 +9,10 @@ use std::time::Duration;
 use async_graphql::{Request, Variables};
 use falcon_api::{ApiState, GraphQLContext, build_schema};
 use falcon_core::CameraId;
-use falcon_stream::{
-    AlwaysRecord, CameraIngest, ConcatSegmentMuxer, HlsRegistry, MotionGate, Recorder,
-    RecorderConfig, SegmentMuxer, SyntheticCameraIngest,
-};
+use falcon_ingest::{CameraIngest, SyntheticCameraIngest};
+use falcon_live::HlsRegistry;
+use falcon_media::{AlwaysRecord, ConcatSegmentMuxer, MotionGate, SegmentMuxer};
+use falcon_record::{Recorder, RecorderConfig};
 use serde_json::json;
 use testkit::TestInfra;
 use tokio_util::sync::CancellationToken;
@@ -76,7 +76,7 @@ async fn synthetic_camera_records_then_graphql_observes_segments() {
         event_bus: bus.clone(),
         hls_registry: HlsRegistry::new(),
         public_origin: Url::parse("http://localhost:3000").unwrap(),
-        matcher: Arc::new(falcon_cv::CosineFaceMatcher::new(
+        matcher: Arc::new(falcon_vision::CosineFaceMatcher::new(
             Arc::new(repos.clone()),
             0.9,
         )),
@@ -151,14 +151,14 @@ async fn synthetic_camera_records_then_graphql_observes_segments() {
 /// test asserts against that exact handle and never calls `refresh()` itself.
 #[tokio::test]
 async fn face_enrollment_via_graphql_is_matchable_without_restart() {
-    use falcon_cv::FaceMatcher as _;
+    use falcon_vision::FaceMatcher as _;
 
     let infra = TestInfra::with_capacity(16).await.unwrap();
     let repos = infra.repos.clone();
     let bus = infra.bus.clone();
     // The same matcher handle lives in the context (so mutations refresh it)
     // and is asserted against directly below.
-    let matcher = Arc::new(falcon_cv::CosineFaceMatcher::new(
+    let matcher = Arc::new(falcon_vision::CosineFaceMatcher::new(
         Arc::new(repos.clone()),
         0.9,
     ));
@@ -241,12 +241,13 @@ async fn face_enrollment_via_graphql_is_matchable_without_restart() {
 #[tokio::test]
 async fn supervised_camera_feeds_scheduler_and_persists_detections() {
     use falcon_core::WallClock;
-    use falcon_cv::{
+    use falcon_db::DetectionFilter;
+    use falcon_ingest::KeyframeBroadcaster;
+    use falcon_record::{BackoffConfig, CameraSupervisor, SupervisorConfig};
+    use falcon_vision::{
         BoundingBox, ConstantDecoder, Detection, DetectionScheduler, ObjectDetector,
         SchedulerConfig, SchedulerKeyframe, StubObjectDetector,
     };
-    use falcon_db::DetectionFilter;
-    use falcon_stream::{BackoffConfig, CameraSupervisor, KeyframeBroadcaster, SupervisorConfig};
     use futures::StreamExt as _;
 
     let infra = TestInfra::with_capacity(256).await.unwrap();
@@ -347,8 +348,8 @@ async fn supervised_camera_feeds_scheduler_and_persists_detections() {
         let mapped = keyframe_bus.subscribe().map(|n| SchedulerKeyframe {
             camera_id: n.camera_id,
             codec: match n.codec {
-                falcon_stream::VideoCodec::H264 => falcon_cv::KeyframeCodec::H264,
-                falcon_stream::VideoCodec::H265 => falcon_cv::KeyframeCodec::H265,
+                falcon_media::VideoCodec::H264 => falcon_vision::KeyframeCodec::H264,
+                falcon_media::VideoCodec::H265 => falcon_vision::KeyframeCodec::H265,
             },
             payload: n.payload,
             pts: n.pts,
@@ -395,11 +396,11 @@ async fn supervised_camera_feeds_scheduler_and_persists_detections() {
 #[tokio::test]
 async fn detection_subscription_id_matches_row_and_acknowledges() {
     use falcon_core::WallClock;
-    use falcon_cv::{
+    use falcon_db::DetectionFilter;
+    use falcon_vision::{
         BoundingBox, ConstantDecoder, Detection, DetectionScheduler, ObjectDetector,
         SchedulerConfig, SchedulerKeyframe, StubObjectDetector,
     };
-    use falcon_db::DetectionFilter;
     use futures::StreamExt as _;
 
     let infra = TestInfra::new().await.unwrap();
@@ -411,7 +412,7 @@ async fn detection_subscription_id_matches_row_and_acknowledges() {
         event_bus: bus.clone(),
         hls_registry: HlsRegistry::new(),
         public_origin: Url::parse("http://localhost:3000").unwrap(),
-        matcher: Arc::new(falcon_cv::CosineFaceMatcher::new(
+        matcher: Arc::new(falcon_vision::CosineFaceMatcher::new(
             Arc::new(repos.clone()),
             0.9,
         )),
@@ -469,7 +470,7 @@ async fn detection_subscription_id_matches_row_and_acknowledges() {
         tokio::time::sleep(Duration::from_millis(50)).await;
         let keyframes = futures::stream::iter(vec![SchedulerKeyframe {
             camera_id,
-            codec: falcon_cv::KeyframeCodec::H264,
+            codec: falcon_vision::KeyframeCodec::H264,
             payload: bytes::Bytes::from_static(b"key"),
             pts: Duration::ZERO,
         }]);

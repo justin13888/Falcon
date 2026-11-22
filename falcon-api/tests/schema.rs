@@ -7,14 +7,14 @@ use std::sync::Arc;
 use async_graphql::{Request, Variables};
 use falcon_api::{ApiState, GraphQLContext, api_router, build_schema};
 use falcon_core::EventBus;
-use falcon_stream::HlsRegistry;
+use falcon_live::HlsRegistry;
 use serde_json::json;
 use testkit::TestInfra;
 use url::Url;
 
 async fn make_state() -> (ApiState, Arc<dyn EventBus>) {
     let infra = TestInfra::new().await.unwrap();
-    let matcher = Arc::new(falcon_cv::CosineFaceMatcher::new(
+    let matcher = Arc::new(falcon_vision::CosineFaceMatcher::new(
         Arc::new(infra.repos.clone()),
         0.9,
     ));
@@ -166,7 +166,7 @@ async fn admin_mutation_audit_entry_carries_the_client_ip() {
     // (docs/api/graphql.md). Without one (the second mutation) the field is
     // omitted, not blanked.
     let infra = TestInfra::new().await.unwrap();
-    let matcher = Arc::new(falcon_cv::CosineFaceMatcher::new(
+    let matcher = Arc::new(falcon_vision::CosineFaceMatcher::new(
         Arc::new(infra.repos.clone()),
         0.9,
     ));

@@ -1415,6 +1415,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "falcon-alerts"
+version = "0.1.0"
+dependencies = [
+ "falcon-core",
+ "futures",
+ "jiff 1.0.2",
+ "rumqttc",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "falcon-api"
 version = "0.1.0"
 dependencies = [
@@ -1427,10 +1442,13 @@ dependencies = [
  "base64 0.23.1",
  "bytes",
  "falcon-core",
- "falcon-cv",
  "falcon-db",
+ "falcon-ingest",
+ "falcon-live",
+ "falcon-media",
+ "falcon-record",
  "falcon-storage",
- "falcon-stream",
+ "falcon-vision",
  "futures",
  "http",
  "ipnet",
@@ -1465,8 +1483,9 @@ dependencies = [
  "clap",
  "criterion",
  "falcon-core",
+ "falcon-live",
+ "falcon-media",
  "falcon-storage",
- "falcon-stream",
  "futures",
  "jiff 1.0.2",
  "reqwest",
@@ -1476,6 +1495,28 @@ dependencies = [
  "testkit",
  "tokio",
  "url",
+]
+
+[[package]]
+name = "falcon-cli"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "eyre",
+ "falcon-core",
+ "falcon-ingest",
+ "falcon-media",
+ "futures",
+ "hex",
+ "jiff 1.0.2",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
 ]
 
 [[package]]
@@ -1511,41 +1552,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "falcon-cv"
-version = "0.1.0"
-dependencies = [
- "arc-swap",
- "assert_matches",
- "async-trait",
- "bytes",
- "cudarc",
- "falcon-core",
- "falcon-db",
- "futures",
- "hex",
- "image",
- "jiff 1.0.2",
- "metrics",
- "metrics-util",
- "mockall",
- "ndarray",
- "openh264",
- "ort",
- "parking_lot 0.13.0",
- "rubato",
- "serde",
- "sha2 0.11.1",
- "symphonia",
- "tempfile",
- "thiserror",
- "tokio",
- "tokio-stream",
- "tokio-util",
- "tracing",
- "uuid",
-]
-
-[[package]]
 name = "falcon-db"
 version = "0.1.0"
 dependencies = [
@@ -1568,6 +1574,102 @@ dependencies = [
 ]
 
 [[package]]
+name = "falcon-ingest"
+version = "0.1.0"
+dependencies = [
+ "assert_matches",
+ "async-stream",
+ "async-trait",
+ "base64 0.23.1",
+ "bytes",
+ "falcon-core",
+ "falcon-media",
+ "futures",
+ "h264-reader",
+ "jiff 1.0.2",
+ "metrics",
+ "parking_lot 0.13.0",
+ "proptest",
+ "quick-xml",
+ "rand 0.10.4",
+ "reqwest",
+ "retina",
+ "sha1 0.11.0",
+ "thiserror",
+ "tokio",
+ "tokio-stream",
+ "tracing",
+ "url",
+ "uuid",
+ "wiremock",
+]
+
+[[package]]
+name = "falcon-live"
+version = "0.1.0"
+dependencies = [
+ "arc-swap",
+ "axum",
+ "bytes",
+ "dashmap",
+ "falcon-core",
+ "falcon-db",
+ "falcon-media",
+ "falcon-storage",
+ "http",
+ "jiff 1.0.2",
+ "metrics",
+ "parking_lot 0.13.0",
+ "serde",
+ "thiserror",
+ "tokio",
+ "tower",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "falcon-media"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "falcon-core",
+ "h264-reader",
+ "jiff 1.0.2",
+ "proptest",
+ "serde",
+ "tempfile",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
+name = "falcon-record"
+version = "0.1.0"
+dependencies = [
+ "assert_matches",
+ "async-trait",
+ "bytes",
+ "falcon-core",
+ "falcon-db",
+ "falcon-ingest",
+ "falcon-media",
+ "falcon-storage",
+ "futures",
+ "jiff 1.0.2",
+ "metrics",
+ "metrics-util",
+ "parking_lot 0.13.0",
+ "proptest",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
 name = "falcon-server"
 version = "0.1.0"
 dependencies = [
@@ -1579,12 +1681,17 @@ dependencies = [
  "clap",
  "color-eyre",
  "eyre",
+ "falcon-alerts",
  "falcon-api",
+ "falcon-cli",
  "falcon-core",
- "falcon-cv",
  "falcon-db",
+ "falcon-ingest",
+ "falcon-live",
+ "falcon-media",
+ "falcon-record",
  "falcon-storage",
- "falcon-stream",
+ "falcon-vision",
  "figment",
  "futures",
  "hex",
@@ -1642,43 +1749,38 @@ dependencies = [
 ]
 
 [[package]]
-name = "falcon-stream"
+name = "falcon-vision"
 version = "0.1.0"
 dependencies = [
  "arc-swap",
  "assert_matches",
- "async-stream",
  "async-trait",
- "axum",
- "base64 0.23.1",
  "bytes",
- "dashmap",
+ "cudarc",
  "falcon-core",
  "falcon-db",
- "falcon-storage",
+ "falcon-ingest",
+ "falcon-media",
  "futures",
- "h264-reader",
- "http",
+ "hex",
  "image",
  "jiff 1.0.2",
  "metrics",
  "metrics-util",
  "mockall",
+ "ndarray",
+ "openh264",
+ "ort",
  "parking_lot 0.13.0",
- "proptest",
- "quick-xml",
- "rand 0.10.4",
- "reqwest",
- "retina",
+ "rubato",
  "serde",
- "serde_json",
- "sha1 0.11.0",
+ "sha2 0.11.1",
+ "symphonia",
  "tempfile",
  "thiserror",
  "tokio",
  "tokio-stream",
  "tokio-util",
- "tower",
  "tracing",
  "url",
  "uuid",
@@ -5358,10 +5460,10 @@ dependencies = [
  "async-trait",
  "bytes",
  "falcon-core",
- "falcon-cv",
  "falcon-db",
+ "falcon-ingest",
+ "falcon-media",
  "falcon-storage",
- "falcon-stream",
  "jiff 1.0.2",
  "jsonwebtoken",
  "mockall",
