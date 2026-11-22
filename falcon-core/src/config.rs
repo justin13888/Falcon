@@ -1854,6 +1854,49 @@ mod tests {
         });
     }
 
+    /// `[mqtt]` is gone with the Home Assistant publisher (adr/0003): a
+    /// config that still carries it is a load error, never ignored.
+    #[test]
+    fn removed_mqtt_section_is_a_load_error() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [auth]
+                    enabled = false
+
+                    [mqtt]
+                    enabled = true
+                    host = "broker.local"
+                "#,
+            )?;
+            let err = FalconConfig::load(Some(Path::new("config.toml"))).unwrap_err();
+            assert!(matches!(err, ConfigError::Parse(_)), "got {err:?}");
+            Ok(())
+        });
+    }
+
+    /// `server.enable_playground` is gone with the GraphQL Playground: a
+    /// config that still sets it is a load error, never ignored.
+    #[test]
+    fn removed_enable_playground_key_is_a_load_error() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [auth]
+                    enabled = false
+
+                    [server]
+                    enable_playground = true
+                "#,
+            )?;
+            let err = FalconConfig::load(Some(Path::new("config.toml"))).unwrap_err();
+            assert!(matches!(err, ConfigError::Parse(_)), "got {err:?}");
+            Ok(())
+        });
+    }
+
     #[test]
     fn missing_path_returns_friendly_error() {
         Jail::expect_with(|_| {
