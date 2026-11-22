@@ -55,7 +55,7 @@ impl SqlxAudioRepo {
 }
 
 /// Append the shared `AudioFilter` predicates to a query builder.
-fn push_filter(q: &mut sqlx::QueryBuilder<'_, sqlx::Sqlite>, filter: &AudioFilter) {
+fn push_filter(q: &mut sqlx::QueryBuilder<sqlx::Sqlite>, filter: &AudioFilter) {
     if let Some(cid) = filter.camera_id {
         q.push(" AND camera_id = ").push_bind(cid.to_string());
     }

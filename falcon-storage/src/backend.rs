@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use chrono::{TimeZone, Utc};
+use chrono::{DateTime, Utc};
 use falcon_core::StorageBackendConfig;
 use opendal::Operator;
 use opendal::services::{Fs, Memory, S3};
@@ -62,8 +62,7 @@ impl OpendalStorage {
             .map_err(|e| StorageError::Backend {
                 backend: "fs".into(),
                 source: e,
-            })?
-            .finish();
+            })?;
         Ok(Self {
             name: format!("fs:{root_str}"),
             op,
@@ -90,8 +89,7 @@ impl OpendalStorage {
             .map_err(|e| StorageError::Backend {
                 backend: "memory".into(),
                 source: e,
-            })?
-            .finish();
+            })?;
         Ok(Self {
             name: "memory".into(),
             op,
@@ -124,8 +122,7 @@ impl OpendalStorage {
             .map_err(|e| StorageError::Backend {
                 backend: format!("s3:{bucket}"),
                 source: e,
-            })?
-            .finish();
+            })?;
         Ok(Self {
             name: format!("s3:{bucket}"),
             op,
@@ -251,6 +248,12 @@ impl OpendalStorage {
     }
 }
 
+/// opendal's timestamp as a UTC `DateTime`. Through `SystemTime`, which
+/// both represent exactly, so the conversion cannot fail.
+fn to_utc(t: opendal::raw::Timestamp) -> DateTime<Utc> {
+    DateTime::<Utc>::from(std::time::SystemTime::from(t))
+}
+
 impl std::fmt::Debug for OpendalStorage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("OpendalStorage")
@@ -311,13 +314,7 @@ impl Storage for OpendalStorage {
             Ok(meta) => Ok(Some(ObjectMetadata {
                 key: key.clone(),
                 size: meta.content_length(),
-                last_modified: meta.last_modified().map(|t| {
-                    let secs = t.timestamp();
-                    let nsecs = t.timestamp_subsec_nanos();
-                    Utc.timestamp_opt(secs, nsecs)
-                        .single()
-                        .unwrap_or_else(Utc::now)
-                }),
+                last_modified: meta.last_modified().map(to_utc),
                 content_type: meta.content_type().map(str::to_string),
             })),
             Err(e) if e.kind() == opendal::ErrorKind::NotFound => Ok(None),
@@ -332,8 +329,12 @@ impl Storage for OpendalStorage {
         after: Option<String>,
         limit: usize,
     ) -> Result<Vec<ObjectMetadata>, StorageError> {
-        // Listing alone doesn't always populate content_length; request it
-        // explicitly via `metakey`. `recursive(true)` gives S3-style prefix
+        // opendal 0.51 removed `metakey`: a lister now returns only what the
+        // listing response carries. The fs and s3 listers fill in the
+        // content length and last-modified time; an entry whose mode is
+        // unknown (the memory lister's) carries neither, so it is stat'ed
+        // below. No lister reports a content type, so list results leave it
+        // `None` unless that stat supplies one. `recursive(true)` gives S3-style prefix
         // semantics on every service: all objects *under* the prefix are
         // yielded, however deep (the fs lister is otherwise
         // immediate-children only) — the orphan sweep walks `cameras/`
@@ -342,11 +343,6 @@ impl Storage for OpendalStorage {
             .op
             .lister_with(&prefix)
             .recursive(true)
-            .metakey(
-                opendal::Metakey::ContentLength
-                    | opendal::Metakey::LastModified
-                    | opendal::Metakey::ContentType,
-            )
             .await
             .map_err(|e| self.map_err(e))?;
         let mut out = Vec::new();
@@ -367,17 +363,21 @@ impl Storage for OpendalStorage {
                 Ok(k) => k,
                 Err(_) => continue,
             };
-            let meta = entry.metadata();
+            let meta = if entry.metadata().mode() == opendal::EntryMode::Unknown {
+                match self.op.stat(&p).await {
+                    Ok(meta) => meta,
+                    // Deleted between the listing and the stat: it is no
+                    // longer under the prefix.
+                    Err(e) if e.kind() == opendal::ErrorKind::NotFound => continue,
+                    Err(e) => return Err(self.map_err(e)),
+                }
+            } else {
+                entry.metadata().clone()
+            };
             out.push(ObjectMetadata {
                 key,
                 size: meta.content_length(),
-                last_modified: meta.last_modified().map(|t| {
-                    let secs = t.timestamp();
-                    let nsecs = t.timestamp_subsec_nanos();
-                    Utc.timestamp_opt(secs, nsecs)
-                        .single()
-                        .unwrap_or_else(Utc::now)
-                }),
+                last_modified: meta.last_modified().map(to_utc),
                 content_type: meta.content_type().map(str::to_string),
             });
         }
@@ -416,6 +416,9 @@ mod tests {
         let list = storage.list("dir/".to_string(), None, 10).await.unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].key.as_str(), "dir/a.bin");
+        // Every backend must report the length through `list`, not just
+        // `head`: the memory lister carries no metadata of its own.
+        assert_eq!(list[0].size, 5, "listed objects report their length");
         storage.delete(&key).await.unwrap();
         assert!(storage.head(&key).await.unwrap().is_none());
         let missing = storage.get(&key).await.unwrap_err();
