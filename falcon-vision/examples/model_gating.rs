@@ -1,7 +1,7 @@
 //! Why a fresh Falcon install detects nothing, and how it tells you.
 //!
 //! ```text
-//! cargo run -p falcon-cv --example model_gating
+//! cargo run -p falcon-vision --example model_gating
 //! ```
 //!
 //! Falcon ships no ONNX models: YOLOv8's weights are AGPL-3.0 with a

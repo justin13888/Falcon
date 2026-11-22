@@ -1,6 +1,6 @@
 //! Detection scheduler.
 //!
-//! Subscribes to a `KeyframeNotice` stream coming from `falcon-stream`'s
+//! Subscribes to a `KeyframeNotice` stream coming from `falcon-ingest`'s
 //! `KeyframeBroadcaster`. For each keyframe:
 //!
 //! 0. Codec gate (cv/pipeline.md D7): if the active backend cannot decode
@@ -110,8 +110,8 @@ pub struct SchedulerKeyframe {
 /// The production implementation adapts the per-camera `LumaDeltaGate`
 /// ([stream/recording] D8): the gate never decodes its own keyframes, it
 /// rides the one decode this scheduler already performs. Defined here (and
-/// mirrored, like [`SchedulerKeyframe`]) so `falcon-cv` keeps zero
-/// dependency on `falcon-stream`; the composition root bridges the two.
+/// mirrored, like [`SchedulerKeyframe`]) so the scheduler names no gate type;
+/// the composition root bridges the two.
 pub trait DecodedKeyframeSink: Send + Sync + 'static {
     /// Called for **every successfully decoded** keyframe, before the
     /// sampling throttle. Runs on the scheduler task: implementations must

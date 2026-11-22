@@ -110,7 +110,7 @@ rubato = { version = "5.1", default-features = false }
 # `dynamic-loading` dlopens libcuda at *runtime* — no link-time CUDA
 # dependency, so the workspace compiles and tests on CUDA-less machines; the
 # pinned `cuda-12060` bindings match the CUDA image's 12.6 runtime
-# (operations/deployment.md). Consumed only behind falcon-cv's `nvdec`
+# (operations/deployment.md). Consumed only behind falcon-vision's `nvdec`
 # feature (default off).
 cudarc = { version = "0.19", default-features = false, features = ["std", "driver", "dynamic-loading", "cuda-12060"] }
 

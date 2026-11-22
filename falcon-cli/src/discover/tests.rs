@@ -1,6 +1,6 @@
 //! Unit tests for the pure halves of `falcon discover`: target parsing,
 //! label derivation, credential redaction, and the two output renderers.
-//! The probe itself is exercised by `falcon-stream`'s discovery tests
+//! The probe itself is exercised by `falcon-ingest`'s discovery tests
 //! against a local UDP fixture.
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]

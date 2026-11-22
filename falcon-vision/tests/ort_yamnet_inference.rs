@@ -10,7 +10,7 @@
 //!
 //! ```sh
 //! FALCON_TEST_YAMNET_MODEL=/path/to/yamnet.onnx \
-//!   cargo test -p falcon-cv --test ort_yamnet_inference -- --ignored
+//!   cargo test -p falcon-vision --test ort_yamnet_inference -- --ignored
 //! ```
 //!
 //! Optionally set `FALCON_TEST_YAMNET_WAV` to a 16 kHz mono f32/pcm16 WAV to

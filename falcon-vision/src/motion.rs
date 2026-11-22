@@ -110,7 +110,7 @@ pub const STARVATION_FAIL_OPEN_KEYFRAMES: u32 = 10;
 /// into pixels for analysis, plus the backend's name for diagnostics.
 /// Populated by the composition root from `KeyframeDecoder::supports`
 /// (cv/pipeline.md "Codec capability", D7) and handed to each
-/// [`LumaDeltaGate`]; the gate itself never touches `falcon-cv`. A camera
+/// [`LumaDeltaGate`]; the gate itself never touches the decoder. A camera
 /// whose stream codec is absent from `codecs` can never receive an analysis
 /// verdict, so the gate fails open on the first frame instead of waiting out
 /// the starvation latch ([stream/recording] D11).
@@ -585,7 +585,7 @@ impl LumaDeltaGate {
             keyframe_timeouts = STARVATION_FAIL_OPEN_KEYFRAMES,
             "MOTION GATE FAIL-OPEN: no analysis verdict has ever arrived for this camera \
              (unsupported codec, decoder failure, or CV misconfiguration — see the \
-             cv:camera health component and falcon-cv logs). Motion gating disabled; \
+             cv:camera health component and falcon-vision logs). Motion gating disabled; \
              recording continuously until this camera's chain restarts (fail-open beats \
              fail-silent for a surveillance recorder, stream/recording.md D11)"
         );

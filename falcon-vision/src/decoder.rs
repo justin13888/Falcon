@@ -30,8 +30,8 @@ use crate::error::CvError;
 /// Video codec of a keyframe access unit.
 ///
 /// Mirrors `falcon_media::VideoCodec` exactly like `SchedulerKeyframe`
-/// mirrors `KeyframeNotice` (cv/pipeline.md D1): `falcon-cv` never depends
-/// on `falcon-stream`, so the composition root maps one enum to the other.
+/// mirrors `KeyframeNotice` (cv/pipeline.md D1), so the scheduler's input is
+/// not the ingest's broadcast type; the composition root maps one to the other.
 /// The match there is exhaustive, so a new stream-side codec is a compile
 /// error here rather than a silently misrouted keyframe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

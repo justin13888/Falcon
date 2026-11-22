@@ -377,7 +377,7 @@ async fn run_eventloop(
 }
 
 /// Run the publisher until cancellation. Owns the client and spawns the
-/// eventloop into its own task (joined on exit — see [`run_eventloop`] for
+/// eventloop into its own task (joined on exit — see `run_eventloop` for
 /// why polling must not race other select arms); connection errors back off
 /// and retry inside that task.
 ///

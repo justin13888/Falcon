@@ -1,4 +1,4 @@
-//! Error types raised by `falcon-cv`.
+//! Error types raised by `falcon-vision`.
 
 use std::path::PathBuf;
 

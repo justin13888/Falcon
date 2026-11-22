@@ -12,7 +12,7 @@
 //! FALCON_TEST_RETINAFACE_MODEL=/path/to/retinaface.onnx \
 //! FALCON_TEST_ARCFACE_MODEL=/path/to/arcface.onnx \
 //! FALCON_TEST_FACE_IMAGE=/path/to/face.jpg \
-//!   cargo test -p falcon-cv --test ort_retinaface_arcface -- --ignored
+//!   cargo test -p falcon-vision --test ort_retinaface_arcface -- --ignored
 //! ```
 //!
 //! `FALCON_TEST_FACE_IMAGE` (a decodable image containing at least one face)

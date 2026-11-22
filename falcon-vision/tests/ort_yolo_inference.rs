@@ -8,7 +8,7 @@
 //!
 //! ```sh
 //! FALCON_TEST_YOLO_MODEL=/path/to/yolov8n.onnx \
-//!   cargo test -p falcon-cv --test ort_yolo_inference -- --ignored
+//!   cargo test -p falcon-vision --test ort_yolo_inference -- --ignored
 //! ```
 //!
 //! Optionally set `FALCON_TEST_YOLO_IMAGE` to a decodable image file to run

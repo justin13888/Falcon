@@ -23,7 +23,7 @@ use falcon_media::{FrameKind, MediaFrame, StreamParameters};
 /// [stream/recording](../../docs/stream/recording.md) "Audio track" — audio
 /// *content* analysis rides a separate tee). Mirrors [`KeyframeNotice`]:
 /// the payload rides as reference-counted `Bytes` and `params` carries the
-/// session's [`crate::AudioParameters`] for the consumer's decoder setup.
+/// session's [`falcon_media::AudioParameters`] for the consumer's decoder setup.
 #[derive(Debug, Clone)]
 pub struct AudioFrameNotice {
     pub camera_id: falcon_core::CameraId,

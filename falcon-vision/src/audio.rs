@@ -105,9 +105,8 @@ impl AudioClassifier for StubAudioClassifier {
 /// forces the camera's motion gate open for the configured cooldown. The
 /// audio path can open the gate and can do nothing else — it cannot close
 /// it, cannot block it, and cannot fail it. Defined here (and implemented by
-/// the composition root over the motion-gate directory) so `falcon-cv` keeps
-/// zero dependency on `falcon-stream`, mirroring
-/// [`crate::DecodedKeyframeSink`].
+/// the composition root over the motion-gate directory) so the analyzer names
+/// no gate type, mirroring [`crate::DecodedKeyframeSink`].
 pub trait RecordingTrigger: Send + Sync + 'static {
     /// Force the camera's gate open for `cooldown` from now. A further call
     /// re-arms the window from the new instant. Must be cheap and must never

@@ -2,9 +2,9 @@
 //! `falcon-camera-report/v1` document (server/runtime.md,
 //! operations/camera-compatibility.md).
 //!
-//! The subcommand is a thin driver: `falcon_stream`'s probe API owns the
-//! observations, [`report`] owns the document and the serial hashing,
-//! [`verify`] owns `--verify`. Exit codes (server/runtime.md): `0` full
+//! The subcommand is a thin driver: `falcon_ingest`'s probe API owns the
+//! observations, `report` owns the document and the serial hashing,
+//! `verify` owns `--verify`. Exit codes (server/runtime.md): `0` full
 //! report, `1` usage/configuration error, `2` RTSP probe failed (no
 //! report), `3` RTSP succeeded but ONVIF failed or was skipped — a partial
 //! report is still emitted.
