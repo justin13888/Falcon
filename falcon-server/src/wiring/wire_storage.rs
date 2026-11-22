@@ -1,0 +1,110 @@
+//! Storage wiring: the backend stack and the disk monitor.
+
+use std::sync::Arc;
+
+use falcon_core::{FalconConfig, GracefulShutdown, StorageBackendConfig, spawn_supervised_unit};
+use falcon_storage::{
+    ChaCha20Encryption, DiskMonitor, EncryptedStorage, OpendalStorage, RedundantStorage, Storage,
+    build_key_vault,
+};
+use tokio::task::JoinHandle;
+
+use super::WiringError;
+
+/// Interval between disk free-space samples for the `disk-monitor` task
+/// ([storage/interface] disk monitoring). Frequent enough to catch a filling
+/// disk well before the retention sweep cadence matters; cheap (one statvfs
+/// per filesystem root).
+const DISK_SAMPLE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+
+type SecretResolver = Box<dyn Fn(&str) -> Option<String>>;
+
+pub(super) async fn build_storage(config: &FalconConfig) -> Result<Arc<dyn Storage>, WiringError> {
+    let resolver: SecretResolver = Box::new(|name: &str| std::env::var(name).ok());
+    let fsync = config.storage.fsync_on_write;
+    let primary = OpendalStorage::from_config(&config.storage.primary, resolver.as_ref(), fsync)?;
+    let mut fallbacks: Vec<Arc<dyn Storage>> = Vec::new();
+    for cfg in &config.storage.fallbacks {
+        fallbacks.push(Arc::new(OpendalStorage::from_config(
+            cfg,
+            resolver.as_ref(),
+            fsync,
+        )?));
+    }
+    let mut replicas: Vec<Arc<dyn Storage>> = Vec::new();
+    for cfg in &config.storage.replicas {
+        replicas.push(Arc::new(OpendalStorage::from_config(
+            cfg,
+            resolver.as_ref(),
+            fsync,
+        )?));
+    }
+    let base: Arc<dyn Storage> = if fallbacks.is_empty() && replicas.is_empty() {
+        Arc::new(primary)
+    } else {
+        Arc::new(RedundantStorage::new(
+            Arc::new(primary) as Arc<dyn Storage>,
+            fallbacks,
+            replicas,
+            config.storage.fallback_budget,
+        ))
+    };
+    if config.storage.encryption.enabled {
+        let vault = build_key_vault(&config.storage.encryption.key_vault);
+        let enc = Arc::new(ChaCha20Encryption::new(vault));
+        Ok(Arc::new(EncryptedStorage::new(base, enc)) as Arc<dyn Storage>)
+    } else {
+        Ok(base)
+    }
+}
+
+/// The disk monitor over every filesystem backend root, if any exists.
+pub(super) fn disk_monitor(config: &FalconConfig) -> Option<Arc<DiskMonitor>> {
+    // Disk monitor over every filesystem backend root ([storage/interface]):
+    // publishes the disk gauges, feeds the readiness `disk` check against
+    // `storage.disk_min_free_bytes`, and (as `DiskPressure`) drives the
+    // retention sweeper's emergency eviction. Only built when a filesystem
+    // backend exists — S3/memory have no local medium to watch.
+    let fs_roots: Vec<std::path::PathBuf> = std::iter::once(&config.storage.primary)
+        .chain(config.storage.fallbacks.iter())
+        .chain(config.storage.replicas.iter())
+        .filter_map(|backend| match backend {
+            StorageBackendConfig::Filesystem { root } => Some(root.clone()),
+            _ => None,
+        })
+        .collect();
+    (!fs_roots.is_empty()).then(|| {
+        Arc::new(DiskMonitor::new(
+            fs_roots,
+            config.storage.disk_min_free_bytes,
+        ))
+    })
+}
+
+/// Start the `disk-monitor` sampling task for `disk_monitor`, if any.
+pub(super) fn spawn_disk_monitor(
+    disk_monitor: &Option<Arc<DiskMonitor>>,
+    shutdown: &GracefulShutdown,
+) -> Option<JoinHandle<()>> {
+    // The sampling task for the disk monitor built above.
+    disk_monitor.clone().map(|monitor| {
+        let cancel = shutdown.child_token();
+        spawn_supervised_unit("disk-monitor", shutdown.clone(), async move {
+            let mut interval = tokio::time::interval(DISK_SAMPLE_INTERVAL);
+            // Skip the immediate first tick: construction already sampled.
+            interval.tick().await;
+            loop {
+                tokio::select! {
+                    () = cancel.cancelled() => break,
+                    _ = interval.tick() => {
+                        // statvfs is a blocking syscall, and a dying disk is
+                        // exactly when it may stall — keep it off the async
+                        // workers.
+                        let monitor = monitor.clone();
+                        let _ = tokio::task::spawn_blocking(move || monitor.sample()).await;
+                    }
+                }
+            }
+        })
+    })
+}

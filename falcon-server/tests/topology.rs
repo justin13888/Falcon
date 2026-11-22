@@ -3,7 +3,12 @@
 //! below, and the rules the record states hold. A new edge is a reviewed
 //! change to this list, the record and `docs/architecture.md` together.
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;

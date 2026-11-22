@@ -1,0 +1,564 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::sync::Arc;
+
+use falcon_core::{
+    BroadcastEventBus, DecodeBackend, EventBus, GracefulShutdown, ServerConfig, await_with_timeout,
+    spawn_supervised, spawn_supervised_unit,
+};
+use falcon_db::{DbError, Pool, Repositories, SystemEventSeverity};
+use falcon_media::VideoCodec;
+use falcon_storage::StorageError;
+use falcon_vision::{
+    AnalysisCapability, AudioStreamSpec, CvError, DecodeBackendSelection, G711Law, LumaDeltaConfig,
+    LumaDeltaGate,
+};
+use futures::StreamExt as _;
+use url::Url;
+
+use super::WiringError;
+use super::wire_api::resolve_public_origin;
+use super::wire_db::record_health_events;
+use super::wire_models::{analyzer_audio_frame, build_audio_rig};
+use super::wire_motion::{
+    MotionGateDirectory, analysis_capability_from_decoder, build_onvif_motion_source,
+    resolve_motion_zones, select_motion_gate,
+};
+use super::wire_vision::publish_decode_backend_health;
+
+/// S43: a `SystemHealth` bus event lands as a `system_events` row with
+/// the pinned severity mapping, making the GraphQL `systemHealth` query
+/// observe live degradations ([core/event-bus] convention).
+#[tokio::test]
+async fn health_recorder_persists_system_health_events() {
+    use falcon_core::{Event, EventPayload, HealthStatus, SystemHealthEvent};
+
+    let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+    let repos = Repositories::from_pool(pool);
+    let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(16));
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let task = tokio::spawn(record_health_events(
+        bus.subscribe(),
+        repos.system_events.clone(),
+        cancel.clone(),
+    ));
+
+    bus.publish(Event::new(EventPayload::SystemHealth(SystemHealthEvent {
+        component: "cv:persistence".into(),
+        status: HealthStatus::Degraded,
+        detail: Some("deferred queue overflow".into()),
+    })));
+    // Non-health events must be ignored, not error the loop.
+    bus.publish(Event::new(EventPayload::Lagged { lost: 3 }));
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let rows = loop {
+        let rows = repos
+            .system_events
+            .list(None, Some("cv:persistence".into()), 10, 0)
+            .await
+            .unwrap();
+        if !rows.is_empty() || std::time::Instant::now() > deadline {
+            break rows;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    };
+    cancel.cancel();
+    task.await.unwrap();
+
+    assert_eq!(rows.len(), 1, "expected exactly one persisted health row");
+    let row = rows.first().unwrap();
+    assert_eq!(row.severity, SystemEventSeverity::Warn);
+    assert_eq!(row.message, "deferred queue overflow");
+}
+
+/// Mirrors the wiring pattern: a long-running task that exits early (a
+/// dead retention sweeper / CV scheduler) must trip the shared root token
+/// so the whole process winds down rather than running half-alive
+/// ([architecture] D5, [core/shutdown] D1).
+#[tokio::test]
+async fn dead_supervised_task_trips_root_token() {
+    let shutdown = GracefulShutdown::new();
+    let handle = spawn_supervised("sweeper-like", shutdown.clone(), async {
+        Err::<(), &str>("sweeper died")
+    });
+    let _ = handle.await;
+    assert!(
+        shutdown.is_shutting_down(),
+        "a supervised task exit must trip the root token"
+    );
+}
+
+/// Mirrors the post-serve drain: supervised tasks that honor their child
+/// token unwind promptly once the root fires, so `await_with_timeout`
+/// reports zero pending well inside the 30s deadline.
+#[tokio::test]
+async fn drain_joins_cancellation_aware_tasks_within_timeout() {
+    let shutdown = GracefulShutdown::new();
+    let mut handles = Vec::new();
+    for _ in 0..3 {
+        let token = shutdown.child_token();
+        handles.push(spawn_supervised_unit(
+            "worker",
+            shutdown.clone(),
+            async move {
+                token.cancelled().await;
+            },
+        ));
+    }
+    shutdown.trigger();
+    let pending = await_with_timeout(handles, std::time::Duration::from_secs(30)).await;
+    assert_eq!(pending, 0, "cancellation-aware tasks must drain in time");
+}
+
+#[test]
+fn storage_failure_maps_to_wiring_error_without_fabricated_path() {
+    let storage_err = StorageError::InvalidKey {
+        key: "s3://oops".into(),
+        reason: "bad key",
+    };
+    let wiring: WiringError = storage_err.into();
+    assert!(matches!(wiring, WiringError::Storage(_)));
+    let msg = wiring.to_string();
+    assert!(msg.starts_with("failed to build storage backend:"), "{msg}");
+    // The old code fabricated a file path like "storage.primary"; the
+    // honest error must not pretend a config file was read.
+    assert!(!msg.contains("storage.primary"), "{msg}");
+    assert!(!msg.contains("read configuration file"), "{msg}");
+}
+
+fn server_config(bind: &str, public_origin: Option<&str>) -> ServerConfig {
+    ServerConfig {
+        bind: bind.to_string(),
+        public_origin: public_origin.map(|s| Url::parse(s).expect("valid test URL")),
+        ..ServerConfig::default()
+    }
+}
+
+#[test]
+fn wildcard_bind_without_public_origin_errors_naming_the_key() {
+    // Default bind is the wildcard `0.0.0.0:3000`; with no public_origin the
+    // http://{bind} fallback is unusable, so startup must refuse with a
+    // message naming `server.public_origin`.
+    let cfg = server_config("0.0.0.0:3000", None);
+    let err = resolve_public_origin(&cfg).expect_err("wildcard bind must error");
+    assert!(matches!(err, WiringError::PublicOrigin(_)));
+    let msg = err.to_string();
+    assert!(msg.contains("server.public_origin"), "{msg}");
+    assert!(msg.contains("0.0.0.0:3000"), "{msg}");
+}
+
+#[test]
+fn ipv6_wildcard_bind_without_public_origin_errors() {
+    let cfg = server_config("[::]:3000", None);
+    let err = resolve_public_origin(&cfg).expect_err("ipv6 wildcard bind must error");
+    assert!(matches!(err, WiringError::PublicOrigin(_)));
+    assert!(err.to_string().contains("server.public_origin"), "{err}");
+}
+
+#[test]
+fn loopback_bind_without_public_origin_falls_back_to_http_bind() {
+    let cfg = server_config("127.0.0.1:3000", None);
+    let origin = resolve_public_origin(&cfg).expect("loopback fallback must succeed");
+    assert_eq!(origin.as_str(), "http://127.0.0.1:3000/");
+}
+
+#[test]
+fn explicit_public_origin_always_wins_even_for_wildcard_bind() {
+    let cfg = server_config("0.0.0.0:3000", Some("https://falcon.example.com"));
+    let origin = resolve_public_origin(&cfg).expect("explicit origin must win");
+    assert_eq!(origin.as_str(), "https://falcon.example.com/");
+}
+
+/// S62: an `auto` fallback degrades `cv:decode` with the probe reason as
+/// the detail — the standing, never-recovering degradation pinned in
+/// [core/event-bus] and [cv/pipeline] "Observability of backend state".
+#[tokio::test]
+async fn decode_fallback_degrades_cv_decode_with_reason() {
+    use falcon_core::{EventPayload, HealthStatus};
+
+    let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(16));
+    let mut sub = bus.subscribe();
+
+    let probe_reason = "nvdec probe failed at stage `kernel-driver`: no NVIDIA kernel driver";
+    let selection = DecodeBackendSelection {
+        decoder: Arc::new(falcon_vision::OpenH264Decoder::new()),
+        backend: "openh264",
+        fallback_reason: Some(probe_reason.to_owned()),
+    };
+    publish_decode_backend_health(DecodeBackend::Auto, &selection, &bus);
+
+    let evt = tokio::time::timeout(std::time::Duration::from_secs(2), sub.next())
+        .await
+        .expect("event within deadline")
+        .expect("bus open");
+    let EventPayload::SystemHealth(h) = &evt.payload else {
+        panic!("expected SystemHealth, got {:?}", evt.payload);
+    };
+    assert_eq!(h.component, "cv:decode");
+    assert_eq!(h.status, HealthStatus::Degraded);
+    let detail = h.detail.as_deref().expect("degradation carries a detail");
+    assert!(detail.contains(probe_reason), "{detail}");
+    assert!(detail.contains("openh264"), "{detail}");
+    assert!(detail.contains("until restart"), "{detail}");
+}
+
+/// S62: a non-fallback selection publishes `cv:decode` Up naming the
+/// backend, so the selected backend is admin-visible beyond boot logs
+/// ([server/wiring] step 7a "either outcome publishes").
+#[tokio::test]
+async fn decode_selection_without_fallback_publishes_up() {
+    use falcon_core::{EventPayload, HealthStatus};
+
+    let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(16));
+    let mut sub = bus.subscribe();
+
+    let selection = DecodeBackendSelection {
+        decoder: Arc::new(falcon_vision::OpenH264Decoder::new()),
+        backend: "openh264",
+        fallback_reason: None,
+    };
+    publish_decode_backend_health(DecodeBackend::Cpu, &selection, &bus);
+
+    let evt = tokio::time::timeout(std::time::Duration::from_secs(2), sub.next())
+        .await
+        .expect("event within deadline")
+        .expect("bus open");
+    let EventPayload::SystemHealth(h) = &evt.payload else {
+        panic!("expected SystemHealth, got {:?}", evt.payload);
+    };
+    assert_eq!(h.component, "cv:decode");
+    assert_eq!(h.status, HealthStatus::Up);
+    let detail = h.detail.as_deref().expect("selection detail");
+    assert!(detail.contains("openh264"), "{detail}");
+    assert!(detail.contains("decode.backend = cpu"), "{detail}");
+}
+
+/// Stand-in for the step-7a selection in gate-selection tests: the CPU
+/// backend's capability (H.264 only, cv/pipeline.md D7).
+fn cpu_capability() -> AnalysisCapability {
+    AnalysisCapability {
+        backend: "openh264".to_string(),
+        codecs: vec![VideoCodec::H264],
+    }
+}
+
+/// The capability handed to the gates mirrors `KeyframeDecoder::supports`
+/// exactly: the CPU backend declares H.264 only (cv/pipeline.md D7), so
+/// an H.265 camera's gate fails open instead of starving
+/// ([stream/recording] D11).
+#[test]
+fn analysis_capability_mirrors_decoder_supports() {
+    let decoder: Arc<dyn falcon_vision::KeyframeDecoder> =
+        Arc::new(falcon_vision::OpenH264Decoder::new());
+    let cap = analysis_capability_from_decoder(&decoder);
+    assert_eq!(cap.backend, "openh264");
+    assert!(cap.supports(VideoCodec::H264));
+    assert!(
+        !cap.supports(VideoCodec::H265),
+        "openh264 must not claim HEVC — that is exactly the starvation the D11 latch guards"
+    );
+}
+
+#[test]
+fn motion_gating_on_selects_luma_delta_gate() {
+    // `cameras.*.motion_gating = true` selects the production
+    // `LumaDeltaGate` built from the camera's thresholds; the
+    // `PayloadDeltaGate` stand-in is never reachable from config
+    // ([stream/recording] Design, [server/wiring] matrix).
+    let cfg = testkit::synthetic_camera_config(falcon_core::CameraId::new());
+    let cfg = falcon_core::CameraConfig {
+        motion_gating: true,
+        ..cfg
+    };
+    let selected = select_motion_gate(&cfg, &cpu_capability());
+    assert_eq!(selected.gate.name(), "luma_delta");
+    assert!(
+        selected.luma.is_some(),
+        "the concrete luma handle must exist for the decoded-keyframe feed"
+    );
+    assert!(selected.onvif.is_none(), "onvif_events is off by default");
+}
+
+/// S80: with both sensors the composite leads with vision and keeps the
+/// device-backed gate in hand for the moment analysis turns out to be
+/// impossible ([stream/recording] D11 handover).
+#[test]
+fn onvif_events_with_motion_gating_selects_the_composite() {
+    let cfg = testkit::synthetic_camera_config(falcon_core::CameraId::new());
+    let cfg = falcon_core::CameraConfig {
+        motion_gating: true,
+        onvif_events: true,
+        onvif_url: Some(url::Url::parse("http://cam.lan/onvif/device_service").unwrap()),
+        ..cfg
+    };
+    let selected = select_motion_gate(&cfg, &cpu_capability());
+    assert_eq!(selected.gate.name(), "onvif_backed_luma");
+    assert!(selected.luma.is_some());
+    assert!(selected.onvif.is_some());
+    assert!(
+        build_onvif_motion_source(&cfg, &selected).is_some(),
+        "an opted-in camera with an endpoint must get a driver"
+    );
+}
+
+/// With no visual gate to lead, the device's detector *is* the gate —
+/// the shape that gives a camera Falcon cannot decode real gating
+/// instead of unconditional recording.
+#[test]
+fn onvif_events_without_motion_gating_selects_the_onvif_gate() {
+    let cfg = testkit::synthetic_camera_config(falcon_core::CameraId::new());
+    let cfg = falcon_core::CameraConfig {
+        motion_gating: false,
+        onvif_events: true,
+        onvif_url: Some(url::Url::parse("http://cam.lan/onvif/device_service").unwrap()),
+        ..cfg
+    };
+    let selected = select_motion_gate(&cfg, &cpu_capability());
+    assert_eq!(selected.gate.name(), "onvif_motion");
+    assert!(selected.luma.is_none());
+    assert!(selected.onvif.is_some());
+}
+
+/// No opt-in, no driver — the subscription is never opened speculatively.
+#[test]
+fn no_onvif_events_means_no_driver() {
+    let cfg = testkit::synthetic_camera_config(falcon_core::CameraId::new());
+    let selected = select_motion_gate(&cfg, &cpu_capability());
+    assert!(build_onvif_motion_source(&cfg, &selected).is_none());
+}
+
+/// S65: `cameras.<label>.zones` reach the gate with each zone's
+/// sensitivity resolved — an explicit `sensitivity` wins, an absent one
+/// inherits the camera's `motion_sensitivity`
+/// ([configuration] `zones[].sensitivity`).
+#[test]
+fn motion_zones_resolve_inherited_sensitivity() {
+    let cfg = testkit::synthetic_camera_config(falcon_core::CameraId::new());
+    let cfg = falcon_core::CameraConfig {
+        motion_gating: true,
+        motion_sensitivity: 0.05,
+        zones: vec![
+            falcon_core::ZoneConfig {
+                name: "explicit".to_string(),
+                polygon: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+                sensitivity: Some(0.015),
+            },
+            falcon_core::ZoneConfig {
+                name: "inherits".to_string(),
+                polygon: vec![[0.0, 0.0], [0.5, 0.0], [0.5, 1.0], [0.0, 1.0]],
+                sensitivity: None,
+            },
+        ],
+        ..cfg
+    };
+    let zones = resolve_motion_zones(&cfg);
+    assert_eq!(zones.len(), 2);
+    let explicit = zones.first().expect("explicit zone");
+    assert_eq!(explicit.name, "explicit");
+    assert!((explicit.sensitivity - 0.015).abs() < f32::EPSILON);
+    let inherits = zones.get(1).expect("inheriting zone");
+    assert_eq!(inherits.name, "inherits");
+    assert!(
+        (inherits.sensitivity - 0.05).abs() < f32::EPSILON,
+        "absent zone sensitivity inherits the camera's motion_sensitivity"
+    );
+    assert_eq!(inherits.polygon.len(), 4);
+}
+
+#[test]
+fn motion_gating_off_selects_always_record() {
+    // `false` selects the neutral gate, so recording is unconditional.
+    let cfg = testkit::synthetic_camera_config(falcon_core::CameraId::new());
+    let selected = select_motion_gate(&cfg, &cpu_capability());
+    assert_eq!(selected.gate.name(), "always_record");
+    assert!(
+        selected.luma.is_none(),
+        "AlwaysRecord consumes no decoded keyframes"
+    );
+}
+
+/// S64: the `MotionGateDirectory` sink routes a decoded keyframe to the
+/// right camera's gate and ignores cameras with no registered gate.
+#[test]
+fn motion_gate_directory_routes_by_camera() {
+    use falcon_vision::DecodedKeyframeSink as _;
+
+    let dir = MotionGateDirectory::default();
+    let gated = falcon_core::CameraId::new();
+    let ungated = falcon_core::CameraId::new();
+    let gate = Arc::new(LumaDeltaGate::new(gated, LumaDeltaConfig::default()));
+    dir.insert(gated, gate);
+    let image = image::DynamicImage::new_luma8(320, 180);
+    // Neither call may panic; the gated camera's gate absorbs the frame,
+    // the ungated camera is a no-op.
+    dir.keyframe_decoded(gated, std::time::Duration::ZERO, &image);
+    dir.keyframe_decoded(ungated, std::time::Duration::ZERO, &image);
+    dir.remove(gated);
+    dir.keyframe_decoded(gated, std::time::Duration::from_secs(2), &image);
+}
+
+/// S68 Verify: `audio.enabled = false` (the default) wires NOTHING — no
+/// classifier is selected, no frame channel exists, and (at the spawn
+/// site, which is gated on this same `Option`) no analyzer task is ever
+/// spawned.
+#[tokio::test]
+async fn audio_disabled_builds_no_rig_at_all() {
+    let audio = falcon_core::AudioConfig::default();
+    assert!(!audio.enabled, "audio must default off (cv/audio.md D7)");
+    let rig = build_audio_rig(&audio).await.expect("rig build");
+    assert!(rig.is_none(), "no classifier, no channel, no task");
+}
+
+/// S68 Verify: with audio on and no model file, the stub classifier is
+/// selected (and the selection path logs the loud warning) instead of
+/// failing startup — recording is never hostage to a CV asset
+/// ([server/wiring] D3 exception, cv/audio.md D4).
+#[tokio::test]
+async fn audio_on_with_missing_model_selects_stub() {
+    let audio = falcon_core::AudioConfig {
+        enabled: true,
+        model_path: std::path::PathBuf::from("/nonexistent/yamnet.onnx"),
+        ..falcon_core::AudioConfig::default()
+    };
+    let rig = build_audio_rig(&audio)
+        .await
+        .expect("missing model must not abort")
+        .expect("enabled audio builds a rig");
+    assert_eq!(rig.classifier.name(), "stub");
+    assert_eq!(rig.classifier.classes(), &falcon_vision::AudioClass::ALL);
+}
+
+/// cv/models.md D2: an integrity failure aborts startup — a wrong-hash
+/// model must never silently degrade to the stub.
+#[tokio::test]
+async fn audio_integrity_failure_aborts() {
+    use std::io::Write as _;
+    let mut f = tempfile::NamedTempFile::new().unwrap();
+    f.write_all(b"not a real model").unwrap();
+    f.flush().unwrap();
+    let audio = falcon_core::AudioConfig {
+        enabled: true,
+        model_path: f.path().to_path_buf(),
+        model_sha256: Some("00".repeat(32)),
+        ..falcon_core::AudioConfig::default()
+    };
+    let err = build_audio_rig(&audio).await.expect_err("must abort");
+    assert!(matches!(err, CvError::IntegrityFailed { .. }));
+}
+
+/// S68: the analyzer's trigger path — `MotionGateDirectory` as
+/// `RecordingTrigger` — forces exactly the target camera's gate open;
+/// a camera with no registered gate (AlwaysRecord) is a no-op.
+#[tokio::test]
+async fn recording_trigger_forces_only_the_target_gate() {
+    use falcon_media::{FrameKind, MediaFrame, MotionDecision, MotionGate as _, VideoCodec};
+    use falcon_vision::RecordingTrigger as _;
+
+    let dir = MotionGateDirectory::default();
+    let (gated, other) = (falcon_core::CameraId::new(), falcon_core::CameraId::new());
+    let gate = Arc::new(LumaDeltaGate::new(gated, LumaDeltaConfig::default()));
+    let other_gate = Arc::new(LumaDeltaGate::new(other, LumaDeltaConfig::default()));
+    dir.insert(gated, gate.clone());
+    dir.insert(other, other_gate.clone());
+
+    dir.force_open(gated, std::time::Duration::from_secs(30));
+    // An unregistered camera never panics the trigger path.
+    dir.force_open(
+        falcon_core::CameraId::new(),
+        std::time::Duration::from_secs(30),
+    );
+
+    let frame = MediaFrame {
+        payload: bytes::Bytes::from_static(b"f"),
+        kind: FrameKind::Video(VideoCodec::H264),
+        pts: std::time::Duration::ZERO,
+        dts: std::time::Duration::ZERO,
+        is_keyframe: false,
+        received_at: jiff::Timestamp::now(),
+    };
+    assert_eq!(
+        gate.decide(&frame).await.unwrap(),
+        MotionDecision::Record,
+        "the triggered camera records a visually static frame"
+    );
+    assert_eq!(
+        other_gate.decide(&frame).await.unwrap(),
+        MotionDecision::Skip,
+        "a neighbor camera's gate is untouched"
+    );
+}
+
+/// The tee-notice → analyzer-frame mapping carries codec parameters
+/// faithfully and skips what the analyzer cannot decode.
+#[test]
+fn analyzer_frame_mapping_covers_the_supported_codecs() {
+    use falcon_media::{AudioCodec, AudioParameters, PcmLaw, StreamParameters};
+
+    let notice = |audio: Option<AudioParameters>| falcon_ingest::AudioFrameNotice {
+        camera_id: falcon_core::CameraId::new(),
+        payload: bytes::Bytes::from_static(b"au"),
+        pts: std::time::Duration::ZERO,
+        received_at: jiff::Timestamp::now(),
+        params: Arc::new(StreamParameters {
+            audio,
+            ..StreamParameters::default()
+        }),
+    };
+    let aac = AudioParameters {
+        codec: AudioCodec::Aac,
+        sample_rate: 16_000,
+        channels: 1,
+        audio_specific_config: bytes::Bytes::from_static(&[0x14, 0x08]),
+        frame_length: Some(1024),
+        law: None,
+    };
+    let mapped = analyzer_audio_frame(notice(Some(aac))).expect("aac maps");
+    assert!(matches!(
+        mapped.spec,
+        AudioStreamSpec::Aac { ref audio_specific_config }
+            if audio_specific_config.as_ref() == [0x14, 0x08]
+    ));
+
+    let g711 = AudioParameters {
+        codec: AudioCodec::Pcm,
+        sample_rate: 8_000,
+        channels: 1,
+        audio_specific_config: bytes::Bytes::new(),
+        frame_length: None,
+        law: Some(PcmLaw::Alaw),
+    };
+    let mapped = analyzer_audio_frame(notice(Some(g711))).expect("g711 maps");
+    assert!(matches!(
+        mapped.spec,
+        AudioStreamSpec::G711 { law: G711Law::Alaw }
+    ));
+
+    // No audio params (defensive) and Opus (never SETUP) are skipped.
+    assert!(analyzer_audio_frame(notice(None)).is_none());
+    let opus = AudioParameters {
+        codec: AudioCodec::Opus,
+        sample_rate: 48_000,
+        channels: 2,
+        audio_specific_config: bytes::Bytes::new(),
+        frame_length: None,
+        law: None,
+    };
+    assert!(analyzer_audio_frame(notice(Some(opus))).is_none());
+}
+
+#[test]
+fn database_failure_maps_to_wiring_error() {
+    let db_err = DbError::NotFound {
+        entity: "camera",
+        id: "abc".into(),
+    };
+    let wiring: WiringError = db_err.into();
+    assert!(matches!(wiring, WiringError::Database(_)));
+    assert!(
+        wiring
+            .to_string()
+            .starts_with("failed to initialise database:"),
+        "{wiring}"
+    );
+}
