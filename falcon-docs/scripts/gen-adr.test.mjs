@@ -62,6 +62,10 @@ describe("renderRecord", () => {
     const fm = frontmatter(renderRecord("0001-use-a-thing.pkl", record({}), slugs));
     assert.match(fm, /^title: "ADR 0001: Use a thing"$/m);
     assert.match(fm, /^generated: "adr\/0001-use-a-thing.pkl"$/m);
+    assert.match(
+      fm,
+      new RegExp(`^editUrl: "${REPO_URL}/edit/master/adr/0001-use-a-thing.pkl"$`, "m"),
+    );
     assert.match(fm, /^ {2}order: 1$/m);
   });
 
@@ -130,6 +134,7 @@ describe("renderAll", () => {
     assert.deepEqual([...pages.keys()], ["index.md", "0001-first.md", "0002-second.md"]);
     const index = pages.get("index.md");
     assert.match(frontmatter(index), /^generated: "adr\/index.pkl"$/m);
+    assert.match(frontmatter(index), /^editUrl: false$/m);
     assert.ok(index.indexOf("0001-first") < index.indexOf("0002-second"));
     assert.match(index, /\| \[0001\]\(\/developer\/decisions\/0001-first\/\) \|/);
     assert.match(index, /\| Second \\\| piped \|/);

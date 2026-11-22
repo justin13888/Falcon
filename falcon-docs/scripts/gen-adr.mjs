@@ -82,6 +82,8 @@ export function renderRecord(file, record, slugs) {
     `  label: ${yamlString(`${pad(record.id)} ${record.title}`)}`,
     `  order: ${record.id}`,
     `generated: ${yamlString(`adr/${file}`)}`,
+    // The page is gitignored output: "Edit page" opens the record instead.
+    `editUrl: ${yamlString(`${REPO_URL}/edit/master/adr/${file}`)}`,
     "---",
     "",
     `<!-- Generated from adr/${file} by falcon-docs/scripts/gen-adr.mjs; edit the record, not this page. -->`,
@@ -104,6 +106,8 @@ export function renderIndex(entries) {
     "sidebar:",
     "  order: 0",
     `generated: "adr/index.pkl"`,
+    // An index of every record has no one file to edit.
+    "editUrl: false",
     "---",
     "",
     "<!-- Generated from adr/ by falcon-docs/scripts/gen-adr.mjs; edit the records, not this page. -->",
