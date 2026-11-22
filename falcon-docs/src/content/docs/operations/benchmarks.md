@@ -3,7 +3,7 @@ title: "Benchmarks"
 status: draft
 ---
 
-**Owns:** `falcon-bench/*` (crate manifest, benches, e2e harness, baselines), `.github/workflows/bench.yml`
+**Owns:** `falcon-bench/*` (crate manifest, benches, e2e harness, baselines), `.github/workflows/nightly.yml`
 **Related:** [testing.md](testing.md) (test conventions the harness reuses), [deployment.md](deployment.md) (release profile), [../stream/recording.md](../stream/recording.md), [../storage/encryption.md](../storage/encryption.md), [../configuration.md](../configuration.md) (`synthetic://` cameras)
 
 ## Purpose
@@ -172,7 +172,7 @@ Booleans report; they do not gate (D4).
 (date + hardware in the filename). Baselines are committed so regressions
 are visible in review; they are never asserted in CI.
 
-### CI (`.github/workflows/bench.yml`)
+### CI (`.github/workflows/nightly.yml`)
 
 `workflow_dispatch` + nightly schedule: builds release, runs the
 micro-benches in `--quick` mode and a reduced e2e pass (2 cameras, 30 s,

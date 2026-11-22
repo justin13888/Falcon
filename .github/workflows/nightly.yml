@@ -1,8 +1,13 @@
-# Falcon benchmarks: informational only, never gating — shared runners are
-# too noisy for thresholds (docs/operations/benchmarks.md D4). Authoritative
-# numbers come from on-device runs of the same commands, recorded under
-# falcon-bench/baselines/.
-name: bench
+# Falcon CI, nightly tier (adr/0026): benchmarks on master's head.
+# Informational only, never gating — shared runners are too noisy for
+# thresholds (docs/operations/benchmarks.md D4). Authoritative numbers come
+# from on-device runs of the same commands, recorded under
+# falcon-bench/baselines/. The one benchmark that gates, the CPU budget,
+# gates release PRs (release-pr.yml), not this tier.
+name: nightly
+
+permissions:
+  contents: read
 
 on:
   workflow_dispatch:

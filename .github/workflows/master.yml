@@ -1,0 +1,221 @@
+# Falcon CI, master tier (adr/0026): every push to master runs the PR tier
+# in full, with no path filters, and adds the gates too slow or too
+# environment-bound for every pull request. Master is never considered
+# stable: a regression only this tier catches lands before it is found,
+# and the release-PR tier (release-pr.yml, which runs this workflow) is
+# what formalises a release.
+#
+# `features` is `mise run features:check`, `coverage` is `mise run
+# coverage` and `deny` is `mise run deny`. The `container` job has no mise
+# task: it needs a Docker daemon, which a pre-handoff gate on a developer
+# machine cannot assume.
+#
+# Slots, keyed on mise tasks the way ci.yml describes:
+#
+#   helm:lint  Helm chart lint (deploy/helm/falcon)
+#   e2e:kind   the chart on a kind cluster, HA values, lease takeover
+name: master
+
+on:
+  push:
+    branches: [master]
+  workflow_call:
+
+permissions:
+  contents: read
+
+# Every master commit keeps its own verdict, so a push run is grouped by
+# its own run id and never queues behind or replaces another; a release
+# PR's newer push supersedes its older run.
+concurrency:
+  group: master-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  # See ci.yml: debug info overflows the hosted runner's disk.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+
+jobs:
+  pr-tier:
+    uses: ./.github/workflows/ci.yml
+    with:
+      full: true
+
+  # `mise run features:check`. The PR tier's single `--all-features` pass
+  # proves the union compiles; it says nothing about the combinations in
+  # between, which is where an unguarded `cfg` or a feature-gated import
+  # actually breaks.
+  features:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free runner disk space
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+      - name: Install toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Install nasm (openh264 source build)
+        run: sudo apt-get update && sudo apt-get install -y nasm
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-hack
+      - name: every reachable feature combination
+        run: cargo hack check --workspace --feature-powerset --no-dev-deps
+
+  # `mise run coverage`, plus an lcov report kept as an artifact. Coverage
+  # is reported, not gated: the tier fails on a failing test, never on a
+  # percentage.
+  coverage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free runner disk space
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+      - name: Install toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup component add llvm-tools-preview
+      - name: Install nasm (openh264 source build)
+        run: sudo apt-get update && sudo apt-get install -y nasm
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov,cargo-nextest
+      - name: coverage
+        run: cargo llvm-cov nextest --workspace --lcov --output-path lcov.info
+        env:
+          CARGO_INCREMENTAL: "0"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage-lcov
+          path: lcov.info
+          if-no-files-found: error
+
+  # Container image (deploy/Dockerfile). Image-only regressions -- a missing
+  # runtime library, a broken stage graph -- are found nowhere else before
+  # an operator finds them. The image build is the gate; the exec-form
+  # invocations below are the smoke test, chosen because they exercise the
+  # binary in the image without needing cameras, storage, or a database.
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free runner disk space
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+      - uses: docker/setup-buildx-action@v3
+      - name: Build the CPU image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/Dockerfile
+          target: runtime
+          build-args: FALCON_GIT_SHA=${{ github.sha }}
+          load: true
+          tags: falcon:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      # `falcon healthcheck` with nothing listening must fail, and must do so
+      # as a clean nonzero exit rather than a panic or a hang -- that is the
+      # contract the container HEALTHCHECK depends on.
+      - name: healthcheck exits nonzero with no server running
+        run: |
+          if docker run --rm falcon:ci healthcheck --timeout 2; then
+            echo "healthcheck succeeded with no server running"; exit 1
+          fi
+      # The example config enables at-rest encryption with an env-sourced
+      # master key (`[storage.encryption.key_vault] source = "env"`), so
+      # validating it without that variable only proves the key check fires.
+      # The key comes from the image's own `generate-key`, which smoke-tests
+      # that subcommand in the same step and keeps the secret off disk.
+      - name: config-validate accepts the example config
+        run: |
+          set -euo pipefail
+          key="$(docker run --rm falcon:ci generate-key)"
+          test -n "$key"
+          docker run --rm -e FALCON_MASTER_KEY="$key" \
+            -v "$PWD/deploy/falcon.example.toml:/etc/falcon/config.toml:ro" \
+            falcon:ci config-validate
+      # The image must carry a loadable ONNX Runtime at the exact path
+      # ORT_DYLIB_PATH names. `ort` is load-dynamic and panics when it cannot
+      # resolve the library, so an image missing it aborts the process on the
+      # first configured model -- which is precisely the regression this
+      # asserts against. distroless has no shell, so the check runs against a
+      # non-distroless stage that shares the fetch.
+      - name: ONNX Runtime is present in the image
+        run: |
+          set -euo pipefail
+          docker run --rm --entrypoint /usr/local/bin/falcon falcon:ci --version
+          docker rm -f falcon-ci >/dev/null 2>&1 || true
+          docker create --name falcon-ci falcon:ci
+          trap 'docker rm -f falcon-ci >/dev/null 2>&1 || true' EXIT
+          # The WHOLE directory, not the single file: upstream ships
+          # libonnxruntime.so as a symlink chain (.so -> .so.1 ->
+          # .so.1.22.0), and `docker cp` copies a symlink as a symlink, so
+          # extracting just the name `ORT_DYLIB_PATH` points at yields a
+          # dangling link and fails `test -s` against a perfectly good
+          # image. Copying the directory brings the targets along, so the
+          # chain resolves and the assertion tests what it means to: that
+          # the path really reaches a non-empty library.
+          rm -rf /tmp/ortlib
+          docker cp falcon-ci:/usr/local/lib/onnxruntime /tmp/ortlib
+          test -s /tmp/ortlib/libonnxruntime.so
+          # The sibling providers LD_LIBRARY_PATH exists to resolve.
+          test -s /tmp/ortlib/libonnxruntime_providers_shared.so
+
+  # Slots: the Helm chart lint and its kind e2e, once the chart lands.
+  helm:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        task: ["helm:lint", "e2e:kind"]
+    env:
+      MISE_TASK_RUN_AUTO_INSTALL: "false"
+      TASK: ${{ matrix.task }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+        with:
+          install: false
+      - id: slot
+        run: bash .github/ci/slot.sh "$TASK"
+      - if: steps.slot.outputs.active == 'true'
+        name: Install the task's tools
+        run: bash .github/ci/slot.sh tools "$TASK" | xargs -r mise install
+      - if: steps.slot.outputs.active == 'true'
+        name: ${{ matrix.task }}
+        run: mise run "$TASK"
+
+  # `mise run deny` (deny.toml): advisories, licenses, bans and sources.
+  # Only cargo-deny is installed; cargo itself comes from rustup, which
+  # `cargo metadata` needs.
+  deny:
+    runs-on: ubuntu-latest
+    env:
+      MISE_TASK_RUN_AUTO_INSTALL: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: jdx/mise-action@v2
+        with:
+          install_args: aqua:EmbarkStudios/cargo-deny
+      - name: deny
+        run: mise run deny
+
+  # The tier's one required check, as in ci.yml.
+  master-tier:
+    needs: [pr-tier, features, coverage, container, helm, deny]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          RESULTS: ${{ toJSON(needs.*.result) }}
+        run: |
+          set -euo pipefail
+          echo "$RESULTS"
+          if jq -e 'any(.[]; . != "success")' <<<"$RESULTS" >/dev/null; then
+            echo "a master-tier gate did not succeed"; exit 1
+          fi

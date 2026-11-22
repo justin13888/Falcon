@@ -1,0 +1,132 @@
+# Falcon CI, release-PR tier (adr/0026): the release PR release-plz opens
+# (release-plz.yml) runs everything. That is the master tier in full,
+# which runs the PR tier in full, plus the gates that formalise a release:
+# the images built for both architectures the release publishes, the
+# CPU-budget benchmark and the end-to-end suite against mediamtx. Merging
+# the release PR tags the release (adr/0027), so this tier is the evidence
+# the tag stands on.
+#
+# A release PR is a pull request from a `release-plz-*` branch of this
+# repository; ci.yml's direct run on one skips its gate groups, so no gate
+# runs twice. A
+# release PR opened with GITHUB_TOKEN starts no workflow at all, this one
+# included; RELEASE_PLZ_TOKEN is what makes the tier run (release-plz.yml).
+#
+# Slots, keyed on mise tasks the way ci.yml describes:
+#
+#   bench:cpu-budget  8 cameras on 4 pinned cores within the CPU budget
+#   e2e:mediamtx      the full end-to-end suite against mediamtx streams
+name: release-pr
+
+on:
+  pull_request:
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-pr-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  master-tier:
+    if: startsWith(github.head_ref, 'release-plz-') && github.event.pull_request.head.repo.full_name == github.repository
+    uses: ./.github/workflows/master.yml
+
+  # One native runner per architecture, as release.yml builds them:
+  # compiling the workspace under QEMU takes hours. Built and smoke-tested,
+  # never pushed; the tag's release.yml run publishes.
+  image:
+    if: startsWith(github.head_ref, 'release-plz-') && github.event.pull_request.head.repo.full_name == github.repository
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free runner disk space
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+      - uses: docker/setup-buildx-action@v3
+      - name: Build the CPU image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/Dockerfile
+          target: runtime
+          platforms: linux/${{ matrix.arch }}
+          build-args: FALCON_GIT_SHA=${{ github.event.pull_request.head.sha }}
+          load: true
+          tags: falcon:release-pr
+          # The scope release.yml reads, so the tag's build starts warm.
+          cache-from: type=gha,scope=release-${{ matrix.arch }}
+          cache-to: type=gha,scope=release-${{ matrix.arch }},mode=max
+      # The image must report the version the release PR sets, and its
+      # healthcheck must fail cleanly with nothing listening.
+      - name: The image reports the release version
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          test -n "$version"
+          docker run --rm --entrypoint /usr/local/bin/falcon falcon:release-pr --version \
+            | tee /dev/stderr | grep -Fx "falcon $version"
+          if docker run --rm falcon:release-pr healthcheck --timeout 2; then
+            echo "healthcheck succeeded with no server running"; exit 1
+          fi
+
+  # Slots: the CPU-budget gate and the mediamtx e2e, once their tasks land.
+  slot:
+    if: startsWith(github.head_ref, 'release-plz-') && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        task: ["bench:cpu-budget", "e2e:mediamtx"]
+    env:
+      MISE_TASK_RUN_AUTO_INSTALL: "false"
+      TASK: ${{ matrix.task }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+        with:
+          install: false
+      - id: slot
+        run: bash .github/ci/slot.sh "$TASK"
+      - if: steps.slot.outputs.active == 'true'
+        name: Install toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - if: steps.slot.outputs.active == 'true'
+        name: Install nasm (openh264 source build)
+        run: sudo apt-get update && sudo apt-get install -y nasm
+      - if: steps.slot.outputs.active == 'true'
+        uses: Swatinem/rust-cache@v2
+      - if: steps.slot.outputs.active == 'true'
+        name: Install the task's tools
+        run: bash .github/ci/slot.sh tools "$TASK" | xargs -r mise install
+      - if: steps.slot.outputs.active == 'true'
+        name: ${{ matrix.task }}
+        run: mise run "$TASK"
+
+  # The tier's one required check. On a pull request that is not a release
+  # PR every gate is skipped, and so is this, so it never blocks one.
+  release-pr-tier:
+    needs: [master-tier, image, slot]
+    if: always() && startsWith(github.head_ref, 'release-plz-') && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          RESULTS: ${{ toJSON(needs.*.result) }}
+        run: |
+          set -euo pipefail
+          echo "$RESULTS"
+          if jq -e 'any(.[]; . != "success")' <<<"$RESULTS" >/dev/null; then
+            echo "a release-PR-tier gate did not succeed"; exit 1
+          fi

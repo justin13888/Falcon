@@ -7,15 +7,25 @@ date = "2026-11-21"
 context {
   "Running every check on every pull request is slow; running too few lets master break."
   "Master is never considered stable; release pull requests formalise the checks."
+  "Several gates (OpenAPI drift, Helm and kind, the CPU budget, the mediamtx e2e) test subjects that land in later issues."
 }
 decision {
-  "PR tier: fmt, clippy, nextest, rustdoc, UI check and test, docs-site build, PR-title lint and OpenAPI drift."
-  "Master adds the feature powerset, coverage, container build and smoke test, Helm lint with a kind e2e, and cargo-deny."
-  "Release PRs add multi-arch images, the CPU-budget benchmark gate and the full e2e against mediamtx; benchmarks run nightly."
+  "PR tier (ci.yml, pr-title.yml): fmt, clippy, the feature union, nextest, rustdoc, ADR and commit-rule checks, UI check and test, docs-site build, PR-title lint and OpenAPI drift."
+  "Master tier (master.yml) runs the PR tier in full and adds the feature powerset, coverage, container build and smoke test, Helm lint with a kind e2e, and cargo-deny."
+  "Release-PR tier (release-pr.yml) runs the master tier and adds amd64 and arm64 image builds, the CPU-budget benchmark gate and the full e2e against mediamtx; nightly.yml runs the benchmarks."
+  "Tiers nest as reusable workflows, and each ends in one aggregate job (pr-tier, master-tier, release-pr-tier) that is the check to require."
+  "On a pull request, path filters skip gate groups a change cannot reach; the rule is .github/ci/changes.sh, tested by `mise run ci:test`, and an unclassified path runs the Rust gates."
+  "A release PR is a pull request from a `release-plz-*` branch of this repository; ci.yml's direct run on one skips its gate groups, so no gate runs twice."
+  "A gate whose subject has not landed is a slot keyed on a mise task: it runs the task once mise.toml defines it, and passes with a notice until then."
+  "A slot runs with mise auto-install off and installs only the tools in its task's `tools` tables, so activating one never builds every pinned tool."
+  "cargo-deny's policy is deny.toml; advisories present when it landed are ignored by id, each owned by the dependency upgrade (#25), which must empty the list."
 }
 consequences {
   "Pull requests get fast feedback; expensive checks run less often."
   "A regression only the master tier catches lands before it is found."
+  "Landing a slot's subject means defining its mise task; nothing in the workflows changes."
+  "A new RustSEC advisory turns the master tier red with no change to the repository."
+  "A release PR opened with GITHUB_TOKEN runs no tier at all; RELEASE_PLZ_TOKEN is required for the release-PR gates."
 }
 alternatives {
   new {
@@ -23,6 +33,16 @@ alternatives {
     rejectedBecause =
       "Multi-arch builds and the kind e2e make every pull request wait far too long."
   }
+  new {
+    option = "Workflow-level `paths` filters, or a third-party paths-filter action"
+    rejectedBecause =
+      "A workflow skipped by `paths` never reports its required check, and an action's rule cannot be tested in this repository."
+  }
+  new {
+    option = "Leave a gate out until its subject lands"
+    rejectedBecause =
+      "Each landing issue would then also have to edit the tier, and the tier would silently lack the gate if it forgot."
+  }
 }
-issues { 23 }
+issues { 23; 25 }
 tags { "ci" }

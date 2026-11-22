@@ -19,6 +19,12 @@ pkl = "0.33.0"
 hk = "2.13.0"
 "github:convco/convco" = "0.7.2"
 taplo = "0.10.0"
+# Supply-chain policy (deny.toml), run on the master CI tier (adr/0026).
+"aqua:EmbarkStudios/cargo-deny" = "0.22.0"
+# Workflow and CI-script lint (`mise run ci:test`): actionlint checks job
+# graphs, expressions and inline scripts, the latter through shellcheck.
+actionlint = "1.7.12"
+"aqua:koalaman/shellcheck" = "0.11.0"
 biome = "2.6.8"
 # The docs site (falcon-docs/, adr/0028) is built with bun, as Cloudflare
 # Pages builds it.
@@ -69,6 +75,12 @@ env = { CARGO_INCREMENTAL = "0" }
 description = "Every reachable feature combination"
 run = "cargo hack check --workspace --feature-powerset --no-dev-deps"
 env = { CARGO_INCREMENTAL = "0" }
+
+[tasks.deny]
+# Not part of `check`: it reads the live RustSEC database, so its verdict
+# changes with no change to this repository. The master CI tier runs it.
+description = "Supply chain: advisories, licenses, bans and sources (deny.toml)"
+run = "cargo deny --locked check"
 
 [tasks."docs:check"]
 description = "rustdoc with warnings denied"
@@ -151,6 +163,24 @@ description = "Commit-message rule fixtures: accepted, refused, comment strippin
 # Fixtures under commits/fixtures/, like adr/fixtures/ for the records.
 run = "bash commits/fixtures_test.sh"
 
+# --- CI path filters (.github/ci) -----------------------------------------
+# The PR tier skips gate groups a change cannot reach (adr/0026). The
+# classifier is a script so CI and a developer run the same rule, and its
+# cases are a gate of their own, like the commit-message fixtures.
+
+[tasks."ci:changes"]
+description = "Print the PR-tier gate groups the changed paths on stdin reach"
+run = "bash .github/ci/changes.sh"
+
+[tasks."ci:test"]
+description = "CI: workflow and script lint, PR-tier path-filter cases, slot activation"
+run = [
+    "actionlint",
+    "shellcheck .github/ci/*.sh",
+    "bash .github/ci/changes_test.sh",
+    "bash .github/ci/slot_test.sh",
+]
+
 [tasks."hooks:install"]
 description = "Install the hk git hooks (commit-msg, pre-commit, pre-push), launched through mise"
 # Explicit rather than a mise postinstall hook: `mise install` also runs in
@@ -221,7 +251,7 @@ depends = ["site:install"]
 run = "bun run dev"
 
 [tasks.check]
-description = "Pre-handoff gate: format, lint, tests, feature union, docs, decision records, ops UI, docs site"
+description = "Pre-handoff gate: format, lint, tests, feature union, docs, decision records, commit rule, CI path filters, ops UI, docs site"
 depends = [
     "format:check",
     "lint",
@@ -231,6 +261,7 @@ depends = [
     "adr:check",
     "adr:test",
     "commits:test",
+    "ci:test",
     "ui:check",
     "ui:test",
     "ui:build",

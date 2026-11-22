@@ -1,15 +1,47 @@
-# Falcon CI. The `check`, `adr`, `commits`, `docs-site` and `ui` jobs together are
-# `mise run check`; the `features` job is `mise run features:check`, which
-# mise defines separately because the powerset is slow. mise.toml is the contract, this file is its
-# CI enactment, and they must not drift. The one gate mise does not define is
-# the `container` job: it needs a Docker daemon, which a pre-handoff gate on a
-# developer machine cannot assume. Owned by docs/operations/deployment.md.
+# Falcon CI, PR tier (adr/0026). The tiers nest: this workflow is the PR
+# tier; master.yml runs it in full and adds the master tier; release-pr.yml
+# runs master.yml and adds the release-PR tier; nightly.yml runs the
+# benchmarks. pr-title.yml checks the PR title, which master keeps.
+#
+# The `check`, `adr`, `commits`, `ci`, `docs-site` and `ui` jobs together
+# are `mise run check`. mise.toml is the contract, this file is its CI
+# enactment, and they must not drift.
+#
+# On a pull request, the `changes` job skips the gate groups the change
+# cannot reach (.github/ci/changes.sh, asserted by `mise run ci:test`). A
+# skipped job counts as passed, so `pr-tier` is the one check to require.
+# Called with `full: true` (by master.yml), every group runs.
+#
+# Slots: a gate whose subject has not landed yet is a job keyed on a mise
+# task. It runs that task once mise.toml defines it, and until then passes
+# with a notice. The issue that lands the subject defines the task, with
+# its tools in the task's own `tools` table, and the slot activates. A slot
+# runs with auto-install off, as every mise job here does, and installs
+# exactly those tools (.github/ci/slot.sh, asserted by `mise run ci:test`).
+#
+#   openapi:check  OpenAPI document drift (the Kynos port)
 name: ci
 
 on:
-  push:
-    branches: [master]
   pull_request:
+  workflow_call:
+    inputs:
+      full:
+        description: Run every gate group, ignoring path filters
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# The tier names its own group: a called workflow shares its caller's
+# `github` context, so a bare workflow/ref group would collide with the
+# caller's. A pull request's newer push supersedes its older run; a push
+# to master is grouped by its run id, so every master commit keeps its own
+# verdict.
+concurrency:
+  group: ci-${{ inputs.full && 'full' || 'pr' }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -21,7 +53,44 @@ env:
   CARGO_PROFILE_TEST_DEBUG: "0"
 
 jobs:
+  # Which gate groups run. A release PR runs every gate through
+  # release-pr.yml, so here, as a direct pull_request run, it skips them all
+  # rather than run them twice; only a same-repository release-plz branch
+  # counts, so a fork cannot skip its gates by naming its branch alike.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      rust: ${{ steps.groups.outputs.rust }}
+      ui: ${{ steps.groups.outputs.ui }}
+      site: ${{ steps.groups.outputs.site }}
+      adr: ${{ steps.groups.outputs.adr }}
+      commits: ${{ steps.groups.outputs.commits }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # A pull_request run checks out the merge commit, whose first
+          # parent is the base: HEAD^1..HEAD is exactly what merging adds.
+          fetch-depth: 2
+      - id: groups
+        env:
+          FULL: ${{ inputs.full && 'true' || 'false' }}
+          EVENT: ${{ github.event_name }}
+          HEAD_REF: ${{ github.head_ref }}
+          SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+        run: |
+          set -euo pipefail
+          if [ "$FULL" = "true" ]; then
+            bash .github/ci/changes.sh --all
+          elif [ "$EVENT" = "pull_request" ] && [ "$SAME_REPO" = "true" ] && [[ $HEAD_REF == release-plz-* ]]; then
+            echo "::notice::release PR: release-pr.yml runs every tier"
+            bash .github/ci/changes.sh </dev/null
+          else
+            git diff --name-only -z HEAD^1 HEAD | tr '\0' '\n' | bash .github/ci/changes.sh
+          fi | tee -a "$GITHUB_OUTPUT"
+
   check:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -66,104 +135,45 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
 
-  # `mise run features:check`. The `check` job's single `--all-features`
-  # pass proves the union compiles; it says nothing about the combinations
-  # in between, which is where an unguarded `cfg` or a feature-gated import
-  # actually breaks. Separate job because the powerset is slow and its
-  # failures are unrelated to the fast gates above.
-  features:
+  # Slot: `mise run openapi:check`, once the committed OpenAPI document and
+  # its drift task exist. Like every slot, it installs only the tools its
+  # task (and what that depends on) names (.github/ci/slot.sh).
+  openapi:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
+    env:
+      MISE_TASK_RUN_AUTO_INSTALL: "false"
+      TASK: openapi:check
     steps:
       - uses: actions/checkout@v4
-      - name: Free runner disk space
-        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
-      - name: Install toolchain
+      - uses: jdx/mise-action@v2
+        with:
+          install: false
+      - id: slot
+        run: bash .github/ci/slot.sh "$TASK"
+      - if: steps.slot.outputs.active == 'true'
+        name: Install toolchain
         run: rustup show active-toolchain || rustup toolchain install
-      - name: Install nasm (openh264 source build)
+      - if: steps.slot.outputs.active == 'true'
+        name: Install nasm (openh264 source build)
         run: sudo apt-get update && sudo apt-get install -y nasm
-      - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-hack
-      - name: every reachable feature combination
-        run: cargo hack check --workspace --feature-powerset --no-dev-deps
-
-  # Container image (deploy/Dockerfile). Until this job existed the Dockerfile
-  # was never built by CI at all, so image-only regressions -- a missing
-  # runtime library, a broken stage graph -- could only be found by an
-  # operator. The image build is the gate; the two exec-form invocations
-  # below are the smoke test, chosen because they exercise the binary in the
-  # image without needing cameras, storage, or a database.
-  container:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Free runner disk space
-        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
-      - uses: docker/setup-buildx-action@v3
-      - name: Build the CPU image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: deploy/Dockerfile
-          target: runtime
-          load: true
-          tags: falcon:ci
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-      # `falcon healthcheck` with nothing listening must fail, and must do so
-      # as a clean nonzero exit rather than a panic or a hang -- that is the
-      # contract the container HEALTHCHECK depends on.
-      - name: healthcheck exits nonzero with no server running
-        run: |
-          if docker run --rm falcon:ci healthcheck --timeout 2; then
-            echo "healthcheck succeeded with no server running"; exit 1
-          fi
-      # The example config enables at-rest encryption with an env-sourced
-      # master key (`[storage.encryption.key_vault] source = "env"`), so
-      # validating it without that variable only proves the key check fires.
-      # The key comes from the image's own `generate-key`, which smoke-tests
-      # that subcommand in the same step and keeps the secret off disk.
-      - name: config-validate accepts the example config
-        run: |
-          set -euo pipefail
-          key="$(docker run --rm falcon:ci generate-key)"
-          test -n "$key"
-          docker run --rm -e FALCON_MASTER_KEY="$key" \
-            -v "$PWD/deploy/falcon.example.toml:/etc/falcon/config.toml:ro" \
-            falcon:ci config-validate
-      # The image must carry a loadable ONNX Runtime at the exact path
-      # ORT_DYLIB_PATH names. `ort` is load-dynamic and panics when it cannot
-      # resolve the library, so an image missing it aborts the process on the
-      # first configured model -- which is precisely the regression this
-      # asserts against. distroless has no shell, so the check runs against a
-      # non-distroless stage that shares the fetch.
-      - name: ONNX Runtime is present in the image
-        run: |
-          set -euo pipefail
-          docker run --rm --entrypoint /usr/local/bin/falcon falcon:ci --version
-          docker rm -f falcon-ci >/dev/null 2>&1 || true
-          docker create --name falcon-ci falcon:ci
-          trap 'docker rm -f falcon-ci >/dev/null 2>&1 || true' EXIT
-          # The WHOLE directory, not the single file: upstream ships
-          # libonnxruntime.so as a symlink chain (.so -> .so.1 ->
-          # .so.1.22.0), and `docker cp` copies a symlink as a symlink, so
-          # extracting just the name `ORT_DYLIB_PATH` points at yields a
-          # dangling link and fails `test -s` against a perfectly good
-          # image. Copying the directory brings the targets along, so the
-          # chain resolves and the assertion tests what it means to: that
-          # the path really reaches a non-empty library.
-          rm -rf /tmp/ortlib
-          docker cp falcon-ci:/usr/local/lib/onnxruntime /tmp/ortlib
-          test -s /tmp/ortlib/libonnxruntime.so
-          # The sibling providers LD_LIBRARY_PATH exists to resolve.
-          test -s /tmp/ortlib/libonnxruntime_providers_shared.so
+      - if: steps.slot.outputs.active == 'true'
+        uses: Swatinem/rust-cache@v2
+      - if: steps.slot.outputs.active == 'true'
+        name: Install the task's tools
+        run: bash .github/ci/slot.sh tools "$TASK" | xargs -r mise install
+      - if: steps.slot.outputs.active == 'true'
+        name: openapi:check
+        run: mise run "$TASK"
 
   # Decision records (adr/): `mise run adr:check` and `mise run adr:test`,
   # both part of `mise run check`. Only pkl and node are installed: the
   # cargo tools in mise.toml would be built from source for nothing, and
   # MISE_TASK_RUN_AUTO_INSTALL=false keeps `mise run` from installing them.
   adr:
+    needs: changes
+    if: needs.changes.outputs.adr == 'true'
     runs-on: ubuntu-latest
     env:
       MISE_TASK_RUN_AUTO_INSTALL: "false"
@@ -182,6 +192,8 @@ jobs:
   # gives; git is preinstalled on the runner, and the fixtures isolate their
   # throwaway repository from its global configuration.
   commits:
+    needs: changes
+    if: needs.changes.outputs.commits == 'true'
     runs-on: ubuntu-latest
     env:
       MISE_TASK_RUN_AUTO_INSTALL: "false"
@@ -193,6 +205,23 @@ jobs:
       - name: commits:test
         run: mise run commits:test
 
+  # CI itself (`mise run ci:test`, part of `mise run check`): actionlint
+  # over every workflow, shellcheck over the CI scripts, and the path-filter
+  # and slot cases. Unfiltered: it is seconds long, and a filter that
+  # wrongly skips this job would hide its own defect. Only actionlint and
+  # shellcheck are installed; jq and git are preinstalled on the runner.
+  ci:
+    runs-on: ubuntu-latest
+    env:
+      MISE_TASK_RUN_AUTO_INSTALL: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+        with:
+          install_args: actionlint aqua:koalaman/shellcheck
+      - name: ci:test
+        run: mise run ci:test
+
   # Docs site (falcon-docs/, adr/0028): `mise run site:test` and `mise run
   # site:build`, both part of `mise run check`. The build is what Cloudflare
   # Pages runs: it renders the decision records, compiles every mermaid
@@ -200,6 +229,8 @@ jobs:
   # break the deployed site fails here first. bun runs the site; node runs
   # the decision-record generator inside the build.
   docs-site:
+    needs: changes
+    if: needs.changes.outputs.site == 'true'
     runs-on: ubuntu-latest
     env:
       MISE_TASK_RUN_AUTO_INSTALL: "false"
@@ -219,6 +250,8 @@ jobs:
   # this job rebuilds it from source and fails when the checked-in output no
   # longer matches. This is the enforcement mechanism the doc pins.
   ui:
+    needs: changes
+    if: needs.changes.outputs.ui == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -242,3 +275,19 @@ jobs:
         # --intent-to-add makes files the rebuild *added* visible to diff,
         # not just modified/deleted ones.
         run: git add -N dist && git diff --exit-code -- dist
+
+  # The tier's one required check: passes when every gate passed or was
+  # skipped by a path filter, fails when any gate failed or was cancelled.
+  pr-tier:
+    needs: [changes, check, openapi, adr, commits, ci, docs-site, ui]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          RESULTS: ${{ toJSON(needs.*.result) }}
+        run: |
+          set -euo pipefail
+          echo "$RESULTS"
+          if jq -e 'any(.[]; . == "failure" or . == "cancelled")' <<<"$RESULTS" >/dev/null; then
+            echo "a PR-tier gate failed"; exit 1
+          fi

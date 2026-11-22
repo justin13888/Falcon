@@ -3,7 +3,7 @@ title: "Deployment and build"
 status: draft
 ---
 
-**Owns:** `deploy/Dockerfile`, `deploy/compose.yaml`, `deploy/dex.yaml`, `deploy/prometheus.yaml`, `deploy/prometheus-rules.yaml`, `deploy/otel-collector.yaml`, root `Cargo.toml` (workspace deps/lints/profiles), `rust-toolchain.toml`, `.cargo/config.toml`, `.github/workflows/ci.yml`, `.github/workflows/release.yml`, `mise.toml` (`deploy/nginx/*` is owned by [reverse-proxy](reverse-proxy.md))
+**Owns:** `deploy/Dockerfile`, `deploy/compose.yaml`, `deploy/dex.yaml`, `deploy/prometheus.yaml`, `deploy/prometheus-rules.yaml`, `deploy/otel-collector.yaml`, root `Cargo.toml` (workspace deps/lints/profiles), `rust-toolchain.toml`, `.cargo/config.toml`, `.github/workflows/{ci,pr-title,master,release-pr,release}.yml`, `.github/ci/*`, `mise.toml` (`deploy/nginx/*` is owned by [reverse-proxy](reverse-proxy.md))
 **Related:** [configuration](../configuration.md), [server/runtime](../server/runtime.md), [core/observability](../core/observability.md), [api/auth](../api/auth.md), [api/http](../api/http.md), [reverse-proxy](reverse-proxy.md), [host-setup](host-setup.md)
 
 ## Purpose
@@ -47,9 +47,10 @@ against a small edit, which is not how these five are used; `incremental/`
 was 32 GB of `target/` when measured (D8). `test` keeps incremental on
 deliberately — it is the one developers do re-run against small edits.
 
-CI intentionally runs the raw cargo and npm commands rather than mise so
-the workflow has no extra bootstrap dependency. `CARGO_INCREMENTAL=0` is
-deliberately *not* mirrored into `ci.yml` despite the no-drift rule there:
+CI's Rust and UI jobs run the raw cargo and npm commands rather than mise
+so they have no extra bootstrap dependency; the jobs that do use mise run
+with auto-install off and install only the tools they name. `CARGO_INCREMENTAL=0` is
+deliberately *not* mirrored into the workflows despite the no-drift rule there:
 `Swatinem/rust-cache` already sets it on every host cargo job. The
 `container` job does run cargo, but inside `docker build`, where a host
 environment variable does not reach it and where the `--release` builds are
@@ -437,13 +438,29 @@ the two values are kept in sync in `deploy/compose.yaml`.
   discovery ([../server/mqtt.md](../server/mqtt.md) D4). Start with
   `docker compose --profile mqtt up`.
 
-### Continuous integration (`.github/workflows/ci.yml`)
+### Continuous integration (`.github/workflows/`)
 
-Four jobs on `ubuntu-latest` for pushes to `master` and pull requests.
-**`mise.toml` is the contract and this workflow is its CI enactment**; the
+CI runs in four nested tiers ([ADR 0026](/developer/decisions/0026-ci-tiers/)),
+each ending in one aggregate job that is the check to require:
+
+| Tier | Workflow | Runs on | Adds | Aggregate |
+|---|---|---|---|---|
+| PR | `ci.yml`, `pr-title.yml` | pull requests | `mise run check`'s gates, path-filtered; PR-title lint; OpenAPI drift slot | `pr-tier` |
+| Master | `master.yml` | pushes to `master` | the PR tier unfiltered, plus `features`, `coverage`, `container`, `deny`, Helm/kind slots | `master-tier` |
+| Release PR | `release-pr.yml` | same-repository `release-plz-*` pull requests | the master tier, plus amd64/arm64 image builds, CPU-budget and mediamtx e2e slots | `release-pr-tier` |
+| Nightly | `nightly.yml` | schedule, `workflow_dispatch` | the benchmarks ([benchmarks](benchmarks.md)) | none |
+
+**`mise.toml` is the contract and the workflows are its CI enactment**; the
 two must not drift, and a gate that exists only in one of them is a bug.
+On a pull request, `.github/ci/changes.sh` maps the changed paths to the
+gate groups they reach and the `changes` job skips the rest; a path it does
+not classify runs the Rust gates. A *slot* is a job keyed on a mise task
+whose subject has not landed: it passes with a notice until `mise.toml`
+defines the task, then runs it, installing only the tools that task names
+(`.github/ci/slot.sh`). `mise run ci:test` lints every workflow with
+actionlint and asserts the path-filter and slot cases.
 
-`check` (= `mise run check`): `cargo fmt
+`check` (PR tier; part of `mise run check`): `cargo fmt
 --all --check`, `cargo clippy --workspace --all-targets` (**without** `-D
 warnings` — the workspace deliberately keeps hygiene lints at `warn`, root
 `Cargo.toml [workspace.lints]`; clippy's deny-by-default correctness lints
@@ -460,14 +477,15 @@ workspace's testing contract is process-per-test isolation
 binary. A test that leaks `static` or thread-local state passes under
 `cargo test` and violates the contract the repository claims to hold.
 
-`features` (= `mise run features:check`): `cargo hack check --workspace
+`features` (master tier; `mise run features:check`): `cargo hack check --workspace
 --feature-powerset --no-dev-deps`. The `check` job's single `--all-features`
 pass proves the *union* compiles and says nothing about the combinations
 between, which is exactly where an unguarded `cfg` or a feature-gated
 import breaks. Kept a separate job because the powerset is slow and its
 failures are unrelated to the fast gates.
 
-`container`: builds `deploy/Dockerfile`'s `runtime` target and smoke-tests
+`container` (master tier; no mise task, it needs a Docker daemon): builds
+`deploy/Dockerfile`'s `runtime` target and smoke-tests
 the binary inside the image — `healthcheck` must exit nonzero and cleanly
 with nothing listening, `config-validate` must accept the example config,
 and `libonnxruntime` must exist at the path `ORT_DYLIB_PATH` names (the
