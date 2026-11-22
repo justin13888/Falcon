@@ -38,7 +38,7 @@ Subsystem crates, one binary ([ADR 0029](https://github.com/justin13888/Falcon/b
 | `falcon-server` | Composition root: the `falcon` binary, `wire_*` modules, signals |
 | `testkit` | Shared test fixtures (dev only) |
 
-```mermaid
+```mermaid title="Workspace crates and their production dependency edges"
 flowchart LR
   core[falcon-core]
   media[falcon-media]
