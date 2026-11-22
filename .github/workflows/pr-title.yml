@@ -1,5 +1,6 @@
-# The PR title is the commit master keeps: pull requests merge by squash
-# only, under their title (adr/0024). This checks it against the same rule
+# Falcon CI, PR tier (adr/0026), the PR-title lint. The PR title is the
+# commit master keeps: pull requests merge by squash only, under their
+# title (adr/0024). This checks it against the same rule
 # and the same command the commit-msg hook ends in, `mise run
 # commits:message`, which reads .convco. It has no merge exemption: a title
 # starting `Merge ` is refused like any other non-conventional title.
