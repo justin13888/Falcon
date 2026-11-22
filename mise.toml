@@ -132,6 +132,11 @@ description = "Check every non-merge commit in a range (default origin/master..H
 usage = 'arg "[range]" default="origin/master..HEAD" help="Commit range to check"'
 run = 'convco check "$usage_range"'
 
+[tasks."commits:test"]
+description = "Commit-message rule fixtures: accepted, refused, comment stripping, merge exemption"
+# Fixtures under commits/fixtures/, like adr/fixtures/ for the records.
+run = "bash commits/fixtures_test.sh"
+
 [tasks."hooks:install"]
 description = "Install the hk git hooks (commit-msg, pre-commit, pre-push), launched through mise"
 # Explicit rather than a mise postinstall hook: `mise install` also runs in
@@ -182,6 +187,7 @@ depends = [
     "docs:check",
     "adr:check",
     "adr:test",
+    "commits:test",
     "ui:check",
     "ui:test",
     "ui:build",

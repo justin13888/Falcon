@@ -1,0 +1,1 @@
+ci: check that every PR title is a Conventional Commit
