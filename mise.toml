@@ -79,6 +79,14 @@ run = [
   "pkl test --no-cache adr/fixtures/fixtures_test.pkl",
 ]
 
+[tasks."adr:render"]
+description = "Render the decision records into the docs site (generated, gitignored)"
+run = "pkl eval --no-cache -f json adr/index.pkl | node falcon-docs/scripts/gen-adr.mjs render - falcon-docs/src/content/docs/developer/decisions"
+
+[tasks."adr:test"]
+description = "Decision-record generator tests (node:test)"
+run = "node --test falcon-docs/scripts/gen-adr.test.mjs"
+
 # --- Ops UI (falcon-server/ui) ------------------------------------------
 # These mirror the `ui` job in .github/workflows/ci.yml. They exist here
 # because `check` is the documented pre-handoff gate: without them a
@@ -121,6 +129,7 @@ depends = [
   "all-features",
   "docs:check",
   "adr:check",
+  "adr:test",
   "ui:check",
   "ui:test",
   "ui:build",
