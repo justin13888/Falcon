@@ -1,0 +1,78 @@
+---
+// Starlight PageTitle override: renders the `status` frontmatter field
+// (src/content.config.ts) as a badge beside an authored page's title, and on
+// a generated page the banner naming the source it was rendered from. The
+// status mapping is shared with the sidebar (src/lib/status-badge.mjs).
+import { Badge } from "@astrojs/starlight/components";
+import Default from "@astrojs/starlight/components/PageTitle.astro";
+import { titleBadge } from "../lib/status-badge.mjs";
+
+const { status, generated } = Astro.locals.starlightRoute.entry.data;
+// A generated page has no review state; a status on one would claim a review
+// its source never had.
+if (generated && status) {
+  throw new Error(
+    `${Astro.locals.starlightRoute.entry.id} is generated and sets status: ${status}`,
+  );
+}
+const badge = titleBadge(status);
+---
+
+{
+  badge ? (
+    <div class="title-with-status">
+      <Default><slot /></Default>
+      <Badge text={badge.text} variant={badge.variant} />
+    </div>
+  ) : (
+    <Default><slot /></Default>
+  )
+}
+{
+  generated && (
+    <p class="generated-banner not-content">
+      <span class="generated" title="Rendered from its source at build time; edit the source">
+        Generated
+      </span>
+      <span>
+        from <code>{generated}</code>
+      </span>
+    </p>
+  )
+}
+
+<style>
+  .title-with-status {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    margin-block-start: 1rem;
+  }
+
+  /* Default's h1 carries its own margin-block-start, which would offset this
+     flex item against the badge; the wrapper above carries it instead. */
+  .title-with-status :global(h1) {
+    margin-block-start: 0;
+  }
+
+  .generated-banner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    margin-block-start: 0.75rem;
+    font-size: var(--sl-text-sm);
+    color: var(--sl-color-gray-2);
+  }
+
+  .generated {
+    padding: 0.125rem 0.5rem;
+    border: 1px dashed var(--sl-color-gray-4);
+    border-radius: var(--falcon-radius-pill);
+    font-weight: 600;
+    font-size: var(--sl-text-xs);
+    letter-spacing: 0.02em;
+    text-transform: uppercase;
+  }
+</style>

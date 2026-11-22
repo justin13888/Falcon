@@ -7,7 +7,7 @@ date = "2026-11-21"
 context {
   "Running every check on every pull request is slow; running too few lets master break."
   "Master is never considered stable; release pull requests formalise the checks."
-  "Several gates (OpenAPI drift, the docs site, Helm and kind, the CPU budget, the mediamtx e2e) test subjects that land in later issues."
+  "Several gates (OpenAPI drift, Helm and kind, the CPU budget, the mediamtx e2e) test subjects that land in later issues."
 }
 decision {
   "PR tier (ci.yml, pr-title.yml): fmt, clippy, the feature union, nextest, rustdoc, ADR and commit-rule checks, UI check and test, docs-site build, PR-title lint and OpenAPI drift."

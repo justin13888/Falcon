@@ -22,6 +22,9 @@ taplo = "0.10.0"
 # Supply-chain policy (deny.toml), run on the master CI tier (adr/0026).
 "aqua:EmbarkStudios/cargo-deny" = "0.22.0"
 biome = "2.6.8"
+# The docs site (falcon-docs/, adr/0028) is built with bun, as Cloudflare
+# Pages builds it.
+bun = "1.4.3"
 
 [tasks.test]
 description = "Correctness: full workspace test suite, one process per test"
@@ -209,8 +212,37 @@ depends = ["ui:install"]
 # not just modified or deleted ones. Mirrors the CI drift guard.
 run = ["npm run build", "git add -N dist && git diff --exit-code -- dist"]
 
+# --- Docs site (falcon-docs) ---------------------------------------------
+# Mirror the `docs-site` job in .github/workflows/ci.yml. `docs` at the root
+# is a symlink to falcon-docs/src/content/docs, so these build every page.
+
+[tasks."site:install"]
+description = "Install the docs site dependencies from the lockfile"
+dir = "falcon-docs"
+run = "bun install --frozen-lockfile"
+
+[tasks."site:test"]
+description = "Docs site unit tests (vitest): remark plugins, sidebar badges, page frontmatter"
+dir = "falcon-docs"
+depends = ["site:install"]
+run = "bun run test"
+
+[tasks."site:build"]
+description = "Build the docs site; fails on a dead internal link or an unrenderable diagram"
+dir = "falcon-docs"
+depends = ["site:install"]
+# `bun run build` renders the decision records first, so this is exactly
+# what Cloudflare Pages runs.
+run = "bun run build"
+
+[tasks."site:dev"]
+description = "Serve the docs site locally with live reload"
+dir = "falcon-docs"
+depends = ["site:install"]
+run = "bun run dev"
+
 [tasks.check]
-description = "Pre-handoff gate: format, lint, tests, feature union, docs, decision records, commit rule, CI path filters, ops UI"
+description = "Pre-handoff gate: format, lint, tests, feature union, docs, decision records, commit rule, CI path filters, ops UI, docs site"
 depends = [
     "format:check",
     "lint",
@@ -224,4 +256,6 @@ depends = [
     "ui:check",
     "ui:test",
     "ui:build",
+    "site:test",
+    "site:build",
 ]

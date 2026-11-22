@@ -1,0 +1,394 @@
+---
+title: "Configuration"
+status: draft
+---
+
+**Owns:** `falcon-core/src/config.rs`, `falcon-core/src/zones.rs`, `deploy/falcon.example.toml`
+**Related:** [architecture](architecture.md), [core/errors](core/errors.md), [storage/encryption](storage/encryption.md), [api/auth](api/auth.md), [api/http](api/http.md), [server/wiring](server/wiring.md), [server/runtime](server/runtime.md), [cv/pipeline](cv/pipeline.md), [cv/audio](cv/audio.md), [stream/recording](stream/recording.md)
+
+## Purpose
+
+One typed configuration tree (`FalconConfig`) is the sole input to the
+composition root: every tunable in the system is a key in this tree, loaded
+once at startup, validated before any service starts, and then passed down
+by value. This document is the complete key reference — sections, defaults,
+validation rules, and the duration string format.
+
+## Design
+
+### Loading and precedence
+
+`FalconConfig::load(path)` (`falcon-core/src/config.rs:58`) layers three
+figment sources, later wins:
+
+1. Built-in defaults (`Serialized::defaults(FalconConfig::default())`,
+   `falcon-core/src/config.rs:53`).
+2. The TOML file at `--config <path>`, which also reads the `FALCON_CONFIG`
+   env var (`falcon-server/src/cli.rs:17`). A missing file is a friendly
+   `ConfigError::Read`, not a figment diagnostic
+   (`falcon-core/src/config.rs:57-62`).
+3. Environment variables prefixed `FALCON_` with `__` as the nesting
+   separator (`falcon-core/src/config.rs:65`), e.g.
+   `FALCON_SERVER__BIND=0.0.0.0:3001`. Two `FALCON_`-prefixed variables are
+   **reserved, not config keys**, and the env provider ignores them:
+   `FALCON_CONFIG` (the CLI config-file path) and `FALCON_MASTER_KEY` (the
+   default encryption key vault variable).
+
+After extraction, `load` runs `validator::Validate` on the tree, then
+explicitly validates each `cameras.*` entry (because `#[validate(nested)]`
+does not descend into map values), surfacing the first failure with the
+offending camera key (`falcon-core/src/config.rs:67-81`). `load` also
+validates the encryption section via `EncryptionConfig::check()` and enforces
+the `auth.enabled ⇒ issuer + audience` rule below.
+`cargo run -- config-validate` exercises exactly this path
+(`falcon-server/src/main.rs:63-71`).
+
+Every struct in the tree is `#[serde(deny_unknown_fields, default)]`
+(`falcon-core/src/config.rs:28` and all sections): a misspelled key is a
+load error, and any omitted key falls back to its default. The one
+exception is `CameraConfig`, which is `deny_unknown_fields` **without**
+`default` — its fields are required per the camera table below, so an
+omitted camera key is a load error, not a fallback.
+
+**Every key is consumed by exactly one component or does not exist.** A key
+the wiring never reads is a bug in either the config or the wiring.
+
+### Duration format
+
+Fields marked `humantime_serde_compat` (`falcon-core/src/config.rs:715-797`)
+accept either a bare integer (**seconds**) or a string with exactly **one**
+suffix from `ms`, `s`, `m`, `h`, `d`. Compound strings like `"1h30m"` are
+rejected, and a value whose seconds equivalent overflows `u64` is a parse
+error, not an arithmetic wrap. Serialization round-trips to `"<n>s"` when
+the value is a whole number of seconds, otherwise `"<n>ms"`
+(`falcon-core/src/config.rs:720-727`).
+Duration-typed keys: `storage.fallback_budget`, `storage.orphan_grace`,
+`storage.orphan_sweep_interval`, `ingest.connect_timeout`,
+`ingest.read_timeout`, `detection.interval`, `detection.event_debounce`,
+`detection.write_retry_max_age`, `auth.jwks_cache_ttl`, `auth.clock_skew`,
+`audio.event_debounce`, `audio.trigger_cooldown`.
+
+### `[server]` (`falcon-core/src/config.rs:143-172`)
+
+| Key | Default | Validation | Meaning |
+|---|---|---|---|
+| `bind` | `"0.0.0.0:3000"` | length ≥ 3 | `host:port` for the HTTP/GraphQL/HLS server |
+| `public_origin` | unset | valid URL | origin used to materialize absolute URLs (HLS `liveStream`); falls back to `http://{bind}` (`falcon-server/src/wiring.rs:222`) |
+| `cors_allow_origins` | `[]` | valid URLs | CORS origins; empty = same-origin only |
+| `enable_playground` | `true` | — | expose GraphQL Playground at `/playground` |
+| `enable_ui` | `true` | — | expose the ops UI at `/ui` ([server/ops-ui](server/ops-ui.md)); disabled ⇒ routes not mounted (404) |
+| `trusted_proxies` | `[]` | valid CIDR strings | proxy addresses whose `X-Forwarded-For` is honored when resolving the client IP ([api/http](api/http.md)). IPv4 and IPv6; a bare address means `/32` or `/128`. An entry that fails to parse is a **startup** validation error, not a silently-dropped rule |
+
+The empty `trusted_proxies` default is deliberate: honoring
+`X-Forwarded-For` unconditionally lets any direct client forge its own
+address, so an empty list means the header is **never** honored and the
+peer address always wins. Trust is opt-in per deployment, listing exactly
+the proxies that actually front the process
+([operations/reverse-proxy](operations/reverse-proxy.md)).
+
+### `[observability]` (`falcon-core/src/config.rs:174-210`)
+
+| Key | Default | Validation | Meaning |
+|---|---|---|---|
+| `log_filter` | `"info,falcon=debug"` | length ≥ 1 | `tracing-subscriber` EnvFilter string; the **only** log-filter source — `RUST_LOG` is not read ([core/observability](core/observability.md) D2) |
+| `log_json` | `false` | — | line-delimited JSON logs vs compact fmt |
+| `otlp_endpoint` | unset | valid URL | OTLP gRPC endpoint; unset = no trace export |
+| `service_name` | `"falcon"` | length ≥ 1 | `service.name` resource attribute |
+| `trace_sample_ratio` | `1.0` | `[0.0, 1.0]` | span sample fraction |
+| `metrics_bind` | unset | length ≥ 3 | optional second `host:port` for the ops surface (`/metrics` + `/health/*`). When set, `/metrics` is served **only** there, so the unauthenticated scrape target can sit behind its own firewall policy ([api/http](api/http.md) route table). Unset = single listener on `server.bind` |
+
+### `[storage]` (`falcon-core/src/config.rs:212-286`)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `primary` | `{ kind = "filesystem", root = "data/segments" }` | segments are durable iff this write (or a fallback within budget) succeeds |
+| `fallbacks` | `[]` | synchronous fallbacks tried in order when `primary` fails |
+| `replicas` | `[]` | async replicas; failures logged, never block recording |
+| `fallback_budget` | `10s` | wall-clock budget for the primary→fallback chain |
+| `encryption` | disabled | at-rest encryption, below |
+| `disk_min_free_bytes` | `1073741824` (1 GiB) | readiness watermark for filesystem roots: below this free space, `/health/ready` degrades (503) while recording continues best-effort ([storage/interface](storage/interface.md), [api/http](api/http.md) D5). Ignored with no filesystem backend |
+| `fsync_on_write` | `true` | fsync filesystem segment writes (file + parent dir) after close so completed writes survive power loss ([storage/backends](storage/backends.md) D7); `false` opts out for flash-wear-sensitive installs. Memory/S3 ignore it |
+| `orphan_sweep_enabled` | `true` | orphan reconciliation: delete stored objects under `cameras/` that no DB row references (crash-mid-put garbage; [stream/retention](stream/retention.md)) |
+| `orphan_grace` | `1h` | objects younger than this are never considered orphans — protects in-flight writes |
+| `orphan_sweep_interval` | `6h` | interval between passes after the initial post-boot pass |
+| `orphan_max_delete_per_sweep` | `100` | per-pass deletion cap |
+| `disk_evict_enabled` | `true` | emergency eviction: below `disk_min_free_bytes`, evict oldest ended segments — overriding `retention_days` — until free space clears watermark + hysteresis; loud via the `storage:disk` health component ([stream/retention](stream/retention.md) D5). `false` = readiness degradation only |
+| `disk_evict_hysteresis_bytes` | `536870912` (512 MiB) | margin above the watermark at which eviction stops |
+
+Backend tables are internally tagged with `kind`
+(`falcon-core/src/config.rs:177-197`); `kind()` returns the same strings
+(`falcon-core/src/config.rs:199-207`):
+
+| `kind` | Fields | Notes |
+|---|---|---|
+| `filesystem` | `root` (path) | |
+| `s3` | `bucket`, `region`, `prefix` (default `""`), `endpoint?`, `access_key_id?`, `secret_key_env?` | secret read from the env var named by `secret_key_env`; never in TOML |
+| `memory` | — | tests and `dev-noauth` only |
+
+`[storage.encryption]` (`falcon-core/src/config.rs:210-216`): `enabled`
+(default `false`) and `key_vault`, internally tagged with `source`
+(`falcon-core/src/config.rs:249-256`):
+
+| `source` | Fields | Default |
+|---|---|---|
+| `env` | `var` — env var holding the base64 32-byte master key | `var = "FALCON_MASTER_KEY"` (`falcon-core/src/config.rs:258-264`) |
+| `file` | `path` — file of exactly 32 key bytes | |
+
+`EncryptionConfig::check()` rejects `enabled = true` unless the key vault is
+reachable: the reference itself (`key_vault.var` / `key_vault.path`) must be
+non-empty **and** the material it points at — the value of the named env var,
+or the contents of the key file — must be present and non-empty.
+`FalconConfig::load` invokes it (it does not merely define it).
+
+### `[database]` (`falcon-core/src/config.rs:266-287`)
+
+| Key | Default | Validation |
+|---|---|---|
+| `url` | `"sqlite://data/falcon.sqlite?mode=rwc"` | length ≥ 1 |
+| `max_connections` | `16` | `[1, 256]` |
+| `auto_migrate` | `true` | — |
+| `wal_autocheckpoint_pages` | `1000` | `≤ 1000000`; `0` disables auto-checkpointing |
+| `journal_size_limit_bytes` | `67108864` | `≤ 68719476736` (64 GiB) |
+| `checkpoint_on_shutdown` | `true` | — |
+
+The last three are the WAL checkpoint policy
+([db/repositories](db/repositories.md) D9). Defaults reproduce SQLite's own
+behaviour except for `journal_size_limit_bytes`, which caps a `-wal` file
+that would otherwise stay at its high-water mark forever, and the
+shutdown-time `TRUNCATE`. Lower `wal_autocheckpoint_pages` to shorten WAL
+replay after an unclean stop; raise it to reduce checkpoint frequency on
+flash-wear-sensitive hosts ([operations/host-setup](operations/host-setup.md)).
+
+### `[ingest]` (`falcon-core/src/config.rs`)
+
+Global RTSP ingest tuning ([stream/ingest](stream/ingest.md)). These bound
+how long a camera session can sit in an undetectable-failure state.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `connect_timeout` | `10s` | budget for *each* RTSP setup phase (DESCRIBE, SETUP, PLAY); on expiry the attempt fails with `StreamError::Timeout` and the supervisor retries with backoff |
+| `read_timeout` | `30s` | maximum silence between demuxed frames before the session is declared dead and torn down for reconnect |
+| `max_consecutive_invalid_frames` | `30` | consecutive malformed access units tolerated (skipped + counted) before the session is torn down ([stream/ingest](stream/ingest.md) invalid-frame gate) |
+
+**Rule:** both timeouts must be non-zero and
+`max_consecutive_invalid_frames >= 1` — zero is a footgun (instant
+timeout / zero tolerance), not a disable switch; validation rejects it at
+load with an error naming the keys.
+
+### `[decode]` (`falcon-core/src/config.rs` `DecodeConfig`)
+
+Keyframe decode backend selection ([cv/pipeline](cv/pipeline.md) D6). Decode
+is for *analysis only* — detection, face recognition, and the luma motion
+gate; no decoded pixel is ever re-encoded.
+
+| Key | Default | Validation | Meaning |
+|---|---|---|---|
+| `backend` | `auto` | `auto` \| `nvdec` \| `cpu` (any other value is a load error) | production `KeyframeDecoder` selection |
+
+`auto` probes for a usable NVDEC device once at startup: on success it uses
+the NVDEC backend, otherwise it falls back to the CPU backend and emits a
+`WARN` naming the concrete probe-failure reason. `nvdec` requires the probe
+to succeed; `cpu` runs no probe. Selection happens once at startup and never
+re-runs per keyframe.
+
+### `[detection]` (`falcon-core/src/config.rs:289-321`)
+
+| Key | Default | Validation | Meaning |
+|---|---|---|---|
+| `enabled` | `true` | — | master switch for object detection |
+| `interval` | `500ms` | — | per-camera max detection rate |
+| `model_path` | `"models/yolov8n.onnx"` | — | YOLO ONNX path |
+| `model_sha256` | unset | — | lowercase-hex SHA-256, verified at startup |
+| `confidence_threshold` | `0.45` | `[0.0, 1.0]` | minimum confidence to publish |
+| `event_debounce` | `10s` | — | per (camera, label) debounce |
+| `decode_failure_threshold` | `10` | — | consecutive keyframe-decode failures per camera before `cv:camera:{id}` degrades ([cv/pipeline](cv/pipeline.md)); `0` disables the signal (failures still counted) |
+| `write_retry_capacity` | `512` | — | deferred-write queue capacity for detection/face rows whose insert failed; overflow drops oldest loudly ([cv/pipeline](cv/pipeline.md)) |
+| `write_retry_max_age` | `5m` | — | deferred rows older than this drop (loudly) instead of retrying forever |
+
+### `[face]` (`falcon-core/src/config.rs:323-353`)
+
+| Key | Default | Validation |
+|---|---|---|
+| `enabled` | `true` | — |
+| `detector_model_path` | `"models/retinaface.onnx"` | — |
+| `detector_model_sha256` | unset | — |
+| `embedder_model_path` | `"models/arcface.onnx"` | — |
+| `embedder_model_sha256` | unset | — |
+| `match_threshold` | `0.55` | `[0.0, 1.0]` |
+| `detector_confidence` | `0.7` | `[0.0, 1.0]` |
+
+### `[audio]`
+
+Sound-event classification ([cv/audio](cv/audio.md)). The whole subsystem is
+**off by default** — with `enabled = false` nothing is demuxed, no model is
+loaded, and every other key in the section is inert.
+
+| Key | Default | Validation | Meaning |
+|---|---|---|---|
+| `enabled` | `false` | — | master switch for audio demux and classification |
+| `model_path` | `"models/yamnet.onnx"` | — | YAMNet ONNX path |
+| `model_sha256` | unset | — | lowercase-hex SHA-256, verified at startup |
+| `confidence_threshold` | `0.60` | `[0.0, 1.0]` | minimum mapped-class score to emit a sound event |
+| `event_debounce` | `30s` | — | per (camera, class) debounce |
+| `trigger_recording` | `true` | — | let a sound event open the motion gate; inert while `enabled = false` |
+| `trigger_classes` | `["sharp_sound", "alarm", "glass_break"]` | each entry ∈ {`sharp_sound`, `alarm`, `glass_break`, `speech`}; anything else is a load error naming the entry | classes that may trigger recording |
+| `trigger_cooldown` | `30s` | — | how long a triggering event holds the motion gate open |
+
+### `[auth]` (`falcon-core/src/config.rs:355-388`)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `true` | `false` skips JWT verification; refused unless the `dev-noauth` feature is compiled in (`falcon-server/src/wiring.rs:245-251`) |
+| `issuer` | unset | OIDC issuer URL (`iss` claim + discovery) |
+| `audience` | unset | expected `aud` claim |
+| `jwks_cache_ttl` | `600s` | JWKS document cache TTL |
+| `clock_skew` | `30s` | leeway for `iat`/`exp` validation |
+| `browser_client_id` | `"falcon-web"` | the public OIDC client id the first-party web frontend uses for its browser PKCE login flow ([api/auth](api/auth.md)); served to the frontend as static config, not a secret |
+
+**Rule: `enabled = true` requires `issuer` and `audience`.** Validation
+enforces this at load time with an error naming the missing keys — a
+from-defaults start fails with a message that says exactly what to set and
+names the `auth.enabled = false` + `dev-noauth` escape hatch. The example
+config ships production-shaped `enabled = true` with placeholder
+issuer/audience; the compose stack overrides both via
+`FALCON_AUTH__ISSUER`/`FALCON_AUTH__AUDIENCE` to point at its bundled dex
+(`deploy/falcon.example.toml`, `deploy/compose.yaml`). A drift-guard test
+runs the example through `falcon config-validate`
+(`falcon-server/tests/example_config.rs`).
+
+### `[mqtt]` (optional — absent section = MQTT disabled)
+
+| Key | Default | Validation | Meaning |
+|---|---|---|---|
+| `broker` | `"localhost:1883"` | contains `:`, length ≥ 3 | broker `host:port` (plain TCP) |
+| `client_id` | `"falcon"` | length ≥ 1 | MQTT client identifier |
+| `topic_prefix` | `"falcon"` | length ≥ 1 | prefix for every published topic ([server/mqtt](server/mqtt.md)) |
+| `username` | unset | requires `password_env` | broker credentials |
+| `password_env` | unset | — | env var holding the broker password |
+| `ha_discovery` | `true` | — | publish Home Assistant discovery configs on connect |
+| `ha_discovery_prefix` | `"homeassistant"` | length ≥ 1 | HA discovery topic prefix |
+
+### `[cameras.<label>]` (`falcon-core/src/config.rs:629-662`)
+
+`cameras` is a `BTreeMap<String, CameraConfig>`: the key is a stable human
+label, the embedded `id` is the UUID used in the database
+(`falcon-core/src/config.rs:44-46`).
+
+| Key | Default | Validation | Meaning |
+|---|---|---|---|
+| `id` | required | UUID | the `CameraId` |
+| `name` | required | length ≥ 1 | display name |
+| `url` | required | scheme ∈ {rtsp, synthetic} | frame source: `rtsp://` = production RTSP ingest; `synthetic://` = built-in test-pattern ingest (dev/test/bench) |
+| `username` | unset | requires `password_env` | camera credentials |
+| `password_env` | unset | — | env var holding the password |
+| `onvif_url` | unset | scheme ∈ {http, https} | ONVIF device-service endpoint (conventionally `http://<host>/onvif/device_service`), consumed by the PTZ backend ([api/graphql](api/graphql.md) PTZ, [stream/onvif](stream/onvif.md) D7). **PTZ is opt-in per camera**: unset means the camera reports `ptzSupported: false` and PTZ commands are refused with a typed error, never a timeout. ONVIF authenticates with the same `username`/`password_env` pair as RTSP |
+| `onvif_events` | `false` | requires `onvif_url` | subscribe to the camera's ONVIF pull-point event stream and feed its motion into recording ([stream/recording](stream/recording.md) "ONVIF-triggered force-open", [stream/onvif](stream/onvif.md) D6). With `motion_gating = true` the device's motion reinforces Falcon's visual gate and takes over if that analysis proves impossible for the camera's codec; with `motion_gating = false` it becomes the gate. Opt-in per camera for the same reason `onvif_url` is: capability is declared, never guessed |
+| `transport` | `tcp` | `tcp` \| `udp` | preferred RTP transport (`falcon-core/src/config.rs:437-443`) |
+| `segment_duration_seconds` | required | `[1.0, 60.0]` | target segment length; rounded to keyframe boundaries |
+| `llhls` | `false` | bool | serve this camera as Low-Latency HLS ([stream/hls](stream/hls.md) D1). Off by default: turning it on changes the on-disk shape of every segment the camera writes (one `moof`+`mdat` becomes a run of parts) and Falcon has no browser harness, so the format is verified against the RFC and a demuxer rather than a real player. With it off the camera serves a byte-identical plain HLS playlist |
+| `part_duration_seconds` | `0.5` | `[0.1, 4.0]`, `≤ segment_duration_seconds` | target LL-HLS partial-segment length ([stream/hls](stream/hls.md) `EXT-X-PART`) — the live-edge latency floor. Parts are held in memory and never written to storage, so lowering this costs CPU and RAM, never disk writes ([operations/host-setup](operations/host-setup.md) "Write budget") |
+| `retention_days` | required | `[0, 3650]` | `0` = keep forever |
+| `motion_gating` | required | — | gate recording on motion; off = always record |
+| `motion_sensitivity` | `0.02` | f32, `(0.0, 1.0]` | fraction of a zone's pixels that must change before the zone fires ([stream/recording](stream/recording.md)) |
+| `motion_luma_threshold` | `12` | u8, `[1, 255]` | per-pixel luma delta (of 0..255) counted as changed; below it is sensor noise |
+| `motion_cooldown_seconds` | `10.0` | f64, `[0.0, 3600.0]` | how long motion must stay absent before the gate returns to idle |
+| `zones` | `[]` | array of tables | named polygon motion zones; empty = one implicit zone covering the whole frame at `motion_sensitivity` |
+| `zones[].name` | required | String, non-empty, unique within the camera | zone label used in logs and events |
+| `zones[].polygon` | required | array of `[f64; 2]`, ≥ 3 vertices, each coordinate in `[0.0, 1.0]` | normalized-coordinate polygon, resolution-independent |
+| `zones[].sensitivity` | inherits `motion_sensitivity` | f32, `(0.0, 1.0]` | per-zone override of the firing fraction |
+| `detection_enabled` | required | — | run object detection on this camera |
+| `face_enabled` | required | — | run face recognition on this camera |
+
+**Zone rasterization rule:** a polygon that rasterizes to an **empty mask**
+at the 320x180 analysis resolution is a **load error**, not a silently dead
+zone. A zone too small or too degenerate to ever contain a pixel would
+otherwise look configured and detect nothing — the same failure class as a
+camera "recording" a test card.
+
+**Zone precedence:** config-file zones are the default source, but a
+`setCameraZones` GraphQL write persists a per-camera override
+(`cameras.zones_json`) that **beats the config file** until
+`clearCameraZones` removes it ([stream/recording](stream/recording.md),
+[api/graphql](api/graphql.md) zone administration). This is the one
+deliberate exception to "config resolves conflicts at boot"
+([server/wiring](server/wiring.md)) — a zone drawn in the UI must survive
+a restart, and `Camera.zonesSource` keeps the override state visible.
+
+Cross-field rules live in `validate_camera_config`
+(`falcon-core/src/config.rs`). Per-camera validation errors carry the
+offending camera key in an owned error message under the static `cameras`
+field — no `Box::leak` of a fabricated `&'static str`. `url`, `username`,
+`password_env`, and `transport` are consumed by `RetinaCameraIngest` on the
+`rtsp://` ingest path ([stream/ingest](stream/ingest.md)): the URL and
+transport drive the retina session, and the password is read at `start` from
+the env var named by `password_env`.
+
+`onvif_url` is consumed by the server's `OnvifPtzBackend`
+(`falcon-server/src/ptz.rs`), which maps camera→endpoint at boot; a
+non-HTTP(S) value fails load with the pinned message
+`camera.onvif_url scheme must be http or https`.
+
+Rejected schemes fail load with the pinned message
+`camera.url scheme must be rtsp or synthetic`. There is deliberately no
+`http`/`https` acceptance: HTTP/MJPEG ingest is a pinned non-goal
+([stream/ingest](stream/ingest.md) D7), and accepting the scheme used to
+silently select the synthetic test-pattern ingest — a surveillance camera
+that "records" a test card is worse than a startup error.
+
+**`synthetic://` query parameters** (validated at load, in the
+`deny_unknown_fields` spirit — unknown or out-of-range parameters are load
+errors): `fps` ∈ [1, 240] overrides the frame interval to `1/fps`;
+`keyframe_every` ∈ [1, 3600] overrides the keyframe cadence. Without
+parameters the cadence is one keyframe per target segment duration
+([server/wiring](server/wiring.md) pinned constants). Example:
+`synthetic://cam/stream?fps=30&keyframe_every=30`.
+
+## Decisions
+
+- **D1 — Figment layering (defaults → TOML → env).** One extraction point,
+  one precedence rule, and `Serialized::defaults` guarantees the defaults
+  and the serde model can never diverge. Rejected: hand-rolled
+  `env::var` overrides (scattered precedence) and clap-only config (no
+  file story for 20+ keys).
+- **D2 — `deny_unknown_fields` everywhere.** A typo'd key must be a startup
+  error, not a silently ignored line; surveillance retention settings are
+  too important to fail open. The cost — additive config changes require a
+  binary that knows the key — is acceptable for a single-binary product.
+- **D3 — Minimal humantime subset instead of the `humantime_serde` crate.**
+  Bare-seconds integers plus one suffix (`ms`/`s`/`m`/`h`/`d`) covers every
+  real key without another dependency (`falcon-core/src/config.rs:446-448`).
+  Compound durations are rejected on purpose: one format, one parse.
+- **D4 — `BTreeMap` for `cameras`.** Deterministic iteration order makes
+  wiring, logs, and tests reproducible: camera chains start, log, and shut
+  down in a stable order across restarts.
+- **D5 — Secrets are env-indirect.** TOML never holds a secret: S3 secrets
+  via `secret_key_env`, camera passwords via `password_env`, master key via
+  the `env` key vault. Config files can be committed and shipped in images.
+
+## Assumptions
+
+- **A1** — The configuration *file* is immutable for the process lifetime;
+  there is no reload, and changing a key means restarting the process
+  ([architecture](architecture.md) D5 makes restarts cheap). The deliberate
+  exception is the camera set: GraphQL camera mutations act live through
+  the runtime registry, and a persisted zone override can supersede
+  `cameras.*.zones` without a restart
+  ([server/wiring](server/wiring.md), [api/graphql](api/graphql.md)).
+- **A2** — The process environment is trusted: anyone able to set
+  `FALCON_*` env vars is an operator.
+- **A3** — Defaults are development-oriented (`bind` on 3000, relative
+  `data/` paths, playground on); production deployments always supply a
+  TOML file (`deploy/falcon.example.toml` is the template).
+
+## Current deviations
+
+None. *(V5 — the "every key consumed or deleted" umbrella — emptied and
+deleted per its own rule: its final item, the `[audio]` section, was struck
+by S68 (`AudioConfig` exists, `build_audio_rig`/`select_audio_classifier`
+consume the model and threshold keys, the analyzer consumes the debounce
+and trigger keys, and the composition root wires `audio.enabled` to
+`RetinaCameraIngest::with_audio` — [cv/audio](cv/audio.md),
+[server/wiring](server/wiring.md)). Earlier strikes: `decode.backend` by
+S62, the zone keys by S65, the scalar motion keys by S64,
+`server.trusted_proxies` by S58, `auth.browser_client_id` by S71. Number
+retired, never reused.)*

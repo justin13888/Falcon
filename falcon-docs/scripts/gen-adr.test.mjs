@@ -3,7 +3,14 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
@@ -55,11 +62,17 @@ describe("renderRecord", () => {
     const fm = frontmatter(renderRecord("0001-use-a-thing.pkl", record({}), slugs));
     assert.match(fm, /^title: "ADR 0001: Use a thing"$/m);
     assert.match(fm, /^generated: "adr\/0001-use-a-thing.pkl"$/m);
+    assert.match(
+      fm,
+      new RegExp(`^editUrl: "${REPO_URL}/edit/master/adr/0001-use-a-thing.pkl"$`, "m"),
+    );
     assert.match(fm, /^ {2}order: 1$/m);
   });
 
   test("a title with quotes stays a single valid YAML string", () => {
-    const fm = frontmatter(renderRecord("0001-x.pkl", record({ title: 'Say "no" \\ twice' }), slugs));
+    const fm = frontmatter(
+      renderRecord("0001-x.pkl", record({ title: 'Say "no" \\ twice' }), slugs),
+    );
     assert.match(fm, /^title: "ADR 0001: Say \\"no\\" \\\\ twice"$/m);
   });
 
@@ -70,7 +83,10 @@ describe("renderRecord", () => {
       slugs,
     );
     const body = page.slice(page.indexOf("## Context"));
-    assert.equal(body, "## Context\n\n- c1\n- c2\n\n## Decision\n\n- d1\n\n## Consequences\n\n- k1\n- k2\n");
+    assert.equal(
+      body,
+      "## Context\n\n- c1\n- c2\n\n## Decision\n\n- d1\n\n## Consequences\n\n- k1\n- k2\n",
+    );
   });
 
   test("alternatives render only when present", () => {
@@ -91,13 +107,19 @@ describe("renderRecord", () => {
       slugs,
     );
     assert.match(page, /\*\*Status:\*\* superseded/);
-    assert.match(page, /\*\*Superseded by:\*\* \[ADR 0002\]\(\.\.\/0002-use-another\/\)/);
+    assert.match(
+      page,
+      /\*\*Superseded by:\*\* \[ADR 0002\]\(\/developer\/decisions\/0002-use-another\/\)/,
+    );
     assert.match(page, new RegExp(`\\[#7\\]\\(${REPO_URL}/issues/7\\), \\[#9\\]`));
     assert.match(page, /\*\*Tags:\*\* `api`/);
   });
 
   test("a link to a record that is not in the index is an error", () => {
-    assert.throws(() => renderRecord("0001-x.pkl", record({ supersedes: 5 }), slugs), /unknown record 5/);
+    assert.throws(
+      () => renderRecord("0001-x.pkl", record({ supersedes: 5 }), slugs),
+      /unknown record 5/,
+    );
   });
 });
 
@@ -112,14 +134,20 @@ describe("renderAll", () => {
     assert.deepEqual([...pages.keys()], ["index.md", "0001-first.md", "0002-second.md"]);
     const index = pages.get("index.md");
     assert.match(frontmatter(index), /^generated: "adr\/index.pkl"$/m);
+    assert.match(frontmatter(index), /^editUrl: false$/m);
     assert.ok(index.indexOf("0001-first") < index.indexOf("0002-second"));
+    assert.match(index, /\| \[0001\]\(\/developer\/decisions\/0001-first\/\) \|/);
     assert.match(index, /\| Second \\\| piped \|/);
   });
 
   test("renders the repository's own records", () => {
-    const json = execFileSync("pkl", ["eval", "--no-cache", "-f", "json", join(ADR_DIR, "index.pkl")], {
-      encoding: "utf8",
-    });
+    const json = execFileSync(
+      "pkl",
+      ["eval", "--no-cache", "-f", "json", join(ADR_DIR, "index.pkl")],
+      {
+        encoding: "utf8",
+      },
+    );
     const index = JSON.parse(json);
     const pages = renderAll(index);
     assert.equal(pages.size, Object.keys(index.records).length + 1);
@@ -150,7 +178,15 @@ describe("scaffold", () => {
   test("numbers after the highest record, ignoring other files", () => {
     const { file } = scaffold(
       "Adopt a new thing",
-      ["Adr.pkl", "index.pkl", "fixtures", "0001-a.pkl", "0030-b.pkl", "0007-c.pkl", "99-stray.pkl"],
+      [
+        "Adr.pkl",
+        "index.pkl",
+        "fixtures",
+        "0001-a.pkl",
+        "0030-b.pkl",
+        "0007-c.pkl",
+        "99-stray.pkl",
+      ],
       "2026-01-02",
     );
     assert.equal(file, "0031-adopt-a-new-thing.pkl");

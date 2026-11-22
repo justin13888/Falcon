@@ -3,8 +3,8 @@
 # runs master.yml and adds the release-PR tier; nightly.yml runs the
 # benchmarks. pr-title.yml checks the PR title, which master keeps.
 #
-# The `check`, `adr`, `commits`, `ci` and `ui` jobs together are
-# `mise run check`. mise.toml is the contract, this file is its CI
+# The `check`, `adr`, `commits`, `ci`, `docs-site` and `ui` jobs together
+# are `mise run check`. mise.toml is the contract, this file is its CI
 # enactment, and they must not drift.
 #
 # On a pull request, the `changes` job skips the gate groups the change
@@ -18,7 +18,6 @@
 # its tools in the task's own `tools` table, and the slot activates.
 #
 #   openapi:check  OpenAPI document drift (the Kynos port)
-#   site:build     docs site build (the Astro site)
 name: ci
 
 on:
@@ -220,6 +219,28 @@ jobs:
       - name: ci:test
         run: mise run ci:test
 
+  # Docs site (falcon-docs/, adr/0028): `mise run site:test` and `mise run
+  # site:build`, both part of `mise run check`. The build is what Cloudflare
+  # Pages runs: it renders the decision records, compiles every mermaid
+  # diagram and fails on a dead internal link, so a docs change that would
+  # break the deployed site fails here first. bun runs the site; node runs
+  # the decision-record generator inside the build.
+  docs-site:
+    needs: changes
+    if: needs.changes.outputs.site == 'true'
+    runs-on: ubuntu-latest
+    env:
+      MISE_TASK_RUN_AUTO_INSTALL: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+        with:
+          install_args: bun node
+      - name: site:test
+        run: mise run site:test
+      - name: site:build
+        run: mise run site:build
+
   # Web frontend (docs/server/ops-ui.md): typecheck, unit tests, and the
   # committed-dist drift guard — the production bundle under
   # falcon-server/ui/dist is committed and embedded at cargo build time, so
@@ -252,34 +273,10 @@ jobs:
         # not just modified/deleted ones.
         run: git add -N dist && git diff --exit-code -- dist
 
-  # Slot: `mise run site:build`, once falcon-docs/ is a site.
-  site:
-    needs: changes
-    if: needs.changes.outputs.site == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: jdx/mise-action@v2
-        with:
-          install: false
-      - id: slot
-        env:
-          TASK: site:build
-        run: |
-          if mise tasks info "$TASK" >/dev/null 2>&1; then
-            echo "active=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::notice::slot $TASK is inactive: mise.toml does not define it yet"
-            echo "active=false" >> "$GITHUB_OUTPUT"
-          fi
-      - if: steps.slot.outputs.active == 'true'
-        name: site:build
-        run: mise run site:build
-
   # The tier's one required check: passes when every gate passed or was
   # skipped by a path filter, fails when any gate failed or was cancelled.
   pr-tier:
-    needs: [changes, check, openapi, adr, commits, ci, ui, site]
+    needs: [changes, check, openapi, adr, commits, ci, docs-site, ui]
     if: always()
     runs-on: ubuntu-latest
     steps:

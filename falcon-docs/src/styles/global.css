@@ -1,0 +1,241 @@
+/*
+ * Falcon docs theme: Starlight's tokens remapped onto one accent and one
+ * neutral ramp, so every Starlight component and every diagram
+ * (src/lib/remark-mermaid.mjs) follows them in both themes.
+ *
+ * Fonts are self-hosted, so text never waits on a third-party origin.
+ */
+@import "tailwindcss";
+
+/* Geist 1.9.2 variable cuts, vendored in src/assets/fonts (see its README).
+   Vite fingerprints them into /_astro/, which public/_headers marks immutable
+   so Cloudflare caches them at the edge. */
+@font-face {
+  font-family: "Geist";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("../assets/fonts/Geist-Variable.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Geist";
+  font-style: italic;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("../assets/fonts/Geist-Italic-Variable.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Geist Mono";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("../assets/fonts/GeistMono-Variable.woff2") format("woff2");
+}
+
+/* The design tokens: plain custom properties, which Tailwind 4 utilities
+   reach as `[var(--falcon-…)]` values. No `@theme` block: the repository's
+   Biome invocation (hk.pkl) parses CSS without Tailwind directives. */
+:root {
+  /* Brand accent: amber, OKLCH hue 65. */
+  --falcon-accent-light-low: #fbe8d3;
+  --falcon-accent-light: #9a5512;
+  --falcon-accent-light-high: #4a2706;
+  --falcon-accent-dark-low: #352312;
+  --falcon-accent-dark: #e9a35a;
+  --falcon-accent-dark-high: #f8cd9c;
+
+  /* Neutral ramp: near-grey, cool, chroma 0.006. */
+  --falcon-neutral-50: #f7fafe;
+  --falcon-neutral-100: #eff2f6;
+  --falcon-neutral-200: #e2e5e9;
+  --falcon-neutral-300: #c8cbce;
+  --falcon-neutral-400: #a2a5a8;
+  --falcon-neutral-500: #787a7e;
+  --falcon-neutral-600: #535559;
+  --falcon-neutral-700: #333638;
+  --falcon-neutral-800: #222427;
+  --falcon-neutral-900: #141619;
+  --falcon-neutral-950: #0c0d10;
+
+  --falcon-radius-sm: 8px;
+  --falcon-radius-card: 12px;
+  --falcon-radius-md: 16px;
+  /* Fully rounded ends, for pills: badges and tags. */
+  --falcon-radius-pill: 999px;
+
+  --sl-font:
+    "Geist", ui-sans-serif, system-ui, sans-serif, "Apple Color Emoji", "Segoe UI Emoji",
+    "Segoe UI Symbol", "Noto Color Emoji";
+  --sl-font-mono:
+    "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono",
+    "Courier New", monospace;
+}
+
+/* Dark mode (Starlight's default). */
+:root {
+  --sl-color-accent-low: var(--falcon-accent-dark-low);
+  --sl-color-accent: var(--falcon-accent-dark);
+  --sl-color-accent-high: var(--falcon-accent-dark-high);
+  --sl-color-white: #ffffff;
+  --sl-color-gray-1: var(--falcon-neutral-100);
+  --sl-color-gray-2: var(--falcon-neutral-300);
+  --sl-color-gray-3: var(--falcon-neutral-400);
+  --sl-color-gray-4: var(--falcon-neutral-600);
+  --sl-color-gray-5: var(--falcon-neutral-700);
+  --sl-color-gray-6: var(--falcon-neutral-800);
+  --sl-color-black: var(--falcon-neutral-900);
+}
+
+/* Light mode. */
+:root[data-theme="light"] {
+  --sl-color-accent-low: var(--falcon-accent-light-low);
+  --sl-color-accent: var(--falcon-accent-light);
+  --sl-color-accent-high: var(--falcon-accent-light-high);
+  --sl-color-white: var(--falcon-neutral-900);
+  --sl-color-gray-1: var(--falcon-neutral-800);
+  --sl-color-gray-2: var(--falcon-neutral-700);
+  --sl-color-gray-3: var(--falcon-neutral-600);
+  --sl-color-gray-4: var(--falcon-neutral-500);
+  --sl-color-gray-5: var(--falcon-neutral-300);
+  --sl-color-gray-6: var(--falcon-neutral-100);
+  --sl-color-gray-7: var(--falcon-neutral-50);
+  --sl-color-black: #ffffff;
+}
+
+/* Header: a translucent bar. The blur sits on Starlight's <header> itself,
+   not its inner `.header` div, so the glass is one even layer. */
+header.header {
+  background-color: color-mix(in srgb, var(--sl-color-black) 78%, transparent);
+  backdrop-filter: saturate(160%) blur(14px);
+  -webkit-backdrop-filter: saturate(160%) blur(14px);
+  border-bottom-color: color-mix(in srgb, var(--sl-color-gray-5) 60%, transparent);
+}
+
+/* Sidebar: the page's own surface, divided by a hairline. */
+:root,
+:root[data-theme="light"] {
+  --sl-color-bg-sidebar: var(--sl-color-bg);
+}
+
+.sidebar-pane {
+  border-inline-end-color: var(--sl-color-hairline);
+}
+
+/* Balanced columns: on a wide window both side columns are the sidebar's
+   width and the content is centred between them, rather than the table of
+   contents taking every spare pixel. */
+@media (min-width: 72rem) {
+  [data-has-sidebar][data-has-toc] .right-sidebar-container,
+  [data-has-sidebar][data-has-toc] .right-sidebar {
+    width: var(--sl-sidebar-width);
+  }
+
+  [data-has-sidebar][data-has-toc] .main-pane {
+    --sl-content-margin-inline: auto;
+    width: calc(100% - var(--sl-sidebar-width));
+  }
+
+  [data-has-sidebar][data-has-toc] .right-sidebar-panel .sl-container {
+    max-width: none;
+  }
+}
+
+/* The current page: an accent-tinted pill, not a solid accent block. */
+.sidebar-content a[aria-current="page"],
+.sidebar-content a[aria-current="page"]:hover,
+.sidebar-content a[aria-current="page"]:focus {
+  color: var(--sl-color-text-accent);
+  background-color: var(--sl-color-accent-low);
+  border-radius: var(--falcon-radius-sm);
+}
+
+/* Cards take the brand accent rather than Starlight's rotating palette. */
+.card {
+  --sl-card-border: var(--sl-color-accent);
+  --sl-card-bg: var(--sl-color-accent-low);
+}
+
+.card .icon {
+  color: var(--sl-color-text-accent);
+}
+
+/* Status badges (src/lib/status-badge.mjs): tinted pills in the body font.
+   `-high` is the readable-text end of each Starlight hue in both themes. */
+:root {
+  --sl-badge-caution-text: var(--sl-color-orange-high);
+  --sl-badge-caution-bg: color-mix(in srgb, var(--sl-color-orange) 14%, transparent);
+  --sl-badge-caution-border: color-mix(in srgb, var(--sl-color-orange) 45%, transparent);
+  --sl-badge-success-text: var(--sl-color-green-high);
+  --sl-badge-success-bg: color-mix(in srgb, var(--sl-color-green) 14%, transparent);
+  --sl-badge-success-border: color-mix(in srgb, var(--sl-color-green) 45%, transparent);
+}
+
+.sl-badge {
+  font-family: var(--sl-font);
+  font-weight: 500;
+  border-radius: var(--falcon-radius-pill);
+}
+
+.sidebar-content .sl-badge {
+  font-size: 0.6875rem;
+  padding: 0.0625rem 0.4rem;
+  white-space: nowrap;
+}
+
+/* Quieter, rounder content surfaces. */
+.sl-markdown-content :is(.expressive-code .frame, table),
+.card,
+.sl-link-card {
+  border-radius: var(--falcon-radius-card);
+}
+
+.sl-markdown-content .starlight-aside {
+  border-radius: var(--falcon-radius-sm);
+  border-inline-start-width: 3px;
+}
+
+.sl-markdown-content :is(h1, h2, h3) {
+  letter-spacing: -0.015em;
+}
+
+/* Tailwind's preflight strips list markers; content lists keep theirs. */
+.sl-markdown-content :is(ul, ol) > li {
+  display: list-item;
+  list-style-position: outside;
+  margin-inline-start: 1.5rem;
+}
+
+.sl-markdown-content ul > li {
+  list-style-type: disc;
+}
+
+.sl-markdown-content ol > li {
+  list-style-type: decimal;
+}
+
+/* Diagrams: Mermaid compiled to inline SVG (src/lib/remark-mermaid.mjs),
+   centred on a hairline card. */
+.sl-markdown-content .diagram {
+  margin-block: 1.5rem;
+  padding: 1.25rem 1rem 0.75rem;
+  border: 1px solid var(--sl-color-hairline);
+  border-radius: var(--falcon-radius-card);
+  overflow-x: auto;
+  text-align: center;
+}
+
+/* Natural size, never scaled down: a wide diagram scrolls inside its card.
+   Preflight makes an SVG a block, so auto margins centre it. */
+.sl-markdown-content .diagram svg {
+  max-width: none;
+  height: auto;
+  margin-inline: auto;
+}
+
+.sl-markdown-content figure.diagram figcaption {
+  margin-block-start: 0.5rem;
+  color: var(--sl-color-gray-3);
+  font-size: var(--sl-text-sm);
+}
