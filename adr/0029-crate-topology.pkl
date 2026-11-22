@@ -21,6 +21,7 @@ decision {
 consequences {
   "Each subsystem can be tested against fakes of its ports."
   "More crates, and a one-time move with no behaviour change."
+  "The move keeps modules verbatim, so 18 still exceed the ~400-line bound; #87 splits them after the issues that rewrite or delete them land, and adds a check that holds the bound."
   "`falcon-client` is created with the generated OpenAPI client (#33), not as an empty crate."
 }
 alternatives {
