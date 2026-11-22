@@ -41,7 +41,7 @@ uuid = { version = "1", features = ["v7", "serde"] }
 thiserror = "2"
 eyre = "0.6"
 color-eyre = "0.6"
-parking_lot = "0.12"
+parking_lot = "0.13"
 dashmap = "6"
 arc-swap = "1"
 
@@ -130,17 +130,17 @@ hex = "0.4"
 rustix = { version = "1", features = ["fs"] }
 
 # MQTT (optional integration surface: Home Assistant / automation)
-rumqttc = "0.24"
+rumqttc = "0.25"
 
 # Config / CLI
 figment = { version = "0.10", features = ["toml", "env"] }
-toml = "0.8"
-validator = { version = "0.18", features = ["derive"] }
+toml = "1"
+validator = { version = "0.21", features = ["derive"] }
 clap = { version = "4", features = ["derive", "env"] }
 
 # Test utilities
-mockall = "0.13"
-criterion = "0.7"
+mockall = "0.15"
+criterion = "0.8"
 proptest = "1"
 tempfile = "3"
 wiremock = "0.6"
