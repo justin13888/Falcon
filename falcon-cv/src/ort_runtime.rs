@@ -24,6 +24,7 @@
 //! the overwhelmingly common case of the library simply not being there.
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use crate::error::CvError;
 
@@ -173,6 +174,28 @@ impl OrtRuntimeProbe {
 /// [`CvError::OrtRuntimeMissing`] when the runtime cannot be found.
 pub fn ensure_ort_runtime() -> Result<PathBuf, CvError> {
     OrtRuntimeProbe::default().check()
+}
+
+/// The process-wide ONNX Runtime environment every session is built under.
+///
+/// `ort` 2.0.0-rc.15 takes the environment explicitly when a session is
+/// built, where earlier releases created a default one on first use. This
+/// builds that same default once and hands out the shared handle, so every
+/// model shares one environment exactly as before.
+///
+/// # Errors
+///
+/// [`CvError::Ort`] when ONNX Runtime refuses to create the environment.
+pub(crate) fn ort_environment() -> Result<&'static ort::environment::Environment, CvError> {
+    static ENVIRONMENT: OnceLock<ort::environment::Environment> = OnceLock::new();
+    if let Some(environment) = ENVIRONMENT.get() {
+        return Ok(environment);
+    }
+    // Two threads may both get here; ONNX Runtime's environment is a
+    // process singleton, so the loser's handle refers to the same one and
+    // is simply dropped.
+    let environment = ort::init().build()?;
+    Ok(ENVIRONMENT.get_or_init(|| environment))
 }
 
 #[cfg(test)]

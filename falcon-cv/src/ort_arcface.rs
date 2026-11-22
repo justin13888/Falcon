@@ -51,7 +51,8 @@ impl std::fmt::Debug for OrtArcFaceEmbedder {
 
 impl OrtArcFaceEmbedder {
     pub fn load(handle: &ModelHandle, config: ArcFaceConfig) -> Result<Self, CvError> {
-        let session = Session::builder()?.commit_from_file(&handle.path)?;
+        let session = Session::builder(crate::ort_runtime::ort_environment()?)?
+            .commit_from_file(&handle.path)?;
         Ok(Self {
             session: Arc::new(Mutex::new(session)),
             config,
@@ -81,7 +82,7 @@ impl FaceEmbedder for OrtArcFaceEmbedder {
                 .iter()
                 .next()
                 .ok_or_else(|| CvError::Scheduler("no outputs from arcface".into()))?;
-            let (_shape, slice): (&ort::tensor::Shape, &[f32]) =
+            let (_shape, slice): (&ort::value::Shape, &[f32]) =
                 first_output.try_extract_tensor::<f32>()?;
             if slice.len() < dim {
                 return Err(CvError::Scheduler(format!(

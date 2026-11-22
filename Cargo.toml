@@ -79,15 +79,15 @@ sqlx = { version = "0.9", features = ["runtime-tokio", "sqlite", "uuid", "chrono
 opendal = { version = "0.59", features = ["services-s3", "services-fs", "services-memory"] }
 
 # ML / image / video
-ort = { version = "2.0.0-rc.10", default-features = false, features = ["load-dynamic", "ndarray"] }
-ndarray = "0.16"
+ort = { version = "2.0.0-rc.15", default-features = false, features = ["load-dynamic", "ndarray", "api-22"] }
+ndarray = "0.17"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 retina = "0.4"
-h264-reader = "0.7"
+h264-reader = "0.9"
 # In-process H.264 decoder. `source` builds the codec (BSD-2-Clause) from
 # vendored C/asm with nasm + cc — no prebuilt Cisco binary, so Cisco's H.264
 # royalty coverage does not attach (cv/pipeline.md D4).
-openh264 = { version = "0.9.7", default-features = false, features = ["source"] }
+openh264 = { version = "0.9.10", default-features = false, features = ["source"] }
 # Audio decode + resample for sound-event classification (cv/audio.md "PCM
 # extraction"). Both are pure Rust with no C linkage — `unsafe_code =
 # "forbid"` stays intact and no build-system surface is added, so they are
@@ -97,7 +97,7 @@ openh264 = { version = "0.9.7", default-features = false, features = ["source"] 
 # raw access units); rubato does the 16 kHz windowed-sinc resample (nearest-
 # sample decimation aliases the narrowband alarm tones classification needs).
 symphonia = { version = "0.6", default-features = false, features = ["aac", "opt-simd"] }
-rubato = { version = "5.0", default-features = false }
+rubato = { version = "5.1", default-features = false }
 
 # Safe CUDA driver wrapper for the NVDEC startup probe (cv/pipeline.md D8).
 # `dynamic-loading` dlopens libcuda at *runtime* — no link-time CUDA
@@ -114,7 +114,7 @@ cudarc = { version = "0.19", default-features = false, features = ["std", "drive
 # WS-UsernameToken PasswordDigest construction (legacy-interop only, not
 # security-critical hashing), and reqwest is the HTTP client three crates
 # already use (rustls-tls so https device services work; no new TLS stack).
-quick-xml = "0.37"
+quick-xml = "0.42"
 sha1 = "0.11"
 
 # Crypto / encoding

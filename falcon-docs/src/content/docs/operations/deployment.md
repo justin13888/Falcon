@@ -220,9 +220,10 @@ provider loads at runtime; `LD_LIBRARY_PATH` points at the same directory so
 those sibling provider libraries resolve by bare name.
 
 The version is **pinned and checksum-verified** in the fetch stage, and the
-pin is not a preference: `ort 2.0.0-rc.10` declares `ORT_API_VERSION = 22`
-and panics outright on an older ONNX Runtime minor. Bump `ONNXRUNTIME_VERSION`
-only together with the `ort` dependency, and re-verify both digests.
+pin is not a preference: the workspace builds `ort` with its `api-22`
+feature, so it requires `ORT_API_VERSION = 22` and refuses an older ONNX
+Runtime minor. Bump `ONNXRUNTIME_VERSION` only together with that feature,
+and re-verify both digests.
 
 **Running outside the image** (bare metal, or any base that is not one of
 these) means providing the runtime yourself: install onnxruntime 1.22.x and

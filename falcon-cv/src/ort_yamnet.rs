@@ -116,7 +116,8 @@ impl OrtYamnetClassifier {
     /// with `CvError` — never panics — on a bad model (cv/audio.md
     /// `StubAudioClassifier` contract).
     pub fn load(handle: &ModelHandle, config: YamnetConfig) -> Result<Self, CvError> {
-        let session = Session::builder()?.commit_from_file(&handle.path)?;
+        let session = Session::builder(crate::ort_runtime::ort_environment()?)?
+            .commit_from_file(&handle.path)?;
         Ok(Self {
             session: Arc::new(Mutex::new(session)),
             config,
@@ -197,7 +198,7 @@ fn run_one_window(session: &mut Session, window: &[f32]) -> Result<Vec<f32>, CvE
         .iter()
         .next()
         .ok_or_else(|| CvError::Scheduler("no outputs from yamnet".into()))?;
-    let (shape, buf): (&ort::tensor::Shape, &[f32]) = first_output.try_extract_tensor::<f32>()?;
+    let (shape, buf): (&ort::value::Shape, &[f32]) = first_output.try_extract_tensor::<f32>()?;
     let dims: &[i64] = shape;
     let last_dim_is_classes = dims.last().copied() == Some(YAMNET_CLASS_COUNT as i64);
     if !last_dim_is_classes || !buf.len().is_multiple_of(YAMNET_CLASS_COUNT) {
