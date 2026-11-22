@@ -1,21 +1,22 @@
 //! Segments: rows for each fMP4 chunk written by the recorder.
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use falcon_core::{CameraId, RecordingId, SegmentId};
+use jiff::Timestamp;
 use sqlx::Row;
 use tracing::instrument;
 use uuid::Uuid;
 
 use crate::error::DbError;
 use crate::pool::Pool;
+use crate::time::SqlTimestamp;
 use crate::types::Segment;
 
 /// Filter for `list_for_recording` / `list_in_window`.
 #[derive(Debug, Clone, Copy)]
 pub struct SegmentWindow {
-    pub from: DateTime<Utc>,
-    pub to: DateTime<Utc>,
+    pub from: Timestamp,
+    pub to: Timestamp,
 }
 
 #[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
@@ -62,18 +63,14 @@ pub trait SegmentRepo: Send + Sync + 'static {
     ) -> Result<Vec<Segment>, DbError>;
     /// Segments older than `cutoff`. Used by the retention sweeper to delete
     /// from storage + database in one pass.
-    async fn list_expired(
-        &self,
-        cutoff: DateTime<Utc>,
-        limit: u32,
-    ) -> Result<Vec<Segment>, DbError>;
+    async fn list_expired(&self, cutoff: Timestamp, limit: u32) -> Result<Vec<Segment>, DbError>;
     /// Segments for a single camera older than `cutoff`, oldest first, capped
     /// at `limit`. Used by the per-camera retention sweeper so each camera's
     /// `retention_days` window is honored independently.
     async fn list_expired_for_camera(
         &self,
         camera_id: CameraId,
-        cutoff: DateTime<Utc>,
+        cutoff: Timestamp,
         limit: u32,
     ) -> Result<Vec<Segment>, DbError>;
     /// Most recent N segments for a camera, newest first. Used to build the
@@ -111,7 +108,7 @@ impl SegmentRepo for SqlxSegmentRepo {
         .bind(segment.recording_id.to_string())
         .bind(segment.camera_id.to_string())
         .bind(i64::try_from(segment.sequence).unwrap_or(i64::MAX))
-        .bind(segment.started_at)
+        .bind(SqlTimestamp(segment.started_at))
         .bind(segment.duration_seconds)
         .bind(i64::try_from(segment.size_bytes).unwrap_or(i64::MAX))
         .bind(&segment.storage_key)
@@ -237,8 +234,8 @@ impl SegmentRepo for SqlxSegmentRepo {
              ORDER BY started_at ASC LIMIT ? OFFSET ?",
         )
         .bind(camera_id.to_string())
-        .bind(window.from)
-        .bind(window.to)
+        .bind(SqlTimestamp(window.from))
+        .bind(SqlTimestamp(window.to))
         .bind(limit)
         .bind(offset)
         .fetch_all(self.pool.inner())
@@ -247,17 +244,13 @@ impl SegmentRepo for SqlxSegmentRepo {
     }
 
     #[instrument(skip(self))]
-    async fn list_expired(
-        &self,
-        cutoff: DateTime<Utc>,
-        limit: u32,
-    ) -> Result<Vec<Segment>, DbError> {
+    async fn list_expired(&self, cutoff: Timestamp, limit: u32) -> Result<Vec<Segment>, DbError> {
         let rows = sqlx::query(
             "SELECT id, recording_id, camera_id, sequence, started_at, duration_seconds,
                     size_bytes, storage_key, content_type, is_keyframe_aligned
              FROM segments WHERE started_at < ? ORDER BY started_at ASC LIMIT ?",
         )
-        .bind(cutoff)
+        .bind(SqlTimestamp(cutoff))
         .bind(limit)
         .fetch_all(self.pool.inner())
         .await?;
@@ -268,7 +261,7 @@ impl SegmentRepo for SqlxSegmentRepo {
     async fn list_expired_for_camera(
         &self,
         camera_id: CameraId,
-        cutoff: DateTime<Utc>,
+        cutoff: Timestamp,
         limit: u32,
     ) -> Result<Vec<Segment>, DbError> {
         let rows = sqlx::query(
@@ -277,7 +270,7 @@ impl SegmentRepo for SqlxSegmentRepo {
              FROM segments WHERE camera_id = ? AND started_at < ? ORDER BY started_at ASC LIMIT ?",
         )
         .bind(camera_id.to_string())
-        .bind(cutoff)
+        .bind(SqlTimestamp(cutoff))
         .bind(limit)
         .fetch_all(self.pool.inner())
         .await?;
@@ -327,7 +320,7 @@ fn row_to_segment(row: sqlx::sqlite::SqliteRow) -> Result<Segment, DbError> {
         recording_id: RecordingId::from_uuid(rid),
         camera_id: CameraId::from_uuid(cid),
         sequence: u64::try_from(sequence).unwrap_or(0),
-        started_at: row.try_get("started_at")?,
+        started_at: row.try_get::<SqlTimestamp, _>("started_at")?.0,
         duration_seconds: row.try_get("duration_seconds")?,
         size_bytes: u64::try_from(size_bytes).unwrap_or(0),
         storage_key: row.try_get("storage_key")?,
@@ -339,7 +332,7 @@ fn row_to_segment(row: sqlx::sqlite::SqliteRow) -> Result<Segment, DbError> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
-    use chrono::Duration;
+    use jiff::{SignedDuration, Timestamp};
 
     use super::*;
     use crate::repositories::camera::{CameraRepo, SqlxCameraRepo};
@@ -358,11 +351,11 @@ mod tests {
             transport: "tcp".into(),
             state: CameraState::Disabled,
             state_detail: None,
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
         };
         cam_repo.create(&cam).await.unwrap();
-        let rec = rec_repo.start(cam.id, Utc::now()).await.unwrap();
+        let rec = rec_repo.start(cam.id, Timestamp::now()).await.unwrap();
         (pool, cam.id, rec.id)
     }
 
@@ -370,7 +363,7 @@ mod tests {
         rec_id: RecordingId,
         cam_id: CameraId,
         sequence: u64,
-        started_at: DateTime<Utc>,
+        started_at: Timestamp,
     ) -> Segment {
         Segment {
             id: SegmentId::new(),
@@ -390,7 +383,7 @@ mod tests {
     async fn insert_get_round_trip() {
         let (pool, cid, rid) = setup().await;
         let repo = SqlxSegmentRepo::new(pool);
-        let seg = make_segment(rid, cid, 0, Utc::now());
+        let seg = make_segment(rid, cid, 0, Timestamp::now());
         repo.insert(&seg).await.unwrap();
         let got = repo.get(seg.id).await.unwrap().unwrap();
         assert_eq!(got, seg);
@@ -400,13 +393,13 @@ mod tests {
     async fn list_for_recording_orders_by_sequence() {
         let (pool, cid, rid) = setup().await;
         let repo = SqlxSegmentRepo::new(pool);
-        let now = Utc::now();
+        let now = Timestamp::now();
         for i in (0..3u64).rev() {
             repo.insert(&make_segment(
                 rid,
                 cid,
                 i,
-                now + Duration::seconds(i as i64),
+                now + SignedDuration::from_secs(i as i64),
             ))
             .await
             .unwrap();
@@ -422,13 +415,13 @@ mod tests {
     async fn list_for_recording_paginates() {
         let (pool, cid, rid) = setup().await;
         let repo = SqlxSegmentRepo::new(pool);
-        let now = Utc::now();
+        let now = Timestamp::now();
         for i in 0..5u64 {
             repo.insert(&make_segment(
                 rid,
                 cid,
                 i,
-                now + Duration::seconds(i as i64),
+                now + SignedDuration::from_secs(i as i64),
             ))
             .await
             .unwrap();
@@ -454,12 +447,12 @@ mod tests {
     async fn list_expired_returns_old_segments_only() {
         let (pool, cid, rid) = setup().await;
         let repo = SqlxSegmentRepo::new(pool);
-        let old = Utc::now() - Duration::days(40);
-        let new = Utc::now();
+        let old = Timestamp::now() - SignedDuration::from_hours(24 * 40);
+        let new = Timestamp::now();
         repo.insert(&make_segment(rid, cid, 0, old)).await.unwrap();
         repo.insert(&make_segment(rid, cid, 1, new)).await.unwrap();
         let expired = repo
-            .list_expired(Utc::now() - Duration::days(30), 10)
+            .list_expired(Timestamp::now() - SignedDuration::from_hours(24 * 30), 10)
             .await
             .unwrap();
         assert_eq!(expired.len(), 1);
@@ -479,23 +472,23 @@ mod tests {
             transport: "tcp".into(),
             state: CameraState::Disabled,
             state_detail: None,
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
         };
         cam_repo.create(&other_cam).await.unwrap();
         let other_rid = SqlxRecordingRepo::new(pool.clone())
-            .start(other_cam.id, Utc::now())
+            .start(other_cam.id, Timestamp::now())
             .await
             .unwrap()
             .id;
 
-        let old = Utc::now() - Duration::days(40);
+        let old = Timestamp::now() - SignedDuration::from_hours(24 * 40);
         repo.insert(&make_segment(rid, cid, 0, old)).await.unwrap();
         repo.insert(&make_segment(other_rid, other_cam.id, 0, old))
             .await
             .unwrap();
 
-        let cutoff = Utc::now() - Duration::days(30);
+        let cutoff = Timestamp::now() - SignedDuration::from_hours(24 * 30);
         let expired = repo.list_expired_for_camera(cid, cutoff, 10).await.unwrap();
         assert_eq!(expired.len(), 1);
         assert_eq!(expired[0].camera_id, cid);
@@ -505,13 +498,13 @@ mod tests {
     async fn list_recent_for_camera_returns_newest_first() {
         let (pool, cid, rid) = setup().await;
         let repo = SqlxSegmentRepo::new(pool);
-        let now = Utc::now();
+        let now = Timestamp::now();
         for i in 0..3u64 {
             repo.insert(&make_segment(
                 rid,
                 cid,
                 i,
-                now + Duration::seconds(i as i64),
+                now + SignedDuration::from_secs(i as i64),
             ))
             .await
             .unwrap();
@@ -526,7 +519,7 @@ mod tests {
     async fn get_by_storage_key_round_trips_and_misses_as_none() {
         let (pool, cid, rid) = setup().await;
         let repo = SqlxSegmentRepo::new(pool);
-        let seg = make_segment(rid, cid, 0, Utc::now());
+        let seg = make_segment(rid, cid, 0, Timestamp::now());
         repo.insert(&seg).await.unwrap();
         let got = repo.get_by_storage_key(&seg.storage_key).await.unwrap();
         assert_eq!(got, Some(seg));
@@ -546,27 +539,42 @@ mod tests {
         let (pool, cid, active_rid) = setup().await;
         let repo = SqlxSegmentRepo::new(pool.clone());
         let rec_repo = SqlxRecordingRepo::new(pool);
-        let ended = rec_repo.start(cid, Utc::now()).await.unwrap();
+        let ended = rec_repo.start(cid, Timestamp::now()).await.unwrap();
         rec_repo
             .end(
                 ended.id,
-                Utc::now(),
+                Timestamp::now(),
                 crate::types::RecordingStatus::Completed,
             )
             .await
             .unwrap();
 
-        let now = Utc::now();
+        let now = Timestamp::now();
         // The ACTIVE recording owns the oldest segment of all.
-        repo.insert(&make_segment(active_rid, cid, 0, now - Duration::days(10)))
-            .await
-            .unwrap();
-        repo.insert(&make_segment(ended.id, cid, 1, now - Duration::days(2)))
-            .await
-            .unwrap();
-        repo.insert(&make_segment(ended.id, cid, 2, now - Duration::days(5)))
-            .await
-            .unwrap();
+        repo.insert(&make_segment(
+            active_rid,
+            cid,
+            0,
+            now - SignedDuration::from_hours(24 * 10),
+        ))
+        .await
+        .unwrap();
+        repo.insert(&make_segment(
+            ended.id,
+            cid,
+            1,
+            now - SignedDuration::from_hours(24 * 2),
+        ))
+        .await
+        .unwrap();
+        repo.insert(&make_segment(
+            ended.id,
+            cid,
+            2,
+            now - SignedDuration::from_hours(24 * 5),
+        ))
+        .await
+        .unwrap();
 
         let oldest = repo.list_oldest_ended(10).await.unwrap();
         assert_eq!(
@@ -582,15 +590,20 @@ mod tests {
     async fn list_for_camera_in_window_is_half_open() {
         let (pool, cid, rid) = setup().await;
         let repo = SqlxSegmentRepo::new(pool);
-        let t0 = Utc::now();
+        let t0 = Timestamp::now();
         for i in 0..3u64 {
-            repo.insert(&make_segment(rid, cid, i, t0 + Duration::seconds(i as i64)))
-                .await
-                .unwrap();
+            repo.insert(&make_segment(
+                rid,
+                cid,
+                i,
+                t0 + SignedDuration::from_secs(i as i64),
+            ))
+            .await
+            .unwrap();
         }
         let window = SegmentWindow {
             from: t0,
-            to: t0 + Duration::seconds(2),
+            to: t0 + SignedDuration::from_secs(2),
         };
         let listed = repo
             .list_for_camera_in_window(cid, window, 10, 0)
@@ -610,16 +623,21 @@ mod tests {
     async fn list_for_camera_in_window_orders_ascending_and_paginates() {
         let (pool, cid, rid) = setup().await;
         let repo = SqlxSegmentRepo::new(pool);
-        let t0 = Utc::now();
+        let t0 = Timestamp::now();
         // Insert out of order; the query must return started_at ASC.
         for i in [3u64, 0, 4, 1, 2] {
-            repo.insert(&make_segment(rid, cid, i, t0 + Duration::seconds(i as i64)))
-                .await
-                .unwrap();
+            repo.insert(&make_segment(
+                rid,
+                cid,
+                i,
+                t0 + SignedDuration::from_secs(i as i64),
+            ))
+            .await
+            .unwrap();
         }
         let window = SegmentWindow {
             from: t0,
-            to: t0 + Duration::seconds(60),
+            to: t0 + SignedDuration::from_secs(60),
         };
         let page = repo
             .list_for_camera_in_window(cid, window, 2, 0)
@@ -653,13 +671,13 @@ mod tests {
         let (pool, cid, rid) = setup().await;
         let repo = SqlxSegmentRepo::new(pool.clone());
         let other_rid = SqlxRecordingRepo::new(pool)
-            .start(cid, Utc::now())
+            .start(cid, Timestamp::now())
             .await
             .unwrap()
             .id;
-        let a = make_segment(rid, cid, 0, Utc::now());
+        let a = make_segment(rid, cid, 0, Timestamp::now());
         repo.insert(&a).await.unwrap();
-        let mut b = make_segment(other_rid, cid, 0, Utc::now());
+        let mut b = make_segment(other_rid, cid, 0, Timestamp::now());
         b.storage_key = format!("{cid}/other/00000000.m4s");
         repo.insert(&b).await.unwrap();
 
@@ -693,11 +711,11 @@ mod tests {
     async fn duplicate_storage_key_maps_to_conflict() {
         let (pool, cid, rid) = setup().await;
         let repo = SqlxSegmentRepo::new(pool);
-        let seg = make_segment(rid, cid, 0, Utc::now());
+        let seg = make_segment(rid, cid, 0, Timestamp::now());
         repo.insert(&seg).await.unwrap();
         // Fresh id and sequence, same storage_key: the storage_key UNIQUE
         // constraint must surface as the typed Conflict.
-        let mut dup = make_segment(rid, cid, 1, Utc::now());
+        let mut dup = make_segment(rid, cid, 1, Timestamp::now());
         dup.storage_key = seg.storage_key.clone();
         let err = repo.insert(&dup).await.unwrap_err();
         assert!(
@@ -710,11 +728,11 @@ mod tests {
     async fn duplicate_recording_sequence_maps_to_conflict() {
         let (pool, cid, rid) = setup().await;
         let repo = SqlxSegmentRepo::new(pool);
-        repo.insert(&make_segment(rid, cid, 0, Utc::now()))
+        repo.insert(&make_segment(rid, cid, 0, Timestamp::now()))
             .await
             .unwrap();
         // Fresh id and storage_key, same (recording_id, sequence).
-        let mut dup = make_segment(rid, cid, 0, Utc::now());
+        let mut dup = make_segment(rid, cid, 0, Timestamp::now());
         dup.storage_key = format!("{cid}/other-key.m4s");
         let err = repo.insert(&dup).await.unwrap_err();
         assert!(
@@ -733,7 +751,7 @@ mod tests {
     async fn delete_by_storage_key_removes_row() {
         let (pool, cid, rid) = setup().await;
         let repo = SqlxSegmentRepo::new(pool);
-        let seg = make_segment(rid, cid, 0, Utc::now());
+        let seg = make_segment(rid, cid, 0, Timestamp::now());
         repo.insert(&seg).await.unwrap();
         repo.delete_by_storage_key(&seg.storage_key).await.unwrap();
         assert!(repo.get(seg.id).await.unwrap().is_none());

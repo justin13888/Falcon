@@ -1,14 +1,15 @@
 //! Face identities, enrollments, and match events.
 
 use async_trait::async_trait;
-use chrono::Utc;
 use falcon_core::{CameraId, EventId, FaceEnrollmentId, FaceIdentityId, RecordingId, SegmentId};
+use jiff::Timestamp;
 use sqlx::Row;
 use tracing::instrument;
 use uuid::Uuid;
 
 use crate::error::DbError;
 use crate::pool::Pool;
+use crate::time::SqlTimestamp;
 use crate::types::{
     FaceEnrollment, FaceIdentity, FaceMatchRow, FaceMatchWithIdentity, decode_embedding,
     encode_embedding,
@@ -77,8 +78,8 @@ impl FaceRepo for SqlxFaceRepo {
         .bind(identity.id.to_string())
         .bind(&identity.name)
         .bind(identity.description.as_deref())
-        .bind(identity.created_at)
-        .bind(identity.updated_at)
+        .bind(SqlTimestamp(identity.created_at))
+        .bind(SqlTimestamp(identity.updated_at))
         .execute(self.pool.inner())
         .await
         .map_err(|e| DbError::from_sqlx("face_identity", identity.name.clone(), e))?;
@@ -97,7 +98,7 @@ impl FaceRepo for SqlxFaceRepo {
         )
         .bind(&name)
         .bind(description.as_deref())
-        .bind(Utc::now())
+        .bind(SqlTimestamp(Timestamp::now()))
         .bind(id.to_string())
         .execute(self.pool.inner())
         .await
@@ -156,7 +157,7 @@ impl FaceRepo for SqlxFaceRepo {
         .bind(enrollment.identity_id.to_string())
         .bind(blob)
         .bind(enrollment.source_storage_key.as_deref())
-        .bind(enrollment.created_at)
+        .bind(SqlTimestamp(enrollment.created_at))
         .execute(self.pool.inner())
         .await?;
         Ok(())
@@ -212,13 +213,13 @@ impl FaceRepo for SqlxFaceRepo {
         .bind(m.segment_id.map(|id| id.to_string()))
         .bind(m.identity_id.to_string())
         .bind(m.enrollment_id.to_string())
-        .bind(m.occurred_at)
+        .bind(SqlTimestamp(m.occurred_at))
         .bind(m.similarity)
         .bind(m.bbox[0])
         .bind(m.bbox[1])
         .bind(m.bbox[2])
         .bind(m.bbox[3])
-        .bind(m.acknowledged_at)
+        .bind(m.acknowledged_at.map(SqlTimestamp))
         .execute(self.pool.inner())
         .await?;
         Ok(())
@@ -294,8 +295,8 @@ fn row_to_identity(row: sqlx::sqlite::SqliteRow) -> Result<FaceIdentity, DbError
         id: FaceIdentityId::from_uuid(id),
         name: row.try_get("name")?,
         description: row.try_get("description")?,
-        created_at: row.try_get("created_at")?,
-        updated_at: row.try_get("updated_at")?,
+        created_at: row.try_get::<SqlTimestamp, _>("created_at")?.0,
+        updated_at: row.try_get::<SqlTimestamp, _>("updated_at")?.0,
     })
 }
 
@@ -320,7 +321,7 @@ fn row_to_enrollment(row: sqlx::sqlite::SqliteRow) -> Result<FaceEnrollment, DbE
         identity_id: FaceIdentityId::from_uuid(iid),
         embedding,
         source_storage_key: row.try_get("source_storage_key")?,
-        created_at: row.try_get("created_at")?,
+        created_at: row.try_get::<SqlTimestamp, _>("created_at")?.0,
     })
 }
 
@@ -374,7 +375,7 @@ fn row_to_match(row: sqlx::sqlite::SqliteRow) -> Result<FaceMatchRow, DbError> {
         segment_id: sid,
         identity_id: FaceIdentityId::from_uuid(iid),
         enrollment_id: FaceEnrollmentId::from_uuid(eid),
-        occurred_at: row.try_get("occurred_at")?,
+        occurred_at: row.try_get::<SqlTimestamp, _>("occurred_at")?.0,
         similarity: row.try_get("similarity")?,
         bbox: [
             row.try_get("bbox_xmin")?,
@@ -382,7 +383,9 @@ fn row_to_match(row: sqlx::sqlite::SqliteRow) -> Result<FaceMatchRow, DbError> {
             row.try_get("bbox_xmax")?,
             row.try_get("bbox_ymax")?,
         ],
-        acknowledged_at: row.try_get("acknowledged_at")?,
+        acknowledged_at: row
+            .try_get::<Option<SqlTimestamp>, _>("acknowledged_at")?
+            .map(|t| t.0),
     })
 }
 
@@ -392,7 +395,7 @@ mod tests {
     use super::*;
 
     fn make_identity(name: &str) -> FaceIdentity {
-        let now = Utc::now();
+        let now = Timestamp::now();
         FaceIdentity {
             id: FaceIdentityId::new(),
             name: name.into(),
@@ -408,7 +411,7 @@ mod tests {
             identity_id: iid,
             embedding: (0..512).map(|i| i as f32 * 0.001).collect(),
             source_storage_key: None,
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
         }
     }
 
@@ -420,7 +423,7 @@ mod tests {
             segment_id: None,
             identity_id: iid,
             enrollment_id: eid,
-            occurred_at: Utc::now(),
+            occurred_at: Timestamp::now(),
             similarity: 0.8,
             bbox: [0.0, 0.0, 1.0, 1.0],
             acknowledged_at: None,

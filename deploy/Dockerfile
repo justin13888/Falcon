@@ -224,8 +224,8 @@ CMD ["serve"]
 # -----------------------------------------------------------------------------
 # 4) Runtime stage: distroless cc with the binary, the ONNX Runtime shared
 #    library, and (later) vendored ONNX models. The cc variant includes
-#    libgcc and libstdc++, which `ort`, ONNX Runtime itself, and `chrono`
-#    need.
+#    libgcc and libstdc++, which `ort`, ONNX Runtime itself, and the C++ in
+#    the dependency tree need.
 #    Database migrations are embedded in the binary at compile time via
 #    `sqlx::migrate!` (falcon-db/src/pool.rs), so no migration files are copied.
 # -----------------------------------------------------------------------------

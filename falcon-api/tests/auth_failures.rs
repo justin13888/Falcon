@@ -256,7 +256,7 @@ async fn token_without_sub_classifies_as_missing_claim() {
     }
     let issuer = MockIssuer::start().await;
     let verifier = verifier_for(&issuer.issuer_url()).await;
-    let now = chrono::Utc::now().timestamp();
+    let now = jiff::Timestamp::now().as_second();
     let claims = NoSubClaims {
         iss: issuer.issuer_url(),
         aud: "falcon".to_string(),

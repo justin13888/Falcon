@@ -126,7 +126,7 @@ and commits. The standing choices:
 | `retina` for RTSP | ffmpeg subprocess | [stream/ingest](stream/ingest.md) D2 |
 | `ort`/ONNX for inference | — (framework-agnostic model format) | [cv/detection](cv/detection.md) |
 | GraphQL (async-graphql) | REST+OpenAPI | [api/graphql](api/graphql.md) |
-| `chrono` for time | `jiff` | [core/ids-and-time](core/ids-and-time.md) D5 |
+| `jiff` for time | `chrono` (open RUSTSEC advisory; deprecated by Kynos and spargen) | [core/ids-and-time](core/ids-and-time.md) D5 |
 | `zeroize`-backed `SecretKey` | `secrecy` | [storage/encryption](storage/encryption.md) D8 |
 | Plain HLS for live latency; LL-HLS planned and tracked, but explicitly not this design generation | WebRTC, LL-DASH | [stream/hls](stream/hls.md) D1, D5 |
 | NVDEC-primary decode backend with CPU fallback, for analysis only | CPU-only decode; any encoder | [cv/pipeline](cv/pipeline.md) D6 |

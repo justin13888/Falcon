@@ -148,7 +148,7 @@ fn run_probe(config_path: Option<PathBuf>, args: CameraTestArgs) -> Result<()> {
         &onvif,
         args.redact_effective(),
         env!("CARGO_PKG_VERSION"),
-        chrono::Utc::now(),
+        jiff::Timestamp::now(),
     );
     emit(&report, args.output.as_deref())?;
 

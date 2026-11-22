@@ -39,7 +39,7 @@ list contract below relies on.
 ### `ObjectMetadata` and `ContentType`
 
 `ObjectMetadata` (`storage.rs:93-99`): `key: StorageKey`, `size: u64`,
-`last_modified: Option<DateTime<Utc>>`, `content_type: Option<String>`.
+`last_modified: Option<Timestamp>`, `content_type: Option<String>`.
 
 `ContentType` is an owned one-shot tag attached on `put` — owned (not
 `&'static str`) so the trait stays object-safe and auto-mockable

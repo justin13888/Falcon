@@ -17,9 +17,9 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use chrono::{DateTime, Utc};
 use falcon_core::{CameraId, HealthSignal};
 use futures::Stream;
+use jiff::Timestamp;
 use metrics::counter;
 use tokio::sync::broadcast;
 use tokio_stream::StreamExt as _;
@@ -43,7 +43,7 @@ pub struct KeyframeNotice {
     /// cooldown arithmetic key on it ([stream/recording] `LumaDeltaGate`),
     /// matching the recorder's own PTS-based timing (D2).
     pub pts: std::time::Duration,
-    pub received_at: DateTime<Utc>,
+    pub received_at: Timestamp,
     /// Copy of the stream parameters at the time of subscription. The CV
     /// pipeline needs these to decode the access unit. Cheap because the
     /// `Bytes` inside are reference-counted.
@@ -183,7 +183,7 @@ mod tests {
             codec: VideoCodec::H264,
             payload: Bytes::from_static(b"key"),
             pts: Duration::ZERO,
-            received_at: Utc::now(),
+            received_at: Timestamp::now(),
             params: Arc::new(StreamParameters::default()),
         }
     }

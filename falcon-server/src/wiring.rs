@@ -2183,7 +2183,7 @@ mod tests {
             pts: std::time::Duration::ZERO,
             dts: std::time::Duration::ZERO,
             is_keyframe: false,
-            received_at: chrono::Utc::now(),
+            received_at: jiff::Timestamp::now(),
         };
         assert_eq!(
             gate.decide(&frame).await.unwrap(),
@@ -2242,7 +2242,7 @@ mod tests {
             camera_id: falcon_core::CameraId::new(),
             payload: bytes::Bytes::from_static(b"au"),
             pts: std::time::Duration::ZERO,
-            received_at: chrono::Utc::now(),
+            received_at: jiff::Timestamp::now(),
             params: Arc::new(StreamParameters {
                 audio,
                 ..StreamParameters::default()

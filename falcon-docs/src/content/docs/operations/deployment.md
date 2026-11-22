@@ -189,7 +189,7 @@ Runtime stage contract: `WORKDIR /app`, `USER 65532:65532` (distroless
 nonroot), `EXPOSE 3000`, `ENTRYPOINT ["/usr/local/bin/falcon"]`,
 `CMD ["serve"]`, `ENV FALCON_CONFIG=/etc/falcon/config.toml`. The `cc`
 distroless variant is required for the `libgcc` and `libstdc++` that `ort`,
-ONNX Runtime itself, and `chrono` need (Dockerfile stage-4 comment).
+ONNX Runtime itself, and the C++ in the dependency tree need (Dockerfile stage-4 comment).
 Database migrations are embedded in the binary at compile time
 (`sqlx::migrate!`, `falcon-db/src/pool.rs:53-54`) — the image copies no
 migration files — and models are vendored under `/app/models` when CI

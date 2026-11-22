@@ -529,18 +529,18 @@ pub(crate) async fn run_publisher(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod tests {
-    use chrono::{TimeZone as _, Utc};
     use falcon_core::{
         CameraId, CameraState, CameraStateChangedEvent, DetectionEvent, EventId,
         SegmentWrittenEvent, SystemHealthEvent,
     };
+    use jiff::Timestamp;
 
     use super::*;
 
     fn fixed_event(payload: EventPayload) -> Event {
         Event {
             id: EventId::from_uuid(uuid::Uuid::nil()),
-            at: Utc.with_ymd_and_hms(2026, 1, 2, 3, 4, 5).unwrap(),
+            at: "2026-01-02T03:04:05Z".parse::<Timestamp>().unwrap(),
             payload,
         }
     }

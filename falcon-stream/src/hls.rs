@@ -37,11 +37,11 @@ use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use bytes::Bytes;
-use chrono::{DateTime, Utc};
 use dashmap::DashMap;
 use falcon_core::{CameraId, RecordingId, SegmentWrittenEvent};
 use falcon_db::{RecordingRepo, SegmentRepo, SegmentWindow};
 use falcon_storage::{Storage, StorageKey};
+use jiff::Timestamp;
 use metrics::counter;
 use tracing::{debug, error, instrument, warn};
 
@@ -631,8 +631,8 @@ impl HlsAssembler {
     /// recording for the bare `init.m4s` shorthand to name.
     pub async fn vod_playlist(
         &self,
-        start: DateTime<Utc>,
-        end: DateTime<Utc>,
+        start: Timestamp,
+        end: Timestamp,
     ) -> Result<String, StreamError> {
         let rows = self
             .segments_repo
@@ -1112,8 +1112,8 @@ async fn vod_handler(
     };
     // RFC 3339 with an explicit offset; anything else is a 400.
     let parse = |name: &str, value: &str| {
-        DateTime::parse_from_rfc3339(value)
-            .map(|t| t.with_timezone(&Utc))
+        value
+            .parse::<Timestamp>()
             .map_err(|e| format!("invalid {name}: {e}"))
     };
     let start = match parse("start", &query.start) {
@@ -1133,7 +1133,7 @@ async fn vod_handler(
     }
     // Over-long ranges are refused with the pinned message, never silently
     // truncated (stream/hls.md "Maximum span").
-    if end - start > chrono::Duration::seconds(VOD_MAX_SPAN_SECONDS) {
+    if end.duration_since(start) > jiff::SignedDuration::from_secs(VOD_MAX_SPAN_SECONDS) {
         return (StatusCode::BAD_REQUEST, vod_span_rejection_message()).into_response();
     }
     match assembler.vod_playlist(start, end).await {
@@ -1295,12 +1295,12 @@ mod tests {
     use axum::body::Body;
     use axum::http::Request;
     use bytes::Bytes;
-    use chrono::Utc;
     use falcon_core::{CameraId, RecordingId, SegmentId};
     use falcon_db::{
         Pool, Recording, RecordingRepo, Segment, SqlxCameraRepo, SqlxRecordingRepo, SqlxSegmentRepo,
     };
     use falcon_storage::{ContentType, OpendalStorage, Storage, StorageKey};
+    use jiff::Timestamp;
     use tower::ServiceExt as _;
 
     use super::*;
@@ -1317,7 +1317,7 @@ mod tests {
             recording_id,
             camera_id,
             sequence,
-            started_at: Utc::now(),
+            started_at: Timestamp::now(),
             duration_seconds: 2.0,
             size_bytes: 10,
             storage_key,
@@ -1332,7 +1332,7 @@ mod tests {
         let camera_id = CameraId::new();
         insert_camera(&cams, camera_id).await;
         let recordings: Arc<dyn RecordingRepo> = Arc::new(SqlxRecordingRepo::new(pool.clone()));
-        let rec: Recording = recordings.start(camera_id, Utc::now()).await.unwrap();
+        let rec: Recording = recordings.start(camera_id, Timestamp::now()).await.unwrap();
 
         let segments: Arc<dyn SegmentRepo> = Arc::new(SqlxSegmentRepo::new(pool.clone()));
         let storage: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
@@ -1418,7 +1418,7 @@ mod tests {
         let storage: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
 
         // Camera B owns a recording with a resolvable init segment.
-        let rec_b: Recording = recordings.start(camera_b, Utc::now()).await.unwrap();
+        let rec_b: Recording = recordings.start(camera_b, Timestamp::now()).await.unwrap();
         let init_key = format!(
             "cameras/{camera_b}/segments/recording-{}/init.m4s",
             rec_b.id
@@ -1556,7 +1556,7 @@ mod tests {
         let camera_id = CameraId::new();
         insert_camera(&cams, camera_id).await;
         let recordings: Arc<dyn RecordingRepo> = Arc::new(SqlxRecordingRepo::new(pool.clone()));
-        let rec = recordings.start(camera_id, Utc::now()).await.unwrap();
+        let rec = recordings.start(camera_id, Timestamp::now()).await.unwrap();
         let segments: Arc<dyn SegmentRepo> = Arc::new(SqlxSegmentRepo::new(pool.clone()));
         let storage: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
 
@@ -1609,7 +1609,7 @@ mod tests {
         insert_camera(&cams, camera_id).await;
         let recordings: Arc<dyn RecordingRepo> = Arc::new(SqlxRecordingRepo::new(pool.clone()));
         // start() leaves init_storage_key NULL — the legacy shape.
-        let rec = recordings.start(camera_id, Utc::now()).await.unwrap();
+        let rec = recordings.start(camera_id, Timestamp::now()).await.unwrap();
         assert_eq!(rec.init_storage_key, None);
         let segments: Arc<dyn SegmentRepo> = Arc::new(SqlxSegmentRepo::new(pool.clone()));
         let storage: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
@@ -1860,7 +1860,7 @@ mod tests {
         let storage: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
 
         // Current recording: one segment in the window + its own init.
-        let rec_cur = recordings.start(camera_id, Utc::now()).await.unwrap();
+        let rec_cur = recordings.start(camera_id, Timestamp::now()).await.unwrap();
         let cur_seg_key = format!(
             "cameras/{camera_id}/segments/recording-{}/seg-00000000.m4s",
             rec_cur.id
@@ -1892,7 +1892,7 @@ mod tests {
             .unwrap();
 
         // An older recording addressable only by row (not in the window).
-        let rec_old = recordings.start(camera_id, Utc::now()).await.unwrap();
+        let rec_old = recordings.start(camera_id, Timestamp::now()).await.unwrap();
         let old_init = format!("cameras/{camera_id}/inits/{}.m4s", rec_old.id);
         storage
             .put(
@@ -1973,12 +1973,12 @@ mod tests {
 
         // Two recordings; the 2ms gap guarantees rec_b's UUIDv7 sorts after
         // rec_a and its segments carry a later started_at (newest = current).
-        let rec_a = recordings.start(camera_id, Utc::now()).await.unwrap();
+        let rec_a = recordings.start(camera_id, Timestamp::now()).await.unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(2)).await;
-        let rec_b = recordings.start(camera_id, Utc::now()).await.unwrap();
+        let rec_b = recordings.start(camera_id, Timestamp::now()).await.unwrap();
         assert!(rec_b.id > rec_a.id, "rec_b must sort after rec_a");
 
-        let base = Utc::now();
+        let base = Timestamp::now();
         for (rec_id, seq, offset) in [
             (rec_a.id, 0u64, 0i64),
             (rec_a.id, 1, 1),
@@ -1987,7 +1987,7 @@ mod tests {
         ] {
             let key = format!("cameras/{camera_id}/segments/recording-{rec_id}/seg-{seq:08}.m4s");
             let mut seg = make_segment(camera_id, rec_id, seq, key);
-            seg.started_at = base + chrono::Duration::seconds(offset);
+            seg.started_at = base + jiff::SignedDuration::from_secs(offset);
             segments.insert(&seg).await.unwrap();
         }
 
@@ -2066,9 +2066,9 @@ mod tests {
         let storage: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
 
         // Two recordings, each with a sequence-0 segment of distinct bytes.
-        let rec_a = recordings.start(camera_id, Utc::now()).await.unwrap();
+        let rec_a = recordings.start(camera_id, Timestamp::now()).await.unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(2)).await;
-        let rec_b = recordings.start(camera_id, Utc::now()).await.unwrap();
+        let rec_b = recordings.start(camera_id, Timestamp::now()).await.unwrap();
         assert!(rec_b.id > rec_a.id);
         for (rec_id, body) in [(rec_a.id, "a-seg-0"), (rec_b.id, "b-seg-0")] {
             let key = format!("cameras/{camera_id}/segments/recording-{rec_id}/seg-00000000.m4s");
@@ -2159,7 +2159,7 @@ mod tests {
         CameraId,
         RecordingId,
         RecordingId,
-        chrono::DateTime<Utc>,
+        jiff::Timestamp,
         Arc<dyn SegmentRepo>,
         axum::Router,
     ) {
@@ -2171,12 +2171,12 @@ mod tests {
         let segments: Arc<dyn SegmentRepo> = Arc::new(SqlxSegmentRepo::new(pool.clone()));
         let storage: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
 
-        let rec_a = recordings.start(camera_id, Utc::now()).await.unwrap();
+        let rec_a = recordings.start(camera_id, Timestamp::now()).await.unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(2)).await;
-        let rec_b = recordings.start(camera_id, Utc::now()).await.unwrap();
+        let rec_b = recordings.start(camera_id, Timestamp::now()).await.unwrap();
         assert!(rec_b.id > rec_a.id, "rec_b must sort after rec_a");
 
-        let base = Utc::now();
+        let base = Timestamp::now();
         for (rec_id, seq, offset) in [
             (rec_a.id, 0u64, 0i64),
             (rec_a.id, 1, 2),
@@ -2193,7 +2193,7 @@ mod tests {
                 .await
                 .unwrap();
             let mut seg = make_segment(camera_id, rec_id, seq, key);
-            seg.started_at = base + chrono::Duration::seconds(offset);
+            seg.started_at = base + jiff::SignedDuration::from_secs(offset);
             segments.insert(&seg).await.unwrap();
         }
 
@@ -2220,8 +2220,8 @@ mod tests {
         )
     }
 
-    fn rfc3339(t: chrono::DateTime<Utc>) -> String {
-        t.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    fn rfc3339(t: jiff::Timestamp) -> String {
+        format!("{:.3}", t)
     }
 
     async fn get_vod(app: &axum::Router, camera_id: CameraId, query: &str) -> (StatusCode, String) {
@@ -2253,7 +2253,7 @@ mod tests {
         let query = format!(
             "?start={}&end={}",
             rfc3339(base),
-            rfc3339(base + chrono::Duration::seconds(60))
+            rfc3339(base + jiff::SignedDuration::from_secs(60))
         );
         let (status, body) = get_vod(&app, camera_id, &query).await;
         assert_eq!(status, StatusCode::OK);
@@ -2287,7 +2287,7 @@ mod tests {
                     .uri(format!(
                         "/streams/{camera_id}/vod.m3u8?start={}&end={}",
                         rfc3339(base),
-                        rfc3339(base + chrono::Duration::seconds(60))
+                        rfc3339(base + jiff::SignedDuration::from_secs(60))
                     ))
                     .body(Body::empty())
                     .unwrap(),
@@ -2319,7 +2319,7 @@ mod tests {
         let query = format!(
             "?start={}&end={}",
             rfc3339(base),
-            rfc3339(base + chrono::Duration::seconds(60))
+            rfc3339(base + jiff::SignedDuration::from_secs(60))
         );
         let (status, body) = get_vod(&app, camera_id, &query).await;
         assert_eq!(status, StatusCode::OK);
@@ -2340,8 +2340,8 @@ mod tests {
         // A range long before any footage.
         let query = format!(
             "?start={}&end={}",
-            rfc3339(base - chrono::Duration::seconds(7200)),
-            rfc3339(base - chrono::Duration::seconds(3600))
+            rfc3339(base - jiff::SignedDuration::from_secs(7200)),
+            rfc3339(base - jiff::SignedDuration::from_secs(3600))
         );
         let (status, body) = get_vod(&app, camera_id, &query).await;
         assert_eq!(status, StatusCode::OK);
@@ -2369,7 +2369,7 @@ mod tests {
         let query = format!(
             "?start={}&end={}",
             rfc3339(base),
-            rfc3339(base + chrono::Duration::seconds(4))
+            rfc3339(base + jiff::SignedDuration::from_secs(4))
         );
         let (status, body) = get_vod(&app, camera_id, &query).await;
         assert_eq!(status, StatusCode::OK);
@@ -2386,7 +2386,7 @@ mod tests {
         let query = format!(
             "?start={}&end={}",
             rfc3339(base),
-            rfc3339(base + chrono::Duration::seconds(VOD_MAX_SPAN_SECONDS + 1))
+            rfc3339(base + jiff::SignedDuration::from_secs(VOD_MAX_SPAN_SECONDS + 1))
         );
         let (status, body) = get_vod(&app, camera_id, &query).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -2396,7 +2396,7 @@ mod tests {
         let query = format!(
             "?start={}&end={}",
             rfc3339(base),
-            rfc3339(base + chrono::Duration::seconds(VOD_MAX_SPAN_SECONDS))
+            rfc3339(base + jiff::SignedDuration::from_secs(VOD_MAX_SPAN_SECONDS))
         );
         let (status, _) = get_vod(&app, camera_id, &query).await;
         assert_eq!(status, StatusCode::OK);
@@ -2558,8 +2558,8 @@ mod tests {
         ingest_seg(&asm, camera_id, rid, 0);
         let vod = asm
             .vod_playlist(
-                Utc::now() - chrono::Duration::hours(1),
-                Utc::now() + chrono::Duration::hours(1),
+                Timestamp::now() - jiff::SignedDuration::from_hours(1),
+                Timestamp::now() + jiff::SignedDuration::from_hours(1),
             )
             .await
             .unwrap();
@@ -3061,14 +3061,14 @@ mod tests {
         let storage: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
 
         // A legacy recording with NULL init key and NO window entries.
-        let rec_legacy = recordings.start(camera_id, Utc::now()).await.unwrap();
+        let rec_legacy = recordings.start(camera_id, Timestamp::now()).await.unwrap();
         assert_eq!(rec_legacy.init_storage_key, None);
         tokio::time::sleep(std::time::Duration::from_millis(2)).await;
 
         // Another recording fills the window, with its init present in
         // storage at the derivable location (the wrong-recording bytes the
         // old `.or_else(entries.first())` fallback would have served).
-        let rec_other = recordings.start(camera_id, Utc::now()).await.unwrap();
+        let rec_other = recordings.start(camera_id, Timestamp::now()).await.unwrap();
         let other_seg_key = format!(
             "cameras/{camera_id}/segments/recording-{}/seg-00000000.m4s",
             rec_other.id
@@ -3122,7 +3122,7 @@ mod tests {
         let camera_id = CameraId::new();
         insert_camera(&cams, camera_id).await;
         let recordings: Arc<dyn RecordingRepo> = Arc::new(SqlxRecordingRepo::new(pool.clone()));
-        let rec = recordings.start(camera_id, Utc::now()).await.unwrap();
+        let rec = recordings.start(camera_id, Timestamp::now()).await.unwrap();
         let segments: Arc<dyn SegmentRepo> = Arc::new(SqlxSegmentRepo::new(pool.clone()));
         let storage: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
         let seg_key = format!(

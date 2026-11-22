@@ -97,9 +97,9 @@ impl FaceMatcher for CosineFaceMatcher {
 mod tests {
     use std::sync::Arc;
 
-    use chrono::Utc;
     use falcon_core::{FaceEnrollmentId, FaceIdentityId};
     use falcon_db::{FaceEnrollment, FaceIdentity, FaceRepo, Pool, SqlxFaceRepo};
+    use jiff::Timestamp;
 
     use super::*;
 
@@ -110,8 +110,8 @@ mod tests {
             id: FaceIdentityId::new(),
             name: "Alice".into(),
             description: None,
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
         };
         repo.create_identity(&identity).await.unwrap();
         let enrollment = FaceEnrollment {
@@ -119,7 +119,7 @@ mod tests {
             identity_id: identity.id,
             embedding: vec![1.0, 0.0, 0.0, 0.0],
             source_storage_key: None,
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
         };
         repo.add_enrollment(&enrollment).await.unwrap();
         (repo, identity.id, enrollment.id)

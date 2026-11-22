@@ -510,8 +510,8 @@ impl AudioAnalyzer {
             let buffer_span =
                 Duration::from_secs_f64(buffer_samples as f64 / f64::from(ANALYSIS_SAMPLE_RATE));
             let occurred_at = self.clock.now()
-                - chrono::Duration::from_std(buffer_span.saturating_sub(event.offset))
-                    .unwrap_or_else(|_| chrono::Duration::zero());
+                - jiff::SignedDuration::try_from(buffer_span.saturating_sub(event.offset))
+                    .unwrap_or(jiff::SignedDuration::ZERO);
             // One read shared by the row and the envelope, so a segment cut
             // between them cannot make a subscriber and the database
             // disagree about the same event id's footage.

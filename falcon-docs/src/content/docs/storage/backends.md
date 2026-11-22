@@ -69,11 +69,11 @@ camera) — negligible against video write bandwidth.
 All non-NotFound failures funnel through one helper that wraps the error as
 `StorageError::Backend { backend: self.name, source: BackendError::OpenDal }`.
 
-**Timestamp fallback:** `head` and `list` convert opendal's `last_modified`
-via `Utc.timestamp_opt(secs, nsecs).single()`, falling back to `Utc::now()`
-if the timestamp is unrepresentable or ambiguous (`backend.rs:314-320`,
-`backend.rs:374-380`). A garbage mtime therefore surfaces as "modified just
-now" rather than an error.
+**Timestamp conversion:** `head` and `list` convert opendal's `last_modified`
+(a jiff 0.2 timestamp) to a jiff 1 `Timestamp` by seconds and nanoseconds
+(`to_timestamp`). The two share one range, so this cannot fail in practice;
+an unrepresentable mtime would surface as `None`, "age unknown", rather
+than an error.
 
 ### `list`: target algorithm
 
@@ -86,10 +86,10 @@ native order. Target algorithm:
 1. Open the lister with `recursive(true)` — S3-style prefix semantics on
    every service: all objects *under* the prefix are yielded however deep
    (the fs lister is otherwise immediate-children only; the orphan sweep's
-   `cameras/` walk relies on this) — and explicit metadata:
-   `metakey(ContentLength | LastModified | ContentType)` — listing alone
-   does not always populate sizes, and the fs lister populates no
-   `last_modified` at all (age-sensitive callers fall back to `head`).
+   `cameras/` walk relies on this). opendal returns only what the listing
+   response carries: the fs and s3 listers report length and mtime, while
+   an entry of unknown mode (the memory lister's) is stat'ed for them. No
+   lister reports a content type.
 2. Drain the lister **completely**, keeping entries that: are not
    "directories" (paths ending `/`, `backend.rs:362-365`), are `> after`
    when `after` is set (`backend.rs:357-361`), and parse as a valid
@@ -122,11 +122,11 @@ an explicit `after` cursor.
   a strict global-order guarantee. Rejected: trusting opendal native order
   (undocumented for fs); rejected: fixed over-fetch factor (still wrong for
   adversarial orderings).
-- **D6 — Timestamp fallback to `Utc::now()`.** Retention decisions are made
-  from SQLite `started_at`, never from object mtimes, so an optimistic
-  fallback here is harmless and avoids poisoning a whole listing over one
-  bad stat.
-- **D7 — Post-close direct fsync, on by default.** opendal 0.50's fs
+- **D6 — An unrepresentable mtime is `None`.** Retention decisions are
+  made from SQLite `started_at`, never from object mtimes, and the orphan
+  sweep treats an unknown age as too young to delete, so `None` is the safe
+  reading and avoids poisoning a whole listing over one bad stat.
+- **D7 — Post-close direct fsync, on by default.** opendal's fs
   service exposes no fsync/sync-on-close capability, so durability is a
   direct `sync_all` on the final path after `close` — an NVR's reason to
   exist is footage that survives the power event that took the building

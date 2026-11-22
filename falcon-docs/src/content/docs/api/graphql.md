@@ -383,7 +383,7 @@ bus's synthetic `Lagged` marker — are silently dropped.
 
 **Event identity.** Bus payload structs deliberately carry no id or
 timestamp (`falcon-core/src/event_bus.rs`); those live on the `Event`
-envelope — `Event { id: EventId, at: DateTime<Utc>, payload }`
+envelope — `Event { id: EventId, at: Timestamp, payload }`
 (`falcon-core/src/event_bus.rs:44-49`). Subscription resolvers map from the
 **full envelope**, taking `id` from `evt.id` and
 `occurred_at`/`at`/`recordedAt` from `evt.at`

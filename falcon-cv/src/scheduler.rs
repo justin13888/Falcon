@@ -22,7 +22,6 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Utc};
 use falcon_core::{
     CameraId, Clock, DetectionEvent, Event, EventBus, EventId, EventPayload, FaceMatchEvent,
     HealthRegistry, HealthSignal, RecordingCursors, RecordingId, SegmentId,
@@ -30,6 +29,7 @@ use falcon_core::{
 use falcon_db::{DetectionEventRow, DetectionRepo, FaceMatchRow, FaceRepo};
 use futures::{Stream, StreamExt as _};
 use image::DynamicImage;
+use jiff::Timestamp;
 use metrics::{counter, histogram};
 use parking_lot::Mutex;
 use tokio_util::sync::CancellationToken;
@@ -136,7 +136,7 @@ pub struct DetectionScheduler {
     /// passed the sampling throttle, per camera. Drives the post-decode,
     /// pre-inference `sample_interval` throttle. Uses the `Clock` — not a
     /// raw `Instant` — so the throttle is deterministically testable.
-    last_processed: Mutex<HashMap<CameraId, DateTime<Utc>>>,
+    last_processed: Mutex<HashMap<CameraId, Timestamp>>,
     /// One shared `HealthSignal` per `cv:camera:{id}` component: the
     /// decode-failure path and the codec gate below (and the audio
     /// analyzer, via the same wiring-supplied registry) all degrade the SAME
@@ -451,7 +451,7 @@ impl DetectionScheduler {
     /// `false` (leaving the map untouched) when it should be skipped. A
     /// skipped keyframe never advances the window, so a steady stream is
     /// sampled at roughly one keyframe per `sample_interval` per camera.
-    fn should_process(&self, camera_id: CameraId, now: DateTime<Utc>) -> bool {
+    fn should_process(&self, camera_id: CameraId, now: Timestamp) -> bool {
         if self.config.sample_interval.is_zero() {
             return true;
         }
@@ -463,10 +463,7 @@ impl DetectionScheduler {
             // backward wall-clock step (negative elapsed) clamps to zero and
             // is treated as "too soon", matching the previous behavior.
             Some(last)
-                if now
-                    .signed_duration_since(last)
-                    .to_std()
-                    .unwrap_or(Duration::ZERO)
+                if Duration::try_from(now.duration_since(last)).unwrap_or(Duration::ZERO)
                     < self.config.sample_interval =>
             {
                 false
@@ -702,7 +699,6 @@ fn crop_face(image: &DynamicImage, bbox: &crate::detector::BoundingBox) -> Dynam
 mod tests {
     use std::sync::Arc;
 
-    use chrono::Utc;
     use falcon_core::{
         BroadcastEventBus, CameraId, EventBus, EventPayload, RecordingCursors, RecordingId,
         SegmentId, WallClock,
@@ -711,6 +707,7 @@ mod tests {
         FaceEnrollment, FaceIdentity, FaceRepo, Pool, SqlxDetectionRepo, SqlxFaceRepo,
     };
     use futures::stream;
+    use jiff::Timestamp;
     use tokio_util::sync::CancellationToken;
 
     use super::*;
@@ -979,8 +976,8 @@ mod tests {
             id: falcon_core::FaceIdentityId::new(),
             name: "Alice".into(),
             description: None,
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
         };
         face_repo.create_identity(&identity).await.unwrap();
         let enrollment = FaceEnrollment {
@@ -988,7 +985,7 @@ mod tests {
             identity_id: identity.id,
             embedding: vec![1.0, 0.0, 0.0, 0.0],
             source_storage_key: None,
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
         };
         face_repo.add_enrollment(&enrollment).await.unwrap();
 
@@ -1366,7 +1363,7 @@ mod tests {
     /// time by a fixed step. `falcon-core` gains a shared `TestClock` in S25;
     /// until then this local stand-in drives the throttle without real sleeps.
     struct StepClock {
-        start: DateTime<Utc>,
+        start: Timestamp,
         step_ms: i64,
         calls: std::sync::atomic::AtomicI64,
     }
@@ -1374,7 +1371,7 @@ mod tests {
     impl StepClock {
         fn new(step_ms: i64) -> Self {
             Self {
-                start: DateTime::<Utc>::from_timestamp(0, 0).unwrap(),
+                start: Timestamp::UNIX_EPOCH,
                 step_ms,
                 calls: std::sync::atomic::AtomicI64::new(0),
             }
@@ -1383,9 +1380,9 @@ mod tests {
 
     #[async_trait::async_trait]
     impl Clock for StepClock {
-        fn now(&self) -> DateTime<Utc> {
+        fn now(&self) -> Timestamp {
             let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            self.start + chrono::Duration::milliseconds(self.step_ms * n)
+            self.start + jiff::SignedDuration::from_millis(self.step_ms * n)
         }
         async fn sleep(&self, _dur: Duration) {}
     }
@@ -1483,14 +1480,14 @@ mod tests {
     async fn sub_millisecond_sample_interval_still_throttles() {
         /// Deterministic clock advancing 100µs per `now()` call.
         struct MicroStepClock {
-            start: DateTime<Utc>,
+            start: Timestamp,
             calls: std::sync::atomic::AtomicI64,
         }
         #[async_trait::async_trait]
         impl Clock for MicroStepClock {
-            fn now(&self) -> DateTime<Utc> {
+            fn now(&self) -> Timestamp {
                 let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                self.start + chrono::Duration::microseconds(100 * n)
+                self.start + jiff::SignedDuration::from_micros(100 * n)
             }
             async fn sleep(&self, _dur: Duration) {}
         }
@@ -1517,7 +1514,7 @@ mod tests {
             Arc::new(SqlxFaceRepo::new(pool)),
             bus,
             Arc::new(MicroStepClock {
-                start: DateTime::<Utc>::from_timestamp(0, 0).unwrap(),
+                start: Timestamp::UNIX_EPOCH,
                 calls: std::sync::atomic::AtomicI64::new(0),
             }),
         );

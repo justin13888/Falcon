@@ -1,14 +1,15 @@
 //! Append-only audit log.
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use falcon_core::EventId;
+use jiff::Timestamp;
 use sqlx::Row;
 use tracing::instrument;
 use uuid::Uuid;
 
 use crate::error::DbError;
 use crate::pool::Pool;
+use crate::time::SqlTimestamp;
 use crate::types::AuditLogEntry;
 
 #[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
@@ -17,7 +18,7 @@ pub trait AuditRepo: Send + Sync + 'static {
     async fn record(&self, entry: &AuditLogEntry) -> Result<(), DbError>;
     async fn list(
         &self,
-        since: Option<DateTime<Utc>>,
+        since: Option<Timestamp>,
         resource: Option<String>,
         limit: u32,
         offset: u32,
@@ -56,7 +57,7 @@ impl AuditRepo for SqlxAuditRepo {
              VALUES (?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(entry.id.to_string())
-        .bind(entry.occurred_at)
+        .bind(SqlTimestamp(entry.occurred_at))
         .bind(&entry.actor)
         .bind(&entry.action)
         .bind(&entry.resource)
@@ -70,7 +71,7 @@ impl AuditRepo for SqlxAuditRepo {
     #[instrument(skip(self), fields(limit, offset))]
     async fn list(
         &self,
-        since: Option<DateTime<Utc>>,
+        since: Option<Timestamp>,
         resource: Option<String>,
         limit: u32,
         offset: u32,
@@ -80,7 +81,8 @@ impl AuditRepo for SqlxAuditRepo {
              FROM audit_log WHERE 1=1",
         );
         if let Some(since) = since {
-            q.push(" AND occurred_at >= ").push_bind(since);
+            q.push(" AND occurred_at >= ")
+                .push_bind(SqlTimestamp(since));
         }
         if let Some(resource) = resource {
             q.push(" AND resource = ").push_bind(resource);
@@ -111,7 +113,7 @@ fn row_to_entry(row: sqlx::sqlite::SqliteRow) -> Result<AuditLogEntry, DbError> 
         })?;
     Ok(AuditLogEntry {
         id: EventId::from_uuid(id),
-        occurred_at: row.try_get("occurred_at")?,
+        occurred_at: row.try_get::<SqlTimestamp, _>("occurred_at")?.0,
         actor: row.try_get("actor")?,
         action: row.try_get("action")?,
         resource: row.try_get("resource")?,
@@ -131,7 +133,7 @@ mod tests {
         let repo = SqlxAuditRepo::new(pool);
         let e = AuditLogEntry {
             id: EventId::new(),
-            occurred_at: Utc::now(),
+            occurred_at: Timestamp::now(),
             actor: "user:abc".into(),
             action: "camera.create".into(),
             resource: "camera".into(),
@@ -151,7 +153,7 @@ mod tests {
         for i in 0..4 {
             let e = AuditLogEntry {
                 id: EventId::new(),
-                occurred_at: Utc::now() + chrono::Duration::seconds(i),
+                occurred_at: Timestamp::now() + jiff::SignedDuration::from_secs(i),
                 actor: "user:abc".into(),
                 action: format!("a{i}"),
                 resource: "camera".into(),

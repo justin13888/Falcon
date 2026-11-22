@@ -21,7 +21,7 @@ serde = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 metrics = { workspace = true }
-chrono = { workspace = true }
+jiff = { workspace = true }
 opendal = { workspace = true }
 rustix = { workspace = true }
 url = { workspace = true }

@@ -13,10 +13,10 @@ use std::str::FromStr as _;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::Utc;
 use falcon_core::RecordingId;
 use falcon_db::{RecordingRepo, SegmentRepo};
 use falcon_storage::{ObjectMetadata, Storage};
+use jiff::{SignedDuration, Timestamp};
 use metrics::counter;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, instrument, warn};
@@ -108,9 +108,9 @@ impl OrphanSweeper {
     /// One reconciliation pass. Public for tests.
     #[instrument(skip(self))]
     pub async fn sweep_once(&self) -> Result<usize, StreamError> {
-        let now = Utc::now();
-        let grace = chrono::Duration::from_std(self.config.grace)
-            .unwrap_or_else(|_| chrono::Duration::hours(1));
+        let now = Timestamp::now();
+        let grace = SignedDuration::try_from(self.config.grace)
+            .unwrap_or_else(|_| jiff::SignedDuration::from_hours(1));
         let mut deleted = 0usize;
         let mut after: Option<String> = None;
         'pages: loop {
@@ -144,7 +144,7 @@ impl OrphanSweeper {
                         .await?
                         .and_then(|m| m.last_modified),
                 };
-                let old_enough = modified.is_some_and(|m| now.signed_duration_since(m) > grace);
+                let old_enough = modified.is_some_and(|m| now.duration_since(m) > grace);
                 if !old_enough {
                     continue;
                 }
@@ -154,7 +154,7 @@ impl OrphanSweeper {
                 self.storage.delete(&meta.key).await?;
                 counter!("falcon_orphans_deleted_total").increment(1);
                 let age = modified
-                    .map(|m| now.signed_duration_since(m).num_seconds())
+                    .map(|m| now.duration_since(m).as_secs())
                     .unwrap_or_default();
                 info!(key = %meta.key, age_seconds = age, "deleted orphaned object");
                 deleted += 1;
@@ -260,7 +260,7 @@ mod tests {
         let f = fixture(100).await;
         let rid = f
             .recordings
-            .start(f.camera_id, Utc::now())
+            .start(f.camera_id, Timestamp::now())
             .await
             .unwrap()
             .id;
@@ -277,7 +277,7 @@ mod tests {
                 recording_id: rid,
                 camera_id: f.camera_id,
                 sequence: 0,
-                started_at: Utc::now(),
+                started_at: Timestamp::now(),
                 duration_seconds: 2.0,
                 size_bytes: 1,
                 storage_key: rowed_key.clone(),
@@ -374,12 +374,12 @@ mod tests {
 
         let rid = f
             .recordings
-            .start(f.camera_id, Utc::now())
+            .start(f.camera_id, Timestamp::now())
             .await
             .unwrap()
             .id;
         f.recordings
-            .end(rid, Utc::now(), RecordingStatus::Completed)
+            .end(rid, Timestamp::now(), RecordingStatus::Completed)
             .await
             .unwrap();
         let init = format!("cameras/{}/segments/recording-{rid}/init.m4s", f.camera_id);

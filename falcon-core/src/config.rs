@@ -1113,8 +1113,7 @@ pub enum RtspTransport {
 }
 
 /// `humantime_serde` is convenient but adds another dep; this small adapter
-/// keeps `chrono` already-present, supporting strings like `"500ms"` /
-/// `"10s"` / `"15m"` and plain seconds.
+/// supports strings like `"500ms"` / `"10s"` / `"15m"` and plain seconds.
 mod humantime_serde_compat {
     use std::time::Duration;
 

@@ -662,7 +662,7 @@ mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
 
     use bytes::Bytes;
-    use chrono::Utc;
+    use jiff::{SignedDuration, Timestamp};
     use url::Url;
     use wiremock::matchers::{body_string_contains, method};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -678,7 +678,7 @@ mod tests {
             pts: Duration::ZERO,
             dts: Duration::ZERO,
             is_keyframe: true,
-            received_at: Utc::now(),
+            received_at: Timestamp::now(),
         }
     }
 
@@ -712,20 +712,20 @@ mod tests {
     /// on the clock that stamped it.
     #[test]
     fn a_skewed_device_clock_does_not_collapse_the_term() {
-        let granted_for = |skew: chrono::Duration, term_secs: i64| {
-            let device_now = Utc::now() + skew;
+        let granted_for = |skew: SignedDuration, term_secs: i64| {
+            let device_now = Timestamp::now() + skew;
             effective_term(
                 SUBSCRIPTION_TERMINATION,
                 SubscriptionTerm {
-                    termination_time: Some(device_now + chrono::Duration::seconds(term_secs)),
+                    termination_time: Some(device_now + jiff::SignedDuration::from_secs(term_secs)),
                     current_time: Some(device_now),
                 },
             )
         };
         for skew in [
-            chrono::Duration::hours(-1),
-            chrono::Duration::zero(),
-            chrono::Duration::hours(1),
+            jiff::SignedDuration::from_hours(-1),
+            jiff::SignedDuration::ZERO,
+            jiff::SignedDuration::from_hours(1),
         ] {
             assert_eq!(
                 granted_for(skew, 30),
@@ -748,7 +748,7 @@ mod tests {
             effective_term(
                 SUBSCRIPTION_TERMINATION,
                 SubscriptionTerm {
-                    termination_time: Some(Utc::now() - chrono::Duration::hours(1)),
+                    termination_time: Some(Timestamp::now() - jiff::SignedDuration::from_hours(1)),
                     current_time: None,
                 },
             ),
@@ -760,7 +760,9 @@ mod tests {
             effective_term(
                 SUBSCRIPTION_TERMINATION,
                 SubscriptionTerm {
-                    termination_time: Some(Utc::now() + chrono::Duration::milliseconds(50)),
+                    termination_time: Some(
+                        Timestamp::now() + jiff::SignedDuration::from_millis(50)
+                    ),
                     current_time: None,
                 },
             ),
@@ -816,7 +818,7 @@ mod tests {
     }
 
     fn create_body_granting(uri: &str, term: Duration) -> String {
-        let until = (Utc::now() + chrono::Duration::from_std(term).unwrap()).to_rfc3339();
+        let until = (Timestamp::now() + SignedDuration::try_from(term).unwrap()).to_string();
         format!(
             r#"<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body>
   <tev:CreatePullPointSubscriptionResponse xmlns:tev="http://www.onvif.org/ver10/events/wsdl"
@@ -830,9 +832,9 @@ mod tests {
     }
 
     fn renew_body_granting(term: Duration) -> String {
-        let now = Utc::now();
-        let until = (now + chrono::Duration::from_std(term).unwrap()).to_rfc3339();
-        let now = now.to_rfc3339();
+        let now = Timestamp::now();
+        let until = (now + SignedDuration::try_from(term).unwrap()).to_string();
+        let now = now.to_string();
         format!(
             r#"<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body>
   <wsnt:RenewResponse xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2">

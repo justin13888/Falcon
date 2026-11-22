@@ -7,11 +7,11 @@
 use std::sync::Arc;
 
 use async_graphql::{Request, Variables};
-use chrono::{DateTime, Duration, Utc};
 use falcon_api::{FalconSchema, GraphQLContext, build_schema};
 use falcon_core::{CameraId, RecordingId, SegmentId};
 use falcon_db::{Camera, Repositories, Segment};
 use falcon_stream::HlsRegistry;
+use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
 use testkit::TestInfra;
 use url::Url;
@@ -40,7 +40,7 @@ async fn setup() -> (FalconSchema, Repositories) {
 }
 
 async fn seed_camera(repos: &Repositories) -> CameraId {
-    let now = Utc::now();
+    let now = Timestamp::now();
     let cam = Camera {
         id: CameraId::new(),
         name: "playback-cam".into(),
@@ -60,7 +60,7 @@ async fn seed_segment(
     camera_id: CameraId,
     recording_id: RecordingId,
     sequence: u64,
-    started_at: DateTime<Utc>,
+    started_at: Timestamp,
 ) {
     let seg = Segment {
         id: SegmentId::new(),
@@ -108,19 +108,17 @@ async fn run_timeline(schema: &FalconSchema, vars: Value) -> Value {
     resp.data.into_json().unwrap()["playbackTimeline"].clone()
 }
 
-fn rfc3339(t: DateTime<Utc>) -> String {
-    t.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+fn rfc3339(t: Timestamp) -> String {
+    format!("{:.3}", t)
 }
 
 /// Assert a returned DateTime scalar names the expected instant (comparing
 /// instants, not strings — the scalar's serialization format is not pinned),
 /// with 2 ms slack for millisecond rounding in gap arithmetic.
-fn assert_time_eq(actual: &Value, expected: DateTime<Utc>) {
-    let t = DateTime::parse_from_rfc3339(actual.as_str().unwrap())
-        .unwrap()
-        .with_timezone(&Utc);
+fn assert_time_eq(actual: &Value, expected: Timestamp) {
+    let t: Timestamp = actual.as_str().unwrap().parse().unwrap();
     assert!(
-        (t - expected).num_milliseconds().abs() <= 2,
+        t.duration_since(expected).as_millis().abs() <= 2,
         "expected {expected}, got {t}"
     );
 }
@@ -132,27 +130,48 @@ fn assert_time_eq(actual: &Value, expected: DateTime<Utc>) {
 async fn timeline_groups_recordings_and_exposes_boundaries() {
     let (schema, repos) = setup().await;
     let cid = seed_camera(&repos).await;
-    let base = Utc::now();
+    let base = Timestamp::now();
 
     let rec_a = repos.recordings.start(cid, base).await.unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(2)).await;
     let rec_b = repos
         .recordings
-        .start(cid, base + Duration::seconds(4))
+        .start(cid, base + SignedDuration::from_secs(4))
         .await
         .unwrap();
     // rec_a: 0..2 at base+0s/+2s; rec_b: 0..2 at base+4s/+6s — contiguous.
     seed_segment(&repos, cid, rec_a.id, 0, base).await;
-    seed_segment(&repos, cid, rec_a.id, 1, base + Duration::seconds(2)).await;
-    seed_segment(&repos, cid, rec_b.id, 0, base + Duration::seconds(4)).await;
-    seed_segment(&repos, cid, rec_b.id, 1, base + Duration::seconds(6)).await;
+    seed_segment(
+        &repos,
+        cid,
+        rec_a.id,
+        1,
+        base + SignedDuration::from_secs(2),
+    )
+    .await;
+    seed_segment(
+        &repos,
+        cid,
+        rec_b.id,
+        0,
+        base + SignedDuration::from_secs(4),
+    )
+    .await;
+    seed_segment(
+        &repos,
+        cid,
+        rec_b.id,
+        1,
+        base + SignedDuration::from_secs(6),
+    )
+    .await;
 
     let data = run_timeline(
         &schema,
         json!({
             "cameraId": cid.to_string(),
             "from": rfc3339(base),
-            "to": rfc3339(base + Duration::seconds(8)),
+            "to": rfc3339(base + SignedDuration::from_secs(8)),
         }),
     )
     .await;
@@ -193,30 +212,30 @@ async fn timeline_groups_recordings_and_exposes_boundaries() {
 async fn timeline_reports_gaps_for_deleted_and_unrecorded_ranges() {
     let (schema, repos) = setup().await;
     let cid = seed_camera(&repos).await;
-    let base = Utc::now();
+    let base = Timestamp::now();
     let rec = repos.recordings.start(cid, base).await.unwrap();
     // Footage at +0s..2s and +10s..12s; [2s,10s) was deleted / never
     // recorded, and the window runs to +20s (trailing gap).
     seed_segment(&repos, cid, rec.id, 0, base).await;
-    seed_segment(&repos, cid, rec.id, 5, base + Duration::seconds(10)).await;
+    seed_segment(&repos, cid, rec.id, 5, base + SignedDuration::from_secs(10)).await;
 
     let data = run_timeline(
         &schema,
         json!({
             "cameraId": cid.to_string(),
             "from": rfc3339(base),
-            "to": rfc3339(base + Duration::seconds(20)),
+            "to": rfc3339(base + SignedDuration::from_secs(20)),
         }),
     )
     .await;
 
     let gaps = data["gaps"].as_array().unwrap();
     assert_eq!(gaps.len(), 2, "one mid-window gap, one trailing gap");
-    assert_time_eq(&gaps[0]["from"], base + Duration::seconds(2));
-    assert_time_eq(&gaps[0]["to"], base + Duration::seconds(10));
+    assert_time_eq(&gaps[0]["from"], base + SignedDuration::from_secs(2));
+    assert_time_eq(&gaps[0]["to"], base + SignedDuration::from_secs(10));
     assert!((gaps[0]["durationSeconds"].as_f64().unwrap() - 8.0).abs() < 0.01);
-    assert_time_eq(&gaps[1]["from"], base + Duration::seconds(12));
-    assert_time_eq(&gaps[1]["to"], base + Duration::seconds(20));
+    assert_time_eq(&gaps[1]["from"], base + SignedDuration::from_secs(12));
+    assert_time_eq(&gaps[1]["to"], base + SignedDuration::from_secs(20));
 }
 
 /// A window with zero segments is a valid answer: no recordings and a single
@@ -225,8 +244,8 @@ async fn timeline_reports_gaps_for_deleted_and_unrecorded_ranges() {
 async fn timeline_over_empty_window_is_one_full_gap() {
     let (schema, repos) = setup().await;
     let cid = seed_camera(&repos).await;
-    let from = Utc::now() - Duration::days(30);
-    let to = from + Duration::hours(1);
+    let from = Timestamp::now() - SignedDuration::from_hours(24 * 30);
+    let to = from + SignedDuration::from_hours(1);
 
     let data = run_timeline(
         &schema,
@@ -251,7 +270,7 @@ async fn timeline_over_empty_window_is_one_full_gap() {
 async fn timeline_rejects_inverted_range() {
     let (schema, repos) = setup().await;
     let cid = seed_camera(&repos).await;
-    let t = Utc::now();
+    let t = Timestamp::now();
     let resp = schema
         .execute(Request::new(QUERY).variables(Variables::from_json(json!({
             "cameraId": cid.to_string(),
@@ -283,7 +302,7 @@ async fn timeline_rejects_inverted_range() {
 async fn timeline_paginates_with_shared_policy() {
     let (schema, repos) = setup().await;
     let cid = seed_camera(&repos).await;
-    let base = Utc::now();
+    let base = Timestamp::now();
     let rec = repos.recordings.start(cid, base).await.unwrap();
     for i in 0..5u64 {
         seed_segment(
@@ -291,7 +310,7 @@ async fn timeline_paginates_with_shared_policy() {
             cid,
             rec.id,
             i,
-            base + Duration::seconds(2 * i as i64),
+            base + SignedDuration::from_secs(2 * i as i64),
         )
         .await;
     }
@@ -299,7 +318,7 @@ async fn timeline_paginates_with_shared_policy() {
         json!({
             "cameraId": cid.to_string(),
             "from": rfc3339(base),
-            "to": rfc3339(base + Duration::seconds(60)),
+            "to": rfc3339(base + SignedDuration::from_secs(60)),
             "limit": limit,
             "offset": offset,
         })

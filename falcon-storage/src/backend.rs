@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use chrono::{DateTime, Utc};
 use falcon_core::StorageBackendConfig;
+use jiff::Timestamp;
 use opendal::Operator;
 use opendal::services::{Fs, Memory, S3};
 use tracing::instrument;
@@ -248,10 +248,12 @@ impl OpendalStorage {
     }
 }
 
-/// opendal's timestamp as a UTC `DateTime`. Through `SystemTime`, which
-/// both represent exactly, so the conversion cannot fail.
-fn to_utc(t: opendal::raw::Timestamp) -> DateTime<Utc> {
-    DateTime::<Utc>::from(std::time::SystemTime::from(t))
+/// opendal's timestamp, which wraps jiff 0.2's, as a jiff 1 [`Timestamp`].
+/// Both releases share one range, so `None` is unreachable in practice;
+/// an out-of-range value reads as an unknown modification time.
+fn to_timestamp(t: opendal::raw::Timestamp) -> Option<Timestamp> {
+    let t = t.into_inner();
+    Timestamp::new(t.as_second(), t.subsec_nanosecond()).ok()
 }
 
 impl std::fmt::Debug for OpendalStorage {
@@ -314,7 +316,7 @@ impl Storage for OpendalStorage {
             Ok(meta) => Ok(Some(ObjectMetadata {
                 key: key.clone(),
                 size: meta.content_length(),
-                last_modified: meta.last_modified().map(to_utc),
+                last_modified: meta.last_modified().and_then(to_timestamp),
                 content_type: meta.content_type().map(str::to_string),
             })),
             Err(e) if e.kind() == opendal::ErrorKind::NotFound => Ok(None),
@@ -377,7 +379,7 @@ impl Storage for OpendalStorage {
             out.push(ObjectMetadata {
                 key,
                 size: meta.content_length(),
-                last_modified: meta.last_modified().map(to_utc),
+                last_modified: meta.last_modified().and_then(to_timestamp),
                 content_type: meta.content_type().map(str::to_string),
             });
         }

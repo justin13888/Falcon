@@ -10,11 +10,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_graphql::Request;
-use chrono::Utc;
 use falcon_api::{FalconSchema, GraphQLContext, build_schema};
 use falcon_core::{CameraId, EventId};
 use falcon_db::{AudioEventRow, Repositories};
 use falcon_stream::HlsRegistry;
+use jiff::Timestamp;
 use testkit::TestInfra;
 use tokio_util::sync::CancellationToken;
 use url::Url;
@@ -42,7 +42,7 @@ async fn setup() -> (FalconSchema, Repositories, Arc<dyn falcon_core::EventBus>)
     (schema, infra.repos, infra.bus.clone())
 }
 
-fn audio_row(camera_id: CameraId, label: &str, at: chrono::DateTime<Utc>) -> AudioEventRow {
+fn audio_row(camera_id: CameraId, label: &str, at: jiff::Timestamp) -> AudioEventRow {
     AudioEventRow {
         id: EventId::new(),
         camera_id,
@@ -61,14 +61,14 @@ fn audio_row(camera_id: CameraId, label: &str, at: chrono::DateTime<Utc>) -> Aud
 async fn audio_events_query_filters_and_paginates() {
     let (schema, repos, _bus) = setup().await;
     let (cam_a, cam_b) = (CameraId::new(), CameraId::new());
-    let base = Utc::now();
+    let base = Timestamp::now();
     for i in 0..3 {
         repos
             .audio
             .insert(&audio_row(
                 cam_a,
                 "alarm",
-                base + chrono::Duration::seconds(i),
+                base + jiff::SignedDuration::from_secs(i),
             ))
             .await
             .unwrap();
@@ -78,7 +78,7 @@ async fn audio_events_query_filters_and_paginates() {
         .insert(&audio_row(
             cam_b,
             "glass_break",
-            base + chrono::Duration::seconds(10),
+            base + jiff::SignedDuration::from_secs(10),
         ))
         .await
         .unwrap();
@@ -114,7 +114,7 @@ async fn audio_events_query_filters_and_paginates() {
 #[tokio::test]
 async fn acknowledge_audio_event_marks_the_row() {
     let (schema, repos, _bus) = setup().await;
-    let row = audio_row(CameraId::new(), "sharp_sound", Utc::now());
+    let row = audio_row(CameraId::new(), "sharp_sound", Timestamp::now());
     repos.audio.insert(&row).await.unwrap();
 
     let mutation = format!(

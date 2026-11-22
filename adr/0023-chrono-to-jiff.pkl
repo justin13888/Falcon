@@ -14,6 +14,8 @@ decision {
 consequences {
   "One time crate, matching the HTTP and client libraries."
   "Every timestamp type and serialisation path changes in one migration."
+  "SQLite stores timestamps as fixed-width RFC 3339 TEXT (UTC, nine fractional digits), because jiff's shortest form does not sort as text."
+  "async-graphql has no jiff 1 scalar, so the GraphQL layer wraps Timestamp in its own DateTime scalar until GraphQL is removed."
 }
 alternatives {
   new {

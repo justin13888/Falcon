@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use bytes::Bytes;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 /// One unit of media produced by an ingest source. For video, "frame" means
@@ -21,7 +21,7 @@ pub struct MediaFrame {
     /// True for video keyframes (IDR for H.264, IRAP for H.265).
     pub is_keyframe: bool,
     /// Wall-clock receive time, populated by the ingest source.
-    pub received_at: DateTime<Utc>,
+    pub received_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

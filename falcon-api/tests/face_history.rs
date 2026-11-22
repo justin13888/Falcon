@@ -61,8 +61,8 @@ async fn seed(
         id: FaceIdentityId::new(),
         name: name.to_owned(),
         description: None,
-        created_at: chrono::Utc::now(),
-        updated_at: chrono::Utc::now(),
+        created_at: jiff::Timestamp::now(),
+        updated_at: jiff::Timestamp::now(),
     };
     repos.faces.create_identity(&identity).await.unwrap();
     let enrollment = FaceEnrollment {
@@ -70,7 +70,7 @@ async fn seed(
         identity_id: identity.id,
         embedding: (0..512).map(|i| i as f32 * 0.001).collect(),
         source_storage_key: None,
-        created_at: chrono::Utc::now(),
+        created_at: jiff::Timestamp::now(),
     };
     repos.faces.add_enrollment(&enrollment).await.unwrap();
     for _ in 0..count {
@@ -83,7 +83,7 @@ async fn seed(
                 segment_id: footage.map(|f| f.1),
                 identity_id: identity.id,
                 enrollment_id: enrollment.id,
-                occurred_at: chrono::Utc::now(),
+                occurred_at: jiff::Timestamp::now(),
                 similarity: 0.87,
                 bbox: [0.1, 0.1, 0.4, 0.4],
                 acknowledged_at: None,

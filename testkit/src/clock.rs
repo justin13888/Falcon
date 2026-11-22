@@ -11,8 +11,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use chrono::{DateTime, TimeZone, Utc};
 use falcon_core::Clock;
+use jiff::{SignedDuration, Timestamp};
 use parking_lot::Mutex;
 use tokio::sync::oneshot;
 
@@ -27,7 +27,7 @@ struct Waiter {
 #[derive(Debug)]
 struct Inner {
     /// Wall-clock time returned by [`Clock::now`].
-    now: DateTime<Utc>,
+    now: Timestamp,
     /// Monotonic time elapsed since creation; drives `sleep` deadlines.
     elapsed: Duration,
     waiters: Vec<Waiter>,
@@ -55,16 +55,14 @@ impl TestClock {
     /// timestamps are reproducible across runs.
     #[must_use]
     pub fn new() -> Self {
-        let base = Utc
-            .with_ymd_and_hms(2020, 1, 1, 0, 0, 0)
-            .single()
-            .unwrap_or_else(Utc::now);
-        Self::starting_at(base)
+        // 2020-01-01T00:00:00Z, checked at compile time.
+        const BASE: Timestamp = Timestamp::constant(1_577_836_800, 0);
+        Self::starting_at(BASE)
     }
 
     /// A clock whose wall-clock reads `start`.
     #[must_use]
-    pub fn starting_at(start: DateTime<Utc>) -> Self {
+    pub fn starting_at(start: Timestamp) -> Self {
         Self {
             inner: Arc::new(Mutex::new(Inner {
                 now: start,
@@ -83,7 +81,7 @@ impl TestClock {
 
     /// Current wall-clock value without going through the trait.
     #[must_use]
-    pub fn now(&self) -> DateTime<Utc> {
+    pub fn now(&self) -> Timestamp {
         self.inner.lock().now
     }
 
@@ -94,7 +92,7 @@ impl TestClock {
         inner.elapsed = inner.elapsed.saturating_add(by);
         inner.now = inner
             .now
-            .checked_add_signed(chrono::Duration::from_std(by).unwrap_or_default())
+            .checked_add(SignedDuration::try_from(by).unwrap_or_default())
             .unwrap_or(inner.now);
         let reached = inner.elapsed;
         let mut i = 0;
@@ -112,7 +110,7 @@ impl TestClock {
     /// Jump the wall-clock reading to `to` without affecting monotonic sleep
     /// deadlines. Useful for retention-cutoff style tests that only inspect
     /// `now()`.
-    pub fn set_now(&self, to: DateTime<Utc>) {
+    pub fn set_now(&self, to: Timestamp) {
         self.inner.lock().now = to;
     }
 
@@ -125,7 +123,7 @@ impl TestClock {
 
 #[async_trait]
 impl Clock for TestClock {
-    fn now(&self) -> DateTime<Utc> {
+    fn now(&self) -> Timestamp {
         self.inner.lock().now
     }
 
@@ -159,7 +157,7 @@ mod tests {
         tokio::task::yield_now().await;
         assert_eq!(Clock::now(&clock), t0);
         clock.advance(Duration::from_secs(90));
-        assert_eq!(Clock::now(&clock) - t0, chrono::Duration::seconds(90));
+        assert_eq!(Clock::now(&clock) - t0, jiff::SignedDuration::from_secs(90));
     }
 
     #[tokio::test]
