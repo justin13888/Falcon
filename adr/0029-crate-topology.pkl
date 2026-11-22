@@ -14,6 +14,7 @@ decision {
   "A port whose signature needs media types (`MotionGate`, `LivePartSink`) lives in `falcon-media`, the lowest crate that can name them; the gates implement it in `falcon-vision`."
   "`falcon-media` is pure: no network, storage or database dependency. Each subsystem that adds IO wraps its `StreamError` in its own error."
   "The allowed workspace dependency edges are an allowlist asserted by a test over `cargo metadata`; a new edge changes that list and this record together."
+  "`falcon-api` keeps the edges its moved code uses beyond the planned list: `falcon-ingest` (PTZ types, until #27), `falcon-media` (`StreamError`) and `falcon-storage` (segment routes, disk health)."
   "`wiring.rs` splits into per-subsystem `wire_*` modules, and the unused `mocks` features are removed."
   "`falcon-cli` is a library of the operator subcommands, dispatched by the one `falcon` binary in `falcon-server` until the admin CLI ships."
 }
@@ -34,5 +35,5 @@ alternatives {
       "Core sits below media, so it would have to own the frame types too, and media would no longer be the one home of the frame contract."
   }
 }
-issues { 26 33 }
+issues { 26; 33 }
 tags { "architecture" }

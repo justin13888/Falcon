@@ -43,6 +43,12 @@ const ALLOWED: &[(&str, &[&str])] = &[
     ),
     (
         "falcon-api",
+        // Three edges beyond the issue's list (adr/0029), each carried over
+        // from the moved code rather than added: falcon-ingest for the PTZ
+        // types the GraphQL schema exposes (gone with PTZ, #27),
+        // falcon-media for `StreamError` in `ApiError`, and falcon-storage
+        // for the segment routes' `Storage`/`StorageKey` and the
+        // `DiskMonitor` health report.
         &[
             "falcon-core",
             "falcon-db",
