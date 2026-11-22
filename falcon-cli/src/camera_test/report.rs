@@ -207,9 +207,10 @@ pub(crate) fn build_report(
     }
     if stream.codec == falcon_media::VideoCodec::H264 && stream.profile.as_deref() == Some("High10")
     {
-        // High10 has no hardware decoder on any common GPU, so a
-        // deployment that later adds one still decodes it on the CPU.
-        warnings.push("h264_high10_no_hardware_decode".to_string());
+        // Analysis decodes on the CPU with openh264, which handles 8-bit
+        // H.264 only, and there is no hardware decoder to fall back on
+        // (adr/0013): a High10 stream is recorded but never analysed.
+        warnings.push("h264_high10_not_analysed".to_string());
     }
 
     let onvif_block = match onvif {

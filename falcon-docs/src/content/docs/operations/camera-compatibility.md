@@ -33,8 +33,8 @@ Falcon can record them at all:
   non-keyframe-aligned segments.
 - **Timestamps.** RTP clock behavior, wraparound handling, and whether
   PTS advances monotonically across a reconnect.
-- **Codec profile.** H.264 High10 has no hardware decoder on common GPUs,
-  and H.265 is recorded but not analysed
+- **Codec profile.** Analysis decodes 8-bit H.264 on the CPU only, so
+  H.264 High10 and H.265 are recorded but not analysed
   ([../cv/pipeline.md](../cv/pipeline.md) D7).
 - **ONVIF conformance.** Claimed profile support and actual profile
   support are different quantities.

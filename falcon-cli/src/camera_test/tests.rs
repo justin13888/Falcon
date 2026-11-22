@@ -328,7 +328,7 @@ fn long_gop_and_unknown_interval_degrade_with_warnings() {
 }
 
 #[test]
-fn high10_profile_warns_about_cpu_only_decode() {
+fn high10_profile_warns_that_the_stream_is_not_analysed() {
     let mut obs = stream_observation();
     obs.profile = Some("High10".to_string());
     obs.bit_depth = Some(10);
@@ -344,7 +344,7 @@ fn high10_profile_warns_about_cpu_only_decode() {
         report
             .result
             .warnings
-            .contains(&"h264_high10_no_hardware_decode".to_string())
+            .contains(&"h264_high10_not_analysed".to_string())
     );
 }
 
