@@ -175,22 +175,6 @@ how long a camera session can sit in an undetectable-failure state.
 timeout / zero tolerance), not a disable switch; validation rejects it at
 load with an error naming the keys.
 
-### `[decode]` (`falcon-core/src/config.rs` `DecodeConfig`)
-
-Keyframe decode backend selection ([cv/pipeline](cv/pipeline.md) D6). Decode
-is for *analysis only* — detection, face recognition, and the luma motion
-gate; no decoded pixel is ever re-encoded.
-
-| Key | Default | Validation | Meaning |
-|---|---|---|---|
-| `backend` | `auto` | `auto` \| `nvdec` \| `cpu` (any other value is a load error) | production `KeyframeDecoder` selection |
-
-`auto` probes for a usable NVDEC device once at startup: on success it uses
-the NVDEC backend, otherwise it falls back to the CPU backend and emits a
-`WARN` naming the concrete probe-failure reason. `nvdec` requires the probe
-to succeed; `cpu` runs no probe. Selection happens once at startup and never
-re-runs per keyframe.
-
 ### `[detection]` (`falcon-core/src/config.rs:289-321`)
 
 | Key | Default | Validation | Meaning |
@@ -377,6 +361,6 @@ consume the model and threshold keys, the analyzer consumes the debounce
 and trigger keys, and the composition root wires `audio.enabled` to
 `RetinaCameraIngest::with_audio` — [cv/audio](cv/audio.md),
 [server/wiring](server/wiring.md)). Earlier strikes: `decode.backend` by
-S62, the zone keys by S65, the scalar motion keys by S64,
+S62 (the `[decode]` section was later removed with NVDEC, adr/0013), the zone keys by S65, the scalar motion keys by S64,
 `server.trusted_proxies` by S58, `auth.browser_client_id` by S71. Number
 retired, never reused.)*

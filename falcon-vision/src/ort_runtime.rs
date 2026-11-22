@@ -12,10 +12,9 @@
 //! This module closes that hole by checking the library is present *before*
 //! any ORT session is constructed, and turning its absence into an ordinary
 //! [`CvError`] that the composition root aborts on cleanly, naming the
-//! remedy. It deliberately mirrors the staged host-prerequisite check in
-//! [`crate::decoder::nvdec`]: same `LD_LIBRARY_PATH`-plus-standard-dirs
-//! search, same injectable paths so the failure is unit-testable on a
-//! machine that does have the runtime installed.
+//! remedy. It searches `LD_LIBRARY_PATH` plus the standard library
+//! directories, through injectable paths so the failure is unit-testable on
+//! a machine that does have the runtime installed.
 //!
 //! It is a *presence* check, not a load: performing a real `dlopen` would
 //! need `unsafe`, which is forbidden workspace-wide (philosophy.md T2). A

@@ -83,8 +83,7 @@ cargo clippy --workspace --all-targets   # hygiene lints stay at warn; correctne
 cargo test --workspace
 ```
 
-Enable the CUDA execution provider for the ORT-backed detectors with
-`--features cuda`. Testing conventions and fixtures live in
+Testing conventions and fixtures live in
 [`docs/operations/testing.md`](docs/operations/testing.md); deployment
 details in [`docs/operations/deployment.md`](docs/operations/deployment.md).
 

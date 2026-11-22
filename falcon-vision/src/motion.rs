@@ -116,7 +116,7 @@ pub const STARVATION_FAIL_OPEN_KEYFRAMES: u32 = 10;
 /// the starvation latch ([stream/recording] D11).
 #[derive(Debug, Clone)]
 pub struct AnalysisCapability {
-    /// The selected decode backend's `name()` (e.g. `"openh264"`, `"nvdec"`).
+    /// The decode backend's `name()` (`"openh264"`).
     pub backend: String,
     /// The codecs that backend can decode.
     pub codecs: Vec<VideoCodec>,
@@ -550,8 +550,8 @@ impl LumaDeltaGate {
             "MOTION GATE FAIL-OPEN: this camera's stream codec cannot be decoded by the \
              selected CV decode backend, so the motion gate can never receive an analysis \
              verdict. Motion gating disabled; recording continuously (fail-open, \
-             stream/recording.md D11). Remedy: an NVDEC-capable GPU via `decode.backend` and \
-             the CUDA image (cv/pipeline.md D7), or set `motion_gating = false` to make \
+             stream/recording.md D11). Remedy: configure the camera's stream as H.264, the only \
+             codec analysis decodes (adr/0013), or set `motion_gating = false` to make \
              continuous recording explicit"
         );
         true

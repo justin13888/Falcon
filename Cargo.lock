@@ -1092,15 +1092,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "cudarc"
-version = "0.19.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7359bf1de037ddada72729c3acec9b040f3468400c6e9e740b01ba0cd2e89562"
-dependencies = [
- "libloading",
-]
-
-[[package]]
 name = "darling"
 version = "0.20.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1741,7 +1732,6 @@ dependencies = [
  "assert_matches",
  "async-trait",
  "bytes",
- "cudarc",
  "falcon-core",
  "falcon-db",
  "falcon-ingest",

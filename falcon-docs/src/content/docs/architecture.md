@@ -130,7 +130,7 @@ subscriptions are pure consumers of those events.
 
 ```
 KeyframeBroadcaster ──(KeyframeNotice)──▶ DetectionScheduler
-                                              │ decode (NVDEC ▸ CPU fallback)
+                                              │ decode (CPU, H.264 only)
                                               ├──▶ MotionGate (luma/SSIM, zones) ──▶ recorder
                                               │ then sample-throttle inference
                                               ▼
@@ -318,12 +318,11 @@ doc owning it.
 ## Assumptions
 
 - **A1** — Deployment target is a single host (container or bare) with a
-  persistent volume. The camera-count target is **~50 per node with NVDEC
-  hardware decode, low tens on CPU-only decode**, so per-camera task chains
-  and a single SQLite database remain adequate. The bottleneck is decode for
+  persistent volume. The camera-count target is **8 cameras with analysis on a
+  4-core CPU and no GPU** (adr/0011), so per-camera task chains and a
+  single SQLite database remain adequate. The bottleneck is decode for
   analysis, not recording: recording is passthrough remuxing and nearly
-  free. Sizing formulas, the NVDEC session-limit caveat, and host
-  preparation are in [operations/host-setup.md](operations/host-setup.md);
+  free. Sizing formulas and host preparation are in [operations/host-setup.md](operations/host-setup.md);
   the target is a design goal that has not yet been measured.
 - **A2** — Cameras speak RTSP carrying **H.264 or H.265**, both first-class
   and both recorded by passthrough remuxing; frames arrive as whole Annex-B

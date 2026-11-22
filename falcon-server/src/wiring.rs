@@ -92,7 +92,7 @@ pub(crate) async fn run_server(
     // HLS registry and per-camera assemblers (bootstrapped from DB).
     let hls_registry = HlsRegistry::new();
 
-    let decode_selection = wire_vision::select_decode(&config, &event_bus).await?;
+    let decoder = wire_vision::keyframe_decoder();
     let wire_models::Models {
         object_detector,
         face_detector,
@@ -171,11 +171,9 @@ pub(crate) async fn run_server(
             detection_active,
             face_active: config.face.enabled,
             motion_gates: motion_gates.clone(),
-            // The step-7a backend's codec capability, so every gate can fail
-            // open on an un-analyzable stream codec ([stream/recording] D11).
-            analysis_capability: wire_motion::analysis_capability_from_decoder(
-                &decode_selection.decoder,
-            ),
+            // The decoder's codec capability, so every gate can fail open on
+            // an un-analyzable stream codec ([stream/recording] D11).
+            analysis_capability: wire_motion::analysis_capability_from_decoder(&decoder),
             // Audio tee sender for every camera chain — present iff
             // `audio.enabled`; its presence also switches ingest audio on
             // ([stream/ingest] "Audio demux").
@@ -216,7 +214,7 @@ pub(crate) async fn run_server(
             face_detector,
             face_embedder,
             scheduler_face_matcher,
-            decode_selection,
+            decoder,
         },
         &cv_shared,
     );

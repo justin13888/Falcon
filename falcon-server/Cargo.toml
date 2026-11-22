@@ -22,7 +22,6 @@ path = "src/main.rs"
 [features]
 default = []
 dev-noauth = ["falcon-api/dev-noauth"]
-cuda = ["falcon-vision/cuda"]
 
 [dependencies]
 falcon-core = { workspace = true }

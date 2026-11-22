@@ -34,18 +34,10 @@ heart of it — the implementation-selection matrix.
    ([core/event-bus](../core/event-bus.md) degradation-signaling
    convention).
 7. HLS registry (`wiring.rs:59`).
-7a. **Decode backend probe and selection.** Before any CV or motion-gate
-   construction, resolve `decode.backend` (default `auto`): `nvdec`
-   attempts an NVDEC probe (open a decoder session against the driver and
-   decode a synthetic keyframe) and **aborts startup** on failure; `auto`
-   runs the same probe and falls back to `OpenH264Decoder` on failure with
-   a loud `WARN` naming the probe error and the throughput consequence;
-   `cpu` skips the probe. Either outcome publishes a `cv:decode`
-   `SystemHealth` component ([cv/pipeline](../cv/pipeline.md)) so the
-   selected backend is visible in `/health/ready` and the GraphQL
-   `systemHealth` query, not just in a boot log line an operator scrolled
-   past. The probe runs on `spawn_blocking` — driver initialization can
-   stall.
+7a. **Keyframe decoder.** Before any CV or motion-gate construction, build
+   the one shared `OpenH264Decoder`, wrapped in `TimedDecoder`
+   (`wire_vision::keyframe_decoder`). There is no backend to select
+   (adr/0013).
 8. CV implementation selection per the matrix (`wiring.rs:65-84`) and the
    shared `WallClock` (`wiring.rs:85`). This includes the
    `AudioClassifier`, selected **only when `audio.enabled = true`**
@@ -249,10 +241,9 @@ deviation):
 | Camera ingest | `cameras.*.url` scheme | `RetinaCameraIngest` (`rtsp://`) | `SyntheticCameraIngest` (`synthetic://` only — explicit, never a fallback) | as designed: `build_camera_ingest` three-way dispatch — `rtsp://` ⇒ retina, `synthetic://` ⇒ synthetic with URL-tuned cadence, anything else ⇒ `WiringError::UnsupportedCameraScheme` (defensive; config validation already rejects it, [configuration](../configuration.md)) |
 | Segment muxer | always | `Mp4SegmentMuxer` (fMP4) | — | as designed: `Mp4SegmentMuxer::new()` per camera (`wiring.rs:410`); `ConcatSegmentMuxer` is a test fixture only |
 | Keyframe tee | always | `tee_keyframes` wrapping each camera's frame stream, feeding that camera's `KeyframeBroadcaster` | — | as designed: each teed camera's own broadcaster (`for_camera` + `cv:keyframes:{id}` health, `camera_registry.rs`) is handed to its `CameraSupervisor` via `with_keyframe_broadcaster`; a per-camera forwarder task feeds the CV scheduler's bounded channel, so teed cameras join and leave at runtime |
-| Motion gate | `cameras.*.motion_gating` | `LumaDeltaGate` when `true` — decoded-keyframe luma delta + SSIM built from the camera's `motion_*` thresholds ([stream/recording](../stream/recording.md)) | `AlwaysRecord` when `false` | as designed: `select_motion_gate(&cam_cfg, &analysis_capability)` builds the luma gate — carrying the step-7a decode backend's codec capability (`analysis_capability_from_decoder`, exhaustive over `VideoCodec`), so a camera whose stream codec the backend cannot decode **fails open and records continuously** instead of starving Idle ([stream/recording](../stream/recording.md) D11) — and registers it in the `MotionGateDirectory` (the `DecodedKeyframeSink` the scheduler feeds); `PayloadDeltaGate` is a dev/test stand-in no TOML value reaches; `cameras.*.zones` are resolved by `resolve_motion_zones` (a zone without `sensitivity` inherits `motion_sensitivity`) and rasterized to masks at gate construction — runtime `addCamera` cameras carry no zones ([stream/recording](../stream/recording.md) "Per-camera polygon zones") |
-| Decode backend | `decode.backend` = `auto` \| `nvdec` \| `cpu` | `NvdecDecoder` when NVDEC probes successfully | `OpenH264Decoder` (CPU) — under `auto`, selected after a failed probe with a loud startup `WARN`; under `nvdec`, a failed probe **aborts startup** rather than silently costing throughput; under `cpu`, no probe runs | as designed: `select_decode_backend` (falcon-cv `decoder/backend.rs`) resolved once in step 7a, WARN + `cv:decode` degrade on fallback, abort on explicit-`nvdec` failure — with the caveat that the probe's session stage cannot yet succeed pending the nvcuvid engine ([cv/pipeline](../cv/pipeline.md) V4/D8), so NVDEC is not selectable on any host today |
+| Motion gate | `cameras.*.motion_gating` | `LumaDeltaGate` when `true` — decoded-keyframe luma delta + SSIM built from the camera's `motion_*` thresholds ([stream/recording](../stream/recording.md)) | `AlwaysRecord` when `false` | as designed: `select_motion_gate(&cam_cfg, &analysis_capability)` builds the luma gate — carrying the step-7a decoder's codec capability (`analysis_capability_from_decoder`, exhaustive over `VideoCodec`), so a camera whose stream codec the decoder cannot decode **fails open and records continuously** instead of starving Idle ([stream/recording](../stream/recording.md) D11) — and registers it in the `MotionGateDirectory` (the `DecodedKeyframeSink` the scheduler feeds); `PayloadDeltaGate` is a dev/test stand-in no TOML value reaches; `cameras.*.zones` are resolved by `resolve_motion_zones` (a zone without `sensitivity` inherits `motion_sensitivity`) and rasterized to masks at gate construction — runtime `addCamera` cameras carry no zones ([stream/recording](../stream/recording.md) "Per-camera polygon zones") |
 | Audio classifier | `audio.enabled` **and** `ModelStore::ensure(audio.model_path, audio.model_sha256)` succeeds ([cv/models](../cv/models.md)) | `OrtYamnetClassifier` | `StubAudioClassifier` + startup `WARN` naming the missing model; **`audio.enabled = false` (the default) skips selection entirely and the audio task is never spawned** | as designed: `build_audio_rig` returns `None` with audio off (no classifier, no frame channel, no ingest audio, no tee, no task); enabled, `select_audio_classifier` runs `ModelStore::ensure` — present ⇒ `OrtYamnetClassifier` (threshold from `audio.confidence_threshold`), `ModelNotFound` ⇒ stub + loud `warn!`, `IntegrityFailed` ⇒ startup aborts. The rig's channel feeds one supervised `audio-analyzer` task fed by every chain's `tee_audio`; `audio.trigger_recording` wires the analyzer's `RecordingTrigger` to the `MotionGateDirectory`'s `force_open` ([stream/recording](../stream/recording.md) "Audio-triggered force-open") |
-| Keyframe decoder | always | whatever the **Decode backend** row selected — one decoder handle shared by the CV scheduler and the motion gate | — | as designed: the step-7a selection's decoder (wrapped in `TimedDecoder` for `falcon_cv_decode_seconds`) is the handle the scheduler consumes, and the motion gates ride the scheduler's pre-throttle decode through `with_motion_sink(MotionGateDirectory)` — one decode per keyframe, two consumers |
+| Keyframe decoder | always | `OpenH264Decoder` (CPU, H.264 only) — one decoder handle shared by the CV scheduler and the motion gate | — | as designed: the step-7a decoder (wrapped in `TimedDecoder` for `falcon_cv_decode_seconds`) is the handle the scheduler consumes, and the motion gates ride the scheduler's pre-throttle decode through `with_motion_sink(MotionGateDirectory)` — one decode per keyframe, two consumers |
 | Object detector | `detection.enabled` **and** `ModelStore::ensure(detection.model_path, detection.model_sha256)` succeeds ([cv/models](../cv/models.md)) | `OrtYoloDetector` | `StubObjectDetector` + startup `WARN` naming the missing model | as designed: `select_object_detector` runs `ModelStore::ensure` — file present ⇒ `OrtYoloDetector`, `ModelNotFound` ⇒ stub + loud `warn!`, `IntegrityFailed` ⇒ startup aborts; `detection.enabled = false` skips detector selection (the scheduler still spawns if `face.enabled`); a camera is teed to the CV broadcaster when `(detection.enabled && cameras.*.detection_enabled) || (face.enabled && cameras.*.face_enabled)` |
 | Face detector | `face.enabled` + model via `ModelStore` (sha-verified) | `OrtRetinaFaceDetector` | `StubFaceDetector` + `WARN` | as designed: `select_face_detector` runs `ModelStore::ensure(face.detector_model_path, face.detector_model_sha256)` — file present ⇒ `OrtRetinaFaceDetector` (score threshold from `face.detector_confidence`), `ModelNotFound` ⇒ `StubFaceDetector` + loud `warn!`, `IntegrityFailed` ⇒ startup aborts; skipped entirely when `face.enabled = false` |
 | Face embedder | `face.enabled` + model via `ModelStore` (sha-verified) | `OrtArcFaceEmbedder` | `StubFaceEmbedder` + `WARN` | as designed: `select_face_embedder` runs `ModelStore::ensure(face.embedder_model_path, face.embedder_model_sha256)` — file present ⇒ `OrtArcFaceEmbedder` (512-d, `[-1, 1]` inputs), `ModelNotFound` ⇒ `StubFaceEmbedder::zeros(512)` + `warn!`, `IntegrityFailed` ⇒ aborts |
@@ -306,14 +297,8 @@ The recorder's `target_segment_duration` comes from
   recording must not be hostage to CV assets.
 - **D4 — Config-driven selection, not cargo features.** The matrix keys
   off runtime config (URL scheme, `enabled` flags, model presence), so
-  one binary serves dev, test, and prod. The only cargo features are
-  `dev-noauth` (safety gate) and `cuda` (GPU-support necessity — it
-  carries the ort CUDA EP and forwards to falcon-cv's internal `nvdec`
-  feature for the NVDEC probe/backend; both are runtime-dlopen, never
-  link-time, [cv/pipeline](../cv/pipeline.md) D8)
-  ([server/runtime](runtime.md)). Even under `cuda`, *which* backend runs
-  is still the `decode.backend` config key: the feature only makes NVDEC
-  available to probe.
+  one binary serves dev, test, and prod. The only server cargo feature is
+  `dev-noauth` (safety gate, [server/runtime](runtime.md)).
 - **D5 — Camera mutations reach the registry through a trait handle, not a
   command channel.** `GraphQLContext` carries `Arc<dyn CameraLifecycle>`
   (`falcon-api`), implemented by the server's `RegistryCameraLifecycle`
@@ -348,13 +333,12 @@ The recorder's `target_segment_duration` comes from
 
 - **A1** — `FalconConfig` was loaded and validated before `run_server` is
   called ([server/runtime](runtime.md)); wiring re-validates nothing.
-- **A2** — The scale target is **~50 cameras per node with NVDEC hardware
-  decode, and low tens on CPU-only decode**. One supervisor chain, one HLS
-  assembler, and one bus-listener task per camera remains acceptable at
-  that count — the per-camera task overhead is negligible next to decode
-  cost, which is what actually sets the ceiling and why the two figures
-  differ by the decode backend (matrix row *Decode backend*,
-  [cv/pipeline](../cv/pipeline.md)). CPU, RAM, GPU, disk-throughput, and
+- **A2** — The scale target is **8 cameras with analysis on a 4-core CPU
+  and no GPU** (adr/0011). One supervisor chain, one HLS assembler, and
+  one bus-listener task per camera remains acceptable at that count — the
+  per-camera task overhead is negligible next to decode cost, which is
+  what actually sets the ceiling ([cv/pipeline](../cv/pipeline.md)). CPU,
+  RAM, disk-throughput, and
   network sizing for a given camera count is
   [host setup](../operations/host-setup.md).
 - **A3** — The process environment supplies secrets (S3 keys, master key)
@@ -376,12 +360,8 @@ None.
   ([stream/recording](../stream/recording.md)). Zone configuration landed
   with S65 ([stream/recording](../stream/recording.md) "Per-camera polygon
   zones"). Number retired, never reused.)*
-- *(V16 was discharged by S62: step 7a resolves `decode.backend` through
-  `select_decode_backend` with the staged NVDEC probe on `spawn_blocking`,
-  the `auto` fallback WARNs and degrades `cv:decode`, and explicit `nvdec`
-  aborts startup on a failed probe. The remaining nvcuvid-session gap is
-  registered at [cv/pipeline](../cv/pipeline.md) V4, not here. Number
-  retired, never reused.)*
+- *(V16 was discharged by S62, and its backend selection was later
+  withdrawn with NVDEC (adr/0013). Number retired, never reused.)*
 - *(V17 was discharged by S68: `build_audio_rig` gates the whole subsystem
   on `audio.enabled` — off means no classifier, no channel, no ingest
   audio, no tee, and no task at all; on, `select_audio_classifier` runs the

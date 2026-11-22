@@ -155,8 +155,8 @@ surprised by this", not API coverage.
 ## Assumptions
 
 - **A0** — The pre-handoff gate is `mise run check`, and it covers **both**
-  language planes: the cargo gates — including the CUDA-less feature-union
-  compile the `cuda`/`nvdec` dlopen invariant rests on — plus the ops UI's
+  language planes: the cargo gates — including the feature-union compile — plus
+  the ops UI's
   typecheck, vitest run, and committed-bundle drift guard
   ([deployment](deployment.md) "Task interface"). It is the whole of CI's
   `check` and `ui` jobs. The other two are separate on purpose: `features`

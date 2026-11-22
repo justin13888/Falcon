@@ -116,9 +116,6 @@ connect_timeout = "10s"
 read_timeout = "30s"
 max_consecutive_invalid_frames = 30
 
-[decode]
-backend = "cpu"
-
 [detection]
 enabled = true
 interval = "500ms"

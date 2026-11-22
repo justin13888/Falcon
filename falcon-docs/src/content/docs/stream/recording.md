@@ -701,9 +701,7 @@ type (`application/octet-stream`) and is never wired into production.
   (NVENC/Quick Sync/VAAPI), codec licensing, quality loss, unbounded CPU —
   and it is unnecessary: multi-bitrate is the camera substream's job, and
   every target client decodes H.264 natively. Consequences: hardware
-  encode/decode integration is out of scope permanently (the only GPU use
-  is optional CUDA for ONNX inference, [../cv/detection.md](../cv/detection.md)
-  D6/A2), and codec support grows by *passthrough* only — H.265 remux
+  encode/decode integration is out of scope (adr/0013), and codec support grows by *passthrough* only — H.265 remux
   ([#3](https://github.com/justin13888/Falcon/issues/3)) shipped exactly
   that way (S61).
   Rejected: transcode-to-proxy-stream pipelines (Frigate-style ffmpeg

@@ -129,7 +129,7 @@ pub(crate) struct CameraRegistryDeps {
     /// `MotionGateDirectory`); `start` registers a gate per
     /// `motion_gating = true` chain, `stop` removes it.
     pub motion_gates: Arc<MotionGateDirectory>,
-    /// The step-7a decode backend's codec capability, handed to every
+    /// The keyframe decoder's codec capability, handed to every
     /// `LumaDeltaGate` so a camera whose stream codec the backend cannot
     /// decode fails open — records continuously — instead of holding `Idle`
     /// forever on a starved analysis feed ([stream/recording] D11,

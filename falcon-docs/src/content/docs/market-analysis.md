@@ -9,9 +9,8 @@ capabilities change quickly; external claims were checked on 2026-07-16.
 Falcon-side capabilities were re-verified against the repository and the
 design corpus on **2026-09-01**, after SLICES.md Phases 7-9 (S54-S77) landed
 in full. The previous revision was written at S74 and described the frontend,
-NVDEC, audio classification, historical playback, runtime camera lifecycle,
-motion zones and PTZ as unbuilt target design; all but the NVDEC decode
-session have since shipped, and every row below has been re-checked against
+audio classification, historical playback, runtime camera lifecycle and
+motion zones as unbuilt target design; all have since shipped, and every row below has been re-checked against
 the code rather than carried forward.
 
 **Reading this document.** Falcon rows distinguish three states and the
@@ -36,10 +35,9 @@ recording, polygon motion zones, and sound-event classification are all
 **implemented** — not target design. Host sizing is addressed by
 `docs/operations/host-setup.md`.
 
-What genuinely remains: **hardware decode does not work** — the NVDEC seam,
-probe, backend selection and CUDA image all ship, but the decode session has
-no engine, so every deployment decodes on CPU and H.265 cameras are excluded
-from analysis entirely ([cv/pipeline](cv/pipeline.md) V4). **AI models are
+What genuinely remains: there is **no hardware decode** by design
+(adr/0013), so every deployment decodes on CPU and H.265 cameras are excluded
+from analysis entirely ([cv/pipeline](cv/pipeline.md) D7). **AI models are
 still unpackaged**, so a default install has inert detection. **Events carry
 no link to their footage**, so detections cannot be resolved to video.
 Object tracking, spatial detection zones, LPR and semantic search do not
@@ -116,11 +114,11 @@ operational quality and hardware support can vary by plugin. See
 | Core services | One Falcon process, SQLite, filesystem/S3 | Frigate container, FFmpeg/go2rtc; MQTT optional but required for HA integration | One Windows application/service; optional AI provider | Node.js, FFmpeg and MariaDB; PM2/install tooling |
 | Baseline RAM | Unspecified | Workload-dependent; 8 GB minimum for enrichments | 8 GB minimum; recommendation adds roughly 1 GB per high-MP camera | Official tables start around 4–6 GB for five cameras and scale substantially |
 | CPU baseline | Unspecified; software H.264 decode | AVX + AVX2 required; modern Intel/AMD recommended | Newer Intel minimum; Core/Ultra recommended | Intel/AMD dedicated host; official tables vary by resolution/count |
-| Video decode acceleration | The NVDEC seam ships — backend selection, staged startup probe, loud CPU fallback, metrics, CUDA image — but the decode **session has no engine**, so the probe always fails and every deployment decodes in software. H.265 analysis is GPU-only by design and therefore unavailable everywhere today ([cv/pipeline](cv/pipeline.md) V4) | Strongly recommended; Intel/AMD/NVIDIA/Rockchip and platform presets | GPU integration; current product recommends optional NVIDIA | FFmpeg/NVIDIA deployment options; workload-specific |
+| Video decode acceleration | None by design: every deployment decodes in software, and H.265 is not analysed (adr/0013) | Strongly recommended; Intel/AMD/NVIDIA/Rockchip and platform presets | GPU integration; current product recommends optional NVIDIA | FFmpeg/NVIDIA deployment options; workload-specific |
 | AI on CPU | ORT CPU default; performance not benchmarked | CPU detector exists but is not recommended; OpenVINO CPU is preferable | Built-in AI runs on capable hardware; exact sizing is workload-dependent | CPU possible at small scale, but official object-detection sizing says GPU mandatory |
-| AI accelerators | Optional CUDA source feature only | Hailo, Coral, OpenVINO Intel GPU/NPU, NVIDIA ONNX/TensorRT, ROCm, Apple Silicon, RKNN, MemryX, Synaptics and community Jetson paths | Optional NVIDIA; built-in AI and external-server options | NVIDIA and Coral/plugin-dependent paths |
+| AI accelerators | None; CPU inference only | Hailo, Coral, OpenVINO Intel GPU/NPU, NVIDIA ONNX/TensorRT, ROCm, Apple Silicon, RKNN, MemryX, Synaptics and community Jetson paths | Optional NVIDIA; built-in AI and external-server options | NVIDIA and Coral/plugin-dependent paths |
 | Storage guidance | Implemented: retention config, disk free-space watermark, bench harness. Sizing formulas and a ~50-camera-per-node target are now specified in `docs/operations/host-setup.md`; the guide is written, the figures are design targets rather than measured maxima | Camera/bitrate/retention dependent; project supplies planning guidance | 7200+ RPM disks and/or SSD recommended | Detailed estimates by count, resolution and continuous/event retention |
-| Container GPU readiness | A `runtime-cuda` image variant and a compose GPU device reservation ship, but deliver no working hardware decode until the NVDEC engine lands | Purpose-built images/device mappings documented | Not a container-first product | NVIDIA Dockerfile/install path documented |
+| Container GPU readiness | None; one CPU-only image (adr/0013) | Purpose-built images/device mappings documented | Not a container-first product | NVIDIA Dockerfile/install path documented |
 | High availability | None | Primarily single-host; external ecosystem may supervise it | Single Windows server; multiple installations manageable from clients | Cluster/plugin and central-management options, with added complexity |
 
 Sources: [Frigate installation](https://docs.frigate.video/frigate/installation/), [Frigate recommended hardware](https://docs.frigate.video/frigate/hardware/), [Blue Iris minimum/recommended requirements](https://blueirissoftware.com/), [Shinobi installation](https://docs.shinobi.video/installation), and [Shinobi hardware sizing](https://docs.shinobi.video/installation/hardware).
@@ -133,14 +131,12 @@ Sources: [Frigate installation](https://docs.frigate.video/frigate/installation/
   exposes port 3000, and expects persistent SQLite/segment storage plus
   environment- or file-delivered secrets.
 - Video: RTSP cameras deliver H.264 or H.265; both record by passthrough
-  remux. Every analysis keyframe is decoded in software (the NVDEC engine is
-  unbuilt), so camera count, resolution, keyframe cadence and scene activity
+  remux. Every analysis keyframe is decoded in software, so camera count, resolution, keyframe cadence and scene activity
   all affect CPU load — and H.265 cameras are excluded from analysis entirely
   on every deployment today.
 - AI: local YOLO/RetinaFace/ArcFace ONNX files are required for real inference.
-  The normal image builds CPU inference only. CUDA needs a custom feature build,
-  compatible ONNX Runtime/CUDA libraries, NVIDIA driver/container pass-through,
-  and model provisioning; none is pinned or automated by this repository.
+  The image builds CPU inference only; model provisioning is not pinned or
+  automated by this repository.
 - Storage: capacity is approximately aggregate camera bitrate multiplied by
   retention time, plus metadata and encryption overhead. The `falcon-bench`
   harness produces repeatable throughput/resource measurements, and
@@ -205,7 +201,7 @@ and none of them overrides a T1 boundary.
 | Priority | Capability | Rationale |
 |---|---|---|
 | 1 | Link detections, faces and audio events to their recording and segment | The largest remaining data-model gap. The columns exist and are always null, and GraphQL advertises them — so the API is currently untruthful, and no review workflow can be built on top of it. |
-| 2 | Make the NVDEC decode session real, or stop shipping a CUDA image | Hardware decode is the headline capacity claim and the sole unlock for H.265 analysis; today the seam ships and the engine does not ([cv/pipeline](cv/pipeline.md) V4). Until then the ~50-camera target cannot be quoted. |
+| 2 | Make CPU-only analysis fit the camera target | There is no hardware decode (adr/0013); the CPU-first pipeline is what the camera target rests on (adr/0011). |
 | 3 | Package models and make a default install do inference | An install with no ONNX files silently runs inert stub detectors, and the published container cannot load ONNX Runtime at all. Highest ratio of user-visible value to work. |
 | 4 | Spatial detection zones and object tracking | Zones today gate *recording*, not *detections*; without tracking, an object crossing a scene emits repeated independent events. Both are what make detection events reviewable rather than noisy. |
 | 5 | Reachable camera discovery and a tested-device table with entries in it | WS-Discovery and ONVIF stream-URI resolution are implemented but reachable from nothing; the compatibility table has zero rows. Buyers evaluate on device support they can verify. |

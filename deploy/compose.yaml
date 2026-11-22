@@ -12,11 +12,6 @@
 #     out-of-band via the device flow — see dex.yaml)
 #   - prometheus: scrapes falcon's /metrics
 #   - otel-collector: receives OTLP traces from falcon and forwards them
-#   - falcon-cuda (profile `cuda`): the CUDA image variant with a GPU device
-#     reservation (docs/operations/deployment.md). Behind a profile so the
-#     default `docker compose up` keeps working on GPU-less dev machines —
-#     an unconditional `driver: nvidia` reservation fails to start wherever
-#     the NVIDIA container runtime is absent.
 
 services:
   falcon:
@@ -83,49 +78,6 @@ services:
     # not resolvable yet it exits and compose retries until it is.
     restart: unless-stopped
 
-  # CUDA image variant (docs/operations/deployment.md "CUDA image variant"):
-  #   docker compose --profile cuda up falcon-cuda mediamtx dex otel-collector
-  # Host prerequisites: NVIDIA kernel driver + NVIDIA Container Toolkit.
-  # Verify after boot: falcon_cv_decode_backend_active{backend="nvdec"} == 1
-  # (docs/cv/pipeline.md) — under decode.backend = "auto" a silent CPU
-  # fallback is exactly what that metric and the cv:decode health component
-  # exist to catch.
-  falcon-cuda:
-    build:
-      context: ..
-      dockerfile: deploy/Dockerfile
-      target: runtime-cuda
-    image: falcon:dev-cuda
-    container_name: falcon-cuda
-    profiles: ["cuda"]
-    ports:
-      - "3001:3000" # host 3001 so the CPU `falcon` service can coexist
-    environment:
-      FALCON_CONFIG: "/etc/falcon/config.toml"
-      FALCON_MASTER_KEY: "${FALCON_MASTER_KEY:?run `falcon generate-key` and set this}"
-      FALCON_AUTH__ISSUER: "http://dex:5556/dex"
-      FALCON_AUTH__AUDIENCE: "falcon-web"
-    volumes:
-      # Its own data volume: the CPU and CUDA services must never share a
-      # SQLite database or segment store if both are up.
-      - falcon-cuda-data:/app/data
-      - ./falcon.example.toml:/etc/falcon/config.toml:ro
-    depends_on:
-      - mediamtx
-      - otel-collector
-      - dex
-    # GPU passthrough (docs/operations/deployment.md): `video` is required in
-    # addition to `gpu` — NVDEC lives behind it, and omitting it yields a
-    # container that can run CUDA inference but cannot open a decode session.
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: 1
-              capabilities: [gpu, video]
-    restart: unless-stopped
-
   mediamtx:
     image: bluenviron/mediamtx:latest
     container_name: mediamtx
@@ -167,7 +119,6 @@ services:
 
 volumes:
   falcon-data:
-  falcon-cuda-data:
 
 networks:
   # Pinned subnet so `server.trusted_proxies` can name the network the

@@ -120,7 +120,6 @@ implementation names, `label` is a COCO class, `result` is the enum below.
 | `falcon_cv_unsupported_codec_keyframes_total` | counter | `camera`, `codec` | `falcon-cv/src/scheduler.rs` (`note_unsupported_codec` — keyframe skipped by the codec gate, backend cannot decode the codec at all; not a decode failure, [cv/pipeline](../cv/pipeline.md) D7) |
 | `falcon_cv_deferred_dropped_total` | counter | `kind` ∈ {`detection`, `face_match`, `audio`}, `reason` ∈ {`overflow`, `expired`} | `falcon-cv/src/deferred.rs` (deferred row dropped — data lost; degrades `cv:persistence`) |
 | `falcon_cv_deferred_depth` | gauge | — | `falcon-cv/src/deferred.rs` (queue depth, updated on every mutation) |
-| `falcon_cv_decode_backend_active` | gauge | `backend` ∈ {`nvdec`, `openh264`} | `falcon-cv/src/decoder/backend.rs` (decode backend selection — set once at startup: `1` for the selected backend, `0` for every other known value, [cv/pipeline](../cv/pipeline.md) D6) |
 | `falcon_cv_decode_seconds` | histogram | `backend` | `falcon-cv/src/decoder.rs` (`TimedDecoder` — one keyframe decode call, [cv/pipeline](../cv/pipeline.md)) |
 | `falcon_cv_audio_classify_seconds` | histogram | `classifier` | `falcon-cv/src/audio.rs` (one `AudioClassifier::classify` call, [cv/audio](../cv/audio.md)) |
 | `falcon_cv_audio_events_total` | counter | `class` ∈ the four pinned classes | `falcon-cv/src/audio.rs` (per emitted post-debounce sound event, [cv/audio](../cv/audio.md)) |

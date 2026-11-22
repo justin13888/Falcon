@@ -1,11 +1,9 @@
 //! Keyframe -> decoded image conversion: the decode-backend seam.
 //!
 //! Camera ingest emits H.264 NAL access units in Annex-B form, but detection
-//! runs on RGB pixels. Two production backends implement [`KeyframeDecoder`]
-//! (cv/pipeline.md D6): [`OpenH264Decoder`] (CPU) and [`nvdec::NvdecDecoder`]
-//! (GPU). Which one runs is decided **once at startup** by
-//! [`backend::select_decode_backend`] from the `decode.backend` config key
-//! plus the [`nvdec::NvdecProbe`] capability probe — never per keyframe.
+//! runs on RGB pixels. The one production backend implementing
+//! [`KeyframeDecoder`] is [`OpenH264Decoder`] (CPU, H.264 only). There is no
+//! hardware decode (adr/0013): an H.265 stream is recorded but not analysed.
 //!
 //! Licensing note (cv/pipeline.md D4): the `openh264` crate compiles the codec
 //! **from vendored source** (BSD-2-Clause) via the `source` feature. Cisco's
@@ -14,8 +12,6 @@
 //! patent-royalty exposure rests with the deployer, not with distributing this
 //! code. No MPEG-LA fee is paid by, or owed for, building from source here.
 
-pub mod backend;
-pub mod nvdec;
 #[cfg(test)]
 mod tests;
 
@@ -78,9 +74,8 @@ pub trait KeyframeDecoder: Send + Sync + 'static {
 /// Wraps any [`KeyframeDecoder`] and records `falcon_cv_decode_seconds`
 /// (histogram, `backend` label = the inner decoder's [`name`]) around every
 /// decode call — the per-keyframe decode wall time pinned in the
-/// core/observability.md catalog. [`backend::select_decode_backend`] wraps
-/// the selected production backend with this exactly once, so the metric is
-/// emitted identically for the CPU and NVDEC paths.
+/// core/observability.md catalog. The composition root wraps the
+/// production backend with this exactly once.
 ///
 /// [`name`]: KeyframeDecoder::name
 pub struct TimedDecoder {

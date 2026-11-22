@@ -64,10 +64,8 @@ than they look like they do:
   cuts segments without a keyframe ([../stream/recording.md](../stream/recording.md)).
   Such cameras record, with a `degraded` status and a warning; prefer
   2–4 s if the camera lets you configure it.
-- **Codec / profile** of `h264 / High10` forfeits NVDEC hardware decode
-  entirely ([../cv/pipeline.md](../cv/pipeline.md)) and pushes CV decode
-  onto the CPU, which is what bounds cameras per node
-  ([../operations/host-setup.md](../operations/host-setup.md)).
+- **Codec / profile** of `h265` records but is not analysed; analysis
+  needs an H.264 stream ([../cv/pipeline.md](../cv/pipeline.md) D7).
 
 ## Current deviations
 

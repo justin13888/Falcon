@@ -32,7 +32,7 @@ proxies) for fetches.
 `mise.toml` at the root defines the developer task interface referenced by
 CLAUDE.md — `test` (nextest, one process per test), `format[:check]`,
 `lint` (clippy, mirroring CI's no-`-D warnings` stance), `coverage`
-(cargo-llvm-cov), `all-features` (the CUDA-less feature-union compile),
+(cargo-llvm-cov), `all-features` (the feature-union compile),
 `features:check` (cargo-hack powerset), `docs:check`
 (rustdoc with `-D warnings`), the ops-UI
 trio `ui:check` / `ui:test` / `ui:build` (all depending on `ui:install`),
@@ -163,9 +163,7 @@ compiler that builds against them:
 | 2 `planner` | `chef` | `cargo chef prepare` → `recipe.json` |
 | 2a `cacher` | `chef` | `cargo chef cook --release` (deps only; cached while the recipe is stable) |
 | 3 `builder` | `cacher` | `cargo build --release --bin falcon` |
-| 3b `builder-cuda` | `cacher` | `cargo build --release --bin falcon --features cuda` (ort CUDA EP + NVDEC probe/backend; runtime-dlopen, so no CUDA SDK in the build — [cv/pipeline](../cv/pipeline.md) D8) |
-| 4b `runtime-cuda` | `nvidia/cuda:${CUDA_VERSION}-runtime-ubuntu22.04` | the CUDA variant, selected with `--target runtime-cuda` (below) |
-| 4 `runtime` | `gcr.io/distroless/cc-debian12` | binary at `/usr/local/bin/falcon` — **last stage, so a target-less build produces the CPU image** |
+| 4 `runtime` | `gcr.io/distroless/cc-debian12` | binary at `/usr/local/bin/falcon` |
 
 The single lineage is load-bearing, not tidiness. The build stages
 previously ran on a different image from the cook stage, with `target/` and
@@ -206,19 +204,16 @@ no typed error, no `SystemHealth` transition, and no graceful shutdown. A
 runtime that is merely absent is therefore not a degraded deployment; it is
 a crash the moment any model is configured.
 
-Both images consequently ship the runtime:
+The image consequently ships the runtime:
 
 | | Source | Installed at | `ORT_DYLIB_PATH` |
 |---|---|---|---|
 | `falcon:X.Y.Z` | NuGet `Microsoft.ML.OnnxRuntime` `<v>`, `runtimes/linux-x64/native/` (amd64) or `runtimes/linux-arm64/native/` (arm64), chosen by `TARGETARCH` | `/usr/local/lib/onnxruntime/` | `/usr/local/lib/onnxruntime/libonnxruntime.so` |
-| `falcon:X.Y.Z-cuda` | GitHub release `onnxruntime-linux-x64-gpu-<v>.tgz` | `/usr/local/lib/onnxruntime/` | same |
 
-The CPU image takes the NuGet package because one archive carries the
-native library for both architectures under one checksum; an architecture
-with no entry fails the build. The CUDA image takes the `-gpu` tarball because only it carries
-`libonnxruntime_providers_cuda.so`, which the `cuda` feature's execution
-provider loads at runtime; `LD_LIBRARY_PATH` points at the same directory so
-those sibling provider libraries resolve by bare name.
+The image takes the NuGet package because one archive carries the native
+library for both architectures under one checksum; an architecture with no
+entry fails the build. `LD_LIBRARY_PATH` points at the same directory so
+sibling provider libraries resolve by bare name.
 
 The version is **pinned and checksum-verified** in the fetch stage, and the
 pin is not a preference: the workspace builds `ort` with its `api-22`
@@ -310,67 +305,6 @@ same probe is a `livenessProbe` `exec` and the readiness surface maps to a
 without restarting it, which is the exact semantics
 [api/http](../api/http.md) D5 asks for.
 
-### CUDA image variant
-
-The default image is **CPU-only and stays small** — no CUDA runtime, no
-GPU libraries. NVDEC hardware decode and CUDA ONNX Runtime execution need
-a second, larger variant published alongside it:
-
-| | default | CUDA variant |
-|---|---|---|
-| Runtime base | `gcr.io/distroless/cc-debian12` | `nvidia/cuda:12.x-runtime-ubuntu22.04` |
-| Tag | `falcon:X.Y.Z` | `falcon:X.Y.Z-cuda` |
-| Shell / package manager | none | present (the CUDA images are full distros) |
-| Decode | CPU (`decode.backend` resolves to the CPU backend) | NVDEC available; `decode.backend = "auto"` probes and selects it ([cv/pipeline](../cv/pipeline.md)) |
-| Inference | ONNX Runtime CPU EP | CUDA EP available |
-| Approx. size | ~100 MB | multiple GB |
-
-The planner/cacher stages are shared; the variant differs in its build
-features (`--features cuda`, stage 3b) and its runtime base (stage 4b),
-selected with `docker build --target runtime-cuda`. The CUDA runtime version
-(`ARG CUDA_VERSION`, currently 12.6) matches the `cudarc` binding pin in the
-workspace manifest. Host requirements for the variant:
-
-- An NVIDIA driver on the **host** new enough for the image's CUDA
-  runtime (CUDA is forward-compatible with newer drivers, not older ones);
-  the container ships the runtime, never the kernel driver.
-- The **NVIDIA Container Toolkit** installed, so the runtime can inject
-  devices and driver libraries.
-- Device passthrough at run time — compose:
-
-  ```yaml
-      deploy:
-        resources:
-          reservations:
-            devices:
-              - driver: nvidia
-                count: 1
-                capabilities: [gpu, video]
-  ```
-
-  The `video` capability is required in addition to `gpu`: NVDEC lives
-  behind it, and omitting it yields a container that can run CUDA
-  inference but cannot open a decode session. In the dev stack this
-  reservation lives on the **`falcon-cuda` service behind the `cuda`
-  compose profile**: an unconditional
-  `driver: nvidia` reservation on the default `falcon` service would make
-  `docker compose up` fail on every GPU-less dev machine, which is most of
-  them.
-- Kubernetes: the NVIDIA device plugin plus a `nvidia.com/gpu` resource
-  request.
-
-The variant is a strictly larger attack surface (full distro, root-capable
-base unless overridden) and is opt-in for exactly that reason: an
-installation that does not need hardware decode should not run it. Verify
-the selection after deploy via `falcon_cv_decode_backend_active{backend="nvdec"} == 1`
-([cv/pipeline](../cv/pipeline.md)) — silent CPU fallback under
-`decode.backend = "auto"` is the failure this metric exists to catch, and
-`decode.backend = "nvdec"` turns it into a startup abort. (Until
-[cv/pipeline](../cv/pipeline.md) V4's nvcuvid session engine lands, the
-probe's final stage fails even in this image and the gauge honestly reports
-`openh264`; the variant already carries the CUDA EP and the full probe
-path.)
-
 **Log filtering is config, not environment:** the filter comes solely from
 `observability.log_filter` (default `"info,falcon=debug"`); `RUST_LOG` is
 never read — `EnvFilter::try_new(config)` is used, not `from_env`
@@ -386,7 +320,6 @@ A dev/integration stack, not a production reference (D2):
 | Service | Image | Ports | Purpose |
 |---|---|---|---|
 | `falcon` | built from `deploy/Dockerfile` | 3000 (direct dev bypass — no rate limiting; the fronted path is the `proxy`) | the server; config bind-mounted from `deploy/falcon.example.toml` to `/etc/falcon/config.toml` (ro), data on the `falcon-data` volume; auth pointed at dex via `FALCON_AUTH__ISSUER`/`FALCON_AUTH__AUDIENCE` env overrides (the release image has no `dev-noauth`, so auth must be on); `FALCON_SERVER__PUBLIC_ORIGIN=http://localhost:8080` so HLS playlists route playback through the proxy; `FALCON_SERVER__TRUSTED_PROXIES='["172.28.0.0/16"]'` naming the pinned compose subnet so client IPs survive the proxy hop ([reverse-proxy](reverse-proxy.md)); `restart: unless-stopped` because OIDC discovery runs eagerly at boot and may race dex's startup |
-| `falcon-cuda` (compose profile `cuda`) | built from `deploy/Dockerfile`, `target: runtime-cuda` | 3001→3000 | the CUDA variant with the GPU device reservation above (`capabilities: [gpu, video]`) and its own `falcon-cuda-data` volume so the two services never share a SQLite database. Profiled for the same reason `mosquitto` is: the default stack must come up on GPU-less machines. `docker compose --profile cuda up falcon-cuda …` |
 | `proxy` | `nginx:1.27-alpine` | 8080 → 80 | the fronted entry point: the canonical reverse-proxy configuration (`deploy/nginx/falcon.conf`, owned by [reverse-proxy](reverse-proxy.md)) mounted over `/etc/nginx/conf.d/` — split API/HLS rate-limit buckets, health exempt, WebSocket upgrade, unbuffered live playlists, `X-Forwarded-For`; `restart: unless-stopped` because nginx resolves the upstream name at startup |
 | `mediamtx` | `bluenviron/mediamtx:latest` | 8554 (RTSP), 1935 (RTMP), 8888 (HLS) | RTSP source to point cameras/ffmpeg at |
 | `dex` | `dexidp/dex:v2.40.0` | 5556 | OIDC provider |
@@ -460,10 +393,8 @@ actionlint and asserts the path-filter and slot cases.
 --all --check`, `cargo clippy --workspace --all-targets` (**without** `-D
 warnings` — the workspace deliberately keeps hygiene lints at `warn`, root
 `Cargo.toml [workspace.lints]`; clippy's deny-by-default correctness lints
-still fail the build), then `cargo check --workspace --all-features` —
-which proves on a CUDA-less runner that the `cuda`/`nvdec` features stay
-runtime-dlopen-only and never grow a link-time CUDA dependency
-([cv/pipeline](../cv/pipeline.md) D8) — then **`cargo nextest run
+still fail the build), then `cargo check --workspace --all-features`,
+then **`cargo nextest run
 --workspace`** and `cargo doc --workspace --no-deps` under `RUSTDOCFLAGS=-D
 warnings`.
 
@@ -533,12 +464,10 @@ different version than its tag points a user at source that is not what
 they are running.
 
 It publishes to `ghcr.io` the CPU image `:X.Y.Z` for linux/amd64 and
-linux/arm64 (each built natively, joined by digest) and the amd64
-`:X.Y.Z-cuda`; static musl `falcon` binaries for x86_64 and aarch64; the
-Helm chart and a per-minor docs deploy once their sources exist; and a
-GitHub release with git-cliff notes, the binaries and `SHA256SUMS`. The
-notes name the CUDA image's current limitation, since hardware decode does
-not function yet ([cv/pipeline](../cv/pipeline.md) V4).
+linux/arm64 (each built natively, joined by digest); static musl `falcon`
+binaries for x86_64 and aarch64; the Helm chart and a per-minor docs deploy
+once their sources exist; and a GitHub release with git-cliff notes, the
+binaries and `SHA256SUMS`.
 
 `:latest` moves **only for a plain `vX.Y.Z` tag**. A prerelease
 (`v0.2.0-rc1`) publishes its version tag and a GitHub *prerelease*, but
@@ -555,8 +484,7 @@ Images are built with `--build-arg FALCON_GIT_SHA=<tagged commit>`, and
 each architecture's image is smoke-tested to serve that revision from
 `GET /version` before it is pushed. The same smoke test enables object
 detection with a one-node ONNX model, so the image's own ONNX Runtime is
-loaded and commits a session on that architecture; the `-cuda` image has no
-smoke test. A build without the arg reports the
+loaded and commits a session on that architecture. A build without the arg reports the
 revision as unknown; one with a value that is not a 40-hex commit id fails.
 The musl binaries cannot load ONNX Runtime (static musl cannot `dlopen` the
 glibc library), so they serve the command-line uses; analysis needs the
@@ -606,16 +534,8 @@ image.
   namespace, and disk, so every failure that would wedge the server can
   wedge its watchdog. This also keeps the image single-binary, which is
   what makes the distroless runtime possible at all (D1).
-- **D7 — CPU-only default image, CUDA as a separate published variant.**
-  Most installations do not have a GPU, and a multi-gigabyte CUDA runtime
-  in the default image would tax every one of them for a feature they
-  cannot use. Publishing `falcon:X.Y.Z` (distroless, CPU) and
-  `falcon:X.Y.Z-cuda` (CUDA runtime, NVDEC + CUDA EP) from shared builder
-  stages keeps the common path small and makes GPU support an explicit
-  operator choice with explicit host prerequisites
-  ([host-setup](host-setup.md)). Rejected: one fat image with runtime
-  feature detection (pays the size cost universally), and a CUDA image as
-  the only image (breaks CPU-only deployments outright).
+- **D7 — One CPU-only image.** The CUDA variant is deleted with hardware
+  decode (adr/0013); `falcon:X.Y.Z` (distroless, CPU) is the only image.
 
 - **D8 — Debug builds carry line tables; dependencies carry no debug info
   at all.** Measured on this workspace: a debug integration-test binary was
@@ -698,11 +618,6 @@ image.
 - **A3** — Secrets (`FALCON_MASTER_KEY`, S3 keys, camera passwords) enter
   via container environment, never baked into image or config file
   ([configuration](../configuration.md) D5).
-- **A4** — The host running the CUDA variant supplies the NVIDIA kernel
-  driver and the NVIDIA Container Toolkit; the image ships only the
-  userspace CUDA runtime. Driver/runtime version skew is an operator
-  concern and surfaces as a failed NVDEC probe, not as a silent
-  degradation ([cv/pipeline](../cv/pipeline.md) A4).
 
 ## Current deviations
 

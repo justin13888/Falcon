@@ -139,12 +139,8 @@ reverse proxy, A1). Cameras in a non-`streaming` state render their
 `stateDetail` in place of a player rather than an endlessly retrying
 element; each tile links to the camera's detail and playback views. A
 readiness strip polls every 5 s and renders one chip per check —
-`database`, `storage`, `disk` from `/health/ready`, plus `cv:decode`
-([../cv/pipeline.md](../cv/pipeline.md)) from the newest matching
-`systemHealth` row (the readiness probe covers process dependencies;
-decode-backend health is published to the bus and persisted as system
-events, so the chip polls the GraphQL surface once the auth store settles
-and is simply absent until a row exists) — failure detail in the tooltip.
+`database`, `storage`, `disk` from `/health/ready` — failure detail in the
+tooltip.
 
 A live **event feed** seeds with `{ detectionEvents(limit: 20) { … } }` and
 `{ audioEvents(limit: 20) { … } }`, then follows the

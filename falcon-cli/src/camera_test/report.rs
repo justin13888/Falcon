@@ -207,8 +207,8 @@ pub(crate) fn build_report(
     }
     if stream.codec == falcon_media::VideoCodec::H264 && stream.profile.as_deref() == Some("High10")
     {
-        // High10 decodes on CPU only — no NVDEC generation handles it
-        // (cv/pipeline.md, host-setup.md).
+        // High10 has no hardware decoder on any common GPU, so a
+        // deployment that later adds one still decodes it on the CPU.
         warnings.push("h264_high10_no_hardware_decode".to_string());
     }
 
