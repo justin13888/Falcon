@@ -112,19 +112,30 @@ run = "node --test falcon-docs/scripts/gen-adr.test.mjs"
 [tasks."commits:message"]
 description = "Check one commit message (a file, or stdin) against the Conventional Commit rule"
 usage = 'arg "[file]" default="-" help="Message file; - reads stdin"'
-# A merge commit is exempt (CLAUDE.md). convco honours .convco's
-# ignoreMessagePattern only over a range, never for one message on stdin,
-# so the exemption is applied here. `--strip` drops `#` comment lines the
-# way `git commit` does, so the hook judges the message git records.
+# No exemption: a message alone cannot show it belongs to a merge, and the
+# PR title, which master keeps, never does. `commits:hook` exempts real
+# merges. `--strip` drops `#` comment lines the way `git commit` does, so
+# the hook judges the message git records.
 run = '''
 #!/usr/bin/env bash
 set -euo pipefail
-msg="$(cat -- "$usage_file")"
-subject="$(printf '%s\n' "$msg" | grep -v -m1 -e '^#' -e '^[[:space:]]*$' || true)"
-case "$subject" in
-  "Merge "*) exit 0 ;;
-esac
-printf '%s\n' "$msg" | convco check --from-stdin --strip
+cat -- "$usage_file" | convco check --from-stdin --strip
+'''
+
+[tasks."commits:hook"]
+description = "commit-msg hook: check the message unless git is recording a merge"
+usage = 'arg "<file>" help="The message file git passes the commit-msg hook"'
+# Merge commits are exempt (CLAUDE.md), recognised by what git is doing
+# rather than by the message: git writes MERGE_HEAD before it runs
+# commit-msg, for an automatic merge and for a commit concluding a
+# conflicted one, and never for an ordinary commit.
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
+  exit 0
+fi
+exec mise run commits:message "$usage_file"
 '''
 
 [tasks."commits:check"]

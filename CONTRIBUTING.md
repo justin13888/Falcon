@@ -45,13 +45,16 @@ frontend needs Node 22 (`cd falcon-server/ui && npm ci`).
 | Rustdoc | `mise run docs:check` |
 | One commit message | `mise run commits:message FILE` (or stdin) |
 | Commits on your branch | `mise run commits:check` |
+| Commit-message rule fixtures | `mise run commits:test` |
 
 Run `mise run check` before you open a PR. CI runs the same gates.
 
 ## Commits and merging
 
 [Conventional Commits](https://www.conventionalcommits.org/), with the
-types and scope form in [`.convco`](.convco). Merge commits are exempt.
+types and scope form in [`.convco`](.convco). Merge commits are exempt,
+recognised by git's merge state and by their parents, never by a `Merge `
+subject: an ordinary commit or a PR title starting `Merge ` is refused.
 
 **Pull requests merge by squash only** (ADR 0024). The PR title becomes
 the single commit master keeps, and the changelog is generated from it, so

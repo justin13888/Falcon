@@ -1,7 +1,8 @@
 # The PR title is the commit master keeps: pull requests merge by squash
 # only, under their title (adr/0024). This checks it against the same rule
-# and the same command as the commit-msg hook, `mise run commits:message`,
-# which reads .convco.
+# and the same command the commit-msg hook ends in, `mise run
+# commits:message`, which reads .convco. It has no merge exemption: a title
+# starting `Merge ` is refused like any other non-conventional title.
 #
 # A workflow of its own, not a job in ci.yml, because it must re-run when the
 # title is edited, and re-running the full gates on every title or body edit

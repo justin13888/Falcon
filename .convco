@@ -1,5 +1,6 @@
 # The commit-message rule (adr/0024). Read by convco everywhere a message is
-# checked: the hk commit-msg hook and `mise run commits:message`, the hk
+# checked: the hk commit-msg hook (`mise run commits:hook`, which ends in
+# `mise run commits:message`), the hk
 # pre-push hook and `mise run commits:check`, and the PR-title CI check. A
 # pull request is squash-merged under its title, so the title is the commit
 # master keeps and the one the changelog is generated from.
@@ -41,9 +42,8 @@ types:
 # optionally nested with `/` (`stream`, `phase-10`, `ui/timeline`,
 # `stream,core`), the forms this history already uses.
 scopeRegex: "^[a-z0-9]+(?:[-/][a-z0-9]+)*(?:,[a-z0-9]+(?:[-/][a-z0-9]+)*)*$"
-# Merge commits are exempt. A range check skips them (`merges` is off), and
-# this pattern covers any that reach it another way. convco ignores it when
-# it reads one message from stdin, so `mise run commits:message` exempts a
-# `Merge ` subject itself.
-ignoreMessagePattern:
-  - "^Merge "
+# Merge commits are exempt, by their parents and never by their subject: a
+# range check skips commits with more than one parent (`merges` is off), and
+# the commit-msg hook (`mise run commits:hook`) skips a commit git is
+# recording as a merge. No ignoreMessagePattern: one matching `^Merge ` would
+# let an ordinary commit, or a PR title, past the rule.

@@ -35,7 +35,7 @@ hooks {
   ["commit-msg"] {
     steps {
       ["convco"] {
-        check = "mise run commits:message {{commit_msg_file}}"
+        check = "mise run commits:hook {{commit_msg_file}}"
       }
     }
   }
