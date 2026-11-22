@@ -170,7 +170,7 @@ RUN set -eu; \
 
 # -----------------------------------------------------------------------------
 # 3b) CUDA build stage: same sources, built with `--features cuda` (ort CUDA
-#     EP registration + the NVDEC decode probe/backend, falcon-cv `nvdec`).
+#     EP registration + the NVDEC decode probe/backend, falcon-vision `nvdec`).
 #     The feature is runtime-dlopen only (cudarc dynamic-loading, ort
 #     load-dynamic), so this stage needs no CUDA SDK -- only the runtime image
 #     and the host driver differ (docs/cv/pipeline.md D8). The cooked tree
