@@ -169,8 +169,8 @@ description = "Print the PR-tier gate groups the changed paths on stdin reach"
 run = "bash .github/ci/changes.sh"
 
 [tasks."ci:test"]
-description = "PR-tier path-filter cases"
-run = "bash .github/ci/changes_test.sh"
+description = "CI script cases: PR-tier path filters and slot activation"
+run = ["bash .github/ci/changes_test.sh", "bash .github/ci/slot_test.sh"]
 
 [tasks."hooks:install"]
 description = "Install the hk git hooks (commit-msg, pre-commit, pre-push), launched through mise"

@@ -90,21 +90,16 @@ jobs:
       fail-fast: false
       matrix:
         task: ["bench:cpu-budget", "e2e:mediamtx"]
+    env:
+      MISE_TASK_RUN_AUTO_INSTALL: "false"
+      TASK: ${{ matrix.task }}
     steps:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v2
         with:
           install: false
       - id: slot
-        env:
-          TASK: ${{ matrix.task }}
-        run: |
-          if mise tasks info "$TASK" >/dev/null 2>&1; then
-            echo "active=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::notice::slot $TASK is inactive: mise.toml does not define it yet"
-            echo "active=false" >> "$GITHUB_OUTPUT"
-          fi
+        run: bash .github/ci/slot.sh "$TASK"
       - if: steps.slot.outputs.active == 'true'
         name: Install toolchain
         run: rustup show active-toolchain || rustup toolchain install
@@ -114,9 +109,10 @@ jobs:
       - if: steps.slot.outputs.active == 'true'
         uses: Swatinem/rust-cache@v2
       - if: steps.slot.outputs.active == 'true'
+        name: Install the task's tools
+        run: bash .github/ci/slot.sh tools "$TASK" | xargs -r mise install
+      - if: steps.slot.outputs.active == 'true'
         name: ${{ matrix.task }}
-        env:
-          TASK: ${{ matrix.task }}
         run: mise run "$TASK"
 
   # The tier's one required check. On a pull request that is not a release

@@ -17,6 +17,7 @@ decision {
   "On a pull request, path filters skip gate groups a change cannot reach; the rule is .github/ci/changes.sh, tested by `mise run ci:test`, and an unclassified path runs the Rust gates."
   "A release PR is a pull request from a `release-plz-*` branch of this repository; ci.yml's direct run on one skips its gate groups, so no gate runs twice."
   "A gate whose subject has not landed is a slot keyed on a mise task: it runs the task once mise.toml defines it, and passes with a notice until then."
+  "A slot runs with mise auto-install off and installs only the tools in its task's `tools` tables, so activating one never builds every pinned tool."
   "cargo-deny's policy is deny.toml; advisories present when it landed are ignored by id, each owned by the dependency upgrade (#25), which must empty the list."
 }
 consequences {

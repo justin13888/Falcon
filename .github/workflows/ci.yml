@@ -15,7 +15,9 @@
 # Slots: a gate whose subject has not landed yet is a job keyed on a mise
 # task. It runs that task once mise.toml defines it, and until then passes
 # with a notice. The issue that lands the subject defines the task, with
-# its tools in the task's own `tools` table, and the slot activates.
+# its tools in the task's own `tools` table, and the slot activates. A slot
+# runs with auto-install off, as every mise job here does, and installs
+# exactly those tools (.github/ci/slot.sh, asserted by `mise run ci:test`).
 #
 #   openapi:check  OpenAPI document drift (the Kynos port)
 name: ci
@@ -134,26 +136,22 @@ jobs:
           RUSTDOCFLAGS: -D warnings
 
   # Slot: `mise run openapi:check`, once the committed OpenAPI document and
-  # its drift task exist.
+  # its drift task exist. Like every slot, it installs only the tools its
+  # task (and what that depends on) names (.github/ci/slot.sh).
   openapi:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
+    env:
+      MISE_TASK_RUN_AUTO_INSTALL: "false"
+      TASK: openapi:check
     steps:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v2
         with:
           install: false
       - id: slot
-        env:
-          TASK: openapi:check
-        run: |
-          if mise tasks info "$TASK" >/dev/null 2>&1; then
-            echo "active=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::notice::slot $TASK is inactive: mise.toml does not define it yet"
-            echo "active=false" >> "$GITHUB_OUTPUT"
-          fi
+        run: bash .github/ci/slot.sh "$TASK"
       - if: steps.slot.outputs.active == 'true'
         name: Install toolchain
         run: rustup show active-toolchain || rustup toolchain install
@@ -163,8 +161,11 @@ jobs:
       - if: steps.slot.outputs.active == 'true'
         uses: Swatinem/rust-cache@v2
       - if: steps.slot.outputs.active == 'true'
+        name: Install the task's tools
+        run: bash .github/ci/slot.sh tools "$TASK" | xargs -r mise install
+      - if: steps.slot.outputs.active == 'true'
         name: openapi:check
-        run: mise run openapi:check
+        run: mise run "$TASK"
 
   # Decision records (adr/): `mise run adr:check` and `mise run adr:test`,
   # both part of `mise run check`. Only pkl and node are installed: the
