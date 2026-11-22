@@ -1575,7 +1575,7 @@ fn estimate_size(nals: &[Bytes]) -> usize {
 mod tests {
     use std::time::Duration;
 
-    use chrono::Utc;
+    use jiff::Timestamp;
 
     use super::*;
     use crate::frame::{FrameKind, VideoCodec};
@@ -1587,7 +1587,7 @@ mod tests {
             pts: Duration::from_millis(pts_ms),
             dts: Duration::from_millis(dts_ms),
             is_keyframe: is_key,
-            received_at: Utc::now(),
+            received_at: Timestamp::now(),
         }
     }
 
@@ -2230,7 +2230,7 @@ mod tests {
             pts: Duration::from_millis(ms),
             dts: Duration::from_millis(ms),
             is_keyframe: is_key,
-            received_at: Utc::now(),
+            received_at: Timestamp::now(),
         }
     }
 
@@ -2399,7 +2399,7 @@ mod tests {
             pts: Duration::from_millis(ms),
             dts: Duration::from_millis(ms),
             is_keyframe: false,
-            received_at: Utc::now(),
+            received_at: Timestamp::now(),
         }
     }
 

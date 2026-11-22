@@ -8,10 +8,10 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use bytes::{Bytes, BytesMut};
-use chrono::Utc;
 use falcon_core::{CameraConfig, CameraId, IngestConfig, RtspTransport};
 use futures::{Stream, StreamExt as _};
 use h264_reader::nal::{NalHeader, UnitType};
+use jiff::Timestamp;
 use metrics::counter;
 use retina::client::{Credentials, PlayOptions, Session, SessionOptions, SetupOptions, Transport};
 use retina::codec::{CodecItem, ParametersRef, VideoParameters};
@@ -148,7 +148,7 @@ impl CameraIngest for SyntheticCameraIngest {
                     pts,
                     dts: pts,
                     is_keyframe: sequence % keyframe_every == 0,
-                    received_at: Utc::now(),
+                    received_at: Timestamp::now(),
                 };
                 if tx.send(Ok(frame)).await.is_err() {
                     break;
@@ -492,7 +492,7 @@ impl CameraIngest for RetinaCameraIngest {
                             // No B-frames from these cameras: dts == pts (A2).
                             dts: pts,
                             is_keyframe,
-                            received_at: Utc::now(),
+                            received_at: Timestamp::now(),
                         });
                     }
                     Ok(CodecItem::AudioFrame(af))
@@ -519,7 +519,7 @@ impl CameraIngest for RetinaCameraIngest {
                             // recorder's cut policy never keys on an audio
                             // frame (stream/ingest.md "Audio demux").
                             is_keyframe: false,
-                            received_at: Utc::now(),
+                            received_at: Timestamp::now(),
                         });
                     }
                     // Frames from streams that were not SETUP are ignored.

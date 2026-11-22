@@ -6,9 +6,9 @@
 #![cfg(test)]
 #![allow(clippy::unwrap_used)]
 
-use chrono::Utc;
 use falcon_core::{CameraId, CameraState};
 use falcon_db::{Camera, CameraRepo};
+use jiff::Timestamp;
 
 /// Real H.265 parameter sets for ingest tests, captured from an x265 encode
 /// of a 320x240 test pattern (`ffmpeg -f lavfi -i testsrc2=size=320x240 -c:v
@@ -41,8 +41,8 @@ pub(crate) async fn insert_camera<R: CameraRepo>(repo: &R, id: CameraId) {
         transport: "tcp".into(),
         state: CameraState::Healthy,
         state_detail: None,
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
     };
     repo.create(&cam).await.unwrap();
 }

@@ -1,14 +1,15 @@
 //! System events — operational messages emitted by long-running tasks.
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use falcon_core::EventId;
+use jiff::Timestamp;
 use sqlx::Row;
 use tracing::instrument;
 use uuid::Uuid;
 
 use crate::error::DbError;
 use crate::pool::Pool;
+use crate::time::SqlTimestamp;
 use crate::types::{SystemEventRow, SystemEventSeverity};
 
 #[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
@@ -17,7 +18,7 @@ pub trait SystemEventRepo: Send + Sync + 'static {
     async fn record(&self, event: &SystemEventRow) -> Result<(), DbError>;
     async fn list(
         &self,
-        since: Option<DateTime<Utc>>,
+        since: Option<Timestamp>,
         component: Option<String>,
         limit: u32,
         offset: u32,
@@ -56,7 +57,7 @@ impl SystemEventRepo for SqlxSystemEventRepo {
              VALUES (?, ?, ?, ?, ?, ?)",
         )
         .bind(event.id.to_string())
-        .bind(event.occurred_at)
+        .bind(SqlTimestamp(event.occurred_at))
         .bind(&event.component)
         .bind(event.severity.as_str())
         .bind(&event.message)
@@ -69,7 +70,7 @@ impl SystemEventRepo for SqlxSystemEventRepo {
     #[instrument(skip(self), fields(limit, offset))]
     async fn list(
         &self,
-        since: Option<DateTime<Utc>>,
+        since: Option<Timestamp>,
         component: Option<String>,
         limit: u32,
         offset: u32,
@@ -78,7 +79,8 @@ impl SystemEventRepo for SqlxSystemEventRepo {
             "SELECT id, occurred_at, component, severity, message, details_json FROM system_events WHERE 1=1",
         );
         if let Some(since) = since {
-            q.push(" AND occurred_at >= ").push_bind(since);
+            q.push(" AND occurred_at >= ")
+                .push_bind(SqlTimestamp(since));
         }
         if let Some(component) = component {
             q.push(" AND component = ").push_bind(component);
@@ -114,7 +116,7 @@ fn row_to_event(row: sqlx::sqlite::SqliteRow) -> Result<SystemEventRow, DbError>
         })?;
     Ok(SystemEventRow {
         id: EventId::from_uuid(id),
-        occurred_at: row.try_get("occurred_at")?,
+        occurred_at: row.try_get::<SqlTimestamp, _>("occurred_at")?.0,
         component: row.try_get("component")?,
         severity,
         message: row.try_get("message")?,
@@ -133,7 +135,7 @@ mod tests {
         let repo = SqlxSystemEventRepo::new(pool);
         let evt = SystemEventRow {
             id: EventId::new(),
-            occurred_at: Utc::now(),
+            occurred_at: Timestamp::now(),
             component: "camera-supervisor".into(),
             severity: SystemEventSeverity::Warn,
             message: "camera dropped frames".into(),
@@ -153,7 +155,7 @@ mod tests {
         for i in 0..4 {
             let evt = SystemEventRow {
                 id: EventId::new(),
-                occurred_at: Utc::now() + chrono::Duration::seconds(i),
+                occurred_at: Timestamp::now() + jiff::SignedDuration::from_secs(i),
                 component: "c".into(),
                 severity: SystemEventSeverity::Info,
                 message: format!("m{i}"),

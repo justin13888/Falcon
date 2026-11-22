@@ -60,7 +60,8 @@ impl OrtYoloDetector {
     /// Load the model from the given handle. The caller is expected to have
     /// already run [`crate::ModelStore::ensure`] for integrity verification.
     pub fn load(handle: &ModelHandle, config: YoloConfig) -> Result<Self, CvError> {
-        let session = Session::builder()?.commit_from_file(&handle.path)?;
+        let session = Session::builder(crate::ort_runtime::ort_environment()?)?
+            .commit_from_file(&handle.path)?;
         Ok(Self {
             session: Arc::new(Mutex::new(session)),
             config,
@@ -124,7 +125,7 @@ fn run_inference(
         .iter()
         .next()
         .ok_or_else(|| CvError::Scheduler("no outputs from yolo".into()))?;
-    let (shape, buf): (&ort::tensor::Shape, &[f32]) = first_output.try_extract_tensor::<f32>()?;
+    let (shape, buf): (&ort::value::Shape, &[f32]) = first_output.try_extract_tensor::<f32>()?;
     let dims: &[i64] = shape;
     // Output may be (1, 84, 8400) or (1, 8400, 84) depending on the export.
     let (preds, attrs_dim) = if dims.len() == 3 && dims[1] == 84 {

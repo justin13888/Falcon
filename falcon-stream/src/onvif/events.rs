@@ -19,7 +19,7 @@
 
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use url::Url;
 
 use super::error::OnvifError;
@@ -58,23 +58,23 @@ pub struct PullPointSubscription {
     pub reference_parameters: Option<String>,
     /// `TerminationTime`, when the device reported a parseable one. Drives
     /// renewal scheduling; absent means "renew on the caller's own cadence".
-    pub termination_time: Option<DateTime<Utc>>,
+    pub termination_time: Option<Timestamp>,
     /// `CurrentTime` — the device's own clock at the moment it stamped
     /// `termination_time`. WS-BaseNotification carries it precisely so the
     /// remaining term can be measured as `termination - current` on the
     /// device's clock rather than against ours: surveillance hardware
     /// routinely runs without a working RTC or NTP, and a camera hours off
     /// would otherwise look like it granted a term already expired.
-    pub current_time: Option<DateTime<Utc>>,
+    pub current_time: Option<Timestamp>,
 }
 
 /// What a device granted, from a `CreatePullPointSubscription` or a `Renew`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SubscriptionTerm {
     /// `TerminationTime`, if the device reported a parseable one.
-    pub termination_time: Option<DateTime<Utc>>,
+    pub termination_time: Option<Timestamp>,
     /// `CurrentTime`, if the device reported a parseable one.
-    pub current_time: Option<DateTime<Utc>>,
+    pub current_time: Option<Timestamp>,
 }
 
 impl SubscriptionTerm {
@@ -86,8 +86,8 @@ impl SubscriptionTerm {
     #[must_use]
     pub fn remaining(&self) -> Option<Duration> {
         let until = self.termination_time?;
-        let from = self.current_time.unwrap_or_else(Utc::now);
-        (until - from).to_std().ok()
+        let from = self.current_time.unwrap_or_else(Timestamp::now);
+        Duration::try_from(until.duration_since(from)).ok()
     }
 }
 
@@ -97,8 +97,7 @@ fn parse_term(node: &XmlNode) -> SubscriptionTerm {
         node.find(name)
             .map(XmlNode::text)
             .filter(|text| !text.is_empty())
-            .and_then(|text| DateTime::parse_from_rfc3339(text).ok())
-            .map(|dt| dt.with_timezone(&Utc))
+            .and_then(|text| text.parse::<Timestamp>().ok())
     };
     SubscriptionTerm {
         termination_time: at("TerminationTime"),
@@ -124,7 +123,7 @@ pub struct MotionNotification {
     /// event from a 10-minute one.
     pub active: bool,
     /// `tt:Message`'s `UtcTime` attribute, when parseable.
-    pub utc_time: Option<DateTime<Utc>>,
+    pub utc_time: Option<Timestamp>,
 }
 
 /// Request body for `CreatePullPointSubscription`.
@@ -299,8 +298,7 @@ fn motion_from_notification(message: &XmlNode) -> Option<MotionNotification> {
     let inner = message.child("Message")?.child("Message")?;
     let utc_time = inner
         .attr("UtcTime")
-        .and_then(|raw| DateTime::parse_from_rfc3339(raw).ok())
-        .map(|dt| dt.with_timezone(&Utc));
+        .and_then(|raw| raw.parse::<Timestamp>().ok());
 
     let mut items = Vec::new();
     inner.find_all("SimpleItem", &mut items);
@@ -375,8 +373,8 @@ mod tests {
         );
         assert_eq!(sub.reference_parameters, None);
         assert_eq!(
-            sub.termination_time.unwrap().to_rfc3339(),
-            "2026-09-01T10:01:00+00:00"
+            sub.termination_time.unwrap().to_string(),
+            "2026-09-01T10:01:00Z"
         );
     }
 
@@ -463,8 +461,8 @@ mod tests {
         assert!(events[0].active);
         assert!(!events[1].active);
         assert_eq!(
-            events[0].utc_time.unwrap().to_rfc3339(),
-            "2026-09-01T10:00:05+00:00"
+            events[0].utc_time.unwrap().to_string(),
+            "2026-09-01T10:00:05Z"
         );
     }
 

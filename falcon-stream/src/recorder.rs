@@ -6,13 +6,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use chrono::{DateTime, Utc};
 use falcon_core::{
     BroadcastEventBus, CameraId, Event, EventBus, EventPayload, RecordingCursors, RecordingId,
     SegmentId, SegmentWrittenEvent,
 };
 use falcon_db::{Recording, RecordingRepo, RecordingStatus, Segment, SegmentRepo};
 use falcon_storage::{ContentType, Storage, StorageKey};
+use jiff::Timestamp;
 use metrics::{counter, histogram};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, instrument, warn};
@@ -97,7 +97,7 @@ pub struct Recorder {
 /// the facts fixed when its first part opened.
 struct OpenSegment {
     body: Vec<u8>,
-    started_at: DateTime<Utc>,
+    started_at: Timestamp,
     starts_on_keyframe: bool,
     parts: u32,
 }
@@ -197,7 +197,7 @@ impl Recorder {
     ) -> Result<RecordingId, StreamError> {
         let mut params = params;
         let mut frames = frames;
-        let started_at = Utc::now();
+        let started_at = Timestamp::now();
         let recording: Recording = self
             .recordings
             .start(self.config.camera_id, started_at)
@@ -258,8 +258,8 @@ impl Recorder {
         // `Failed`.
         if !recording_ended {
             let (status, ended_at) = match &recording_result {
-                Ok(()) => (RecordingStatus::Completed, Utc::now()),
-                Err(_) => (RecordingStatus::Failed, Utc::now()),
+                Ok(()) => (RecordingStatus::Completed, Timestamp::now()),
+                Err(_) => (RecordingStatus::Failed, Timestamp::now()),
             };
             if let Err(e) = self.recordings.end(recording_id, ended_at, status).await {
                 warn!(error = %e, "failed to mark recording finished");
@@ -405,7 +405,7 @@ impl Recorder {
         // the new recording opens its own segment from its own first part.
         *open_segment = None;
         self.recordings
-            .end(*recording_id, Utc::now(), RecordingStatus::Completed)
+            .end(*recording_id, Timestamp::now(), RecordingStatus::Completed)
             .await?;
         *recording_ended = true;
 
@@ -417,7 +417,7 @@ impl Recorder {
 
         let recording = self
             .recordings
-            .start(self.config.camera_id, Utc::now())
+            .start(self.config.camera_id, Timestamp::now())
             .await?;
         let previous = *recording_id;
         *recording_id = recording.id;
@@ -616,7 +616,7 @@ struct SegmentBuffer<'a> {
     /// emitted segment's PTS span ride out with it. Audio never influences
     /// the cut decision.
     audio: Vec<MediaFrame>,
-    started_at: Option<DateTime<Utc>>,
+    started_at: Option<Timestamp>,
     started_on_keyframe: bool,
     /// PTS of the open segment's first video frame.
     first_pts: Option<Duration>,
@@ -682,7 +682,7 @@ struct PartCut {
 
 /// The segment-level facts fixed at the moment its first part opens.
 struct SegmentOpen {
-    started_at: DateTime<Utc>,
+    started_at: Timestamp,
     starts_on_keyframe: bool,
 }
 
@@ -754,7 +754,7 @@ impl<'a> SegmentBuffer<'a> {
     /// The segment-open facts, consumed by whichever part opens the segment.
     fn take_open(&mut self, first_part: bool) -> Option<SegmentOpen> {
         first_part.then(|| SegmentOpen {
-            started_at: self.started_at.unwrap_or_else(Utc::now),
+            started_at: self.started_at.unwrap_or_else(Timestamp::now),
             starts_on_keyframe: self.started_on_keyframe,
         })
     }
@@ -1048,7 +1048,7 @@ mod tests {
                 pts: Duration::from_millis(pts_ms),
                 dts: Duration::from_millis(pts_ms),
                 is_keyframe,
-                received_at: Utc::now(),
+                received_at: Timestamp::now(),
             }
         }
         let camera_id = CameraId::new();
@@ -1123,7 +1123,7 @@ mod tests {
                 pts: Duration::from_millis(pts_ms),
                 dts: Duration::from_millis(pts_ms),
                 is_keyframe,
-                received_at: Utc::now(),
+                received_at: Timestamp::now(),
             }
         }
         let camera_id = CameraId::new();
@@ -1156,7 +1156,7 @@ mod tests {
                 pts: Duration::from_millis(pts_ms),
                 dts: Duration::from_millis(pts_ms),
                 is_keyframe,
-                received_at: Utc::now(),
+                received_at: Timestamp::now(),
             }
         }
         let camera_id = CameraId::new();
@@ -1209,7 +1209,7 @@ mod tests {
                 pts: Duration::from_millis(pts_ms),
                 dts: Duration::from_millis(pts_ms),
                 is_keyframe,
-                received_at: Utc::now(),
+                received_at: Timestamp::now(),
             }
         }
         proptest!(|(
@@ -1286,7 +1286,7 @@ mod tests {
                 pts: Duration::from_millis(pts_ms),
                 dts: Duration::from_millis(pts_ms),
                 is_keyframe,
-                received_at: Utc::now(),
+                received_at: Timestamp::now(),
             }
         }
         // A GOP is rarely an exact multiple of the segment target: 25 fps
@@ -1341,7 +1341,7 @@ mod tests {
                 pts: Duration::from_millis(pts_ms),
                 dts: Duration::from_millis(pts_ms),
                 is_keyframe,
-                received_at: Utc::now(),
+                received_at: Timestamp::now(),
             }
         }
         // 30 fps with a 2 s segment target and a 0.5 s part target. The
@@ -1413,7 +1413,7 @@ mod tests {
                 pts: Duration::from_millis(pts_ms),
                 dts: Duration::from_millis(pts_ms),
                 is_keyframe,
-                received_at: Utc::now(),
+                received_at: Timestamp::now(),
             }
         }
         // 1 fps against a 0.5 s part target. The stuttering frame arrives
@@ -1461,7 +1461,7 @@ mod tests {
                 pts: Duration::from_millis(pts_ms),
                 dts: Duration::from_millis(pts_ms),
                 is_keyframe,
-                received_at: Utc::now(),
+                received_at: Timestamp::now(),
             }
         }
         let camera_id = CameraId::new();
@@ -1519,8 +1519,8 @@ mod tests {
             transport: "tcp".into(),
             state: falcon_core::CameraState::Healthy,
             state_detail: None,
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
         };
         cams.create(&cam).await.unwrap();
         let storage: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
@@ -1876,7 +1876,7 @@ mod tests {
                 pts: Duration::from_millis(pts_ms),
                 dts: Duration::from_millis(pts_ms),
                 is_keyframe,
-                received_at: Utc::now(),
+                received_at: Timestamp::now(),
             }
         }
 
@@ -1992,7 +1992,7 @@ mod tests {
                 pts: Duration::from_millis(pts_ms),
                 dts: Duration::from_millis(pts_ms),
                 is_keyframe,
-                received_at: Utc::now(),
+                received_at: Timestamp::now(),
             }
         }
 
@@ -2019,7 +2019,7 @@ mod tests {
         // Seed a real recordings row so the drained segment's FK insert
         // succeeds; the mocked repo replays its id for the first `start`.
         let first_recording = SqlxRecordingRepo::new(pool.clone())
-            .start(camera_id, Utc::now())
+            .start(camera_id, Timestamp::now())
             .await
             .unwrap()
             .id;
@@ -2104,7 +2104,7 @@ mod tests {
                 pts: Duration::from_millis(pts_ms),
                 dts: Duration::from_millis(pts_ms),
                 is_keyframe,
-                received_at: Utc::now(),
+                received_at: Timestamp::now(),
             }
         }
         fn audio(marker: &'static [u8], pts_ms: u64) -> MediaFrame {
@@ -2114,7 +2114,7 @@ mod tests {
                 pts: Duration::from_millis(pts_ms),
                 dts: Duration::from_millis(pts_ms),
                 is_keyframe: false,
-                received_at: Utc::now(),
+                received_at: Timestamp::now(),
             }
         }
 
@@ -2227,7 +2227,7 @@ mod tests {
                 pts: Duration::from_millis(pts_ms),
                 dts: Duration::from_millis(pts_ms),
                 is_keyframe,
-                received_at: Utc::now(),
+                received_at: Timestamp::now(),
             }
         }
         fn annexb(nals: &[&[u8]]) -> Bytes {
@@ -2339,7 +2339,7 @@ mod tests {
                 pts: Duration::from_millis(pts_ms),
                 dts: Duration::from_millis(pts_ms),
                 is_keyframe,
-                received_at: Utc::now(),
+                received_at: Timestamp::now(),
             }
         }
         fn audio(byte: u8, pts_ms: u64) -> MediaFrame {
@@ -2349,7 +2349,7 @@ mod tests {
                 pts: Duration::from_millis(pts_ms),
                 dts: Duration::from_millis(pts_ms),
                 is_keyframe: false,
-                received_at: Utc::now(),
+                received_at: Timestamp::now(),
             }
         }
 

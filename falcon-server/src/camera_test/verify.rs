@@ -30,13 +30,13 @@ pub(crate) fn check(report: &CameraReport) -> Vec<String> {
         ));
     }
 
-    match chrono::DateTime::parse_from_rfc3339(&report.recorded_at) {
+    match report.recorded_at.parse::<jiff::Timestamp>() {
         Err(err) => violations.push(format!(
             "recorded_at: not RFC 3339 ({:?}): {err}",
             report.recorded_at
         )),
         Ok(at) => {
-            if at > chrono::Utc::now() + chrono::Duration::minutes(5) {
+            if at > jiff::Timestamp::now() + jiff::SignedDuration::from_mins(5) {
                 violations.push(format!(
                     "recorded_at: {:?} is in the future",
                     report.recorded_at

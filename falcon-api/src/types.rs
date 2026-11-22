@@ -5,7 +5,6 @@
 //! `parse_*_id` helpers to go the other way.
 
 use async_graphql::{ComplexObject, Context, Enum, FieldResult, ID, InputObject, SimpleObject};
-use chrono::{DateTime, Utc};
 use falcon_core::{
     AudioEvent, CameraId, CameraStateChangedEvent, DetectionEvent, EventId, FaceMatchEvent,
     SegmentWrittenEvent, SystemHealthEvent,
@@ -15,8 +14,9 @@ use falcon_db::{
     FaceIdentity as DbFaceIdentity, Recording as DbRecording, RecordingStatus,
     Segment as DbSegment, SystemEventRow, SystemEventSeverity,
 };
+use jiff::Timestamp;
 
-use crate::scalars::IntoId;
+use crate::scalars::{DateTime, IntoId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
 pub(crate) enum CameraState {
@@ -48,8 +48,8 @@ pub(crate) struct Camera {
     pub transport: String,
     pub state: CameraState,
     pub state_detail: Option<String>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: DateTime,
+    pub updated_at: DateTime,
     /// The typed id behind `id`, for the complex resolvers below — never a
     /// schema field.
     #[graphql(skip)]
@@ -155,8 +155,8 @@ impl From<DbCamera> for Camera {
             transport: c.transport,
             state: c.state.into(),
             state_detail: c.state_detail,
-            created_at: c.created_at,
-            updated_at: c.updated_at,
+            created_at: c.created_at.into(),
+            updated_at: c.updated_at.into(),
             typed_id: c.id,
         }
     }
@@ -183,8 +183,8 @@ impl From<RecordingStatus> for Status {
 pub(crate) struct Recording {
     pub id: ID,
     pub camera_id: ID,
-    pub started_at: DateTime<Utc>,
-    pub ended_at: Option<DateTime<Utc>>,
+    pub started_at: DateTime,
+    pub ended_at: Option<DateTime>,
     pub status: Status,
 }
 
@@ -193,8 +193,8 @@ impl From<DbRecording> for Recording {
         Self {
             id: r.id.into_id(),
             camera_id: r.camera_id.into_id(),
-            started_at: r.started_at,
-            ended_at: r.ended_at,
+            started_at: r.started_at.into(),
+            ended_at: r.ended_at.map(DateTime::from),
             status: r.status.into(),
         }
     }
@@ -206,7 +206,7 @@ pub(crate) struct Segment {
     pub recording_id: ID,
     pub camera_id: ID,
     pub sequence: u64,
-    pub started_at: DateTime<Utc>,
+    pub started_at: DateTime,
     pub duration_seconds: f64,
     pub size_bytes: u64,
     pub content_type: String,
@@ -220,7 +220,7 @@ impl From<DbSegment> for Segment {
             recording_id: s.recording_id.into_id(),
             camera_id: s.camera_id.into_id(),
             sequence: s.sequence,
-            started_at: s.started_at,
+            started_at: s.started_at.into(),
             duration_seconds: s.duration_seconds,
             size_bytes: s.size_bytes,
             content_type: s.content_type,
@@ -235,11 +235,11 @@ pub(crate) struct DetectionEventOut {
     pub camera_id: ID,
     pub recording_id: Option<ID>,
     pub segment_id: Option<ID>,
-    pub occurred_at: DateTime<Utc>,
+    pub occurred_at: DateTime,
     pub label: String,
     pub confidence: f32,
     pub bbox: Vec<f32>,
-    pub acknowledged_at: Option<DateTime<Utc>>,
+    pub acknowledged_at: Option<DateTime>,
 }
 
 impl From<DetectionEventRow> for DetectionEventOut {
@@ -249,11 +249,11 @@ impl From<DetectionEventRow> for DetectionEventOut {
             camera_id: r.camera_id.into_id(),
             recording_id: r.recording_id.map(IntoId::into_id),
             segment_id: r.segment_id.map(IntoId::into_id),
-            occurred_at: r.occurred_at,
+            occurred_at: r.occurred_at.into(),
             label: r.label,
             confidence: r.confidence,
             bbox: r.bbox.to_vec(),
-            acknowledged_at: r.acknowledged_at,
+            acknowledged_at: r.acknowledged_at.map(DateTime::from),
         }
     }
 }
@@ -264,13 +264,13 @@ impl DetectionEventOut {
     /// identity — so `id` is the same value a client passes to
     /// `acknowledgeDetection`. See api/graphql.md.
     #[must_use]
-    pub(crate) fn from_event(id: EventId, occurred_at: DateTime<Utc>, e: DetectionEvent) -> Self {
+    pub(crate) fn from_event(id: EventId, occurred_at: Timestamp, e: DetectionEvent) -> Self {
         Self {
             id: id.into_id(),
             camera_id: e.camera_id.into_id(),
             recording_id: e.recording_id.map(IntoId::into_id),
             segment_id: e.segment_id.map(IntoId::into_id),
-            occurred_at,
+            occurred_at: occurred_at.into(),
             label: e.label,
             confidence: e.confidence,
             bbox: e.bbox.to_vec(),
@@ -288,10 +288,10 @@ pub(crate) struct AudioEventOut {
     pub camera_id: ID,
     pub recording_id: Option<ID>,
     pub segment_id: Option<ID>,
-    pub occurred_at: DateTime<Utc>,
+    pub occurred_at: DateTime,
     pub label: String,
     pub confidence: f32,
-    pub acknowledged_at: Option<DateTime<Utc>>,
+    pub acknowledged_at: Option<DateTime>,
 }
 
 impl From<AudioEventRow> for AudioEventOut {
@@ -301,10 +301,10 @@ impl From<AudioEventRow> for AudioEventOut {
             camera_id: r.camera_id.into_id(),
             recording_id: r.recording_id.map(IntoId::into_id),
             segment_id: r.segment_id.map(IntoId::into_id),
-            occurred_at: r.occurred_at,
+            occurred_at: r.occurred_at.into(),
             label: r.label,
             confidence: r.confidence,
-            acknowledged_at: r.acknowledged_at,
+            acknowledged_at: r.acknowledged_at.map(DateTime::from),
         }
     }
 }
@@ -316,13 +316,13 @@ impl AudioEventOut {
     /// `acknowledgeAudioEvent` (api/graphql.md "Event identity"). The
     /// envelope-built form has `acknowledgedAt = null`.
     #[must_use]
-    pub(crate) fn from_event(id: EventId, occurred_at: DateTime<Utc>, e: AudioEvent) -> Self {
+    pub(crate) fn from_event(id: EventId, occurred_at: Timestamp, e: AudioEvent) -> Self {
         Self {
             id: id.into_id(),
             camera_id: e.camera_id.into_id(),
             recording_id: e.recording_id.map(IntoId::into_id),
             segment_id: e.segment_id.map(IntoId::into_id),
-            occurred_at,
+            occurred_at: occurred_at.into(),
             label: e.class.as_str().to_string(),
             confidence: e.confidence,
             acknowledged_at: None,
@@ -335,8 +335,8 @@ pub(crate) struct FaceIdentity {
     pub id: ID,
     pub name: String,
     pub description: Option<String>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: DateTime,
+    pub updated_at: DateTime,
 }
 
 impl From<DbFaceIdentity> for FaceIdentity {
@@ -345,8 +345,8 @@ impl From<DbFaceIdentity> for FaceIdentity {
             id: f.id.into_id(),
             name: f.name,
             description: f.description,
-            created_at: f.created_at,
-            updated_at: f.updated_at,
+            created_at: f.created_at.into(),
+            updated_at: f.updated_at.into(),
         }
     }
 }
@@ -364,7 +364,7 @@ pub(crate) struct FaceMatch {
     pub enrollment_id: ID,
     pub identity_name: String,
     pub similarity: f32,
-    pub occurred_at: DateTime<Utc>,
+    pub occurred_at: DateTime,
     pub bbox: Vec<f32>,
 }
 
@@ -382,7 +382,7 @@ impl From<falcon_db::FaceMatchWithIdentity> for FaceMatch {
             enrollment_id: r.enrollment_id.into_id(),
             identity_name: m.identity_name,
             similarity: r.similarity,
-            occurred_at: r.occurred_at,
+            occurred_at: r.occurred_at.into(),
             bbox: r.bbox.to_vec(),
         }
     }
@@ -393,7 +393,7 @@ impl FaceMatch {
     /// which the CV scheduler publishes with the persisted row's identity.
     /// See api/graphql.md.
     #[must_use]
-    pub(crate) fn from_event(id: EventId, occurred_at: DateTime<Utc>, m: FaceMatchEvent) -> Self {
+    pub(crate) fn from_event(id: EventId, occurred_at: Timestamp, m: FaceMatchEvent) -> Self {
         Self {
             id: id.into_id(),
             camera_id: m.camera_id.into_id(),
@@ -403,7 +403,7 @@ impl FaceMatch {
             enrollment_id: m.enrollment_id.into_id(),
             identity_name: m.identity_name,
             similarity: m.similarity,
-            occurred_at,
+            occurred_at: occurred_at.into(),
             bbox: m.bbox.to_vec(),
         }
     }
@@ -471,19 +471,19 @@ pub(crate) struct SystemHealth {
     pub component: String,
     pub status: HealthStatus,
     pub detail: Option<String>,
-    pub recorded_at: DateTime<Utc>,
+    pub recorded_at: DateTime,
 }
 
 impl SystemHealth {
     /// Build from a bus envelope. `recorded_at` is the envelope's `at`, not a
-    /// fresh `Utc::now()` at mapping time. System-health events have no
+    /// fresh `Timestamp::now()` at mapping time. System-health events have no
     /// persisted row, so the envelope carries `Event::new`'s creation time.
-    pub(crate) fn from_event(recorded_at: DateTime<Utc>, e: SystemHealthEvent) -> Self {
+    pub(crate) fn from_event(recorded_at: Timestamp, e: SystemHealthEvent) -> Self {
         Self {
             component: e.component,
             status: e.status.into(),
             detail: e.detail,
-            recorded_at,
+            recorded_at: recorded_at.into(),
         }
     }
 
@@ -496,7 +496,7 @@ impl SystemHealth {
                 SystemEventSeverity::Error => HealthStatus::Down,
             },
             detail: Some(r.message),
-            recorded_at: r.occurred_at,
+            recorded_at: r.occurred_at.into(),
         }
     }
 }
@@ -515,8 +515,8 @@ pub(crate) struct LiveStream {
 pub struct PlaybackTimeline {
     pub camera_id: ID,
     /// The requested window bounds, echoed verbatim.
-    pub from: DateTime<Utc>,
-    pub to: DateTime<Utc>,
+    pub from: DateTime,
+    pub to: DateTime,
     pub recordings: Vec<PlaybackRecording>,
     pub gaps: Vec<PlaybackGap>,
     /// Segment rows in this page.
@@ -534,8 +534,8 @@ pub struct PlaybackTimeline {
 #[derive(Debug, Clone, SimpleObject)]
 pub struct PlaybackRecording {
     pub recording_id: ID,
-    pub started_at: DateTime<Utc>,
-    pub ended_at: Option<DateTime<Utc>>,
+    pub started_at: DateTime,
+    pub ended_at: Option<DateTime>,
     pub status: Status,
     pub segments: Vec<PlaybackSegment>,
 }
@@ -544,7 +544,7 @@ pub struct PlaybackRecording {
 pub struct PlaybackSegment {
     pub segment_id: ID,
     pub sequence: u64,
-    pub started_at: DateTime<Utc>,
+    pub started_at: DateTime,
     pub duration_seconds: f64,
     pub size_bytes: u64,
     pub is_keyframe_aligned: bool,
@@ -555,7 +555,7 @@ impl From<&DbSegment> for PlaybackSegment {
         Self {
             segment_id: s.id.into_id(),
             sequence: s.sequence,
-            started_at: s.started_at,
+            started_at: s.started_at.into(),
             duration_seconds: s.duration_seconds,
             size_bytes: s.size_bytes,
             is_keyframe_aligned: s.is_keyframe_aligned,
@@ -568,8 +568,8 @@ impl From<&DbSegment> for PlaybackSegment {
 /// indistinguishable in the metadata plane.
 #[derive(Debug, Clone, SimpleObject)]
 pub struct PlaybackGap {
-    pub from: DateTime<Utc>,
-    pub to: DateTime<Utc>,
+    pub from: DateTime,
+    pub to: DateTime,
     pub duration_seconds: f64,
 }
 
@@ -578,20 +578,20 @@ pub(crate) struct CameraStateChange {
     pub camera_id: ID,
     pub state: CameraState,
     pub detail: Option<String>,
-    pub at: DateTime<Utc>,
+    pub at: DateTime,
 }
 
 impl CameraStateChange {
     /// Build from a bus envelope. `at` is the envelope's `at`, not a fresh
-    /// `Utc::now()` at mapping time. Camera-state changes have no persisted
+    /// `Timestamp::now()` at mapping time. Camera-state changes have no persisted
     /// row, so the envelope carries `Event::new`'s creation time.
     #[must_use]
-    pub(crate) fn from_event(at: DateTime<Utc>, e: CameraStateChangedEvent) -> Self {
+    pub(crate) fn from_event(at: Timestamp, e: CameraStateChangedEvent) -> Self {
         Self {
             camera_id: e.camera_id.into_id(),
             state: e.state.into(),
             detail: e.detail,
-            at,
+            at: at.into(),
         }
     }
 }
@@ -632,7 +632,7 @@ pub(crate) struct MeOut {
 #[derive(Debug, Clone, SimpleObject)]
 pub(crate) struct AuditEntry {
     pub id: ID,
-    pub occurred_at: DateTime<Utc>,
+    pub occurred_at: DateTime,
     pub actor: String,
     pub action: String,
     pub resource: String,
@@ -643,7 +643,7 @@ impl From<AuditLogEntry> for AuditEntry {
     fn from(a: AuditLogEntry) -> Self {
         Self {
             id: a.id.into_id(),
-            occurred_at: a.occurred_at,
+            occurred_at: a.occurred_at.into(),
             actor: a.actor,
             action: a.action,
             resource: a.resource,
@@ -674,8 +674,8 @@ pub(crate) struct UpdateCameraInput {
 pub(crate) struct DetectionFilterInput {
     pub camera_id: Option<ID>,
     pub label: Option<String>,
-    pub since: Option<DateTime<Utc>>,
-    pub until: Option<DateTime<Utc>>,
+    pub since: Option<DateTime>,
+    pub until: Option<DateTime>,
     pub only_unacknowledged: Option<bool>,
 }
 
@@ -685,8 +685,8 @@ pub(crate) struct DetectionFilterInput {
 pub(crate) struct AudioFilterInput {
     pub camera_id: Option<ID>,
     pub label: Option<String>,
-    pub since: Option<DateTime<Utc>>,
-    pub until: Option<DateTime<Utc>>,
+    pub since: Option<DateTime>,
+    pub until: Option<DateTime>,
     pub only_unacknowledged: Option<bool>,
 }
 

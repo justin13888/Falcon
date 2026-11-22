@@ -6,10 +6,10 @@
 use std::time::Duration;
 
 use bytes::Bytes;
-use chrono::Utc;
 use falcon_core::{CameraId, CameraState};
 use falcon_db::Camera;
 use falcon_stream::{FrameKind, MediaFrame, StreamParameters, SyntheticCameraIngest, VideoCodec};
+use jiff::Timestamp;
 
 /// H.264 Annex-B start code (`0x00000001`).
 const START_CODE: [u8; 4] = [0x00, 0x00, 0x00, 0x01];
@@ -88,7 +88,7 @@ pub fn media_frame(sequence: u32, keyframe: bool) -> MediaFrame {
         pts,
         dts: pts,
         is_keyframe: keyframe,
-        received_at: Utc::now(),
+        received_at: Timestamp::now(),
     }
 }
 
@@ -114,10 +114,10 @@ pub fn synthetic_ingest(camera_id: CameraId) -> SyntheticCameraIngest {
 }
 
 /// A healthy [`Camera`] DB row with the given id and display name. Its
-/// timestamps are `Utc::now()` and its URL is a `synthetic://` placeholder.
+/// timestamps are `Timestamp::now()` and its URL is a `synthetic://` placeholder.
 #[must_use]
 pub fn camera_row(id: CameraId, name: impl Into<String>) -> Camera {
-    let now = Utc::now();
+    let now = Timestamp::now();
     Camera {
         id,
         name: name.into(),

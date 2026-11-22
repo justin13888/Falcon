@@ -48,7 +48,7 @@ cameras, honoring each camera's own window against a shared per-pass
 
 1. Skip any camera with `retention_days = 0` (kept forever); stop once the
    shared `budget` reaches 0.
-2. `cutoff = Utc::now() − retention_days(camera)` — computed fresh per
+2. `cutoff = Timestamp::now() − retention_days(camera)` — computed fresh per
    camera, per pass.
 3. `SegmentRepo::list_expired_for_camera(camera_id, cutoff, budget)` —
    that camera's segments whose `started_at` predates its cutoff, capped

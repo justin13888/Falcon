@@ -18,11 +18,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
 use falcon_core::{Clock, HealthSignal};
 use falcon_db::{
     AudioEventRow, AudioRepo, DetectionEventRow, DetectionRepo, FaceMatchRow, FaceRepo,
 };
+use jiff::Timestamp;
 use metrics::{counter, gauge};
 use parking_lot::Mutex;
 use tracing::{debug, error, warn};
@@ -83,7 +83,7 @@ enum FlushRepos<'a> {
 /// retried.
 struct QueuedWrite {
     seq: u64,
-    enqueued_at: DateTime<Utc>,
+    enqueued_at: Timestamp,
     write: DeferredWrite,
 }
 
@@ -267,7 +267,7 @@ impl DeferredWriteQueue {
         self.inner.lock().len()
     }
 
-    fn drop_loudly(&self, write: &DeferredWrite, enqueued_at: DateTime<Utc>, reason: &'static str) {
+    fn drop_loudly(&self, write: &DeferredWrite, enqueued_at: Timestamp, reason: &'static str) {
         counter!("falcon_cv_deferred_dropped_total",
             "kind" => write.kind(), "reason" => reason)
         .increment(1);
@@ -289,10 +289,8 @@ impl DeferredWriteQueue {
     }
 }
 
-fn age_of(enqueued_at: DateTime<Utc>, now: DateTime<Utc>) -> Duration {
-    now.signed_duration_since(enqueued_at)
-        .to_std()
-        .unwrap_or(Duration::ZERO)
+fn age_of(enqueued_at: Timestamp, now: Timestamp) -> Duration {
+    Duration::try_from(now.duration_since(enqueued_at)).unwrap_or(Duration::ZERO)
 }
 
 #[cfg(test)]
@@ -307,24 +305,24 @@ mod tests {
 
     /// Manual clock: `now()` reads an instant settable by the test.
     struct ManualClock {
-        now: Mutex<DateTime<Utc>>,
+        now: Mutex<Timestamp>,
     }
 
     impl ManualClock {
         fn new() -> Arc<Self> {
             Arc::new(Self {
-                now: Mutex::new(DateTime::<Utc>::from_timestamp(0, 0).unwrap()),
+                now: Mutex::new(Timestamp::UNIX_EPOCH),
             })
         }
         fn advance(&self, dur: Duration) {
             let mut guard = self.now.lock();
-            *guard += chrono::Duration::from_std(dur).unwrap();
+            *guard += jiff::SignedDuration::try_from(dur).unwrap();
         }
     }
 
     #[async_trait::async_trait]
     impl Clock for ManualClock {
-        fn now(&self) -> DateTime<Utc> {
+        fn now(&self) -> Timestamp {
             *self.now.lock()
         }
         async fn sleep(&self, _dur: Duration) {}
@@ -336,7 +334,7 @@ mod tests {
             camera_id: CameraId::new(),
             recording_id: None,
             segment_id: None,
-            occurred_at: Utc::now(),
+            occurred_at: Timestamp::now(),
             label: "person".into(),
             confidence: 0.9,
             bbox: [0.0, 0.0, 1.0, 1.0],

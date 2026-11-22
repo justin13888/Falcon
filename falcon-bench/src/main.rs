@@ -121,7 +121,7 @@ async fn run(args: &Args, data_dir: &Path) -> serde_json::Value {
 
     json!({
         "schema": "falcon-bench/v1",
-        "recorded_at": chrono::Utc::now().to_rfc3339(),
+        "recorded_at": jiff::Timestamp::now().to_string(),
         "config": {
             "cameras": args.cameras,
             "fps": args.fps,

@@ -4,10 +4,10 @@
 //! from [`falcon_core`] so callers can't, e.g., pass a `RecordingId` where
 //! a `SegmentId` is expected.
 
-use chrono::{DateTime, Utc};
 use falcon_core::{
     CameraId, CameraState, EventId, FaceEnrollmentId, FaceIdentityId, RecordingId, SegmentId,
 };
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -18,8 +18,8 @@ pub struct Camera {
     pub transport: String,
     pub state: CameraState,
     pub state_detail: Option<String>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
 }
 
 /// Map the canonical [`CameraState`] to its pinned `cameras.state` database
@@ -54,8 +54,8 @@ pub fn parse_camera_db_state(s: &str) -> Option<CameraState> {
 pub struct Recording {
     pub id: RecordingId,
     pub camera_id: CameraId,
-    pub started_at: DateTime<Utc>,
-    pub ended_at: Option<DateTime<Utc>>,
+    pub started_at: Timestamp,
+    pub ended_at: Option<Timestamp>,
     pub status: RecordingStatus,
     /// Storage key of this recording's `init.m4s`, set by the recorder after
     /// the init upload (migration 0004). `None` for pre-0004 rows and
@@ -96,7 +96,7 @@ pub struct Segment {
     pub recording_id: RecordingId,
     pub camera_id: CameraId,
     pub sequence: u64,
-    pub started_at: DateTime<Utc>,
+    pub started_at: Timestamp,
     pub duration_seconds: f64,
     pub size_bytes: u64,
     pub storage_key: String,
@@ -110,11 +110,11 @@ pub struct DetectionEventRow {
     pub camera_id: CameraId,
     pub recording_id: Option<RecordingId>,
     pub segment_id: Option<SegmentId>,
-    pub occurred_at: DateTime<Utc>,
+    pub occurred_at: Timestamp,
     pub label: String,
     pub confidence: f32,
     pub bbox: [f32; 4],
-    pub acknowledged_at: Option<DateTime<Utc>>,
+    pub acknowledged_at: Option<Timestamp>,
 }
 
 /// One classified sound event (db/schema.md migration 0005). Mirrors the
@@ -127,10 +127,10 @@ pub struct AudioEventRow {
     pub camera_id: CameraId,
     pub recording_id: Option<RecordingId>,
     pub segment_id: Option<SegmentId>,
-    pub occurred_at: DateTime<Utc>,
+    pub occurred_at: Timestamp,
     pub label: String,
     pub confidence: f32,
-    pub acknowledged_at: Option<DateTime<Utc>>,
+    pub acknowledged_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -138,8 +138,8 @@ pub struct FaceIdentity {
     pub id: FaceIdentityId,
     pub name: String,
     pub description: Option<String>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -149,7 +149,7 @@ pub struct FaceEnrollment {
     /// Length 512 (f32 little-endian on disk, owned `Vec<f32>` in memory).
     pub embedding: Vec<f32>,
     pub source_storage_key: Option<String>,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -164,10 +164,10 @@ pub struct FaceMatchRow {
     pub segment_id: Option<SegmentId>,
     pub identity_id: FaceIdentityId,
     pub enrollment_id: FaceEnrollmentId,
-    pub occurred_at: DateTime<Utc>,
+    pub occurred_at: Timestamp,
     pub similarity: f32,
     pub bbox: [f32; 4],
-    pub acknowledged_at: Option<DateTime<Utc>>,
+    pub acknowledged_at: Option<Timestamp>,
 }
 
 /// A face match together with the identity it matched, as returned by the
@@ -186,7 +186,7 @@ pub struct FaceMatchWithIdentity {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SystemEventRow {
     pub id: EventId,
-    pub occurred_at: DateTime<Utc>,
+    pub occurred_at: Timestamp,
     pub component: String,
     pub severity: SystemEventSeverity,
     pub message: String,
@@ -223,7 +223,7 @@ impl SystemEventSeverity {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AuditLogEntry {
     pub id: EventId,
-    pub occurred_at: DateTime<Utc>,
+    pub occurred_at: Timestamp,
     pub actor: String,
     pub action: String,
     pub resource: String,

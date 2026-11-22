@@ -28,7 +28,7 @@ H.264/H.265 access unit in **Annex-B form**, every NAL prefixed by the
 | `pts` | `Duration` | presentation timestamp relative to stream start |
 | `dts` | `Duration` | decode timestamp; equal to `pts` without B-frames |
 | `is_keyframe` | `bool` | video keyframe: IDR for H.264, IRAP for H.265 |
-| `received_at` | `DateTime<Utc>` | wall-clock receive time, set by the ingest source |
+| `received_at` | `Timestamp` | wall-clock receive time, set by the ingest source |
 
 Codec enums (`frame.rs`): `VideoCodec::{H264, H265}` (with
 `as_str()` → `"h264"` / `"h265"`) and `AudioCodec::{Aac, Opus, Pcm}` with
@@ -121,7 +121,7 @@ feature, so H.265 needs no extra dependency or feature wiring.
   `vui_time_scale / vui_num_units_in_tick`, all as parsed by retina.
 - **Demux.** Each retina video frame is emitted as one `MediaFrame`:
   NALs repackaged to Annex-B, `pts`/`dts` normalized to `Duration`s
-  relative to the first frame, `received_at = Utc::now()`.
+  relative to the first frame, `received_at = Timestamp::now()`.
   `is_keyframe` for H.264 is decided from the NAL unit types in the
   access unit via `h264-reader` (contains an IDR slice, NAL type 5), not
   from RTP marker heuristics. For H.265 the same rule reads the 2-byte
@@ -385,7 +385,7 @@ All of `falcon-stream` shares one error enum
   ([recording.md](recording.md)).
 - **A3** — Camera credentials are available as process environment
   variables at `start` time (`password_env` indirection).
-- **A4** — `received_at` uses wall clock directly (`Utc::now()`), not the
+- **A4** — `received_at` uses wall clock directly (`Timestamp::now()`), not the
   injected `Clock`; frame arrival times are not test-controlled
   (architecture A4 covers where determinism is required).
 - **A5** — Camera video is H.264 or H.265, and both are equally

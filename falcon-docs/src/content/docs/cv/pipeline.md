@@ -88,7 +88,7 @@ Details:
 - **Sampling throttle (step 3).** `SchedulerConfig::sample_interval: Duration`
   is populated from the `detection.interval` config key (default 500 ms,
   `falcon-core/src/config.rs`). The scheduler keeps a per-camera
-  `HashMap<CameraId, DateTime<Utc>>` of the last *inferred* keyframe's time —
+  `HashMap<CameraId, Timestamp>` of the last *inferred* keyframe's time —
   taken from the injected `Clock` — and drops from inference any keyframe
   arriving within `sample_interval` of it
   (`DetectionScheduler::should_process`). A skipped

@@ -9,8 +9,8 @@
 use std::sync::Arc;
 
 use bytes::Bytes;
-use chrono::{DateTime, Utc};
 use futures::{Stream, StreamExt as _};
+use jiff::Timestamp;
 use tracing::debug;
 
 use crate::error::StreamError;
@@ -32,7 +32,7 @@ pub struct AudioFrameNotice {
     /// Presentation timestamp — the same origin as video (ingest.md "Audio
     /// demux"), so consumers can correlate a sound with footage by PTS.
     pub pts: std::time::Duration,
-    pub received_at: DateTime<Utc>,
+    pub received_at: Timestamp,
     /// Stream parameters at subscription time; `params.audio` is `Some` for
     /// every session that demuxed an audio stream.
     pub params: Arc<StreamParameters>,
@@ -123,7 +123,7 @@ mod tests {
             pts: Duration::from_millis(pts_ms),
             dts: Duration::from_millis(pts_ms),
             is_keyframe: false,
-            received_at: chrono::Utc::now(),
+            received_at: jiff::Timestamp::now(),
         }
     }
 
@@ -134,7 +134,7 @@ mod tests {
             pts: Duration::from_millis(pts_ms),
             dts: Duration::from_millis(pts_ms),
             is_keyframe: true,
-            received_at: chrono::Utc::now(),
+            received_at: jiff::Timestamp::now(),
         }
     }
 

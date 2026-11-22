@@ -6,14 +6,15 @@
 //! ordered `occurred_at DESC LIMIT ? OFFSET ?`.
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use falcon_core::{CameraId, EventId, RecordingId, SegmentId};
+use jiff::Timestamp;
 use sqlx::Row;
 use tracing::instrument;
 use uuid::Uuid;
 
 use crate::error::DbError;
 use crate::pool::Pool;
+use crate::time::SqlTimestamp;
 use crate::types::AudioEventRow;
 
 /// Filter over `audio_events` — field-for-field the shape of
@@ -23,8 +24,8 @@ use crate::types::AudioEventRow;
 pub struct AudioFilter {
     pub camera_id: Option<CameraId>,
     pub label: Option<String>,
-    pub since: Option<DateTime<Utc>>,
-    pub until: Option<DateTime<Utc>>,
+    pub since: Option<Timestamp>,
+    pub until: Option<Timestamp>,
     pub only_unacknowledged: bool,
 }
 
@@ -32,7 +33,7 @@ pub struct AudioFilter {
 #[async_trait]
 pub trait AudioRepo: Send + Sync + 'static {
     async fn insert(&self, event: &AudioEventRow) -> Result<(), DbError>;
-    async fn acknowledge(&self, id: EventId, at: DateTime<Utc>) -> Result<(), DbError>;
+    async fn acknowledge(&self, id: EventId, at: Timestamp) -> Result<(), DbError>;
     async fn list(
         &self,
         filter: &AudioFilter,
@@ -55,7 +56,7 @@ impl SqlxAudioRepo {
 }
 
 /// Append the shared `AudioFilter` predicates to a query builder.
-fn push_filter(q: &mut sqlx::QueryBuilder<'_, sqlx::Sqlite>, filter: &AudioFilter) {
+fn push_filter(q: &mut sqlx::QueryBuilder<sqlx::Sqlite>, filter: &AudioFilter) {
     if let Some(cid) = filter.camera_id {
         q.push(" AND camera_id = ").push_bind(cid.to_string());
     }
@@ -63,10 +64,11 @@ fn push_filter(q: &mut sqlx::QueryBuilder<'_, sqlx::Sqlite>, filter: &AudioFilte
         q.push(" AND label = ").push_bind(label.clone());
     }
     if let Some(since) = filter.since {
-        q.push(" AND occurred_at >= ").push_bind(since);
+        q.push(" AND occurred_at >= ")
+            .push_bind(SqlTimestamp(since));
     }
     if let Some(until) = filter.until {
-        q.push(" AND occurred_at < ").push_bind(until);
+        q.push(" AND occurred_at < ").push_bind(SqlTimestamp(until));
     }
     if filter.only_unacknowledged {
         q.push(" AND acknowledged_at IS NULL");
@@ -87,19 +89,19 @@ impl AudioRepo for SqlxAudioRepo {
         .bind(event.camera_id.to_string())
         .bind(event.recording_id.map(|id| id.to_string()))
         .bind(event.segment_id.map(|id| id.to_string()))
-        .bind(event.occurred_at)
+        .bind(SqlTimestamp(event.occurred_at))
         .bind(&event.label)
         .bind(event.confidence)
-        .bind(event.acknowledged_at)
+        .bind(event.acknowledged_at.map(SqlTimestamp))
         .execute(self.pool.inner())
         .await?;
         Ok(())
     }
 
     #[instrument(skip(self), fields(event_id = %id))]
-    async fn acknowledge(&self, id: EventId, at: DateTime<Utc>) -> Result<(), DbError> {
+    async fn acknowledge(&self, id: EventId, at: Timestamp) -> Result<(), DbError> {
         let res = sqlx::query("UPDATE audio_events SET acknowledged_at = ? WHERE id = ?")
-            .bind(at)
+            .bind(SqlTimestamp(at))
             .bind(id.to_string())
             .execute(self.pool.inner())
             .await?;
@@ -175,21 +177,23 @@ fn row_to_audio_event(row: sqlx::sqlite::SqliteRow) -> Result<AudioEventRow, DbE
         camera_id: CameraId::from_uuid(cid),
         recording_id: rid,
         segment_id: sid,
-        occurred_at: row.try_get("occurred_at")?,
+        occurred_at: row.try_get::<SqlTimestamp, _>("occurred_at")?.0,
         label: row.try_get("label")?,
         confidence: row.try_get("confidence")?,
-        acknowledged_at: row.try_get("acknowledged_at")?,
+        acknowledged_at: row
+            .try_get::<Option<SqlTimestamp>, _>("acknowledged_at")?
+            .map(|t| t.0),
     })
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
-    use chrono::Duration;
+    use jiff::{SignedDuration, Timestamp};
 
     use super::*;
 
-    fn make_event(cid: CameraId, label: &str, at: DateTime<Utc>) -> AudioEventRow {
+    fn make_event(cid: CameraId, label: &str, at: Timestamp) -> AudioEventRow {
         AudioEventRow {
             id: EventId::new(),
             camera_id: cid,
@@ -209,9 +213,9 @@ mod tests {
         let pool = Pool::connect_in_memory_for_tests().await.unwrap();
         let repo = SqlxAudioRepo::new(pool);
         let cid = CameraId::new();
-        let now = Utc::now();
+        let now = Timestamp::now();
         let e1 = make_event(cid, "glass_break", now);
-        let e2 = make_event(cid, "alarm", now + Duration::seconds(1));
+        let e2 = make_event(cid, "alarm", now + SignedDuration::from_secs(1));
         repo.insert(&e1).await.unwrap();
         repo.insert(&e2).await.unwrap();
 
@@ -219,7 +223,7 @@ mod tests {
         assert_eq!(list.len(), 2);
         assert_eq!(list[0].id, e2.id, "newest first");
 
-        repo.acknowledge(e1.id, Utc::now()).await.unwrap();
+        repo.acknowledge(e1.id, Timestamp::now()).await.unwrap();
         let open = repo
             .list(
                 &AudioFilter {
@@ -240,7 +244,7 @@ mod tests {
         let pool = Pool::connect_in_memory_for_tests().await.unwrap();
         let repo = SqlxAudioRepo::new(pool);
         let err = repo
-            .acknowledge(EventId::new(), Utc::now())
+            .acknowledge(EventId::new(), Timestamp::now())
             .await
             .unwrap_err();
         assert!(matches!(err, DbError::NotFound { entity, .. } if entity == "audio_event"));
@@ -251,13 +255,21 @@ mod tests {
         let pool = Pool::connect_in_memory_for_tests().await.unwrap();
         let repo = SqlxAudioRepo::new(pool);
         let (a, b) = (CameraId::new(), CameraId::new());
-        let base = Utc::now();
-        repo.insert(&make_event(a, "speech", base - Duration::hours(2)))
-            .await
-            .unwrap();
-        repo.insert(&make_event(a, "alarm", base - Duration::hours(1)))
-            .await
-            .unwrap();
+        let base = Timestamp::now();
+        repo.insert(&make_event(
+            a,
+            "speech",
+            base - SignedDuration::from_hours(2),
+        ))
+        .await
+        .unwrap();
+        repo.insert(&make_event(
+            a,
+            "alarm",
+            base - SignedDuration::from_hours(1),
+        ))
+        .await
+        .unwrap();
         repo.insert(&make_event(b, "alarm", base)).await.unwrap();
 
         let filtered = repo
@@ -265,8 +277,8 @@ mod tests {
                 &AudioFilter {
                     camera_id: Some(a),
                     label: Some("alarm".into()),
-                    since: Some(base - Duration::hours(3)),
-                    until: Some(base + Duration::seconds(1)),
+                    since: Some(base - SignedDuration::from_hours(3)),
+                    until: Some(base + SignedDuration::from_secs(1)),
                     ..Default::default()
                 },
                 10,
@@ -309,7 +321,7 @@ mod tests {
         let repo = SqlxAudioRepo::new(pool);
         // No `cameras` row exists for this id at all — insert must succeed.
         let cid = CameraId::new();
-        repo.insert(&make_event(cid, "sharp_sound", Utc::now()))
+        repo.insert(&make_event(cid, "sharp_sound", Timestamp::now()))
             .await
             .unwrap();
         assert_eq!(repo.count(&AudioFilter::default()).await.unwrap(), 1);

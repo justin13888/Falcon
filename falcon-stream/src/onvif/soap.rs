@@ -12,8 +12,9 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use quick_xml::Reader;
-use quick_xml::events::Event;
+use quick_xml::escape::resolve_predefined_entity;
+use quick_xml::events::{BytesRef, Event};
+use quick_xml::{Reader, XmlVersion};
 use sha1::{Digest, Sha1};
 
 use super::error::OnvifError;
@@ -187,26 +188,47 @@ fn utf8(bytes: &[u8]) -> Result<&str, OnvifError> {
     std::str::from_utf8(bytes).map_err(|_| OnvifError::Parse("response is not utf-8".into()))
 }
 
+/// Append the text an entity or character reference in element content
+/// stands for. A SOAP document has no DTD, so only the five predefined
+/// entities exist; any other name is malformed input.
+fn push_reference(text: &mut String, reference: &BytesRef<'_>) -> Result<(), OnvifError> {
+    let bad = |detail: String| OnvifError::Parse(format!("bad text content: {detail}"));
+    if let Some(ch) = reference
+        .resolve_char_ref()
+        .map_err(|err| bad(err.to_string()))?
+    {
+        text.push(ch);
+        return Ok(());
+    }
+    let name: &str = reference;
+    let replacement = resolve_predefined_entity(name)
+        .ok_or_else(|| bad(format!("unknown entity reference `&{name};`")))?;
+    text.push_str(replacement);
+    Ok(())
+}
+
 /// Parse an XML document into its root [`XmlNode`]. Any malformation —
 /// invalid UTF-8, mismatched tags, truncated input, over-deep or over-large
 /// documents — is a typed [`OnvifError::Parse`], never a panic.
 pub(crate) fn parse_xml(xml: &[u8]) -> Result<XmlNode, OnvifError> {
     let xml = utf8(xml)?;
+    // Text is not trimmed by the reader: quick-xml reports an entity
+    // reference as its own event, so trimming each text event would drop
+    // the spaces around `&amp;`. `XmlNode::text` trims the assembled text.
     let mut reader = Reader::from_str(xml);
-    reader.config_mut().trim_text(true);
 
     let mut stack: Vec<XmlNode> = Vec::new();
     let mut root: Option<XmlNode> = None;
     let mut nodes: usize = 0;
 
     fn open(e: &quick_xml::events::BytesStart<'_>) -> Result<XmlNode, OnvifError> {
-        let local = utf8(e.local_name().as_ref())?.to_string();
+        let local = e.local_name().as_ref().to_string();
         let mut attrs = Vec::new();
         for attr in e.attributes() {
             let attr = attr.map_err(|err| OnvifError::Parse(format!("bad attribute: {err}")))?;
-            let key = utf8(attr.key.local_name().as_ref())?.to_string();
+            let key = attr.key.local_name().as_ref().to_string();
             let value = attr
-                .unescape_value()
+                .normalized_value(XmlVersion::Implicit1_0)
                 .map_err(|err| OnvifError::Parse(format!("bad attribute value: {err}")))?
                 .into_owned();
             attrs.push((key, value));
@@ -266,15 +288,17 @@ pub(crate) fn parse_xml(xml: &[u8]) -> Result<XmlNode, OnvifError> {
             }
             Ok(Event::Text(t)) => {
                 if let Some(top) = stack.last_mut() {
-                    let text = t
-                        .unescape()
-                        .map_err(|err| OnvifError::Parse(format!("bad text content: {err}")))?;
-                    top.text.push_str(&text);
+                    top.text.push_str(&t.xml10_content());
+                }
+            }
+            Ok(Event::GeneralRef(r)) => {
+                if let Some(top) = stack.last_mut() {
+                    push_reference(&mut top.text, &r)?;
                 }
             }
             Ok(Event::CData(c)) => {
                 if let Some(top) = stack.last_mut() {
-                    top.text.push_str(utf8(c.as_ref())?);
+                    top.text.push_str(&c);
                 }
             }
             Ok(Event::Eof) => break,
@@ -483,6 +507,21 @@ mod tests {
         let doc = parse_xml(xml).unwrap();
         assert_eq!(doc.find("Manufacturer").unwrap().text(), "ExampleCorp");
         assert_eq!(doc.find("Model").unwrap().text(), "EC-2000 & Co");
+    }
+
+    /// quick-xml reports references as their own events: character
+    /// references resolve, the spaces around them survive, attribute values
+    /// unescape, and a name no DTD declares is malformed input.
+    #[test]
+    fn references_resolve_in_text_and_attributes() {
+        let xml = br#"<a><b v="x &lt; y">A &#x42; &#67;&apos;s &quot;d&quot;</b></a>"#;
+        let doc = parse_xml(xml).unwrap();
+        let b = doc.child("b").unwrap();
+        assert_eq!(b.text(), r#"A B C's "d""#);
+        assert_eq!(b.attr("v"), Some("x < y"));
+
+        let err = parse_xml(b"<a>&bogus;</a>").unwrap_err();
+        assert_matches!(err, OnvifError::Parse(msg) => assert!(msg.contains("bogus"), "{msg}"));
     }
 
     #[test]

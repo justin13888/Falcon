@@ -7,11 +7,11 @@
 use std::sync::Arc;
 
 use async_graphql::Request;
-use chrono::Utc;
 use falcon_api::{FalconSchema, GraphQLContext, build_schema};
 use falcon_core::{CameraId, EventId};
 use falcon_db::{Camera, Repositories, Segment, SystemEventRow, SystemEventSeverity};
 use falcon_stream::HlsRegistry;
+use jiff::Timestamp;
 use testkit::TestInfra;
 use url::Url;
 
@@ -41,7 +41,7 @@ async fn setup() -> (FalconSchema, Repositories) {
 }
 
 fn make_camera(name: &str) -> Camera {
-    let now = Utc::now();
+    let now = Timestamp::now();
     Camera {
         id: CameraId::new(),
         name: name.into(),
@@ -116,7 +116,11 @@ async fn segments_paginate_by_recording() {
     let (schema, repos) = setup().await;
     let cam = make_camera("front");
     repos.cameras.create(&cam).await.unwrap();
-    let rec = repos.recordings.start(cam.id, Utc::now()).await.unwrap();
+    let rec = repos
+        .recordings
+        .start(cam.id, Timestamp::now())
+        .await
+        .unwrap();
 
     for seq in 0..3u64 {
         let seg = Segment {
@@ -124,7 +128,7 @@ async fn segments_paginate_by_recording() {
             recording_id: rec.id,
             camera_id: cam.id,
             sequence: seq,
-            started_at: Utc::now() + chrono::Duration::seconds(seq as i64),
+            started_at: Timestamp::now() + jiff::SignedDuration::from_secs(seq as i64),
             duration_seconds: 2.0,
             size_bytes: 1024,
             storage_key: format!("{}/{seq:08}.m4s", cam.id),
@@ -168,7 +172,7 @@ async fn system_health_defaults_to_50_not_the_old_fixed_32() {
     for i in 0..60 {
         let evt = SystemEventRow {
             id: EventId::new(),
-            occurred_at: Utc::now() + chrono::Duration::milliseconds(i),
+            occurred_at: Timestamp::now() + jiff::SignedDuration::from_millis(i),
             component: "supervisor".into(),
             severity: SystemEventSeverity::Info,
             message: format!("m{i}"),

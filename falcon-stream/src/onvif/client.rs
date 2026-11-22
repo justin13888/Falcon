@@ -4,7 +4,7 @@
 use std::net::IpAddr;
 use std::time::Duration;
 
-use chrono::{SecondsFormat, Utc};
+use jiff::Timestamp;
 use tracing::warn;
 use url::Url;
 
@@ -570,7 +570,7 @@ impl OnvifClient {
             return Ok(None);
         };
         let nonce: [u8; 16] = rand::random();
-        let created = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+        let created = format!("{:.3}", Timestamp::now());
         Ok(Some(soap::username_token_header(
             &username, &password, &nonce, &created,
         )))

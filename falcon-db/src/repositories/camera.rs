@@ -1,14 +1,15 @@
 //! Cameras: registration + lifecycle state.
 
 use async_trait::async_trait;
-use chrono::Utc;
 use falcon_core::{CameraId, CameraState, ZoneConfig};
+use jiff::Timestamp;
 use sqlx::Row;
 use tracing::instrument;
 use uuid::Uuid;
 
 use crate::error::DbError;
 use crate::pool::Pool;
+use crate::time::SqlTimestamp;
 use crate::types::{Camera, camera_state_as_db_str, parse_camera_db_state};
 
 #[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
@@ -66,8 +67,8 @@ impl CameraRepo for SqlxCameraRepo {
         .bind(&camera.transport)
         .bind(camera_state_as_db_str(camera.state))
         .bind(camera.state_detail.as_deref())
-        .bind(camera.created_at)
-        .bind(camera.updated_at)
+        .bind(SqlTimestamp(camera.created_at))
+        .bind(SqlTimestamp(camera.updated_at))
         .execute(self.pool.inner())
         .await
         .map_err(|e| DbError::from_sqlx("camera", camera.id.to_string(), e))?;
@@ -76,7 +77,7 @@ impl CameraRepo for SqlxCameraRepo {
 
     #[instrument(skip(self), fields(camera_id = %camera.id))]
     async fn update(&self, camera: &Camera) -> Result<(), DbError> {
-        let now = Utc::now();
+        let now = Timestamp::now();
         let res = sqlx::query(
             "UPDATE cameras SET name = ?, url = ?, transport = ?, state = ?,
              state_detail = ?, updated_at = ? WHERE id = ?",
@@ -86,7 +87,7 @@ impl CameraRepo for SqlxCameraRepo {
         .bind(&camera.transport)
         .bind(camera_state_as_db_str(camera.state))
         .bind(camera.state_detail.as_deref())
-        .bind(now)
+        .bind(SqlTimestamp(now))
         .bind(camera.id.to_string())
         .execute(self.pool.inner())
         .await?;
@@ -140,13 +141,13 @@ impl CameraRepo for SqlxCameraRepo {
         state: CameraState,
         detail: Option<String>,
     ) -> Result<(), DbError> {
-        let now = Utc::now();
+        let now = Timestamp::now();
         let res = sqlx::query(
             "UPDATE cameras SET state = ?, state_detail = ?, updated_at = ? WHERE id = ?",
         )
         .bind(camera_state_as_db_str(state))
         .bind(detail.as_deref())
-        .bind(now)
+        .bind(SqlTimestamp(now))
         .bind(id.to_string())
         .execute(self.pool.inner())
         .await?;
@@ -193,7 +194,7 @@ impl CameraRepo for SqlxCameraRepo {
             .transpose()?;
         let res = sqlx::query("UPDATE cameras SET zones_json = ?, updated_at = ? WHERE id = ?")
             .bind(json)
-            .bind(Utc::now())
+            .bind(SqlTimestamp(Timestamp::now()))
             .bind(id.to_string())
             .execute(self.pool.inner())
             .await?;
@@ -225,21 +226,21 @@ fn row_to_camera(row: sqlx::sqlite::SqliteRow) -> Result<Camera, DbError> {
         transport: row.try_get("transport")?,
         state,
         state_detail: row.try_get("state_detail")?,
-        created_at: row.try_get("created_at")?,
-        updated_at: row.try_get("updated_at")?,
+        created_at: row.try_get::<SqlTimestamp, _>("created_at")?.0,
+        updated_at: row.try_get::<SqlTimestamp, _>("updated_at")?.0,
     })
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
-    use chrono::Utc;
+    use jiff::Timestamp;
 
     use super::*;
     use crate::Pool;
 
     fn make_camera(name: &str) -> Camera {
-        let now = Utc::now();
+        let now = Timestamp::now();
         Camera {
             id: CameraId::new(),
             name: name.to_string(),

@@ -81,7 +81,8 @@ impl OrtRetinaFaceDetector {
     /// Load the model from the given handle. The caller is expected to have
     /// already run [`crate::ModelStore::ensure`] for integrity verification.
     pub fn load(handle: &ModelHandle, config: RetinaFaceConfig) -> Result<Self, CvError> {
-        let session = Session::builder()?.commit_from_file(&handle.path)?;
+        let session = Session::builder(crate::ort_runtime::ort_environment()?)?
+            .commit_from_file(&handle.path)?;
         Ok(Self {
             session: Arc::new(Mutex::new(session)),
             config,
@@ -184,7 +185,7 @@ fn run_inference(
     let mut conf: Option<Vec<f32>> = None;
     let mut landms: Option<Vec<f32>> = None;
     for (_name, value) in outputs.iter() {
-        let (shape, slice): (&ort::tensor::Shape, &[f32]) = value.try_extract_tensor::<f32>()?;
+        let (shape, slice): (&ort::value::Shape, &[f32]) = value.try_extract_tensor::<f32>()?;
         let dims: &[i64] = shape;
         match dims.last().copied() {
             Some(4) => loc = Some(slice.to_vec()),

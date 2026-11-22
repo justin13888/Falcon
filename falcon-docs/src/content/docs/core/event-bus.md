@@ -24,13 +24,13 @@ Every published event is wrapped in `Event`
 | Field | Type | Meaning |
 |---|---|---|
 | `id` | `EventId` | UUIDv7 — k-sortable, lets UIs dedupe/order without inspecting the payload |
-| `at` | `DateTime<Utc>` | creation time, or the persisted row's time (see the constructors) |
+| `at` | `Timestamp` | creation time, or the persisted row's time (see the constructors) |
 | `payload` | `EventPayload` | the domain event |
 
 Two constructors (`falcon-core/src/event_bus.rs:52-75`):
 
 - `Event::new(payload)` mints a fresh envelope (new `EventId` +
-  `Utc::now()`) — for events with no persisted row to borrow identity
+  `Timestamp::now()`) — for events with no persisted row to borrow identity
   from: the bus's synthetic `Lagged` marker, camera-state changes, system
   health.
 - `Event::with_identity(id, at, payload)` wraps a payload in an envelope
@@ -207,7 +207,7 @@ query/subscription and the MQTT `health/{component}` topic surface.
   persistence ([architecture](../architecture.md) D2).
 - **A2** — Consumers requiring durability read the database; the bus is a
   notification layer, never the system of record.
-- **A3** — Event timestamps (`Event::new` → `Utc::now()`) are advisory;
+- **A3** — Event timestamps (`Event::new` → `Timestamp::now()`) are advisory;
   they intentionally bypass the `Clock` trait because no logic branches on
   them — tests assert on payloads, not envelope times.
 

@@ -13,7 +13,7 @@
 ## names the exact commit (falcon-core build_info); without it the revision
 ## is reported as unknown, never guessed.
 
-ARG RUST_VERSION=1.90
+ARG RUST_VERSION=1.100
 # Debian suite for the ONNX Runtime fetch stages, WITHOUT a variant suffix:
 # `debian` tags slim as `<suite>-slim`. It was previously spelled
 # `bookworm-slim` and interpolated into `rust:<version>-<suffix>` as well,
@@ -31,8 +31,9 @@ ARG CUDA_VERSION=12.6.3
 # ORT-backed component (object detection, face recognition, sound-event
 # classification) aborts the process on first use.
 #
-# 1.22.x is not a preference: ort 2.0.0-rc.10 pins ORT_API_VERSION = 22 and
-# panics outright on an older minor. Bump this only together with `ort`.
+# 1.22.x is not a preference: the workspace builds `ort` with its `api-22`
+# feature, so it requires ORT_API_VERSION 22 and refuses an older minor.
+# Bump this only together with that feature.
 ARG ONNXRUNTIME_VERSION=1.22.0
 # The CPU image takes the library from Microsoft's NuGet package
 # (Microsoft.ML.OnnxRuntime), because that one immutable artefact carries
@@ -223,8 +224,8 @@ CMD ["serve"]
 # -----------------------------------------------------------------------------
 # 4) Runtime stage: distroless cc with the binary, the ONNX Runtime shared
 #    library, and (later) vendored ONNX models. The cc variant includes
-#    libgcc and libstdc++, which `ort`, ONNX Runtime itself, and `chrono`
-#    need.
+#    libgcc and libstdc++, which `ort`, ONNX Runtime itself, and the C++ in
+#    the dependency tree need.
 #    Database migrations are embedded in the binary at compile time via
 #    `sqlx::migrate!` (falcon-db/src/pool.rs), so no migration files are copied.
 # -----------------------------------------------------------------------------

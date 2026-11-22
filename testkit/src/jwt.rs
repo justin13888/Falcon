@@ -5,7 +5,7 @@
 //! endpoint with tokens whose signature actually verifies against the served
 //! keys.
 
-use chrono::Utc;
+use jiff::Timestamp;
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -134,7 +134,7 @@ impl TokenBuilder {
     /// A builder for a token from `issuer` addressed to `audience`.
     #[must_use]
     pub fn new(issuer: impl Into<String>, audience: impl Into<String>) -> Self {
-        let now = Utc::now().timestamp();
+        let now = Timestamp::now().as_second();
         Self {
             issuer: issuer.into(),
             audience: audience.into(),
@@ -192,7 +192,7 @@ impl TokenBuilder {
     /// Make the token already expired by `secs_ago` seconds.
     #[must_use]
     pub fn expired(mut self, secs_ago: i64) -> Self {
-        let now = Utc::now().timestamp();
+        let now = Timestamp::now().as_second();
         self.iat = now - secs_ago - 3600;
         self.exp = now - secs_ago;
         self

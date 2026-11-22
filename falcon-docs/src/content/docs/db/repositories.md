@@ -83,7 +83,7 @@ error is a database error with `is_unique_violation()` it becomes
   (`segment.rs:76`, `segment.rs:79`) and read back with
   `u64::try_from(x).unwrap_or(0)` (`segment.rs:215`, `segment.rs:218`);
   `count` clamps to 0 (`detection.rs:148`). No error paths for range.
-- **Server-side `updated_at`.** Repos stamp `Utc::now()` inside the update
+- **Server-side `updated_at`.** Repos stamp `Timestamp::now()` inside the update
   statement themselves (`camera.rs:67`, `camera.rs:129`, `face.rs:97`);
   callers cannot forge modification times.
 - **Dynamic filters via `QueryBuilder`** with bound parameters, never

@@ -1,28 +1,26 @@
 //! Recordings: per-camera session boundaries.
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use falcon_core::{CameraId, RecordingId};
+use jiff::Timestamp;
 use sqlx::Row;
 use tracing::instrument;
 use uuid::Uuid;
 
 use crate::error::DbError;
 use crate::pool::Pool;
+use crate::time::SqlTimestamp;
 use crate::types::{Recording, RecordingStatus};
 
 #[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
 #[async_trait]
 pub trait RecordingRepo: Send + Sync + 'static {
-    async fn start(
-        &self,
-        camera_id: CameraId,
-        started_at: DateTime<Utc>,
-    ) -> Result<Recording, DbError>;
+    async fn start(&self, camera_id: CameraId, started_at: Timestamp)
+    -> Result<Recording, DbError>;
     async fn end(
         &self,
         id: RecordingId,
-        ended_at: DateTime<Utc>,
+        ended_at: Timestamp,
         status: RecordingStatus,
     ) -> Result<(), DbError>;
     /// Record the storage key of this recording's init segment (migration
@@ -56,7 +54,7 @@ impl RecordingRepo for SqlxRecordingRepo {
     async fn start(
         &self,
         camera_id: CameraId,
-        started_at: DateTime<Utc>,
+        started_at: Timestamp,
     ) -> Result<Recording, DbError> {
         let id = RecordingId::new();
         sqlx::query(
@@ -64,7 +62,7 @@ impl RecordingRepo for SqlxRecordingRepo {
         )
         .bind(id.to_string())
         .bind(camera_id.to_string())
-        .bind(started_at)
+        .bind(SqlTimestamp(started_at))
         .bind(RecordingStatus::Active.as_str())
         .execute(self.pool.inner())
         .await?;
@@ -82,11 +80,11 @@ impl RecordingRepo for SqlxRecordingRepo {
     async fn end(
         &self,
         id: RecordingId,
-        ended_at: DateTime<Utc>,
+        ended_at: Timestamp,
         status: RecordingStatus,
     ) -> Result<(), DbError> {
         let res = sqlx::query("UPDATE recordings SET ended_at = ?, status = ? WHERE id = ?")
-            .bind(ended_at)
+            .bind(SqlTimestamp(ended_at))
             .bind(status.as_str())
             .bind(id.to_string())
             .execute(self.pool.inner())
@@ -178,8 +176,10 @@ fn row_to_recording(row: sqlx::sqlite::SqliteRow) -> Result<Recording, DbError> 
     Ok(Recording {
         id: RecordingId::from_uuid(id),
         camera_id: CameraId::from_uuid(camera_id),
-        started_at: row.try_get("started_at")?,
-        ended_at: row.try_get("ended_at")?,
+        started_at: row.try_get::<SqlTimestamp, _>("started_at")?.0,
+        ended_at: row
+            .try_get::<Option<SqlTimestamp>, _>("ended_at")?
+            .map(|t| t.0),
         status,
         init_storage_key: row.try_get("init_storage_key")?,
     })
@@ -188,7 +188,7 @@ fn row_to_recording(row: sqlx::sqlite::SqliteRow) -> Result<Recording, DbError> 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
-    use chrono::{Duration, Utc};
+    use jiff::{SignedDuration, Timestamp};
 
     use super::*;
     use crate::repositories::camera::{CameraRepo, SqlxCameraRepo};
@@ -203,8 +203,8 @@ mod tests {
             transport: "tcp".into(),
             state: CameraState::Disabled,
             state_detail: None,
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
         };
         repo.create(&cam).await.unwrap();
         cam.id
@@ -216,12 +216,12 @@ mod tests {
         let cams = SqlxCameraRepo::new(pool.clone());
         let cid = make_camera(&cams).await;
         let recs = SqlxRecordingRepo::new(pool);
-        let now = Utc::now();
+        let now = Timestamp::now();
         let r = recs.start(cid, now).await.unwrap();
         assert_eq!(r.status, RecordingStatus::Active);
         recs.end(
             r.id,
-            now + Duration::seconds(60),
+            now + SignedDuration::from_secs(60),
             RecordingStatus::Completed,
         )
         .await
@@ -240,7 +240,7 @@ mod tests {
         let cams = SqlxCameraRepo::new(pool.clone());
         let cid = make_camera(&cams).await;
         let recs = SqlxRecordingRepo::new(pool);
-        let r = recs.start(cid, Utc::now()).await.unwrap();
+        let r = recs.start(cid, Timestamp::now()).await.unwrap();
         assert_eq!(r.init_storage_key, None);
         assert_eq!(
             recs.get(r.id).await.unwrap().unwrap().init_storage_key,
@@ -272,9 +272,12 @@ mod tests {
         let cams = SqlxCameraRepo::new(pool.clone());
         let cid = make_camera(&cams).await;
         let recs = SqlxRecordingRepo::new(pool);
-        let t0 = Utc::now();
+        let t0 = Timestamp::now();
         let r1 = recs.start(cid, t0).await.unwrap();
-        let r2 = recs.start(cid, t0 + Duration::seconds(1)).await.unwrap();
+        let r2 = recs
+            .start(cid, t0 + SignedDuration::from_secs(1))
+            .await
+            .unwrap();
         let list = recs.list_for_camera(cid, 10, 0).await.unwrap();
         assert_eq!(list[0].id, r2.id);
         assert_eq!(list[1].id, r1.id);
@@ -286,11 +289,11 @@ mod tests {
         let cams = SqlxCameraRepo::new(pool.clone());
         let cid = make_camera(&cams).await;
         let recs = SqlxRecordingRepo::new(pool);
-        let r = recs.start(cid, Utc::now()).await.unwrap();
-        recs.end(r.id, Utc::now(), RecordingStatus::Completed)
+        let r = recs.start(cid, Timestamp::now()).await.unwrap();
+        recs.end(r.id, Timestamp::now(), RecordingStatus::Completed)
             .await
             .unwrap();
-        let _r2 = recs.start(cid, Utc::now()).await.unwrap();
+        let _r2 = recs.start(cid, Timestamp::now()).await.unwrap();
         assert_eq!(recs.list_active().await.unwrap().len(), 1);
     }
 }

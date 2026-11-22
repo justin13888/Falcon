@@ -34,10 +34,10 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use bytes::{BufMut as _, Bytes, BytesMut};
-use chrono::Utc;
 use falcon_stream::{
     FrameKind, MediaFrame, Mp4SegmentMuxer, SegmentMuxer, StreamParameters, VideoCodec,
 };
+use jiff::Timestamp;
 
 /// Four parts of ~250 ms each make up one ~1 s segment.
 const PART_COUNT: usize = 4;
@@ -150,6 +150,6 @@ fn frame(index: usize, is_keyframe: bool) -> MediaFrame {
         pts: at,
         dts: at,
         is_keyframe,
-        received_at: Utc::now(),
+        received_at: Timestamp::now(),
     }
 }

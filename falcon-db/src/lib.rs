@@ -4,6 +4,7 @@
 mod error;
 mod pool;
 mod repositories;
+mod time;
 mod types;
 
 pub use error::DbError;

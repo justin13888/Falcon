@@ -22,11 +22,11 @@ use std::process::Command;
 use std::time::Duration;
 
 use bytes::Bytes;
-use chrono::Utc;
 use falcon_stream::{
     AudioCodec, AudioParameters, FrameKind, MediaFrame, Mp4SegmentMuxer, PcmLaw, SegmentMuxer,
     StreamParameters, VideoCodec, codec_info_from_init,
 };
+use jiff::Timestamp;
 
 fn ffprobe_available() -> bool {
     Command::new("ffprobe")
@@ -67,7 +67,7 @@ fn frame(payload: &[u8], is_key: bool, ms: u64) -> MediaFrame {
         pts: Duration::from_millis(ms),
         dts: Duration::from_millis(ms),
         is_keyframe: is_key,
-        received_at: Utc::now(),
+        received_at: Timestamp::now(),
     }
 }
 
@@ -284,7 +284,7 @@ async fn hevc_init_plus_segment_validates_with_ffprobe() {
             dts: Duration::from_millis(i as u64 * 33),
             // All-intra encode: every access unit is an IRAP.
             is_keyframe: true,
-            received_at: Utc::now(),
+            received_at: Timestamp::now(),
         })
         .collect();
     let seg = muxer
@@ -376,7 +376,7 @@ fn audio_frame(payload: &[u8], codec: AudioCodec, pts: Duration) -> MediaFrame {
         pts,
         dts: pts,
         is_keyframe: false,
-        received_at: Utc::now(),
+        received_at: Timestamp::now(),
     }
 }
 

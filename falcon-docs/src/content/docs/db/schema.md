@@ -22,7 +22,7 @@ the numbers stay in pinned order) — and the Rust row types and codecs in
 | Convention | Detail |
 |---|---|
 | IDs | UUIDv7, stored as canonical hyphenated `TEXT` (`0001_init.sql:2-3`); typed wrappers from `falcon-core` on the Rust side (`types.rs:1-8`). |
-| Timestamps | ISO-8601 `TEXT`; sqlx maps `DateTime<Utc>` ↔ `TEXT` (`0001_init.sql:2`). Lexicographic order on the column equals chronological order, which every `ORDER BY … DESC` index relies on. |
+| Timestamps | RFC 3339 `TEXT`, always UTC with nine fractional digits (`SqlTimestamp`, `falcon-db/src/time.rs`). Lexicographic order on the column equals chronological order, which every `ORDER BY … DESC` index relies on. |
 | Booleans | `INTEGER` 0/1 (e.g. `is_keyframe_aligned`, `0001_init.sql:38`; read back as `!= 0`). |
 | Bounding boxes | Four `REAL` columns `bbox_xmin/ymin/xmax/ymax`, surfaced in Rust as `bbox: [f32; 4]` (`types.rs:115`, `types.rs:146`). |
 | Enum columns | Plain `TEXT`; legal values are enforced by the Rust `parse` functions, not `CHECK` constraints (`types.rs:44-53`, `types.rs:82-89`, `types.rs:177-184`). |
@@ -379,8 +379,9 @@ pipeline), not by the column or the codec (D7).
 - **D1 — UUIDv7 as TEXT.** Time-ordered IDs give free recency locality in
   the primary-key B-tree; TEXT (vs BLOB) keeps rows greppable in `sqlite3`.
   Rejected: integer autoincrement (leaks counts, complicates merge/import).
-- **D2 — ISO-8601 TEXT timestamps.** sqlx's native `DateTime<Utc>` mapping;
-  string order = time order makes every `(x, occurred_at DESC)` index work
+- **D2 — ISO-8601 TEXT timestamps.** `SqlTimestamp` (`falcon-db/src/time.rs`) writes
+  fixed-width RFC 3339 in UTC with nine fractional digits, so string order =
+  time order makes every `(x, occurred_at DESC)` index work
   without conversion.
 - **D3 — Bbox as four REAL columns.** Filterable/indexable without JSON
   functions; the shape is fixed forever at 4 floats.

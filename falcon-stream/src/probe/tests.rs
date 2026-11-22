@@ -4,9 +4,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use chrono::Utc;
 use falcon_core::CameraId;
 use futures::StreamExt as _;
+use jiff::Timestamp;
 use url::Url;
 use wiremock::matchers::{body_string_contains, method};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -43,7 +43,7 @@ fn frame(pts_ms: u64, is_keyframe: bool, payload: Bytes) -> MediaFrame {
         pts: Duration::from_millis(pts_ms),
         dts: Duration::from_millis(pts_ms),
         is_keyframe,
-        received_at: Utc::now(),
+        received_at: Timestamp::now(),
     }
 }
 

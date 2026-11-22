@@ -6,10 +6,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use chrono::{Duration as ChronoDuration, Utc};
 use falcon_core::{CameraId, HealthSignal};
 use falcon_db::{Segment, SegmentRepo};
 use falcon_storage::{DiskPressure, Storage, StorageKey};
+use jiff::{SignedDuration, Timestamp};
 use metrics::{counter, gauge};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, instrument, warn};
@@ -289,7 +289,8 @@ impl RetentionSweeper {
             if cam.retention_days == 0 {
                 continue;
             }
-            let cutoff = Utc::now() - ChronoDuration::days(i64::from(cam.retention_days));
+            let cutoff =
+                Timestamp::now() - SignedDuration::from_hours(24 * i64::from(cam.retention_days));
             let expired = self
                 .segments
                 .list_expired_for_camera(cam.camera_id, cutoff, budget)
@@ -364,7 +365,7 @@ mod tests {
             recording_id,
             camera_id,
             sequence: seq,
-            started_at: Utc::now() - ChronoDuration::days(age_days),
+            started_at: Timestamp::now() - SignedDuration::from_hours(24 * age_days),
             duration_seconds: 2.0,
             size_bytes: 1,
             storage_key: key,
@@ -383,7 +384,10 @@ mod tests {
         insert_camera(&cam_repo, cam_id).await;
         let rec_repo = SqlxRecordingRepo::new(pool.clone());
         let rid = rec_repo
-            .start(cam_id, Utc::now() - ChronoDuration::days(40))
+            .start(
+                cam_id,
+                Timestamp::now() - SignedDuration::from_hours(24 * 40),
+            )
             .await
             .unwrap()
             .id;
@@ -434,17 +438,26 @@ mod tests {
             insert_camera(&cam_repo, cam).await;
         }
         let short_rid = rec_repo
-            .start(short_cam, Utc::now() - ChronoDuration::days(6))
+            .start(
+                short_cam,
+                Timestamp::now() - SignedDuration::from_hours(24 * 6),
+            )
             .await
             .unwrap()
             .id;
         let long_rid = rec_repo
-            .start(long_cam, Utc::now() - ChronoDuration::days(6))
+            .start(
+                long_cam,
+                Timestamp::now() - SignedDuration::from_hours(24 * 6),
+            )
             .await
             .unwrap()
             .id;
         let forever_rid = rec_repo
-            .start(forever_cam, Utc::now() - ChronoDuration::days(6))
+            .start(
+                forever_cam,
+                Timestamp::now() - SignedDuration::from_hours(24 * 6),
+            )
             .await
             .unwrap()
             .id;
@@ -555,18 +568,25 @@ mod tests {
         insert_camera(&cam_repo, cam_id).await;
         let rec_repo = SqlxRecordingRepo::new(pool.clone());
         let ended_rid = rec_repo
-            .start(cam_id, Utc::now() - ChronoDuration::days(2))
+            .start(
+                cam_id,
+                Timestamp::now() - SignedDuration::from_hours(24 * 2),
+            )
             .await
             .unwrap()
             .id;
         rec_repo
-            .end(ended_rid, Utc::now() - ChronoDuration::days(1), {
-                use falcon_db::RecordingStatus;
-                RecordingStatus::Completed
-            })
+            .end(
+                ended_rid,
+                Timestamp::now() - SignedDuration::from_hours(24 * 1),
+                {
+                    use falcon_db::RecordingStatus;
+                    RecordingStatus::Completed
+                },
+            )
             .await
             .unwrap();
-        let active_rid = rec_repo.start(cam_id, Utc::now()).await.unwrap().id;
+        let active_rid = rec_repo.start(cam_id, Timestamp::now()).await.unwrap().id;
 
         let segs: Arc<dyn SegmentRepo> = Arc::new(SqlxSegmentRepo::new(pool.clone()));
         let storage: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());

@@ -14,8 +14,8 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use futures::Stream;
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 use tokio_stream::StreamExt as _;
@@ -46,19 +46,19 @@ pub enum EventPayload {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Event {
     pub id: EventId,
-    pub at: DateTime<Utc>,
+    pub at: Timestamp,
     pub payload: EventPayload,
 }
 
 impl Event {
-    /// Mint a fresh envelope: a new `EventId` and `Utc::now()`. Use this for
+    /// Mint a fresh envelope: a new `EventId` and `Timestamp::now()`. Use this for
     /// events that have no persisted row to borrow identity from (e.g. the
     /// bus's synthetic `Lagged` marker, camera-state changes, system health).
     #[must_use]
     pub fn new(payload: EventPayload) -> Self {
         Self {
             id: EventId::new(),
-            at: Utc::now(),
+            at: Timestamp::now(),
             payload,
         }
     }
@@ -70,7 +70,7 @@ impl Event {
     /// database — letting clients correlate a live event with its row (e.g.
     /// `acknowledgeDetection`). See [api/graphql](../../docs/api/graphql.md).
     #[must_use]
-    pub fn with_identity(id: EventId, at: DateTime<Utc>, payload: EventPayload) -> Self {
+    pub fn with_identity(id: EventId, at: Timestamp, payload: EventPayload) -> Self {
         Self { id, at, payload }
     }
 }

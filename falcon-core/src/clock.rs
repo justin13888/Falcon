@@ -1,6 +1,6 @@
 //! Time abstraction.
 //!
-//! Production code uses [`WallClock`] (wraps `chrono::Utc::now` and
+//! Production code uses [`WallClock`] (wraps `jiff::Timestamp::now` and
 //! `tokio::time::sleep`). Tests use `testkit::TestClock`, which lets callers
 //! advance time deterministically.
 
@@ -8,24 +8,24 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 /// Source of the current time, both wall-clock and monotonic.
 ///
 /// All long-running tasks should accept a `&dyn Clock` (or `Arc<dyn Clock>`)
-/// rather than calling `Utc::now()` / `tokio::time::sleep` directly so tests
+/// rather than calling `Timestamp::now()` / `tokio::time::sleep` directly so tests
 /// can drive their schedules.
 #[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
 #[async_trait]
 pub trait Clock: Send + Sync + 'static {
     /// Current wall-clock time in UTC.
-    fn now(&self) -> DateTime<Utc>;
+    fn now(&self) -> Timestamp;
 
     /// Sleep for `dur`. Equivalent to `tokio::time::sleep` for [`WallClock`].
     async fn sleep(&self, dur: Duration);
 }
 
-/// Production [`Clock`] backed by chrono + tokio.
+/// Production [`Clock`] backed by jiff + tokio.
 #[derive(Debug, Clone, Default)]
 pub struct WallClock;
 
@@ -43,8 +43,8 @@ impl WallClock {
 
 #[async_trait]
 impl Clock for WallClock {
-    fn now(&self) -> DateTime<Utc> {
-        Utc::now()
+    fn now(&self) -> Timestamp {
+        Timestamp::now()
     }
 
     async fn sleep(&self, dur: Duration) {
@@ -68,9 +68,9 @@ mod tests {
     #[test]
     fn wallclock_now_is_recent() {
         let clock = WallClock;
-        let before = Utc::now();
+        let before = Timestamp::now();
         let now = clock.now();
-        let after = Utc::now();
+        let after = Timestamp::now();
         assert!(now >= before && now <= after);
     }
 }

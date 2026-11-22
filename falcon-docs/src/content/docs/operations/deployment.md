@@ -18,15 +18,11 @@ integration testing.
 ### Toolchain
 
 The workspace builds on **stable Rust, pinned to the `rust-version` in
-the manifest** — currently `1.90` (`Cargo.toml:17`), edition 2024
-(`Cargo.toml:16`), resolver 3 (`Cargo.toml:12`). `rust-toolchain.toml`
-pins the same stable version so local builds, CI, and the Dockerfile
-(`ARG RUST_VERSION=1.90`, `deploy/Dockerfile:4`) compile with one
-compiler. The pin is `1.90`, not the historical `1.85`: edition-2024
-let-chains (e.g. `falcon-server/src/wiring.rs` `resolve_public_origin`)
-stabilized in 1.88, and a transitive dependency (`wide` / `safe_arch`)
-requires rustc ≥ 1.89, so 1.90 is the lowest current stable that
-compiles the workspace — bump all three pins together (D3).
+the manifest** — currently `1.100`, edition 2024, resolver 3.
+`rust-toolchain.toml` pins the same stable version so local builds, CI,
+and the Dockerfile (`ARG RUST_VERSION=1.100`) compile with one compiler.
+The pin tracks the latest stable release rather than the lowest that
+compiles (sqlx 0.9 alone needs 1.94) — bump all three pins together (D3).
 `.cargo/config.toml` sets `net.git-fetch-with-cli = true`
 (`.cargo/config.toml:1`) so cargo uses the system git (credentials,
 proxies) for fetches.
@@ -141,18 +137,18 @@ superseded hashes when this was measured. No task reclaims them yet; D8
 records why the obvious ones are wrong here and `cargo clean` remains the
 blunt instrument.
 
-### Key shared dependency versions (`Cargo.toml:22-103`)
+### Key shared dependency versions (root `Cargo.toml`)
 
 | Area | Pins |
 |---|---|
-| Runtime | `tokio 1` (full), `futures 0.3` |
-| HTTP/API | `axum 0.8`, `tower-http 0.6` (cors/timeout/trace/compression/fs), `async-graphql 7`, `jsonwebtoken 9` |
-| Persistence | `sqlx 0.8` (runtime-tokio, sqlite), `opendal 0.50` (s3/fs/memory) |
-| ML/video | `ort 2.0.0-rc.10` (load-dynamic, ndarray), `retina 0.4`, `h264-reader 0.7`, `image 0.25` |
-| ONVIF | `quick-xml 0.37`, `sha1 0.10` (WS-UsernameToken only), `reqwest 0.12` (no default features, rustls-tls) — all previously in the graph transitively ([../stream/onvif.md](../stream/onvif.md) D1) |
-| Crypto | `chacha20poly1305 0.10`, `hkdf 0.12`, `sha2 0.10`, `zeroize 1` |
-| Config/CLI | `figment 0.10`, `validator 0.18`, `clap 4` |
-| Observability | `tracing-opentelemetry 0.27`, `opentelemetry* 0.26`, `metrics-exporter-prometheus 0.16` |
+| Runtime | `tokio 1` (full), `futures 0.3`, `jiff 1` (std, serde; no tz database) |
+| HTTP/API | `axum 0.8`, `tower-http 0.7` (cors/timeout/trace/compression/fs), `async-graphql 7`, `jsonwebtoken 12` (aws_lc_rs) |
+| Persistence | `sqlx 0.9` (runtime-tokio, sqlite), `opendal 0.59` (s3/fs/memory) |
+| ML/video | `ort 2.0.0-rc.15` (load-dynamic, ndarray, api-22), `ndarray 0.17`, `retina 0.4`, `h264-reader 0.9`, `image 0.25` |
+| ONVIF | `quick-xml 0.42`, `sha1 0.11` (WS-UsernameToken only), `reqwest 0.13` (no default features, rustls) — all previously in the graph transitively ([../stream/onvif.md](../stream/onvif.md) D1) |
+| Crypto | `chacha20poly1305 0.11`, `hkdf 0.13`, `sha2 0.11`, `rand 0.10`, `zeroize 1` |
+| Config/CLI | `figment 0.10`, `validator 0.21`, `toml 1`, `clap 4` |
+| Observability | `tracing-opentelemetry 0.34`, `opentelemetry* 0.33`, `metrics-exporter-prometheus 0.18` |
 
 ### Container image (`deploy/Dockerfile`)
 
@@ -162,7 +158,7 @@ compiler that builds against them:
 
 | Stage | Base | Does |
 |---|---|---|
-| 1 `chef` | `lukemathwalker/cargo-chef:latest-rust-1.90` | installs `nasm`, copies `rust-toolchain.toml`, installs the pinned toolchain |
+| 1 `chef` | `lukemathwalker/cargo-chef:latest-rust-1.100` | installs `nasm`, copies `rust-toolchain.toml`, installs the pinned toolchain |
 | 2 `planner` | `chef` | `cargo chef prepare` → `recipe.json` |
 | 2a `cacher` | `chef` | `cargo chef cook --release` (deps only; cached while the recipe is stable) |
 | 3 `builder` | `cacher` | `cargo build --release --bin falcon` |
@@ -193,7 +189,7 @@ Runtime stage contract: `WORKDIR /app`, `USER 65532:65532` (distroless
 nonroot), `EXPOSE 3000`, `ENTRYPOINT ["/usr/local/bin/falcon"]`,
 `CMD ["serve"]`, `ENV FALCON_CONFIG=/etc/falcon/config.toml`. The `cc`
 distroless variant is required for the `libgcc` and `libstdc++` that `ort`,
-ONNX Runtime itself, and `chrono` need (Dockerfile stage-4 comment).
+ONNX Runtime itself, and the C++ in the dependency tree need (Dockerfile stage-4 comment).
 Database migrations are embedded in the binary at compile time
 (`sqlx::migrate!`, `falcon-db/src/pool.rs:53-54`) — the image copies no
 migration files — and models are vendored under `/app/models` when CI
@@ -224,9 +220,10 @@ provider loads at runtime; `LD_LIBRARY_PATH` points at the same directory so
 those sibling provider libraries resolve by bare name.
 
 The version is **pinned and checksum-verified** in the fetch stage, and the
-pin is not a preference: `ort 2.0.0-rc.10` declares `ORT_API_VERSION = 22`
-and panics outright on an older ONNX Runtime minor. Bump `ONNXRUNTIME_VERSION`
-only together with the `ort` dependency, and re-verify both digests.
+pin is not a preference: the workspace builds `ort` with its `api-22`
+feature, so it requires `ORT_API_VERSION = 22` and refuses an older ONNX
+Runtime minor. Bump `ONNXRUNTIME_VERSION` only together with that feature,
+and re-verify both digests.
 
 **Running outside the image** (bare metal, or any base that is not one of
 these) means providing the runtime yourself: install onnxruntime 1.22.x and

@@ -1,10 +1,10 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-use chrono::{TimeZone as _, Utc};
 use falcon_core::RtspTransport;
 use falcon_stream::DeviceInformation;
 use falcon_stream::VideoCodec;
 use falcon_stream::{OnvifObservation, ParameterSetsLocation, StreamObservation};
+use jiff::Timestamp;
 use url::Url;
 
 use super::report::{
@@ -56,7 +56,7 @@ fn complete_report() -> CameraReport {
         &OnvifOutcome::Probed(Box::new(onvif_observation())),
         true,
         "0.1.0",
-        Utc.with_ymd_and_hms(2026, 8, 14, 12, 0, 0).unwrap(),
+        "2026-08-14T12:00:00Z".parse::<Timestamp>().unwrap(),
     )
 }
 
@@ -67,7 +67,7 @@ fn incomplete_report() -> CameraReport {
         &OnvifOutcome::Unreachable,
         true,
         "0.1.0",
-        Utc.with_ymd_and_hms(2026, 8, 14, 12, 0, 0).unwrap(),
+        "2026-08-14T12:00:00Z".parse::<Timestamp>().unwrap(),
     )
 }
 
@@ -150,7 +150,7 @@ fn no_redact_keeps_the_host_for_local_diagnostics() {
         &OnvifOutcome::Probed(Box::new(onvif_observation())),
         false,
         "0.1.0",
-        Utc::now(),
+        Timestamp::now(),
     );
     assert_eq!(
         report.onvif.device_service.as_deref(),
@@ -280,7 +280,7 @@ fn skipping_onvif_is_flagged_distinctly() {
         &OnvifOutcome::Skipped,
         true,
         "0.1.0",
-        Utc::now(),
+        Timestamp::now(),
     );
     assert!(
         report
@@ -301,7 +301,7 @@ fn long_gop_and_unknown_interval_degrade_with_warnings() {
         &OnvifOutcome::Probed(Box::new(onvif_observation())),
         true,
         "0.1.0",
-        Utc::now(),
+        Timestamp::now(),
     );
     assert!(
         report
@@ -320,7 +320,7 @@ fn long_gop_and_unknown_interval_degrade_with_warnings() {
         &OnvifOutcome::Probed(Box::new(onvif_observation())),
         true,
         "0.1.0",
-        Utc::now(),
+        Timestamp::now(),
     );
     assert!(
         report
@@ -341,7 +341,7 @@ fn high10_profile_warns_about_cpu_only_decode() {
         &OnvifOutcome::Probed(Box::new(onvif_observation())),
         true,
         "0.1.0",
-        Utc::now(),
+        Timestamp::now(),
     );
     assert!(
         report
@@ -364,7 +364,7 @@ fn zero_keyframes_is_a_failed_probe() {
         &OnvifOutcome::Probed(Box::new(onvif_observation())),
         true,
         "0.1.0",
-        Utc::now(),
+        Timestamp::now(),
     );
     assert_eq!(report.result.status, "failed");
 }

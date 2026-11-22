@@ -1,7 +1,6 @@
 //! GraphQL schema: Query / Mutation / Subscription roots.
 
 use async_graphql::{Context, FieldResult, ID, Object, Schema, SchemaBuilder, Subscription};
-use chrono::{DateTime, SecondsFormat, Utc};
 use falcon_core::{
     CameraId, CameraState, EventId, EventPayload, FaceEnrollmentId, FaceIdentityId, RecordingId,
     ZoneConfig,
@@ -12,6 +11,7 @@ use falcon_db::{
     FaceIdentity as DbFaceIdentity, Segment as DbSegment, SegmentWindow,
 };
 use futures::Stream;
+use jiff::{SignedDuration, Timestamp};
 use tokio_stream::StreamExt as _;
 use tracing::{info, instrument};
 
@@ -24,8 +24,8 @@ use crate::error::{ApiError, bad_request, graphql_db_error, not_found};
 use crate::ptz::PtzCommandError;
 use crate::routes::ClientIp;
 use crate::scalars::{
-    IntoId, parse_camera_id, parse_event_id, parse_face_enrollment_id, parse_face_identity_id,
-    parse_recording_id,
+    DateTime, IntoId, parse_camera_id, parse_event_id, parse_face_enrollment_id,
+    parse_face_identity_id, parse_recording_id,
 };
 use crate::types::{
     AddCameraInput, AudioEventOut, AudioFilterInput, AuditEntry, Camera, CameraStateChange,
@@ -74,8 +74,8 @@ const GAP_TOLERANCE_SECONDS: f64 = 1.0;
 
 /// Signed seconds from `a` to `b`, at millisecond resolution.
 #[allow(clippy::cast_precision_loss)]
-fn seconds_between(a: DateTime<Utc>, b: DateTime<Utc>) -> f64 {
-    (b - a).num_milliseconds() as f64 / 1000.0
+fn seconds_between(a: Timestamp, b: Timestamp) -> f64 {
+    b.duration_since(a).as_millis() as f64 / 1000.0
 }
 
 /// Wall-clock end of a segment: `started_at + duration_seconds`.
@@ -85,15 +85,15 @@ fn seconds_between(a: DateTime<Utc>, b: DateTime<Utc>) -> f64 {
 /// overflow the date range) clamps to the segment's start with a warning
 /// instead of panicking (panic=abort would take the whole process down for
 /// one bad row).
-fn segment_end(seg: &DbSegment) -> DateTime<Utc> {
+fn segment_end(seg: &DbSegment) -> Timestamp {
     // Durations are small non-negative floats; millisecond rounding matches
     // the gap tolerance's resolution. `as` saturates (NaN → 0), so `millis`
     // is always a well-defined i64.
     #[allow(clippy::cast_possible_truncation)]
     let millis = (seg.duration_seconds * 1000.0).round() as i64;
-    chrono::Duration::try_milliseconds(millis)
-        .and_then(|d| seg.started_at.checked_add_signed(d))
-        .unwrap_or_else(|| {
+    seg.started_at
+        .checked_add(SignedDuration::from_millis(millis))
+        .unwrap_or_else(|_| {
             tracing::warn!(
                 segment_id = %seg.id,
                 duration_seconds = seg.duration_seconds,
@@ -112,13 +112,13 @@ fn segment_end(seg: &DbSegment) -> DateTime<Utc> {
 /// about the window and yields no gaps.
 fn compute_gaps(
     rows: &[DbSegment],
-    from: DateTime<Utc>,
-    to: DateTime<Utc>,
+    from: Timestamp,
+    to: Timestamp,
     offset: u32,
 ) -> Vec<PlaybackGap> {
-    let gap = |from: DateTime<Utc>, to: DateTime<Utc>| PlaybackGap {
-        from,
-        to,
+    let gap = |from: Timestamp, to: Timestamp| PlaybackGap {
+        from: from.into(),
+        to: to.into(),
         duration_seconds: seconds_between(from, to),
     };
     let mut gaps = Vec::new();
@@ -441,8 +441,8 @@ impl Query {
         let db_filter = DbDetectionFilter {
             camera_id,
             label: f.label,
-            since: f.since,
-            until: f.until,
+            since: f.since.map(Timestamp::from),
+            until: f.until.map(Timestamp::from),
             only_unacknowledged: f.only_unacknowledged.unwrap_or(false),
         };
         let rows = gctx
@@ -474,8 +474,8 @@ impl Query {
         let db_filter = DbAudioFilter {
             camera_id,
             label: f.label,
-            since: f.since,
-            until: f.until,
+            since: f.since.map(Timestamp::from),
+            until: f.until.map(Timestamp::from),
             only_unacknowledged: f.only_unacknowledged.unwrap_or(false),
         };
         let rows = gctx
@@ -609,11 +609,12 @@ impl Query {
         &self,
         ctx: &Context<'a>,
         camera_id: ID,
-        from: DateTime<Utc>,
-        to: DateTime<Utc>,
+        from: DateTime,
+        to: DateTime,
         limit: Option<u32>,
         offset: Option<u32>,
     ) -> FieldResult<PlaybackTimeline> {
+        let (from, to) = (Timestamp::from(from), Timestamp::from(to));
         require_user(ctx)?;
         let gctx = ctx.data_unchecked::<GraphQLContext>();
         let cid = parse_camera_id(&camera_id)?;
@@ -664,8 +665,8 @@ impl Query {
             segments.sort_by_key(|s| s.sequence);
             recordings.push(PlaybackRecording {
                 recording_id: rid.into_id(),
-                started_at: rec.started_at,
-                ended_at: rec.ended_at,
+                started_at: rec.started_at.into(),
+                ended_at: rec.ended_at.map(DateTime::from),
                 status: rec.status.into(),
                 segments,
             });
@@ -676,16 +677,13 @@ impl Query {
         // grammar are owned by stream/hls.md. `Z`-suffixed RFC 3339 keeps the
         // URL free of `+`, which query decoding would eat as a space.
         let origin = gctx.public_origin.as_str().trim_end_matches('/');
-        let vod_playlist_url = format!(
-            "{origin}/streams/{cid}/vod.m3u8?start={}&end={}",
-            from.to_rfc3339_opts(SecondsFormat::Millis, true),
-            to.to_rfc3339_opts(SecondsFormat::Millis, true),
-        );
+        let vod_playlist_url =
+            format!("{origin}/streams/{cid}/vod.m3u8?start={from:.3}&end={to:.3}");
 
         Ok(PlaybackTimeline {
             camera_id: cid.into_id(),
-            from,
-            to,
+            from: from.into(),
+            to: to.into(),
             recordings,
             gaps,
             segment_count,
@@ -763,7 +761,7 @@ impl Mutation {
         let user = require_user(ctx)?;
         let gctx = ctx.data_unchecked::<GraphQLContext>();
         validate_camera_url(&input.url)?;
-        let now = Utc::now();
+        let now = Timestamp::now();
         let cam = DbCamera {
             id: CameraId::new(),
             name: input.name.clone(),
@@ -827,7 +825,7 @@ impl Mutation {
             validate_camera_url(&url)?;
             cam.url = url;
         }
-        cam.updated_at = Utc::now();
+        cam.updated_at = Timestamp::now();
         gctx.repositories
             .cameras
             .update(&cam)
@@ -883,7 +881,7 @@ impl Mutation {
         require_role(ctx, "admin")?;
         let user = require_user(ctx)?;
         let gctx = ctx.data_unchecked::<GraphQLContext>();
-        let now = Utc::now();
+        let now = Timestamp::now();
         let identity_id = match input.identity_id {
             Some(id) => {
                 let parsed = parse_face_identity_id(&id)?;
@@ -1296,7 +1294,7 @@ impl Mutation {
         let eid = parse_event_id(&event_id)?;
         gctx.repositories
             .detections
-            .acknowledge(eid, Utc::now())
+            .acknowledge(eid, Timestamp::now())
             .await
             .map_err(graphql_db_error)?;
         Ok(true)
@@ -1315,7 +1313,7 @@ impl Mutation {
         let eid = parse_event_id(&event_id)?;
         gctx.repositories
             .audio
-            .acknowledge(eid, Utc::now())
+            .acknowledge(eid, Timestamp::now())
             .await
             .map_err(graphql_db_error)?;
         Ok(true)
@@ -1351,7 +1349,7 @@ async fn record_audit(
         .map(|ip| serde_json::json!({ "client_ip": ip.to_string() }));
     let entry = AuditLogEntry {
         id: EventId::new(),
-        occurred_at: Utc::now(),
+        occurred_at: Timestamp::now(),
         actor: format!("user:{}", user.sub),
         action: action.into(),
         resource: resource.into(),
@@ -1488,7 +1486,7 @@ mod tests {
 
     use super::*;
 
-    fn seg(started_at: DateTime<Utc>, duration_seconds: f64) -> DbSegment {
+    fn seg(started_at: Timestamp, duration_seconds: f64) -> DbSegment {
         DbSegment {
             id: SegmentId::new(),
             recording_id: RecordingId::new(),
@@ -1508,29 +1506,32 @@ mod tests {
     /// the process for one bad row. The end clamps to the segment's start.
     #[test]
     fn segment_end_is_total_over_corrupt_durations() {
-        let start = Utc::now();
+        let start = Timestamp::now();
         for corrupt in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1.0e300] {
             assert_eq!(segment_end(&seg(start, corrupt)), start, "{corrupt}");
         }
         // Sane rows keep the exact arithmetic.
         let end = segment_end(&seg(start, 2.5));
-        assert_eq!(end - start, chrono::Duration::milliseconds(2500));
+        assert_eq!(
+            end.duration_since(start),
+            jiff::SignedDuration::from_millis(2500)
+        );
     }
 
     /// `compute_gaps` stays panic-free (and produces a bounded answer) when
     /// a page contains a corrupt-duration row.
     #[test]
     fn compute_gaps_survives_a_corrupt_row() {
-        let from = Utc::now();
-        let to = from + chrono::Duration::seconds(60);
+        let from = Timestamp::now();
+        let to = from + jiff::SignedDuration::from_secs(60);
         let rows = vec![
             seg(from, f64::INFINITY),
-            seg(from + chrono::Duration::seconds(30), 2.0),
+            seg(from + jiff::SignedDuration::from_secs(30), 2.0),
         ];
         let gaps = compute_gaps(&rows, from, to, 0);
         // Corrupt row clamps to zero duration: one gap to the next segment,
         // one trailing gap to the window end.
         assert_eq!(gaps.len(), 2);
-        assert_eq!(gaps[0].from, from);
+        assert_eq!(gaps[0].from.0, from);
     }
 }

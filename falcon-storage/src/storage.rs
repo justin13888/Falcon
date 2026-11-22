@@ -4,7 +4,7 @@ use std::fmt;
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::error::StorageError;
@@ -94,7 +94,7 @@ impl TryFrom<String> for StorageKey {
 pub struct ObjectMetadata {
     pub key: StorageKey,
     pub size: u64,
-    pub last_modified: Option<DateTime<Utc>>,
+    pub last_modified: Option<Timestamp>,
     pub content_type: Option<String>,
 }
 

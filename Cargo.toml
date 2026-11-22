@@ -15,7 +15,7 @@ resolver = "3"
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.90"
+rust-version = "1.100"
 license = "AGPL-3.0-only"
 repository = "https://github.com/justin13888/Falcon"
 readme = "README.md"
@@ -36,58 +36,60 @@ async-trait = "0.1"
 bytes = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-chrono = { version = "0.4", features = ["serde", "clock"] }
+# Time (adr/0023-chrono-to-jiff.pkl). Only `Timestamp` and `SignedDuration`
+# are used, both in UTC, so no time zone database is compiled in.
+jiff = { version = "1", default-features = false, features = ["std", "serde"] }
 uuid = { version = "1", features = ["v7", "serde"] }
 thiserror = "2"
 eyre = "0.6"
 color-eyre = "0.6"
-parking_lot = "0.12"
+parking_lot = "0.13"
 dashmap = "6"
 arc-swap = "1"
 
 # Logging / observability
 tracing = { version = "0.1", features = ["release_max_level_debug"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
-tracing-opentelemetry = "0.27"
-opentelemetry = "0.26"
-opentelemetry_sdk = { version = "0.26", features = ["rt-tokio"] }
-opentelemetry-otlp = { version = "0.26", features = ["grpc-tonic"] }
+tracing-opentelemetry = "0.34"
+opentelemetry = "0.33"
+opentelemetry_sdk = "0.33"
+opentelemetry-otlp = { version = "0.33", default-features = false, features = ["grpc-tonic", "trace"] }
 metrics = "0.24"
-metrics-exporter-prometheus = "0.16"
+metrics-exporter-prometheus = { version = "0.18", default-features = false }
 # Dev-only: DebuggingRecorder/Snapshotter for asserting metric emission in
 # unit tests (core/observability.md catalog rows are contract).
-metrics-util = "0.19"
+metrics-util = "0.20"
 
 # HTTP / GraphQL / Auth
 axum = { version = "0.8", features = ["tracing", "http2", "macros", "ws"] }
 tower = "0.5"
-tower-http = { version = "0.6", features = ["cors", "timeout", "trace", "compression-gzip", "fs"] }
-async-graphql = { version = "7", features = ["chrono", "uuid", "dataloader"] }
+tower-http = { version = "0.7", features = ["cors", "timeout", "trace", "compression-gzip", "fs"] }
+async-graphql = { version = "7", features = ["uuid", "dataloader"] }
 async-graphql-axum = "7"
-jsonwebtoken = "9"
+jsonwebtoken = { version = "12", features = ["aws_lc_rs"] }
 http = "1"
 # Compile-time embedding of the built web frontend (`falcon-server/ui/dist`,
 # docs/server/ops-ui.md).
 include_dir = "0.7"
 url = { version = "2", features = ["serde"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 # Trusted-proxy allowlist CIDRs (`server.trusted_proxies`, api/http.md).
 ipnet = "2"
 
 # Persistence / storage
-sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite", "uuid", "chrono", "macros", "migrate"] }
-opendal = { version = "0.50", features = ["services-s3", "services-fs", "services-memory"] }
+sqlx = { version = "0.9", features = ["runtime-tokio", "sqlite", "uuid", "macros", "migrate"] }
+opendal = { version = "0.59", features = ["services-s3", "services-fs", "services-memory"] }
 
 # ML / image / video
-ort = { version = "2.0.0-rc.10", default-features = false, features = ["load-dynamic", "ndarray"] }
-ndarray = "0.16"
+ort = { version = "2.0.0-rc.15", default-features = false, features = ["load-dynamic", "ndarray", "api-22"] }
+ndarray = "0.17"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 retina = "0.4"
-h264-reader = "0.7"
+h264-reader = "0.9"
 # In-process H.264 decoder. `source` builds the codec (BSD-2-Clause) from
 # vendored C/asm with nasm + cc — no prebuilt Cisco binary, so Cisco's H.264
 # royalty coverage does not attach (cv/pipeline.md D4).
-openh264 = { version = "0.9.7", default-features = false, features = ["source"] }
+openh264 = { version = "0.9.10", default-features = false, features = ["source"] }
 # Audio decode + resample for sound-event classification (cv/audio.md "PCM
 # extraction"). Both are pure Rust with no C linkage — `unsafe_code =
 # "forbid"` stays intact and no build-system surface is added, so they are
@@ -97,7 +99,7 @@ openh264 = { version = "0.9.7", default-features = false, features = ["source"] 
 # raw access units); rubato does the 16 kHz windowed-sinc resample (nearest-
 # sample decimation aliases the narrowband alarm tones classification needs).
 symphonia = { version = "0.6", default-features = false, features = ["aac", "opt-simd"] }
-rubato = { version = "5.0", default-features = false }
+rubato = { version = "5.1", default-features = false }
 
 # Safe CUDA driver wrapper for the NVDEC startup probe (cv/pipeline.md D8).
 # `dynamic-loading` dlopens libcuda at *runtime* — no link-time CUDA
@@ -113,34 +115,34 @@ cudarc = { version = "0.19", default-features = false, features = ["std", "drive
 # is a hard domain: entities, CDATA, namespaces), sha1 is mandated by the
 # WS-UsernameToken PasswordDigest construction (legacy-interop only, not
 # security-critical hashing), and reqwest is the HTTP client three crates
-# already use (rustls-tls so https device services work; no new TLS stack).
-quick-xml = "0.37"
-sha1 = "0.10"
+# already use (rustls so https device services work; no new TLS stack).
+quick-xml = "0.42"
+sha1 = "0.11"
 
 # Crypto / encoding
-chacha20poly1305 = { version = "0.10", features = ["stream", "alloc"] }
-hkdf = "0.12"
-sha2 = "0.10"
-rand = "0.8"
+chacha20poly1305 = "0.11"
+hkdf = "0.13"
+sha2 = "0.11"
+rand = "0.10"
 zeroize = { version = "1", features = ["derive"] }
-base64 = "0.22"
+base64 = "0.23"
 hex = "0.4"
 # statvfs for the disk-space monitor: safe syscall wrapper (no unsafe glue,
 # `unsafe_code = "forbid"` workspace-wide rules out raw libc).
 rustix = { version = "1", features = ["fs"] }
 
 # MQTT (optional integration surface: Home Assistant / automation)
-rumqttc = "0.24"
+rumqttc = "0.25"
 
 # Config / CLI
 figment = { version = "0.10", features = ["toml", "env"] }
-toml = "0.8"
-validator = { version = "0.18", features = ["derive"] }
+toml = "1"
+validator = { version = "0.21", features = ["derive"] }
 clap = { version = "4", features = ["derive", "env"] }
 
 # Test utilities
-mockall = "0.13"
-criterion = "0.7"
+mockall = "0.15"
+criterion = "0.8"
 proptest = "1"
 tempfile = "3"
 wiremock = "0.6"

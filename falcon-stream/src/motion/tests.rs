@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use bytes::Bytes;
-use chrono::Utc;
 use image::{DynamicImage, GrayImage};
+use jiff::Timestamp;
 
 use super::*;
 use crate::frame::{FrameKind, VideoCodec};
@@ -16,7 +16,7 @@ fn frame(size: usize) -> MediaFrame {
         pts: Duration::ZERO,
         dts: Duration::ZERO,
         is_keyframe: false,
-        received_at: Utc::now(),
+        received_at: Timestamp::now(),
     }
 }
 
@@ -47,7 +47,7 @@ fn keyframe_at(pts_secs: f64) -> MediaFrame {
         pts: Duration::from_secs_f64(pts_secs),
         dts: Duration::from_secs_f64(pts_secs),
         is_keyframe: true,
-        received_at: Utc::now(),
+        received_at: Timestamp::now(),
     }
 }
 

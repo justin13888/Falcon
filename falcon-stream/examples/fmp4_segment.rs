@@ -99,7 +99,7 @@ fn frames(count: u32, keyframe_every: u32) -> Vec<MediaFrame> {
                 pts,
                 dts: pts,
                 is_keyframe: keyframe,
-                received_at: chrono::Utc::now(),
+                received_at: jiff::Timestamp::now(),
             }
         })
         .collect()

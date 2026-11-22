@@ -8,9 +8,9 @@
 //! can enforce anti-fraud rule 1 mechanically: a report with fields the CLI
 //! does not emit fails to parse.
 
-use chrono::{DateTime, SecondsFormat, Utc};
 use falcon_core::RtspTransport;
 use falcon_stream::{OnvifObservation, StreamObservation};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use url::Url;
@@ -189,7 +189,7 @@ pub(crate) fn build_report(
     onvif: &OnvifOutcome,
     redact: bool,
     falcon_version: &str,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> CameraReport {
     let mut warnings: Vec<String> = Vec::new();
 
@@ -284,7 +284,7 @@ pub(crate) fn build_report(
     CameraReport {
         schema: SCHEMA.to_string(),
         falcon_version: falcon_version.to_string(),
-        recorded_at: now.to_rfc3339_opts(SecondsFormat::Secs, true),
+        recorded_at: format!("{now:.0}"),
         device,
         stream: StreamBlock {
             codec: stream.codec.as_str().to_string(),
