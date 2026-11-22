@@ -208,12 +208,14 @@ a crash the moment any model is configured.
 
 Both images consequently ship the runtime:
 
-| | Tarball | Installed at | `ORT_DYLIB_PATH` |
+| | Source | Installed at | `ORT_DYLIB_PATH` |
 |---|---|---|---|
-| `falcon:X.Y.Z` | `onnxruntime-linux-x64-<v>.tgz` | `/usr/local/lib/onnxruntime/` | `/usr/local/lib/onnxruntime/libonnxruntime.so` |
-| `falcon:X.Y.Z-cuda` | `onnxruntime-linux-x64-gpu-<v>.tgz` | `/usr/local/lib/onnxruntime/` | same |
+| `falcon:X.Y.Z` | NuGet `Microsoft.ML.OnnxRuntime` `<v>`, `runtimes/linux-x64/native/` (amd64) or `runtimes/linux-arm64/native/` (arm64), chosen by `TARGETARCH` | `/usr/local/lib/onnxruntime/` | `/usr/local/lib/onnxruntime/libonnxruntime.so` |
+| `falcon:X.Y.Z-cuda` | GitHub release `onnxruntime-linux-x64-gpu-<v>.tgz` | `/usr/local/lib/onnxruntime/` | same |
 
-The CUDA image takes the `-gpu` tarball because only it carries
+The CPU image takes the NuGet package because one archive carries the
+native library for both architectures under one checksum; an architecture
+with no entry fails the build. The CUDA image takes the `-gpu` tarball because only it carries
 `libonnxruntime_providers_cuda.so`, which the `cuda` feature's execution
 provider loads at runtime; `LD_LIBRARY_PATH` points at the same directory so
 those sibling provider libraries resolve by bare name.
