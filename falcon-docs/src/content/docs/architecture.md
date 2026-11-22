@@ -66,9 +66,15 @@ Rules:
 
 - **`falcon-core` depends on nothing in the workspace**, and every crate may
   depend on it. It stays free of DB drivers, HTTP and ONNX.
-- **Subsystems talk through ports.** A subsystem that needs another's work
-  depends on a trait, never on that subsystem's crate: `falcon-vision`
-  writes detections, face matches and sound events through
+- **Subsystems talk through ports where the diagram has no edge.** A
+  crate depends only on the crates its edges above allow: `falcon-record`
+  on `falcon-db`, `falcon-ingest`, `falcon-media` and `falcon-storage`;
+  `falcon-vision` on `falcon-ingest` and `falcon-media`; `falcon-live` on
+  `falcon-db`, `falcon-media` and `falcon-storage`; `falcon-api` on
+  `falcon-db`, `falcon-ingest`, `falcon-live`, `falcon-media`,
+  `falcon-storage` and `falcon-vision`. Any other work it needs from a
+  subsystem goes through a trait instead of that subsystem's crate:
+  `falcon-vision` writes detections, face matches and sound events through
   `DetectionSink` and reads enrollments through `FaceGallery`, both in
   `falcon-core`; `falcon-db` implements them on `Repositories`, which the
   composition root hands over. The recorder consults a `MotionGate` and
