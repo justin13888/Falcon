@@ -1,4 +1,4 @@
-# Falcon CI. The `check` and `ui` jobs together are `mise run check`; the
+# Falcon CI. The `check`, `adr` and `ui` jobs together are `mise run check`; the
 # `features` job is `mise run features:check`, which mise defines separately
 # because the powerset is slow. mise.toml is the contract, this file is its
 # CI enactment, and they must not drift. The one gate mise does not define is
@@ -158,6 +158,24 @@ jobs:
           test -s /tmp/ortlib/libonnxruntime.so
           # The sibling providers LD_LIBRARY_PATH exists to resolve.
           test -s /tmp/ortlib/libonnxruntime_providers_shared.so
+
+  # Decision records (adr/): `mise run adr:check` and `mise run adr:test`,
+  # both part of `mise run check`. Only pkl and node are installed: the
+  # cargo tools in mise.toml would be built from source for nothing, and
+  # MISE_TASK_RUN_AUTO_INSTALL=false keeps `mise run` from installing them.
+  adr:
+    runs-on: ubuntu-latest
+    env:
+      MISE_TASK_RUN_AUTO_INSTALL: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+        with:
+          install_args: pkl node
+      - name: adr:check
+        run: mise run adr:check
+      - name: adr:test
+        run: mise run adr:test
 
   # Web frontend (docs/server/ops-ui.md): typecheck, unit tests, and the
   # committed-dist drift guard — the production bundle under
