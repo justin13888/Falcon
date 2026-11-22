@@ -52,14 +52,14 @@ Disposition: **v1** means filed against the `v1` milestone. **future** means fil
 | Re-analyse stored footage with current zones | ZM `zma` | future #83 |
 | LPR, CLIP semantic search, GenAI descriptions | Frigate, Agent DVR | covered future #62, #63, #66 |
 | PTZ tours and auto-tracking | Agent DVR | covered future #61 |
-| Web Push, FCM, vendor relays | Frigate, ZM, Agent DVR | no: public relays (D4) |
-| MJPEG or WebRTC live view | motionEye, home_surveillance, Agent DVR | no: HTTP-only LL-HLS (D15) |
-| MQTT and Home Assistant coupling | Frigate, Agent DVR | no: removed (D3) |
+| Web Push, FCM, vendor relays | Frigate, ZM, Agent DVR | no: public relays ([#42](https://github.com/justin13888/Falcon/issues/42)) |
+| MJPEG or WebRTC live view | motionEye, home_surveillance, Agent DVR | no: HTTP-only LL-HLS ([#39](https://github.com/justin13888/Falcon/issues/39)) |
+| MQTT and Home Assistant coupling | Frigate, Agent DVR | no: removed ([#27](https://github.com/justin13888/Falcon/issues/27)) |
 | Shell or script actions, in-process plugins | Motion, ZM, Agent DVR | no: webhooks only |
 | Re-encoding recordings, burned-in overlays | ZM, motionEye, Agent DVR | no: passthrough only |
 | Closed-set face classifier retrained per enrollment | home_surveillance | no: blocks the pipeline, poorly calibrated |
 | Shipping a camera URL-template database | iSpy `Sources.xml` | no: copyrighted. `camera doctor` (#52) and the tested-cameras page (#56) replace it. |
-| Multi-server over shared MySQL and NFS | ZM | no: per-camera leases on Postgres (D7) |
+| Multi-server over shared MySQL and NFS | ZM | no: per-camera leases on Postgres ([#46](https://github.com/justin13888/Falcon/issues/46)) |
 
 ## Findings by project
 
