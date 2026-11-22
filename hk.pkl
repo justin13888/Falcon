@@ -8,13 +8,22 @@ min_hk_version = "2.13.0"
 default_branch = "master"
 
 // No repository config file exists for either tool, so the style is spelled
-// once here and matches the code already committed: taplo at four-space
-// indents with arrays left as written, biome at two-space indents and 100
-// columns. Assist actions (import sorting) are off, so the push check asks
-// for nothing the commit-time formatter did not already apply.
+// once here, as close to the code already committed as each tool allows:
+// taplo at four-space indents with arrays left as written; biome at
+// two-space indents, 100 columns, and `<script>`/`<style>` bodies indented
+// inside Svelte files, as every committed component has them. The committed
+// web code was not formatted by Biome, so a few files still change on first
+// touch, by line wrapping only. Assist actions (import sorting) are off, so
+// the push check asks for nothing the commit-time formatter did not apply.
 local taploStyle =
   List("-o", "indent_string=    ", "-o", "column_width=120", "-o", "array_auto_collapse=false")
-local biomeStyle = List("--indent-style=space", "--indent-width=2", "--line-width=100")
+local biomeStyle =
+  List(
+    "--indent-style=space",
+    "--indent-width=2",
+    "--line-width=100",
+    "--html-formatter-indent-script-and-style=true",
+  )
 local biomeChecks = List("--assist-enabled=false", "--no-errors-on-unmatched")
 
 // The web frontend and the docs site: the only JavaScript-family trees.
