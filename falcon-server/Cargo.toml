@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+publish.workspace = true
 # The ops UI's npm tree lives inside this crate's directory (its built
 # output is embedded by include_dir!, docs/server/ops-ui.md), and cargo
 # fingerprints a package by walking it. Without this, `npm ci` deleting and

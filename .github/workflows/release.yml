@@ -1,9 +1,21 @@
-# Falcon releases. Triggered by a `v*` tag; publishes the two container
-# image variants and a GitHub release. Owned by
-# docs/operations/deployment.md.
+# Falcon releases (adr/0027-release-model.pkl). A `vX.Y.Z` tag publishes:
+#
+#   - the CPU image for linux/amd64 and linux/arm64 as one multi-arch tag,
+#     plus the amd64-only `-cuda` image, on GHCR;
+#   - static musl `falcon` binaries for x86_64 and aarch64;
+#   - the Helm chart as an OCI artefact on GHCR, once deploy/helm/falcon exists;
+#   - the docs site to a per-minor Cloudflare Pages alias, once falcon-docs/
+#     is a site and the Cloudflare secrets exist;
+#   - the GitHub Release, with git-cliff notes, the binaries and SHA256SUMS.
+#
+# The tag comes from merging the release PR (release-plz.yml). It arrives
+# as a tag push when release-plz pushed it with RELEASE_PLZ_TOKEN, and as a
+# workflow_dispatch from release-plz.yml when it pushed it with
+# GITHUB_TOKEN, whose pushes start no workflow. A dispatch by hand rebuilds
+# an existing tag; every publish step is idempotent.
 #
 # Deliberately NOT triggered by a push to master: a release is a human
-# decision, and the tag is how that decision is expressed.
+# decision, and merging the release PR is how that decision is expressed.
 name: release
 
 on:
@@ -15,12 +27,269 @@ on:
         description: "Existing tag to (re)build, e.g. v0.1.0"
         required: true
 
+permissions: {}
+
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
 env:
   CARGO_TERM_COLOR: always
   REGISTRY: ghcr.io
+  # Every job checks out the tag itself, never the default branch: a
+  # dispatch runs from whatever ref it was started on.
+  RELEASE_REF: refs/tags/${{ github.event.inputs.tag || github.ref_name }}
 
 jobs:
-  images:
+  # Everything below trusts these outputs, so the tag is validated once,
+  # here, as data. A tag name is attacker-chosen text: every `run:` takes it
+  # through `env:` rather than `${{ }}` interpolation, so it is a value the
+  # shell quotes and never code spliced into a script holding write tokens.
+  meta:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      revision: ${{ steps.meta.outputs.revision }}
+      repo: ${{ steps.meta.outputs.repo }}
+      owner: ${{ steps.meta.outputs.owner }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      docs_alias: ${{ steps.meta.outputs.docs_alias }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_REF }}
+      # The version in the tag and the version in the manifest must agree.
+      # A release whose image reports a different version than its tag is
+      # worse than no release: `GET /version` is an AGPL section 13 source
+      # offer, and it has to name the source it was actually built from.
+      - id: meta
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+          REPOSITORY: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          if ! printf '%s' "$TAG" | grep -Eqx 'v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?'; then
+            echo "tag $TAG is not vX.Y.Z or vX.Y.Z-PRERELEASE"; exit 1
+          fi
+          version="${TAG#v}"
+          manifest="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          if [ "$version" != "$manifest" ]; then
+            echo "tag $TAG does not match workspace version $manifest"; exit 1
+          fi
+          # The checked-out commit, which is what every artefact is built
+          # from; for an annotated tag this is the commit, not the tag object.
+          revision="$(git rev-parse HEAD)"
+          # A prerelease (v0.2.0-rc.1) never moves `latest` and is published
+          # as a prerelease: moving `latest` onto an RC silently upgrades
+          # every deployment that tracks it.
+          prerelease=false
+          case "$version" in *-*) prerelease=true ;; esac
+          major="${version%%.*}"
+          rest="${version#*.}"
+          minor="${rest%%.*}"
+          {
+            echo "tag=$TAG"
+            echo "version=$version"
+            echo "revision=$revision"
+            echo "repo=$(printf '%s' "$REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+            echo "owner=$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')"
+            echo "prerelease=$prerelease"
+            echo "docs_alias=v$major-$minor"
+          } >> "$GITHUB_OUTPUT"
+
+  # One native runner per architecture: compiling the workspace under QEMU
+  # emulation takes hours. Each leg pushes its image by digest only; the
+  # `manifest` job joins the digests under the release tags, so no tag ever
+  # points at a half-built multi-arch image.
+  image:
+    needs: meta
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_REF }}
+      - name: Free runner disk space
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # Built and loaded first so the smoke test below runs the exact image
+      # the push step then publishes from the same cache.
+      - name: Build the CPU image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/Dockerfile
+          target: runtime
+          platforms: linux/${{ matrix.arch }}
+          build-args: FALCON_GIT_SHA=${{ needs.meta.outputs.revision }}
+          load: true
+          tags: falcon:release
+          cache-from: type=gha,scope=release-${{ matrix.arch }}
+          cache-to: type=gha,scope=release-${{ matrix.arch }},mode=max
+      # The smoke test loads a real ORT session, so it needs an ONNX model;
+      # `onnx` only writes one, and the image's own runtime then loads it.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Write a one-node ONNX model
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet onnx==1.18.0
+          mkdir -p "$RUNNER_TEMP/models"
+          python -I - "$RUNNER_TEMP/models/smoke.onnx" <<'PY'
+          import sys
+          from onnx import TensorProto, checker, helper, save
+          x = helper.make_tensor_value_info("images", TensorProto.FLOAT, [1, 3, 640, 640])
+          y = helper.make_tensor_value_info("output0", TensorProto.FLOAT, [1, 3, 640, 640])
+          g = helper.make_graph([helper.make_node("Identity", ["images"], ["output0"])], "smoke", [x], [y])
+          m = helper.make_model(g, opset_imports=[helper.make_opsetid("", 13)], ir_version=8)
+          checker.check_model(m)
+          save(m, sys.argv[1])
+          PY
+          chmod 0644 "$RUNNER_TEMP/models/smoke.onnx"
+      # `GET /version` must name the commit this image was built from, and
+      # the image's ONNX Runtime (NuGet-sourced, per architecture) must load.
+      # The server runs on the host network with no cameras and throwaway
+      # state on a tmpfs. Object detection is on with the one-node model, so
+      # startup dlopens libonnxruntime, checks its API version and commits a
+      # session; a runtime that is missing, for the wrong architecture, or
+      # of the wrong minor aborts the process before it serves, and the
+      # `/version` request fails. The log line proves the session was built
+      # by ORT rather than skipped to the inert stub. Startup fetches OIDC
+      # discovery, so a static discovery document is served from the
+      # runner; no request below carries a token, so the empty key set is
+      # never consulted.
+      - name: The image reports its version and revision and loads ONNX Runtime
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+          REVISION: ${{ needs.meta.outputs.revision }}
+        run: |
+          set -euo pipefail
+          oidc="$RUNNER_TEMP/oidc"
+          mkdir -p "$oidc/.well-known"
+          printf '%s' '{"issuer":"http://127.0.0.1:38124","jwks_uri":"http://127.0.0.1:38124/jwks.json"}' \
+            > "$oidc/.well-known/openid-configuration"
+          printf '%s' '{"keys":[]}' > "$oidc/jwks.json"
+          python3 -m http.server 38124 --bind 127.0.0.1 --directory "$oidc" &
+          oidc_pid=$!
+          curl -fsS --retry 10 --retry-connrefused --retry-delay 1 \
+            http://127.0.0.1:38124/.well-known/openid-configuration > /dev/null
+          cat > "$RUNNER_TEMP/smoke.toml" <<'TOML'
+          [server]
+          bind = "127.0.0.1:38123"
+          [decode]
+          backend = "cpu"
+          [database]
+          url = "sqlite:///tmp/falcon.sqlite?mode=rwc"
+          [storage.primary]
+          kind = "filesystem"
+          root = "/tmp/segments"
+          [storage]
+          disk_min_free_bytes = 0
+          [detection]
+          enabled = true
+          model_path = "/models/smoke.onnx"
+          [face]
+          enabled = false
+          [auth]
+          issuer = "http://127.0.0.1:38124"
+          audience = "falcon"
+          TOML
+          docker run -d --name falcon-smoke --network host --tmpfs /tmp \
+            -v "$RUNNER_TEMP/smoke.toml:/etc/falcon/config.toml:ro" \
+            -v "$RUNNER_TEMP/models:/models:ro" falcon:release
+          trap 'docker logs falcon-smoke; docker rm -f falcon-smoke >/dev/null; kill "$oidc_pid"' EXIT
+          body="$(curl -fsS --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:38123/version)"
+          echo "GET /version: $body"
+          jq -e --arg v "$VERSION" --arg r "$REVISION" \
+            '.version == $v and .revision == $r' <<<"$body"
+          docker logs falcon-smoke 2>&1 | grep -F "OrtYoloDetector loaded"
+      - id: push
+        name: Push the CPU image by digest
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/Dockerfile
+          target: runtime
+          platforms: linux/${{ matrix.arch }}
+          build-args: FALCON_GIT_SHA=${{ needs.meta.outputs.revision }}
+          outputs: type=image,name=${{ env.REGISTRY }}/${{ needs.meta.outputs.repo }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=release-${{ matrix.arch }}
+      - name: Record the digest
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/digests"
+          touch "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: digest-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  manifest:
+    needs: [meta, image]
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: digest-*
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Tag the multi-arch image
+        env:
+          REPO: ${{ needs.meta.outputs.repo }}
+          VERSION: ${{ needs.meta.outputs.version }}
+          PRERELEASE: ${{ needs.meta.outputs.prerelease }}
+        working-directory: ${{ runner.temp }}/digests
+        run: |
+          set -euo pipefail
+          tags=(-t "$REGISTRY/$REPO:$VERSION")
+          if [ "$PRERELEASE" = "false" ]; then
+            tags+=(-t "$REGISTRY/$REPO:latest")
+          else
+            echo "prerelease $VERSION: not moving :latest"
+          fi
+          refs=()
+          for digest in *; do refs+=("$REGISTRY/$REPO@sha256:$digest"); done
+          if [ "${#refs[@]}" -ne 2 ]; then
+            echo "expected 2 platform digests, found ${#refs[@]}"; exit 1
+          fi
+          docker buildx imagetools create "${tags[@]}" "${refs[@]}"
+          docker buildx imagetools inspect "$REGISTRY/$REPO:$VERSION"
+
+  # amd64 only: its ONNX Runtime and CUDA base exist only for x86_64.
+  image-cuda:
+    needs: meta
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -28,133 +297,230 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.inputs.tag || github.ref }}
+          ref: ${{ env.RELEASE_REF }}
       - name: Free runner disk space
         run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
-      # The version in the tag and the version in the manifest must agree.
-      # A release whose image reports a different version than its tag is
-      # worse than no release: `GET /version` is an AGPL section 13 source
-      # offer, and it has to name the source it was actually built from.
-      # Every `run:` below takes the tag through `env:` rather than `${{ }}`
-      # interpolation. A tag name is attacker-chosen text, and expanding it
-      # into a shell body splices it into a script that holds
-      # `packages: write` -- the standard Actions injection shape. As an
-      # environment variable it is data the shell quotes, never code.
-      - name: Tag matches the manifest version
-        env:
-          TAG: ${{ github.event.inputs.tag || github.ref_name }}
-        run: |
-          set -euo pipefail
-          case "$TAG" in
-            v*) ;;
-            *) echo "tag $TAG does not start with v"; exit 1 ;;
-          esac
-          manifest="v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
-          if [ "$TAG" != "$manifest" ]; then
-            echo "tag $TAG does not match workspace version $manifest"; exit 1
-          fi
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      # `latest` is gated on the tag being a plain vX.Y.Z. A prerelease --
-      # v0.2.0-rc1, v1.0.0-beta.2 -- must never become what `docker pull
-      # falcon` resolves to; moving `latest` onto an RC silently upgrades
-      # every deployment that tracks it.
-      - id: meta
-        env:
-          TAG: ${{ github.event.inputs.tag || github.ref_name }}
-          REPOSITORY: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          version="${TAG#v}"
-          repo="$(printf '%s' "$REPOSITORY" | tr '[:upper:]' '[:lower:]')"
-          {
-            echo "version=$version"
-            echo "repo=$repo"
-          } >> "$GITHUB_OUTPUT"
-          tags="$REGISTRY/$repo:$version"
-          if printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
-            tags="$tags"$'\n'"$REGISTRY/$repo:latest"
-          else
-            echo "prerelease $version: not moving :latest"
-          fi
-          {
-            echo "tags<<EOF"
-            echo "$tags"
-            echo "EOF"
-          } >> "$GITHUB_OUTPUT"
-      # NOTE: the binary's `GET /version` reports a null revision until the
-      # Dockerfile accepts a FALCON_GIT_SHA build-arg and passes it through
-      # as an env var to the build stage. That is a one-line change in
-      # deploy/Dockerfile, which a different PR owns; wiring it from here
-      # first would pass a build-arg nothing consumes and quietly claim a
-      # revision that never reaches the binary. The UI and `/version`
-      # already render an absent revision honestly, so a release is correct
-      # meanwhile -- just less specific than it should be.
-      - name: CPU image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: deploy/Dockerfile
-          target: runtime
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
       - name: CUDA image
         uses: docker/build-push-action@v6
         with:
           context: .
           file: deploy/Dockerfile
           target: runtime-cuda
+          platforms: linux/amd64
+          build-args: FALCON_GIT_SHA=${{ needs.meta.outputs.revision }}
           push: true
-          tags: ${{ env.REGISTRY }}/${{ steps.meta.outputs.repo }}:${{ steps.meta.outputs.version }}-cuda
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          tags: ${{ env.REGISTRY }}/${{ needs.meta.outputs.repo }}:${{ needs.meta.outputs.version }}-cuda
+          cache-from: type=gha,scope=release-cuda
+          cache-to: type=gha,scope=release-cuda,mode=max
+
+  # Static musl binaries of `falcon`, for its command-line uses (camera
+  # testing, discovery, key generation, config validation, healthcheck).
+  # Built natively per architecture with zig as the C/C++ toolchain, because
+  # openh264 is C++ and musl-gcc has no C++ standard library. A static musl
+  # binary cannot dlopen the glibc ONNX Runtime, so ORT-backed analysis is
+  # unavailable in it; running the server with analysis is the image's job.
+  binaries:
+    needs: meta
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            runner: ubuntu-24.04
+          - target: aarch64-unknown-linux-musl
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_REF }}
+      - name: Install toolchain and target
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add "$TARGET"
+      - name: Install nasm (openh264 x86 SIMD kernels)
+        run: sudo apt-get update && sudo apt-get install -y nasm file
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild
+      - name: Build
+        env:
+          TARGET: ${{ matrix.target }}
+          FALCON_GIT_SHA: ${{ needs.meta.outputs.revision }}
+        run: cargo zigbuild --release --locked --bin falcon --target "$TARGET"
+      - name: Verify and package
+        env:
+          TARGET: ${{ matrix.target }}
+          TAG: ${{ needs.meta.outputs.tag }}
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          bin="target/$TARGET/release/falcon"
+          # A dynamically linked binary is not the artefact this job promises.
+          file "$bin" | tee /dev/stderr | grep -Eq 'statically linked|static-pie linked'
+          "$bin" --version | grep -Fx "falcon $VERSION"
+          name="falcon-$TAG-$TARGET"
+          mkdir -p "dist/$name"
+          cp "$bin" LICENSE README.md CHANGELOG.md "dist/$name/"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binary-${{ matrix.target }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  # Absent until the chart lands; the release still publishes everything else.
+  helm:
+    needs: meta
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      CHART_DIR: deploy/helm/falcon
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_REF }}
+      - id: present
+        run: |
+          if [ -f "$CHART_DIR/Chart.yaml" ]; then
+            echo "chart=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::$CHART_DIR/Chart.yaml is absent; no chart is published for this release"
+            echo "chart=false" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.present.outputs.chart == 'true'
+        uses: azure/setup-helm@v4
+      # The chart's version and appVersion are the release version, so the
+      # chart a release publishes always deploys that release's image.
+      - if: steps.present.outputs.chart == 'true'
+        name: Package and push the chart
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+          OWNER: ${{ needs.meta.outputs.owner }}
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          helm lint "$CHART_DIR"
+          helm package "$CHART_DIR" --version "$VERSION" --app-version "$VERSION" --destination "$RUNNER_TEMP/chart"
+          printf '%s' "$REGISTRY_PASSWORD" | helm registry login "$REGISTRY" -u "$REGISTRY_USER" --password-stdin
+          helm push "$RUNNER_TEMP"/chart/*.tgz "oci://$REGISTRY/$OWNER/charts"
+
+  # A per-minor Pages alias (v0-2.<project>.pages.dev) keeps each release
+  # line's docs reachable after master moves on; the production docs follow
+  # master through the Cloudflare Pages Git integration, not this job.
+  # Absent until falcon-docs/ is a site and the Cloudflare secrets exist.
+  docs:
+    needs: meta
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      PAGES_PROJECT: ${{ vars.CLOUDFLARE_PAGES_PROJECT || 'falcon-docs' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_REF }}
+      - id: present
+        env:
+          HAS_CLOUDFLARE: ${{ secrets.CLOUDFLARE_API_TOKEN != '' && secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
+        run: |
+          if [ ! -f falcon-docs/package.json ]; then
+            echo "::notice::falcon-docs/package.json is absent; no docs are deployed for this release"
+            echo "docs=false" >> "$GITHUB_OUTPUT"
+          elif [ "$HAS_CLOUDFLARE" != "true" ]; then
+            echo "::notice::CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID is unset; no docs are deployed for this release"
+            echo "docs=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "docs=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.present.outputs.docs == 'true'
+        uses: oven-sh/setup-bun@v2
+      - if: steps.present.outputs.docs == 'true'
+        name: Build and deploy the versioned docs
+        working-directory: falcon-docs
+        env:
+          ALIAS: ${{ needs.meta.outputs.docs_alias }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          bun install --frozen-lockfile
+          bun run build
+          bunx wrangler pages deploy dist --project-name "$PAGES_PROJECT" --branch "$ALIAS"
 
   release:
-    needs: images
+    needs: [meta, manifest, image-cuda, binaries, helm, docs]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.inputs.tag || github.ref }}
-      # Tag and repository arrive through `env:` for the same reason as in
-      # the `images` job: this step holds `contents: write`.
+          ref: ${{ env.RELEASE_REF }}
+          # git-cliff needs the history back to the previous release tag.
+          fetch-depth: 0
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: git-cliff
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: binary-*
+          merge-multiple: true
       - name: Publish the GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.event.inputs.tag || github.ref_name }}
-          REPOSITORY: ${{ github.repository }}
-          SERVER_URL: ${{ github.server_url }}
+          TAG: ${{ needs.meta.outputs.tag }}
+          VERSION: ${{ needs.meta.outputs.version }}
+          REPO: ${{ needs.meta.outputs.repo }}
+          OWNER: ${{ needs.meta.outputs.owner }}
+          PRERELEASE: ${{ needs.meta.outputs.prerelease }}
         run: |
           set -euo pipefail
-          version="${TAG#v}"
-          repo="$(printf '%s' "$REPOSITORY" | tr '[:upper:]' '[:lower:]')"
-          # Absolute: release notes render at /releases/tag/<tag>, where a
-          # relative path resolves against that directory and 404s.
-          changelog="$SERVER_URL/$REPOSITORY/blob/$TAG/CHANGELOG.md"
+          (cd dist && sha256sum -- *.tar.gz > SHA256SUMS)
+          # This release's entry alone: HEAD is the tag, and cliff.toml
+          # bounds a release by the previous `vX.Y.Z` tag.
+          git-cliff --config cliff.toml --current --strip header > notes.md
           {
-            echo "See [CHANGELOG.md]($changelog) for this release's entry."
             echo
-            echo "Images:"
-            echo "- \`ghcr.io/$repo:$version\` — CPU, distroless"
-            echo "- \`ghcr.io/$repo:$version-cuda\` — CUDA runtime; hardware decode is not"
-            echo "  functional yet (docs/cv/pipeline.md V4), so prefer the CPU image unless"
-            echo "  you specifically want the CUDA ONNX Runtime execution provider."
-          } > notes.md
-          # A prerelease tag is published as one, so it is not what the
-          # repository offers as the current release.
-          prerelease=""
-          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
-            prerelease="--prerelease"
+            echo "### Artefacts"
+            echo
+            echo "- \`ghcr.io/$REPO:$VERSION\`: CPU image, distroless, linux/amd64 and linux/arm64"
+            echo "- \`ghcr.io/$REPO:$VERSION-cuda\`: CUDA runtime image, linux/amd64; hardware"
+            echo "  decode is not functional yet (docs/cv/pipeline.md V4), so prefer the CPU image"
+            echo "  unless you specifically want the CUDA ONNX Runtime execution provider"
+            echo "- \`falcon-$TAG-<target>.tar.gz\`: static musl \`falcon\` binaries for its"
+            echo "  command-line uses; ONNX Runtime analysis needs the image"
+            if [ -f deploy/helm/falcon/Chart.yaml ]; then
+              echo "- \`oci://ghcr.io/$OWNER/charts/falcon\` version \`$VERSION\`: Helm chart"
+            fi
+          } >> notes.md
+          flags=()
+          if [ "$PRERELEASE" = "true" ]; then flags+=(--prerelease); fi
+          # Idempotent: a re-run over an existing tag updates the release
+          # and replaces its assets instead of failing.
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "$TAG" --notes-file notes.md "${flags[@]}"
+            gh release upload "$TAG" dist/*.tar.gz dist/SHA256SUMS --clobber
+          else
+            gh release create "$TAG" --verify-tag --title "$TAG" --notes-file notes.md "${flags[@]}" \
+              dist/*.tar.gz dist/SHA256SUMS
           fi
-          # Idempotent: a re-run of workflow_dispatch over an existing tag
-          # updates the release instead of failing.
-          gh release create "$TAG" --title "$TAG" --notes-file notes.md $prerelease \
-            || gh release edit "$TAG" --notes-file notes.md $prerelease

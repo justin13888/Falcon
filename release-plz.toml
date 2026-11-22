@@ -1,0 +1,89 @@
+# release-plz: release PRs and the release tag (adr/0027-release-model.pkl).
+#
+# On every push to master, .github/workflows/release-plz.yml runs
+# `release-plz release-pr`, which keeps one open PR that bumps the shared
+# workspace version and prepends the next entry to CHANGELOG.md (rendered
+# from cliff.toml). Merging that PR makes `release-plz release` push the
+# `vX.Y.Z` tag, and the tag drives .github/workflows/release.yml, which
+# publishes every artefact and the GitHub Release.
+
+[workspace]
+changelog_config = "cliff.toml"
+# Nothing goes to crates.io (the crates also say `publish = false`).
+# Without a registry, the latest release is the newest `vX.Y.Z` tag.
+publish = false
+git_only = true
+# release.yml creates the GitHub Release once its artefacts exist, so
+# release-plz only tags.
+git_release_enable = false
+git_tag_enable = false
+# Only the merge of a release PR releases; any other push just refreshes
+# the release PR.
+release_always = false
+# The workspace has no library consumers outside itself, so semver checks
+# against a previous release guard nothing.
+semver_check = false
+# Lockfile refreshes are dependency work with its own review, never a side
+# effect of cutting a release.
+dependencies_update = false
+pr_name = "chore(release): v{{ version }}"
+pr_labels = ["release"]
+# No per-crate changelogs: falcon-server writes the one root CHANGELOG.md.
+changelog_update = false
+
+# Every crate inherits `[workspace.package] version`, so they move as one;
+# the shared `version_group` makes release-plz agree rather than bump
+# crates separately.
+#
+# falcon-server ships the `falcon` binary and carries the one tag and the
+# one changelog for the whole product: the server, the embedded web UI and
+# the CLI share a version (native apps tag `app-vX.Y.Z` separately).
+[[package]]
+name = "falcon-server"
+version_group = "falcon"
+changelog_update = true
+changelog_path = "./CHANGELOG.md"
+changelog_include = [
+  "falcon-core",
+  "falcon-storage",
+  "falcon-db",
+  "falcon-stream",
+  "falcon-cv",
+  "falcon-api",
+  "testkit",
+  "falcon-bench",
+]
+git_tag_enable = true
+git_tag_name = "v{{ version }}"
+
+[[package]]
+name = "falcon-core"
+version_group = "falcon"
+
+[[package]]
+name = "falcon-storage"
+version_group = "falcon"
+
+[[package]]
+name = "falcon-db"
+version_group = "falcon"
+
+[[package]]
+name = "falcon-stream"
+version_group = "falcon"
+
+[[package]]
+name = "falcon-cv"
+version_group = "falcon"
+
+[[package]]
+name = "falcon-api"
+version_group = "falcon"
+
+[[package]]
+name = "testkit"
+version_group = "falcon"
+
+[[package]]
+name = "falcon-bench"
+version_group = "falcon"

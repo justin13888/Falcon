@@ -1,0 +1,97 @@
+# Release PRs and the release tag (adr/0027-release-model.pkl; configured in
+# release-plz.toml).
+#
+# Every push to master refreshes one open release PR that bumps the shared
+# workspace version and prepends the next CHANGELOG.md entry. Merging that
+# PR is the release decision: the `release` job then pushes `vX.Y.Z`, and
+# the tag drives release.yml, which publishes the artefacts.
+#
+# Token: RELEASE_PLZ_TOKEN (a GitHub App token or fine-grained PAT with
+# contents and pull-requests write) when it exists, else GITHUB_TOKEN.
+# GitHub starts no workflow for a PR opened or a tag pushed with
+# GITHUB_TOKEN, so under the fallback the release PR runs no CI, and the
+# `release` job starts release.yml itself through workflow_dispatch, which
+# is the one event GITHUB_TOKEN may trigger. With the secret, the tag push
+# triggers release.yml on its own and the dispatch is skipped, so a release
+# is never published twice.
+#
+# Required setting: under the fallback, GitHub refuses a pull request
+# opened with GITHUB_TOKEN unless Settings > Actions > General > Workflow
+# permissions has "Allow GitHub Actions to create and approve pull
+# requests" enabled (API: `can_approve_pull_request_reviews`). Without it
+# the `release-pr` job fails on every push to master.
+name: release-plz
+
+on:
+  push:
+    branches: [master]
+
+permissions: {}
+
+jobs:
+  release:
+    # Forks have neither the secret nor the registry; never tag from one.
+    if: github.repository_owner == 'justin13888'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    concurrency:
+      group: release-plz-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # release-plz reads the previous release from the newest tag.
+          fetch-depth: 0
+          token: ${{ secrets.RELEASE_PLZ_TOKEN || secrets.GITHUB_TOKEN }}
+      - name: Install toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - id: release-plz
+        uses: release-plz/action@v0.5
+        with:
+          command: release
+        env:
+          GITHUB_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN || secrets.GITHUB_TOKEN }}
+      - name: Start the publish workflow when the tag cannot
+        if: steps.release-plz.outputs.releases_created == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HAS_RELEASE_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN != '' }}
+          RELEASES: ${{ steps.release-plz.outputs.releases }}
+        run: |
+          set -euo pipefail
+          # falcon-server carries the product's one tag (release-plz.toml).
+          tag="$(jq -r '.[] | select(.package_name == "falcon-server") | .tag' <<<"$RELEASES")"
+          if ! printf '%s' "$tag" | grep -Eqx 'v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?'; then
+            echo "release-plz reported no falcon-server tag: $RELEASES"; exit 1
+          fi
+          if [ "$HAS_RELEASE_TOKEN" = "true" ]; then
+            echo "$tag was pushed with RELEASE_PLZ_TOKEN; its push starts release.yml"
+            exit 0
+          fi
+          gh workflow run release.yml --ref "$tag" -f tag="$tag"
+
+  release-pr:
+    if: github.repository_owner == 'justin13888'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    # One release PR at a time; a newer push supersedes a queued refresh,
+    # never one in flight.
+    concurrency:
+      group: release-plz-pr
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.RELEASE_PLZ_TOKEN || secrets.GITHUB_TOKEN }}
+      - name: Install toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: release-plz/action@v0.5
+        with:
+          command: release-pr
+        env:
+          GITHUB_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN || secrets.GITHUB_TOKEN }}
