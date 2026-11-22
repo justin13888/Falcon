@@ -1,0 +1,27 @@
+amends "Adr.pkl"
+
+id = 32
+title = "Error ladder: thiserror in libraries, eyre at the binary edge"
+status = "accepted"
+date = "2026-11-22"
+context {
+  "Library callers need to match on failures; binaries need context-rich reports for operators."
+  "This carries forward design tenet T5 from `docs/philosophy.md`, which no v1 decision reverses."
+}
+decision {
+  "Every library crate exposes typed `thiserror` error enums."
+  "`eyre` (with `color-eyre`) is used only in binary crates, at the edge where errors become reports."
+  "No general-purpose error bag such as `anyhow` is used anywhere in the workspace."
+}
+consequences {
+  "A caller can handle a specific failure without string matching."
+  "Each new failure mode in a library is a new variant, which costs a little boilerplate."
+}
+alternatives {
+  new {
+    option = "`anyhow` or `eyre` throughout"
+    rejectedBecause = "Library callers lose the ability to match on a failure."
+  }
+}
+issues { 19 }
+tags { "process"; "errors" }
