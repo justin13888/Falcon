@@ -1,4 +1,4 @@
-# Falcon CI. The `check`, `adr`, `commits` and `ui` jobs together are
+# Falcon CI. The `check`, `adr`, `commits`, `docs-site` and `ui` jobs together are
 # `mise run check`; the `features` job is `mise run features:check`, which
 # mise defines separately because the powerset is slow. mise.toml is the contract, this file is its
 # CI enactment, and they must not drift. The one gate mise does not define is
@@ -192,6 +192,26 @@ jobs:
           install_args: github:convco/convco
       - name: commits:test
         run: mise run commits:test
+
+  # Docs site (falcon-docs/, adr/0028): `mise run site:test` and `mise run
+  # site:build`, both part of `mise run check`. The build is what Cloudflare
+  # Pages runs: it renders the decision records, compiles every mermaid
+  # diagram and fails on a dead internal link, so a docs change that would
+  # break the deployed site fails here first. bun runs the site; node runs
+  # the decision-record generator inside the build.
+  docs-site:
+    runs-on: ubuntu-latest
+    env:
+      MISE_TASK_RUN_AUTO_INSTALL: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+        with:
+          install_args: bun node
+      - name: site:test
+        run: mise run site:test
+      - name: site:build
+        run: mise run site:build
 
   # Web frontend (docs/server/ops-ui.md): typecheck, unit tests, and the
   # committed-dist drift guard — the production bundle under

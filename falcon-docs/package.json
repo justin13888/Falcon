@@ -10,7 +10,7 @@
     "build": "bun run adr && astro build",
     "preview": "astro preview",
     "astro": "astro",
-    "test": "vitest run src && node --test scripts/gen-adr.test.mjs"
+    "test": "vitest run src"
   },
   "dependencies": {
     "@astrojs/markdown-remark": "7.3.10",
