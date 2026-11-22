@@ -24,7 +24,7 @@ The tenets, in priority order when they conflict:
 Falcon is one process that does one job: turn cameras into durable,
 queryable, streamable footage and events. Composability happens at the
 *protocol* boundary, not the process boundary: standard protocols out
-(HLS, GraphQL, Prometheus, MQTT), standard protocols in (RTSP, ONVIF,
+(HLS, GraphQL, Prometheus), standard protocols in (RTSP, ONVIF,
 OIDC). Inside the process, each crate does one thing
 ([architecture](architecture.md) crate table) and components communicate
 through events wherever a consumer is optional (architecture D4).
@@ -37,16 +37,10 @@ operating system) already do well.
 Two of those boundaries are worth stating in full, because they are the
 ones most often proposed as features:
 
-- **Notification delivery belongs to the automation layer.** Falcon emits
-  events over MQTT and GraphQL subscriptions; Home Assistant and other
-  automation consumers turn them into email, push, and SMS. Those
-  consumers already own notification preferences, quiet hours, and device
-  registries — the state that makes delivery *useful*. Growing an SMTP
-  client would mean Falcon also owns delivery retries, bounce handling,
-  and per-user notification state, which is a second product wearing the
-  NVR's clothes. The accepted cost is that a deployment without an
-  automation platform gets events and not alerts
-  ([market-analysis](market-analysis.md)).
+- **Notification delivery.** *(Superseded.)* The MQTT / Home Assistant
+  path is removed (adr/0003); Falcon delivers alerts itself over SSE,
+  UnifiedPush and signed webhooks, and still never relays through public
+  push services or email (adr/0004).
 - **Filesystem snapshots and volume backups belong to the operating
   system.** An application that backs itself up is trusting the same
   process, disk, and failure domain it is meant to survive; ZFS/Btrfs

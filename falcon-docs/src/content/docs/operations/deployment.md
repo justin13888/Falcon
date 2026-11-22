@@ -352,7 +352,7 @@ workspace manifest. Host requirements for the variant:
   behind it, and omitting it yields a container that can run CUDA
   inference but cannot open a decode session. In the dev stack this
   reservation lives on the **`falcon-cuda` service behind the `cuda`
-  compose profile** (mirroring the `mqtt` profile): an unconditional
+  compose profile**: an unconditional
   `driver: nvidia` reservation on the default `falcon` service would make
   `docker compose up` fail on every GPU-less dev machine, which is most of
   them.
@@ -433,10 +433,6 @@ the two values are kept in sync in `deploy/compose.yaml`.
   receivers, `debug` exporter (verbosity detailed), traces and metrics
   pipelines. Falcon only exports traces over OTLP (metrics go out via the
   Prometheus endpoint), so the metrics pipeline is headroom, not load.
-- **mosquitto** (compose profile `mqtt`, port 1883, anonymous — dev only):
-  broker for manually verifying the MQTT publisher and Home Assistant
-  discovery ([../server/mqtt.md](../server/mqtt.md) D4). Start with
-  `docker compose --profile mqtt up`.
 
 ### Continuous integration (`.github/workflows/`)
 

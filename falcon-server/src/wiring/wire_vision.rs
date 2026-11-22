@@ -369,8 +369,8 @@ pub(super) fn spawn_face_refresh(
 ///   selection runs once at startup, so it is a standing statement of
 ///   reduced decode capacity, cleared only by a restart on a fixed host.
 /// - Any non-fallback outcome publishes an `Up` event naming the selected
-///   backend, so the running backend is visible through `systemHealth`, the
-///   `system_events` row, and MQTT — not just a boot log line.
+///   backend, so the running backend is visible through `systemHealth` and
+///   the `system_events` row — not just a boot log line.
 pub(super) fn publish_decode_backend_health(
     requested: DecodeBackend,
     selection: &DecodeBackendSelection,

@@ -25,7 +25,7 @@ that will ever close). Nothing marked target design is shipped code.
 
 Falcon's current differentiators are a compact Rust/GraphQL architecture,
 encrypted and redundantly addressable object storage, OIDC, strong
-observability, and MQTT/Home Assistant event integration.
+and observability.
 
 **Most of the product gaps this document previously listed have closed.** The
 first-party web NVR frontend (live grid, playback timeline with export,
@@ -66,8 +66,8 @@ detector plugins, but has a heavier multi-service runtime.
 | Live delivery | Plain HLS | MSE/WebRTC/go2rtc and RTSP restream, including two-way-talk paths | Native console, web and mobile remote live view | Browser streams, embeds and API stream access |
 | Historical UX/export | Implemented: time-range VOD HLS playlists (6 h max span, retention gaps rendered as gaps), the `playbackTimeline` query, and a scrubbable frontend timeline with click-to-seek and drag-select range export | Review/History/Explore and normal or timelapse exports | Mature clips/alerts/timeline playback and export | Videos, alarms, timelapse and file APIs/UI |
 | Camera control | Implemented: PTZ over ONVIF as five admin-gated GraphQL mutations plus `ptzPresets` and a `Camera.ptzSupported` capability signal, with press-and-hold UI controls; live camera create/update/remove rebuilds supervised chains without a restart. **Unverified against real PTZ hardware.** WS-Discovery and ONVIF stream-URI resolution exist in the library but no surface consumes them yet | Camera-specific integrations and go2rtc; HA ecosystem | PTZ, IR, listen/talk and broad device management | ONVIF and custom GET/PUT/POST PTZ through UI/API |
-| API/integration | GraphQL queries/mutations/subscriptions; MQTT publishing with Home Assistant discovery | HTTP API, MQTT, Home Assistant integration | Built-in web server/API and alert actions | REST API and WebSocket; dashboard itself uses the API |
-| Notifications/actions | MQTT events (detections, faces, camera state, health) with HA discovery, plus GraphQL subscriptions. Email/push/SMS delivery is a **pinned architectural boundary**, not a missing feature ([philosophy](philosophy.md) T1): automation consumers own delivery, preferences, quiet hours, and device registries | MQTT, Home Assistant and native web-push workflows | Rich action sets including email, push, sound and programs/scripts | Event filters, alarms, MQTT/SMTP/FTP/ONVIF triggers, multi-camera actions |
+| API/integration | GraphQL queries/mutations/subscriptions | HTTP API, MQTT, Home Assistant integration | Built-in web server/API and alert actions | REST API and WebSocket; dashboard itself uses the API |
+| Notifications/actions | GraphQL subscriptions today; a built-in alert engine delivering over SSE, UnifiedPush and signed webhooks is planned (adr/0004) | MQTT, Home Assistant and native web-push workflows | Rich action sets including email, push, sound and programs/scripts | Event filters, alarms, MQTT/SMTP/FTP/ONVIF triggers, multi-camera actions |
 | Authentication | External OIDC/JWT; user/admin roles | Local users/auth plus HA deployment patterns | Built-in users and permission-based viewing | Users, groups and API/session keys |
 | Storage | Filesystem or S3-compatible; fallbacks, replicas, optional AEAD | Local recording storage and retention | Local Windows volumes/folders | Local/server storage with database-backed management |
 | Deployment scale | Single host; `docs/operations/host-setup.md` states a ~50-camera target with hardware decode, low tens on CPU — but hardware decode does not work yet and neither figure has been measured | Single local host; detector capacity scales by accelerator | Single Windows host, advertised up to 128 cameras | Dedicated host through large server deployments; cluster/plugin modes exist |
@@ -86,7 +86,7 @@ Sources: [Frigate introduction](https://docs.frigate.video/), [Frigate restreami
 | License-plate recognition | None | Local YOLO plate detection plus PaddleOCR | Built-in/external ALPR with known/bad/custom plate lists | Plugin/custom-detector dependent; not a comparable core workflow in cited docs |
 | Semantic search | None | Local Jina AI embeddings; text/image search and similarity triggers | None documented as a core feature | None documented as a core feature |
 | Generative AI | None | Object descriptions and review summaries through local/remote providers | None documented as a core feature | None documented as a core feature |
-| Audio/sound event detection | Implemented, opt-in (`audio.enabled = false` by default): four-class YAMNet-derived ONNX classification (`sharp_sound`, `alarm`, `glass_break`, `speech`) with per-class debounce, persisted events, GraphQL query and subscription, MQTT publishing, and audio-triggered recording. No speech transcription designed or planned | Audio event detection over an AudioSet-derived vocabulary, plus optional speech transcription | Audio triggers can start recording and feed alert rules; no comparable classification vocabulary documented | Audio/event capabilities exist via plugins; no comparable first-party classification workflow documented |
+| Audio/sound event detection | Implemented, opt-in (`audio.enabled = false` by default): four-class YAMNet-derived ONNX classification (`sharp_sound`, `alarm`, `glass_break`, `speech`) with per-class debounce, persisted events, GraphQL query and subscription, and audio-triggered recording. No speech transcription designed or planned | Audio event detection over an AudioSet-derived vocabulary, plus optional speech transcription | Audio triggers can start recording and feed alert rules; no comparable classification vocabulary documented | Audio/event capabilities exist via plugins; no comparable first-party classification workflow documented |
 | Audio AI (transcription) | None | Audio event detection and optional speech transcription | Audio sensing, but no comparable transcription workflow documented | Audio/event capabilities, but no comparable transcription workflow documented |
 | AI event correlation | Detection/face/audio events carry no recording/segment linkage — the columns exist and are always null, so an event cannot be resolved to footage. The single largest remaining data-model gap | Tracked objects are grouped into review items with recording context | AI integrates with alerts, clips and actions | Detector events integrate with alarms, recordings and filters |
 | Model delivery | User supplies local ONNX files; absent files yield inert stubs | Default/container models plus several custom/Frigate+ paths | Built-in AI in v6, plus external provider options | Plugins install their own engines/models |
@@ -179,15 +179,10 @@ Sources: [Frigate installation](https://docs.frigate.video/frigate/installation/
    tested-device compatibility table with any entries in it.
 3. **Actionable events.** Alternatives connect detections to clips, zones,
    alerts, push/automation, MQTT, scripts, and review workflows. Falcon
-   publishes events over GraphQL and MQTT but **cannot link an event to the
+   publishes events over GraphQL but **cannot link an event to the
    footage that produced it**, which is what turns an event feed into a review
-   workflow. Detections are also not zone-filtered. The delivery part
-   (email/push/SMS) does not close and is not meant to — it is delegated to
-   the automation layer by design. The honest tradeoff: **a user without
-   Home Assistant or an equivalent automation platform genuinely gets less
-   out of Falcon than a Frigate user does.** That is an accepted cost of the
-   boundary, not an oversight, and it should weigh against Falcon for buyers
-   who want a self-contained alerting product.
+   workflow. Detections are also not zone-filtered. Delivery is planned as a
+   built-in alert engine (adr/0004).
 4. **AI packaging and breadth.** Frigate is far ahead in accelerator coverage,
    tracking, zones, LPR, semantic search, and GenAI. Blue Iris packages AI into
    the commercial product. Shinobi provides a broad plugin ecosystem.

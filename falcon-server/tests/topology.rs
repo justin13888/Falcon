@@ -36,7 +36,9 @@ const ALLOWED: &[(&str, &[&str])] = &[
         "falcon-vision",
         &["falcon-core", "falcon-ingest", "falcon-media"],
     ),
-    ("falcon-alerts", &["falcon-core"]),
+    // Empty until the alert-rule engine lands (adr/0004); its MQTT
+    // publisher was removed (adr/0003), and with it every edge.
+    ("falcon-alerts", &[]),
     (
         "falcon-live",
         &["falcon-core", "falcon-db", "falcon-media", "falcon-storage"],
@@ -66,7 +68,6 @@ const ALLOWED: &[(&str, &[&str])] = &[
     (
         "falcon-server",
         &[
-            "falcon-alerts",
             "falcon-api",
             "falcon-cli",
             "falcon-core",

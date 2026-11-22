@@ -6,21 +6,11 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
-description = "Event delivery to external consumers (MQTT / Home Assistant)"
+description = "Alert rules and event delivery to external consumers"
 
+# No dependencies until the alert-rule engine lands (adr/0004); its only
+# workspace edge will be falcon-core (adr/0029).
 [dependencies]
-falcon-core = { workspace = true }
-tokio = { workspace = true }
-tokio-util = { workspace = true }
-futures = { workspace = true }
-serde_json = { workspace = true }
-tracing = { workspace = true }
-rumqttc = { workspace = true }
-
-[dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
-jiff = { workspace = true }
-uuid = { workspace = true }
 
 [lints]
 workspace = true

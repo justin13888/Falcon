@@ -31,7 +31,7 @@ Subsystem crates, one binary ([ADR 0029](https://github.com/justin13888/Falcon/b
 | `falcon-db` | SQLite pool, migrations, repositories; the adapter for the vision ports |
 | `falcon-record` | Recorder, per-camera chain supervision, retention and orphan sweeps |
 | `falcon-vision` | Motion gates, keyframe decode, detection scheduler, faces, audio classification |
-| `falcon-alerts` | Event delivery to external consumers (MQTT today) |
+| `falcon-alerts` | Alert rules and event delivery to external consumers; empty, with no edges, until the alert engine lands (adr/0004) |
 | `falcon-live` | HLS / LL-HLS assembly for live edges and playback |
 | `falcon-api` | HTTP surface, auth |
 | `falcon-cli` | Operator subcommands: discovery, camera-compatibility probe |
@@ -52,13 +52,13 @@ flowchart LR
   api[falcon-api]
   cli[falcon-cli]
   server[falcon-server]
-  core --> media & storage & db & alerts
+  core --> media & storage & db
   media --> ingest & record & live & vision
   ingest --> record & vision & cli
   storage --> record & live & api
   db --> record & live & api
   vision -. DetectionSink / FaceGallery ports .-> db
-  record & vision & alerts & live & cli --> server
+  record & vision & live & cli --> server
   media & ingest & live & vision --> api --> server
 ```
 
@@ -192,7 +192,6 @@ component-name table, triple visibility) is pinned in
 | CV scheduler | one decode per keyframe, then `detection.interval` sampling gates *inference* only, one keyframe in flight ([cv/pipeline.md](cv/pipeline.md)) | excess keyframes shed upstream (tee ring) | `falcon_cv_decode_failures_total` + `cv:camera:{id}` on chronic decode failure |
 | CV → DB rows | deferred-write queue: 512 entries / 5 m max age ([cv/pipeline.md](cv/pipeline.md)) | drop-oldest / drop-expired, loudly | `falcon_cv_deferred_dropped_total` + `cv:persistence` |
 | event bus fan-out | per-subscriber ring, capacity pinned in [core/event-bus.md](core/event-bus.md) | drop-oldest + in-stream `Lagged{lost}` marker | `falcon_event_bus_lagged_events_total` |
-| MQTT publisher | rumqttc request channel, capacity 64 ([server/mqtt.md](server/mqtt.md)) | publish awaits channel space inside the MQTT task only; broker flaps absorbed by in-task reconnect | connection errors logged; bus consumption continues |
 | disk (fs storage) | `storage.disk_min_free_bytes` watermark ([stream/retention.md](stream/retention.md)) | emergency oldest-first eviction to watermark + hysteresis (default on) | readiness `disk` degradation + `storage:disk` + eviction gauge/counter |
 
 The design intent across every row: **recording never waits for analysis
@@ -200,7 +199,7 @@ or delivery** (loss is pushed toward the lossy, observable side channels),
 and **any non-recoverable deficit is admin-visible** through the same
 three mechanisms — a `falcon_*` metric, a structured log naming the tuning
 key, and a persisted `SystemHealth` transition surfaced by GraphQL
-`systemHealth` and MQTT.
+`systemHealth`.
 
 ### Process model and failure philosophy
 
@@ -290,17 +289,9 @@ doc owning it.
   ([operations/camera-compatibility.md](operations/camera-compatibility.md)),
   which uses ONVIF `GetDeviceInformation` to make community compatibility
   reports verifiable rather than self-asserted.
-- **D9 — Notification delivery is not Falcon's job.** Falcon emits events
-  over MQTT and GraphQL subscriptions; Home Assistant and other automation
-  consumers turn them into email, push, and SMS. They already own the
-  user's notification preferences, quiet hours, and device registry, none of
-  which Falcon has any business modelling. Rejected: a built-in SMTP client
-  and mobile push integration (owning delivery retries, bounce handling, and
-  per-user notification state is precisely the adjacent-job growth
-  [philosophy.md](philosophy.md) T1 forbids); outbound webhooks as a
-  *notification* feature (see [server/mqtt.md](server/mqtt.md)). The honest
-  cost: an operator with no automation platform gets less out of Falcon than
-  a comparable all-in-one NVR gives them. That is accepted, not overlooked.
+- **D9 — Notification delivery.** *(Superseded.)* The MQTT / Home
+  Assistant publisher is removed (adr/0003); Falcon delivers alerts itself
+  over SSE, UnifiedPush and signed webhooks (adr/0004).
 - **D8 — Client surface: a first-party web frontend, and no native apps.**
   *(Revised. This decision previously pinned a deliberately minimal ops UI
   and rejected a bundled SPA outright; the SPA rejection is withdrawn. The
@@ -318,9 +309,8 @@ doc owning it.
   the frontend is a client of the same public surface third parties use,
   granted no private endpoint, so a third-party client can always reach
   feature parity. **There are no first-party native mobile or desktop
-  apps**; the web frontend is the whole first-party client story, and
-  Home Assistant (MQTT discovery + HLS, S40/S41) remains a first-class
-  consumer rather than a fallback. Rejected: native apps (a per-platform
+  apps**; the web frontend is the whole first-party client story.
+  Rejected: native apps (a per-platform
   release, notification, and store-review burden with no capability the
   browser lacks here); a backend-for-frontend tier serving the UI privileged
   endpoints (it would make the first-party client structurally better than

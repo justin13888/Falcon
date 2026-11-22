@@ -177,7 +177,7 @@ Every `SystemHealth` event is triply visible: the emitting site records a
 the server's `health-recorder` task ([server/wiring](../server/wiring.md))
 persists the event as a `system_events` row (severity mapping `Up`→`Info`,
 `Degraded`→`Warn`, `Down`→`Error`), which the GraphQL `systemHealth`
-query/subscription and the MQTT `health/{component}` topic surface.
+query/subscription surfaces.
 
 ## Decisions
 

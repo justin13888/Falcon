@@ -70,7 +70,7 @@ pub(super) fn spawn_health_recorder(
 /// Severity mapping is pinned: `Up` → `Info`, `Degraded` → `Warn`, `Down` →
 /// `Error`. Persistence is best-effort — a failed insert is logged and the
 /// loop continues, because health reporting must not die over bookkeeping
-/// (the live bus/MQTT/subscription paths are unaffected either way).
+/// (the live bus/subscription paths are unaffected either way).
 pub(super) async fn record_health_events(
     sub: falcon_core::EventStream,
     repo: Arc<dyn SystemEventRepo>,

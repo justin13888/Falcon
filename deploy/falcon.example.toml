@@ -125,13 +125,6 @@ audience = "falcon"
 # allowed redirect URI. Default:
 # browser_client_id = "falcon-web"
 
-# MQTT publisher for Home Assistant / automation (docs/server/mqtt.md).
-# Absent section = disabled. Compose ships a dev broker: `--profile mqtt`.
-# [mqtt]
-# broker = "mosquitto:1883"
-# topic_prefix = "falcon"
-# ha_discovery = true
-
 # [cameras.front_door]
 # id = "0192f7b8-7c80-7000-8000-000000000001"
 # name = "Front door"

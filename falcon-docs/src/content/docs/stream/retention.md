@@ -159,7 +159,7 @@ at boot naming the flag.
   default-on).** An NVR that stops recording because the disk filled is
   worse than one that trims its oldest footage: the recording path stays
   alive at the cost of the oldest data, and the override is loud
-  (`storage:disk` degradation → `systemHealth`/MQTT, eviction gauge,
+  (`storage:disk` degradation → `systemHealth`, eviction gauge,
   per-camera counter, `warn!`/`error!` naming the keys) so a
   retention-promise breach is never silent. Active recordings are
   excluded structurally (SQL join), not by policy. Rejected: readiness-

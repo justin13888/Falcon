@@ -26,8 +26,8 @@ pub use clock::{Clock, WallClock};
 pub use config::{
     AudioConfig, AuthConfig, CameraConfig, DatabaseConfig, DecodeBackend, DecodeConfig,
     DetectionConfig, EncryptionConfig, FaceConfig, FalconConfig, IngestConfig, KeyVaultConfig,
-    MqttConfig, ObservabilityConfig, RtspTransport, ServerConfig, StorageBackendConfig,
-    StorageConfig, ZoneConfig, parse_trusted_proxies, validate_camera_zones,
+    ObservabilityConfig, RtspTransport, ServerConfig, StorageBackendConfig, StorageConfig,
+    ZoneConfig, parse_trusted_proxies, validate_camera_zones,
 };
 pub use error::{ConfigError, ObservabilityError};
 pub use event_bus::{

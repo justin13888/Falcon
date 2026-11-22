@@ -177,7 +177,7 @@ while the camera looks Healthy. Each decode failure counts
 consecutive counter; at `detection.decode_failure_threshold` (default 10)
 the `cv:camera:{id}` health component degrades (edge-triggered
 `HealthSignal`, [../core/event-bus.md](../core/event-bus.md) — one event
-per episode, admin-visible via `systemHealth` and MQTT, with the config
+per episode, admin-visible via `systemHealth`, with the config
 key named in the detail). The first successful decode resets the counter
 and recovers the component. `0` disables the signal; failures still count.
 

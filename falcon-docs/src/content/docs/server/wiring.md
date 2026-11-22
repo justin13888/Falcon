@@ -134,8 +134,8 @@ face-matcher refresh task, the `db-pool-metrics` sampler, the
 `health-recorder`, and — when
 configured — the ops listener, the disk monitor, the `orphan-sweeper`
 ([stream/retention](../stream/retention.md)), the audio classification
-consumer ([cv/audio](../cv/audio.md), only when `audio.enabled`), and the
-MQTT publisher ([server/mqtt](mqtt.md))) so any task exit trips
+consumer ([cv/audio](../cv/audio.md), only when `audio.enabled`)) so any
+task exit trips
 process-wide shutdown
 ([architecture](../architecture.md) D5,
 [core/shutdown](../core/shutdown.md)). **Camera-chain tasks** (each camera
@@ -213,9 +213,6 @@ Pinned properties:
   never touches `cameras.zones_json`, and a non-NULL override beats the
   config file's zones at every chain build
   ([stream/recording](../stream/recording.md) precedence rule).
-- **MQTT discovery follows.** A camera added or removed at runtime
-  re-emits (or clears) its Home Assistant discovery entries rather than
-  waiting for a restart ([server/mqtt](mqtt.md) A3).
 
 ### Storage stack (`build_storage`, `wiring.rs:288-332`)
 
@@ -369,9 +366,8 @@ None.
 
 - *(V14 was discharged by S70: camera CRUD mutations act live through the
   `CameraRegistry` — `addCamera` starts the supervised chain, `updateCamera`
-  rebuilds it, `removeCamera` tears it down and clears its retained MQTT
-  discovery — and runtime-created cameras are restored from their DB rows
-  at boot ([server/mqtt](mqtt.md), [api/graphql](../api/graphql.md)).
+  rebuilds it, `removeCamera` tears it down — and runtime-created cameras are restored
+  from their DB rows at boot ([api/graphql](../api/graphql.md)).
   Number retired, never reused.)*
 - *(V15 was discharged by S64: `select_motion_gate` selects `LumaDeltaGate`
   from the camera's `motion_*` thresholds, registers it in the

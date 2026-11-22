@@ -7,11 +7,11 @@
 //! stray key fail here rather than in an operator's boot log.
 //!
 //! The example alone is NOT enough as a drift guard, though: it ships with
-//! `[mqtt]`, the whole camera block, `onvif_url`, and the zones commented out
-//! for operator ergonomics, so parsing it proves nothing about
-//! `CameraConfig`, `ZoneConfig`, or `MqttConfig` drift. The second test
-//! parses an embedded fixture with **every section live** — a camera with
-//! zones, credentials, and `onvif_url`, the `[mqtt]` section, `[ingest]`,
+//! the whole camera block, `onvif_url`, and the zones commented out for
+//! operator ergonomics, so parsing it proves nothing about `CameraConfig`
+//! or `ZoneConfig` drift. The second test parses an embedded fixture with
+//! **every section live** — a camera with zones, credentials, and
+//! `onvif_url`, `[ingest]`,
 //! storage fallbacks/replicas, and every documented optional key — so a
 //! renamed or removed field in any of those structs fails here.
 
@@ -156,15 +156,6 @@ audience = "falcon"
 jwks_cache_ttl = "10m"
 clock_skew = "30s"
 browser_client_id = "falcon-web"
-
-[mqtt]
-broker = "mosquitto:1883"
-client_id = "falcon"
-topic_prefix = "falcon"
-username = "falcon"
-password_env = "FALCON_MQTT_PASSWORD"
-ha_discovery = true
-ha_discovery_prefix = "homeassistant"
 
 [cameras.front_door]
 id = "0192f7b8-7c80-7000-8000-000000000001"

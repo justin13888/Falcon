@@ -12,16 +12,15 @@ Falcon ships a **first-party web NVR frontend**: the operator surface for
 live view, historical playback, camera administration, face management,
 motion-zone editing, and PTZ control, served by the same binary that
 records the video. It is not a diagnostics page — it is the daily-driver
-client for an operator who does not want to stand up Home Assistant or
-write a GraphQL client to use their own NVR.
+client for an operator who does not want to write a GraphQL client to use
+their own NVR.
 
 What it is *not* is a second API. The frontend consumes exactly the public
 surfaces every third-party client consumes — GraphQL
 ([../api/graphql.md](../api/graphql.md)) plus the HLS routes
 ([../stream/hls.md](../stream/hls.md)) — so anything the first-party UI can
-do, an external client can do. Home Assistant via MQTT discovery
-([mqtt.md](mqtt.md)) and custom GraphQL clients remain first-class, not
-fallbacks.
+do, an external client can do. Custom GraphQL clients remain first-class,
+not fallbacks.
 
 ## Design
 
@@ -426,8 +425,8 @@ entirely and every request goes out unauthenticated. `/health/ready` and
   There are no first-party iOS, Android, or desktop applications: each
   would be a separate release train, store-review pipeline, and push
   infrastructure, for a surface the browser already covers on every device
-  an operator owns. Everything else is a GraphQL client — Home Assistant
-  ([mqtt.md](mqtt.md)), custom dashboards, scripts — and the first-party
+  an operator owns. Everything else is a GraphQL client — custom
+  dashboards, scripts — and the first-party
   frontend deliberately uses no private API, so third-party clients stay
   first-class rather than second-tier ([../philosophy.md](../philosophy.md)
   T1). Rejected: native mobile apps, an Electron desktop shell, and any

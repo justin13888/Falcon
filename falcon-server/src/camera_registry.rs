@@ -26,7 +26,7 @@ use falcon_record::{CameraSupervisor, Recorder, RecorderConfig, SupervisorConfig
 use falcon_storage::Storage;
 use falcon_vision::{KeyframeCodec, SchedulerKeyframe};
 use futures::StreamExt as _;
-use tokio::sync::{Mutex, mpsc, watch};
+use tokio::sync::{Mutex, mpsc};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::{Instrument as _, error, info, warn};
@@ -140,9 +140,6 @@ pub(crate) struct CameraRegistryDeps {
     /// also switches on ingest audio demux (`RetinaCameraIngest::with_audio`)
     /// and installs the per-camera audio tee.
     pub audio_frames: Option<mpsc::Sender<falcon_ingest::AudioFrameNotice>>,
-    /// Live camera set (id, display name) driving MQTT HA discovery
-    /// re-emission ([server/mqtt] A3); `None` when `[mqtt]` is absent.
-    pub camera_set: Option<watch::Sender<Vec<(CameraId, String)>>>,
     /// CV-side per-camera teardown ([cv/pipeline] camera removal): `stop`
     /// invokes these so the detection scheduler and audio analyzer forget
     /// the camera's throttle/debounce/decode-health state instead of
@@ -164,7 +161,6 @@ pub(crate) struct CameraRegistryDeps {
 /// must fall back to the base zones, not to a stale copy of the old
 /// override).
 struct CameraChain {
-    name: String,
     base_cfg: CameraConfig,
     token: CancellationToken,
     tasks: Vec<JoinHandle<()>>,
@@ -417,7 +413,6 @@ impl CameraRegistry {
         chains.insert(
             cfg.id,
             CameraChain {
-                name: cfg.name.clone(),
                 base_cfg: base_cfg.clone(),
                 token,
                 tasks,
@@ -425,7 +420,6 @@ impl CameraRegistry {
         );
         drop(chains);
         info!(camera_id = %cfg.id, camera = %cfg.name, "camera chain started");
-        self.notify_camera_set().await;
         Ok(())
     }
 
@@ -522,7 +516,6 @@ impl CameraRegistry {
         // from the fresh chain's first frames.
         self.deps.cv_cleanup.camera_removed(id);
         info!(camera_id = %id, "camera chain stopped");
-        self.notify_camera_set().await;
         true
     }
 
@@ -538,23 +531,6 @@ impl CameraRegistry {
     pub(crate) async fn drain_handles(&self) -> Vec<JoinHandle<()>> {
         let mut chains = self.chains.lock().await;
         chains.drain().flat_map(|(_, chain)| chain.tasks).collect()
-    }
-
-    /// Publish the live camera set to the MQTT discovery watch (no-op when
-    /// `[mqtt]` is absent). Sorted by id so the set is deterministic.
-    async fn notify_camera_set(&self) {
-        let Some(tx) = &self.deps.camera_set else {
-            return;
-        };
-        let mut set: Vec<(CameraId, String)> = self
-            .chains
-            .lock()
-            .await
-            .iter()
-            .map(|(id, chain)| (*id, chain.name.clone()))
-            .collect();
-        set.sort_by_key(|(id, _)| id.to_string());
-        let _ = tx.send(set);
     }
 }
 
@@ -684,11 +660,7 @@ mod tests {
         cfg
     }
 
-    async fn registry_over(
-        infra: &TestInfra,
-        shutdown: &GracefulShutdown,
-        camera_set: Option<watch::Sender<Vec<(CameraId, String)>>>,
-    ) -> Arc<CameraRegistry> {
+    async fn registry_over(infra: &TestInfra, shutdown: &GracefulShutdown) -> Arc<CameraRegistry> {
         CameraRegistry::new(CameraRegistryDeps {
             repos: infra.repos.clone(),
             storage: infra.storage.clone(),
@@ -708,7 +680,6 @@ mod tests {
                 codecs: vec![VideoCodec::H264],
             },
             audio_frames: None,
-            camera_set,
             cv_cleanup: Arc::default(),
             recording_cursors: RecordingCursors::new(),
         })
@@ -755,7 +726,7 @@ mod tests {
     async fn runtime_added_camera_begins_recording() {
         let infra = TestInfra::new().await.unwrap();
         let shutdown = GracefulShutdown::new();
-        let registry = registry_over(&infra, &shutdown, None).await;
+        let registry = registry_over(&infra, &shutdown).await;
 
         let id = CameraId::new();
         let cfg = fast_camera(id, "runtime-cam");
@@ -783,7 +754,7 @@ mod tests {
     async fn removed_camera_stops_cleanly_and_releases_resources() {
         let infra = TestInfra::new().await.unwrap();
         let shutdown = GracefulShutdown::new();
-        let registry = registry_over(&infra, &shutdown, None).await;
+        let registry = registry_over(&infra, &shutdown).await;
 
         let id = CameraId::new();
         infra
@@ -822,7 +793,7 @@ mod tests {
     async fn reconfigured_camera_keeps_neighbors_running() {
         let infra = TestInfra::new().await.unwrap();
         let shutdown = GracefulShutdown::new();
-        let registry = registry_over(&infra, &shutdown, None).await;
+        let registry = registry_over(&infra, &shutdown).await;
 
         let (a, b) = (CameraId::new(), CameraId::new());
         for (id, name) in [(a, "cam-a"), (b, "cam-b")] {
@@ -879,7 +850,7 @@ mod tests {
     async fn failed_start_leaves_registry_untouched() {
         let infra = TestInfra::new().await.unwrap();
         let shutdown = GracefulShutdown::new();
-        let registry = registry_over(&infra, &shutdown, None).await;
+        let registry = registry_over(&infra, &shutdown).await;
 
         let id = CameraId::new();
         let mut cfg = fast_camera(id, "bad");
@@ -898,7 +869,7 @@ mod tests {
     async fn second_start_for_the_same_camera_is_refused() {
         let infra = TestInfra::new().await.unwrap();
         let shutdown = GracefulShutdown::new();
-        let registry = registry_over(&infra, &shutdown, None).await;
+        let registry = registry_over(&infra, &shutdown).await;
 
         let id = CameraId::new();
         infra
@@ -912,49 +883,6 @@ mod tests {
             .expect_err("second start must fail");
         assert!(matches!(err, WiringError::CameraAlreadyRunning(_)));
         registry.stop(id).await;
-    }
-
-    /// S70 (MQTT side): every add / rebuild / remove publishes the live
-    /// camera set on the discovery watch, so the publisher re-emits HA
-    /// configs and clears removed cameras' ([server/mqtt] A3).
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn camera_set_watch_tracks_lifecycle() {
-        let infra = TestInfra::new().await.unwrap();
-        let shutdown = GracefulShutdown::new();
-        let (tx, mut rx) = watch::channel(Vec::new());
-        let registry = registry_over(&infra, &shutdown, Some(tx)).await;
-
-        let id = CameraId::new();
-        infra
-            .insert_camera_row(&testkit::camera_row(id, "watched"))
-            .await
-            .unwrap();
-        registry.start(&fast_camera(id, "watched")).await.unwrap();
-        rx.changed().await.unwrap();
-        assert_eq!(
-            rx.borrow_and_update().clone(),
-            vec![(id, "watched".to_string())]
-        );
-
-        registry
-            .rebuild(&fast_camera(id, "watched-renamed"))
-            .await
-            .unwrap();
-        // The rebuild publishes twice (stop, then start); the final state
-        // carries the new name.
-        rx.changed().await.unwrap();
-        let final_set = loop {
-            let set = rx.borrow_and_update().clone();
-            if set.first().map(|(_, name)| name.as_str()) == Some("watched-renamed") {
-                break set;
-            }
-            rx.changed().await.unwrap();
-        };
-        assert_eq!(final_set, vec![(id, "watched-renamed".to_string())]);
-
-        registry.stop(id).await;
-        rx.changed().await.unwrap();
-        assert!(rx.borrow_and_update().is_empty());
     }
 
     fn zone(name: &str, sensitivity: Option<f32>) -> falcon_core::ZoneConfig {
@@ -972,7 +900,7 @@ mod tests {
     async fn db_zone_override_wins_and_clearing_restores_config_zones() {
         let infra = TestInfra::new().await.unwrap();
         let shutdown = GracefulShutdown::new();
-        let registry = registry_over(&infra, &shutdown, None).await;
+        let registry = registry_over(&infra, &shutdown).await;
 
         let id = CameraId::new();
         infra
@@ -1012,7 +940,7 @@ mod tests {
     async fn invalid_db_zone_override_refuses_chain_start() {
         let infra = TestInfra::new().await.unwrap();
         let shutdown = GracefulShutdown::new();
-        let registry = registry_over(&infra, &shutdown, None).await;
+        let registry = registry_over(&infra, &shutdown).await;
 
         let id = CameraId::new();
         infra
@@ -1055,7 +983,7 @@ mod tests {
     async fn zone_change_rebuilds_the_running_camera() {
         let infra = TestInfra::new().await.unwrap();
         let shutdown = GracefulShutdown::new();
-        let registry = registry_over(&infra, &shutdown, None).await;
+        let registry = registry_over(&infra, &shutdown).await;
 
         let id = CameraId::new();
         infra
