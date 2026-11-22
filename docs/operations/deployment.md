@@ -513,7 +513,9 @@ It publishes to `ghcr.io` the CPU image `:X.Y.Z` for linux/amd64 and
 linux/arm64 (each built natively, joined by digest) and the amd64
 `:X.Y.Z-cuda`; static musl `falcon` binaries for x86_64 and aarch64; the
 Helm chart and a per-minor docs deploy once their sources exist; and a
-GitHub release with git-cliff notes, the binaries and `SHA256SUMS`.
+GitHub release with git-cliff notes, the binaries and `SHA256SUMS`. The
+notes name the CUDA image's current limitation, since hardware decode does
+not function yet ([cv/pipeline](../cv/pipeline.md) V4).
 
 `:latest` moves **only for a plain `vX.Y.Z` tag**. A prerelease
 (`v0.2.0-rc1`) publishes its version tag and a GitHub *prerelease*, but

@@ -504,7 +504,9 @@ jobs:
             echo "### Artefacts"
             echo
             echo "- \`ghcr.io/$REPO:$VERSION\`: CPU image, distroless, linux/amd64 and linux/arm64"
-            echo "- \`ghcr.io/$REPO:$VERSION-cuda\`: CUDA runtime image, linux/amd64"
+            echo "- \`ghcr.io/$REPO:$VERSION-cuda\`: CUDA runtime image, linux/amd64; hardware"
+            echo "  decode is not functional yet (docs/cv/pipeline.md V4), so prefer the CPU image"
+            echo "  unless you specifically want the CUDA ONNX Runtime execution provider"
             echo "- \`falcon-$TAG-<target>.tar.gz\`: static musl \`falcon\` binaries for its"
             echo "  command-line uses; ONNX Runtime analysis needs the image"
             if [ -f deploy/helm/falcon/Chart.yaml ]; then
