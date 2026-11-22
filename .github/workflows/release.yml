@@ -145,12 +145,40 @@ jobs:
           tags: falcon:release
           cache-from: type=gha,scope=release-${{ matrix.arch }}
           cache-to: type=gha,scope=release-${{ matrix.arch }},mode=max
-      # `GET /version` must name the commit this image was built from. The
-      # server runs on the host network with no cameras, no models and
-      # throwaway state on a tmpfs. It fetches OIDC discovery at startup, so
-      # a static discovery document is served from the runner; no request
-      # below carries a token, so the empty key set is never consulted.
-      - name: The image reports its version and revision
+      # The smoke test loads a real ORT session, so it needs an ONNX model;
+      # `onnx` only writes one, and the image's own runtime then loads it.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Write a one-node ONNX model
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet onnx==1.18.0
+          mkdir -p "$RUNNER_TEMP/models"
+          python -I - "$RUNNER_TEMP/models/smoke.onnx" <<'PY'
+          import sys
+          from onnx import TensorProto, checker, helper, save
+          x = helper.make_tensor_value_info("images", TensorProto.FLOAT, [1, 3, 640, 640])
+          y = helper.make_tensor_value_info("output0", TensorProto.FLOAT, [1, 3, 640, 640])
+          g = helper.make_graph([helper.make_node("Identity", ["images"], ["output0"])], "smoke", [x], [y])
+          m = helper.make_model(g, opset_imports=[helper.make_opsetid("", 13)], ir_version=8)
+          checker.check_model(m)
+          save(m, sys.argv[1])
+          PY
+          chmod 0644 "$RUNNER_TEMP/models/smoke.onnx"
+      # `GET /version` must name the commit this image was built from, and
+      # the image's ONNX Runtime (NuGet-sourced, per architecture) must load.
+      # The server runs on the host network with no cameras and throwaway
+      # state on a tmpfs. Object detection is on with the one-node model, so
+      # startup dlopens libonnxruntime, checks its API version and commits a
+      # session; a runtime that is missing, for the wrong architecture, or
+      # of the wrong minor aborts the process before it serves, and the
+      # `/version` request fails. The log line proves the session was built
+      # by ORT rather than skipped to the inert stub. Startup fetches OIDC
+      # discovery, so a static discovery document is served from the
+      # runner; no request below carries a token, so the empty key set is
+      # never consulted.
+      - name: The image reports its version and revision and loads ONNX Runtime
         env:
           VERSION: ${{ needs.meta.outputs.version }}
           REVISION: ${{ needs.meta.outputs.revision }}
@@ -178,7 +206,8 @@ jobs:
           [storage]
           disk_min_free_bytes = 0
           [detection]
-          enabled = false
+          enabled = true
+          model_path = "/models/smoke.onnx"
           [face]
           enabled = false
           [auth]
@@ -186,12 +215,14 @@ jobs:
           audience = "falcon"
           TOML
           docker run -d --name falcon-smoke --network host --tmpfs /tmp \
-            -v "$RUNNER_TEMP/smoke.toml:/etc/falcon/config.toml:ro" falcon:release
+            -v "$RUNNER_TEMP/smoke.toml:/etc/falcon/config.toml:ro" \
+            -v "$RUNNER_TEMP/models:/models:ro" falcon:release
           trap 'docker logs falcon-smoke; docker rm -f falcon-smoke >/dev/null; kill "$oidc_pid"' EXIT
           body="$(curl -fsS --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:38123/version)"
           echo "GET /version: $body"
           jq -e --arg v "$VERSION" --arg r "$REVISION" \
             '.version == $v and .revision == $r' <<<"$body"
+          docker logs falcon-smoke 2>&1 | grep -F "OrtYoloDetector loaded"
       - id: push
         name: Push the CPU image by digest
         uses: docker/build-push-action@v6

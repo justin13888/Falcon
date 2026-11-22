@@ -528,7 +528,10 @@ is data the shell quotes, never script it splices.
 
 Images are built with `--build-arg FALCON_GIT_SHA=<tagged commit>`, and
 each architecture's image is smoke-tested to serve that revision from
-`GET /version` before it is pushed. A build without the arg reports the
+`GET /version` before it is pushed. The same smoke test enables object
+detection with a one-node ONNX model, so the image's own ONNX Runtime is
+loaded and commits a session on that architecture; the `-cuda` image has no
+smoke test. A build without the arg reports the
 revision as unknown; one with a value that is not a 40-hex commit id fails.
 The musl binaries cannot load ONNX Runtime (static musl cannot `dlopen` the
 glibc library), so they serve the command-line uses; analysis needs the
