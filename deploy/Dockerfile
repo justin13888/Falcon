@@ -13,7 +13,7 @@
 ## names the exact commit (falcon-core build_info); without it the revision
 ## is reported as unknown, never guessed.
 
-ARG RUST_VERSION=1.90
+ARG RUST_VERSION=1.100
 # Debian suite for the ONNX Runtime fetch stages, WITHOUT a variant suffix:
 # `debian` tags slim as `<suite>-slim`. It was previously spelled
 # `bookworm-slim` and interpolated into `rust:<version>-<suffix>` as well,

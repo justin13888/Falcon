@@ -18,15 +18,11 @@ integration testing.
 ### Toolchain
 
 The workspace builds on **stable Rust, pinned to the `rust-version` in
-the manifest** — currently `1.90` (`Cargo.toml:17`), edition 2024
-(`Cargo.toml:16`), resolver 3 (`Cargo.toml:12`). `rust-toolchain.toml`
-pins the same stable version so local builds, CI, and the Dockerfile
-(`ARG RUST_VERSION=1.90`, `deploy/Dockerfile:4`) compile with one
-compiler. The pin is `1.90`, not the historical `1.85`: edition-2024
-let-chains (e.g. `falcon-server/src/wiring.rs` `resolve_public_origin`)
-stabilized in 1.88, and a transitive dependency (`wide` / `safe_arch`)
-requires rustc ≥ 1.89, so 1.90 is the lowest current stable that
-compiles the workspace — bump all three pins together (D3).
+the manifest** — currently `1.100`, edition 2024, resolver 3.
+`rust-toolchain.toml` pins the same stable version so local builds, CI,
+and the Dockerfile (`ARG RUST_VERSION=1.100`) compile with one compiler.
+The pin tracks the latest stable release rather than the lowest that
+compiles (sqlx 0.9 alone needs 1.94) — bump all three pins together (D3).
 `.cargo/config.toml` sets `net.git-fetch-with-cli = true`
 (`.cargo/config.toml:1`) so cargo uses the system git (credentials,
 proxies) for fetches.
@@ -162,7 +158,7 @@ compiler that builds against them:
 
 | Stage | Base | Does |
 |---|---|---|
-| 1 `chef` | `lukemathwalker/cargo-chef:latest-rust-1.90` | installs `nasm`, copies `rust-toolchain.toml`, installs the pinned toolchain |
+| 1 `chef` | `lukemathwalker/cargo-chef:latest-rust-1.100` | installs `nasm`, copies `rust-toolchain.toml`, installs the pinned toolchain |
 | 2 `planner` | `chef` | `cargo chef prepare` → `recipe.json` |
 | 2a `cacher` | `chef` | `cargo chef cook --release` (deps only; cached while the recipe is stable) |
 | 3 `builder` | `cacher` | `cargo build --release --bin falcon` |
