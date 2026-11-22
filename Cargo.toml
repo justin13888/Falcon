@@ -61,16 +61,16 @@ metrics-util = "0.20"
 # HTTP / GraphQL / Auth
 axum = { version = "0.8", features = ["tracing", "http2", "macros", "ws"] }
 tower = "0.5"
-tower-http = { version = "0.6", features = ["cors", "timeout", "trace", "compression-gzip", "fs"] }
+tower-http = { version = "0.7", features = ["cors", "timeout", "trace", "compression-gzip", "fs"] }
 async-graphql = { version = "7", features = ["chrono", "uuid", "dataloader"] }
 async-graphql-axum = "7"
-jsonwebtoken = "9"
+jsonwebtoken = { version = "12", features = ["aws_lc_rs"] }
 http = "1"
 # Compile-time embedding of the built web frontend (`falcon-server/ui/dist`,
 # docs/server/ops-ui.md).
 include_dir = "0.7"
 url = { version = "2", features = ["serde"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 # Trusted-proxy allowlist CIDRs (`server.trusted_proxies`, api/http.md).
 ipnet = "2"
 
