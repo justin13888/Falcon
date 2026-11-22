@@ -1,0 +1,12 @@
+amends "../base.pkl"
+
+id = 14
+supersedes = 13
+alternatives {
+  new {
+    option = "Keep the old record"
+    rejectedBecause = "The fixture needs a reciprocal pair."
+  }
+}
+// Exactly at the cap: accepted.
+context = new Listing { "x".repeat(280) }

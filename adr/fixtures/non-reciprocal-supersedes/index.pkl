@@ -1,0 +1,3 @@
+amends "../../index.pkl"
+
+records = import*("[0-9][0-9][0-9][0-9]-*.pkl")

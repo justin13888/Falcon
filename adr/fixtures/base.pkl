@@ -1,0 +1,14 @@
+/// A valid record body every fixture amends, so each fixture states only
+/// the one property it breaks. Its own `id` comes from the amending file's
+/// name, which is the rule `id-mismatch` exercises.
+amends "../Adr.pkl"
+
+title = "Fixture record"
+status = "accepted"
+date = "2026-01-01"
+context { "A fixture needs a valid baseline." }
+decision { "Break exactly one rule per fixture." }
+consequences { "Each refusal is attributable to that rule." }
+alternatives {}
+issues { 19 }
+tags { "fixture" }
