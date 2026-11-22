@@ -498,7 +498,7 @@ the **committed-dist drift guard** — the rebuild must reproduce
 
 ### Releases (`.github/workflows/release.yml`)
 
-The release model is [ADR 0027](../../adr/0027-release-model.pkl):
+The release model is [ADR 0027](/developer/decisions/0027-release-model/):
 release-plz (`release-plz.toml`, `.github/workflows/release-plz.yml`) keeps
 a release PR open, and merging it pushes the `vX.Y.Z` tag that drives
 `release.yml`. Never triggered by a push to `master`. `workflow_dispatch`
