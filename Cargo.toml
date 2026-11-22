@@ -19,6 +19,10 @@ rust-version = "1.90"
 license = "AGPL-3.0-only"
 repository = "https://github.com/justin13888/Falcon"
 readme = "README.md"
+# Releases are git tags and GHCR artefacts, never crates.io
+# (adr/0027-release-model.pkl). Every member inherits this with
+# `publish.workspace = true`, so `cargo publish` refuses outright.
+publish = false
 
 [workspace.dependencies]
 # Async runtime

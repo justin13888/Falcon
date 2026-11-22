@@ -5,6 +5,13 @@
 ## the build features and the runtime base (docs/operations/deployment.md D7):
 ##   docker build -f deploy/Dockerfile .                      -> falcon:X.Y.Z       (CPU, distroless, default)
 ##   docker build -f deploy/Dockerfile --target runtime-cuda . -> falcon:X.Y.Z-cuda (CUDA runtime, NVDEC + CUDA EP)
+##
+## The CPU image builds for linux/amd64 and linux/arm64 (each natively, on a
+## runner of that architecture); the CUDA image is linux/amd64 only.
+##
+## Pass `--build-arg FALCON_GIT_SHA=$(git rev-parse HEAD)` so `GET /version`
+## names the exact commit (falcon-core build_info); without it the revision
+## is reported as unknown, never guessed.
 
 ARG RUST_VERSION=1.90
 # Debian suite for the ONNX Runtime fetch stages, WITHOUT a variant suffix:
@@ -27,11 +34,14 @@ ARG CUDA_VERSION=12.6.3
 # 1.22.x is not a preference: ort 2.0.0-rc.10 pins ORT_API_VERSION = 22 and
 # panics outright on an older minor. Bump this only together with `ort`.
 ARG ONNXRUNTIME_VERSION=1.22.0
-# Digests are of the upstream release tarballs, verified by download; the
-# CUDA image takes the `-gpu` build because only it carries
-# libonnxruntime_providers_cuda.so, which the `cuda` feature's execution
-# provider needs at runtime.
-ARG ONNXRUNTIME_SHA256=8344d55f93d5bc5021ce342db50f62079daf39aaafb5d311a451846228be49b3
+# The CPU image takes the library from Microsoft's NuGet package
+# (Microsoft.ML.OnnxRuntime), because that one immutable artefact carries
+# both the linux-x64 and the linux-arm64 builds under one digest, which is
+# what a multi-arch image needs. The CUDA image takes the upstream `-gpu`
+# release tarball, because only it carries libonnxruntime_providers_cuda.so,
+# which the `cuda` feature's execution provider needs at runtime. Digests are
+# of those artefacts, verified by download.
+ARG ONNXRUNTIME_NUPKG_SHA256=d571e63a2329baacb713f441e65ad75284de354db6e1ac435fe4bebbb417986a
 ARG ONNXRUNTIME_GPU_SHA256=2a19dbfa403672ec27378c3d40a68f793ac7a6327712cd0e8240a86be2b10c55
 
 # -----------------------------------------------------------------------------
@@ -92,19 +102,30 @@ RUN cargo chef cook --release --recipe-path recipe.json
 #     HTML error page to the tarball and the sha256 check reports a confusing
 #     mismatch instead of a 404.
 # -----------------------------------------------------------------------------
+#     The CPU stage picks the NuGet runtime directory for the platform being
+#     built (TARGETARCH, set by BuildKit), so one Dockerfile serves amd64 and
+#     arm64. An architecture with no entry below fails the build rather than
+#     shipping an image whose detection aborts the process on first use.
 FROM debian:${DEBIAN_SUITE}-slim AS onnxruntime-cpu
 ARG ONNXRUNTIME_VERSION
-ARG ONNXRUNTIME_SHA256
+ARG ONNXRUNTIME_NUPKG_SHA256
+ARG TARGETARCH
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl \
+    && apt-get install -y --no-install-recommends ca-certificates curl unzip \
     && rm -rf /var/lib/apt/lists/*
 RUN set -eux; \
-    curl -fsSL --retry 3 -o /tmp/ort.tgz \
-      "https://github.com/microsoft/onnxruntime/releases/download/v${ONNXRUNTIME_VERSION}/onnxruntime-linux-x64-${ONNXRUNTIME_VERSION}.tgz"; \
-    echo "${ONNXRUNTIME_SHA256}  /tmp/ort.tgz" | sha256sum -c -; \
-    mkdir -p /opt/onnxruntime; \
-    tar -xzf /tmp/ort.tgz -C /opt/onnxruntime --strip-components=1; \
-    test -f /opt/onnxruntime/lib/libonnxruntime.so
+    case "${TARGETARCH:-amd64}" in \
+      amd64) rid=linux-x64 ;; \
+      arm64) rid=linux-arm64 ;; \
+      *) echo "no ONNX Runtime build for ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL --retry 3 -o /tmp/ort.nupkg \
+      "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/${ONNXRUNTIME_VERSION}/microsoft.ml.onnxruntime.${ONNXRUNTIME_VERSION}.nupkg"; \
+    echo "${ONNXRUNTIME_NUPKG_SHA256}  /tmp/ort.nupkg" | sha256sum -c -; \
+    mkdir -p /opt/onnxruntime/lib; \
+    unzip -j /tmp/ort.nupkg "runtimes/${rid}/native/*" -d /opt/onnxruntime/lib; \
+    test -s /opt/onnxruntime/lib/libonnxruntime.so; \
+    test -s /opt/onnxruntime/lib/libonnxruntime_providers_shared.so
 
 FROM debian:${DEBIAN_SUITE}-slim AS onnxruntime-gpu
 ARG ONNXRUNTIME_VERSION
@@ -127,10 +148,24 @@ RUN set -eux; \
 #    `include_dir!` at cargo build time (docs/server/ops-ui.md "Build and
 #    embedding"); CI rebuilds the bundle from source and fails when the
 #    committed dist has drifted.
+#
+#    FALCON_GIT_SHA reaches the compiler only when it is a commit id:
+#    falcon-core reads it with `option_env!`, so an empty value would be
+#    reported as an empty revision rather than an unknown one, and anything
+#    else would be a claim about source that is not a commit. The ARG is
+#    declared after the dependency cook, so a new commit never invalidates
+#    the cooked dependency layer.
 # -----------------------------------------------------------------------------
 FROM cacher AS builder
+ARG FALCON_GIT_SHA
 COPY . .
-RUN cargo build --release --bin falcon
+RUN set -eu; \
+    if [ -z "${FALCON_GIT_SHA:-}" ]; then \
+      unset FALCON_GIT_SHA; \
+    elif ! printf '%s' "$FALCON_GIT_SHA" | grep -Eqx '[0-9a-f]{40}'; then \
+      echo "FALCON_GIT_SHA must be a full 40-hex commit id" >&2; exit 1; \
+    fi; \
+    cargo build --release --bin falcon
 
 # -----------------------------------------------------------------------------
 # 3b) CUDA build stage: same sources, built with `--features cuda` (ort CUDA
@@ -139,10 +174,18 @@ RUN cargo build --release --bin falcon
 #     load-dynamic), so this stage needs no CUDA SDK -- only the runtime image
 #     and the host driver differ (docs/cv/pipeline.md D8). The cooked tree
 #     covers the default features; `cuda`-only dependencies compile here.
+#     FALCON_GIT_SHA follows the same rule as the CPU build stage.
 # -----------------------------------------------------------------------------
 FROM cacher AS builder-cuda
+ARG FALCON_GIT_SHA
 COPY . .
-RUN cargo build --release --bin falcon --features cuda
+RUN set -eu; \
+    if [ -z "${FALCON_GIT_SHA:-}" ]; then \
+      unset FALCON_GIT_SHA; \
+    elif ! printf '%s' "$FALCON_GIT_SHA" | grep -Eqx '[0-9a-f]{40}'; then \
+      echo "FALCON_GIT_SHA must be a full 40-hex commit id" >&2; exit 1; \
+    fi; \
+    cargo build --release --bin falcon --features cuda
 
 # -----------------------------------------------------------------------------
 # 4b) CUDA runtime stage (falcon:X.Y.Z-cuda): NVIDIA's CUDA runtime image so

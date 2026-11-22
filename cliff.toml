@@ -1,0 +1,70 @@
+# git-cliff configuration: CHANGELOG.md is generated from Conventional
+# Commits, never written by hand (adr/0027-release-model.pkl).
+#
+# Two readers share this file: `git-cliff -o CHANGELOG.md` regenerates the
+# whole changelog locally, and release-plz (release-plz.toml) renders the
+# next release's entry into the release PR with the same templates.
+
+[changelog]
+header = """
+# Changelog
+
+Notable changes to Falcon, generated from its Conventional Commits by
+[git-cliff](https://git-cliff.org). Falcon follows
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html) and is **pre-1.0**,
+so a breaking change may land in a minor release; breaking entries are
+marked **BREAKING**.
+
+"""
+body = """
+{% if version -%}
+## [{{ version | trim_start_matches(pat="v") }}] - {{ timestamp | date(format="%Y-%m-%d") }}
+{% else -%}
+## [Unreleased]
+{% endif -%}
+{% for group, commits in commits | group_by(attribute="group") %}
+### {{ group | striptags | trim | upper_first }}
+{% for commit in commits %}
+- {% if commit.scope %}**{{ commit.scope }}:** {% endif %}\
+{% if commit.breaking %}**BREAKING** {% endif %}\
+{{ commit.message | split(pat="\n") | first | upper_first | trim }}\
+{% if commit.id %} ([{{ commit.id | truncate(length=7, end="") }}](https://github.com/justin13888/Falcon/commit/{{ commit.id }})){% endif %}\
+{% endfor %}
+{% endfor %}
+"""
+footer = ""
+trim = true
+
+[git]
+conventional_commits = true
+# Commits from before the Conventional Commits rule are not release notes;
+# merge commits carry no change of their own.
+filter_unconventional = true
+split_commits = false
+protect_breaking_commits = true
+filter_commits = false
+tag_pattern = "^v[0-9]+\\.[0-9]+\\.[0-9]+"
+# Native-app tags (`app-vX.Y.Z`) version a different product and never
+# bound a server release.
+skip_tags = "^app-v"
+topo_order = false
+sort_commits = "newest"
+# The two-digit `<!-- NN -->` prefixes fix the section order; `striptags` hides them.
+commit_parsers = [
+  { message = "^Merge", skip = true },
+  { message = "^chore\\(release\\)", skip = true },
+  { message = "^feat", group = "<!-- 00 -->Features" },
+  { message = "^fix", group = "<!-- 01 -->Bug fixes" },
+  { message = "^perf", group = "<!-- 02 -->Performance" },
+  { message = "^refactor", group = "<!-- 03 -->Refactoring" },
+  { message = "^docs", group = "<!-- 04 -->Documentation" },
+  { message = "^test", group = "<!-- 05 -->Tests" },
+  { message = "^build", group = "<!-- 06 -->Build" },
+  { message = "^ci", group = "<!-- 07 -->CI" },
+  { message = "^style", group = "<!-- 08 -->Style" },
+  { message = "^revert", group = "<!-- 09 -->Reverts" },
+  { message = "^chore", group = "<!-- 10 -->Chores" },
+  # Anything else that parsed (a `crate-name: ...` subject from before the
+  # rule) names no Conventional Commit type, so it is not an entry.
+  { message = ".*", skip = true },
+]
