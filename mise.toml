@@ -21,6 +21,10 @@ hk = "2.13.0"
 taplo = "0.10.0"
 # Supply-chain policy (deny.toml), run on the master CI tier (adr/0026).
 "aqua:EmbarkStudios/cargo-deny" = "0.22.0"
+# Workflow and CI-script lint (`mise run ci:test`): actionlint checks job
+# graphs, expressions and inline scripts, the latter through shellcheck.
+actionlint = "1.7.12"
+"aqua:koalaman/shellcheck" = "0.11.0"
 biome = "2.6.8"
 # The docs site (falcon-docs/, adr/0028) is built with bun, as Cloudflare
 # Pages builds it.
@@ -169,8 +173,13 @@ description = "Print the PR-tier gate groups the changed paths on stdin reach"
 run = "bash .github/ci/changes.sh"
 
 [tasks."ci:test"]
-description = "CI script cases: PR-tier path filters and slot activation"
-run = ["bash .github/ci/changes_test.sh", "bash .github/ci/slot_test.sh"]
+description = "CI: workflow and script lint, PR-tier path-filter cases, slot activation"
+run = [
+    "actionlint",
+    "shellcheck .github/ci/*.sh",
+    "bash .github/ci/changes_test.sh",
+    "bash .github/ci/slot_test.sh",
+]
 
 [tasks."hooks:install"]
 description = "Install the hk git hooks (commit-msg, pre-commit, pre-push), launched through mise"
