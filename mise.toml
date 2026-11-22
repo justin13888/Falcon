@@ -83,6 +83,16 @@ run = [
 description = "Render the decision records into the docs site (generated, gitignored)"
 run = "pkl eval --no-cache -f json adr/index.pkl | node falcon-docs/scripts/gen-adr.mjs render - falcon-docs/src/content/docs/developer/decisions"
 
+[tasks."adr:new"]
+description = "Scaffold the next-numbered decision record: mise run adr:new -- 'Title'"
+usage = 'arg "<title>" help="Record title, 5 to 80 characters"'
+# The scaffold is validated at once, so a title the schema refuses fails
+# here rather than at the next adr:check.
+run = [
+  'node falcon-docs/scripts/gen-adr.mjs new "$usage_title" adr',
+  "pkl eval --no-cache adr/index.pkl > /dev/null",
+]
+
 [tasks."adr:test"]
 description = "Decision-record generator tests (node:test)"
 run = "node --test falcon-docs/scripts/gen-adr.test.mjs"

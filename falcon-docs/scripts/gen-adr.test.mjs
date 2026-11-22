@@ -3,13 +3,13 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { REPO_URL, renderAll, renderRecord, writePages } from "./gen-adr.mjs";
+import { REPO_URL, renderAll, renderRecord, scaffold, slugify, writePages } from "./gen-adr.mjs";
 
 const ADR_DIR = fileURLToPath(new URL("../../adr/", import.meta.url));
 
@@ -143,5 +143,52 @@ describe("writePages", () => {
     const out = join(tempDir(), "a", "b");
     writePages(new Map([["index.md", "x"]]), out);
     assert.deepEqual(readdirSync(out), ["index.md"]);
+  });
+});
+
+describe("scaffold", () => {
+  test("numbers after the highest record, ignoring other files", () => {
+    const { file } = scaffold(
+      "Adopt a new thing",
+      ["Adr.pkl", "index.pkl", "fixtures", "0001-a.pkl", "0030-b.pkl", "0007-c.pkl", "99-stray.pkl"],
+      "2026-01-02",
+    );
+    assert.equal(file, "0031-adopt-a-new-thing.pkl");
+  });
+
+  test("the first record is 0001", () => {
+    assert.equal(scaffold("First record", ["Adr.pkl"], "2026-01-02").file, "0001-first-record.pkl");
+  });
+
+  test("slugs are kebab-case and cut at a word within 48 characters", () => {
+    assert.equal(slugify("Use SQLite & PostgreSQL (v2)!"), "use-sqlite-postgresql-v2");
+    const long = slugify("one two three four five six seven eight nine ten eleven twelve");
+    assert.ok(long.length <= 48, long);
+    assert.equal(long, "one-two-three-four-five-six-seven-eight-nine-ten");
+  });
+
+  test("titles the schema would refuse are refused up front", () => {
+    assert.throws(() => scaffold("abcd", [], "2026-01-02"), /5 to 80/);
+    assert.throws(() => scaffold("x".repeat(81), [], "2026-01-02"), /5 to 80/);
+    assert.throws(() => scaffold("two\nlines", [], "2026-01-02"), /single line/);
+    assert.throws(() => scaffold("!!!!!", [], "2026-01-02"), /letter or digit/);
+    assert.throws(() => scaffold("Fine title", [], "2 Jan"), /YYYY-MM-DD/);
+  });
+
+  test("the scaffold is a valid record that adr/index.pkl accepts", () => {
+    const dir = tempDir();
+    copyFileSync(join(ADR_DIR, "Adr.pkl"), join(dir, "Adr.pkl"));
+    copyFileSync(join(ADR_DIR, "index.pkl"), join(dir, "index.pkl"));
+    const title = String.raw`Quote "this" and \(not) interpolate`;
+    const { file, source } = scaffold(title, readdirSync(dir), "2026-01-02");
+    writeFileSync(join(dir, file), source);
+    const json = execFileSync("pkl", ["eval", "--no-cache", "-f", "json", join(dir, "index.pkl")], {
+      encoding: "utf8",
+    });
+    const { records } = JSON.parse(json);
+    assert.deepEqual(Object.keys(records), [file]);
+    assert.equal(records[file].id, 1);
+    assert.equal(records[file].title, title);
+    assert.equal(records[file].status, "proposed");
   });
 });

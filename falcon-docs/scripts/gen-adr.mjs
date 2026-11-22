@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Decision-record generator: renders adr/ into the docs site.
+// Decision-record generator: renders adr/ into the docs site and scaffolds
+// new records.
 //
 //   gen-adr.mjs render <index.json|-> <out-dir>
 //       Reads `pkl eval -f json adr/index.pkl` and writes one Markdown page
@@ -7,14 +8,21 @@
 //       wholly generated: every *.md already in it is removed first, so a
 //       deleted or renamed record leaves no stale page behind.
 //
-// `mise run adr:render` is the supported entry point; this file has no
-// dependencies beyond Node itself.
+//   gen-adr.mjs new <title> <adr-dir> [date]
+//       Writes the next-numbered `NNNN-slug.pkl` into <adr-dir> with status
+//       "proposed" and placeholder bullets that already satisfy Adr.pkl.
+//
+// `mise run adr:render` and `mise run adr:new` are the supported entry
+// points; this file has no dependencies beyond Node itself.
 
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const REPO_URL = "https://github.com/justin13888/Falcon";
+
+/** A record file name, as adr/index.pkl's stray-file rule accepts it. */
+const RECORD_FILE = /^(\d{4})(-[a-z0-9]+)+\.pkl$/;
 
 /** `7` -> `"0007"`. */
 export const pad = (id) => String(id).padStart(4, "0");
@@ -125,6 +133,72 @@ export function writePages(pages, outDir) {
   for (const [name, text] of pages) writeFileSync(join(outDir, name), text);
 }
 
+/** Title -> kebab-case slug of at most 48 characters, cut at a word. */
+export function slugify(title) {
+  const words = title
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+  let slug = "";
+  for (const w of words) {
+    const next = slug ? `${slug}-${w}` : w;
+    if (next.length > 48 && slug) break;
+    slug = next.slice(0, 48);
+  }
+  return slug;
+}
+
+/** A Pkl string literal; `\` is escaped first, which also defuses `\(`. */
+const pklString = (s) => `"${s.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
+
+/**
+ * A new record numbered after the highest in `existingFiles`.
+ *
+ * @param {string} title 5 to 80 characters on one line
+ * @param {string[]} existingFiles file names already in adr/
+ * @param {string} date `YYYY-MM-DD`
+ * @returns {{file: string, source: string}}
+ */
+export function scaffold(title, existingFiles, date) {
+  if (/[\r\n]/.test(title)) throw new Error("title must be a single line");
+  if (title.length < 5 || title.length > 80) throw new Error("title must be 5 to 80 characters");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error(`date must be YYYY-MM-DD, got ${date}`);
+  const slug = slugify(title);
+  if (!slug) throw new Error("title must contain a letter or digit");
+  const ids = existingFiles
+    .map((f) => RECORD_FILE.exec(f))
+    .filter(Boolean)
+    .map((m) => Number(m[1]));
+  const id = Math.max(0, ...ids) + 1;
+  if (id > 9999) throw new Error("record ids are exhausted at 9999");
+  const file = `${pad(id)}-${slug}.pkl`;
+  const source = `amends "Adr.pkl"
+
+id = ${id}
+title = ${pklString(title)}
+status = "proposed"
+date = "${date}"
+context {
+  "TODO: the forces that make this decision necessary."
+}
+decision {
+  "TODO: what is decided."
+}
+consequences {
+  "TODO: what follows from it, good and bad."
+}
+alternatives {
+  new {
+    option = "TODO: an option that was considered"
+    rejectedBecause = "TODO: why it lost."
+  }
+}
+issues {}
+tags {}
+`;
+  return { file, source };
+}
+
 function main([command, ...args]) {
   if (command === "render" && args.length === 2) {
     const [input, outDir] = args;
@@ -134,7 +208,16 @@ function main([command, ...args]) {
     console.log(`wrote ${pages.size} pages to ${outDir}`);
     return;
   }
-  console.error("usage: gen-adr.mjs render <index.json|-> <out-dir>");
+  if (command === "new" && (args.length === 2 || args.length === 3)) {
+    const [title, adrDir, date = new Date().toISOString().slice(0, 10)] = args;
+    const { file, source } = scaffold(title, readdirSync(adrDir), date);
+    const path = join(adrDir, file);
+    if (existsSync(path)) throw new Error(`${path} already exists`);
+    writeFileSync(path, source);
+    console.log(path);
+    return;
+  }
+  console.error("usage: gen-adr.mjs render <index.json|-> <out-dir>\n       gen-adr.mjs new <title> <adr-dir> [date]");
   process.exitCode = 2;
 }
 
