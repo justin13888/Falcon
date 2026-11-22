@@ -24,6 +24,7 @@ consequences {
   "Releasing is merging a pull request."
   "Crates are not published to crates.io, except possibly `falcon-client` later; every crate inherits `publish = false`."
   "Until RELEASE_PLZ_TOKEN exists, the release PR runs no CI."
+  "The GITHUB_TOKEN fallback needs the repository Actions setting \"Allow GitHub Actions to create and approve pull requests\" enabled; without it `release-plz release-pr` cannot open the release PR."
   "A static musl binary cannot load ONNX Runtime, so it serves the command-line uses; analysis needs the image."
   "Commits touching only root files are not listed in a release's entry, because release-plz scopes the changelog to packages."
 }

@@ -14,6 +14,12 @@
 # is the one event GITHUB_TOKEN may trigger. With the secret, the tag push
 # triggers release.yml on its own and the dispatch is skipped, so a release
 # is never published twice.
+#
+# Required setting: under the fallback, GitHub refuses a pull request
+# opened with GITHUB_TOKEN unless Settings > Actions > General > Workflow
+# permissions has "Allow GitHub Actions to create and approve pull
+# requests" enabled (API: `can_approve_pull_request_reviews`). Without it
+# the `release-pr` job fails on every push to master.
 name: release-plz
 
 on:
