@@ -1,0 +1,32 @@
+amends "Adr.pkl"
+
+id = 7
+title = "High availability through per-camera leases in the database"
+status = "accepted"
+date = "2026-11-21"
+context {
+  "A camera recorded by two replicas at once wastes storage and corrupts its timeline."
+  "HA should need nothing beyond PostgreSQL and object storage."
+}
+decision {
+  "Camera ownership is a per-camera lease in the database: exactly one replica records each camera."
+  "When a lease expires another replica takes the camera over."
+  "Cross-replica events use PostgreSQL LISTEN/NOTIFY, and any replica serves the API and playback."
+  "SQLite mode refuses `replicas > 1` and holds an instance lock."
+}
+consequences {
+  "Failover time is bounded by the lease TTL, and footage in that window can be lost."
+  "No consensus service, message broker or leader election outside the database."
+}
+alternatives {
+  new {
+    option = "A separate coordinator such as etcd or Consul"
+    rejectedBecause = "It is extra infrastructure that HA would depend on."
+  }
+  new {
+    option = "Active-active recording of every camera"
+    rejectedBecause = "It doubles camera load and storage and needs deduplication."
+  }
+}
+issues { 46 }
+tags { "ha"; "database" }

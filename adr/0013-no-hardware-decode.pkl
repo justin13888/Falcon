@@ -1,0 +1,27 @@
+amends "Adr.pkl"
+
+id = 13
+title = "No hardware decode: delete NVDEC and CUDA, skip VAAPI"
+status = "accepted"
+date = "2026-11-21"
+context {
+  "The target machine has no discrete GPU, and the NVDEC path is a stub."
+  "The HD 530 VAAPI decoder is weak and would need unsafe FFI or an ffmpeg dependency."
+}
+decision {
+  "Delete the NVDEC stub, the cudarc dependency and the CUDA container image; do not add VAAPI."
+  "HEVC main streams are recorded as passthrough; analysis needs an H.264 substream, which `falcon camera doctor` checks and warns about."
+}
+consequences {
+  "A smaller unsafe and FFI surface and one container image."
+  "A camera that offers only HEVC gets recording but no analysis."
+}
+alternatives {
+  new {
+    option = "VAAPI decode on the Intel iGPU"
+    rejectedBecause =
+      "The gain on HD 530 does not justify the FFI or ffmpeg surface; it is tracked as future work."
+  }
+}
+issues { 27; 65 }
+tags { "vision" }

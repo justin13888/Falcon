@@ -1,0 +1,66 @@
+/// Schema every architecture decision record amends.
+///
+/// A record is `adr/NNNN-slug.pkl` and holds nothing but this module's
+/// properties: there is no free prose, and every bullet is capped at 280
+/// characters so a record stays terse. Cross-record rules (unique ids,
+/// reciprocal supersede links) live in `index.pkl`.
+module Adr
+
+import "pkl:reflect"
+
+/// Holds no line break. The renderer writes bullets as list items, tags
+/// inside inline code and titles into a table row, so a line break would
+/// end that construct and could inject a heading or a row into the page.
+const function isOneLine(s: String): Boolean = !s.contains("\n") && !s.contains("\r")
+
+/// One terse statement on one line: non-blank, at most 280 characters.
+typealias Bullet = String(!isBlank, length <= 280, isOneLine(this))
+
+/// A non-empty list of bullets.
+typealias Bullets = Listing<Bullet>(!isEmpty)
+
+typealias Status = "proposed" | "accepted" | "superseded" | "deprecated"
+
+class Alternative {
+  /// The option that was considered.
+  option: Bullet
+
+  /// Why it lost to the decision.
+  rejectedBecause: Bullet
+}
+
+/// The four-digit prefix of this record's file name.
+hidden fileId: Int? = reflect.Module(module).uri.split("/").last.take(4).toIntOrNull()
+
+/// Matches the file name prefix: `0007-ha-model.pkl` has `id = 7`.
+id: UInt16(this == fileId)
+
+title: String(length.isBetween(5, 80), isOneLine(this))
+
+status: Status
+
+/// The day the record last changed status, `YYYY-MM-DD`.
+date: String(matches(Regex(#"\d{4}-\d{2}-\d{2}"#)))
+
+/// The forces that make a decision necessary.
+context: Bullets
+
+/// What was decided.
+decision: Bullets
+
+/// What follows from it, good and bad.
+consequences: Bullets
+
+alternatives: Listing<Alternative>
+
+/// The record this one replaces; that record must name this one back.
+supersedes: UInt16(this != id)?
+
+/// The record that replaced this one: required exactly when `status` is
+/// `"superseded"`.
+supersededBy: UInt16(this != id, status == "superseded") | Null(status != "superseded") = null
+
+/// GitHub issues that implement or discuss the decision.
+issues: Listing<UInt>
+
+tags: Listing<String(!isBlank, isOneLine(this))>

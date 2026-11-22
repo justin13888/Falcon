@@ -1,0 +1,33 @@
+amends "Adr.pkl"
+
+id = 4
+title = "Built-in alerting over SSE, UnifiedPush and signed webhooks"
+status = "accepted"
+date = "2026-11-21"
+context {
+  "Falcon has no alerting: it was delegated to MQTT and Home Assistant, which are removed."
+  "Falcon is self-hosted only, so delivery must not depend on public push relays."
+}
+decision {
+  "A built-in alert-rule engine with per-user subscriptions, filters, cooldown, dedup, quiet hours and arming modes."
+  "Delivery is SSE to every connected client, UnifiedPush to a self-hosted distributor such as ntfy, and HMAC-signed webhooks."
+  "No Web Push, FCM, APNs or email; deliveries go through a retrying outbox."
+}
+consequences {
+  "Alerts work with no third-party service in the path."
+  "iOS cannot receive background push without APNs: iOS clients alert only while foregrounded or connected, and this is documented."
+  "Web Push is excluded because browsers relay it through Google, Mozilla and Apple servers."
+}
+alternatives {
+  new {
+    option = "Web Push, FCM or APNs"
+    rejectedBecause = "Each relays notifications through a vendor's public servers."
+  }
+  new {
+    option = "Email delivery"
+    rejectedBecause =
+      "It needs an SMTP relay and owns bounce handling, a second product for little gain."
+  }
+}
+issues { 42 }
+tags { "alerts" }

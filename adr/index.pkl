@@ -1,0 +1,60 @@
+/// Every decision record, keyed by file name, with the rules that span
+/// records: ids are unique, and supersede links name existing records and
+/// point back at each other.
+///
+/// Rendering this module renders every record in full, so evaluating it is
+/// the whole record check. `pkl eval -f json adr/index.pkl` is the input
+/// `adr:render` feeds to the docs generator. A fixture directory amends this
+/// module and replaces `records` with its own glob, so the same rules judge
+/// it.
+open module index
+
+import "Adr.pkl"
+
+records: Mapping<String, Adr>(
+  hasNoStrayFiles(read*("*.pkl").keys),
+  hasUniqueIds(this),
+  supersededByIsReciprocal(this),
+  supersedesIsReciprocal(this),
+) = import*("[0-9][0-9][0-9][0-9]-*.pkl")
+
+/// File names in `adr/` that are neither the schema, this index, nor a
+/// record named `NNNN-kebab-slug.pkl`. Such a file would escape the record
+/// glob above and never be checked.
+function strayFiles(names: Collection<String>): List<String> =
+  names
+    .filter((f) ->
+      f != "Adr.pkl"
+        && f != "index.pkl"
+        && !f.matches(Regex(#"\d{4}(-[a-z0-9]+)+\.pkl"#))
+    )
+    .toList()
+    .sort()
+
+local function hasNoStrayFiles(names: Collection<String>): Boolean =
+  let (stray = strayFiles(names))
+    if (stray.isEmpty)
+      true
+    else
+      throw("Not a decision record name (want NNNN-kebab-slug.pkl): \(stray.join(", "))")
+
+local function all(m: Mapping<String, Adr>): List<Adr> = m.toMap().values
+
+/// No two records share an id.
+function hasUniqueIds(m: Mapping<String, Adr>): Boolean = all(m).isDistinctBy((r) -> r.id)
+
+/// Every `supersededBy = N` names a record N whose `supersedes` is this id.
+function supersededByIsReciprocal(m: Mapping<String, Adr>): Boolean =
+  all(m)
+    .every((r) ->
+      r.supersededBy == null
+        || all(m).any((s) -> s.id == r.supersededBy && s.supersedes == r.id)
+    )
+
+/// Every `supersedes = N` names a record N whose `supersededBy` is this id.
+function supersedesIsReciprocal(m: Mapping<String, Adr>): Boolean =
+  all(m)
+    .every((s) ->
+      s.supersedes == null
+        || all(m).any((r) -> r.id == s.supersedes && r.supersededBy == s.id)
+    )

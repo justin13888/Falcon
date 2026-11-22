@@ -11,6 +11,13 @@ Falcon is a modern, open surveillance service. It ingests surveillance streams o
 - Tests: hermetic by construction. Nextest isolates each test in its own process, so never rely on shared state or test ordering, and never mask a flake with retries.
 - Documentation: All documentation must be placed in `docs/` which intentionally tersely formatted in Markdown. It complements and provides high-level context complementing the API docs published with code.
 
+## Decisions
+
+- Architecture decisions live in `adr/` as Pkl records (`adr/NNNN-slug.pkl`) that amend the schema `adr/Adr.pkl`; there is no free prose.
+- A decision changes only through an ADR in the same change: a new record, or a new record that supersedes the old one (`supersedes` on the new, `status = "superseded"` and `supersededBy` on the old). Never rewrite an accepted record's decision in place.
+- Scaffold with `mise run adr:new -- 'Title'`; `mise run adr:render` renders the records into the docs site's Developer > Decisions section.
+- The D/A/V numbering in `docs/`, the `philosophy.md` tenets and case law, and `SLICES.md` are no longer authoritative. Where they conflict with an ADR, the ADR wins. The tenets that still hold are ADRs: minimal dependencies and no unsafe code (0031), and the error ladder (0032).
+
 ## Workspace
 
 - The root is a Cargo and mise monorepo.
@@ -28,6 +35,8 @@ mise run lint          # Clippy (hygiene lints stay at warn; correctness lints d
 mise run coverage      # LLVM coverage
 mise run features:check # every reachable feature combination
 mise run docs:check    # rustdoc with warnings denied
+mise run adr:check     # decision records against the schema and each other
+mise run adr:test      # decision-record renderer and scaffolder tests
 ```
 
 Run `mise run check` before handing off changes.

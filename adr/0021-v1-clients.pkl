@@ -1,0 +1,26 @@
+amends "Adr.pkl"
+
+id = 21
+title = "v1 ships a PWA web app and the CLI; native apps come after"
+status = "accepted"
+date = "2026-11-21"
+context {
+  "Native apps need a stable OpenAPI surface before they can be built on it."
+  "A responsive web app reaches every platform now."
+}
+decision {
+  "The v1 clients are a responsive, installable PWA web app and the `falcon` CLI."
+  "A native Android app with UnifiedPush is the first post-v1 client; iOS and desktop come after."
+}
+consequences {
+  "Background push on v1 reaches Android only through a future native app."
+  "Native apps get their own release tags and declare a minimum server API version."
+}
+alternatives {
+  new {
+    option = "Ship native apps in v1"
+    rejectedBecause = "They would be built against an API that is still changing."
+  }
+}
+issues { 50; 51; 58; 59; 60 }
+tags { "clients" }

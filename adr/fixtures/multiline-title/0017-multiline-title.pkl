@@ -1,0 +1,5 @@
+amends "../base.pkl"
+
+id = 17
+// A line break would split the rendered index table row.
+title = "Fixture\n| injected | row |"

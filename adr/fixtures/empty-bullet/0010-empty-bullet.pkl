@@ -1,0 +1,4 @@
+amends "../base.pkl"
+
+id = 10
+consequences = new Listing { "" }

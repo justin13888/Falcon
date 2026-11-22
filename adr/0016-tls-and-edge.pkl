@@ -1,0 +1,28 @@
+amends "Adr.pkl"
+
+id = 16
+title = "TLS terminates at a proxy: Caddy for compose, Ingress on Kubernetes"
+status = "accepted"
+date = "2026-11-21"
+context {
+  "Native TLS and ACME in the server add certificate failure modes to the binary."
+  "Several reverse-proxy examples multiply what must be kept working."
+}
+decision {
+  "Falcon serves HTTP/1.1 and h2c behind a proxy only, with no native TLS and no ACME."
+  "Kubernetes uses an Ingress or the Gateway API; compose uses Caddy for automatic HTTPS."
+  "The nginx and Traefik examples are dropped."
+}
+consequences {
+  "One blessed edge per deployment style."
+  "Exposing Falcon directly without a proxy is unsupported."
+}
+alternatives {
+  new {
+    option = "Native TLS with ACME in Falcon"
+    rejectedBecause =
+      "It moves certificate handling into the server, a job proxies already do well."
+  }
+}
+issues { 47 }
+tags { "deploy"; "security" }

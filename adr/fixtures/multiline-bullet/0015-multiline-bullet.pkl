@@ -1,0 +1,5 @@
+amends "../base.pkl"
+
+id = 15
+// A line break would end the rendered list item and start a heading.
+decision = new Listing { "First line.\n## Injected heading" }

@@ -1,0 +1,5 @@
+amends "../base.pkl"
+
+id = 5
+status = "superseded"
+supersededBy = 6

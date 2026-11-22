@@ -20,6 +20,9 @@ falcon.local.toml
 .env.*
 !.env.example
 
+# Decision-record pages, rendered from adr/ by `mise run adr:render`
+falcon-docs/src/content/docs/developer/decisions/
+
 # Mac
 .DS_Store
 

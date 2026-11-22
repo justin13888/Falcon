@@ -1,0 +1,32 @@
+amends "Adr.pkl"
+
+id = 31
+title = "Minimal dependencies and no unsafe code"
+status = "accepted"
+date = "2026-11-22"
+context {
+  "Every dependency is code Falcon ships, audits and upgrades, and a dependency that needs unsafe glue carries memory-safety risk into the process."
+  "This carries forward design tenet T2 from `docs/philosophy.md`, which no v1 decision reverses."
+}
+decision {
+  "A dependency is taken when it covers a hard domain (protocol correctness, crypto, codecs, SQL, inference) and refused when the need is a bounded amount of plain code."
+  "No dependency is added for a single call site that std can serve."
+  "`unsafe_code = \"forbid\"` holds workspace-wide; a dependency that demands unsafe glue or FFI in Falcon's own crates is refused."
+  "Taking FFI or unsafe needs a record that supersedes this one, naming the crate, why its domain is hard, and the scope of the exception."
+}
+consequences {
+  "Some features wait for, or go without, a pure-Rust implementation, as hardware decode does (ADR 0013)."
+  "Bounded formats such as fMP4 boxes and the ONVIF SOAP envelopes are hand-written and owned by Falcon."
+}
+alternatives {
+  new {
+    option = "Take the most capable crate for every need"
+    rejectedBecause = "It grows the audit and upgrade surface for needs a page of plain code meets."
+  }
+  new {
+    option = "Allow unsafe code with per-crate review"
+    rejectedBecause = "A workspace-wide forbid is checked by the compiler; review is not."
+  }
+}
+issues { 19 }
+tags { "process"; "dependencies" }

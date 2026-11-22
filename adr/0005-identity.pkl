@@ -1,0 +1,33 @@
+amends "Adr.pkl"
+
+id = 5
+title = "Local accounts, optional OIDC, scoped tokens and per-camera RBAC"
+status = "accepted"
+date = "2026-11-21"
+context {
+  "Daily use from a phone or the CLI has to work without an identity provider."
+  "Today access is either any authenticated user or `admin`, with no roles or per-camera grants."
+}
+decision {
+  "Built-in local accounts with argon2id password hashes."
+  "Server-side sessions: an HttpOnly cookie for the web client and opaque bearer tokens for apps and the CLI."
+  "Optional OIDC login, scoped API tokens, and RBAC with viewer, operator and admin roles plus per-camera grants."
+}
+consequences {
+  "Falcon owns a user store, login rate limiting and an audit log."
+  "Reverses the earlier decision to rely on an external OIDC issuer for all identity."
+  "First run needs an admin bootstrap: `falcon admin create` or a one-time setup token."
+}
+alternatives {
+  new {
+    option = "OIDC only"
+    rejectedBecause = "Small deployments would have to run an identity provider just to log in."
+  }
+  new {
+    option = "Stateless JWT sessions"
+    rejectedBecause =
+      "They cannot be revoked server-side without a denylist, which is a session store anyway."
+  }
+}
+issues { 38 }
+tags { "auth"; "security" }

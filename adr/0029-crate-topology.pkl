@@ -1,0 +1,28 @@
+amends "Adr.pkl"
+
+id = 29
+title = "Subsystem crates that talk through core ports"
+status = "accepted"
+date = "2026-11-21"
+context {
+  "Analysis depends on the database, the stream crate owns HTTP, ONVIF and database code, and the motion gate spans three crates."
+  "The server's `wiring.rs` is 1,700 lines."
+}
+decision {
+  "Split the workspace into core, media, ingest, storage, db, record, vision, alerts, live, api, client, server and cli crates."
+  "Subsystems talk through `falcon-core` port traits and domain events; `falcon-vision` writes through a `DetectionSink` port, never `falcon-db` directly."
+  "`wiring.rs` splits into per-subsystem `wire_*` modules, and the unused `mocks` features are removed."
+}
+consequences {
+  "Each subsystem can be tested against fakes of its ports."
+  "More crates, and a one-time move with no behaviour change."
+}
+alternatives {
+  new {
+    option = "Keep the current crates and untangle in place"
+    rejectedBecause =
+      "The cross-crate coupling would survive as long as the boundaries stay where they are."
+  }
+}
+issues { 26 }
+tags { "architecture" }

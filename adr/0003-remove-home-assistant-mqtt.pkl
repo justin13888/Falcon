@@ -1,0 +1,27 @@
+amends "Adr.pkl"
+
+id = 3
+title = "Remove the Home Assistant and MQTT integration"
+status = "accepted"
+date = "2026-11-21"
+context {
+  "Home Assistant's NVR model is too basic to carry Falcon's events, review items and playback."
+  "Falcon now ships its own clients, so an automation platform is no longer the delivery path."
+}
+decision {
+  "Remove `mqtt.rs`, the rumqttc dependency and the Home Assistant documentation completely."
+  "Integrations use HMAC-signed webhooks, SSE and the REST API instead."
+}
+consequences {
+  "One fewer protocol, broker dependency and configuration surface to maintain."
+  "Home Assistant users integrate through webhooks or the REST API rather than MQTT discovery."
+}
+alternatives {
+  new {
+    option = "Keep MQTT as an optional integration"
+    rejectedBecause =
+      "It duplicates webhooks and SSE while pulling in a broker and its failure modes."
+  }
+}
+issues { 27 }
+tags { "integrations" }

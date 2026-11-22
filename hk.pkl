@@ -1,0 +1,31 @@
+amends "package://github.com/jdx/hk/releases/download/v1.56.1/hk@1.56.1#/Config.pkl"
+
+default_branch = "master"
+
+hooks {
+  ["pre-commit"] {
+    fix = true
+    stage = true
+    stash = "git"
+    steps {
+      // Fix mode only: decision records and their schema are formatted by
+      // Pkl's own formatter, so a record never lands in a layout
+      // `pkl format` would rewrite.
+      ["pkl-format"] {
+        glob = "adr/**/*.pkl"
+        check_first = true
+        check = "pkl format --diff-name-only {{files}}"
+        fix = "pkl format -w {{files}}"
+      }
+    }
+  }
+  ["pre-push"] {
+    steps {
+      // Every record against the schema and the cross-record rules, plus
+      // the refusal fixtures. It reads only adr/, so it stays fast.
+      ["adr-check"] {
+        check = "mise run adr:check"
+      }
+    }
+  }
+}

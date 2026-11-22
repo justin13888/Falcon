@@ -1,0 +1,27 @@
+amends "Adr.pkl"
+
+id = 30
+title = "Panics unwind and are contained by supervised restart"
+status = "accepted"
+date = "2026-11-21"
+context {
+  "With `panic = \"abort\"`, one codec panic kills every camera."
+  "Global tasks are fail-stop, and reconnect backoff has no jitter."
+}
+decision {
+  "The release profile uses `panic = \"unwind\"`."
+  "Per-camera chains and global workers run under `catch_unwind` with supervised restart and jittered backoff."
+  "A task failure degrades only its own component and never exits the process."
+}
+consequences {
+  "A malformed stream from one camera cannot take down the others."
+  "Unwinding costs some binary size, and code holding locks across a panic must stay consistent."
+}
+alternatives {
+  new {
+    option = "Keep `panic = \"abort\"` and rely on a process restart"
+    rejectedBecause = "Every camera stops recording whenever any one of them hits a panic."
+  }
+}
+issues { 31 }
+tags { "reliability" }

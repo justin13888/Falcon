@@ -1,0 +1,29 @@
+amends "Adr.pkl"
+
+id = 23
+title = "Use jiff instead of chrono for time"
+status = "accepted"
+date = "2026-11-21"
+context {
+  "Kynos and spargen deprecate chrono."
+  "chrono has an open RUSTSEC advisory."
+}
+decision {
+  "Replace chrono with jiff across the workspace."
+}
+consequences {
+  "One time crate, matching the HTTP and client libraries."
+  "Every timestamp type and serialisation path changes in one migration."
+}
+alternatives {
+  new {
+    option = "Keep chrono"
+    rejectedBecause = "It conflicts with the framework's time types and carries an open advisory."
+  }
+  new {
+    option = "Use the time crate"
+    rejectedBecause = "Kynos and spargen standardise on jiff."
+  }
+}
+issues { 25 }
+tags { "dependencies" }

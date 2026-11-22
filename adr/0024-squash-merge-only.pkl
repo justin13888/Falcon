@@ -1,0 +1,27 @@
+amends "Adr.pkl"
+
+id = 24
+title = "Squash-and-merge only, with Conventional Commit titles"
+status = "accepted"
+date = "2026-11-21"
+context {
+  "The changelog and version bumps are generated from commit history."
+  "The commit-message hooks the docs claim do not exist."
+}
+decision {
+  "Pull requests merge by squash only, and the PR title must be a Conventional Commit, checked in CI."
+  "Local commits are checked by an hk `commit-msg` hook running convco."
+  "The repository settings are set to squash-only."
+}
+consequences {
+  "Master has one conventional commit per change, which the release tooling reads."
+  "The commit series inside a pull request is not preserved on master."
+}
+alternatives {
+  new {
+    option = "Merge commits"
+    rejectedBecause = "Every intermediate commit would have to be changelog-quality."
+  }
+}
+issues { 22 }
+tags { "process" }

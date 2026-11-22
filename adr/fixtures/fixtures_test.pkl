@@ -1,0 +1,99 @@
+/// The records `adr:check` must refuse, each fixture directory breaking one
+/// rule, and the one it must accept. Every refusal is pinned to the rule
+/// that caused it, so a fixture that fails for an unrelated reason (a typo,
+/// a missing property) does not pass as a refusal.
+amends "pkl:test"
+
+import "pkl:test"
+
+local function refusal(text: () -> String, rule: String): Boolean =
+  test.catch(text).startsWith(rule)
+
+local supersededByType =
+  #"Expected value of type `UInt16(this != id, status == "superseded") | Null(status != "superseded")`"#
+
+facts {
+  ["an id that differs from the file name prefix"] {
+    refusal(
+      () -> import("id-mismatch/index.pkl").output.text,
+      "Type constraint `this == fileId` violated.",
+    )
+  }
+  ["two records with the same id"] {
+    refusal(
+      () -> import("duplicate-id/index.pkl").output.text,
+      "Type constraint `hasUniqueIds(this)` violated.",
+    )
+  }
+  ["supersedes without the superseded record naming it back"] {
+    refusal(
+      () -> import("non-reciprocal-supersedes/index.pkl").output.text,
+      "Type constraint `supersedesIsReciprocal(this)` violated.",
+    )
+  }
+  ["supersededBy without the successor naming it back"] {
+    refusal(
+      () -> import("non-reciprocal-superseded-by/index.pkl").output.text,
+      "Type constraint `supersededByIsReciprocal(this)` violated.",
+    )
+  }
+  ["status superseded without supersededBy"] {
+    refusal(() -> import("superseded-without-successor/index.pkl").output.text, supersededByType)
+  }
+  ["supersededBy on a record that is not superseded"] {
+    refusal(() -> import("successor-without-superseded/index.pkl").output.text, supersededByType)
+  }
+  ["an empty bullet"] {
+    refusal(
+      () -> import("empty-bullet/index.pkl").output.text,
+      "Type constraint `!isBlank` violated.",
+    )
+  }
+  ["an empty bullet list"] {
+    refusal(
+      () -> import("empty-listing/index.pkl").output.text,
+      "Type constraint `!isEmpty` violated.",
+    )
+  }
+  ["a 281-character bullet"] {
+    refusal(
+      () -> import("long-bullet/index.pkl").output.text,
+      "Type constraint `length <= 280` violated.",
+    )
+  }
+  ["a bullet that spans lines"] {
+    refusal(
+      () -> import("multiline-bullet/index.pkl").output.text,
+      "Type constraint `isOneLine(this)` violated.",
+    )
+  }
+  ["a tag that spans lines"] {
+    refusal(
+      () -> import("multiline-tag/index.pkl").output.text,
+      "Type constraint `isOneLine(this)` violated.",
+    )
+  }
+  ["a title that spans lines"] {
+    refusal(
+      () -> import("multiline-title/index.pkl").output.text,
+      "Type constraint `isOneLine(this)` violated.",
+    )
+  }
+  ["a file in adr/ that the record glob would skip"] {
+    import("../index.pkl").strayFiles(
+      List(
+        "Adr.pkl",
+        "index.pkl",
+        "0001-api-style.pkl",
+        "12-short.pkl",
+        "0002_Snake.pkl",
+        "0003-.pkl",
+      ),
+    )
+      == List("0002_Snake.pkl", "0003-.pkl", "12-short.pkl")
+  }
+  ["a reciprocal supersede pair and a 280-character bullet are accepted"] {
+    import("valid/index.pkl").records.length == 2
+    !import("valid/index.pkl").output.text.isEmpty
+  }
+}

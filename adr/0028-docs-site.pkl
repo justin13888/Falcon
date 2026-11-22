@@ -1,0 +1,26 @@
+amends "Adr.pkl"
+
+id = 28
+title = "An Astro Starlight docs site replaces the process prose"
+status = "accepted"
+date = "2026-11-21"
+context {
+  "The docs are 13,500 lines of numbered process prose that readers cannot navigate."
+}
+decision {
+  "An Astro 7 and Starlight site in `falcon-docs/` with Tailwind 4 tokens, Geist fonts, build-time mermaid rendering, `status` and `generated` frontmatter, a link validator and llms.txt."
+  "Root `docs` is a symlink to the site's content directory; Cloudflare Pages deploys it through Git integration."
+  "The D/V/A numbering, `SLICES.md`, the ownership table, `feature-inventory.md` and `market-analysis.md` are deleted; implementation detail moves to rustdoc."
+}
+consequences {
+  "Docs are written for readers rather than for the process that built Falcon."
+  "Decisions live in `adr/` and are rendered into the site, not written inline."
+}
+alternatives {
+  new {
+    option = "Keep plain Markdown in `docs/`"
+    rejectedBecause = "It has no navigation, diagram rendering or link validation."
+  }
+}
+issues { 54; 55 }
+tags { "docs" }
