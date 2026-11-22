@@ -8,8 +8,13 @@ module Adr
 
 import "pkl:reflect"
 
-/// One terse statement: non-blank, at most 280 characters.
-typealias Bullet = String(!isBlank, length <= 280)
+/// Holds no line break. The renderer writes bullets as list items, tags
+/// inside inline code and titles into a table row, so a line break would
+/// end that construct and could inject a heading or a row into the page.
+const function isOneLine(s: String): Boolean = !s.contains("\n") && !s.contains("\r")
+
+/// One terse statement on one line: non-blank, at most 280 characters.
+typealias Bullet = String(!isBlank, length <= 280, isOneLine(this))
 
 /// A non-empty list of bullets.
 typealias Bullets = Listing<Bullet>(!isEmpty)
@@ -30,7 +35,7 @@ hidden fileId: Int? = reflect.Module(module).uri.split("/").last.take(4).toIntOr
 /// Matches the file name prefix: `0007-ha-model.pkl` has `id = 7`.
 id: UInt16(this == fileId)
 
-title: String(length.isBetween(5, 80))
+title: String(length.isBetween(5, 80), isOneLine(this))
 
 status: Status
 
@@ -58,4 +63,4 @@ supersededBy: UInt16(this != id, status == "superseded") | Null(status != "super
 /// GitHub issues that implement or discuss the decision.
 issues: Listing<UInt>
 
-tags: Listing<String(!isBlank)>
+tags: Listing<String(!isBlank, isOneLine(this))>
