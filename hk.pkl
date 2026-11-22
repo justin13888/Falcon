@@ -1,16 +1,82 @@
-amends "package://github.com/jdx/hk/releases/download/v1.56.1/hk@1.56.1#/Config.pkl"
+// Git hooks (adr/0025): fix-mode formatters on commit, checks on push, and
+// no test suite in either; CI runs the tests. The commit-message rule is
+// .convco (adr/0024). Install with `mise run hooks:install`. Every command
+// a hook runs is a mise task or a tool mise.toml pins.
+amends "package://github.com/jdx/hk/releases/download/v2.13.0/hk@2.13.0#/Config.pkl"
 
+min_hk_version = "2.13.0"
 default_branch = "master"
 
+// No repository config file exists for either tool, so the style is spelled
+// once here and matches the code already committed: taplo at four-space
+// indents with arrays left as written, biome at two-space indents and 100
+// columns. Assist actions (import sorting) are off, so the push check asks
+// for nothing the commit-time formatter did not already apply.
+local taploStyle =
+  List("-o", "indent_string=    ", "-o", "column_width=120", "-o", "array_auto_collapse=false")
+local biomeStyle = List("--indent-style=space", "--indent-width=2", "--line-width=100")
+local biomeChecks = List("--assist-enabled=false", "--no-errors-on-unmatched")
+
+// The web frontend and the docs site: the only JavaScript-family trees.
+// The committed ops UI bundle and the npm lockfile are build output.
+local webGlob =
+  List(
+    "falcon-server/ui/**/*.{js,mjs,ts,svelte,css,json}",
+    "falcon-docs/**/*.{js,mjs,ts,tsx,astro,css,json}",
+  )
+local webExclude =
+  List(
+    "falcon-server/ui/dist/**",
+    "**/node_modules/**",
+    "**/package-lock.json",
+  )
+
 hooks {
+  ["commit-msg"] {
+    steps {
+      ["convco"] {
+        check = "mise run commits:message {{commit_msg_file}}"
+      }
+    }
+  }
   ["pre-commit"] {
     fix = true
     stage = true
     stash = "git"
     steps {
-      // Fix mode only: decision records and their schema are formatted by
-      // Pkl's own formatter, so a record never lands in a layout
-      // `pkl format` would rewrite.
+      ["rustfmt"] {
+        glob = "**/*.rs"
+        check_first = true
+        check = "rustfmt --edition 2024 --check {{files}}"
+        fix = "rustfmt --edition 2024 {{files}}"
+      }
+      ["taplo"] {
+        glob = "**/*.toml"
+        env { ["RUST_LOG"] = "warn" }
+        check_first = true
+        check = new Command {
+          argv = List("taplo", "format", "--check") + taploStyle + List("{{files}}")
+        }
+        fix = new Command { argv = List("taplo", "format") + taploStyle + List("{{files}}") }
+      }
+      ["biome"] {
+        glob = webGlob
+        exclude = webExclude
+        check_first = true
+        check = new Command {
+          argv =
+            List("biome", "format", "--no-errors-on-unmatched") + biomeStyle + List("{{files}}")
+        }
+        fix = new Command {
+          argv =
+            List("biome", "format", "--write", "--no-errors-on-unmatched")
+              + biomeStyle
+              + List("{{files}}")
+        }
+      }
+      // Decision records and their schema are formatted by Pkl's own
+      // formatter, so a record never lands in a layout `pkl format` would
+      // rewrite.
       ["pkl-format"] {
         glob = "adr/**/*.pkl"
         check_first = true
@@ -21,6 +87,27 @@ hooks {
   }
   ["pre-push"] {
     steps {
+      ["cargo-fmt"] {
+        glob = "**/*.rs"
+        check = "mise run format:check"
+      }
+      ["clippy"] {
+        glob = List("**/*.rs", "**/Cargo.toml", "Cargo.lock")
+        check = "mise run lint"
+      }
+      ["biome"] {
+        glob = webGlob
+        exclude = webExclude
+        check = new Command {
+          argv = List("biome", "check") + biomeStyle + biomeChecks + List("{{files}}")
+        }
+      }
+      // Every commit being pushed, not only the newest: under squash merge
+      // the PR title is what master keeps, but the series is still what a
+      // reviewer reads.
+      ["convco"] {
+        check = "mise run commits:check"
+      }
       // Every record against the schema and the cross-record rules, plus
       // the refusal fixtures. It reads only adr/, so it stays fast.
       ["adr-check"] {
