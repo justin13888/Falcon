@@ -137,18 +137,18 @@ superseded hashes when this was measured. No task reclaims them yet; D8
 records why the obvious ones are wrong here and `cargo clean` remains the
 blunt instrument.
 
-### Key shared dependency versions (`Cargo.toml:22-103`)
+### Key shared dependency versions (root `Cargo.toml`)
 
 | Area | Pins |
 |---|---|
-| Runtime | `tokio 1` (full), `futures 0.3` |
-| HTTP/API | `axum 0.8`, `tower-http 0.6` (cors/timeout/trace/compression/fs), `async-graphql 7`, `jsonwebtoken 9` |
-| Persistence | `sqlx 0.8` (runtime-tokio, sqlite), `opendal 0.50` (s3/fs/memory) |
-| ML/video | `ort 2.0.0-rc.10` (load-dynamic, ndarray), `retina 0.4`, `h264-reader 0.7`, `image 0.25` |
-| ONVIF | `quick-xml 0.37`, `sha1 0.10` (WS-UsernameToken only), `reqwest 0.12` (no default features, rustls-tls) — all previously in the graph transitively ([../stream/onvif.md](../stream/onvif.md) D1) |
-| Crypto | `chacha20poly1305 0.10`, `hkdf 0.12`, `sha2 0.10`, `zeroize 1` |
-| Config/CLI | `figment 0.10`, `validator 0.18`, `clap 4` |
-| Observability | `tracing-opentelemetry 0.27`, `opentelemetry* 0.26`, `metrics-exporter-prometheus 0.16` |
+| Runtime | `tokio 1` (full), `futures 0.3`, `jiff 1` (std, serde; no tz database) |
+| HTTP/API | `axum 0.8`, `tower-http 0.7` (cors/timeout/trace/compression/fs), `async-graphql 7`, `jsonwebtoken 12` (aws_lc_rs) |
+| Persistence | `sqlx 0.9` (runtime-tokio, sqlite), `opendal 0.59` (s3/fs/memory) |
+| ML/video | `ort 2.0.0-rc.15` (load-dynamic, ndarray, api-22), `ndarray 0.17`, `retina 0.4`, `h264-reader 0.9`, `image 0.25` |
+| ONVIF | `quick-xml 0.42`, `sha1 0.11` (WS-UsernameToken only), `reqwest 0.13` (no default features, rustls) — all previously in the graph transitively ([../stream/onvif.md](../stream/onvif.md) D1) |
+| Crypto | `chacha20poly1305 0.11`, `hkdf 0.13`, `sha2 0.11`, `rand 0.10`, `zeroize 1` |
+| Config/CLI | `figment 0.10`, `validator 0.21`, `toml 1`, `clap 4` |
+| Observability | `tracing-opentelemetry 0.34`, `opentelemetry* 0.33`, `metrics-exporter-prometheus 0.18` |
 
 ### Container image (`deploy/Dockerfile`)
 

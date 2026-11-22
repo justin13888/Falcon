@@ -115,7 +115,7 @@ cudarc = { version = "0.19", default-features = false, features = ["std", "drive
 # is a hard domain: entities, CDATA, namespaces), sha1 is mandated by the
 # WS-UsernameToken PasswordDigest construction (legacy-interop only, not
 # security-critical hashing), and reqwest is the HTTP client three crates
-# already use (rustls-tls so https device services work; no new TLS stack).
+# already use (rustls so https device services work; no new TLS stack).
 quick-xml = "0.42"
 sha1 = "0.11"
 

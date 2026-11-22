@@ -127,7 +127,7 @@ Sources: [Frigate installation](https://docs.frigate.video/frigate/installation/
 
 ### Falcon's concrete hosting requirements today
 
-- Build: Rust 1.90, a C compiler and NASM for source-built OpenH264; the
+- Build: Rust 1.100, a C compiler and NASM for source-built OpenH264; the
   workspace uses ONNX Runtime's dynamically loaded runtime mode.
 - Runtime: the supplied image is a non-root distroless Debian 12 container,
   exposes port 3000, and expects persistent SQLite/segment storage plus
