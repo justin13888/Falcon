@@ -115,15 +115,15 @@ cudarc = { version = "0.19", default-features = false, features = ["std", "drive
 # security-critical hashing), and reqwest is the HTTP client three crates
 # already use (rustls-tls so https device services work; no new TLS stack).
 quick-xml = "0.37"
-sha1 = "0.10"
+sha1 = "0.11"
 
 # Crypto / encoding
-chacha20poly1305 = { version = "0.10", features = ["stream", "alloc"] }
-hkdf = "0.12"
-sha2 = "0.10"
-rand = "0.8"
+chacha20poly1305 = "0.11"
+hkdf = "0.13"
+sha2 = "0.11"
+rand = "0.10"
 zeroize = { version = "1", features = ["derive"] }
-base64 = "0.22"
+base64 = "0.23"
 hex = "0.4"
 # statvfs for the disk-space monitor: safe syscall wrapper (no unsafe glue,
 # `unsafe_code = "forbid"` workspace-wide rules out raw libc).

@@ -16,7 +16,6 @@ use bytes::Bytes;
 use chacha20poly1305::aead::{Aead, KeyInit};
 use chacha20poly1305::{Key, XChaCha20Poly1305, XNonce};
 use hkdf::Hkdf;
-use rand::RngCore;
 use sha2::Sha256;
 use tracing::instrument;
 use zeroize::Zeroizing;
@@ -95,10 +94,10 @@ impl SegmentEncryption for ChaCha20Encryption {
     async fn seal(&self, plaintext: Bytes, aad: &[u8]) -> Result<Bytes, EncryptionError> {
         let master = self.vault.current_key().await?;
         let mut nonce = [0u8; NONCE_LEN];
-        rand::thread_rng().fill_bytes(&mut nonce);
+        rand::fill(&mut nonce);
         let subkey = self.derive_subkey(master.as_bytes(), &nonce, aad);
-        let cipher = XChaCha20Poly1305::new(Key::from_slice(&*subkey));
-        let xnonce = XNonce::from_slice(&nonce);
+        let cipher = XChaCha20Poly1305::new(<&Key>::from(&*subkey));
+        let xnonce = <&XNonce>::from(&nonce);
         let mut ciphertext = cipher
             .encrypt(xnonce, plaintext.as_ref())
             .map_err(|_| EncryptionError::SealFailed)?;
@@ -128,8 +127,8 @@ impl SegmentEncryption for ChaCha20Encryption {
                     need: min_len,
                 })?;
         let subkey = self.derive_subkey(master.as_bytes(), &nonce_arr, aad);
-        let cipher = XChaCha20Poly1305::new(Key::from_slice(&*subkey));
-        let xnonce = XNonce::from_slice(&nonce_arr);
+        let cipher = XChaCha20Poly1305::new(<&Key>::from(&*subkey));
+        let xnonce = <&XNonce>::from(&nonce_arr);
         let plaintext = cipher
             .decrypt(xnonce, ciphertext)
             .map_err(|_| EncryptionError::OpenFailed)?;

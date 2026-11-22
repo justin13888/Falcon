@@ -18,7 +18,6 @@ use base64::engine::general_purpose::STANDARD as B64;
 use clap::Parser as _;
 use eyre::Result;
 use falcon_core::{FalconConfig, init, init_minimal};
-use rand::RngCore as _;
 
 use crate::cli::{Cli, Command};
 
@@ -79,7 +78,7 @@ fn run_config_validate(config_path: Option<std::path::PathBuf>) -> Result<()> {
 
 fn run_generate_key() -> Result<()> {
     let mut buf = [0u8; 32];
-    rand::thread_rng().fill_bytes(&mut buf);
+    rand::fill(&mut buf);
     println!("{}", B64.encode(buf));
     Ok(())
 }
