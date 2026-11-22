@@ -9,8 +9,10 @@ publish.workspace = true
 
 [features]
 default = []
-# When enabled, exports mockall-generated auto-mocks for the traits in this crate.
-# Always enabled under cfg(test); enable from a downstream crate via `features = ["mocks"]`.
+# Exports the mockall-generated mocks of this crate's traits; always on under
+# cfg(test). falcon-vision's tests consume the port mocks. A crate keeps a
+# `mocks` feature only while another crate's tests consume it
+# (docs/architecture.md).
 mocks = ["dep:mockall"]
 
 [dependencies]

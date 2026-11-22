@@ -9,6 +9,8 @@ publish.workspace = true
 
 [features]
 default = []
+# Trait mocks and `ConstantDecoder`; falcon-api's end-to-end tests consume
+# the decoder.
 mocks = ["dep:mockall"]
 # Optional CUDA acceleration: `ort` CUDA execution provider plus the NVDEC
 # decode probe/backend. The feature is gated so dev machines without CUDA
