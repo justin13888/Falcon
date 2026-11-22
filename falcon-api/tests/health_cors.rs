@@ -11,8 +11,8 @@ use falcon_api::{
     ApiState, GraphQLContext, ReadinessProbe, api_router, build_schema, cors_layer, readiness_probe,
 };
 use falcon_db::Repositories;
+use falcon_live::HlsRegistry;
 use falcon_storage::{DiskMonitor, MockStorage, OpendalStorage, Storage, StorageError};
-use falcon_stream::HlsRegistry;
 use testkit::TestInfra;
 use url::Url;
 
@@ -25,8 +25,8 @@ async fn make_state(readiness: Option<ReadinessProbe>) -> (ApiState, Repositorie
         event_bus: infra.bus.clone(),
         hls_registry: HlsRegistry::new(),
         public_origin: Url::parse("http://localhost:3000").unwrap(),
-        matcher: Arc::new(falcon_cv::CosineFaceMatcher::new(
-            infra.repos.faces.clone(),
+        matcher: Arc::new(falcon_vision::CosineFaceMatcher::new(
+            Arc::new(infra.repos.clone()),
             0.9,
         )),
         camera_lifecycle: Arc::new(falcon_api::NoopCameraLifecycle),

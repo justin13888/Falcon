@@ -14,7 +14,8 @@ use async_trait::async_trait;
 use falcon_api::{FalconSchema, GraphQLContext, PtzBackend, PtzCommandError};
 use falcon_core::CameraId;
 use falcon_db::Repositories;
-use falcon_stream::{HlsRegistry, PtzPreset, PtzVector};
+use falcon_ingest::{PtzPreset, PtzVector};
+use falcon_live::HlsRegistry;
 use testkit::TestInfra;
 use url::Url;
 
@@ -161,8 +162,8 @@ async fn setup(ptz: Arc<StubPtz>, roles: &[&str]) -> (FalconSchema, Repositories
         event_bus: infra.bus.clone(),
         hls_registry: HlsRegistry::new(),
         public_origin: Url::parse("http://localhost:3000").unwrap(),
-        matcher: Arc::new(falcon_cv::CosineFaceMatcher::new(
-            infra.repos.faces.clone(),
+        matcher: Arc::new(falcon_vision::CosineFaceMatcher::new(
+            Arc::new(infra.repos.clone()),
             0.9,
         )),
         camera_lifecycle: Arc::new(falcon_api::NoopCameraLifecycle),

@@ -10,7 +10,7 @@ use async_graphql::{Request, Variables};
 use falcon_api::{FalconSchema, GraphQLContext, build_schema};
 use falcon_core::{CameraId, RecordingId, SegmentId};
 use falcon_db::{Camera, Repositories, Segment};
-use falcon_stream::HlsRegistry;
+use falcon_live::HlsRegistry;
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
 use testkit::TestInfra;
@@ -23,8 +23,8 @@ async fn setup() -> (FalconSchema, Repositories) {
         event_bus: infra.bus.clone(),
         hls_registry: HlsRegistry::new(),
         public_origin: Url::parse("http://localhost:3000").unwrap(),
-        matcher: Arc::new(falcon_cv::CosineFaceMatcher::new(
-            infra.repos.faces.clone(),
+        matcher: Arc::new(falcon_vision::CosineFaceMatcher::new(
+            Arc::new(infra.repos.clone()),
             0.9,
         )),
         camera_lifecycle: Arc::new(falcon_api::NoopCameraLifecycle),

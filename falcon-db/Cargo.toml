@@ -9,6 +9,7 @@ publish.workspace = true
 
 [features]
 default = []
+# Repository mocks; falcon-record's recorder tests consume them.
 mocks = ["dep:mockall"]
 
 [dependencies]
@@ -32,7 +33,6 @@ tempfile = { workspace = true }
 proptest = { workspace = true }
 assert_matches = { workspace = true }
 mockall = { workspace = true }
-falcon-core = { workspace = true, features = ["mocks"] }
 # Asserts the WAL-checkpoint counters land with the labels the metrics
 # catalog pins (docs/core/observability.md).
 metrics-util = { workspace = true }

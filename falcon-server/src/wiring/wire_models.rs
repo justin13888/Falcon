@@ -1,0 +1,349 @@
+//! Model wiring: the object detector, face stack and audio classifier each
+//! resolve their model or fall back to an inert stub, per the selection
+//! matrix.
+
+use std::sync::Arc;
+
+use falcon_core::{AudioConfig, DetectionConfig, FaceConfig, FalconConfig};
+use falcon_db::Repositories;
+use falcon_vision::{
+    AnalyzerAudioFrame, ArcFaceConfig, AudioClassifier, AudioStreamSpec, CosineFaceMatcher,
+    CvError, FaceDetector, FaceEmbedder, FaceMatcher, G711Law, ModelStore, ObjectDetector,
+    OrtArcFaceEmbedder, OrtRetinaFaceDetector, OrtYamnetClassifier, OrtYoloDetector,
+    RetinaFaceConfig, StubAudioClassifier, StubFaceDetector, StubFaceEmbedder, StubObjectDetector,
+    YamnetConfig, YoloConfig, ensure_ort_runtime,
+};
+use tracing::{info, warn};
+
+/// Capacity of the hand-off channel between the per-camera audio tees and
+/// the audio analyzer ([server/wiring] pinned constants). Sized for a few
+/// seconds of coded audio frames across the camera set (~50 AAC access
+/// units/s/camera); the tee's `try_send` drops on overflow, so a stalled
+/// analyzer costs analysis latency, never recording throughput
+/// (cv/audio.md D3).
+const AUDIO_FRAME_QUEUE_CAPACITY: usize = 256;
+
+/// Resolve the object detector per the [server/wiring] implementation-selection
+/// matrix (Object detector row). `detection.model_path` is run through
+/// [`ModelStore::ensure`] ([cv/models](../../docs/cv/models.md)), verifying
+/// `detection.model_sha256` when it is set:
+///
+/// - **file present (and, if a hash is configured, verified)** → the production
+///   [`OrtYoloDetector`];
+/// - **file absent** (`CvError::ModelNotFound`) → [`StubObjectDetector`] with an
+///   empty canned list and a prominent startup `warn!` that object detection is
+///   inert, naming the missing path (cv/detection.md `StubObjectDetector`);
+/// - **integrity failure** (`CvError::IntegrityFailed`) or any other error →
+///   propagated so startup aborts (fail closed, cv/models.md D2).
+///
+/// The detector's own confidence threshold mirrors the scheduler's
+/// `detection.confidence_threshold` so postprocessing does not carry candidates
+/// the scheduler would only drop again (cv/detection.md D5).
+pub(super) async fn select_object_detector(
+    detection: &DetectionConfig,
+) -> Result<Arc<dyn ObjectDetector>, CvError> {
+    match ModelStore::ensure(&detection.model_path, detection.model_sha256.as_deref()).await {
+        Ok(handle) => {
+            // Preflight before the first ORT call: `ort` is `load-dynamic`
+            // and *panics* when libonnxruntime is absent, which under
+            // `panic = "abort"` kills the process instead of failing here.
+            ensure_ort_runtime()?;
+            let detector = OrtYoloDetector::load(
+                &handle,
+                YoloConfig {
+                    confidence_threshold: detection.confidence_threshold,
+                    ..YoloConfig::default()
+                },
+            )?;
+            info!(
+                model = %handle.path.display(),
+                sha256 = %handle.sha256,
+                size = handle.size,
+                "object detection: OrtYoloDetector loaded"
+            );
+            Ok(Arc::new(detector))
+        }
+        Err(CvError::ModelNotFound { path }) => {
+            warn!(
+                model = %path.display(),
+                "OBJECT DETECTION DISABLED: detection.model_path does not exist, falling back to \
+                 an inert StubObjectDetector — no detection events will be produced. Provision a \
+                 YOLOv8 ONNX model at this path, or set detection.enabled = false to silence this."
+            );
+            Ok(Arc::new(StubObjectDetector::new(vec![])))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Resolve the face detector per the [server/wiring] implementation-selection
+/// matrix (Face detector row), mirroring [`select_object_detector`].
+/// `face.detector_model_path` runs through [`ModelStore::ensure`]
+/// ([cv/models](../../docs/cv/models.md)), verifying `face.detector_model_sha256`
+/// when set:
+///
+/// - **file present (and, if a hash is configured, verified)** → the production
+///   [`OrtRetinaFaceDetector`], its score threshold wired from
+///   `face.detector_confidence`;
+/// - **file absent** (`CvError::ModelNotFound`) → an inert [`StubFaceDetector`]
+///   with an empty face list and a prominent startup `warn!`;
+/// - **integrity failure** / any other error → propagated so startup aborts
+///   (fail closed, cv/models.md D2).
+pub(super) async fn select_face_detector(
+    face: &FaceConfig,
+) -> Result<Arc<dyn FaceDetector>, CvError> {
+    match ModelStore::ensure(
+        &face.detector_model_path,
+        face.detector_model_sha256.as_deref(),
+    )
+    .await
+    {
+        Ok(handle) => {
+            ensure_ort_runtime()?;
+            let detector = OrtRetinaFaceDetector::load(
+                &handle,
+                RetinaFaceConfig {
+                    confidence_threshold: face.detector_confidence,
+                    ..RetinaFaceConfig::default()
+                },
+            )?;
+            info!(
+                model = %handle.path.display(),
+                sha256 = %handle.sha256,
+                size = handle.size,
+                "face detection: OrtRetinaFaceDetector loaded"
+            );
+            Ok(Arc::new(detector))
+        }
+        Err(CvError::ModelNotFound { path }) => {
+            warn!(
+                model = %path.display(),
+                "FACE DETECTION DISABLED: face.detector_model_path does not exist, falling back to \
+                 an inert StubFaceDetector — no faces will be detected or matched. Provision a \
+                 RetinaFace ONNX model at this path, or set face.enabled = false to silence this."
+            );
+            Ok(Arc::new(StubFaceDetector { faces: vec![] }))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Resolve the face embedder per the [server/wiring] matrix (Face embedder
+/// row): `face.embedder_model_path` through [`ModelStore::ensure`], verifying
+/// `face.embedder_model_sha256` when set:
+///
+/// - **file present (verified)** → the production [`OrtArcFaceEmbedder`]
+///   (512-d, inputs normalized to `[-1, 1]`, cv/face.md D1);
+/// - **file absent** → `StubFaceEmbedder::zeros(512)` + startup `warn!` (zero
+///   embeddings never match — cv/face.md D5 — so faces are detected but never
+///   matched);
+/// - **integrity failure** / any other error → propagated so startup aborts.
+pub(super) async fn select_face_embedder(
+    face: &FaceConfig,
+) -> Result<Arc<dyn FaceEmbedder>, CvError> {
+    match ModelStore::ensure(
+        &face.embedder_model_path,
+        face.embedder_model_sha256.as_deref(),
+    )
+    .await
+    {
+        Ok(handle) => {
+            ensure_ort_runtime()?;
+            let embedder = OrtArcFaceEmbedder::load(&handle, ArcFaceConfig::default())?;
+            info!(
+                model = %handle.path.display(),
+                sha256 = %handle.sha256,
+                size = handle.size,
+                "face embedding: OrtArcFaceEmbedder loaded"
+            );
+            Ok(Arc::new(embedder))
+        }
+        Err(CvError::ModelNotFound { path }) => {
+            warn!(
+                model = %path.display(),
+                "FACE EMBEDDING DISABLED: face.embedder_model_path does not exist, falling back to \
+                 a zero StubFaceEmbedder — faces will be detected but never match an identity. \
+                 Provision an ArcFace ONNX model at this path, or set face.enabled = false."
+            );
+            Ok(Arc::new(StubFaceEmbedder::zeros(512)))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Resolve the audio classifier per the [server/wiring] matrix (Audio
+/// classifier row), mirroring [`select_object_detector`] exactly:
+/// `audio.model_path` through [`ModelStore::ensure`], verifying
+/// `audio.model_sha256` when set:
+///
+/// - **file present (verified)** → the production [`OrtYamnetClassifier`]
+///   (16 kHz mono waveform in, 521 AudioSet scores mapped to the four
+///   pinned classes, cv/audio.md);
+/// - **file absent** → [`StubAudioClassifier`] + a prominent startup `warn!`
+///   that audio classification is inert (cv/audio.md D4);
+/// - **integrity failure** / any other error → propagated so startup aborts
+///   (fail closed, cv/models.md D2).
+///
+/// Callers gate on `audio.enabled` — with the subsystem off (the default)
+/// this function is never reached and no classifier exists at all.
+pub(super) async fn select_audio_classifier(
+    audio: &AudioConfig,
+) -> Result<Arc<dyn AudioClassifier>, CvError> {
+    match ModelStore::ensure(&audio.model_path, audio.model_sha256.as_deref()).await {
+        Ok(handle) => {
+            ensure_ort_runtime()?;
+            let classifier = OrtYamnetClassifier::load(
+                &handle,
+                YamnetConfig {
+                    confidence_threshold: audio.confidence_threshold,
+                    ..YamnetConfig::default()
+                },
+            )?;
+            info!(
+                model = %handle.path.display(),
+                sha256 = %handle.sha256,
+                size = handle.size,
+                "audio classification: OrtYamnetClassifier loaded"
+            );
+            Ok(Arc::new(classifier))
+        }
+        Err(CvError::ModelNotFound { path }) => {
+            warn!(
+                model = %path.display(),
+                "AUDIO CLASSIFICATION DISABLED: audio.model_path does not exist, falling back to \
+                 an inert StubAudioClassifier — no sound events will be produced and no sound \
+                 can trigger recording. Provision a YAMNet ONNX model at this path, or set \
+                 audio.enabled = false to silence this."
+            );
+            Ok(Arc::new(StubAudioClassifier::default()))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Everything the audio subsystem needs at wiring time, or `None` when
+/// `audio.enabled = false` — in which case **nothing** audio-related exists:
+/// no classifier, no channel, no tee sender, and (at the spawn site) no
+/// analyzer task ([server/wiring] step 8; the S68 Verify line).
+pub(super) struct AudioRig {
+    pub(super) classifier: Arc<dyn AudioClassifier>,
+    pub(super) frames_tx: tokio::sync::mpsc::Sender<falcon_ingest::AudioFrameNotice>,
+    pub(super) frames_rx: tokio::sync::mpsc::Receiver<falcon_ingest::AudioFrameNotice>,
+}
+
+impl std::fmt::Debug for AudioRig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AudioRig")
+            .field("classifier", &self.classifier.name())
+            .finish_non_exhaustive()
+    }
+}
+
+pub(super) async fn build_audio_rig(audio: &AudioConfig) -> Result<Option<AudioRig>, CvError> {
+    if !audio.enabled {
+        return Ok(None);
+    }
+    let classifier = select_audio_classifier(audio).await?;
+    let (frames_tx, frames_rx) = tokio::sync::mpsc::channel(AUDIO_FRAME_QUEUE_CAPACITY);
+    Ok(Some(AudioRig {
+        classifier,
+        frames_tx,
+        frames_rx,
+    }))
+}
+
+/// Map one teed audio frame onto the analyzer's crate-local shape
+/// (cv/audio.md `AudioStreamSpec`, the analyzer's own decode contract).
+/// Frames from a session whose audio parameters the
+/// analyzer cannot decode from (no audio params at all, Opus, or PCM with
+/// no companding law) are skipped; ingest only SETUPs supported codecs, so
+/// these are defensive.
+pub(super) fn analyzer_audio_frame(
+    n: falcon_ingest::AudioFrameNotice,
+) -> Option<AnalyzerAudioFrame> {
+    let params = n.params.audio.as_ref()?;
+    let spec = match params.codec {
+        falcon_media::AudioCodec::Aac => AudioStreamSpec::Aac {
+            audio_specific_config: params.audio_specific_config.clone(),
+        },
+        falcon_media::AudioCodec::Pcm => AudioStreamSpec::G711 {
+            law: match params.law? {
+                falcon_media::PcmLaw::Ulaw => G711Law::Ulaw,
+                falcon_media::PcmLaw::Alaw => G711Law::Alaw,
+            },
+        },
+        // Opus is never SETUP today ([stream/ingest] "Audio demux").
+        falcon_media::AudioCodec::Opus => return None,
+    };
+    Some(AnalyzerAudioFrame {
+        camera_id: n.camera_id,
+        payload: n.payload,
+        spec,
+    })
+}
+
+/// The analysis models `run_server` hands the scheduler and the API.
+pub(super) struct Models {
+    pub(super) object_detector: Option<Arc<dyn ObjectDetector>>,
+    pub(super) face_detector: Option<Arc<dyn FaceDetector>>,
+    pub(super) face_embedder: Option<Arc<dyn FaceEmbedder>>,
+    pub(super) face_matcher: Arc<dyn FaceMatcher>,
+    pub(super) scheduler_face_matcher: Option<Arc<dyn FaceMatcher>>,
+}
+
+/// Resolve every analysis model per the selection matrix.
+pub(super) async fn select(config: &FalconConfig, repos: &Repositories) -> eyre::Result<Models> {
+    // CV object detector + scheduler master switch ([server/wiring] matrix,
+    // Object detector row). `detection.enabled = false` skips object detection
+    // wholesale: no model is resolved, no camera is teed, and the
+    // `DetectionScheduler` is never spawned. When enabled, the detector is the
+    // production `OrtYoloDetector` if `detection.model_path` resolves through
+    // `ModelStore` (sha-verified when configured), else an inert stub with a
+    // loud startup warning.
+    let object_detector: Option<Arc<dyn ObjectDetector>> = if config.detection.enabled {
+        Some(select_object_detector(&config.detection).await?)
+    } else {
+        info!("detection.enabled = false; object detection skipped");
+        None
+    };
+    // Face detector + embedder per the matrix (Face detector / Face embedder
+    // rows), gated on `face.enabled`. Each resolves its model through
+    // `ModelStore`: present ⇒ the production ORT impl (RetinaFace / ArcFace),
+    // missing ⇒ an inert stub with a loud startup warning (the same
+    // present-or-stub-with-warning rule as `select_object_detector`). This
+    // wires `face.detector_model_path`/`_sha256`, `face.embedder_model_path`/
+    // `_sha256`, and `face.detector_confidence` to their consumers.
+    let face_detector: Option<Arc<dyn FaceDetector>> = if config.face.enabled {
+        Some(select_face_detector(&config.face).await?)
+    } else {
+        None
+    };
+    let face_embedder: Option<Arc<dyn FaceEmbedder>> = if config.face.enabled {
+        Some(select_face_embedder(&config.face).await?)
+    } else {
+        None
+    };
+    // Face matcher: a `CosineFaceMatcher` is built unconditionally so the
+    // GraphQL `enrollFace` / `deleteFaceIdentity` mutations always have a handle
+    // to `refresh()` after they commit (cv/face.md freshness contract). It is
+    // only handed to the scheduler for live matching when `face.enabled`.
+    let face_matcher: Arc<dyn FaceMatcher> = Arc::new(CosineFaceMatcher::new(
+        Arc::new(repos.clone()),
+        config.face.match_threshold,
+    ));
+    if let Err(e) = face_matcher.refresh().await {
+        warn!(error = %e, "face matcher initial refresh failed");
+    }
+    let scheduler_face_matcher: Option<Arc<dyn FaceMatcher>> = if config.face.enabled {
+        Some(face_matcher.clone())
+    } else {
+        None
+    };
+    Ok(Models {
+        object_detector,
+        face_detector,
+        face_embedder,
+        face_matcher,
+        scheduler_face_matcher,
+    })
+}

@@ -735,8 +735,8 @@ pub(crate) struct PtzPresetOut {
     pub name: Option<String>,
 }
 
-impl From<falcon_stream::PtzPreset> for PtzPresetOut {
-    fn from(p: falcon_stream::PtzPreset) -> Self {
+impl From<falcon_ingest::PtzPreset> for PtzPresetOut {
+    fn from(p: falcon_ingest::PtzPreset) -> Self {
         Self {
             token: p.token,
             name: p.name,

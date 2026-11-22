@@ -1,12 +1,17 @@
 [workspace]
 members = [
     "falcon-core",
+    "falcon-media",
+    "falcon-ingest",
     "falcon-storage",
     "falcon-db",
-    "falcon-stream",
-    "falcon-cv",
+    "falcon-record",
+    "falcon-vision",
+    "falcon-alerts",
+    "falcon-live",
     "falcon-api",
     "falcon-server",
+    "falcon-cli",
     "testkit",
     "falcon-bench",
 ]
@@ -105,7 +110,7 @@ rubato = { version = "5.1", default-features = false }
 # `dynamic-loading` dlopens libcuda at *runtime* — no link-time CUDA
 # dependency, so the workspace compiles and tests on CUDA-less machines; the
 # pinned `cuda-12060` bindings match the CUDA image's 12.6 runtime
-# (operations/deployment.md). Consumed only behind falcon-cv's `nvdec`
+# (operations/deployment.md). Consumed only behind falcon-vision's `nvdec`
 # feature (default off).
 cudarc = { version = "0.19", default-features = false, features = ["std", "driver", "dynamic-loading", "cuda-12060"] }
 
@@ -150,11 +155,16 @@ assert_matches = "1"
 
 # Internal crates (declared so member crates can depend on them via workspace = true)
 falcon-core = { path = "falcon-core" }
+falcon-media = { path = "falcon-media" }
+falcon-ingest = { path = "falcon-ingest" }
 falcon-storage = { path = "falcon-storage" }
 falcon-db = { path = "falcon-db" }
-falcon-stream = { path = "falcon-stream" }
-falcon-cv = { path = "falcon-cv" }
+falcon-record = { path = "falcon-record" }
+falcon-vision = { path = "falcon-vision" }
+falcon-alerts = { path = "falcon-alerts" }
+falcon-live = { path = "falcon-live" }
 falcon-api = { path = "falcon-api" }
+falcon-cli = { path = "falcon-cli" }
 testkit = { path = "testkit" }
 
 [workspace.lints.rust]

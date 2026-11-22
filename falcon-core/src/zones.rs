@@ -9,7 +9,7 @@
 //! per-keyframe hot path does a bitmask test, and no point-in-polygon test
 //! ever runs per pixel per frame.
 //!
-//! This lives in `falcon-core` (rather than `falcon-stream`, which owns the
+//! This lives in `falcon-core` (rather than `falcon-vision`, which owns the
 //! motion gate) because configuration validation must reject a polygon whose
 //! mask is empty at the analysis resolution — a zone that can never fire
 //! means a camera that never records — and config loading lives here.

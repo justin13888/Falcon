@@ -11,7 +11,7 @@ use std::hint::black_box;
 use std::time::Duration;
 
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
-use falcon_stream::{MediaFrame, Mp4SegmentMuxer, SegmentMuxer as _};
+use falcon_media::{MediaFrame, Mp4SegmentMuxer, SegmentMuxer as _};
 
 const KEYFRAME_BYTES: usize = 40 * 1024;
 const DELTA_BYTES: usize = 8 * 1024;

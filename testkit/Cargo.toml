@@ -11,11 +11,11 @@ publish = false
 default = []
 
 [dependencies]
-falcon-core = { workspace = true, features = ["mocks"] }
-falcon-storage = { workspace = true, features = ["mocks"] }
-falcon-db = { workspace = true, features = ["mocks"] }
-falcon-stream = { workspace = true, features = ["mocks"] }
-falcon-cv = { workspace = true, features = ["mocks"] }
+falcon-core = { workspace = true }
+falcon-storage = { workspace = true }
+falcon-db = { workspace = true }
+falcon-media = { workspace = true }
+falcon-ingest = { workspace = true }
 tokio = { workspace = true, features = ["sync"] }
 tokio-stream = { workspace = true }
 async-trait = { workspace = true }

@@ -22,14 +22,19 @@ path = "src/main.rs"
 [features]
 default = []
 dev-noauth = ["falcon-api/dev-noauth"]
-cuda = ["falcon-cv/cuda"]
+cuda = ["falcon-vision/cuda"]
 
 [dependencies]
 falcon-core = { workspace = true }
 falcon-storage = { workspace = true }
 falcon-db = { workspace = true }
-falcon-stream = { workspace = true }
-falcon-cv = { workspace = true }
+falcon-media = { workspace = true }
+falcon-ingest = { workspace = true }
+falcon-record = { workspace = true }
+falcon-vision = { workspace = true }
+falcon-live = { workspace = true }
+falcon-alerts = { workspace = true }
+falcon-cli = { workspace = true }
 falcon-api = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }

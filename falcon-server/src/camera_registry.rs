@@ -18,13 +18,13 @@ use falcon_core::{
     CameraConfig, CameraId, Clock, EventBus, GracefulShutdown, HealthSignal, IngestConfig,
     RecordingCursors, RtspTransport, await_with_timeout,
 };
-use falcon_cv::{KeyframeCodec, SchedulerKeyframe};
 use falcon_db::Repositories;
+use falcon_ingest::KeyframeBroadcaster;
+use falcon_live::{HlsAssembler, HlsRegistry};
+use falcon_media::{Mp4SegmentMuxer, VideoCodec};
+use falcon_record::{CameraSupervisor, Recorder, RecorderConfig, SupervisorConfig};
 use falcon_storage::Storage;
-use falcon_stream::{
-    CameraSupervisor, HlsAssembler, HlsRegistry, KeyframeBroadcaster, Mp4SegmentMuxer, Recorder,
-    RecorderConfig, SupervisorConfig, VideoCodec,
-};
+use falcon_vision::{KeyframeCodec, SchedulerKeyframe};
 use futures::StreamExt as _;
 use tokio::sync::{Mutex, mpsc, watch};
 use tokio::task::JoinHandle;
@@ -32,9 +32,10 @@ use tokio_util::sync::CancellationToken;
 use tracing::{Instrument as _, error, info, warn};
 use url::Url;
 
+use falcon_ingest::build_camera_ingest;
+
 use crate::wiring::{
-    MotionGateDirectory, WiringError, build_camera_ingest, build_onvif_motion_source,
-    select_motion_gate,
+    MotionGateDirectory, WiringError, build_onvif_motion_source, select_motion_gate,
 };
 
 /// Per-camera keyframe ring capacity ([stream/keyframes] Design): at one
@@ -133,12 +134,12 @@ pub(crate) struct CameraRegistryDeps {
     /// decode fails open — records continuously — instead of holding `Idle`
     /// forever on a starved analysis feed ([stream/recording] D11,
     /// [server/wiring] matrix "Motion gate" row).
-    pub analysis_capability: falcon_stream::AnalysisCapability,
+    pub analysis_capability: falcon_vision::AnalysisCapability,
     /// Feed into the audio analyzer's frame channel; `Some` iff
     /// `audio.enabled` ([cv/audio], [server/wiring] step 8). Its presence
     /// also switches on ingest audio demux (`RetinaCameraIngest::with_audio`)
     /// and installs the per-camera audio tee.
-    pub audio_frames: Option<mpsc::Sender<falcon_stream::AudioFrameNotice>>,
+    pub audio_frames: Option<mpsc::Sender<falcon_ingest::AudioFrameNotice>>,
     /// Live camera set (id, display name) driving MQTT HA discovery
     /// re-emission ([server/mqtt] A3); `None` when `[mqtt]` is absent.
     pub camera_set: Option<watch::Sender<Vec<(CameraId, String)>>>,
@@ -702,7 +703,7 @@ mod tests {
             motion_gates: Arc::new(MotionGateDirectory::default()),
             // Test chains run synthetic H.264 streams on the CPU backend's
             // capability, so no gate ever fails open for codec reasons.
-            analysis_capability: falcon_stream::AnalysisCapability {
+            analysis_capability: falcon_vision::AnalysisCapability {
                 backend: "openh264".to_string(),
                 codecs: vec![VideoCodec::H264],
             },

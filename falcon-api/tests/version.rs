@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use falcon_api::{ApiState, GraphQLContext, api_router, build_schema};
-use falcon_stream::HlsRegistry;
+use falcon_live::HlsRegistry;
 use testkit::TestInfra;
 use url::Url;
 
@@ -25,8 +25,8 @@ async fn auth_enforcing_state() -> ApiState {
         event_bus: infra.bus.clone(),
         hls_registry: HlsRegistry::new(),
         public_origin: Url::parse("http://localhost:3000").unwrap(),
-        matcher: Arc::new(falcon_cv::CosineFaceMatcher::new(
-            infra.repos.faces.clone(),
+        matcher: Arc::new(falcon_vision::CosineFaceMatcher::new(
+            Arc::new(infra.repos.clone()),
             0.9,
         )),
         camera_lifecycle: Arc::new(falcon_api::NoopCameraLifecycle),

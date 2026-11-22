@@ -1,0 +1,75 @@
+[package]
+name = "falcon-vision"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+default = []
+# Trait mocks and `ConstantDecoder`; falcon-api's end-to-end tests consume
+# the decoder.
+mocks = ["dep:mockall"]
+# Optional CUDA acceleration: `ort` CUDA execution provider plus the NVDEC
+# decode probe/backend. The feature is gated so dev machines without CUDA
+# don't pay the compile cost; it is the one knob the CUDA image build turns
+# on (operations/deployment.md CUDA image variant).
+cuda = ["ort/cuda", "nvdec"]
+# NVDEC keyframe-decode backend and its runtime probe (cv/pipeline.md D6/D8).
+# Deliberately runtime-dlopen only (cudarc `dynamic-loading`): enabling this
+# feature never adds a link-time CUDA dependency, so
+# `cargo check --workspace --all-features` passes on CUDA-less machines.
+nvdec = ["dep:cudarc"]
+
+[dependencies]
+falcon-core = { workspace = true }
+falcon-media = { workspace = true }
+# The ONVIF-event motion gate (motion/onvif.rs) subscribes through the
+# ingest crate's ONVIF client.
+falcon-ingest = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+tokio-stream = { workspace = true }
+futures = { workspace = true }
+async-trait = { workspace = true }
+serde = { workspace = true }
+bytes = { workspace = true }
+jiff = { workspace = true }
+uuid = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+metrics = { workspace = true }
+parking_lot = { workspace = true }
+arc-swap = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+ort = { workspace = true }
+ndarray = { workspace = true }
+# PCM extraction for sound-event classification (cv/audio.md): AAC-LC decode
+# + windowed-sinc resample to the classifier's 16 kHz mono contract.
+symphonia = { workspace = true }
+rubato = { workspace = true }
+image = { workspace = true }
+mockall = { workspace = true, optional = true }
+openh264 = { workspace = true }
+cudarc = { workspace = true, optional = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
+tempfile = { workspace = true }
+mockall = { workspace = true }
+assert_matches = { workspace = true }
+metrics-util = { workspace = true }
+# The ONVIF motion source tests run the SOAP cycle against a mock server.
+wiremock = { workspace = true }
+url = { workspace = true }
+falcon-core = { workspace = true, features = ["mocks"] }
+# Tests drive the vision ports through the real database adapter
+# (`falcon_db::Repositories`); production code never depends on falcon-db
+# (adr/0029-crate-topology.pkl).
+falcon-db = { workspace = true }
+
+[lints]
+workspace = true

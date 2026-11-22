@@ -15,7 +15,7 @@ use jiff::{SignedDuration, Timestamp};
 use tokio_stream::StreamExt as _;
 use tracing::{info, instrument};
 
-use falcon_stream::{PanTilt, PtzVector};
+use falcon_ingest::{PanTilt, PtzVector};
 
 use crate::auth::User;
 use crate::context::{GraphQLContext, require_role, require_user};

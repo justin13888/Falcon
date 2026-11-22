@@ -9,6 +9,7 @@ publish.workspace = true
 
 [features]
 default = []
+# `MockStorage`; falcon-record's and falcon-api's tests consume it.
 mocks = ["dep:mockall"]
 
 [dependencies]
@@ -40,7 +41,6 @@ mockall = { workspace = true }
 assert_matches = { workspace = true }
 proptest = { workspace = true }
 figment = { workspace = true, features = ["toml", "env", "test"] }
-falcon-core = { workspace = true, features = ["mocks"] }
 
 [lints]
 workspace = true

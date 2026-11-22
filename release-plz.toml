@@ -45,11 +45,16 @@ changelog_update = true
 changelog_path = "./CHANGELOG.md"
 changelog_include = [
   "falcon-core",
+  "falcon-media",
+  "falcon-ingest",
   "falcon-storage",
   "falcon-db",
-  "falcon-stream",
-  "falcon-cv",
+  "falcon-record",
+  "falcon-vision",
+  "falcon-alerts",
+  "falcon-live",
   "falcon-api",
+  "falcon-cli",
   "testkit",
   "falcon-bench",
 ]
@@ -69,15 +74,35 @@ name = "falcon-db"
 version_group = "falcon"
 
 [[package]]
-name = "falcon-stream"
+name = "falcon-media"
 version_group = "falcon"
 
 [[package]]
-name = "falcon-cv"
+name = "falcon-ingest"
+version_group = "falcon"
+
+[[package]]
+name = "falcon-record"
+version_group = "falcon"
+
+[[package]]
+name = "falcon-vision"
+version_group = "falcon"
+
+[[package]]
+name = "falcon-alerts"
+version_group = "falcon"
+
+[[package]]
+name = "falcon-live"
 version_group = "falcon"
 
 [[package]]
 name = "falcon-api"
+version_group = "falcon"
+
+[[package]]
+name = "falcon-cli"
 version_group = "falcon"
 
 [[package]]
