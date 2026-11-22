@@ -27,12 +27,13 @@ gap between what is designed and what runs.
 ## Getting set up
 
 ```bash
-mise install          # cargo-nextest, cargo-llvm-cov, cargo-hack
+mise install          # cargo tooling, node, pkl, hk, convco, taplo, biome
+mise run hooks:install # the hk git hooks, launched through mise
 mise run check        # format, lint, tests, docs — the pre-handoff gate
 ```
 
-`rust-toolchain.toml` pins the compiler; mise pins the cargo tooling. The
-web frontend needs Node 22 (`cd falcon-server/ui && npm ci`).
+`rust-toolchain.toml` pins the compiler; mise pins the rest. The web
+frontend needs Node 22 (`cd falcon-server/ui && npm ci`).
 
 | Task | Command |
 |---|---|
@@ -42,20 +43,38 @@ web frontend needs Node 22 (`cd falcon-server/ui && npm ci`).
 | Coverage | `mise run coverage` |
 | Feature combinations | `mise run features:check` |
 | Rustdoc | `mise run docs:check` |
+| One commit message | `mise run commits:message FILE` (or stdin) |
+| Commits on your branch | `mise run commits:check` |
 
 Run `mise run check` before you open a PR. CI runs the same gates.
 
-## Commits
+## Commits and merging
 
-Conventional Commits, enforced by convco through git hooks and CI; merge
-commits are exempt.
+[Conventional Commits](https://www.conventionalcommits.org/), with the
+types and scope form in [`.convco`](.convco). Merge commits are exempt.
 
-**Commits are atomic and semantic.** One concern per commit — a refactor
-and the behaviour change it enables are two commits, not one. PRs are
-usually merged rather than squashed, so the series you write is the history
-the project keeps. Write the message for someone reading `git log` in two
-years: what was wrong, and why this is the fix. "Fix bug" tells them
-nothing.
+**Pull requests merge by squash only** (ADR 0024). The PR title becomes
+the single commit master keeps, and the changelog is generated from it, so
+the title must be a Conventional Commit — `feat(stream): …`, `fix!: …` —
+and CI checks it. Write it for someone reading `git log` in two years:
+what changed and why, not "Fix bug". Mark a breaking change with `!`.
+
+**Commits inside a PR are still atomic and semantic.** One concern per
+commit — a refactor and the behaviour change it enables are two commits,
+not one — because the series is what a reviewer reads, even though master
+keeps only the squash.
+
+### Hooks
+
+`mise run hooks:install` installs the [hk](https://hk.jdx.dev) hooks in
+[`hk.pkl`](hk.pkl) (ADR 0025). They are fast by design and never run
+tests; CI does.
+
+| Hook | Runs |
+|---|---|
+| `commit-msg` | convco on the message |
+| `pre-commit` | formatters in fix mode on staged files: rustfmt, taplo, biome (ops UI, docs site), `pkl format` (`adr/`) |
+| `pre-push` | `cargo fmt --check`, clippy, `biome check`, `mise run commits:check`, `mise run adr:check` |
 
 ## Tests
 
