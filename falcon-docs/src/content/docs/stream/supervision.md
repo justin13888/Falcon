@@ -1,0 +1,140 @@
+---
+title: "Camera supervision"
+status: draft
+---
+
+**Owns:** `falcon-stream/src/supervisor.rs`
+**Related:** [ingest.md](ingest.md) (`CameraIngest::start`), [recording.md](recording.md) (`Recorder::run`), [keyframes.md](keyframes.md) (tee installation), [../core/event-bus.md](../core/event-bus.md) (`CameraStateChanged`, `SystemHealth`), [../core/shutdown.md](../core/shutdown.md), [../core/ids-and-time.md](../core/ids-and-time.md) (`Clock`), [../db/repositories.md](../db/repositories.md) (`CameraRepo::set_state`), [../server/wiring.md](../server/wiring.md)
+
+## Purpose
+
+One `CameraSupervisor` per running camera keeps its ingest → recorder
+chain alive across camera flaps: reconnect with exponential backoff,
+persist the camera's health state to the DB, and publish state
+transitions so the GraphQL API and health surface stay truthful. This is
+**the only in-process retry loop in the system** — everything else fails
+fast and lets the process restart ([../core/shutdown.md](../core/shutdown.md),
+[../architecture.md](../architecture.md) D5).
+
+## Design
+
+### Configuration
+
+`SupervisorConfig` / `BackoffConfig` defaults
+(`falcon-stream/src/supervisor.rs:25-59`), used as-is by wiring
+(`falcon-server/src/wiring.rs:146-156`):
+
+| Field | Default |
+|---|---|
+| `backoff.initial` | 1 s |
+| `backoff.max` | 60 s |
+| `backoff.multiplier` | 2.0 |
+| `unhealthy_after_failures` | 3 (consecutive) |
+
+`compute_next_delay` multiplies the current delay by `multiplier`, capped
+at `max` (`supervisor.rs:203-207`).
+
+### The loop
+
+`run(cancel)` (`supervisor.rs:101-173`) iterates until cancelled:
+
+1. If already cancelled → mark `Disabled` (detail `"shutdown"`), return
+   `Ok` (`supervisor.rs:106-110`).
+2. Mark `Connecting`; call `ingest.start()` (`supervisor.rs:112-113`).
+3. On success: mark `Healthy`, call `HealthSignal::recover` (publishes
+   `SystemHealth{Up}` only if a `Degraded` was previously emitted — the
+   edge-triggered contract, [../core/event-bus.md](../core/event-bus.md)),
+   reset `consecutive_failures = 0` and
+   `delay = initial`. When a `KeyframeBroadcaster` was installed via
+   `with_keyframe_broadcaster`, wrap the stream with `tee_keyframes` here
+   ([keyframes.md](keyframes.md)) so keyframes fan out to the CV pipeline;
+   then hand `(params, stream)` to `Recorder::run` with the same
+   cancellation token (`supervisor.rs`).
+   - `Ok(recording_id)` → clean stream end; log and reconnect (failures
+     stay 0).
+   - `Err(StreamError::Shutdown)` → mark `Disabled`, return `Ok`.
+   - `Err(other)` → `consecutive_failures += 1`.
+4. On `start` failure: `consecutive_failures += 1`
+   (`supervisor.rs:133-136`).
+5. Health verdict (`supervisor.rs`): if
+   `consecutive_failures >= unhealthy_after_failures` → mark `Unhealthy`
+   (detail `"{n} consecutive failures"`) **and** call
+   `HealthSignal::degrade` on the `camera:{camera_id}` component (one
+   `SystemHealth{Degraded}` per episode, not per retry — the
+   edge-triggered contract); else if `> 0` → mark `Degraded`.
+6. Increment **`falcon_camera_restarts_total`** (label `camera`) — on
+   every iteration, including clean stream ends (`supervisor.rs:158-160`).
+7. Backoff: `select!` between `cancel.cancelled()` (→ `Disabled`, return)
+   and `clock.sleep(delay)` (`supervisor.rs:162-170`) — the sleep goes
+   through the injected `Clock` so tests are deterministic; then
+   `delay = compute_next_delay(...)`.
+
+### State machine
+
+States are `falcon_core`'s `CameraState`, persisted as pinned strings via
+`CameraRepo::set_state` on **every**
+transition, alongside a `CameraStateChanged` event
+(`mark_state`, `supervisor.rs:175-200`). A `set_state` DB failure is
+logged and swallowed — supervision never dies because bookkeeping did.
+
+| State | Entered when | Exits to |
+|---|---|---|
+| `Connecting` | top of every iteration | `Healthy` (start ok) or verdict state (start failed) |
+| `Healthy` | `ingest.start()` succeeded; failures/delay reset | verdict state after recorder returns |
+| `Degraded` | `0 < consecutive_failures < 3` | `Connecting` after backoff |
+| `Unhealthy` | `consecutive_failures >= 3`; also emits `SystemHealth{Degraded}` | `Connecting` after backoff |
+| `Disabled` | cancellation observed, or recorder returned `StreamError::Shutdown` | terminal; `run` returns `Ok` |
+
+A clean stream end (recorder `Ok`) re-enters `Connecting` directly after
+the backoff sleep without a `Degraded`/`Unhealthy` verdict, since
+failures are 0.
+
+### Test fixture
+
+`FlakyIngest` — a `CameraIngest` that fails its first N `start` calls
+then delegates to a `SyntheticCameraIngest` — lives in this module's
+tests (`supervisor.rs:229-249`) and exercises the restart/backoff path.
+
+## Decisions
+
+- **D1 — Camera flaps are operation, not bugs.** Cameras reboot, PoE
+  switches flap, Wi-Fi drops: reconnection with backoff is normal
+  behavior, so it is the one retry loop exempt from the fail-fast rule
+  (architecture D5). Everything the supervisor cannot classify still
+  propagates: an error from `run` itself takes down the supervised task
+  and hence the process.
+- **D2 — Threshold-then-alarm.** Transient failures (< 3) only show as
+  `Degraded`; the `SystemHealth{Degraded}` event and `Unhealthy` state
+  fire at 3 consecutive failures, so one missed heartbeat never pages
+  anyone. The counter resets only on a successful `start`, not on time
+  elapsed.
+- **D3 — State writes are best-effort, dual-published.** Every transition
+  goes to both the DB (queryable truth for GraphQL) and the event bus
+  (push for subscriptions), and neither failing stops supervision. Row
+  and event carry the same payload, so consumers can use either.
+- **D4 — Cancellation-aware backoff via injected `Clock`.** The backoff
+  sleep is `clock.sleep` raced against the cancellation token, so
+  shutdown is never delayed by up to 60 s and tests drive the loop with a
+  test clock instead of real time.
+
+## Assumptions
+
+- **A1** — `ingest.start()` attempts exactly one connection and does not
+  retry internally ([ingest.md](ingest.md) D4); otherwise backoff would
+  compound.
+- **A2** — `Recorder::run` returning `Err(StreamError::Shutdown)` is the
+  only in-band shutdown signal from below; all other errors mean
+  "reconnect".
+- **A3** — The camera row exists before the supervisor starts
+  (`set_state` updates, never inserts); the camera registry
+  ([../server/wiring.md](../server/wiring.md)) creates supervisors only
+  after boot reconciliation or a committed camera mutation has written the
+  row. The one tolerated exception is mid-removal: `removeCamera` deletes
+  the row before cancelling the chain, so the final `Disabled` `set_state`
+  may hit zero rows — logged, swallowed, harmless.
+- **A4** — One supervisor instance per camera per process; nothing
+  serializes concurrent `set_state` writers for the same camera.
+
+## Current deviations
+
+None.
