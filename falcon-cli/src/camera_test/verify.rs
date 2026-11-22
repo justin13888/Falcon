@@ -124,7 +124,6 @@ pub(crate) fn check(report: &CameraReport) -> Vec<String> {
             }
         }
         if report.onvif.device_service.is_some()
-            || report.onvif.ptz.is_some()
             || report.onvif.audio.is_some()
             || !report.onvif.profiles.is_empty()
         {

@@ -129,7 +129,7 @@ audience = "falcon"
 # id = "0192f7b8-7c80-7000-8000-000000000001"
 # name = "Front door"
 # url = "rtsp://mediamtx:8554/cam"   # or synthetic://test?fps=30 for dev
-# onvif_url = "http://mediamtx/onvif/device_service"  # opt-in: enables PTZ (docs/configuration.md)
+# onvif_url = "http://mediamtx/onvif/device_service"  # opt-in: enables ONVIF (docs/configuration.md)
 # Subscribe to the camera's ONVIF pull-point events and gate recording on
 # the motion it reports (docs/stream/recording.md). Requires onvif_url.
 # onvif_events = true

@@ -21,19 +21,15 @@ pub(crate) fn get_stream_uri_body(profile_token: &str) -> String {
 }
 
 /// One media profile from `GetProfiles`. Falcon keeps only what its
-/// consumers need: the token (every other Media/PTZ call takes it), the
-/// display name, and whether the profile carries a PTZ configuration.
+/// consumers need: the token (every other Media call takes it), the
+/// display name, and the audio encoding.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MediaProfile {
     /// The profile's `token` attribute — the handle passed to
-    /// `GetStreamUri` and every PTZ operation.
+    /// `GetStreamUri`.
     pub token: String,
     /// `tt:Name` (empty when the device omits it).
     pub name: String,
-    /// The token of the profile's `PTZConfiguration`, when it has one.
-    /// `None` means PTZ operations on this profile will be refused by the
-    /// device.
-    pub ptz_configuration_token: Option<String>,
     /// The `AudioEncoderConfiguration/Encoding` value (`AAC`, `G711`,
     /// `G726`), when the profile carries an audio encoder. `None` means the
     /// profile is video-only. Consumed by the compatibility report's
@@ -58,10 +54,6 @@ pub(crate) fn parse_profiles(doc: &XmlNode) -> Result<Vec<MediaProfile>, OnvifEr
             .child("Name")
             .map(|n| n.text().to_string())
             .unwrap_or_default();
-        let ptz_configuration_token = node
-            .child("PTZConfiguration")
-            .and_then(|p| p.attr("token"))
-            .map(str::to_string);
         let audio_encoding = node
             .child("AudioEncoderConfiguration")
             .and_then(|a| a.child("Encoding"))
@@ -70,7 +62,6 @@ pub(crate) fn parse_profiles(doc: &XmlNode) -> Result<Vec<MediaProfile>, OnvifEr
         profiles.push(MediaProfile {
             token,
             name,
-            ptz_configuration_token,
             audio_encoding,
         });
     }
@@ -106,9 +97,6 @@ mod tests {
           <tt:Name>VideoEncoder_1</tt:Name>
           <tt:Encoding>H264</tt:Encoding>
         </tt:VideoEncoderConfiguration>
-        <tt:PTZConfiguration token="PTZ_1">
-          <tt:Name>ptz0</tt:Name>
-        </tt:PTZConfiguration>
         <tt:AudioEncoderConfiguration token="AudioEncoder_1">
           <tt:Name>audio0</tt:Name>
           <tt:Encoding>AAC</tt:Encoding>
@@ -132,13 +120,11 @@ mod tests {
                 MediaProfile {
                     token: "Profile_1".into(),
                     name: "mainStream".into(),
-                    ptz_configuration_token: Some("PTZ_1".into()),
                     audio_encoding: Some("AAC".into()),
                 },
                 MediaProfile {
                     token: "Profile_2".into(),
                     name: "subStream".into(),
-                    ptz_configuration_token: None,
                     audio_encoding: None,
                 },
             ]

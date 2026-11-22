@@ -789,11 +789,9 @@ pub struct CameraConfig {
     pub password_env: Option<String>,
     /// Optional ONVIF device-service endpoint for this camera
     /// (conventionally `http://<host>/onvif/device_service`), consumed by
-    /// the PTZ mutation backend ([api/graphql] PTZ, [stream/onvif] D7).
-    /// **PTZ is opt-in per camera**: absent means the camera advertises no
-    /// PTZ capability and the PTZ surface refuses commands with a typed
-    /// error instead of timing out against a host that never spoke ONVIF.
-    /// ONVIF requests authenticate with the same `username`/`password_env`
+    /// the pull-point event subscription (`onvif_events`, [stream/onvif]).
+    /// **ONVIF is opt-in per camera**: absent means Falcon never speaks
+    /// ONVIF to it. ONVIF requests authenticate with the same `username`/`password_env`
     /// pair as RTSP (stream/onvif.md D3).
     #[serde(default)]
     pub onvif_url: Option<Url>,
@@ -1780,7 +1778,7 @@ mod tests {
 
     /// S75 (configuration.md `cameras.<label>.onvif_url`): the optional
     /// ONVIF device-service endpoint parses from TOML and defaults to
-    /// absent — PTZ is opt-in per camera.
+    /// absent — ONVIF is opt-in per camera.
     #[test]
     fn onvif_url_parses_and_defaults_to_absent() {
         Jail::expect_with(|jail| {
@@ -1819,7 +1817,7 @@ mod tests {
             );
             assert!(
                 cfg.cameras["back"].onvif_url.is_none(),
-                "absent onvif_url means no PTZ capability"
+                "absent onvif_url means no ONVIF endpoint"
             );
             Ok(())
         });

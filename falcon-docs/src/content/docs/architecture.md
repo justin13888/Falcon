@@ -59,7 +59,7 @@ flowchart LR
   db --> record & live & api
   vision -. DetectionSink / FaceGallery ports .-> db
   record & vision & live & cli --> server
-  media & ingest & live & vision --> api --> server
+  media & live & vision --> api --> server
 ```
 
 Rules:
@@ -71,8 +71,8 @@ Rules:
   on `falcon-db`, `falcon-ingest`, `falcon-media` and `falcon-storage`;
   `falcon-vision` on `falcon-ingest` and `falcon-media`; `falcon-live` on
   `falcon-db`, `falcon-media` and `falcon-storage`; `falcon-api` on
-  `falcon-db`, `falcon-ingest`, `falcon-live`, `falcon-media`,
-  `falcon-storage` and `falcon-vision`. Any other work it needs from a
+  `falcon-db`, `falcon-live`, `falcon-media`, `falcon-storage` and
+  `falcon-vision`. Any other work it needs from a
   subsystem goes through a trait instead of that subsystem's crate:
   `falcon-vision` writes detections, face matches and sound events through
   `DetectionSink` and reads enrollments through `FaceGallery`, both in
@@ -271,11 +271,12 @@ doc owning it.
   and prevents dependency cycles; it is the vocabulary crate.
 - **D7 — ONVIF Profile S is the camera-integration boundary.** Cameras are
   integrated through open protocols only: RTSP URLs today, plus ONVIF
-  Profile S (WS-Discovery, GetStreamUri/profiles, PTZ, pull-point events)
-  tracked as [#1](https://github.com/justin13888/Falcon/issues/1). The
-  client half of that boundary is implemented in
-  `falcon-ingest/src/onvif/` ([stream/onvif.md](stream/onvif.md)) —
-  discovery, media, device information, PTZ calls, and pull-point events,
+  Profile S (WS-Discovery, GetStreamUri/profiles, pull-point events)
+  tracked as [#1](https://github.com/justin13888/Falcon/issues/1); camera
+  control (PTZ) is out of scope (adr/0019). The client half of that
+  boundary is implemented in `falcon-ingest/src/onvif/`
+  ([stream/onvif.md](stream/onvif.md)) — discovery, media, device
+  information, and pull-point events,
   the last of which feeds device-side motion into recording
   ([stream/recording.md](stream/recording.md) "ONVIF-triggered
   force-open"). The boundary is now implemented in full. Falcon
@@ -283,12 +284,10 @@ doc owning it.
   brand-specific integrations are an unbounded, untestable support matrix,
   and firmware management is a security liability that belongs to vendor
   tools. Rejected: per-brand "optimized" API clients, automatic firmware
-  updates. Two surfaces now depend on this boundary being implemented: the
-  PTZ mutations designed in [api/graphql.md](api/graphql.md), and the
-  `falcon camera-test` compatibility program
+  updates. The `falcon camera-test` compatibility program
   ([operations/camera-compatibility.md](operations/camera-compatibility.md)),
-  which uses ONVIF `GetDeviceInformation` to make community compatibility
-  reports verifiable rather than self-asserted.
+  depends on it: it uses ONVIF `GetDeviceInformation` to make community
+  compatibility reports verifiable rather than self-asserted.
 - **D9 — Notification delivery.** *(Superseded.)* The MQTT / Home
   Assistant publisher is removed (adr/0003); Falcon delivers alerts itself
   over SSE, UnifiedPush and signed webhooks (adr/0004).
@@ -297,8 +296,8 @@ doc owning it.
   and rejected a bundled SPA outright; the SPA rejection is withdrawn. The
   rest of the boundary stands unchanged.)* The binary serves and embeds one
   first-party **web** NVR frontend — live grid, playback timeline with
-  export, camera administration, face management, motion-zone editing, PTZ
-  controls, browser PKCE login — described in
+  export, camera administration, face management, motion-zone editing,
+  browser PKCE login — described in
   [server/ops-ui.md](server/ops-ui.md). The withdrawn rejection was argued
   on "a second product to maintain," which is true and is the accepted
   cost: an NVR whose only first-party surface is a diagnostics page pushes

@@ -42,7 +42,6 @@ fn onvif_observation() -> OnvifObservation {
         },
         device_service: Url::parse("http://10.0.0.5:8080/onvif/device_service").unwrap(),
         profiles: vec!["S".to_string(), "T".to_string()],
-        ptz: false,
         audio: true,
         audio_codec: Some("aac".to_string()),
         warnings: Vec::new(),
@@ -218,7 +217,6 @@ fn complete_report_matches_the_pinned_schema_exactly() {
             "reachable",
             "device_service",
             "profiles",
-            "ptz",
             "audio",
             "audio_codec"
         ])
@@ -252,7 +250,6 @@ fn rtsp_only_report_is_clearly_incomplete_not_plausible() {
     assert!(!report.onvif.reachable);
     assert_eq!(report.onvif.device_service, None);
     assert!(report.onvif.profiles.is_empty());
-    assert_eq!(report.onvif.ptz, None);
     assert_eq!(report.onvif.audio, None);
     assert_eq!(report.onvif.audio_codec, None);
     // The degradation is flagged, machine-readably.
@@ -269,7 +266,7 @@ fn rtsp_only_report_is_clearly_incomplete_not_plausible() {
     let value = serde_json::to_value(&report).unwrap();
     assert_eq!(value["device"]["manufacturer"], serde_json::Value::Null);
     assert_eq!(value["device"]["serial_hash"], serde_json::Value::Null);
-    assert_eq!(value["onvif"]["ptz"], serde_json::Value::Null);
+    assert_eq!(value["onvif"]["audio"], serde_json::Value::Null);
 }
 
 #[test]

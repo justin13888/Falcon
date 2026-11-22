@@ -58,15 +58,6 @@ pub(crate) struct Camera {
 
 #[ComplexObject]
 impl Camera {
-    /// Whether this camera has an ONVIF endpoint configured for PTZ
-    /// (api/graphql.md PTZ). A config-derived capability signal, not a live
-    /// device probe — a device that answers but reports no PTZ service still
-    /// refuses the mutations with `NOT_FOUND`.
-    async fn ptz_supported(&self, ctx: &Context<'_>) -> FieldResult<bool> {
-        let gctx = ctx.data_unchecked::<crate::context::GraphQLContext>();
-        Ok(gctx.ptz.supports(self.typed_id).await)
-    }
-
     /// The camera's **effective** motion zones (api/graphql.md zone
     /// surface): the `zones_json` override when one is set, else the config
     /// file's zones, else empty (the implicit whole-frame zone —
@@ -719,69 +710,4 @@ pub(crate) struct SetCameraZonesInput {
     /// whole-frame zone), distinct from `clearCameraZones` (back to
     /// config-managed).
     pub zones: Vec<ZoneInput>,
-}
-
-// ---------------------------------------------------------------------------
-// PTZ (api/graphql.md "PTZ", D9)
-// ---------------------------------------------------------------------------
-
-/// One device-side PTZ preset (api/graphql.md `PtzPreset`): `token` is the
-/// device's opaque handle, passed back verbatim to `ptzGotoPreset` — Falcon
-/// stores no preset state of its own (D9).
-#[derive(Debug, Clone, SimpleObject)]
-#[graphql(name = "PtzPreset")]
-pub(crate) struct PtzPresetOut {
-    pub token: String,
-    pub name: Option<String>,
-}
-
-impl From<falcon_ingest::PtzPreset> for PtzPresetOut {
-    fn from(p: falcon_ingest::PtzPreset) -> Self {
-        Self {
-            token: p.token,
-            name: p.name,
-        }
-    }
-}
-
-/// `ptzContinuousMove` input: normalized velocities in `[-1.0, 1.0]`;
-/// `timeout_seconds` is the device-enforced deadman (absent = the device
-/// default).
-#[derive(Debug, Clone, InputObject)]
-pub(crate) struct PtzContinuousMoveInput {
-    pub camera_id: ID,
-    pub pan: Option<f64>,
-    pub tilt: Option<f64>,
-    pub zoom: Option<f64>,
-    pub timeout_seconds: Option<f64>,
-}
-
-/// `ptzStop` input: both axes default to `true` (stop everything).
-#[derive(Debug, Clone, InputObject)]
-pub(crate) struct PtzStopInput {
-    pub camera_id: ID,
-    pub pan_tilt: Option<bool>,
-    pub zoom: Option<bool>,
-}
-
-/// `ptzAbsoluteMove` input: pan/tilt in `[-1.0, 1.0]`, zoom position in
-/// `[0.0, 1.0]`, speed in `(0.0, 1.0]` (absent = the device default).
-#[derive(Debug, Clone, InputObject)]
-pub(crate) struct PtzAbsoluteMoveInput {
-    pub camera_id: ID,
-    pub pan: Option<f64>,
-    pub tilt: Option<f64>,
-    pub zoom: Option<f64>,
-    pub speed: Option<f64>,
-}
-
-/// `ptzRelativeMove` input: normalized translations in `[-1.0, 1.0]`, speed
-/// in `(0.0, 1.0]` (absent = the device default).
-#[derive(Debug, Clone, InputObject)]
-pub(crate) struct PtzRelativeMoveInput {
-    pub camera_id: ID,
-    pub pan: Option<f64>,
-    pub tilt: Option<f64>,
-    pub zoom: Option<f64>,
-    pub speed: Option<f64>,
 }

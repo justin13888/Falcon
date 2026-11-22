@@ -31,7 +31,6 @@ async fn setup() -> (FalconSchema, Repositories, Arc<dyn falcon_core::EventBus>)
             0.9,
         )),
         camera_lifecycle: Arc::new(falcon_api::NoopCameraLifecycle),
-        ptz: Arc::new(falcon_api::NoPtzBackend),
         discovery: Arc::new(falcon_api::NoDiscovery),
         config_zones: Arc::new(std::collections::HashMap::new()),
     };

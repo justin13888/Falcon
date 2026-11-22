@@ -115,10 +115,10 @@ Owns line. This table is the authoritative map.
 | [cv/face.md](cv/face.md) | `falcon-cv/src/face.rs`, `falcon-cv/src/ort_retinaface.rs`, `falcon-cv/src/ort_arcface.rs`, `falcon-cv/src/matcher.rs`, `falcon-cv/tests/ort_retinaface_arcface.rs` |
 | [cv/models.md](cv/models.md) | `falcon-cv/src/model_store.rs` |
 | [cv/audio.md](cv/audio.md) | `falcon-cv/src/audio.rs`, `falcon-cv/src/ort_yamnet.rs`, `falcon-cv/src/pcm.rs`, `falcon-cv/tests/ort_yamnet_inference.rs` |
-| [api/graphql.md](api/graphql.md) | `falcon-api/src/schema.rs`, `falcon-api/src/types.rs`, `falcon-api/src/scalars.rs`, `falcon-api/src/context.rs`, `falcon-api/src/ptz.rs`, `falcon-api/src/discovery.rs` |
+| [api/graphql.md](api/graphql.md) | `falcon-api/src/schema.rs`, `falcon-api/src/types.rs`, `falcon-api/src/scalars.rs`, `falcon-api/src/context.rs`, `falcon-api/src/discovery.rs` |
 | [api/auth.md](api/auth.md) | `falcon-api/src/auth.rs` |
 | [api/http.md](api/http.md) | `falcon-api/src/routes.rs`, `falcon-api/src/error.rs` |
-| [server/wiring.md](server/wiring.md) | `falcon-server/src/wiring.rs`, `falcon-server/src/camera_registry.rs`, `falcon-server/src/ptz.rs`, `falcon-server/src/discovery_backend.rs` |
+| [server/wiring.md](server/wiring.md) | `falcon-server/src/wiring.rs`, `falcon-server/src/camera_registry.rs`, `falcon-server/src/discovery_backend.rs` |
 | [server/ops-ui.md](server/ops-ui.md) | `falcon-server/src/ui.rs`, `falcon-server/ui/**` (the Vite + Svelte + TypeScript frontend source tree with its npm `package-lock.json`, the SHA-256-pinned vendored assets under `falcon-server/ui/vendor/`, and the committed, embedded build output under `falcon-server/ui/dist/`) |
 | [server/runtime.md](server/runtime.md) | `falcon-server/src/main.rs`, `falcon-server/src/cli.rs`, `falcon-server/src/signal.rs`, `falcon-server/src/camera_test.rs`, `falcon-server/src/camera_test/*.rs`, `falcon-server/src/discover.rs`, `falcon-server/src/discover/*.rs` |
 | [operations/deployment.md](operations/deployment.md) | `deploy/Dockerfile`, `deploy/compose.yaml`, `deploy/dex.yaml`, `deploy/prometheus.yaml`, `deploy/prometheus-rules.yaml`, `deploy/otel-collector.yaml`, root `Cargo.toml` (profiles/lints/deps), `rust-toolchain.toml`, `.cargo/config.toml`, `.github/workflows/ci.yml`, `mise.toml` |

@@ -19,11 +19,10 @@
     transport: string;
     state: string;
     stateDetail: string | null;
-    ptzSupported: boolean;
     zonesSource: "CONFIG" | "MUTATION";
   }
 
-  const CAMERA_FIELDS = "id name url transport state stateDetail ptzSupported zonesSource";
+  const CAMERA_FIELDS = "id name url transport state stateDetail zonesSource";
 
   let cameras = $state<AdminCamera[] | null>(null);
   let error = $state<string | null>(null);
@@ -175,7 +174,6 @@
             <th>url</th>
             <th>transport</th>
             <th>state</th>
-            <th>ptz</th>
             <th>zones</th>
             {#if $isAdmin}<th></th>{/if}
           </tr>
@@ -184,7 +182,7 @@
           {#each cameras as camera (camera.id)}
             {#if editId === camera.id}
               <tr>
-                <td colspan={$isAdmin ? 7 : 6}>
+                <td colspan={$isAdmin ? 6 : 5}>
                   <form class="edit" onsubmit={saveEdit}>
                     <input type="text" bind:value={editName} aria-label="camera name" required />
                     <input type="text" bind:value={editUrl} aria-label="camera url" required />
@@ -204,7 +202,6 @@
                     {camera.state.toLowerCase()}
                   </span>
                 </td>
-                <td>{camera.ptzSupported ? "yes" : "—"}</td>
                 <td class="dim">{camera.zonesSource === "MUTATION" ? "override" : "config"}</td>
                 {#if $isAdmin}
                   <td class="actions">

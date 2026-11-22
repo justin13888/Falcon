@@ -33,9 +33,9 @@ device and no such camera has been tested.**
 
 ## Table
 
-| Manufacturer | Model | Firmware | Serial hash | Codec / profile | Resolution | FPS | Keyframe interval | Transport | Params | ONVIF profiles | PTZ | Audio | Status | Falcon version | Notes |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| _ExampleCorp_ ⚠️ **EXAMPLE ROW — NOT A REAL DEVICE** | _EC-2000_ | _V5.7.3_ | _3f2a91c4e7b05d18_ | _h264 / High 8-bit_ | _2560×1440_ | _20_ | _2.0 s (40 f)_ | _tcp_ | _in_band_ | _S, T_ | _no_ | _aac_ | _ok_ | _0.4.1_ | _Illustrative only. Shows the shape a merged row takes; delete on first real submission._ |
+| Manufacturer | Model | Firmware | Serial hash | Codec / profile | Resolution | FPS | Keyframe interval | Transport | Params | ONVIF profiles | Audio | Status | Falcon version | Notes |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| _ExampleCorp_ ⚠️ **EXAMPLE ROW — NOT A REAL DEVICE** | _EC-2000_ | _V5.7.3_ | _3f2a91c4e7b05d18_ | _h264 / High 8-bit_ | _2560×1440_ | _20_ | _2.0 s (40 f)_ | _tcp_ | _in_band_ | _S, T_ | _aac_ | _ok_ | _0.4.1_ | _Illustrative only. Shows the shape a merged row takes; delete on first real submission._ |
 
 ### Column meanings
 
@@ -52,7 +52,7 @@ Every column maps to a field of the `falcon-camera-report/v1` document
 | Transport | `stream.transport` — the transport that actually worked |
 | Params | `stream.parameter_sets` — `in_band` \| `sdp_only` \| `session_start` |
 | ONVIF profiles | `onvif.profiles` |
-| PTZ, Audio | `onvif.ptz`, `onvif.audio_codec` (or `no`) |
+| Audio | `onvif.audio_codec` (or `no`) |
 | Status | `result.status` — `ok` \| `degraded` \| `failed` |
 | Falcon version | `falcon_version` that produced the report |
 | Notes | `result.warnings` plus submitter prose |

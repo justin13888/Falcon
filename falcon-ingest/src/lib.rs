@@ -17,8 +17,7 @@ pub use ingest::{CameraIngest, FrameStream, RetinaCameraIngest, SyntheticCameraI
 pub use keyframe::{KeyframeBroadcaster, KeyframeNotice, KeyframeStream};
 pub use onvif::{
     Capabilities, DeviceInformation, DiscoveredDevice, MediaProfile, MotionNotification,
-    OnvifClient, OnvifError, PanTilt, PtzPreset, PtzVector, PullPointSubscription,
-    SubscriptionTerm,
+    OnvifClient, OnvifError, PullPointSubscription, SubscriptionTerm,
 };
 // WS-Discovery, re-exported as a module because callers want both
 // `discover` (multicast) and `probe` (directed).

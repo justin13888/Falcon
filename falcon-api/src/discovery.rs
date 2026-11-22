@@ -1,8 +1,8 @@
 //! The GraphQL discovery query's bridge to WS-Discovery.
 //!
-//! Mirrors the [`PtzBackend`](crate::PtzBackend) seam: one implementation
-//! per composition root, a no-op for tests, and no ONVIF types in the
-//! schema layer.
+//! A seam like [`CameraLifecycle`](crate::CameraLifecycle): one
+//! implementation per composition root, a no-op for tests, and no ONVIF
+//! types in the schema layer.
 //!
 //! **Results are deliberately unenriched.** The CLI (`falcon discover`)
 //! resolves each device's identity and RTSP stream URI, but that needs

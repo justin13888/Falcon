@@ -69,10 +69,6 @@ image = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 tempfile = { workspace = true }
 bytes = { workspace = true }
-# ONVIF PTZ backend tests run the SOAP cycle against a mock HTTP server
-# (stream/onvif.md test idiom).
-wiremock = { workspace = true }
-assert_matches = { workspace = true }
 tower = { workspace = true, features = ["util"] }
 reqwest = { workspace = true, features = ["json"] }
 testkit = { workspace = true }

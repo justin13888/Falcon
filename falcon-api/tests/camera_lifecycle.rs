@@ -84,7 +84,6 @@ async fn setup(lifecycle: Arc<RecordingLifecycle>) -> (FalconSchema, Repositorie
             0.9,
         )),
         camera_lifecycle: lifecycle,
-        ptz: Arc::new(falcon_api::NoPtzBackend),
         discovery: Arc::new(falcon_api::NoDiscovery),
         config_zones: Arc::new(std::collections::HashMap::new()),
     };

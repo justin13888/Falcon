@@ -29,9 +29,9 @@ and observability.
 
 **Most of the product gaps this document previously listed have closed.** The
 first-party web NVR frontend (live grid, playback timeline with export,
-camera administration, face management, PTZ controls, motion-zone editor,
+camera administration, face management, motion-zone editor,
 browser PKCE login), runtime camera lifecycle, historical playback and VOD
-playlists, ONVIF Profile S with PTZ mutations, H.265 ingest and passthrough
+playlists, ONVIF Profile S, H.265 ingest and passthrough
 recording, polygon motion zones, and sound-event classification are all
 **implemented** — not target design. Host sizing is addressed by
 `docs/operations/host-setup.md`.
@@ -60,12 +60,12 @@ detector plugins, but has a heavier multi-service runtime.
 |---|---|---|---|---|
 | Primary positioning | Headless, API-first surveillance server | Local AI NVR designed around Home Assistant | Commercial Windows VMS/NVR | Web-based, extensible NVR/VMS |
 | License/model | AGPL-3.0 source | Open-source core; optional Frigate+ services/models | Proprietary paid license; up to 128 cameras | Open-source/community plus subscription/commercial offerings |
-| Operator UI | Implemented: a first-party Svelte web NVR frontend embedded at `/ui` — live grid, playback timeline with range export, camera administration, face management, PTZ controls, motion-zone editor, readiness strip, and browser PKCE login ([ops UI](server/ops-ui.md), S71-S77); plus GraphQL Playground. No browser end-to-end test coverage yet | Full responsive live, review, explore, export, and settings UI | Native Windows console, UI3 web app, and mobile apps | Full browser dashboard and administrative UI |
-| Camera ingest | RTSP H.264 **and H.265** (`rtsp://`/`synthetic://` only; other schemes rejected at config load), optional AAC/G.711 audio on the same session; ONVIF Profile S client for device identity, profiles and PTZ | FFmpeg/go2rtc camera inputs and restreaming | Network/USB/analog/Desktop sources; broad codec/device support | FFmpeg-based monitors and broad stream inputs |
+| Operator UI | Implemented: a first-party Svelte web NVR frontend embedded at `/ui` — live grid, playback timeline with range export, camera administration, face management, motion-zone editor, readiness strip, and browser PKCE login ([ops UI](server/ops-ui.md), S71-S77); plus GraphQL Playground. No browser end-to-end test coverage yet | Full responsive live, review, explore, export, and settings UI | Native Windows console, UI3 web app, and mobile apps | Full browser dashboard and administrative UI |
+| Camera ingest | RTSP H.264 **and H.265** (`rtsp://`/`synthetic://` only; other schemes rejected at config load), optional AAC/G.711 audio on the same session; ONVIF Profile S client for device identity, profiles and pull-point events | FFmpeg/go2rtc camera inputs and restreaming | Network/USB/analog/Desktop sources; broad codec/device support | FFmpeg-based monitors and broad stream inputs |
 | Recording | H.264/H.265 passthrough fMP4 segments (no transcoding), continuous or gated by a decoded-luma/SSIM motion gate with polygon zones; optional audio track; audio events can force the gate open | Continuous/event-aware recording, retention, review and exports | Continuous/periodic/motion/audio triggered; multiple file formats | Continuous, event, motion and timelapse workflows |
 | Live delivery | Plain HLS | MSE/WebRTC/go2rtc and RTSP restream, including two-way-talk paths | Native console, web and mobile remote live view | Browser streams, embeds and API stream access |
 | Historical UX/export | Implemented: time-range VOD HLS playlists (6 h max span, retention gaps rendered as gaps), the `playbackTimeline` query, and a scrubbable frontend timeline with click-to-seek and drag-select range export | Review/History/Explore and normal or timelapse exports | Mature clips/alerts/timeline playback and export | Videos, alarms, timelapse and file APIs/UI |
-| Camera control | Implemented: PTZ over ONVIF as five admin-gated GraphQL mutations plus `ptzPresets` and a `Camera.ptzSupported` capability signal, with press-and-hold UI controls; live camera create/update/remove rebuilds supervised chains without a restart. **Unverified against real PTZ hardware.** WS-Discovery and ONVIF stream-URI resolution exist in the library but no surface consumes them yet | Camera-specific integrations and go2rtc; HA ecosystem | PTZ, IR, listen/talk and broad device management | ONVIF and custom GET/PUT/POST PTZ through UI/API |
+| Camera control | No PTZ (removed until asked for, adr/0019); live camera create/update/remove rebuilds supervised chains without a restart. WS-Discovery and ONVIF stream-URI resolution exist in the library but no surface consumes them yet | Camera-specific integrations and go2rtc; HA ecosystem | PTZ, IR, listen/talk and broad device management | ONVIF and custom GET/PUT/POST PTZ through UI/API |
 | API/integration | GraphQL queries/mutations/subscriptions | HTTP API, MQTT, Home Assistant integration | Built-in web server/API and alert actions | REST API and WebSocket; dashboard itself uses the API |
 | Notifications/actions | GraphQL subscriptions today; a built-in alert engine delivering over SSE, UnifiedPush and signed webhooks is planned (adr/0004) | MQTT, Home Assistant and native web-push workflows | Rich action sets including email, push, sound and programs/scripts | Event filters, alarms, MQTT/SMTP/FTP/ONVIF triggers, multi-camera actions |
 | Authentication | External OIDC/JWT; user/admin roles | Local users/auth plus HA deployment patterns | Built-in users and permission-based viewing | Users, groups and API/session keys |
@@ -173,7 +173,7 @@ Sources: [Frigate installation](https://docs.frigate.video/frigate/installation/
    longer a categorical gap — but the alternatives' surfaces are years more
    mature, and Falcon's has no browser end-to-end test coverage and no
    remote-viewing story beyond a browser pointed at the reverse proxy.
-2. **Camera ecosystem.** Falcon has ONVIF Profile S, PTZ, H.264/H.265 and
+2. **Camera ecosystem.** Falcon has ONVIF Profile S, H.264/H.265 and
    audio ingest. Still absent: two-way talk, restreaming, ONVIF pull-point
    events, camera auto-discovery reachable by a user, and — decisively — a
    tested-device compatibility table with any entries in it.
@@ -214,7 +214,7 @@ and none of them overrides a T1 boundary.
 
 *Shipped since the previous revision, and struck from this table:* runtime
 camera lifecycle management (S70); historical playback, export, and the
-operator dashboard (S69, S71-S73, S77); ONVIF Profile S and PTZ (S74, S75).
+operator dashboard (S69, S71-S73, S77); ONVIF Profile S (S74).
 Outbound *notification* delivery (email/push/SMS) remains deliberately
 excluded — see the T1 boundary; a generic webhook sink would be an event
 transport, not a notification feature, and is unscheduled.

@@ -4,13 +4,13 @@ status: draft
 ---
 
 **Owns:** `falcon-server/src/ui.rs`, `falcon-server/ui/**` (the Vite + Svelte + TypeScript source tree: `package.json`, `package-lock.json`, `vite.config.ts`, `svelte.config.js`, `tsconfig.json`, `index.html`, `src/**`), `falcon-server/ui/vendor/hls.min.js`, `falcon-server/ui/dist/**` (build output, **committed** and embedded)
-**Related:** [../architecture.md](../architecture.md) (D8 — client-surface scope), [../api/http.md](../api/http.md) (route gating D3, auth flow), [../api/auth.md](../api/auth.md) (resource-server model, browser PKCE), [../api/graphql.md](../api/graphql.md) (`playbackTimeline`, camera/face/PTZ mutations, D8 on zones), [../stream/hls.md](../stream/hls.md) (live and VOD playlists), [wiring.md](wiring.md) (mount), [../configuration.md](../configuration.md) (`server.enable_ui`)
+**Related:** [../architecture.md](../architecture.md) (D8 — client-surface scope), [../api/http.md](../api/http.md) (route gating D3, auth flow), [../api/auth.md](../api/auth.md) (resource-server model, browser PKCE), [../api/graphql.md](../api/graphql.md) (`playbackTimeline`, camera/face mutations, D8 on zones), [../stream/hls.md](../stream/hls.md) (live and VOD playlists), [wiring.md](wiring.md) (mount), [../configuration.md](../configuration.md) (`server.enable_ui`)
 
 ## Purpose
 
 Falcon ships a **first-party web NVR frontend**: the operator surface for
 live view, historical playback, camera administration, face management,
-motion-zone editing, and PTZ control, served by the same binary that
+and motion-zone editing, served by the same binary that
 records the video. It is not a diagnostics page — it is the daily-driver
 client for an operator who does not want to write a GraphQL client to use
 their own NVR.
@@ -202,8 +202,7 @@ transport; `UpdateCameraInput`: name, URL — per-camera
 detection/face/motion/retention settings stay config-owned,
 [../configuration.md](../configuration.md)) and surface mutation errors by
 `code` (`NOT_FOUND`, `BAD_REQUEST`) rather than a generic failure toast.
-The camera table also shows each camera's state, `ptzSupported`, and
-`zonesSource`. These mutations are **admin**-gated; a `user`-scoped token
+The camera table also shows each camera's state and `zonesSource`. These mutations are **admin**-gated; a `user`-scoped token
 gets the views without the forms, driven off `{ me { roles } }` — the UI
 hides what the server would refuse, and the server still refuses it.
 
@@ -289,23 +288,6 @@ messages — including the empty-mask rasterization error only the server
 can compute — inline. It draws the effective zones, shows
 `Camera.zonesSource`, warns before a save overwrites config-managed
 zones, and offers "return to config" through `clearCameraZones`.
-
-### PTZ controls
-
-For cameras that support it, the camera-detail view renders a control
-cluster: pan/tilt arrows and zoom via `ptzContinuousMove` on
-press-and-hold (half-speed velocity, pan and tilt always supplied
-together per the ONVIF `PanTilt` element, a 5 s `timeoutSeconds` deadman)
-with `ptzStop` on release — including on component unmount mid-hold, so a
-navigation never leaves a camera moving — and a preset list from
-`ptzPresets` recalled with `ptzGotoPreset`
-([../api/graphql.md](../api/graphql.md) D9). `ptzAbsoluteMove` /
-`ptzRelativeMove` remain API-surface for external clients; no UI gesture
-binds them yet (click-to-center is a candidate refinement, not a pinned
-behavior). Controls are rendered only for cameras whose PTZ capability the
-API reports (`Camera.ptzSupported`) — hidden entirely otherwise — and are
-admin-gated like the mutations behind them. **PTZ requires ONVIF
-Profile S** ([../architecture.md](../architecture.md) D7).
 
 ### Source offer (AGPL-3.0 section 13)
 
@@ -456,7 +438,7 @@ entirely and every request goes out unauthenticated. `/health/ready` and
 
 None. The frontend views this document designs — live grid, playback
 timeline with export, event feeds, camera administration, face
-management, the motion zone editor, and PTZ controls — all exist as
+management, and the motion zone editor — all exist as
 described (S71–S77). Playwright/browser end-to-end coverage of the UI
 remains an open verification gap tracked by the slices, not a design
 deviation.
