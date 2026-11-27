@@ -117,7 +117,7 @@ Owns line. This table is the authoritative map.
 | [cv/audio.md](cv/audio.md) | `falcon-cv/src/audio.rs`, `falcon-cv/src/ort_yamnet.rs`, `falcon-cv/src/pcm.rs`, `falcon-cv/tests/ort_yamnet_inference.rs` |
 | [api/graphql.md](api/graphql.md) | `falcon-api/src/schema.rs`, `falcon-api/src/types.rs`, `falcon-api/src/scalars.rs`, `falcon-api/src/context.rs`, `falcon-api/src/ptz.rs`, `falcon-api/src/discovery.rs` |
 | [api/auth.md](api/auth.md) | `falcon-api/src/auth.rs` |
-| [api/http.md](api/http.md) | `falcon-api/src/routes.rs`, `falcon-api/src/error.rs` |
+| [api/http.md](api/http.md) | `falcon-api/src/routes.rs`, `falcon-api/src/request_origin.rs`, `falcon-api/src/error.rs` |
 | [server/wiring.md](server/wiring.md) | `falcon-server/src/wiring.rs`, `falcon-server/src/camera_registry.rs`, `falcon-server/src/ptz.rs`, `falcon-server/src/discovery_backend.rs` |
 | [server/ops-ui.md](server/ops-ui.md) | `falcon-server/src/ui.rs`, `falcon-server/ui/**` (the Vite + Svelte + TypeScript frontend source tree with its npm `package-lock.json`, the SHA-256-pinned vendored assets under `falcon-server/ui/vendor/`, and the committed, embedded build output under `falcon-server/ui/dist/`) |
 | [server/mqtt.md](server/mqtt.md) | `falcon-server/src/mqtt.rs` |

@@ -129,8 +129,8 @@ implementation names, `label` is a COCO class, `result` is the enum below.
 | `falcon_hls_window_segments` | gauge | `camera` | `falcon-stream/src/hls.rs` (`bootstrap`, `ingest_event`) |
 | `falcon_event_bus_receivers` | gauge | — | `falcon-core/src/event_bus.rs` (`publish`, `subscribe`) |
 | `falcon_event_bus_lagged_events_total` | counter | — | `falcon-core/src/event_bus.rs` (`subscribe` stream, incremented by the `lost` count) |
-| `falcon_http_requests_total` | counter | `route` (axum `MatchedPath` template, `unmatched` fallback), `status` | `falcon-api/src/routes.rs` (`track_http_metrics`, main bind only) |
-| `falcon_http_request_seconds` | histogram | `route` | `falcon-api/src/routes.rs` (`track_http_metrics`) |
+| `falcon_http_requests_total` | counter | `route` (axum `MatchedPath` template, `unmatched` fallback), `status` | `falcon-api/src/routes.rs` (`track_http_metrics`, main bind only; includes Host/Origin refusals, `status="403"`, and CORS-answered preflights) |
+| `falcon_http_request_seconds` | histogram | `route` | `falcon-api/src/routes.rs` (`track_http_metrics`; includes Host/Origin refusals and CORS-answered preflights) |
 | `falcon_auth_failures_total` | counter | `reason` ∈ {`malformed`, `missing_kid`, `unknown_kid`, `unsupported_key`, `bad_signature`, `expired`, `bad_audience`, `bad_issuer`, `missing_claim`, `jwks_unavailable`}, `transport` ∈ {`http`, `websocket`} | `falcon-api/src/auth.rs` (every rejected credential, [api/auth](../api/auth.md)) |
 | `falcon_db_pool_connections` | gauge | `state` ∈ {`idle`, `active`} | `falcon-db/src/pool.rs` (`sample_metrics`, driven by the `db-pool-metrics` task every 60 s) |
 | `falcon_recorder_parts_total` | counter | `camera` | `falcon-stream/src/recorder.rs` (`finalize_segment` — LL-HLS parts muxed into the segments written, [stream/hls](../stream/hls.md) `EXT-X-PART`) |

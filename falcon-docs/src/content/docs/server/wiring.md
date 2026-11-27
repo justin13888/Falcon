@@ -262,7 +262,7 @@ deviation):
 | Face matcher | `face.enabled` | `CosineFaceMatcher` + periodic and mutation-triggered index refresh | — | as designed: matcher built unconditionally and carried in `GraphQLContext`; refreshed at startup, every 60s by a supervised task, and after each `enrollFace`/`deleteFaceIdentity` mutation (`wiring.rs`) |
 | Retention | per camera | one supervised sweeper iterating cameras, each honoring its own `retention_days` (0 = keep forever) | — | as designed (`wiring.rs`; [stream/retention](../stream/retention.md)) |
 | Token verifier | `auth.enabled` | `OidcVerifier` | `NoAuthVerifier` | as designed (`wiring.rs:236-244`) |
-| HTTP middleware | `server.cors_allow_origins` | `CorsLayer` (policy in [api/http](../api/http.md)) + `TraceLayer` | — | as designed: `cors_layer(&server.cors_allow_origins)` + `TraceLayer::new_for_http()` layered on the merged router |
+| HTTP middleware | `server.cors_allow_origins`, `server.allowed_hosts` | `CorsLayer` and the `refuse_foreign_requests` Host/Origin checks (policy in [api/http](../api/http.md)) + `TraceLayer` | — | as designed: `cors_layer(&server.cors_allow_origins)`, then `refuse_foreign_requests` outside it, then `track_http_metrics` outside both, + `TraceLayer::new_for_http()` layered on the merged router |
 | `public_origin` | `server.public_origin` | use it verbatim | **required**: startup error when unset and `server.bind` is a wildcard address (`0.0.0.0`/`[::]`) — the fallback `http://{bind}` would be unusable | as designed: `resolve_public_origin` errors on wildcard binds, falls back to `http://{bind}` only for concrete loopback/routable binds |
 
 ### Pinned constants set here

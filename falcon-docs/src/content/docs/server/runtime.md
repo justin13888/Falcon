@@ -190,7 +190,7 @@ falcon [-c /etc/falcon/config.toml] healthcheck [--url http://127.0.0.1:3000/hea
 
 | Argument / flag | Default | Meaning |
 |---|---|---|
-| `--url <url>` | derived from `server.bind` (below) | absolute URL to probe; overrides derivation for split binds, reverse-proxied setups, or diagnostics |
+| `--url <url>` | derived from `server.bind` (below) | absolute URL to probe; overrides derivation for split binds, reverse-proxied setups, or diagnostics. A hostname in it must be listed in `server.allowed_hosts` (IP addresses and `localhost` always pass), or the probe gets `403` |
 | `--timeout <seconds>` | `2` | combined connect + read deadline; exceeding it is a failure |
 
 **URL derivation.** With no arguments the subcommand loads config through
@@ -236,7 +236,7 @@ Exit codes:
 |---|---|
 | `0` | `200` from `/health/live` — the process is live |
 | `1` | usage or configuration error (unreadable config, malformed `--url`) |
-| `2` | probe failed: connection refused, timeout, or a non-`200` status |
+| `2` | probe failed: connection refused, timeout, or a non-`200` status; the reason is printed to stderr as `healthcheck: …` |
 
 ### Signal handling
 

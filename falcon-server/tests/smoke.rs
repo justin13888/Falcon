@@ -94,6 +94,33 @@ async fn server_boots_serves_health_live_and_shuts_down() {
         panic!("server never became live on {url}");
     }
 
+    // The Host and Origin checks cover the UI and CORS preflights
+    // ([api/http]): a foreign Host on `/ui` and a foreign-Origin preflight
+    // are both refused.
+    let ui = client
+        .get(format!("http://{bind}/ui"))
+        .header(reqwest::header::HOST, "evil.example")
+        .send()
+        .await
+        .expect("foreign-Host ui request");
+    assert_eq!(
+        ui.status(),
+        reqwest::StatusCode::FORBIDDEN,
+        "foreign Host on /ui"
+    );
+    let preflight = client
+        .request(reqwest::Method::OPTIONS, format!("http://{bind}/graphql"))
+        .header(reqwest::header::ORIGIN, "https://evil.example")
+        .header(reqwest::header::ACCESS_CONTROL_REQUEST_METHOD, "POST")
+        .send()
+        .await
+        .expect("foreign-Origin preflight");
+    assert_eq!(
+        preflight.status(),
+        reqwest::StatusCode::FORBIDDEN,
+        "foreign-Origin preflight"
+    );
+
     // Boot camera reconciliation ([server/wiring] startup order): the
     // configured camera must exist as a DB row and recording must actually
     // start — `recordings` FK-references `cameras`, and before the
@@ -310,6 +337,13 @@ fn healthcheck_exit_codes_against_dead_port_and_bad_url() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(out.stdout.is_empty(), "no stdout on probe failure");
+    // The reason goes to stderr, which the container runtime keeps as the
+    // HEALTHCHECK's output.
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.starts_with("healthcheck: "),
+        "probe failure must explain itself on stderr, got {stderr:?}"
+    );
 
     // A malformed --url is a usage error ⇒ exit 1, before any probe.
     let out = Command::new(exe)
@@ -416,6 +450,59 @@ async fn split_metrics_bind_moves_scrape_target_off_main_bind() {
         .await
         .expect("ui request");
     assert_eq!(ui.status(), reqwest::StatusCode::NOT_FOUND);
+
+    // The Host and Origin checks guard the main listener only ([api/http]):
+    // a foreign Host is refused there and still served on the ops listener.
+    for (listener, expected) in [
+        (&bind, reqwest::StatusCode::FORBIDDEN),
+        (&ops_bind, reqwest::StatusCode::OK),
+    ] {
+        let resp = client
+            .get(format!("http://{listener}/health/live"))
+            .header(reqwest::header::HOST, "evil.example")
+            .send()
+            .await
+            .expect("foreign-Host request");
+        assert_eq!(resp.status(), expected, "foreign Host on {listener}");
+    }
+    // A same-origin preflight, answered by the CORS layer, reaches the
+    // metrics too.
+    let preflight = client
+        .request(reqwest::Method::OPTIONS, format!("http://{bind}/version"))
+        .header(reqwest::header::ORIGIN, format!("http://{bind}"))
+        .header(reqwest::header::ACCESS_CONTROL_REQUEST_METHOD, "POST")
+        .send()
+        .await
+        .expect("same-origin preflight");
+    assert!(
+        preflight.status().is_success(),
+        "same-origin preflight: {}",
+        preflight.status()
+    );
+    // The refusal and the preflight are counted under their routes
+    // ([api/http] HTTP metrics).
+    let exposition = client
+        .get(format!("http://{ops_bind}/metrics"))
+        .send()
+        .await
+        .expect("ops-bind metrics request")
+        .text()
+        .await
+        .expect("metrics body");
+    assert!(
+        exposition.lines().any(|line| {
+            line.starts_with("falcon_http_requests_total{")
+                && line.contains(r#"route="/health/live""#)
+                && line.contains(r#"status="403""#)
+        }),
+        "no 403 sample for /health/live in:\n{exposition}"
+    );
+    assert!(
+        exposition.lines().any(|line| {
+            line.starts_with("falcon_http_requests_total{") && line.contains(r#"route="/version""#)
+        }),
+        "no /version sample for the preflight in:\n{exposition}"
+    );
 
     // Readiness answers identically on both listeners.
     for base in [&bind, &ops_bind] {

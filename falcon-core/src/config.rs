@@ -11,6 +11,7 @@
 //! before any service starts.
 
 use std::collections::BTreeMap;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -125,6 +126,26 @@ impl FalconConfig {
             );
             return Err(ConfigError::Validation(wrapped));
         }
+        // Load-time bind rule: a hostname `server.bind` must be an allowed
+        // Host, or the server's own healthcheck and `http://{bind}` fallback
+        // URLs are refused by the Host check (docs/api/http.md).
+        if let Some(host) = cfg.server.unlisted_bind_hostname() {
+            let mut wrapped = ValidationErrors::new();
+            wrapped.add(
+                "server",
+                ValidationError::new("bind_host_not_allowed").with_message(
+                    format!(
+                        "server.bind = `{}` names the host `{host}`, which server.allowed_hosts \
+                         does not list, so the server would refuse its own healthcheck and \
+                         http://{{bind}} URLs; add `{host}` to server.allowed_hosts or bind an \
+                         IP address",
+                        cfg.server.bind
+                    )
+                    .into(),
+                ),
+            );
+            return Err(ConfigError::Validation(wrapped));
+        }
         // `#[validate(nested)]` doesn't descend into BTreeMap values, so we
         // run per-camera validation explicitly. We surface the first failure
         // with the offending camera key for an actionable error message. The
@@ -159,6 +180,16 @@ pub struct ServerConfig {
     pub public_origin: Option<Url>,
     /// Comma-separated CORS origins; empty means same-origin only.
     pub cors_allow_origins: Vec<Url>,
+    /// Hostnames a request to the main listener may name in `Host`, besides
+    /// IP literals and `localhost` names (docs/api/http.md). Any other `Host`
+    /// is refused with `403`, which stops DNS rebinding; behind a reverse
+    /// proxy, list the public hostname it forwards. Matched
+    /// case-insensitively with the port ignored. Each entry is a bare
+    /// hostname — no scheme, port, path, or wildcard — and anything else is a
+    /// **startup** validation error rather than a rule that never matches.
+    /// Empty by default.
+    #[validate(custom(function = "validate_allowed_hosts"))]
+    pub allowed_hosts: Vec<String>,
     /// Whether to expose the GraphQL Playground at `/playground`.
     pub enable_playground: bool,
     /// Whether to expose the ops UI at `/ui` (status, live view,
@@ -182,6 +213,42 @@ impl ServerConfig {
     pub fn trusted_proxy_networks(&self) -> Result<Vec<IpNet>, ValidationError> {
         parse_trusted_proxies(&self.trusted_proxies)
     }
+
+    /// Whether a request to the main listener may name `host` in `Host`: an
+    /// IP literal, `localhost` or a `*.localhost` name, or an
+    /// `allowed_hosts` entry, all case-insensitive. `host` is the host part
+    /// of an authority: no port, and an IPv6 literal without brackets. One
+    /// trailing `.` (the fully qualified form of a name) is ignored. The
+    /// Host check (docs/api/http.md) and the load-time `server.bind` rule
+    /// share it.
+    #[must_use]
+    pub fn allows_host(&self, host: &str) -> bool {
+        const LOCALHOST_SUFFIX: &str = ".localhost";
+        let host = host.strip_suffix('.').unwrap_or(host);
+        host.parse::<IpAddr>().is_ok()
+            || host.eq_ignore_ascii_case("localhost")
+            || (is_bare_hostname(host)
+                && host.len() > LOCALHOST_SUFFIX.len()
+                && host
+                    .get(host.len() - LOCALHOST_SUFFIX.len()..)
+                    .is_some_and(|tail| tail.eq_ignore_ascii_case(LOCALHOST_SUFFIX)))
+            || self
+                .allowed_hosts
+                .iter()
+                .any(|entry| entry.eq_ignore_ascii_case(host))
+    }
+
+    /// The host of a hostname `bind` that [`Self::allows_host`] refuses:
+    /// the server's own healthcheck and `http://{bind}` fallback URLs would
+    /// send it as `Host` and be refused. `None` for IP and `localhost` binds.
+    fn unlisted_bind_hostname(&self) -> Option<&str> {
+        let host = self
+            .bind
+            .rsplit_once(':')
+            .map_or(self.bind.as_str(), |(host, _)| host);
+        let host = host.strip_suffix('.').unwrap_or(host);
+        (is_bare_hostname(host) && !self.allows_host(host)).then_some(host)
+    }
 }
 
 impl Default for ServerConfig {
@@ -190,6 +257,7 @@ impl Default for ServerConfig {
             bind: "127.0.0.1:3000".to_string(),
             public_origin: None,
             cors_allow_origins: Vec::new(),
+            allowed_hosts: Vec::new(),
             enable_playground: true,
             enable_ui: true,
             trusted_proxies: Vec::new(),
@@ -223,6 +291,55 @@ pub fn parse_trusted_proxies(entries: &[String]) -> Result<Vec<IpNet>, Validatio
 
 fn validate_trusted_proxies(entries: &[String]) -> Result<(), ValidationError> {
     parse_trusted_proxies(entries).map(|_| ())
+}
+
+/// A bare ASCII hostname: dot-separated, non-empty labels of letters,
+/// digits, `-`, and `_`.
+fn is_bare_hostname(name: &str) -> bool {
+    name.split('.').all(|label| {
+        !label.is_empty()
+            && label
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+    })
+}
+
+/// Whether the last label of `name` is all digits: a URL parses such a
+/// host as an IPv4 address, never as a name.
+fn ends_in_numeric_label(name: &str) -> bool {
+    name.rsplit('.')
+        .next()
+        .is_some_and(|label| !label.is_empty() && label.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Every `server.allowed_hosts` entry is a bare ASCII hostname whose last
+/// label is not all digits, so a pasted URL, a `host:port`, a wildcard, an
+/// empty label, a Unicode name, or an address fails at load instead of
+/// silently never matching.
+fn validate_allowed_hosts(entries: &[String]) -> Result<(), ValidationError> {
+    for entry in entries {
+        if !is_bare_hostname(entry) {
+            return Err(ValidationError::new("allowed_hosts").with_message(
+                format!(
+                    "server.allowed_hosts entry `{entry}` is not a bare ASCII hostname \
+                     (no scheme, port, path, wildcard, or empty label; an internationalised \
+                     name goes in its punycode form; e.g. `nvr.example.com`)"
+                )
+                .into(),
+            ));
+        }
+        if ends_in_numeric_label(entry) {
+            return Err(ValidationError::new("allowed_hosts").with_message(
+                format!(
+                    "server.allowed_hosts entry `{entry}` ends in an all-digit label, which \
+                     a URL reads as an IPv4 address; IP addresses are always allowed and \
+                     need no entry"
+                )
+                .into(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Validate)]
@@ -2138,6 +2255,189 @@ mod tests {
             );
             Ok(())
         });
+    }
+
+    #[test]
+    fn allowed_hosts_load_from_toml_and_from_the_env_list_form() {
+        assert!(ServerConfig::default().allowed_hosts.is_empty());
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [auth]
+                    enabled = false
+
+                    [server]
+                    allowed_hosts = ["nvr.example.com"]
+                "#,
+            )?;
+            let cfg = FalconConfig::load(Some(Path::new("config.toml"))).unwrap();
+            assert_eq!(cfg.server.allowed_hosts, ["nvr.example.com"]);
+            // The form deploy/compose.yaml sets: figment parses the bracketed
+            // value as a list of strings, and the variable wins over the file.
+            jail.set_env("FALCON_SERVER__ALLOWED_HOSTS", r#"["falcon"]"#);
+            let cfg = FalconConfig::load(Some(Path::new("config.toml"))).unwrap();
+            assert_eq!(cfg.server.allowed_hosts, ["falcon"]);
+            jail.set_env(
+                "FALCON_SERVER__ALLOWED_HOSTS",
+                r#"["falcon", "falcon-cuda"]"#,
+            );
+            let cfg = FalconConfig::load(Some(Path::new("config.toml"))).unwrap();
+            assert_eq!(cfg.server.allowed_hosts, ["falcon", "falcon-cuda"]);
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn allows_host_takes_ip_literals_localhost_names_and_listed_entries() {
+        let server = ServerConfig {
+            allowed_hosts: vec!["nvr.example.com".to_string()],
+            ..ServerConfig::default()
+        };
+        for host in [
+            "127.0.0.1",
+            "::1",
+            "localhost",
+            "LocalHost",
+            "a.localhost",
+            "localhost.",
+            "nvr.example.com",
+            "NVR.Example.com",
+            "nvr.example.com.",
+        ] {
+            assert!(server.allows_host(host), "{host:?} must be allowed");
+        }
+        for host in [
+            ".localhost",
+            "notlocalhost",
+            "localhost.example",
+            "sub.nvr.example.com",
+            "nvr.example.com..",
+            ".",
+            "",
+            // Not the host part of an authority.
+            "localhost:3000",
+            "[::1]",
+            // `*.localhost` names are bare hostnames too.
+            "..localhost",
+            "x@y.localhost",
+            "a/b.localhost",
+        ] {
+            assert!(!server.allows_host(host), "{host:?} must be refused");
+        }
+    }
+
+    proptest::proptest! {
+        /// An entry matches every ASCII case variant of itself, with or
+        /// without one trailing `.`.
+        #[test]
+        fn allows_host_accepts_every_case_variant_of_an_entry(
+            entry in "[a-z][a-z0-9-]{0,10}(\\.[a-z][a-z0-9-]{0,10}){0,3}",
+            upper in proptest::collection::vec(proptest::bool::ANY, 48),
+            trailing_dot in proptest::bool::ANY,
+        ) {
+            let server = ServerConfig {
+                allowed_hosts: vec![entry.clone()],
+                ..ServerConfig::default()
+            };
+            let mut variant: String = entry
+                .chars()
+                .zip(upper.iter().cycle())
+                .map(|(c, &up)| if up { c.to_ascii_uppercase() } else { c })
+                .collect();
+            if trailing_dot {
+                variant.push('.');
+            }
+            proptest::prop_assert!(server.allows_host(&variant), "{} vs {}", variant, entry);
+        }
+    }
+
+    /// A hostname `server.bind` is the `Host` the server's own healthcheck
+    /// and fallback URLs send, so it must be listed; IP and `localhost`
+    /// binds need nothing.
+    #[test]
+    fn a_hostname_bind_must_be_listed_in_allowed_hosts() {
+        let load = |bind: &str, allowed_hosts: &str, env: Option<&str>| {
+            let mut result = None;
+            Jail::expect_with(|jail| {
+                jail.create_file(
+                    "config.toml",
+                    &format!(
+                        "[auth]\nenabled = false\n\n\
+                         [server]\nbind = \"{bind}\"\nallowed_hosts = {allowed_hosts}\n"
+                    ),
+                )?;
+                if let Some(env) = env {
+                    jail.set_env("FALCON_SERVER__ALLOWED_HOSTS", env);
+                }
+                result = Some(FalconConfig::load(Some(Path::new("config.toml"))).map(|_| ()));
+                Ok(())
+            });
+            result.unwrap()
+        };
+        let err = load("falcon.internal:3000", "[]", None).unwrap_err();
+        assert!(
+            matches!(err, ConfigError::Validation(_)),
+            "expected validation error, got {err:?}"
+        );
+        let msg = err.to_string();
+        assert!(
+            msg.contains("server.bind") && msg.contains("server.allowed_hosts"),
+            "error must name both keys, got: {msg}"
+        );
+        // The fully qualified form of the name is the same host.
+        assert!(load("falcon.internal.:3000", "[]", None).is_err());
+        assert!(load("falcon.internal:3000", r#"["Falcon.Internal"]"#, None).is_ok());
+        assert!(load("falcon.internal:3000", "[]", Some(r#"["falcon.internal"]"#)).is_ok());
+        for bind in [
+            "127.0.0.1:3000",
+            "0.0.0.0:3000",
+            "[::1]:3000",
+            "localhost:3000",
+            "cam.localhost:3000",
+        ] {
+            assert!(load(bind, "[]", None).is_ok(), "bind {bind}");
+        }
+    }
+
+    #[test]
+    fn an_allowed_hosts_entry_that_is_not_a_bare_hostname_fails_load() {
+        for entry in [
+            "nvr.example.com:443",
+            "https://nvr.example.com",
+            "*.example.com",
+            "nvr.example.com/ui",
+            "",
+            ".example.com",
+            "nvr.example.com.",
+            ".",
+            "a..b",
+            "café.example",
+            "10.0.0.300",
+            "nvr.123",
+            "192.168.1.10",
+        ] {
+            Jail::expect_with(|jail| {
+                jail.create_file(
+                    "config.toml",
+                    &format!(
+                        "[auth]\nenabled = false\n\n\
+                         [server]\nallowed_hosts = [\"ok.example.com\", \"{entry}\"]\n"
+                    ),
+                )?;
+                let err = FalconConfig::load(Some(Path::new("config.toml"))).unwrap_err();
+                assert!(
+                    matches!(err, ConfigError::Validation(_)),
+                    "{entry:?}: expected validation error, got {err:?}"
+                );
+                let msg = err.to_string();
+                assert!(
+                    msg.contains("server.allowed_hosts") && msg.contains(&format!("`{entry}`")),
+                    "{entry:?}: error must name the key and the entry, got: {msg}"
+                );
+                Ok(())
+            });
+        }
     }
 
     #[test]

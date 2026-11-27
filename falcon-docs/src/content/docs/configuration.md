@@ -73,8 +73,9 @@ Duration-typed keys: `storage.fallback_budget`, `storage.orphan_grace`,
 | Key | Default | Validation | Meaning |
 |---|---|---|---|
 | `bind` | `"127.0.0.1:3000"` | length ≥ 3 | `host:port` for the HTTP/GraphQL/HLS server; loopback by default, `0.0.0.0:3000` accepts other hosts. The image sets no bind: a container passes `FALCON_SERVER__BIND=0.0.0.0:3000`, as compose does ([operations/deployment](operations/deployment.md)) |
-| `public_origin` | unset | valid URL | origin used to materialize absolute URLs (HLS `liveStream`); falls back to `http://{bind}` (`falcon-server/src/wiring.rs:222`) |
+| `public_origin` | unset | valid URL | origin used to materialize absolute URLs (HLS `liveStream`); falls back to `http://{bind}` (`falcon-server/src/wiring.rs:222`). A domain that `allowed_hosts` does not list logs a startup warning (not an error: a proxy may rewrite `Host`) |
 | `cors_allow_origins` | `[]` | valid URLs | CORS origins; empty = same-origin only |
+| `allowed_hosts` | `[]` | bare hostnames | names a request may carry in `Host` besides IP addresses and `localhost`/`*.localhost`; matched case-insensitively, port ignored. An entry with a scheme, port, path, or wildcard is a **startup** validation error, and so is one whose last label is all digits (IP addresses are always allowed) |
 | `enable_playground` | `true` | — | expose GraphQL Playground at `/playground` |
 | `enable_ui` | `true` | — | expose the ops UI at `/ui` ([server/ops-ui](server/ops-ui.md)); disabled ⇒ routes not mounted (404) |
 | `trusted_proxies` | `[]` | valid CIDR strings | proxy addresses whose `X-Forwarded-For` is honored when resolving the client IP ([api/http](api/http.md)). IPv4 and IPv6; a bare address means `/32` or `/128`. An entry that fails to parse is a **startup** validation error, not a silently-dropped rule |
@@ -85,6 +86,24 @@ address, so an empty list means the header is **never** honored and the
 peer address always wins. Trust is opt-in per deployment, listing exactly
 the proxies that actually front the process
 ([operations/reverse-proxy](operations/reverse-proxy.md)).
+
+The main listener refuses (`403`) a request whose `Host` is not an IP
+address, `localhost`, or an `allowed_hosts` entry, and one whose `Origin`
+is neither the `Host`'s own host and port, `public_origin`, nor in
+`cors_allow_origins` (`Origin: null` always), so a web page on another
+site — or a DNS name an attacker rebinds to Falcon's address — cannot
+drive the API from a browser ([api/http](api/http.md)). The empty default
+serves clients that use an IP address or `localhost`; any hostname
+clients type, including the one behind a reverse proxy and the service
+name a scraper uses, must be listed — as an env var, the list form
+`FALCON_SERVER__ALLOWED_HOSTS='["nvr.example.com"]'`. The operations
+listener (`observability.metrics_bind`) is not checked.
+
+A hostname `server.bind` must be listed too, or load fails naming both
+keys: the server's own healthcheck and `http://{bind}` fallback URLs send
+it as `Host`. `FALCON_SERVER__ALLOWED_HOSTS` replaces the file's
+`allowed_hosts` rather than extending it, so under compose, add entries to
+the variable.
 
 ### `[observability]` (`falcon-core/src/config.rs:174-210`)
 

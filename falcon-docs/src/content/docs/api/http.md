@@ -3,7 +3,7 @@ title: "HTTP surface"
 status: draft
 ---
 
-**Owns:** `falcon-api/src/routes.rs`, `falcon-api/src/error.rs`, `falcon-core/src/build_info.rs` (the build identity behind `GET /version`; it lives in `falcon-core` so the UI shell can inject it too, but this document specifies it)
+**Owns:** `falcon-api/src/routes.rs`, `falcon-api/src/request_origin.rs`, `falcon-api/src/error.rs`, `falcon-core/src/build_info.rs` (the build identity behind `GET /version`; it lives in `falcon-core` so the UI shell can inject it too, but this document specifies it)
 **Related:** [api/graphql](graphql.md), [api/auth](auth.md), [stream/hls](../stream/hls.md), [server/wiring](../server/wiring.md), [core/observability](../core/observability.md), [configuration](../configuration.md), [operations/reverse-proxy](../operations/reverse-proxy.md)
 
 ## Purpose
@@ -84,6 +84,31 @@ reads `Authorization`, requires the `Bearer ` prefix
   rather than opening an anonymous connection. Under `dev_noauth` the
   synthetic `dev_admin()` is injected.
 
+### Host and Origin checks
+
+`refuse_foreign_requests` (`falcon-api/src/request_origin.rs`) wraps
+every main-listener route — GraphQL POST and the WebSocket upgrade,
+streams, health, the UI, CORS preflights — and answers `403` with one
+fixed `ApiError::Forbidden` body (`{"error": "forbidden: foreign Host or
+Origin", "code": 403}`, D1) that never echoes the offending value (logged
+at `debug` instead). The Host rule runs first:
+
+- **Host** (the URI authority when there is none, as in HTTP/2): allowed
+  when absent, an IP literal, `localhost` or `*.localhost`, or a
+  `server.allowed_hosts` entry — case-insensitive, port and one trailing
+  `.` ignored, exact names only. This is the DNS-rebinding defence: a
+  page on an attacker's name that resolves to Falcon's address still
+  sends that name.
+- **Origin**: allowed when absent, when it is `server.public_origin` or in
+  `server.cors_allow_origins`, or when its host and port equal the
+  `Host`'s, a port-less `Host` standing for the Origin scheme's default
+  port (the scheme is not compared). `Origin: null` and other opaque
+  origins are refused. This keeps another site's page from posting to the
+  API or opening a subscription socket from a browser. Clients that send
+  no `Origin` (CLI, `curl`, bearer-token apps) are unaffected.
+
+The operations listener is not checked.
+
 ### Client IP resolution and the trusted-proxy allowlist
 
 Falcon runs behind a reverse proxy (A1), so the TCP peer address is
@@ -163,7 +188,9 @@ context (`falcon-server/src/wiring.rs`).
 **main** router only, emitting `falcon_http_requests_total{route, status}`
 and `falcon_http_request_seconds{route}` with the `MatchedPath` route
 template as the label (bounded cardinality; `unmatched` fallback) — catalog
-and rationale in [core/observability](../core/observability.md).
+and rationale in [core/observability](../core/observability.md). It wraps
+the Host and Origin checks and the CORS layer, so refusals
+(`status="403"`) and CORS-answered preflights are counted too.
 
 ### CORS policy
 
@@ -177,7 +204,10 @@ serialization (`Url::origin().ascii_serialization()`), so a listed origin
 echoes back verbatim in `Access-Control-Allow-Origin` while any other
 origin receives no such header. An empty list (the default) means **no
 CORS headers at all** (`CorsLayer::new()`): browsers enforce same-origin,
-non-browser clients are unaffected.
+non-browser clients are unaffected. On the main listener the
+[Host and Origin checks](#host-and-origin-checks) run first: an `Origin`
+that is not the request's own, `server.public_origin`, or listed here gets
+`403` before this layer sees it, preflights included.
 
 ### Error taxonomy: `ApiError`
 

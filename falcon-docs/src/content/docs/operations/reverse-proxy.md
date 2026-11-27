@@ -66,6 +66,17 @@ network policy for the unauthenticated surfaces.
    Proxy read timeouts must also exceed Falcon's own 6 s blocking-reload
    cap, or the proxy severs a request the server was about to answer. The
    shipped nginx configuration's 60 s default is far clear of it.
+9. **Forward the client's `Host` unchanged, and list the public hostname
+   in `server.allowed_hosts`.** Falcon refuses (`403`) a request whose
+   `Host` is not an IP address, `localhost`, or an `allowed_hosts` entry —
+   the DNS-rebinding defence — and one whose `Origin` is neither the
+   `Host`'s own host and port, `server.public_origin`, nor in
+   `server.cors_allow_origins` ([../api/http.md](../api/http.md),
+   [../configuration.md](../configuration.md)). A proxy that rewrites
+   `Host` to the upstream address, or drops its port as nginx `$host` does,
+   breaks same-origin requests: the shipped nginx configuration forwards
+   `$http_host`, and Traefik passes `Host` through by default. Behind
+   `https://nvr.example.com`, set `allowed_hosts = ["nvr.example.com"]`.
 
 ### nginx
 
@@ -101,7 +112,10 @@ TLS listener.
 # the service name; a same-host install uses 127.0.0.1:3000. Upstream
 # keepalive absorbs HTTP/1.1's connection-per-request cost on the segment
 # path (reverse-proxy.md D3); it needs `proxy_http_version 1.1` and a
-# cleared `Connection` header in every location that proxies.
+# cleared `Connection` header in every location that proxies. Every
+# location also forwards the client's `Host` verbatim, port included
+# (`$http_host`, not `$host`): Falcon refuses a Host it does not recognize
+# and an Origin whose host:port differs from the Host (api/http.md).
 upstream falcon_backend {
     server falcon:3000;
     keepalive 32;
@@ -153,7 +167,7 @@ server {
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
-        proxy_set_header Host $host;
+        proxy_set_header Host $http_host;
         proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_read_timeout 300s;
@@ -168,7 +182,7 @@ server {
         proxy_pass http://falcon_backend;
         proxy_http_version 1.1;
         proxy_set_header Connection "";
-        proxy_set_header Host $host;
+        proxy_set_header Host $http_host;
         proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_buffering off;
@@ -184,7 +198,7 @@ server {
         proxy_pass http://falcon_backend;
         proxy_http_version 1.1;
         proxy_set_header Connection "";
-        proxy_set_header Host $host;
+        proxy_set_header Host $http_host;
         proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
     }
@@ -195,7 +209,7 @@ server {
         proxy_pass http://falcon_backend;
         proxy_http_version 1.1;
         proxy_set_header Connection "";
-        proxy_set_header Host $host;
+        proxy_set_header Host $http_host;
     }
 
     # Everything else (playground when enabled, ops UI). No proxy-added
@@ -206,7 +220,7 @@ server {
         proxy_pass http://falcon_backend;
         proxy_http_version 1.1;
         proxy_set_header Connection "";
-        proxy_set_header Host $host;
+        proxy_set_header Host $http_host;
         proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
     }

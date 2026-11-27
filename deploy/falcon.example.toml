@@ -10,6 +10,12 @@ bind = "127.0.0.1:3000"
 public_origin = "http://localhost:3000"
 enable_playground = true
 enable_ui = true                        # ops UI at /ui (docs/server/ops-ui.md)
+# Hostnames clients may use to reach Falcon besides IP addresses and
+# localhost; a request naming any other Host is refused (403). Behind a
+# reverse proxy, list the public hostname it forwards
+# (docs/operations/reverse-proxy.md):
+# allowed_hosts = ["nvr.example.com"]
+# Compose sets FALCON_SERVER__ALLOWED_HOSTS, which replaces this list: add entries there.
 
 [observability]
 log_filter = "info,falcon=debug"

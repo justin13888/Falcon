@@ -8,6 +8,11 @@
 //!   through the published port.
 //! - The image itself sets no bind: an `ENV` would override the
 //!   `server.bind` of any mounted config, because env merges after the file.
+//! - The shipped nginx config forwards the client's `Host` with its port,
+//!   which the Host and Origin checks compare against, in every location
+//!   that proxies.
+//! - Every Prometheus target on a falcon service's main port names a host
+//!   that service's `FALCON_SERVER__ALLOWED_HOSTS` lists.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -163,6 +168,68 @@ fn dockerfile_lines_setting_bind(dockerfile: &str) -> Vec<usize> {
         .collect()
 }
 
+/// Every `proxy_set_header Host` value in an nginx config, with its 1-based
+/// line number, comments aside.
+fn nginx_host_header_values(conf: &str) -> Vec<(usize, String)> {
+    conf.lines()
+        .enumerate()
+        .filter_map(|(i, line)| {
+            let mut words = line.split('#').next().unwrap_or("").split_whitespace();
+            let is_host = words.next() == Some("proxy_set_header")
+                && words.next().is_some_and(|h| h.eq_ignore_ascii_case("Host"));
+            is_host.then(|| (i + 1, words.collect::<Vec<_>>().join(" ")))
+        })
+        .collect()
+}
+
+/// The number of `proxy_pass` directives in an nginx config, comments aside.
+fn nginx_proxy_pass_count(conf: &str) -> usize {
+    conf.lines()
+        .filter(|line| {
+            line.split('#')
+                .next()
+                .unwrap_or("")
+                .split_whitespace()
+                .next()
+                == Some("proxy_pass")
+        })
+        .count()
+}
+
+/// The entries of a YAML flow sequence of scalars (`["a", "b"]`).
+fn flow_list(raw: &str) -> Vec<String> {
+    let inner = raw
+        .trim()
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .unwrap_or_else(|| panic!("not a flow sequence: {raw:?}"));
+    inner
+        .split(',')
+        .map(scalar)
+        .filter(|entry| !entry.is_empty())
+        .collect()
+}
+
+/// Every `host:port` in the `targets:` of a Prometheus config, parsed
+/// line-wise: each `targets:` must be a flow sequence on its own line.
+fn prometheus_targets(prometheus: &str) -> Vec<(String, u16)> {
+    prometheus
+        .lines()
+        .filter_map(|line| {
+            let text = line.trim();
+            let text = text.strip_prefix("- ").unwrap_or(text);
+            text.strip_prefix("targets:")
+        })
+        .flat_map(flow_list)
+        .map(|target| {
+            target
+                .rsplit_once(':')
+                .and_then(|(host, port)| Some((host.to_string(), port.parse().ok()?)))
+                .unwrap_or_else(|| panic!("target {target:?} is not `host:port`"))
+        })
+        .collect()
+}
+
 #[test]
 fn compose_publishes_every_port_on_the_host_loopback() {
     let services = compose_services(&read_deploy_file("compose.yaml"));
@@ -208,5 +275,65 @@ fn the_image_does_not_override_a_mounted_server_bind() {
         lines.is_empty(),
         "deploy/Dockerfile sets FALCON_SERVER__BIND (lines {lines:?}), which overrides \
          server.bind in any mounted config"
+    );
+}
+
+#[test]
+fn nginx_forwards_the_clients_host_with_its_port() {
+    let values = nginx_host_header_values(&read_deploy_file("nginx/falcon.conf"));
+    assert!(
+        !values.is_empty(),
+        "deploy/nginx/falcon.conf sets no Host header"
+    );
+    let other: Vec<_> = values
+        .iter()
+        .filter(|(_, value)| value != "$http_host;")
+        .collect();
+    assert!(
+        other.is_empty(),
+        "proxy_set_header Host must forward `$http_host` (the port included): {other:?}"
+    );
+    let conf = read_deploy_file("nginx/falcon.conf");
+    assert_eq!(
+        values.len(),
+        nginx_proxy_pass_count(&conf),
+        "every location that proxies must set the Host header"
+    );
+}
+
+#[test]
+fn prometheus_scrapes_the_falcon_main_port_by_an_allowed_host() {
+    let services = compose_services(&read_deploy_file("compose.yaml"));
+    let targets = prometheus_targets(&read_deploy_file("prometheus.yaml"));
+    let mut checked = 0;
+    for (host, port) in &targets {
+        // Only targets on a falcon service's main port pass the Host check.
+        let Some(service) = services.get(host) else {
+            continue;
+        };
+        let Some(bind) = service.environment.get("FALCON_SERVER__BIND") else {
+            continue;
+        };
+        let main_port: u16 = bind
+            .rsplit_once(':')
+            .and_then(|(_, port)| port.parse().ok())
+            .unwrap_or_else(|| panic!("`{host}` FALCON_SERVER__BIND {bind:?} has no port"));
+        if *port != main_port {
+            continue;
+        }
+        let allowed = service
+            .environment
+            .get("FALCON_SERVER__ALLOWED_HOSTS")
+            .map(|value| flow_list(value))
+            .unwrap_or_default();
+        assert!(
+            allowed.iter().any(|entry| entry.eq_ignore_ascii_case(host)),
+            "prometheus scrapes `{host}:{port}`, but `{host}` FALCON_SERVER__ALLOWED_HOSTS is {allowed:?}"
+        );
+        checked += 1;
+    }
+    assert!(
+        checked > 0,
+        "no Prometheus target points at a falcon main port: {targets:?}"
     );
 }

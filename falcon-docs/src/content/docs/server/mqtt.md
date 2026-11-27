@@ -77,7 +77,9 @@ camera:
 ```
 
 (`stream_source` uses `server.public_origin`; the `/streams/*` surface is
-network-trusted, [../api/http.md](../api/http.md) A2.)
+network-trusted, [../api/http.md](../api/http.md) A2. List the hostname
+Home Assistant uses, `falcon.example.com` here, in `server.allowed_hosts`,
+or the stream request gets `403`.)
 
 **Removal clears retained state.** When a camera leaves the set, the
 publisher diffs the new list against its mirror of the last one

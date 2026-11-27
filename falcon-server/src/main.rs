@@ -1,6 +1,6 @@
 //! Single-binary entrypoint for Falcon.
 
-#![allow(clippy::print_stdout)] // CLI subcommands need to print to stdout.
+#![allow(clippy::print_stdout, clippy::print_stderr)] // CLI subcommands print to stdout and stderr.
 
 mod camera_registry;
 mod cli;
@@ -123,20 +123,22 @@ fn run_healthcheck(
         std::time::Duration::from_secs(timeout_secs),
     )) {
         Ok(()) => Ok(()),
-        Err(_) => std::process::exit(HEALTHCHECK_PROBE_FAILED),
+        Err(e) => {
+            // `{:#}` carries the source chain (e.g. the refused connect
+            // beneath reqwest's "error sending request").
+            eprintln!("healthcheck: {e:#}");
+            std::process::exit(HEALTHCHECK_PROBE_FAILED)
+        }
     }
 }
 
 /// GET `url` and demand a 200 inside `timeout` (connect + read combined).
-async fn probe_live(url: url::Url, timeout: std::time::Duration) -> Result<(), String> {
-    let client = reqwest::Client::builder()
-        .timeout(timeout)
-        .build()
-        .map_err(|e| e.to_string())?;
+async fn probe_live(url: url::Url, timeout: std::time::Duration) -> Result<()> {
+    let client = reqwest::Client::builder().timeout(timeout).build()?;
     match client.get(url).send().await {
         Ok(resp) if resp.status() == reqwest::StatusCode::OK => Ok(()),
-        Ok(resp) => Err(format!("non-200 status {}", resp.status())),
-        Err(e) => Err(e.to_string()),
+        Ok(resp) => Err(eyre::eyre!("non-200 status {}", resp.status())),
+        Err(e) => Err(e.into()),
     }
 }
 

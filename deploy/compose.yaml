@@ -57,6 +57,10 @@ services:
       # audit/auth-failure logs (docs/operations/reverse-proxy.md). Figment
       # parses the bracketed value as a list of CIDR strings.
       FALCON_SERVER__TRUSTED_PROXIES: '["172.28.0.0/16"]'
+      # Prometheus scrapes this service as `falcon:3000` (prometheus.yaml),
+      # a Host the main listener refuses unless listed
+      # (docs/operations/reverse-proxy.md).
+      FALCON_SERVER__ALLOWED_HOSTS: '["falcon"]'
     volumes:
       - falcon-data:/app/data
       - ./falcon.example.toml:/etc/falcon/config.toml:ro

@@ -7,7 +7,8 @@ use axum::Router;
 use eyre::Context as _;
 use falcon_api::{
     ApiState, NoAuthVerifier, OidcVerifier, OpsState, ReadinessProbe, TokenVerifier, api_router,
-    build_schema, cors_layer, ops_router, readiness_probe, resolve_client_ip, track_http_metrics,
+    build_schema, cors_layer, ops_router, readiness_probe, refuse_foreign_requests,
+    resolve_client_ip, track_http_metrics,
 };
 use falcon_core::{
     EventBus, FalconConfig, GracefulShutdown, MetricsHandle, ObservabilityGuard, ServerConfig,
@@ -36,6 +37,17 @@ use crate::camera_registry::CameraRegistry;
 /// ([server/wiring](../../docs/server/wiring.md) Design).
 pub(super) fn resolve_public_origin(server: &ServerConfig) -> Result<Url, WiringError> {
     if let Some(origin) = &server.public_origin {
+        // Not an error: a proxy may rewrite `Host` to an address the Host
+        // check allows ([api/http] Host and Origin checks).
+        if let Some(url::Host::Domain(host)) = origin.host()
+            && !server.allows_host(host)
+        {
+            warn!(
+                host,
+                "server.public_origin names a host server.allowed_hosts does not list; \
+                 requests that keep it as Host are refused with 403"
+            );
+        }
         return Ok(origin.clone());
     }
     if let Ok(addr) = server.bind.parse::<std::net::SocketAddr>()
@@ -183,9 +195,18 @@ pub(super) async fn build_router(
             .trusted_proxy_networks()
             .map_err(|e| eyre::eyre!("server.trusted_proxies: {e}"))?,
     );
+    // Host and Origin checks on every main-listener request (DNS rebinding,
+    // cross-site requests, [api/http]). Outside the CORS layer, which answers
+    // preflights itself, so preflights are checked too. The HTTP metrics sit
+    // outside both, so refusals and CORS-answered preflights are counted
+    // under their route label. The ops listener is not guarded.
     let router = router
-        .layer(axum::middleware::from_fn(track_http_metrics))
         .layer(cors_layer(&config.server.cors_allow_origins))
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::new(config.server.clone()),
+            refuse_foreign_requests,
+        ))
+        .layer(axum::middleware::from_fn(track_http_metrics))
         .layer(axum::middleware::from_fn_with_state(
             trusted_proxies,
             resolve_client_ip,
@@ -240,7 +261,11 @@ pub(super) async fn serve(
     router: Router,
     shutdown: &GracefulShutdown,
 ) -> eyre::Result<()> {
-    info!(bind = %config.server.bind, "starting axum server");
+    info!(
+        bind = %config.server.bind,
+        allowed_hosts = ?config.server.allowed_hosts,
+        "starting axum server"
+    );
     let listener = tokio::net::TcpListener::bind(&config.server.bind)
         .await
         .with_context(|| format!("bind {}", config.server.bind))?;
