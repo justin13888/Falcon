@@ -1215,7 +1215,7 @@ mod tests {
             let cfg = FalconConfig::default();
             cfg.validate()
                 .map_err(|e| figment::Error::from(e.to_string()))?;
-            assert_eq!(cfg.server.bind, "0.0.0.0:3000");
+            assert_eq!(cfg.server.bind, "127.0.0.1:3000");
             assert!(cfg.cameras.is_empty());
             assert!(cfg.storage.fallback_budget.as_secs() == 10);
             Ok(())
