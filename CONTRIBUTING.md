@@ -18,11 +18,8 @@ changes what Falcon does without touching the document that specifies it
 will be sent back, and a PR that adds a `pub` item to a `lib.rs` with no
 document owning it will be too.
 
-Design decisions get a `D<n>` in the owning document, with the alternatives
-that were rejected and why. Anything designed but not yet built is a
-`V<n>` in that document's *Current deviations* register, mapped to a slice
-in [`SLICES.md`](SLICES.md). This is how the corpus stays honest about the
-gap between what is designed and what runs.
+Design decisions are Pkl records in [`adr/`](adr/), with the alternatives
+that were rejected and why; scaffold one with `mise run adr:new -- 'Title'`.
 
 ## Getting set up
 

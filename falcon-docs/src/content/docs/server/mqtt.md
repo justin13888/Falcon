@@ -170,10 +170,8 @@ exit) that polls exclusively:
   schedules, mute rules — into a product that deliberately has no user
   table ([../api/auth.md](../api/auth.md)). That is textbook
   adjacent-job growth, which [../philosophy.md](../philosophy.md) T1
-  forbids. Note this **closes as a boundary what
-  [../market-analysis.md](../market-analysis.md) currently scores as a
-  competitive gap**: the absence of email/SMS/push is not a missing
-  feature awaiting a slice, it is the shape of the product. Rejected:
+  forbids. The absence of email/SMS/push is not a missing feature, it is
+  the shape of the product. Rejected:
   built-in SMTP, an SMS gateway integration, native push, and — already,
   per D1 — outbound webhooks.
 

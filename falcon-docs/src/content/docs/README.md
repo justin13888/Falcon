@@ -10,10 +10,6 @@ other. If code and its owning document disagree, the document wins — either
 the code is wrong (see the deviation register) or the document must be
 changed *first*, in the same PR.
 
-The companion file [`SLICES.md`](https://github.com/justin13888/Falcon/blob/master/SLICES.md) at the repository root maps
-every place where today's code deviates from these documents onto concrete,
-ordered work slices.
-
 ## How each document is structured
 
 ```markdown
@@ -30,8 +26,7 @@ ordered work slices.
 ## Assumptions        — A1, A2, …  what the component assumes about
                         its environment
 ## Current deviations — V1, V2, …  where the code as of today differs
-                        from Design; each is discharged by a slice
-                        in SLICES.md
+                        from Design
 ```
 
 Conventions:
@@ -47,7 +42,8 @@ Conventions:
   path as the contract).
 - **Stable IDs.** Decisions, assumptions, and deviations are referenced
   globally as `<doc-path> <ID>`, e.g. `storage/encryption.md D3` or
-  `stream/hls.md V5`. PRs and SLICES.md use these IDs.
+  `stream/hls.md V5`. PRs use these IDs. `S<n>` IDs in older comments
+  and docs refer to the retired `SLICES.md`, kept in git history.
 - Cross-references use relative links, e.g. `[event bus](core/event-bus.md)`.
 
 ## Reading order
@@ -59,9 +55,7 @@ else refers to. After that, documents are self-contained.
 
 For a cross-cutting view of the product, see the
 [feature inventory](feature-inventory.md), which distinguishes implemented,
-partial, planned, and absent capabilities. The companion
-[market analysis](market-analysis.md) compares Falcon's AI and hosting profile
-with Frigate, Blue Iris, and Shinobi.
+partial, planned, and absent capabilities.
 
 Operators preparing a deployment should also read
 [operations/host-setup.md](operations/host-setup.md) for sizing, filesystem
@@ -72,12 +66,10 @@ community-maintained data table rather than a design document; entries reach
 it only through the verified workflow in
 [operations/camera-compatibility.md](operations/camera-compatibility.md).
 
-The feature inventory and market analysis are dated snapshots that own no
-source files, so the
-change-the-owning-doc rule never forces them to update. When a SLICES.md
-slice lands that changes a capability they describe, re-verify the affected
-rows in the same PR (or as part of the slice's doc commit) and refresh the
-review date.
+The feature inventory is a dated snapshot that owns no source files, so the
+change-the-owning-doc rule never forces it to update. Until ADR 0028 removes
+it, when a change lands that alters a capability it describes, re-verify the
+affected rows in the same PR and refresh the review date.
 
 ## Ownership index
 
@@ -135,8 +127,7 @@ Owns line. This table is the authoritative map.
 
 - A PR that changes owned code must update the owning doc in the same PR
   (or state why no doc change is needed).
-- A PR that discharges a deviation removes the `V<n>` entry from the doc and
-  checks off the corresponding slice in `SLICES.md`. Deviation numbers are
-  never reused.
+- A PR that discharges a deviation removes the `V<n>` entry from the doc.
+  Deviation numbers are never reused.
 - New source files must be added to exactly one doc's Owns line and to the
   table above.

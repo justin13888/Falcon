@@ -335,9 +335,8 @@ The recorder's `target_segment_duration` comes from
   `face.enabled`). Declaring the camera in the config file overrides all
   of this at the next boot (config resolves conflicts, pinned above).
   Rejected: widening `AddCameraInput` to the full config shape now — the
-  admin UI that would exercise it ships later
-  (`SLICES.md` S73), and a guessed input shape would freeze into a public
-  contract.
+  admin UI that would exercise it ships later, and a guessed input shape
+  would freeze into a public contract.
 - **D7 — The CV scheduler consumes one registry-owned channel, not a
   rebuilt merge.** Rebuilding the scheduler's `select_all` merge on every
   camera change would mean restarting the scheduler (dropping its

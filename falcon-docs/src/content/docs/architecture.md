@@ -351,7 +351,3 @@ doc owning it.
 ## Current deviations
 
 None.
-
-(These are the system-level rollups; the authoritative, itemized deviation
-registers live in the component docs and are indexed in
-[`SLICES.md`](https://github.com/justin13888/Falcon/blob/master/SLICES.md).)

@@ -45,8 +45,7 @@ ones most often proposed as features:
   client would mean Falcon also owns delivery retries, bounce handling,
   and per-user notification state, which is a second product wearing the
   NVR's clothes. The accepted cost is that a deployment without an
-  automation platform gets events and not alerts
-  ([market-analysis](market-analysis.md)).
+  automation platform gets events and not alerts.
 - **Filesystem snapshots and volume backups belong to the operating
   system.** An application that backs itself up is trusting the same
   process, disk, and failure domain it is meant to survive; ZFS/Btrfs

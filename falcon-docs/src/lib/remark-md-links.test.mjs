@@ -49,7 +49,7 @@ describe("rewriteLink", () => {
   });
 
   it("leaves a link that leaves the content directory alone", () => {
-    expect(rewriteLink("../../../SLICES.md", PAGE, CONTENT)).toBeNull();
+    expect(rewriteLink("../../../CONTRIBUTING.md", PAGE, CONTENT)).toBeNull();
     expect(rewriteLink("../../docs-other/a.md", PAGE, CONTENT)).toBeNull();
   });
 });

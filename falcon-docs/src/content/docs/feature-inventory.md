@@ -163,7 +163,7 @@ non-goals, as is notification delivery.
 ## Documentation and implementation issues discovered
 
 - The streaming-robustness gaps identified by the 2026-07-17 audit are
-  **closed**. SLICES.md Phase 6 (S42–S53) has landed in full: edge-triggered
+  **closed**: edge-triggered
   health signals and per-camera keyframe broadcasters with a lag signal,
   explicit RTSP connect/read timeouts, corrupt-access-unit tolerance,
   mid-stream SPS/PPS rollover to a fresh recording, CV decode-failure
@@ -171,7 +171,7 @@ non-goals, as is notification delivery.
   filesystem segments, orphaned-object reconciliation, emergency eviction
   under disk pressure, and HLS discontinuity handling. Each is recorded as
   **Implemented** in the tables above.
-- The capability program carried by SLICES.md Phases 7–9 (S54–S77) has
+- The later capability program has
   landed in full: hardening (healthcheck, reliability measurement,
   `synchronous=FULL`, trusted proxies, auth-failure telemetry, rate-limit
   proxy), H.265 ingest/remux/streaming, the decode-backend abstraction
@@ -180,7 +180,7 @@ non-goals, as is notification delivery.
   playback, runtime camera lifecycle, the first-party web frontend with
   PKCE login, ONVIF/PTZ, and the `camera-test` compatibility tooling.
   Each is recorded as **Implemented** (or honestly **Partial**) above.
-- SLICES.md Phase 10 (S78-S83) closed the four issues Phase 9 left
+- A follow-up round closed the four issues the previous round left
   standing, after auditing which of them the intervening work had already
   satisfied: LL-HLS, ONVIF pull-point events feeding recording, the SQLite
   WAL checkpoint policy, the boot-drive write budget, and the frontend's

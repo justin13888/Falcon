@@ -168,7 +168,7 @@ listed where multiple writers overlap):
 | `storage:disk` | retention sweeper eviction ([stream/retention](../stream/retention.md)) | emergency eviction active below the disk watermark; recovers above watermark + hysteresis |
 
 New degradable components register their name in this table in the same
-commit that introduces them (the SLICES.md Phase 6 slices each add one).
+commit that introduces them.
 The per-stage backpressure map these components guard is pinned in
 [../architecture.md](../architecture.md).
 

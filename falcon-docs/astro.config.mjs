@@ -57,7 +57,6 @@ export default defineConfig({
             { slug: "configuration" },
             { slug: "philosophy" },
             { slug: "feature-inventory" },
-            { slug: "market-analysis" },
           ],
         },
         ...[

@@ -1546,7 +1546,7 @@ mod tests {
         );
     }
 
-    /// S18 verification (SLICES.md): 10 keyframes spanning ~1s at a 500ms
+    /// 10 keyframes spanning ~1s at a 500ms
     /// `sample_interval` yield at most 3 inferences. Uses `StepClock` so the
     /// per-camera pre-inference throttle is exercised deterministically without
     /// real time. With the empty-detection detector the scheduler calls
