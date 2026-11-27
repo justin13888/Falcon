@@ -22,3 +22,10 @@ target/
 *.db-wal
 .env
 .env.*
+
+# Operator secrets and runtime data: `COPY . .` would otherwise bake local
+# camera credentials and footage into the builder layers.
+**/tmp/
+**/falcon.local.toml
+**/data/
+**/recordings/
