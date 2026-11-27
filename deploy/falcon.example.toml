@@ -2,10 +2,14 @@
 # e.g. `FALCON_SERVER__BIND=0.0.0.0:3001`.
 
 [server]
-bind = "0.0.0.0:3000"
+# Loopback by default. Use "0.0.0.0:3000" to accept clients from other hosts,
+# ideally behind a TLS reverse proxy. deploy/compose.yaml sets
+# FALCON_SERVER__BIND=0.0.0.0:3000, which overrides this line; a container
+# run without compose sets bind = "0.0.0.0:3000" here or passes that variable.
+bind = "127.0.0.1:3000"
 public_origin = "http://localhost:3000"
 enable_playground = true
-enable_ui = true # ops UI at /ui (docs/server/ops-ui.md)
+enable_ui = true                        # ops UI at /ui (docs/server/ops-ui.md)
 
 [observability]
 log_filter = "info,falcon=debug"
@@ -103,8 +107,8 @@ model_path = "/app/models/yamnet.onnx"
 # model_sha256 = "<lowercase hex sha-256, verified at startup>"
 confidence_threshold = 0.60
 event_debounce = "30s"
-trigger_recording = true                              # a qualifying sound forces the motion gate open...
-trigger_classes = ["sharp_sound", "alarm", "glass_break"]  # ...for these classes (never speech by default)
+trigger_recording = true                                  # a qualifying sound forces the motion gate open...
+trigger_classes = ["sharp_sound", "alarm", "glass_break"] # ...for these classes (never speech by default)
 trigger_cooldown = "30s"
 
 # Falcon is a pure OIDC resource server (docs/api/auth.md): it verifies

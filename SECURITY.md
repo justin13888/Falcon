@@ -37,7 +37,9 @@ defects ([philosophy](docs/philosophy.md) T1, [api/http](docs/api/http.md)):
 
 - **Falcon does not terminate TLS.** It expects a reverse proxy in front of
   it ([operations/reverse-proxy](docs/operations/reverse-proxy.md)). Plaintext
-  on the bind address is by design.
+  on the bind address is by design. `server.bind` defaults to loopback
+  (`127.0.0.1:3000`); a container sets `FALCON_SERVER__BIND=0.0.0.0:3000`
+  itself, as the compose stack does.
 - **Falcon is a pure OIDC resource server.** It holds no user database and
   no sessions; account security belongs to your issuer.
 - **The ops bind (`observability.metrics_bind`) is unauthenticated by

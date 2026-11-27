@@ -413,7 +413,10 @@ case of a misconfigured allowlist is wrong log fields — not wrong access.
 ## Assumptions
 
 - **A1** — The proxy and Falcon share a trusted network segment (same
-  host or private network); the plain-HTTP hop is not exposed.
+  host or private network); the plain-HTTP hop is not exposed. Falcon
+  binds loopback by default, which suits a same-host proxy; a proxy on
+  another host or in another container needs `server.bind` on an
+  interface it reaches (compose sets `FALCON_SERVER__BIND=0.0.0.0:3000`).
 - **A2 — Falcon consumes `X-Forwarded-For`, gated on
   `server.trusted_proxies`.** *(Reverses the previous A2, which assumed it
   never did.)* Client IPs reach Falcon's audit and auth-failure logs only

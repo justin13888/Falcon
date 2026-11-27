@@ -48,13 +48,18 @@ pub(super) fn resolve_public_origin(server: &ServerConfig) -> Result<Url, Wiring
             server.bind
         )));
     }
-    Url::parse(&format!("http://{}", server.bind)).map_err(|e| {
+    let origin = Url::parse(&format!("http://{}", server.bind)).map_err(|e| {
         WiringError::PublicOrigin(format!(
             "server.public_origin is unset and the fallback `http://{}` is not a valid URL: {e}. \
              Set server.public_origin explicitly.",
             server.bind
         ))
-    })
+    })?;
+    info!(
+        public_origin = %origin,
+        "server.public_origin is unset; absolute URLs fall back to the bind address"
+    );
+    Ok(origin)
 }
 
 /// What the router is built over; consumed, because the GraphQL context

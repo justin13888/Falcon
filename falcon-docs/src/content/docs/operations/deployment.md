@@ -196,6 +196,14 @@ Database migrations are embedded in the binary at compile time
 migration files — and models are vendored under `/app/models` when CI
 produces them (commented `COPY`).
 
+The image sets no bind, and `server.bind` defaults to loopback. Without
+compose, run it with
+`-e FALCON_SERVER__BIND=0.0.0.0:3000 -p 127.0.0.1:3000:3000`, or set
+`server.bind` in the mounted config, and set `server.public_origin` (or
+`FALCON_SERVER__PUBLIC_ORIGIN`): startup refuses a wildcard bind without
+it. Without the bind, the server listens only inside the container, while
+its `HEALTHCHECK` (which probes loopback) still passes.
+
 ### ONNX Runtime provisioning
 
 `ort` is built with `load-dynamic` (workspace manifest): the binary contains
@@ -392,6 +400,15 @@ A dev/integration stack, not a production reference (D2):
 | `dex` | `dexidp/dex:v2.40.0` | 5556 | OIDC provider |
 | `prometheus` | `prom/prometheus:latest` | 9090 | scrapes falcon `/metrics`; loads the worked alerting rules |
 | `otel-collector` | `otel/opentelemetry-collector-contrib:latest` | 4317 (gRPC), 4318 (HTTP) | OTLP sink |
+
+The `falcon` and `falcon-cuda` services set
+`FALCON_SERVER__BIND: "0.0.0.0:3000"`, so the server listens on the
+container's interface behind its port mapping; those mappings are IPv4
+(`127.0.0.1`), so a client reaches them over IPv4.
+
+Every port is published on the host's loopback only
+(`127.0.0.1:<host>:<container>`), so nothing in the stack is reachable from
+another machine until a port is widened deliberately.
 
 The stack's default network pins its subnet to `172.28.0.0/16` so
 `server.trusted_proxies` can name the network the proxy connects from;

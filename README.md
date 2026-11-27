@@ -22,6 +22,13 @@ Build the container image:
 docker build -t falcon:dev -f deploy/Dockerfile .
 ```
 
+The server binds loopback by default, so run the image with
+`-e FALCON_SERVER__BIND=0.0.0.0:3000 -p 127.0.0.1:3000:3000` (or set
+`server.bind` in the mounted config), and set `server.public_origin` (or
+`FALCON_SERVER__PUBLIC_ORIGIN`), which startup requires with a wildcard
+bind. Without the bind it listens only inside the container while its
+HEALTHCHECK still passes.
+
 Or run from source (stable toolchain, pinned by `rust-toolchain.toml`):
 
 ```bash
@@ -44,7 +51,8 @@ Then:
 
 - Proxied entry point (rate-limited nginx, the fronted path):
   `http://localhost:8080` — port 3000 below is the direct dev bypass
-  (docs/operations/reverse-proxy.md)
+  (docs/operations/reverse-proxy.md). Compose publishes every port on this
+  host's loopback only.
 - Web UI (the embedded first-party frontend, OIDC PKCE login against the
   bundled dex): `http://localhost:8080/ui` — direct at
   `http://localhost:3000/ui`

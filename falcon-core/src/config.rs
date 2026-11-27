@@ -148,7 +148,9 @@ impl FalconConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, Validate)]
 #[serde(deny_unknown_fields, default)]
 pub struct ServerConfig {
-    /// `host:port` to bind the HTTP/GraphQL/HLS server.
+    /// `host:port` to bind the HTTP/GraphQL/HLS server. Loopback by default,
+    /// so nothing off the machine reaches it until the operator chooses to
+    /// expose it; a container sets `0.0.0.0:3000` itself, as compose does.
     #[validate(length(min = 3))]
     pub bind: String,
     /// Origin (`https://…`) used when materializing absolute URLs (HLS
@@ -185,7 +187,7 @@ impl ServerConfig {
 impl Default for ServerConfig {
     fn default() -> Self {
         Self {
-            bind: "0.0.0.0:3000".to_string(),
+            bind: "127.0.0.1:3000".to_string(),
             public_origin: None,
             cors_allow_origins: Vec::new(),
             enable_playground: true,

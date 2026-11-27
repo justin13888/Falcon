@@ -21,6 +21,10 @@
 #     default `docker compose up` keeps working on GPU-less dev machines —
 #     an unconditional `driver: nvidia` reservation fails to start wherever
 #     the NVIDIA container runtime is absent.
+#
+# Every port is published on the host's loopback only
+# (127.0.0.1:<host>:<container>); widen one deliberately if another machine
+# must reach it.
 
 services:
   falcon:
@@ -33,11 +37,13 @@ services:
       # Direct dev bypass — no TLS, no rate limiting. The fronted path is
       # the proxy at localhost:8080; anything measuring the rate-limit or
       # client-IP behavior must go through it.
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     environment:
       # Log verbosity is config, not RUST_LOG (never read): set
       # FALCON_OBSERVABILITY__LOG_FILTER to override observability.log_filter.
       FALCON_CONFIG: "/etc/falcon/config.toml"
+      # server.bind defaults to loopback; the container binds its own interface.
+      FALCON_SERVER__BIND: "0.0.0.0:3000"
       FALCON_MASTER_KEY: "${FALCON_MASTER_KEY:?run `falcon generate-key` and set this}"
       # The example config's auth placeholders are overridden to the bundled
       # dex; obtain tokens out-of-band via the device flow (see dex.yaml).
@@ -75,7 +81,7 @@ services:
     image: nginx:1.27-alpine
     container_name: falcon-proxy
     ports:
-      - "8080:80"
+      - "127.0.0.1:8080:80"
     volumes:
       # Mounting the directory over conf.d also drops the image's
       # default.conf, whose `server_name localhost` vhost would otherwise
@@ -103,9 +109,11 @@ services:
     container_name: falcon-cuda
     profiles: ["cuda"]
     ports:
-      - "3001:3000" # host 3001 so the CPU `falcon` service can coexist
+      - "127.0.0.1:3001:3000" # host 3001 so the CPU `falcon` service can coexist
     environment:
       FALCON_CONFIG: "/etc/falcon/config.toml"
+      # server.bind defaults to loopback; the container binds its own interface.
+      FALCON_SERVER__BIND: "0.0.0.0:3000"
       FALCON_MASTER_KEY: "${FALCON_MASTER_KEY:?run `falcon generate-key` and set this}"
       FALCON_AUTH__ISSUER: "http://dex:5556/dex"
       FALCON_AUTH__AUDIENCE: "falcon-web"
@@ -134,16 +142,16 @@ services:
     image: bluenviron/mediamtx:latest
     container_name: mediamtx
     ports:
-      - "8554:8554" # RTSP
-      - "1935:1935" # RTMP
-      - "8888:8888" # HLS
+      - "127.0.0.1:8554:8554" # RTSP
+      - "127.0.0.1:1935:1935" # RTMP
+      - "127.0.0.1:8888:8888" # HLS
 
   dex:
     image: dexidp/dex:v2.40.0
     container_name: dex
     command: ["dex", "serve", "/etc/dex/dex.yaml"]
     ports:
-      - "5556:5556"
+      - "127.0.0.1:5556:5556"
     volumes:
       - ./dex.yaml:/etc/dex/dex.yaml:ro
 
@@ -151,7 +159,7 @@ services:
     image: prom/prometheus:latest
     container_name: prometheus
     ports:
-      - "9090:9090"
+      - "127.0.0.1:9090:9090"
     volumes:
       - ./prometheus.yaml:/etc/prometheus/prometheus.yml:ro
       # Worked alerting rules (disk free space,
@@ -164,7 +172,7 @@ services:
     container_name: mosquitto
     profiles: ["mqtt"]
     ports:
-      - "1883:1883"
+      - "127.0.0.1:1883:1883"
     # Dev-only open listener; production brokers are operator-provided
     # (docs/server/mqtt.md A1).
     entrypoint:
@@ -179,8 +187,8 @@ services:
     container_name: otel-collector
     command: ["--config=/etc/otelcol/config.yaml"]
     ports:
-      - "4317:4317" # OTLP/gRPC
-      - "4318:4318" # OTLP/HTTP
+      - "127.0.0.1:4317:4317" # OTLP/gRPC
+      - "127.0.0.1:4318:4318" # OTLP/HTTP
     volumes:
       - ./otel-collector.yaml:/etc/otelcol/config.yaml:ro
 

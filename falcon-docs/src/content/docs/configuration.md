@@ -72,7 +72,7 @@ Duration-typed keys: `storage.fallback_budget`, `storage.orphan_grace`,
 
 | Key | Default | Validation | Meaning |
 |---|---|---|---|
-| `bind` | `"0.0.0.0:3000"` | length ≥ 3 | `host:port` for the HTTP/GraphQL/HLS server |
+| `bind` | `"127.0.0.1:3000"` | length ≥ 3 | `host:port` for the HTTP/GraphQL/HLS server; loopback by default, `0.0.0.0:3000` accepts other hosts. The image sets no bind: a container passes `FALCON_SERVER__BIND=0.0.0.0:3000`, as compose does ([operations/deployment](operations/deployment.md)) |
 | `public_origin` | unset | valid URL | origin used to materialize absolute URLs (HLS `liveStream`); falls back to `http://{bind}` (`falcon-server/src/wiring.rs:222`) |
 | `cors_allow_origins` | `[]` | valid URLs | CORS origins; empty = same-origin only |
 | `enable_playground` | `true` | — | expose GraphQL Playground at `/playground` |
