@@ -8,6 +8,11 @@ repository.workspace = true
 publish.workspace = true
 description = "Frame contract, H.264/H.265 parsing and the fMP4 muxer; no IO"
 
+[features]
+default = []
+# `ConcatSegmentMuxer`; falcon-record's and falcon-api's tests consume it.
+mocks = []
+
 [dependencies]
 falcon-core = { workspace = true }
 async-trait = { workspace = true }

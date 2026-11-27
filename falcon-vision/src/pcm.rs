@@ -6,12 +6,9 @@
 //! Ingest delivers **encoded** audio (AAC-LC in practice, G.711 on older
 //! cameras) over the same RTSP session as video. AAC-LC decodes through
 //! `symphonia` (pure Rust — `unsafe_code = "forbid"` stays intact, a clean
-//! T2 case); G.711 is a fixed companding table expanded inline. Opus is the
-//! recorded gap: `symphonia`'s Opus support is not production-grade and the
-//! mature options are FFI, so a camera whose audio is Opus has analysis
-//! disabled with one WARN at stream start (cv/audio.md "PCM extraction") —
-//! recording is unaffected, and the fMP4 muxer still carries Opus as
-//! passthrough.
+//! T2 case); G.711 is a fixed companding table expanded inline. Opus is not
+//! supported: ingest skips an Opus audio stream, so such a camera records
+//! and analyzes video only.
 
 use rubato::audioadapter_buffers::direct::InterleavedSlice;
 use rubato::audioadapter_buffers::owned::InterleavedOwned;

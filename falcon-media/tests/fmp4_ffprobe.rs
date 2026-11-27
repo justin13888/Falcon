@@ -361,14 +361,6 @@ fn ffmpeg_available() -> bool {
         .unwrap_or(false)
 }
 
-fn ffmpeg_has_libopus() -> bool {
-    Command::new("ffmpeg")
-        .args(["-hide_banner", "-encoders"])
-        .output()
-        .map(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).contains("libopus"))
-        .unwrap_or(false)
-}
-
 fn audio_frame(payload: &[u8], codec: AudioCodec, pts: Duration) -> MediaFrame {
     MediaFrame {
         payload: Bytes::copy_from_slice(payload),
@@ -610,102 +602,6 @@ async fn g711_ulaw_audio_track_validates_with_ffprobe() {
         field_for_stream(&stdout, "pcm_mulaw", "sample_rate"),
         Some("8000")
     );
-}
-
-/// Split an Ogg stream into its logical packets (RFC 3533): pages are
-/// "OggS"-magic framed with a lacing table; a 255 lacing value continues
-/// the packet into the next segment.
-fn ogg_packets(data: &[u8]) -> Vec<Vec<u8>> {
-    let mut packets = Vec::new();
-    let mut current: Vec<u8> = Vec::new();
-    let mut i = 0;
-    while i + 27 <= data.len() {
-        assert_eq!(&data[i..i + 4], b"OggS", "Ogg capture pattern");
-        let num_segments = usize::from(data[i + 26]);
-        let lacing = &data[i + 27..i + 27 + num_segments];
-        let mut body = i + 27 + num_segments;
-        for &lace in lacing {
-            current.extend_from_slice(&data[body..body + usize::from(lace)]);
-            body += usize::from(lace);
-            if lace < 255 {
-                packets.push(std::mem::take(&mut current));
-            }
-        }
-        i = body;
-    }
-    packets
-}
-
-/// Opus passthrough: encode with libopus, lift the packets out of the Ogg
-/// container, and prove the fMP4 `Opus` sample entry + `dOps` box plays.
-#[tokio::test]
-async fn opus_audio_track_validates_with_ffprobe() {
-    if !ffprobe_available() || !ffmpeg_has_libopus() {
-        eprintln!("ffprobe/ffmpeg(libopus) not available; skipping Opus audio validation");
-        return;
-    }
-    let ogg = tempfile::Builder::new().suffix(".ogg").tempfile().unwrap();
-    let status = Command::new("ffmpeg")
-        .args([
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            "sine=frequency=440:duration=1:sample_rate=48000",
-            "-c:a",
-            "libopus",
-            "-b:a",
-            "32k",
-            "-frame_duration",
-            "20",
-            "-f",
-            "ogg",
-            "-y",
-        ])
-        .arg(ogg.path())
-        .status()
-        .expect("run ffmpeg");
-    assert!(status.success(), "ffmpeg Opus encode failed");
-    let packets = ogg_packets(&std::fs::read(ogg.path()).unwrap());
-    // First two Ogg packets are OpusHead + OpusTags; the rest are audio.
-    assert!(
-        packets.len() > 10 && packets[0].starts_with(b"OpusHead"),
-        "unexpected Ogg structure ({} packets)",
-        packets.len()
-    );
-    let audio_packets = &packets[2..];
-
-    let mut p = params();
-    p.audio = Some(AudioParameters {
-        codec: AudioCodec::Opus,
-        sample_rate: 48_000,
-        channels: 1,
-        audio_specific_config: Bytes::new(),
-        frame_length: None,
-        law: None,
-    });
-    let muxer = Mp4SegmentMuxer::new();
-    let init = muxer.init_segment(&p).await.unwrap();
-    let mut frames = one_second_of_video();
-    for (i, pkt) in audio_packets.iter().enumerate() {
-        frames.push(audio_frame(
-            pkt,
-            AudioCodec::Opus,
-            Duration::from_millis(i as u64 * 20),
-        ));
-    }
-    let seg = muxer
-        .build_segment(&p, &frames, Duration::from_secs(1))
-        .await
-        .unwrap();
-    let stdout = ffprobe_streams(&init, &seg);
-    assert!(
-        stdout.contains("codec_name=opus"),
-        "opus stream missing:\n{stdout}"
-    );
-    assert_eq!(field_for_stream(&stdout, "opus", "channels"), Some("1"));
 }
 
 /// The recorder no longer writes one `moof`+`mdat` per segment — it writes a

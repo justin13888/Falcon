@@ -153,27 +153,17 @@ Metrics catalog entries: `falcon_recorder_frames_skipped_total`,
 
 ### Motion gating
 
-`MotionGate` (`falcon-stream/src/motion.rs:39-43`): `decide(&MediaFrame) ->
+`MotionGate` (`falcon-media/src/motion.rs:21-25`): `decide(&MediaFrame) ->
 MotionDecision::{Record, Skip}` plus a stable `name()`. The trait shape is
 unchanged. Implementations:
 
-- `AlwaysRecord` (`motion.rs:47`) — the neutral gate, `name =
+- `AlwaysRecord` (`motion.rs:29`) — the neutral gate, `name =
   "always_record"`. Selected by `cameras.<label>.motion_gating = false`.
   Continuous recording is a legitimate production configuration, not a
   degraded mode.
-- `LumaDeltaGate` (`motion.rs:213`) — **the production gate**, `name =
-  "luma_delta"`. Selected by `cameras.<label>.motion_gating = true`.
-  Pinned below.
-- `PayloadDeltaGate::new(delta_bytes)` (`motion.rs:69-98`) — records a
-  frame iff `|len − prev_len| >= delta_bytes`; `name = "payload_delta"`.
-  **Retired to a dev/test stand-in.** It approximates "something changed"
-  only because keyframes and inter-frames differ in size, which is a
-  property of the encoder, not of the scene: a static view of a parking
-  lot and a view of a busy street produce the same verdict. It survives
-  only for tests and benchmarks that need a deterministic, decode-free
-  gate, and it is **never wired into production**. Selecting it requires
-  an explicit `synthetic://` camera or a test harness — no TOML value
-  reaches it.
+- `LumaDeltaGate` (`falcon-vision/src/motion.rs:197`) — **the production
+  gate**, `name = "luma_delta"`. Selected by
+  `cameras.<label>.motion_gating = true`. Pinned below.
 
 #### `LumaDeltaGate` — downscaled luma delta with SSIM refinement
 
@@ -582,8 +572,8 @@ When the camera supplies audio ([ingest.md](ingest.md) "Audio demux";
 `trak`** (track id **2**, `next_track_ID` 3, a second `trex` in `mvex`)
 and each media segment carrying audio frames carries a second `traf` in
 the same `moof`. Audio is **passthrough only** — the same prohibition D6
-places on video applies unchanged to audio; Falcon never transcodes AAC to
-Opus, never re-samples, and never mixes.
+places on video applies unchanged to audio; Falcon never transcodes, never
+re-samples, and never mixes.
 
 - **Sample entries** (pinned; `write_audio_sample_entry`, `muxer.rs`):
   - `mp4a` with an `esds` for `AudioCodec::Aac`: ES_Descriptor (ES_ID 0)
@@ -592,15 +582,10 @@ Opus, never re-samples, and never mixes.
     AudioSpecificConfig **verbatim from the SDP fmtp `config`** >
     SLConfigDescriptor predefined 2. Single-byte descriptor lengths — an
     ASC is a handful of bytes.
-  - `Opus` with a `dOps` box for `AudioCodec::Opus`: Version 0,
-    OutputChannelCount from the session, **PreSkip 0** (the RTP
-    passthrough cannot see the encoder's lookahead, and 0 never discards
-    audible samples), InputSampleRate 48000, OutputGain 0,
-    ChannelMappingFamily 0.
   - `ulaw` / `alaw` for `AudioCodec::Pcm` (G.711 payload types 0 and 8,
     per `AudioParameters.law`), with the legacy AudioSampleEntry
     `samplesize` field set to **8** (bits per companded sample); `mp4a`
-    and `Opus` keep the conventional 16.
+    keeps the conventional 16.
 - **16.16 range guard.** The audio sample entry's `samplerate` field (and
   the video `tkhd` width/height) is 16.16 fixed-point: values ≥ 65536
   would silently wrap in the `<< 16` and the init segment would lie to
@@ -608,8 +593,8 @@ Opus, never re-samples, and never mixes.
   with a typed `StreamError::UnrepresentableParameter` before writing any
   box — surveillance audio is 8–48 kHz in practice, so the refusal is a
   misconfiguration report, not a capability loss.
-- **Timescale** is the audio stream's own sample rate — 48000 for Opus,
-  the AAC stream's rate for `mp4a`, 8000 for G.711 — **not** 90000. The
+- **Timescale** is the audio stream's own sample rate — the AAC stream's
+  rate for `mp4a`, 8000 for G.711 — **not** 90000. The
   two tracks legitimately run on different timescales; `tfdt` values are
   each expressed in their own track's units, both derived from the same
   ingest PTS origin (the muxer keeps the recording origin in nanoseconds
@@ -626,8 +611,8 @@ Opus, never re-samples, and never mixes.
   defaults) and no composition offsets (audio pts == dts).
 - **Sample durations (pinned).** Successive DTS deltas in the audio
   timescale; the **last** sample takes the codec's nominal frame duration
-  (AAC: the ASC frame length, 1024 or 960; Opus: 20 ms; G.711: one tick
-  per payload byte — 8-bit mono samples at the track timescale).
+  (AAC: the ASC frame length, 1024 or 960; G.711: one tick per payload
+  byte — 8-bit mono samples at the track timescale).
 - **Segment boundaries are cut by video, always.** The cut policy above is
   unchanged: `SegmentBuffer` decides cuts on **video keyframes and video
   PTS only**, and audio frames never influence `elapsed`, never trigger a
@@ -638,7 +623,7 @@ Opus, never re-samples, and never mixes.
   containing its `pts`. The consequence is accepted: audio track
   boundaries are not sample-exact against video track boundaries, so a
   segment's audio may lead or lag its video by up to one audio frame
-  (~21 ms for 1024-sample AAC at 48 kHz, ~20 ms for Opus). Players
+  (~21 ms for 1024-sample AAC at 48 kHz). Players
   resynchronize from `tfdt`; this is well inside lip-sync tolerance
   (D9).
 - **A batch with no audio frames emits no audio `traf`** — a zero-sample
@@ -654,9 +639,10 @@ Opus, never re-samples, and never mixes.
   [audio events](../cv/audio.md); the PCM utilities it needs are in
   `falcon-cv/src/pcm.rs`.
 
-`ConcatSegmentMuxer` is demoted to a **test fixture**: init = VPS+SPS+PPS
-concatenated, media = payload concatenation. It declares an honest content
-type (`application/octet-stream`) and is never wired into production.
+`ConcatSegmentMuxer` is a **test fixture** (test and `mocks` builds only):
+init = VPS+SPS+PPS concatenated, media = payload concatenation. It declares
+an honest content type (`application/octet-stream`) and is never wired into
+production.
 
 ## Decisions
 
@@ -712,7 +698,7 @@ type (`application/octet-stream`) and is never wired into production.
   > **D6 is not reopened by anything in this document.** H.265 support is
   > `hvcC` construction plus a start-code-to-length-prefix rewrite — byte
   > shuffling over an unmodified elementary stream, exactly as D3
-  > describes for H.264. Audio support is `mp4a`/`Opus`/`ulaw` sample
+  > describes for H.264. Audio support is `mp4a`/`ulaw`/`alaw` sample
   > entries over unmodified coded audio frames. `LumaDeltaGate` *decodes*
   > keyframes, and CV decodes keyframes, but decoding for analysis is not
   > transcoding: no decoded pixel is ever re-encoded, and no decoded

@@ -52,7 +52,6 @@ impl VideoCodec {
 #[serde(rename_all = "snake_case")]
 pub enum AudioCodec {
     Aac,
-    Opus,
     Pcm,
 }
 
@@ -80,7 +79,7 @@ pub struct AudioParameters {
     pub sample_rate: u32,
     pub channels: u16,
     /// AAC only: the AudioSpecificConfig verbatim from the SDP fmtp
-    /// `config`, copied into the `esds`. Empty for Opus/PCM.
+    /// `config`, copied into the `esds`. Empty for PCM.
     pub audio_specific_config: Bytes,
     /// AAC only: samples per access unit (1024, or 960 for the 960-frame
     /// variant), read from the AudioSpecificConfig.

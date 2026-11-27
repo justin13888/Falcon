@@ -31,7 +31,7 @@ H.264/H.265 access unit in **Annex-B form**, every NAL prefixed by the
 | `received_at` | `Timestamp` | wall-clock receive time, set by the ingest source |
 
 Codec enums (`frame.rs`): `VideoCodec::{H264, H265}` (with
-`as_str()` → `"h264"` / `"h265"`) and `AudioCodec::{Aac, Opus, Pcm}` with
+`as_str()` → `"h264"` / `"h265"`) and `AudioCodec::{Aac, Pcm}` with
 `PcmLaw::{Ulaw, Alaw}`. All serde-serialize in `snake_case`.
 
 ### `StreamParameters`
@@ -189,7 +189,6 @@ frame ([recording.md](recording.md)).
 |---|---|---|
 | `AudioCodec::Aac` | RFC 3640 (`mpeg4-generic`, AAC-hbr mode) | one raw AAC access unit, AU-header section stripped, **no ADTS header** |
 | `AudioCodec::Pcm` | RFC 3551 payload types 0 (G.711 µ-law, SDP `PCMU`) and 8 (A-law, `PCMA`) | one packet of 8-bit companded samples |
-| `AudioCodec::Opus` | RFC 7587 — **recognized but not SETUP** (see below) | one Opus packet as it appeared on the wire (muxer contract only) |
 
 `select_audio_stream` picks the first SDP audio stream in a supported
 format; the demux loop turns each retina `AudioFrame` into a
@@ -212,17 +211,12 @@ response's RTP-Info `rtptime` under its default timestamp policy, so
 - **PCM.** G.711 at 8000 Hz, mono, carried unmodified;
   `AudioParameters.law` records µ-law vs A-law for the `ulaw`/`alaw`
   sample entry.
-- **Opus is a pinned gap, not a supported codec.** The pinned `retina`
-  0.4 series (D2) ships **no RFC 7587 Opus depacketizer**, and SETting UP
-  a stream retina cannot depacketize would fail the *whole session* at
-  `demuxed()` — killing video for the sake of audio. An SDP offering Opus
-  audio is therefore skipped at SETUP with a warn naming the codec, and
-  the session continues video-only. `AudioCodec::Opus` and the muxer's
-  `Opus`/`dOps` sample entry are implemented and tested (the fMP4 side is
-  ready), so Opus ingest becomes a depacketizer-only change when retina
-  grows one; hand-demuxing raw RTP alongside retina's demuxed session is
-  rejected (it would mean abandoning `demuxed()` and re-implementing the
-  video path's reassembly).
+- **Opus is not supported.** The pinned `retina` 0.4 series (D2) ships
+  **no RFC 7587 Opus depacketizer**, and SETting UP a stream retina cannot
+  depacketize would fail the *whole session* at `demuxed()` — killing
+  video for the sake of audio. An SDP offering Opus audio is therefore
+  skipped at SETUP with a warn naming the codec, and the session continues
+  video-only.
 - **Failure is never fatal to video.** An unsupported or malformed audio
   stream is dropped at SETUP time with a single `warn!` naming the codec,
   and an audio SETUP error or timeout likewise degrades to video-only; a
@@ -392,11 +386,11 @@ All of `falcon-stream` shares one error enum
   supported; no ingest path, consumer, or config key assumes H.264. A
   camera offering neither (MJPEG-only, MPEG-4 Part 2, proprietary) is out
   of scope by D7 and fails at session setup rather than being adapted.
-- **A6** — Audio, when present, is one stream per camera in one of AAC,
-  Opus, or G.711 PCM, and is optional: every downstream component must
-  behave correctly for a camera that never yields an audio frame, because
-  that is the majority case (and, with Opus, the pinned-retina case — see
-  "Audio demux").
+- **A6** — Audio, when present, is one stream per camera in AAC or G.711
+  PCM, and is optional: every downstream component must behave correctly
+  for a camera that never yields an audio frame (no microphone, or an
+  unsupported codec such as Opus; see "Audio demux"), because that is the
+  majority case.
 - **A7** — A camera's audio codec and parameters are fixed for the
   lifetime of one `start`. Mid-stream audio reconfiguration is not
   detected and not rolled over; only *video* parameter changes trigger the

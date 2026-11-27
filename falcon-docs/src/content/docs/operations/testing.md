@@ -25,8 +25,10 @@ fixture crate.
   `test_helpers` module — `falcon-stream/src/test_helpers.rs:1-25` is the
   pattern: `insert_camera(repo, id)` seeds the camera row that
   foreign-key-bearing tests need (`falcon-stream/src/lib.rs:17-18`).
-- **Mocks behind a feature.** Every library crate exposes a `mocks` cargo
-  feature (`mocks = ["dep:mockall"]`, e.g. `falcon-cv/Cargo.toml`); traits
+- **Mocks behind a feature.** A library crate whose mocks another crate's
+  tests consume exposes a `mocks` cargo feature (`mocks = ["dep:mockall"]`,
+  e.g. `falcon-vision/Cargo.toml`, or `mocks = []` where it gates only
+  hand-written fixtures, e.g. `falcon-media`'s `ConcatSegmentMuxer`); traits
   are annotated `#[cfg_attr(any(test, feature = "mocks"),
   mockall::automock)]` (e.g. `falcon-core/src/event_bus.rs:136`,
   `falcon-db/src/repositories/audit.rs:14`) and the generated `Mock*`

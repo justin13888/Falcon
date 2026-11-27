@@ -93,7 +93,7 @@ Each library crate's `lib.rs` is a flat re-export hub: modules are private
 implementation detail; the public surface is what `lib.rs` re-exports.
 Traits are `mockall`-mocked under `cfg(test)`; a crate exposes a `mocks`
 feature only where another crate's tests consume its mocks (`falcon-core`,
-`falcon-storage`, `falcon-db`, `falcon-vision`). See
+`falcon-media`, `falcon-storage`, `falcon-db`, `falcon-vision`). See
 [operations/testing.md](operations/testing.md).
 
 ### Dataflow 1 — recording path

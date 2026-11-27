@@ -263,8 +263,7 @@ fn analysis_capability_mirrors_decoder_supports() {
 #[test]
 fn motion_gating_on_selects_luma_delta_gate() {
     // `cameras.*.motion_gating = true` selects the production
-    // `LumaDeltaGate` built from the camera's thresholds; the
-    // `PayloadDeltaGate` stand-in is never reachable from config
+    // `LumaDeltaGate` built from the camera's thresholds
     // ([stream/recording] Design, [server/wiring] matrix).
     let cfg = testkit::synthetic_camera_config(falcon_core::CameraId::new());
     let cfg = falcon_core::CameraConfig {
@@ -534,17 +533,18 @@ fn analyzer_frame_mapping_covers_the_supported_codecs() {
         AudioStreamSpec::G711 { law: G711Law::Alaw }
     ));
 
-    // No audio params (defensive) and Opus (never SETUP) are skipped.
+    // No audio params and PCM without a companding law (both
+    // defensive) are skipped.
     assert!(analyzer_audio_frame(notice(None)).is_none());
-    let opus = AudioParameters {
-        codec: AudioCodec::Opus,
-        sample_rate: 48_000,
-        channels: 2,
+    let lawless = AudioParameters {
+        codec: AudioCodec::Pcm,
+        sample_rate: 8_000,
+        channels: 1,
         audio_specific_config: bytes::Bytes::new(),
         frame_length: None,
         law: None,
     };
-    assert!(analyzer_audio_frame(notice(Some(opus))).is_none());
+    assert!(analyzer_audio_frame(notice(Some(lawless))).is_none());
 }
 
 #[test]

@@ -32,6 +32,7 @@ tempfile = { workspace = true }
 # Snapshotting recorder asserting the retention and recorder counters.
 metrics-util = { workspace = true }
 assert_matches = { workspace = true }
+falcon-media = { workspace = true, features = ["mocks"] }
 falcon-storage = { workspace = true, features = ["mocks"] }
 falcon-db = { workspace = true, features = ["mocks"] }
 

@@ -11,10 +11,10 @@
 //!   `StreamParameters.video_codec`; each media segment is
 //!   `styp + moof + mdat` with the Annex-B access units repackaged as
 //!   4-byte length-prefixed NALs (AVCC/HVCC form).
-//! - [`ConcatSegmentMuxer`] is a **test fixture** that simply concatenates
-//!   NAL bytes. Its output is not a playable container, so it declares an
-//!   honest `application/octet-stream` content type and is only used where
-//!   the storage round-trip / indexing logic is what matters.
+//! - `ConcatSegmentMuxer` (test and `mocks` builds only) simply
+//!   concatenates NAL bytes. Its output is not a playable container, so it
+//!   declares an honest `application/octet-stream` content type and is only
+//!   used where the storage round-trip / indexing logic is what matters.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -61,8 +61,7 @@ pub trait SegmentMuxer: Send + Sync + 'static {
     /// the same frames would have produced structurally.
     ///
     /// The default implementation treats every part as a whole segment,
-    /// which is correct for muxers that do not fragment
-    /// ([`ConcatSegmentMuxer`]).
+    /// which is correct for muxers that do not fragment.
     async fn build_part(
         &self,
         params: &StreamParameters,
@@ -602,8 +601,8 @@ fn write_trex(buf: &mut Vec<u8>, track_id: u32) {
 // ---------------------------------------------------------------------------
 
 /// Second `trak` for the camera's audio stream. Timescale is the stream's
-/// own sample rate (48000 for Opus, the AAC stream's rate for `mp4a`, 8000
-/// for G.711) — never 90 kHz (stream/recording.md "Audio track").
+/// own sample rate (the AAC stream's rate for `mp4a`, 8000 for G.711) —
+/// never 90 kHz (stream/recording.md "Audio track").
 fn write_audio_trak(buf: &mut Vec<u8>, audio: &AudioParameters) {
     let start = open_box(buf, b"trak");
     write_audio_tkhd(buf);
@@ -687,12 +686,11 @@ fn write_audio_mdia(buf: &mut Vec<u8>, audio: &AudioParameters) {
 }
 
 /// The audio sample entry pinned in stream/recording.md "Audio track":
-/// `mp4a` + `esds` for AAC, `Opus` + `dOps` for Opus, `ulaw`/`alaw` for
-/// G.711 PCM. Passthrough only — nothing here transcodes (D6).
+/// `mp4a` + `esds` for AAC, `ulaw`/`alaw` for G.711 PCM. Passthrough only —
+/// nothing here transcodes (D6).
 fn write_audio_sample_entry(buf: &mut Vec<u8>, audio: &AudioParameters) {
     let (fourcc, sample_size): (&[u8; 4], u16) = match audio.codec {
         AudioCodec::Aac => (b"mp4a", 16),
-        AudioCodec::Opus => (b"Opus", 16),
         // G.711 is 8-bit companded samples; the legacy sample_size field
         // doubles as bits-per-coded-sample for these QuickTime entries.
         AudioCodec::Pcm => match audio.law {
@@ -716,7 +714,6 @@ fn write_audio_sample_entry(buf: &mut Vec<u8>, audio: &AudioParameters) {
     buf.extend_from_slice(&(audio.sample_rate << 16).to_be_bytes());
     match audio.codec {
         AudioCodec::Aac => write_esds(buf, &audio.audio_specific_config),
-        AudioCodec::Opus => write_dops(buf, audio),
         AudioCodec::Pcm => {}
     }
     close_box(buf, start);
@@ -759,20 +756,6 @@ fn write_esds(buf: &mut Vec<u8>, asc: &[u8]) {
     close_box(buf, start);
 }
 
-/// `dOps` (OpusSpecificBox, Opus-in-ISOBMFF §4.3.2). PreSkip is pinned 0:
-/// the RTP passthrough has no access to the encoder's lookahead, and 0 never
-/// discards audible samples (stream/recording.md "Audio track").
-fn write_dops(buf: &mut Vec<u8>, audio: &AudioParameters) {
-    let start = open_box(buf, b"dOps");
-    buf.push(0); // Version
-    buf.push(audio.channels.min(255) as u8); // OutputChannelCount
-    buf.extend_from_slice(&0u16.to_be_bytes()); // PreSkip
-    buf.extend_from_slice(&audio.sample_rate.to_be_bytes()); // InputSampleRate
-    buf.extend_from_slice(&0u16.to_be_bytes()); // OutputGain
-    buf.push(0); // ChannelMappingFamily 0 (mono/stereo)
-    close_box(buf, start);
-}
-
 // ---------------------------------------------------------------------------
 // Media segment: styp + moof + mdat
 // ---------------------------------------------------------------------------
@@ -803,8 +786,8 @@ struct AudioRun {
 
 /// Build the audio run for one segment. Per-sample durations come from
 /// successive DTS deltas; the last sample takes the codec's nominal frame
-/// duration (AAC: the AudioSpecificConfig frame length; Opus: 20 ms; G.711:
-/// one tick per payload byte — 8-bit mono samples at the track timescale).
+/// duration (AAC: the AudioSpecificConfig frame length; G.711: one tick per
+/// payload byte — 8-bit mono samples at the track timescale).
 fn build_audio_run(audio: &AudioParameters, frames: &[&MediaFrame], origin_nanos: u64) -> AudioRun {
     let rate = audio.sample_rate;
     let dts: Vec<u64> = frames.iter().map(|f| ticks(f.dts, rate)).collect();
@@ -833,8 +816,6 @@ fn build_audio_run(audio: &AudioParameters, frames: &[&MediaFrame], origin_nanos
 fn nominal_audio_frame_ticks(audio: &AudioParameters, payload_len: usize) -> u32 {
     match audio.codec {
         AudioCodec::Aac => audio.frame_length.unwrap_or(1024),
-        // RFC 7587 default frame duration is 20 ms.
-        AudioCodec::Opus => audio.sample_rate / 50,
         // G.711: 8-bit mono — one sample per payload byte.
         AudioCodec::Pcm => payload_len as u32,
     }
@@ -1513,16 +1494,11 @@ impl<'a> BitReader<'a> {
 /// The output is not a valid container, so it declares an honest
 /// `application/octet-stream` content type. Only used where the storage
 /// round-trip / indexing logic is what matters, never in production.
+#[cfg(any(test, feature = "mocks"))]
 #[derive(Debug, Clone, Default)]
 pub struct ConcatSegmentMuxer;
 
-impl ConcatSegmentMuxer {
-    #[must_use]
-    pub fn new() -> Self {
-        Self
-    }
-}
-
+#[cfg(any(test, feature = "mocks"))]
 #[async_trait]
 impl SegmentMuxer for ConcatSegmentMuxer {
     async fn init_segment(&self, params: &StreamParameters) -> Result<Bytes, StreamError> {
@@ -1565,6 +1541,7 @@ impl SegmentMuxer for ConcatSegmentMuxer {
     }
 }
 
+#[cfg(any(test, feature = "mocks"))]
 fn estimate_size(nals: &[Bytes]) -> usize {
     nals.iter().map(|n| n.len()).sum()
 }
@@ -2489,20 +2466,7 @@ mod tests {
     }
 
     #[test]
-    fn opus_and_g711_sample_entries() {
-        let mut opus = aac_audio_params();
-        opus.codec = AudioCodec::Opus;
-        opus.audio_specific_config = Bytes::new();
-        opus.frame_length = None;
-        let mut buf = Vec::new();
-        write_audio_sample_entry(&mut buf, &opus);
-        let entry = child_boxes(&buf);
-        assert_eq!(entry[0].0, *b"Opus");
-        let dops = find_child(&entry[0].1[28..], b"dOps").unwrap();
-        assert_eq!(dops[0], 0, "dOps version");
-        assert_eq!(dops[1], 1, "OutputChannelCount");
-        assert_eq!(&dops[4..8], &48_000u32.to_be_bytes(), "InputSampleRate");
-
+    fn g711_sample_entries() {
         for (law, fourcc) in [(PcmLaw::Ulaw, b"ulaw"), (PcmLaw::Alaw, b"alaw")] {
             let pcm = AudioParameters {
                 codec: AudioCodec::Pcm,

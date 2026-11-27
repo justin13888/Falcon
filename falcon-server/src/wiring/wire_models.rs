@@ -255,8 +255,8 @@ pub(super) async fn build_audio_rig(audio: &AudioConfig) -> Result<Option<AudioR
 /// Map one teed audio frame onto the analyzer's crate-local shape
 /// (cv/audio.md `AudioStreamSpec`, the analyzer's own decode contract).
 /// Frames from a session whose audio parameters the
-/// analyzer cannot decode from (no audio params at all, Opus, or PCM with
-/// no companding law) are skipped; ingest only SETUPs supported codecs, so
+/// analyzer cannot decode from (no audio params at all, or PCM with no
+/// companding law) are skipped; ingest only SETUPs supported codecs, so
 /// these are defensive.
 pub(super) fn analyzer_audio_frame(
     n: falcon_ingest::AudioFrameNotice,
@@ -272,8 +272,6 @@ pub(super) fn analyzer_audio_frame(
                 falcon_media::PcmLaw::Alaw => G711Law::Alaw,
             },
         },
-        // Opus is never SETUP today ([stream/ingest] "Audio demux").
-        falcon_media::AudioCodec::Opus => return None,
     };
     Some(AnalyzerAudioFrame {
         camera_id: n.camera_id,

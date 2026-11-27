@@ -120,20 +120,19 @@ lazily from the first frame's codec parameters):
    mid-buffer never classifies a partial buffer — it simply produces no
    events until audio resumes.
 
-**Dependency-minimalism tension (T2), resolved for AAC, open for Opus.**
+**Dependency-minimalism tension (T2), resolved for AAC.**
 `symphonia` (AAC-LC decode) and `rubato` (windowed-sinc resample) are now
 workspace dependencies: both are pure Rust with no C linkage, keep
 `unsafe_code = "forbid"` intact, and add no build-system surface — clean T2
-cases (genuinely hard domains, per T3/D1). **Opus is the gap, twice over:**
-`symphonia`'s Opus support is not production-grade (the mature options are
-FFI — `audiopus` / `libopus`), *and* the pinned `retina` 0.4 series cannot
-even depacketize an Opus RTP stream ([stream/ingest.md](../stream/ingest.md)
-"Audio demux"), so no Opus frame reaches this component today. If Opus
-support is needed, argue the FFI dependency on its own merits and amend T2
-in [philosophy.md](../philosophy.md) in the same PR. A camera whose audio
-codec is unsupported logs one WARN at stream start and has audio analysis
-disabled for that camera — it never fails the camera, and it never touches
-recording (D3).
+cases (genuinely hard domains, per T3/D1). **Opus is not supported.** The
+pinned `retina` 0.4 series cannot depacketize an Opus RTP stream, so ingest
+skips it ([stream/ingest.md](../stream/ingest.md) "Audio demux") and no Opus
+frame reaches this component. Adding Opus would take a depacketizer, an
+`AudioCodec` variant, the muxer's sample entry, and a decoder; `symphonia`'s
+Opus support is not production-grade, and the mature decoders are FFI
+(`audiopus` / `libopus`). A camera whose audio codec is unsupported logs one
+WARN at stream start and has audio analysis disabled for that camera — it
+never fails the camera, and it never touches recording (D3).
 
 ### `OrtYamnetClassifier` — the production implementation
 
@@ -433,9 +432,11 @@ inventing a parallel variant.
 ## Assumptions
 
 - **A1** — Cameras that carry audio carry it over the same RTSP session as
-  video, as a separate track, in AAC-LC or Opus. Falcon does not open a second
-  connection, poll a vendor audio endpoint, or accept audio from any source
-  other than the camera's RTSP stream (T1: standard protocols in).
+  video, as a separate track, in AAC-LC or G.711; Opus is skipped at SETUP
+  ([stream/ingest.md](../stream/ingest.md) "Audio demux"). Falcon does not
+  open a second connection, poll a vendor audio endpoint, or accept audio
+  from any source other than the camera's RTSP stream (T1: standard
+  protocols in).
 - **A2** — Many cameras have **no microphone at all**, and many deployments
   must not record audio for legal reasons. The subsystem is therefore optional
   end to end: off by default (D7), per-camera capable of being absent without

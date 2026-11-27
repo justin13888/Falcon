@@ -22,6 +22,9 @@ pub use frame::{
 pub use live::{LivePartSink, MediaPart};
 pub use motion::{AlwaysRecord, MotionDecision, MotionGate};
 pub use muxer::{
-    ConcatSegmentMuxer, Mp4SegmentMuxer, SegmentMuxer, StreamCodecInfo, avc_codec_string,
-    codec_info_from_init, hevc_codec_string, init_video_codec,
+    Mp4SegmentMuxer, SegmentMuxer, StreamCodecInfo, avc_codec_string, codec_info_from_init,
+    hevc_codec_string, init_video_codec,
 };
+
+#[cfg(any(test, feature = "mocks"))]
+pub use muxer::ConcatSegmentMuxer;

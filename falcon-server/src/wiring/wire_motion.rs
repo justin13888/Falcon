@@ -13,9 +13,8 @@ use falcon_vision::{AnalysisCapability, LumaDeltaConfig, LumaDeltaGate};
 /// [server/wiring](../../docs/server/wiring.md) matrix): `true` selects the
 /// production `LumaDeltaGate` built from the camera's `motion_*` thresholds,
 /// `false` the neutral `AlwaysRecord` (continuous recording — a legitimate
-/// production configuration, not a degraded mode). `PayloadDeltaGate` is a
-/// dev/test stand-in and is never selected here. Pure so it is unit-testable
-/// without standing up the whole camera chain.
+/// production configuration, not a degraded mode). Pure so it is
+/// unit-testable without standing up the whole camera chain.
 ///
 /// The second element is the same luma gate as a concrete handle for the
 /// decoded-keyframe feed ([`MotionGateDirectory`]); `None` for
