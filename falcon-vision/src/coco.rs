@@ -91,28 +91,6 @@ pub fn label_for_class(idx: usize) -> &'static str {
     COCO_CLASSES.get(idx).copied().unwrap_or("unknown")
 }
 
-/// Logical category for a label. Useful for filtering at the UI / API layer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum LabelCategory {
-    Person,
-    Vehicle,
-    Animal,
-    Other,
-}
-
-#[must_use]
-pub fn categorize(label: &str) -> LabelCategory {
-    match label {
-        "person" => LabelCategory::Person,
-        "bicycle" | "car" | "motorcycle" | "airplane" | "bus" | "train" | "truck" | "boat" => {
-            LabelCategory::Vehicle
-        }
-        "bird" | "cat" | "dog" | "horse" | "sheep" | "cow" | "elephant" | "bear" | "zebra"
-        | "giraffe" => LabelCategory::Animal,
-        _ => LabelCategory::Other,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -127,14 +105,5 @@ mod tests {
         assert_eq!(label_for_class(0), "person");
         assert_eq!(label_for_class(79), "toothbrush");
         assert_eq!(label_for_class(1000), "unknown");
-    }
-
-    #[test]
-    fn categorization_matches_expectations() {
-        assert_eq!(categorize("person"), LabelCategory::Person);
-        assert_eq!(categorize("car"), LabelCategory::Vehicle);
-        assert_eq!(categorize("dog"), LabelCategory::Animal);
-        assert_eq!(categorize("toothbrush"), LabelCategory::Other);
-        assert_eq!(categorize("unknown"), LabelCategory::Other);
     }
 }

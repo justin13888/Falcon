@@ -28,7 +28,7 @@ pub use audio::{
     AnalyzerAudioFrame, AudioAnalyzer, AudioAnalyzerConfig, AudioClass, AudioClassifier,
     AudioStreamSpec, RecordingTrigger, SoundEvent, StubAudioClassifier,
 };
-pub use coco::{COCO_CLASSES, LabelCategory, categorize, label_for_class};
+pub use coco::{COCO_CLASSES, label_for_class};
 pub use decoder::backend::{
     DECODE_BACKEND_LABELS, DecodeBackendError, DecodeBackendSelection, record_backend_active,
     select_decode_backend,

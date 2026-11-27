@@ -43,15 +43,7 @@ A `MockObjectDetector` is generated under the `mocks` feature
 `COCO_CLASSES` (`coco.rs:4`) pins the 80 COCO class names in YOLOv8/YOLOX
 output order (`person` = index 0 … `toothbrush` = index 79).
 `label_for_class(idx)` returns `"unknown"` for out-of-range indices
-(`coco.rs:90`). `categorize(label)` maps labels onto `LabelCategory`
-(`coco.rs:96`) for API-side filtering:
-
-| Category | Labels |
-|---|---|
-| `Person` | `person` |
-| `Vehicle` | `bicycle`, `car`, `motorcycle`, `airplane`, `bus`, `train`, `truck`, `boat` |
-| `Animal` | `bird`, `cat`, `dog`, `horse`, `sheep`, `cow`, `elephant`, `bear`, `zebra`, `giraffe` |
-| `Other` | everything else, including `"unknown"` |
+(`coco.rs:90`).
 
 ### `OrtYoloDetector` — the production implementation
 

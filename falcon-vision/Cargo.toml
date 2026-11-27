@@ -34,10 +34,8 @@ tokio-util = { workspace = true }
 tokio-stream = { workspace = true }
 futures = { workspace = true }
 async-trait = { workspace = true }
-serde = { workspace = true }
 bytes = { workspace = true }
 jiff = { workspace = true }
-uuid = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 metrics = { workspace = true }
@@ -60,7 +58,6 @@ cudarc = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 tempfile = { workspace = true }
 mockall = { workspace = true }
-assert_matches = { workspace = true }
 metrics-util = { workspace = true }
 # The ONVIF motion source tests run the SOAP cycle against a mock server.
 wiremock = { workspace = true }

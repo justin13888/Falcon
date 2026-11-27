@@ -1753,7 +1753,6 @@ name = "falcon-vision"
 version = "0.1.0"
 dependencies = [
  "arc-swap",
- "assert_matches",
  "async-trait",
  "bytes",
  "cudarc",
@@ -1773,7 +1772,6 @@ dependencies = [
  "ort",
  "parking_lot 0.13.0",
  "rubato",
- "serde",
  "sha2 0.11.1",
  "symphonia",
  "tempfile",
@@ -1783,7 +1781,6 @@ dependencies = [
  "tokio-util",
  "tracing",
  "url",
- "uuid",
  "wiremock",
 ]
 
