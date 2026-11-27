@@ -86,8 +86,8 @@ reads `Authorization`, requires the `Bearer ` prefix
 
 ### Host and Origin checks
 
-`refuse_foreign_requests` (`falcon-api/src/request_origin.rs`) wraps
-every main-listener route — GraphQL POST and the WebSocket upgrade,
+`refuse_foreign_requests` (`falcon-api/src/request_origin.rs`, [ADR 0033](/developer/decisions/0033-loopback-by-default-with-host-and-origin-checks/))
+wraps every main-listener route — GraphQL POST and the WebSocket upgrade,
 streams, health, the UI, CORS preflights — and answers `403` with one
 fixed `ApiError::Forbidden` body (`{"error": "forbidden: foreign Host or
 Origin", "code": 403}`, D1) that never echoes the offending value (logged

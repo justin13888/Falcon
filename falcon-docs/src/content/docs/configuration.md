@@ -92,10 +92,11 @@ address, `localhost`, or an `allowed_hosts` entry, and one whose `Origin`
 is neither the `Host`'s own host and port, `public_origin`, nor in
 `cors_allow_origins` (`Origin: null` always), so a web page on another
 site — or a DNS name an attacker rebinds to Falcon's address — cannot
-drive the API from a browser ([api/http](api/http.md)). The empty default
-serves clients that use an IP address or `localhost`; any hostname
-clients type, including the one behind a reverse proxy and the service
-name a scraper uses, must be listed — as an env var, the list form
+drive the API from a browser ([api/http](api/http.md), [ADR 0033](/developer/decisions/0033-loopback-by-default-with-host-and-origin-checks/)).
+The empty default serves clients that use an IP address or
+`localhost`; any hostname clients type, including the one behind a
+reverse proxy and the service name a scraper uses, must be listed — as
+an env var, the list form
 `FALCON_SERVER__ALLOWED_HOSTS='["nvr.example.com"]'`. The operations
 listener (`observability.metrics_bind`) is not checked.
 

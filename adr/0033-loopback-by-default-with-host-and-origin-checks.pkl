@@ -1,0 +1,55 @@
+amends "Adr.pkl"
+
+id = 33
+title = "Loopback by default with Host and Origin checks"
+status = "accepted"
+date = "2026-11-27"
+context {
+  "The server bound `0.0.0.0:3000` by default and compose published every port on all host interfaces, so a fresh install was reachable from the whole network."
+  "Any web page a local user opens can reach a local Falcon through DNS rebinding or a cross-site request."
+  "GraphQL and its WebSocket subscriptions authenticate with bearer tokens, but the ops UI and HLS streams answer without one."
+}
+decision {
+  "`server.bind` defaults to `127.0.0.1:3000`; compose sets `FALCON_SERVER__BIND=0.0.0.0:3000` for its falcon services and publishes every port on the host's loopback; the image sets no bind, so a mounted `server.bind` applies."
+  "The main listener refuses with `403` a `Host` that is not an IP literal, `localhost` or `*.localhost`, or a `server.allowed_hosts` entry (case-insensitive; the port and one trailing `.` are ignored)."
+  "`server.allowed_hosts` entries are bare ASCII hostnames with non-empty labels, the last not all digits, and a hostname `server.bind` (one trailing `.` ignored) must be one of them; either violation is a load-time error."
+  "It refuses with `403` an `Origin` that is not the request's own host and port, `server.public_origin`, or a `server.cors_allow_origins` entry; a request without `Origin` passes, `Origin: null` never does."
+  "The host of `server.public_origin` is not added to the Host allowlist implicitly: an Origin equal to it passes, but a proxied hostname still goes in `server.allowed_hosts`."
+  "Refusals carry one fixed `ApiError::Forbidden` body that never echoes the offending value; the ops listener (ADR 0017) is not checked."
+  "The HTTP metrics count refusals as `status=\"403\"` under their route, and preflights answered by CORS too."
+}
+consequences {
+  "A default run is reachable only from its own machine; exposing it takes an explicit bind, a widened compose port, and `allowed_hosts`."
+  "Behind the reverse proxy ADR 0016 requires, operators list the public hostname in `server.allowed_hosts`, and the proxy forwards the client's `Host` with its port (nginx `$http_host`)."
+  "Prometheus scraping the main port by service name needs that name listed; compose sets `FALCON_SERVER__ALLOWED_HOSTS='[\"falcon\"]'`."
+  "A container run without compose passes `-e FALCON_SERVER__BIND=0.0.0.0:3000` or sets `server.bind`; otherwise it listens only inside the container while its HEALTHCHECK passes."
+  "`docker run -p 3000:3000` without an address publishes on every host interface once the container binds its own interface."
+  "A mistyped `allowed_hosts` entry or an unlisted hostname bind fails at startup instead of refusing requests later."
+  "A `server.public_origin` host that `allowed_hosts` does not list logs a startup warning, not an error, because a proxy may rewrite `Host` to an allowed address."
+  "A port-less `Host` is compared on the Origin scheme's default port, so `http://` and `https://` Origins on the same name both pass; an accepted trade-off, since bearer tokens still gate the API."
+  "An earlier release refuses to start on a config that sets `server.allowed_hosts` (an unknown key), so remove it, and `FALCON_SERVER__ALLOWED_HOSTS`, before rolling back."
+}
+alternatives {
+  new {
+    option = "Treat the host of `server.public_origin` as allowed implicitly"
+    rejectedBecause = "Kept out for now so the Host allowlist stays explicit in one key."
+  }
+  new {
+    option = "Wildcard entries in `server.allowed_hosts`"
+    rejectedBecause = "A wildcard admits names the operator never chose, which re-opens DNS rebinding."
+  }
+  new {
+    option = "Rely on the reverse proxy alone"
+    rejectedBecause = "A bare-host run has no proxy, so nothing would stand between the network and the server."
+  }
+  new {
+    option = "Keep the wildcard bind and add only the Host and Origin checks"
+    rejectedBecause = "IP-literal hosts stay allowed, so anything on the network could still reach the UI and streams by address."
+  }
+  new {
+    option = "Set `FALCON_SERVER__BIND=0.0.0.0:3000` in the image"
+    rejectedBecause = "The variable silently overrides the `server.bind` of any mounted config, because env merges after the file."
+  }
+}
+issues {}
+tags { "security"; "deploy" }

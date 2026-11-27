@@ -408,7 +408,7 @@ container's interface behind its port mapping; those mappings are IPv4
 
 Every port is published on the host's loopback only
 (`127.0.0.1:<host>:<container>`), so nothing in the stack is reachable from
-another machine until a port is widened deliberately.
+another machine until a port is widened deliberately ([ADR 0033](/developer/decisions/0033-loopback-by-default-with-host-and-origin-checks/)).
 
 The stack's default network pins its subnet to `172.28.0.0/16` so
 `server.trusted_proxies` can name the network the proxy connects from;
