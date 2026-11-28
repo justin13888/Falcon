@@ -32,7 +32,7 @@ mise run hooks:install # the hk git hooks, launched through mise
 mise run check         # format, lint, tests, docs — the pre-handoff gate
 ```
 
-`rust-toolchain.toml` pins the compiler; mise pins the rest. The web
+`rust-toolchain.toml` selects the compiler (latest stable); mise pins the rest. The web
 frontend needs Node 22 (`cd falcon-server/ui && npm ci`).
 
 | Task | Command |

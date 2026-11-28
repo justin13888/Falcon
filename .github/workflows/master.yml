@@ -54,7 +54,7 @@ jobs:
       - name: Free runner disk space
         run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
       - name: Install toolchain
-        run: rustup show active-toolchain || rustup toolchain install
+        run: rustup toolchain install
       - name: Install nasm (openh264 source build)
         run: sudo apt-get update && sudo apt-get install -y nasm
       - uses: Swatinem/rust-cache@v2
@@ -75,7 +75,7 @@ jobs:
         run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
       - name: Install toolchain
         run: |
-          rustup show active-toolchain || rustup toolchain install
+          rustup toolchain install
           rustup component add llvm-tools-preview
       - name: Install nasm (openh264 source build)
         run: sudo apt-get update && sudo apt-get install -y nasm
@@ -198,7 +198,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install toolchain
-        run: rustup show active-toolchain || rustup toolchain install
+        run: rustup toolchain install
       - uses: jdx/mise-action@v2
         with:
           install_args: aqua:EmbarkStudios/cargo-deny

@@ -13,7 +13,6 @@
 ## names the exact commit (falcon-core build_info); without it the revision
 ## is reported as unknown, never guessed.
 
-ARG RUST_VERSION=1.100
 # Debian suite for the ONNX Runtime fetch stages, WITHOUT a variant suffix:
 # `debian` tags slim as `<suite>-slim`. It was previously spelled
 # `bookworm-slim` and interpolated into `rust:<version>-<suffix>` as well,
@@ -63,7 +62,7 @@ ARG ONNXRUNTIME_GPU_SHA256=2a19dbfa403672ec27378c3d40a68f793ac7a6327712cd0e8240a
 #    copy entirely: the cooked `target/` is inherited as a layer rather than
 #    transplanted, and a single toolchain compiles everything.
 # -----------------------------------------------------------------------------
-FROM lukemathwalker/cargo-chef:latest-rust-${RUST_VERSION} AS chef
+FROM lukemathwalker/cargo-chef:latest-rust-1 AS chef
 WORKDIR /build
 # nasm: the openh264 `source` build assembles its SIMD kernels with nasm, and
 # openh264-sys2 treats a missing nasm as non-fatal -- silently falling back to
@@ -73,11 +72,13 @@ WORKDIR /build
 RUN apt-get update \
     && apt-get install -y --no-install-recommends nasm \
     && rm -rf /var/lib/apt/lists/*
-# The toolchain pin lands BEFORE any cargo invocation: it selects the
+# The toolchain file lands BEFORE any cargo invocation: it selects the
 # channel, so a stage that first meets it in `COPY . .` would change compiler
-# between cooking the dependencies and building against them.
+# between cooking the dependencies and building against them. A bare
+# `rustup toolchain install` installs (or updates to) the latest stable it
+# names, plus its components.
 COPY rust-toolchain.toml ./
-RUN rustup show active-toolchain || rustup toolchain install
+RUN rustup toolchain install
 
 # -----------------------------------------------------------------------------
 # 2) Plan stage: produce a recipe.json listing all dependencies. This layer is

@@ -17,12 +17,12 @@ integration testing.
 
 ### Toolchain
 
-The workspace builds on **stable Rust, pinned to the `rust-version` in
-the manifest** — currently `1.100`, edition 2024, resolver 3.
-`rust-toolchain.toml` pins the same stable version so local builds, CI,
-and the Dockerfile (`ARG RUST_VERSION=1.100`) compile with one compiler.
-The pin tracks the latest stable release rather than the lowest that
-compiles (sqlx 0.9 alone needs 1.94) — bump all three pins together (D3).
+The workspace builds on **the latest stable Rust**, edition 2024,
+resolver 3. `rust-toolchain.toml` names `channel = "stable"`, so local
+builds, CI, and the Dockerfile (`cargo-chef:latest-rust-1`) all pick up a
+new release with no bump anywhere; whatever a new release breaks is fixed
+in-repo when it lands. The manifest's `rust-version` (currently `1.100`)
+is only a floor (D3).
 `.cargo/config.toml` sets `net.git-fetch-with-cli = true`
 (`.cargo/config.toml:1`) so cargo uses the system git (credentials,
 proxies) for fetches.
@@ -38,7 +38,7 @@ CLAUDE.md — `test` (nextest, one process per test), `format[:check]`,
 trio `ui:check` / `ui:test` / `ui:build` (all depending on `ui:install`),
 and the aggregate `check`. Its `[tools]` section pins the auxiliary cargo
 tooling (cargo-nextest, cargo-llvm-cov, cargo-hack) and Node 22 for the
-frontend; the compiler itself stays pinned by `rust-toolchain.toml`.
+frontend; the compiler itself is selected by `rust-toolchain.toml`.
 
 The five one-shot gates (`lint`, `coverage`, `all-features`,
 `features:check`, `docs:check`) set `CARGO_INCREMENTAL=0`. A gate pays for
@@ -159,7 +159,7 @@ compiler that builds against them:
 
 | Stage | Base | Does |
 |---|---|---|
-| 1 `chef` | `lukemathwalker/cargo-chef:latest-rust-1.100` | installs `nasm`, copies `rust-toolchain.toml`, installs the pinned toolchain |
+| 1 `chef` | `lukemathwalker/cargo-chef:latest-rust-1` | installs `nasm`, copies `rust-toolchain.toml`, installs the latest stable it names |
 | 2 `planner` | `chef` | `cargo chef prepare` → `recipe.json` |
 | 2a `cacher` | `chef` | `cargo chef cook --release` (deps only; cached while the recipe is stable) |
 | 3 `builder` | `cacher` | `cargo build --release --bin falcon` |
@@ -491,7 +491,7 @@ with nothing listening, `config-validate` must accept the example config,
 and `libonnxruntime` must exist at the path `ORT_DYLIB_PATH` names (the
 regression guard for "ONNX Runtime provisioning" above).
 
-The toolchain comes from `rust-toolchain.toml` (which pins the
+The toolchain comes from `rust-toolchain.toml` (latest stable; it also lists the
 `rustfmt`/`clippy` components — rustup's minimal CI profile omits them
 otherwise); `nasm` is installed for the openh264 source build;
 `Swatinem/rust-cache` caches the target dir. Two disk measures keep the
@@ -579,11 +579,15 @@ image.
   this stack exists to exercise integration paths locally, not to be
   copied to production. Production guidance is config + orchestrator
   restart policy ([configuration](../configuration.md) A3).
-- **D3 — Stable toolchain, single pin.** `rust-version` (manifest),
-  `rust-toolchain.toml`, and the Dockerfile `RUST_VERSION` must name the
-  same stable release, bumped together in one PR. No nightly features are
-  used anywhere in the workspace. Rejected: nightly channel (unpinned
-  nightly makes builds time-dependent and contradicts the Dockerfile).
+- **D3 — Latest stable toolchain, no pin.** `rust-toolchain.toml` names
+  `stable` and the Dockerfile builds on `cargo-chef:latest-rust-1`, so
+  every environment compiles with the newest stable release and nothing is
+  bumped by hand. Rust 1.x is forward-compatible; a new lint or diagnostic
+  that breaks the build is fixed in-repo when the release lands.
+  `rust-version` in the manifest is only the floor. No nightly features
+  are used anywhere in the workspace. Rejected: an exact pin (needs a
+  manual three-file bump every six weeks and holds back new syntax, lints
+  and compiler performance); nightly channel (time-dependent builds).
 - **D4 — Strict lint wall at the workspace root.** Every crate inherits
   `[workspace.lints]` via `[lints] workspace = true`; `unsafe_code` is
   forbidden outright, panicking constructs warn so they surface in review.
