@@ -1,7 +1,7 @@
 //! Detection events emitted by the CV pipeline.
 
 use async_trait::async_trait;
-use falcon_core::{CameraId, EventId, RecordingId, SegmentId};
+use falcon_core::{CameraId, EventId, RecordingId, ReviewItemId, SegmentId};
 use jiff::Timestamp;
 use sqlx::Row;
 use tracing::instrument;
@@ -19,6 +19,34 @@ pub struct DetectionFilter {
     pub since: Option<Timestamp>,
     pub until: Option<Timestamp>,
     pub only_unacknowledged: bool,
+    /// Only the detections reported under this review item.
+    pub review_item_id: Option<ReviewItemId>,
+}
+
+impl DetectionFilter {
+    /// Append this filter's conditions to a query that ends in a `WHERE`
+    /// clause.
+    fn push_conditions(&self, q: &mut sqlx::QueryBuilder<sqlx::Sqlite>) {
+        if let Some(cid) = self.camera_id {
+            q.push(" AND camera_id = ").push_bind(cid.to_string());
+        }
+        if let Some(label) = &self.label {
+            q.push(" AND label = ").push_bind(label.clone());
+        }
+        if let Some(since) = self.since {
+            q.push(" AND occurred_at >= ")
+                .push_bind(SqlTimestamp(since));
+        }
+        if let Some(until) = self.until {
+            q.push(" AND occurred_at < ").push_bind(SqlTimestamp(until));
+        }
+        if self.only_unacknowledged {
+            q.push(" AND acknowledged_at IS NULL");
+        }
+        if let Some(item) = self.review_item_id {
+            q.push(" AND review_item_id = ").push_bind(item.to_string());
+        }
+    }
 }
 
 #[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
@@ -54,8 +82,8 @@ impl DetectionRepo for SqlxDetectionRepo {
         sqlx::query(
             "INSERT INTO detection_events
              (id, camera_id, recording_id, segment_id, occurred_at, label, confidence,
-              bbox_xmin, bbox_ymin, bbox_xmax, bbox_ymax, acknowledged_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+              bbox_xmin, bbox_ymin, bbox_xmax, bbox_ymax, acknowledged_at, review_item_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(event.id.to_string())
         .bind(event.camera_id.to_string())
@@ -69,6 +97,7 @@ impl DetectionRepo for SqlxDetectionRepo {
         .bind(event.bbox[2])
         .bind(event.bbox[3])
         .bind(event.acknowledged_at.map(SqlTimestamp))
+        .bind(event.review_item_id.map(|id| id.to_string()))
         .execute(self.pool.inner())
         .await?;
         Ok(())
@@ -99,25 +128,10 @@ impl DetectionRepo for SqlxDetectionRepo {
     ) -> Result<Vec<DetectionEventRow>, DbError> {
         let mut q = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
             "SELECT id, camera_id, recording_id, segment_id, occurred_at, label, confidence,
-                    bbox_xmin, bbox_ymin, bbox_xmax, bbox_ymax, acknowledged_at
+                    bbox_xmin, bbox_ymin, bbox_xmax, bbox_ymax, acknowledged_at, review_item_id
              FROM detection_events WHERE 1=1",
         );
-        if let Some(cid) = filter.camera_id {
-            q.push(" AND camera_id = ").push_bind(cid.to_string());
-        }
-        if let Some(label) = &filter.label {
-            q.push(" AND label = ").push_bind(label.clone());
-        }
-        if let Some(since) = filter.since {
-            q.push(" AND occurred_at >= ")
-                .push_bind(SqlTimestamp(since));
-        }
-        if let Some(until) = filter.until {
-            q.push(" AND occurred_at < ").push_bind(SqlTimestamp(until));
-        }
-        if filter.only_unacknowledged {
-            q.push(" AND acknowledged_at IS NULL");
-        }
+        filter.push_conditions(&mut q);
         q.push(" ORDER BY occurred_at DESC LIMIT ").push_bind(limit);
         q.push(" OFFSET ").push_bind(offset);
 
@@ -130,22 +144,7 @@ impl DetectionRepo for SqlxDetectionRepo {
         let mut q = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
             "SELECT COUNT(*) FROM detection_events WHERE 1=1",
         );
-        if let Some(cid) = filter.camera_id {
-            q.push(" AND camera_id = ").push_bind(cid.to_string());
-        }
-        if let Some(label) = &filter.label {
-            q.push(" AND label = ").push_bind(label.clone());
-        }
-        if let Some(since) = filter.since {
-            q.push(" AND occurred_at >= ")
-                .push_bind(SqlTimestamp(since));
-        }
-        if let Some(until) = filter.until {
-            q.push(" AND occurred_at < ").push_bind(SqlTimestamp(until));
-        }
-        if filter.only_unacknowledged {
-            q.push(" AND acknowledged_at IS NULL");
-        }
+        filter.push_conditions(&mut q);
         let row = q.build().fetch_one(self.pool.inner()).await?;
         let count: i64 = row.try_get(0)?;
         Ok(u64::try_from(count).unwrap_or(0))
@@ -196,6 +195,14 @@ fn row_to_detection(row: sqlx::sqlite::SqliteRow) -> Result<DetectionEventRow, D
         acknowledged_at: row
             .try_get::<Option<SqlTimestamp>, _>("acknowledged_at")?
             .map(|t| t.0),
+        review_item_id: row
+            .try_get::<Option<String>, _>("review_item_id")?
+            .map(|s| Uuid::parse_str(&s).map(ReviewItemId::from_uuid))
+            .transpose()
+            .map_err(|e| DbError::InvalidRow {
+                entity: "detection_event",
+                source: format!("invalid review_item_id: {e}").into(),
+            })?,
     })
 }
 
@@ -217,7 +224,32 @@ mod tests {
             confidence: 0.9,
             bbox: [0.0, 0.0, 1.0, 1.0],
             acknowledged_at: None,
+            review_item_id: None,
         }
+    }
+
+    /// Migration 0012: a detection's review item round-trips and filters.
+    #[tokio::test]
+    async fn review_item_link_round_trips_and_filters() {
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let repo = SqlxDetectionRepo::new(pool);
+        let cid = CameraId::new();
+        let item = ReviewItemId::new();
+        let linked = DetectionEventRow {
+            review_item_id: Some(item),
+            ..make_event(cid, "person", Timestamp::now())
+        };
+        repo.insert(&linked).await.unwrap();
+        repo.insert(&make_event(cid, "car", Timestamp::now()))
+            .await
+            .unwrap();
+        let filter = DetectionFilter {
+            review_item_id: Some(item),
+            ..Default::default()
+        };
+        let rows = repo.list(&filter, 10, 0).await.unwrap();
+        assert_eq!(rows, vec![linked]);
+        assert_eq!(repo.count(&filter).await.unwrap(), 1);
     }
 
     #[tokio::test]

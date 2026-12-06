@@ -22,6 +22,7 @@ fn detection(camera_id: CameraId, label: &str, at: Timestamp) -> DetectionEventR
         confidence: 0.8,
         bbox: [0.0, 0.0, 0.5, 0.5],
         acknowledged_at: None,
+        review_item_id: None,
     }
 }
 

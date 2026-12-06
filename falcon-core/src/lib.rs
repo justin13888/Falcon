@@ -36,15 +36,18 @@ pub use event_bus::{
     HealthSignal, HealthStatus, SegmentWrittenEvent, SystemHealthEvent,
 };
 pub use ids::{
-    CameraId, EventId, FaceEnrollmentId, FaceIdentityId, IdParseError, RecordingId, SegmentId,
-    UserId,
+    CameraId, EventId, FaceEnrollmentId, FaceIdentityId, IdParseError, RecordingId, ReviewItemId,
+    SegmentId, UserId,
 };
 pub use observability::{
     MetricsHandle, ObservabilityGuard, init, init_minimal, init_minimal_stderr,
 };
-pub use ports::{DetectionSink, FaceGallery, PortError};
+pub use ports::{DetectionSink, FaceGallery, PortError, ReviewSink};
 pub use recording_cursor::{RecordingCursors, RecordingPosition};
-pub use records::{AudioEventRow, DetectionEventRow, FaceEnrollment, FaceIdentity, FaceMatchRow};
+pub use records::{
+    AudioEventRow, DetectionEventRow, FaceEnrollment, FaceIdentity, FaceMatchRow, ReviewItemRow,
+    ReviewSeverity,
+};
 pub use shutdown::{GracefulShutdown, await_with_timeout, spawn_supervised, spawn_supervised_unit};
 pub use zones::{ZONE_ANALYSIS_HEIGHT, ZONE_ANALYSIS_WIDTH, ZoneMask, rasterize_polygon};
 
@@ -53,4 +56,4 @@ pub use clock::MockClock;
 #[cfg(any(test, feature = "mocks"))]
 pub use event_bus::MockEventBus;
 #[cfg(any(test, feature = "mocks"))]
-pub use ports::{MockDetectionSink, MockFaceGallery};
+pub use ports::{MockDetectionSink, MockFaceGallery, MockReviewSink};

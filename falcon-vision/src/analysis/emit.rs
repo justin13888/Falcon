@@ -96,6 +96,7 @@ impl Emitter {
             confidence: track.confidence,
             bbox: track.bbox.as_array(),
             acknowledged_at: None,
+            review_item_id: None,
         };
         if let Err(e) = outputs.sink.insert_detection(&row).await {
             match &outputs.deferred {

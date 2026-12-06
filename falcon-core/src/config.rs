@@ -698,6 +698,11 @@ pub struct DetectionConfig {
     /// doesn't flood subscribers.
     #[serde(with = "humantime_serde_compat")]
     pub event_debounce: Duration,
+    /// How long a camera's review item stays open with none of its objects
+    /// seen before it closes (adr/0037). Objects seen within it join the
+    /// same item.
+    #[serde(with = "humantime_serde_compat")]
+    pub review_gap: Duration,
     /// Consecutive keyframe-decode failures per camera before the
     /// `cv:camera:{id}` health component degrades (first success recovers).
     /// `0` disables the degradation signal (failures are still counted).
@@ -727,6 +732,7 @@ impl Default for DetectionConfig {
             max_regions_per_frame: 3,
             confidence_threshold: 0.45,
             event_debounce: Duration::from_secs(10),
+            review_gap: Duration::from_secs(30),
             decode_failure_threshold: 10,
             write_retry_capacity: 512,
             write_retry_max_age: Duration::from_secs(300),

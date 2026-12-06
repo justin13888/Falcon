@@ -106,6 +106,12 @@ define_id!(
     "EventId"
 );
 define_id!(
+    /// Identifier for a review item: the tracked objects of one camera
+    /// grouped into one event to review (adr/0037).
+    ReviewItemId,
+    "ReviewItemId"
+);
+define_id!(
     /// Identifier for an enrolled face identity (a person).
     FaceIdentityId,
     "FaceIdentityId"

@@ -14,7 +14,7 @@ use async_trait::async_trait;
 
 use crate::FaceIdentityId;
 use crate::records::{
-    AudioEventRow, DetectionEventRow, FaceEnrollment, FaceIdentity, FaceMatchRow,
+    AudioEventRow, DetectionEventRow, FaceEnrollment, FaceIdentity, FaceMatchRow, ReviewItemRow,
 };
 
 /// A failure inside a port's adapter, carried opaquely to the caller.
@@ -50,6 +50,16 @@ pub trait DetectionSink: Send + Sync + 'static {
     async fn record_face_match(&self, row: &FaceMatchRow) -> Result<(), PortError>;
     /// Persist one classified sound event.
     async fn insert_sound_event(&self, row: &AudioEventRow) -> Result<(), PortError>;
+}
+
+/// Where the vision subsystem writes its review items (adr/0037).
+#[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
+#[async_trait]
+pub trait ReviewSink: Send + Sync + 'static {
+    /// Insert the item, or replace what analysis owns of an existing one:
+    /// its severity, end, labels and zones. A reviewer's marks are never
+    /// touched, so a late write cannot undo an acknowledgement.
+    async fn upsert_review_item(&self, row: &ReviewItemRow) -> Result<(), PortError>;
 }
 
 /// The enrolled faces the vision subsystem matches against.

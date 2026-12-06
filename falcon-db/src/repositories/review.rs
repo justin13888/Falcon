@@ -1,0 +1,440 @@
+//! Review items (adr/0037): one camera's tracked objects grouped into one
+//! event, and a reviewer's acknowledge, bookmark and false-positive marks.
+
+use async_trait::async_trait;
+use falcon_core::{CameraId, RecordingId, ReviewItemId, ReviewItemRow, ReviewSeverity, SegmentId};
+use jiff::Timestamp;
+use sqlx::Row;
+use tracing::instrument;
+use uuid::Uuid;
+
+use crate::error::DbError;
+use crate::pool::Pool;
+use crate::time::SqlTimestamp;
+
+/// Which review items to list. Every field is optional; none lists all.
+#[derive(Debug, Clone, Default)]
+pub struct ReviewFilter {
+    pub camera_id: Option<CameraId>,
+    pub severity: Option<ReviewSeverity>,
+    /// Only items that started at or after this instant.
+    pub since: Option<Timestamp>,
+    /// Only items that started before this instant.
+    pub until: Option<Timestamp>,
+    /// `Some(true)` only acknowledged items, `Some(false)` only the rest.
+    pub acknowledged: Option<bool>,
+    pub bookmarked: Option<bool>,
+    pub false_positive: Option<bool>,
+}
+
+/// A reviewer's mark on a review item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReviewMark {
+    Acknowledged,
+    Bookmarked,
+    FalsePositive,
+}
+
+impl ReviewMark {
+    fn column(self) -> &'static str {
+        match self {
+            Self::Acknowledged => "acknowledged_at",
+            Self::Bookmarked => "bookmarked_at",
+            Self::FalsePositive => "false_positive_at",
+        }
+    }
+
+    fn update(self) -> &'static str {
+        match self {
+            Self::Acknowledged => "UPDATE review_items SET acknowledged_at = ? WHERE id = ?",
+            Self::Bookmarked => "UPDATE review_items SET bookmarked_at = ? WHERE id = ?",
+            Self::FalsePositive => "UPDATE review_items SET false_positive_at = ? WHERE id = ?",
+        }
+    }
+}
+
+#[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
+#[async_trait]
+pub trait ReviewRepo: Send + Sync + 'static {
+    /// Insert the item, or replace the columns analysis owns (severity,
+    /// end, labels, zones) of an existing one; the marks are never touched.
+    async fn upsert(&self, item: &ReviewItemRow) -> Result<(), DbError>;
+    async fn get(&self, id: ReviewItemId) -> Result<Option<ReviewItemRow>, DbError>;
+    /// Newest first.
+    async fn list(
+        &self,
+        filter: &ReviewFilter,
+        limit: u32,
+        offset: u32,
+    ) -> Result<Vec<ReviewItemRow>, DbError>;
+    /// Set (`Some`) or clear (`None`) one mark. A missing item is
+    /// `NotFound`.
+    async fn set_mark(
+        &self,
+        id: ReviewItemId,
+        mark: ReviewMark,
+        at: Option<Timestamp>,
+    ) -> Result<(), DbError>;
+}
+
+#[derive(Debug, Clone)]
+pub struct SqlxReviewRepo {
+    pool: Pool,
+}
+
+impl SqlxReviewRepo {
+    #[must_use]
+    pub fn new(pool: Pool) -> Self {
+        Self { pool }
+    }
+}
+
+fn to_json(values: &[String]) -> Result<String, DbError> {
+    serde_json::to_string(values).map_err(|e| DbError::InvalidRow {
+        entity: "review_item",
+        source: format!("unserializable list: {e}").into(),
+    })
+}
+
+#[async_trait]
+impl ReviewRepo for SqlxReviewRepo {
+    #[instrument(skip(self, item), fields(review_item_id = %item.id))]
+    async fn upsert(&self, item: &ReviewItemRow) -> Result<(), DbError> {
+        sqlx::query(
+            "INSERT INTO review_items
+             (id, camera_id, severity, started_at, ended_at, labels_json, zones_json,
+              recording_id, segment_id, acknowledged_at, bookmarked_at, false_positive_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET
+               severity = excluded.severity,
+               ended_at = excluded.ended_at,
+               labels_json = excluded.labels_json,
+               zones_json = excluded.zones_json",
+        )
+        .bind(item.id.to_string())
+        .bind(item.camera_id.to_string())
+        .bind(item.severity.as_str())
+        .bind(SqlTimestamp(item.started_at))
+        .bind(item.ended_at.map(SqlTimestamp))
+        .bind(to_json(&item.labels)?)
+        .bind(to_json(&item.zones)?)
+        .bind(item.recording_id.map(|id| id.to_string()))
+        .bind(item.segment_id.map(|id| id.to_string()))
+        .bind(item.acknowledged_at.map(SqlTimestamp))
+        .bind(item.bookmarked_at.map(SqlTimestamp))
+        .bind(item.false_positive_at.map(SqlTimestamp))
+        .execute(self.pool.inner())
+        .await?;
+        Ok(())
+    }
+
+    #[instrument(skip(self), fields(review_item_id = %id))]
+    async fn get(&self, id: ReviewItemId) -> Result<Option<ReviewItemRow>, DbError> {
+        let row = sqlx::query(
+            "SELECT id, camera_id, severity, started_at, ended_at, labels_json, zones_json,
+                    recording_id, segment_id, acknowledged_at, bookmarked_at, false_positive_at
+             FROM review_items WHERE id = ?",
+        )
+        .bind(id.to_string())
+        .fetch_optional(self.pool.inner())
+        .await?;
+        row.map(row_to_item).transpose()
+    }
+
+    #[instrument(skip(self, filter))]
+    async fn list(
+        &self,
+        filter: &ReviewFilter,
+        limit: u32,
+        offset: u32,
+    ) -> Result<Vec<ReviewItemRow>, DbError> {
+        let mut q = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+            "SELECT id, camera_id, severity, started_at, ended_at, labels_json, zones_json,
+                    recording_id, segment_id, acknowledged_at, bookmarked_at, false_positive_at
+             FROM review_items WHERE 1=1",
+        );
+        if let Some(cid) = filter.camera_id {
+            q.push(" AND camera_id = ").push_bind(cid.to_string());
+        }
+        if let Some(severity) = filter.severity {
+            q.push(" AND severity = ").push_bind(severity.as_str());
+        }
+        if let Some(since) = filter.since {
+            q.push(" AND started_at >= ").push_bind(SqlTimestamp(since));
+        }
+        if let Some(until) = filter.until {
+            q.push(" AND started_at < ").push_bind(SqlTimestamp(until));
+        }
+        for (mark, wanted) in [
+            (ReviewMark::Acknowledged, filter.acknowledged),
+            (ReviewMark::Bookmarked, filter.bookmarked),
+            (ReviewMark::FalsePositive, filter.false_positive),
+        ] {
+            if let Some(wanted) = wanted {
+                q.push(" AND ").push(mark.column()).push(if wanted {
+                    " IS NOT NULL"
+                } else {
+                    " IS NULL"
+                });
+            }
+        }
+        q.push(" ORDER BY started_at DESC, id DESC LIMIT ")
+            .push_bind(limit);
+        q.push(" OFFSET ").push_bind(offset);
+        let rows = q.build().fetch_all(self.pool.inner()).await?;
+        rows.into_iter().map(row_to_item).collect()
+    }
+
+    #[instrument(skip(self), fields(review_item_id = %id, mark = ?mark, set = at.is_some()))]
+    async fn set_mark(
+        &self,
+        id: ReviewItemId,
+        mark: ReviewMark,
+        at: Option<Timestamp>,
+    ) -> Result<(), DbError> {
+        let res = sqlx::query(mark.update())
+            .bind(at.map(SqlTimestamp))
+            .bind(id.to_string())
+            .execute(self.pool.inner())
+            .await?;
+        if res.rows_affected() == 0 {
+            return Err(DbError::NotFound {
+                entity: "review_item",
+                id: id.to_string(),
+            });
+        }
+        Ok(())
+    }
+}
+
+fn invalid(what: &str, e: impl std::fmt::Display) -> DbError {
+    DbError::InvalidRow {
+        entity: "review_item",
+        source: format!("invalid {what}: {e}").into(),
+    }
+}
+
+fn parse_uuid(what: &str, s: &str) -> Result<Uuid, DbError> {
+    Uuid::parse_str(s).map_err(|e| invalid(what, e))
+}
+
+fn row_to_item(row: sqlx::sqlite::SqliteRow) -> Result<ReviewItemRow, DbError> {
+    let severity: String = row.try_get("severity")?;
+    let labels: String = row.try_get("labels_json")?;
+    let zones: String = row.try_get("zones_json")?;
+    let ts = |col: &str| -> Result<Option<Timestamp>, DbError> {
+        Ok(row.try_get::<Option<SqlTimestamp>, _>(col)?.map(|t| t.0))
+    };
+    Ok(ReviewItemRow {
+        id: ReviewItemId::from_uuid(parse_uuid("id", &row.try_get::<String, _>("id")?)?),
+        camera_id: CameraId::from_uuid(parse_uuid(
+            "camera_id",
+            &row.try_get::<String, _>("camera_id")?,
+        )?),
+        severity: ReviewSeverity::parse(&severity).ok_or_else(|| invalid("severity", &severity))?,
+        started_at: row.try_get::<SqlTimestamp, _>("started_at")?.0,
+        ended_at: ts("ended_at")?,
+        labels: serde_json::from_str(&labels).map_err(|e| invalid("labels_json", e))?,
+        zones: serde_json::from_str(&zones).map_err(|e| invalid("zones_json", e))?,
+        recording_id: row
+            .try_get::<Option<String>, _>("recording_id")?
+            .map(|s| parse_uuid("recording_id", &s).map(RecordingId::from_uuid))
+            .transpose()?,
+        segment_id: row
+            .try_get::<Option<String>, _>("segment_id")?
+            .map(|s| parse_uuid("segment_id", &s).map(SegmentId::from_uuid))
+            .transpose()?,
+        acknowledged_at: ts("acknowledged_at")?,
+        bookmarked_at: ts("bookmarked_at")?,
+        false_positive_at: ts("false_positive_at")?,
+    })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use jiff::SignedDuration;
+
+    use super::*;
+
+    fn item(camera: CameraId, started_at: Timestamp, severity: ReviewSeverity) -> ReviewItemRow {
+        ReviewItemRow {
+            id: ReviewItemId::new(),
+            camera_id: camera,
+            severity,
+            started_at,
+            ended_at: None,
+            labels: vec!["person".into()],
+            zones: Vec::new(),
+            recording_id: Some(RecordingId::new()),
+            segment_id: None,
+            acknowledged_at: None,
+            bookmarked_at: None,
+            false_positive_at: None,
+        }
+    }
+
+    async fn repo() -> SqlxReviewRepo {
+        SqlxReviewRepo::new(Pool::connect_in_memory_for_tests().await.unwrap())
+    }
+
+    /// Timestamps the database stores at its own precision.
+    fn now() -> Timestamp {
+        Timestamp::from_second(Timestamp::now().as_second()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn upsert_inserts_then_updates_what_analysis_owns() {
+        let repo = repo().await;
+        let mut row = item(CameraId::new(), now(), ReviewSeverity::Detection);
+        repo.upsert(&row).await.unwrap();
+        assert_eq!(repo.get(row.id).await.unwrap(), Some(row.clone()));
+
+        row.severity = ReviewSeverity::Alert;
+        row.labels = vec!["car".into(), "person".into()];
+        row.zones = vec!["porch".into()];
+        row.ended_at = Some(row.started_at + SignedDuration::from_secs(40));
+        repo.upsert(&row).await.unwrap();
+        assert_eq!(repo.get(row.id).await.unwrap(), Some(row));
+    }
+
+    /// A reviewer's mark survives a later analysis upsert of the same item.
+    #[tokio::test]
+    async fn an_upsert_never_clears_a_mark() {
+        let repo = repo().await;
+        let row = item(CameraId::new(), now(), ReviewSeverity::Alert);
+        repo.upsert(&row).await.unwrap();
+        let at = now();
+        repo.set_mark(row.id, ReviewMark::Acknowledged, Some(at))
+            .await
+            .unwrap();
+        repo.set_mark(row.id, ReviewMark::Bookmarked, Some(at))
+            .await
+            .unwrap();
+        repo.set_mark(row.id, ReviewMark::FalsePositive, Some(at))
+            .await
+            .unwrap();
+        repo.upsert(&ReviewItemRow {
+            ended_at: Some(at),
+            ..row.clone()
+        })
+        .await
+        .unwrap();
+        let got = repo.get(row.id).await.unwrap().unwrap();
+        assert_eq!(got.acknowledged_at, Some(at));
+        assert_eq!(got.bookmarked_at, Some(at));
+        assert_eq!(got.false_positive_at, Some(at));
+        assert_eq!(got.ended_at, Some(at));
+    }
+
+    #[tokio::test]
+    async fn marks_set_and_clear_independently() {
+        let repo = repo().await;
+        let row = item(CameraId::new(), now(), ReviewSeverity::Alert);
+        repo.upsert(&row).await.unwrap();
+        let at = now();
+        repo.set_mark(row.id, ReviewMark::Bookmarked, Some(at))
+            .await
+            .unwrap();
+        let got = repo.get(row.id).await.unwrap().unwrap();
+        assert_eq!(
+            (
+                got.acknowledged_at,
+                got.bookmarked_at,
+                got.false_positive_at
+            ),
+            (None, Some(at), None)
+        );
+        repo.set_mark(row.id, ReviewMark::Bookmarked, None)
+            .await
+            .unwrap();
+        assert_eq!(repo.get(row.id).await.unwrap().unwrap().bookmarked_at, None);
+        assert!(matches!(
+            repo.set_mark(ReviewItemId::new(), ReviewMark::Acknowledged, Some(at))
+                .await
+                .unwrap_err(),
+            DbError::NotFound { .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn list_filters_and_orders_newest_first() {
+        let repo = repo().await;
+        let (a, b) = (CameraId::new(), CameraId::new());
+        let base = now();
+        let old = item(
+            a,
+            base - SignedDuration::from_hours(2),
+            ReviewSeverity::Alert,
+        );
+        let mid = item(
+            b,
+            base - SignedDuration::from_hours(1),
+            ReviewSeverity::Detection,
+        );
+        let new = item(a, base, ReviewSeverity::Detection);
+        for row in [&old, &mid, &new] {
+            repo.upsert(row).await.unwrap();
+        }
+        repo.set_mark(mid.id, ReviewMark::Acknowledged, Some(base))
+            .await
+            .unwrap();
+        repo.set_mark(new.id, ReviewMark::FalsePositive, Some(base))
+            .await
+            .unwrap();
+
+        let ids = |rows: Vec<ReviewItemRow>| rows.into_iter().map(|r| r.id).collect::<Vec<_>>();
+        let all = repo.list(&ReviewFilter::default(), 10, 0).await.unwrap();
+        assert_eq!(ids(all), vec![new.id, mid.id, old.id]);
+        let list = |filter: ReviewFilter| {
+            let repo = repo.clone();
+            async move { ids(repo.list(&filter, 10, 0).await.unwrap()) }
+        };
+        assert_eq!(
+            list(ReviewFilter {
+                camera_id: Some(a),
+                ..Default::default()
+            })
+            .await,
+            vec![new.id, old.id]
+        );
+        assert_eq!(
+            list(ReviewFilter {
+                severity: Some(ReviewSeverity::Alert),
+                ..Default::default()
+            })
+            .await,
+            vec![old.id]
+        );
+        assert_eq!(
+            list(ReviewFilter {
+                acknowledged: Some(false),
+                false_positive: Some(false),
+                ..Default::default()
+            })
+            .await,
+            vec![old.id]
+        );
+        assert_eq!(
+            list(ReviewFilter {
+                acknowledged: Some(true),
+                ..Default::default()
+            })
+            .await,
+            vec![mid.id]
+        );
+        assert_eq!(
+            list(ReviewFilter {
+                since: Some(base - SignedDuration::from_mins(90)),
+                until: Some(base),
+                ..Default::default()
+            })
+            .await,
+            vec![mid.id]
+        );
+        assert_eq!(
+            ids(repo.list(&ReviewFilter::default(), 1, 1).await.unwrap()),
+            vec![mid.id]
+        );
+    }
+}
