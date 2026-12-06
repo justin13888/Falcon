@@ -160,9 +160,32 @@ server {
 
     # Live playlists: deliver immediately, never buffer or cache. Playlist
     # reloads run at roughly one per target duration per player, so they
-    # ride the HLS bucket, not the API one.
+    # ride the HLS bucket, not the API one. This includes LL-HLS blocking
+    # reloads (`playlist.m3u8?_HLS_msn=…`, docs/stream/hls.md). `proxy_buffering off`
+    # is load-bearing rather than a tuning nicety: a buffering proxy holds
+    # the response until it considers it complete, which reimposes exactly
+    # the latency the blocking reload exists to remove. `proxy_read_timeout`
+    # must stay clear of Falcon's own 6 s cap on how long it parks a reload;
+    # nginx's 60 s default is.
     location ~ ^/streams/.+\.m3u8$ {
         limit_req zone=falcon_hls burst=100 nodelay;
+
+        proxy_pass http://falcon_backend;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_buffering off;
+    }
+
+    # Partial segments (LL-HLS `EXT-X-PART`): served from Falcon's in-memory
+    # live buffer and marked `no-cache`, because a part's URI stops
+    # resolving once it ages out. Rate shares the HLS bucket with segments —
+    # a low-latency player fetches several parts per segment, so the burst is
+    # proportionally larger by nature.
+    location ~ ^/streams/.+/parts/ {
+        limit_req zone=falcon_hls burst=400 nodelay;
 
         proxy_pass http://falcon_backend;
         proxy_http_version 1.1;
