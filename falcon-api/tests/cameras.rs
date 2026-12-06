@@ -58,6 +58,13 @@ impl CameraLifecycle for RecordingLifecycle {
         self.push(format!("zones:{camera_id}"));
         Ok(())
     }
+    async fn camera_recording_changed(
+        &self,
+        camera_id: CameraId,
+    ) -> Result<(), CameraLifecycleError> {
+        self.push(format!("recording:{camera_id}"));
+        Ok(())
+    }
 }
 
 async fn harness(lifecycle: &Arc<RecordingLifecycle>) -> Harness {
@@ -636,6 +643,138 @@ async fn masks_persist_rebuild_audit_and_clear_to_config() {
     );
     h.client
         .delete(&format!("/api/cameras/{}/masks", CameraId::new()))
+        .bearer(ADMIN)
+        .send()
+        .await
+        .assert_problem(404, &problem("not-found"));
+    h.client.assert_conformance();
+}
+
+/// adr/0044: recording settings come from the config file until an admin
+/// overrides them; a write is validated like the config loader's, rebuilds
+/// the chain, is audited, and clearing it returns the config file's.
+#[tokio::test]
+async fn recording_settings_override_rebuild_audit_and_clear_to_config() {
+    let lifecycle = Arc::new(RecordingLifecycle::default());
+    let id = CameraId::new();
+    let config = falcon_core::RecordingSettings {
+        mode: falcon_core::RecordingMode::Motion,
+        continuous_days: 3,
+        ..falcon_core::RecordingSettings::default()
+    };
+    let h = Harness::with(Options {
+        lifecycle: lifecycle.clone(),
+        config_recording: HashMap::from([(id, config)]),
+        ..Options::default()
+    })
+    .await;
+    h.infra
+        .insert_camera_row(&testkit::camera_row(id, "porch"))
+        .await
+        .unwrap();
+    let path = format!("/api/cameras/{id}/recording");
+
+    let got: Value = h.client.get(&path).bearer(VIEWER).send().await.json();
+    assert_eq!(got["source"], "config");
+    assert_eq!(got["settings"]["mode"], "motion");
+    assert_eq!(got["settings"]["continuous_days"], 3);
+    assert_eq!(got["settings"]["schedule"]["utc_offset"], "+00:00");
+
+    let settings = json!({
+        "mode": "events",
+        "schedule": {
+            "utc_offset": "-05:00",
+            "windows": [{ "days": ["monday", "tuesday"], "start": "08:00", "end": "18:30", "mode": "continuous" }],
+        },
+        "continuous_days": 2,
+        "event_days": 60,
+        "quota_bytes": 1_000_000_000u64,
+        "pre_roll_seconds": 5,
+        "post_roll_seconds": 15,
+    });
+    let res = h
+        .client
+        .put(&path)
+        .bearer(ADMIN)
+        .json(&settings)
+        .send()
+        .await;
+    res.assert_status(200);
+    let got: Value = res.json();
+    assert_eq!(got["source"], "api");
+    assert_eq!(got["settings"], settings);
+    let stored = h
+        .infra
+        .repos
+        .cameras
+        .get_recording(id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.mode, falcon_core::RecordingMode::Events);
+    assert_eq!(stored.schedule.windows[0].end.minutes(), 18 * 60 + 30);
+    let audit = h.infra.repos.audit.list(None, None, 10, 0).await.unwrap();
+    assert_eq!(audit[0].action, "camera.recording");
+
+    // Overlapping windows on Monday, and a time that does not parse.
+    let mut overlap = settings.clone();
+    overlap["schedule"]["windows"] = json!([
+        { "days": ["monday"], "start": "08:00", "end": "12:00", "mode": "continuous" },
+        { "days": ["monday"], "start": "11:00", "end": "13:00", "mode": "motion" },
+    ]);
+    let mut bad_time = settings.clone();
+    bad_time["schedule"]["windows"][0]["start"] = json!("25:00");
+    for body in [overlap, bad_time] {
+        h.client
+            .put(&path)
+            .bearer(ADMIN)
+            .json(&body)
+            .send()
+            .await
+            .assert_problem(400, &problem("bad-request"));
+    }
+    h.client
+        .put(&path)
+        .bearer(VIEWER)
+        .json(&settings)
+        .send()
+        .await
+        .assert_status(403);
+
+    let res = h.client.delete(&path).bearer(ADMIN).send().await;
+    res.assert_status(200);
+    let got: Value = res.json();
+    assert_eq!(got["source"], "config");
+    assert_eq!(got["settings"]["mode"], "motion");
+    assert!(
+        h.infra
+            .repos
+            .cameras
+            .get_recording(id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        lifecycle.calls(),
+        [format!("recording:{id}"), format!("recording:{id}")]
+    );
+
+    // A camera added through the API records continuously, kept forever.
+    let runtime = h.camera("runtime").await;
+    let got: Value = h
+        .client
+        .get(&format!("/api/cameras/{runtime}/recording"))
+        .bearer(ADMIN)
+        .send()
+        .await
+        .json();
+    assert_eq!(got["settings"]["mode"], "continuous");
+    assert_eq!(got["settings"]["continuous_days"], 0);
+    assert_eq!(got["settings"]["event_days"], 0);
+
+    h.client
+        .get(&format!("/api/cameras/{}/recording", CameraId::new()))
         .bearer(ADMIN)
         .send()
         .await

@@ -41,6 +41,7 @@ pub struct Options {
     pub discovery: Arc<dyn DiscoveryBackend>,
     pub config_zones: HashMap<CameraId, Vec<ZoneConfig>>,
     pub config_masks: HashMap<CameraId, Vec<MaskConfig>>,
+    pub config_recording: HashMap<CameraId, falcon_core::RecordingSettings>,
     /// The OIDC verifier; `None` is a local-accounts-only deployment.
     pub oidc: Option<Arc<dyn TokenVerifier>>,
     pub settings: AuthSettings,
@@ -57,6 +58,7 @@ impl Default for Options {
             discovery: Arc::new(NoDiscovery),
             config_zones: HashMap::new(),
             config_masks: HashMap::new(),
+            config_recording: HashMap::new(),
             oidc: None,
             settings: AuthSettings::default(),
             seed: true,
@@ -93,6 +95,7 @@ impl Harness {
             discovery: options.discovery,
             config_zones: Arc::new(options.config_zones),
             config_masks: Arc::new(options.config_masks),
+            config_recording: Arc::new(options.config_recording),
             feed: JournalFeed::default(),
             exports: options.exports.clone(),
             // The real engine over the harness's database and bus; nothing

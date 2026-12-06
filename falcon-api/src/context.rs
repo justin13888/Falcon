@@ -8,7 +8,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use falcon_core::{AlertNotifier, CameraId, ClipExporter, MaskConfig, ZoneConfig};
+use falcon_core::{
+    AlertNotifier, CameraId, ClipExporter, MaskConfig, RecordingSettings, ZoneConfig,
+};
 use falcon_db::{Camera, Repositories};
 use falcon_vision::FaceMatcher;
 use kynos::di::Provides;
@@ -52,6 +54,13 @@ pub trait CameraLifecycle: Send + Sync {
     /// boundary, exactly like `camera_updated`). A camera with no running
     /// chain is a no-op — the persisted values apply at its next start.
     async fn camera_zones_changed(&self, camera_id: CameraId) -> Result<(), CameraLifecycleError>;
+    /// The camera's `recording_json` override was set or cleared (adr/0044):
+    /// rebuild the running chain so its motion gate follows the mode. A
+    /// camera with no running chain is a no-op.
+    async fn camera_recording_changed(
+        &self,
+        camera_id: CameraId,
+    ) -> Result<(), CameraLifecycleError>;
 }
 
 /// Inert [`CameraLifecycle`] for tests and tools that exercise the API
@@ -71,6 +80,12 @@ impl CameraLifecycle for NoopCameraLifecycle {
         Ok(())
     }
     async fn camera_zones_changed(&self, _camera_id: CameraId) -> Result<(), CameraLifecycleError> {
+        Ok(())
+    }
+    async fn camera_recording_changed(
+        &self,
+        _camera_id: CameraId,
+    ) -> Result<(), CameraLifecycleError> {
         Ok(())
     }
 }
@@ -98,6 +113,10 @@ pub struct ApiContext {
     /// camera's effective masks fall back to these when it has no
     /// `masks_json` override (adr/0038).
     pub config_masks: Arc<HashMap<CameraId, Vec<MaskConfig>>>,
+    /// The config file's per-camera recording settings, snapshotted at
+    /// boot: a camera's effective settings fall back to these when it has
+    /// no `recording_json` override (adr/0044).
+    pub config_recording: Arc<HashMap<CameraId, RecordingSettings>>,
     /// Live journal entries for the event stream (adr/0033).
     pub feed: JournalFeed,
     /// Clip export: inline clips and export jobs (adr/0042).

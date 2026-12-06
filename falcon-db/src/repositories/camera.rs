@@ -1,7 +1,7 @@
 //! Cameras: registration + lifecycle state.
 
 use async_trait::async_trait;
-use falcon_core::{CameraId, CameraState, MaskConfig, ZoneConfig};
+use falcon_core::{CameraId, CameraState, MaskConfig, RecordingSettings, ZoneConfig};
 use jiff::Timestamp;
 use tracing::instrument;
 use uuid::Uuid;
@@ -45,6 +45,18 @@ pub trait CameraRepo: Send + Sync + 'static {
     /// Write (`Some`) or clear (`None`) the mask override. Validation is the
     /// caller's contract. 0 rows → `NotFound`.
     async fn set_masks(&self, id: CameraId, masks: Option<Vec<MaskConfig>>) -> Result<(), DbError>;
+    /// The camera's recording-settings runtime override
+    /// (`cameras.recording_json`, migration 0015, adr/0044), with
+    /// `get_zones`' semantics: `Ok(None)` = config-managed,
+    /// `Ok(Some(settings))` = an API-written override.
+    async fn get_recording(&self, id: CameraId) -> Result<Option<RecordingSettings>, DbError>;
+    /// Write (`Some`) or clear (`None`) the recording-settings override.
+    /// Validation is the caller's contract. 0 rows → `NotFound`.
+    async fn set_recording(
+        &self,
+        id: CameraId,
+        settings: Option<RecordingSettings>,
+    ) -> Result<(), DbError>;
 }
 
 #[derive(Debug, Clone)]
@@ -197,6 +209,21 @@ impl CameraRepo for SqlxCameraRepo {
         self.set_json_override(id, OverrideColumn::Masks, masks)
             .await
     }
+
+    #[instrument(skip(self), fields(camera_id = %id))]
+    async fn get_recording(&self, id: CameraId) -> Result<Option<RecordingSettings>, DbError> {
+        self.get_json_override(id, OverrideColumn::Recording).await
+    }
+
+    #[instrument(skip(self, settings), fields(camera_id = %id, override_set = settings.is_some()))]
+    async fn set_recording(
+        &self,
+        id: CameraId,
+        settings: Option<RecordingSettings>,
+    ) -> Result<(), DbError> {
+        self.set_json_override(id, OverrideColumn::Recording, settings)
+            .await
+    }
 }
 
 /// A camera column holding a JSON runtime override: NULL means the config
@@ -205,6 +232,7 @@ impl CameraRepo for SqlxCameraRepo {
 enum OverrideColumn {
     Zones,
     Masks,
+    Recording,
 }
 
 impl OverrideColumn {
@@ -212,6 +240,7 @@ impl OverrideColumn {
         match self {
             Self::Zones => "zones_json",
             Self::Masks => "masks_json",
+            Self::Recording => "recording_json",
         }
     }
 
@@ -219,6 +248,7 @@ impl OverrideColumn {
         match self {
             Self::Zones => "SELECT zones_json FROM cameras WHERE id = $1",
             Self::Masks => "SELECT masks_json FROM cameras WHERE id = $1",
+            Self::Recording => "SELECT recording_json FROM cameras WHERE id = $1",
         }
     }
 
@@ -226,6 +256,9 @@ impl OverrideColumn {
         match self {
             Self::Zones => "UPDATE cameras SET zones_json = $1, updated_at = $2 WHERE id = $3",
             Self::Masks => "UPDATE cameras SET masks_json = $1, updated_at = $2 WHERE id = $3",
+            Self::Recording => {
+                "UPDATE cameras SET recording_json = $1, updated_at = $2 WHERE id = $3"
+            }
         }
     }
 }
@@ -334,6 +367,7 @@ mod tests {
         duplicate_id_is_a_conflict,
         zone_override_round_trips_and_clears,
         mask_override_round_trips_independently_of_zones,
+        recording_override_round_trips_and_clears,
         zone_ops_on_unknown_camera_are_not_found,
         corrupt_zones_json_is_invalid_row,
         delete_removes_row,
@@ -512,6 +546,52 @@ mod tests {
         assert!(repo.get_masks(cam.id).await.unwrap().is_none());
         assert!(matches!(
             repo.set_masks(CameraId::new(), None).await.unwrap_err(),
+            DbError::NotFound { .. }
+        ));
+    }
+
+    /// Migration 0015: the recording-settings override is NULL by default,
+    /// round-trips whole, clears back to NULL, and leaves the other
+    /// overrides alone.
+    async fn recording_override_round_trips_and_clears(pool: Pool) {
+        use falcon_core::{
+            ClockTime, RecordingMode, RecordingSchedule, ScheduleWindow, UtcOffset, Weekday,
+        };
+        let repo = SqlxCameraRepo::new(pool);
+        let cam = make_camera("recorded");
+        repo.create(&cam).await.unwrap();
+        assert!(repo.get_recording(cam.id).await.unwrap().is_none());
+        let settings = RecordingSettings {
+            mode: RecordingMode::Events,
+            schedule: RecordingSchedule {
+                utc_offset: UtcOffset::from_seconds(-18_000).unwrap(),
+                windows: vec![ScheduleWindow {
+                    days: vec![Weekday::Saturday, Weekday::Sunday],
+                    start: ClockTime::from_minutes(0).unwrap(),
+                    end: ClockTime::END_OF_DAY,
+                    mode: RecordingMode::Continuous,
+                }],
+            },
+            continuous_days: 3,
+            event_days: 90,
+            quota_bytes: 10 << 30,
+            pre_roll_seconds: 5,
+            post_roll_seconds: 20,
+        };
+        repo.set_recording(cam.id, Some(settings.clone()))
+            .await
+            .unwrap();
+        assert_eq!(repo.get_recording(cam.id).await.unwrap(), Some(settings));
+        assert!(repo.get_zones(cam.id).await.unwrap().is_none());
+        assert!(repo.get_masks(cam.id).await.unwrap().is_none());
+        repo.set_recording(cam.id, None).await.unwrap();
+        assert!(repo.get_recording(cam.id).await.unwrap().is_none());
+        assert!(matches!(
+            repo.get_recording(CameraId::new()).await.unwrap_err(),
+            DbError::NotFound { .. }
+        ));
+        assert!(matches!(
+            repo.set_recording(CameraId::new(), None).await.unwrap_err(),
             DbError::NotFound { .. }
         ));
     }

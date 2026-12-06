@@ -57,9 +57,9 @@ const CHAIN_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(
 /// cameras never use these — the config file is their source of truth.
 ///
 /// - segment duration 2 s (the testkit/dev default),
-/// - `retention_days = 0` (keep forever — a runtime camera is never silently
-///   deleted; declare it in config to opt into retention),
-/// - motion gating off (always record — the safe default),
+/// - continuous recording kept forever (a runtime camera is never silently
+///   deleted; set its recording settings through the API to opt into
+///   retention, adr/0044),
 /// - detection and face opted **in** (still gated on the global
 ///   `detection.enabled` / `face.enabled` switches).
 pub(crate) const RUNTIME_CAMERA_SEGMENT_DURATION_SECONDS: f32 = 2.0;
@@ -101,14 +101,13 @@ pub(crate) fn camera_config_from_row(row: &falcon_db::Camera) -> Result<CameraCo
         segment_duration_seconds: RUNTIME_CAMERA_SEGMENT_DURATION_SECONDS,
         llhls: false,
         part_duration_seconds: RUNTIME_CAMERA_PART_DURATION_SECONDS,
-        retention_days: 0,
-        motion_gating: false,
+        recording: falcon_core::RecordingSettings::keep_forever(),
         motion_sensitivity: 0.02,
         motion_luma_threshold: 12,
         motion_cooldown_seconds: 10.0,
         // `addCamera` carries no zones: a runtime camera runs zoneless (the
-        // implicit whole-frame zone — moot while `motion_gating` is pinned
-        // off). Declare the camera in config to give it zones. Masks set
+        // implicit whole-frame zone — moot unless its recording settings
+        // use motion mode). Declare the camera in config to give it zones. Masks set
         // through the API apply at start like zone overrides.
         zones: Vec::new(),
         masks: Vec::new(),
@@ -139,7 +138,7 @@ pub(crate) struct CameraRegistryDeps {
     /// Per-camera `LumaDeltaGate` map bridging the CV scheduler's
     /// decoded-keyframe feed to the recorders' gates ([server/wiring]
     /// `MotionGateDirectory`); `start` registers a gate per
-    /// `motion_gating = true` chain, `stop` removes it.
+    /// chain whose recording settings use motion mode, `stop` removes it.
     pub motion_gates: Arc<MotionGateDirectory>,
     /// The keyframe decoder's codec capability, handed to every
     /// `LumaDeltaGate` so a camera whose stream codec the backend cannot
@@ -343,9 +342,9 @@ impl CameraRegistry {
         );
 
         // Per-camera keyframe tee ([server/wiring] keyframe-tee row): a
-        // motion-gated camera's keyframes feed the decode pump, since
+        // motion-mode camera's keyframes feed the decode pump, since
         // `LumaDeltaGate` consumes its decoded keyframes ([stream/keyframes]
-        // "Two consumers") and an unfed gate would skip everything forever;
+        // "Two consumers") and an unfed gate would mark no chunk as motion;
         // an analysed camera without a substream is analysed on its
         // main-stream keyframes (adr/0011). Backpressure from a busy pump
         // surfaces as lag on this camera's broadcast ring, degrading
@@ -354,7 +353,7 @@ impl CameraRegistry {
             .deps
             .cv_keyframes
             .as_ref()
-            .filter(|_| cfg.motion_gating);
+            .filter(|_| cfg.recording.uses_motion());
         let plan = chain_analysis(analysed, substream.is_some(), pump.is_some());
         let broadcaster = plan.broadcaster.then(|| {
             Arc::new(
@@ -476,6 +475,10 @@ impl CameraRegistry {
     /// means an out-of-band edit, and a zone that could never fire must
     /// abort the chain build rather than silently never record. The
     /// `masks_json` override (adr/0038) replaces the base masks the same way.
+    /// The `recording_json` override (adr/0044) replaces the base recording
+    /// settings, which choose the motion gate; one that does not parse is
+    /// logged and the base settings kept, because the recorder writes every
+    /// frame whatever the mode and must not stop over a marking choice.
     async fn config_with_zone_override(
         &self,
         base_cfg: &CameraConfig,
@@ -491,6 +494,16 @@ impl CameraRegistry {
         let masks = match self.deps.repos.cameras.get_masks(base_cfg.id).await {
             Ok(masks) => masks,
             Err(falcon_db::DbError::NotFound { .. }) => None,
+            Err(e) => return Err(WiringError::Database(e)),
+        };
+        let recording = match self.deps.repos.cameras.get_recording(base_cfg.id).await {
+            Ok(recording) => recording,
+            Err(falcon_db::DbError::NotFound { .. }) => None,
+            Err(e @ falcon_db::DbError::InvalidRow { .. }) => {
+                warn!(camera_id = %base_cfg.id, error = %e,
+                    "unreadable recording settings override; keeping the config file's");
+                None
+            }
             Err(e) => return Err(WiringError::Database(e)),
         };
         let invalid = |reason: String| WiringError::InvalidCameraZones {
@@ -517,6 +530,9 @@ impl CameraRegistry {
                 )
             })?;
             cfg.masks = masks;
+        }
+        if let Some(recording) = recording {
+            cfg.recording = recording;
         }
         Ok(cfg)
     }
@@ -698,6 +714,19 @@ impl CameraLifecycle for RegistryCameraLifecycle {
         // Rebuild from the stored base config; `start` re-reads the
         // committed `zones_json`. A camera with no running chain is a no-op
         // — the persisted zones apply at its next start.
+        self.registry
+            .rebuild_current(camera_id)
+            .await
+            .map(|_| ())
+            .map_err(|e| CameraLifecycleError(e.to_string()))
+    }
+
+    async fn camera_recording_changed(
+        &self,
+        camera_id: CameraId,
+    ) -> Result<(), CameraLifecycleError> {
+        // `start` re-reads the committed `recording_json`, so the rebuilt
+        // chain's motion gate follows the new mode (adr/0044).
         self.registry
             .rebuild_current(camera_id)
             .await
@@ -1056,6 +1085,38 @@ mod tests {
         ));
     }
 
+    /// The `recording_json` override replaces the config file's recording
+    /// settings for the chain (so the motion gate follows its mode), and
+    /// clearing it restores them.
+    #[tokio::test]
+    async fn db_recording_override_wins_and_clearing_restores_config() {
+        let infra = TestInfra::new().await.unwrap();
+        let shutdown = falcon_core::GracefulShutdown::new();
+        let registry = registry_over(&infra, &shutdown).await;
+        let id = CameraId::new();
+        infra
+            .insert_camera_row(&testkit::camera_row(id, "scheduled"))
+            .await
+            .unwrap();
+        let base = fast_camera(id, "scheduled");
+        let events = falcon_core::RecordingSettings {
+            mode: falcon_core::RecordingMode::Events,
+            ..falcon_core::RecordingSettings::default()
+        };
+
+        let cameras = &infra.repos.cameras;
+        cameras
+            .set_recording(id, Some(events.clone()))
+            .await
+            .unwrap();
+        let effective = registry.config_with_zone_override(&base).await.unwrap();
+        assert_eq!(effective.recording, events);
+
+        cameras.set_recording(id, None).await.unwrap();
+        let effective = registry.config_with_zone_override(&base).await.unwrap();
+        assert_eq!(effective.recording, base.recording);
+    }
+
     /// An out-of-band `zones_json` override that fails the config loader's
     /// zone validation aborts the chain build loudly — a zone that could
     /// never fire must not silently never record.
@@ -1170,8 +1231,11 @@ mod tests {
             cfg.segment_duration_seconds,
             RUNTIME_CAMERA_SEGMENT_DURATION_SECONDS
         );
-        assert_eq!(cfg.retention_days, 0, "runtime cameras keep forever");
-        assert!(!cfg.motion_gating, "always record by default");
+        assert_eq!(
+            cfg.recording,
+            falcon_core::RecordingSettings::keep_forever(),
+            "runtime cameras record continuously and keep forever"
+        );
         assert!(
             cfg.substream_url.is_none(),
             "a runtime camera is analysed on its main-stream keyframes"
@@ -1249,7 +1313,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_camera_without_a_substream_is_analysed_on_its_keyframes() {
         let cfg = fast_camera(CameraId::new(), "keyframes-only");
-        assert!(!cfg.motion_gating);
+        assert!(!cfg.recording.uses_motion());
         assert!(
             analyzer_reports(&cfg, Duration::from_secs(10)).await,
             "the analyzer was never fed"

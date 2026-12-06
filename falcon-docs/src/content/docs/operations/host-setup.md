@@ -32,7 +32,7 @@ GB/day per camera = bitrate_Mbit_s × 10.8
 (1 Mbit/s = 0.125 MB/s = 10 800 MB/day = 10.8 GB/day.)
 
 ```
-raw TB = cameras × bitrate_Mbit_s × 10.8 × retention_days / 1000
+raw TB = cameras × bitrate_Mbit_s × 10.8 × continuous_days / 1000
 ```
 
 **Worked example — 50 cameras, 4 Mbit/s, 30 days:**

@@ -34,6 +34,8 @@ pub(crate) async fn insert_fragment(pool: &Pool, seg: &Segment) {
             ended_at: seg.started_at,
             size_bytes: 0,
             state: ChunkState::Open,
+            motion: false,
+            tier: falcon_db::ChunkTier::Pending,
         })
         .await
         .unwrap();
@@ -46,6 +48,7 @@ pub(crate) async fn insert_fragment(pool: &Pool, seg: &Segment) {
             &seg.storage_key,
             seg.started_at,
             seg.byte_offset + seg.size_bytes,
+            true,
         )
         .await
         .unwrap();

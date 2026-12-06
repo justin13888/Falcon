@@ -412,6 +412,15 @@ notification and channel: `state` ∈ {`pending`, `delivered`, `failed`},
 `attempts`, `next_attempt_at` (also the claim lease), `last_error`;
 indexed by `(state, next_attempt_at)`.
 
+### Migration 0015 — recording tiers
+
+`0015_recording_tiers.sql` (adr/0044, [stream/retention](../stream/retention.md))
+adds `chunks.motion` (the motion gate saw motion in the chunk) and
+`chunks.tier` ∈ {`pending`, `continuous`, `event`, `discard`}, default
+`pending`; existing chunks become `continuous` with motion. Indexed by
+`(camera_id, tier, ended_at)` over sealed chunks. `cameras.recording_json`
+is the API's recording-settings override, `NULL` for the config file's.
+
 ### FK / cascade map
 
 | Table | FK | On camera delete… |

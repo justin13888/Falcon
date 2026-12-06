@@ -214,7 +214,7 @@ async fn record_and_search(args: &Args, data_dir: &Path) -> (serde_json::Value, 
     let metrics = server.scrape_metrics().await;
     let segments = metric_sum(&metrics, "falcon_recorder_segments_total");
     let frames = metric_sum(&metrics, "falcon_recorder_frames_recorded_total");
-    let frames_skipped = metric_sum(&metrics, "falcon_recorder_frames_skipped_total");
+    let frames_without_motion = metric_sum(&metrics, "falcon_recorder_frames_without_motion_total");
     let append_sum = metric_sum(&metrics, "falcon_recorder_segment_append_seconds_sum");
     let append_count = metric_sum(&metrics, "falcon_recorder_segment_append_seconds_count");
     let seal_sum = metric_sum(&metrics, "falcon_recorder_chunk_seal_seconds_sum");
@@ -227,7 +227,7 @@ async fn record_and_search(args: &Args, data_dir: &Path) -> (serde_json::Value, 
         "segments_written": segments,
         "segments_per_second": segments / elapsed,
         "frames_recorded": frames,
-        "frames_skipped": frames_skipped,
+        "frames_without_motion": frames_without_motion,
         "frames_per_second": frames / elapsed,
         "mean_segment_append_seconds": if append_count > 0.0 { append_sum / append_count } else { 0.0 },
         // One backend write (one fsync on a filesystem backend) per chunk.
@@ -237,7 +237,7 @@ async fn record_and_search(args: &Args, data_dir: &Path) -> (serde_json::Value, 
         "peak_rss_bytes": server.peak_rss_bytes(),
     });
     eprintln!(
-        "record-throughput: {segments:.0} segments ({:.2}/s), {frames:.0} frames ({frames_skipped:.0} skipped), cpu {avg_cpu_percent:.1}%, peak rss {} MiB",
+        "record-throughput: {segments:.0} segments ({:.2}/s), {frames:.0} frames ({frames_without_motion:.0} without motion), cpu {avg_cpu_percent:.1}%, peak rss {} MiB",
         segments / elapsed,
         server.peak_rss_bytes() / (1024 * 1024)
     );

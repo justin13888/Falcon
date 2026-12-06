@@ -28,10 +28,11 @@ pub use repositories::{
     SystemEventRepo, UserChanges, UserRepo,
 };
 pub use types::{
-    ApiToken, AudioEventRow, AuditLogEntry, Camera, Chunk, ChunkState, DetectionEventRow,
-    FaceEnrollment, FaceIdentity, FaceMatchRow, FaceMatchWithIdentity, OidcLink, Recording,
-    RecordingStatus, Role, Segment, Session, SessionTransport, SystemEventRow, SystemEventSeverity,
-    User, camera_state_as_db_str, decode_embedding, encode_embedding, parse_camera_db_state,
+    ApiToken, AudioEventRow, AuditLogEntry, Camera, Chunk, ChunkState, ChunkTier,
+    DetectionEventRow, FaceEnrollment, FaceIdentity, FaceMatchRow, FaceMatchWithIdentity, OidcLink,
+    Recording, RecordingStatus, Role, Segment, Session, SessionTransport, SystemEventRow,
+    SystemEventSeverity, User, camera_state_as_db_str, decode_embedding, encode_embedding,
+    parse_camera_db_state,
 };
 
 #[cfg(any(test, feature = "mocks"))]

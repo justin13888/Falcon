@@ -52,7 +52,7 @@ disk_min_free_bytes = 1073741824
 # orphan_max_delete_per_sweep = 100
 # Emergency eviction (docs/stream/retention.md D5): below the
 # disk_min_free_bytes watermark, oldest ended segments are evicted -
-# overriding retention_days - until free space clears the watermark plus
+# overriding every camera's recording settings - until free space clears the watermark plus
 # the hysteresis margin. Loud (storage:disk health component). Defaults:
 # disk_evict_enabled = true
 # disk_evict_hysteresis_bytes = 536870912
@@ -168,10 +168,29 @@ login_window = "15m"   # ...counted per username and per client address
 # live-edge latency; parts are memory-only, so this never costs disk writes.
 # Has no effect unless `llhls = true`.
 # part_duration_seconds = 0.5
-# retention_days = 30
-# motion_gating = false
 # detection_enabled = true
 # face_enabled = true
+#
+# Recording mode, schedule and retention tiers (adr/0044). Every frame is
+# recorded; retention keeps it by mode: "continuous" keeps every chunk,
+# "motion" chunks with motion (plus pre/post-roll), "events" only chunks
+# overlapping a review item. Event footage is kept the longer of the two
+# day windows; 0 days keeps forever; quota_bytes = 0 is no quota.
+# [cameras.front_door.recording]
+# mode = "continuous"
+# continuous_days = 7
+# event_days = 30
+# quota_bytes = 0
+# pre_roll_seconds = 10
+# post_roll_seconds = 10
+# Weekly windows that switch the mode, in a fixed UTC offset (no DST).
+# [cameras.front_door.recording.schedule]
+# utc_offset = "+00:00"
+# [[cameras.front_door.recording.schedule.windows]]
+# days = ["monday", "tuesday", "wednesday", "thursday", "friday"]
+# start = "08:00"
+# end = "18:00"
+# mode = "motion"
 #
 # Named polygon motion zones (docs/stream/recording.md "Per-camera polygon
 # zones"): normalized [0, 1] coordinates, origin top-left; pixels outside

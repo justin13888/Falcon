@@ -153,7 +153,7 @@ impl ConfigBuilder {
 }
 
 /// A single synthetic [`CameraConfig`] (`synthetic://` URL, no credentials,
-/// motion gating off, detection + face on) suitable for wiring tests.
+/// continuous recording, detection + face on) suitable for wiring tests.
 #[must_use]
 pub fn synthetic_camera_config(id: CameraId) -> CameraConfig {
     CameraConfig {
@@ -174,8 +174,7 @@ pub fn synthetic_camera_config(id: CameraId) -> CameraConfig {
         segment_duration_seconds: 2.0,
         llhls: false,
         part_duration_seconds: 0.5,
-        retention_days: 7,
-        motion_gating: false,
+        recording: falcon_core::RecordingSettings::default(),
         motion_sensitivity: 0.02,
         motion_luma_threshold: 12,
         motion_cooldown_seconds: 10.0,

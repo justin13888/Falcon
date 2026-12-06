@@ -180,13 +180,28 @@ transport = "udp"
 segment_duration_seconds = 2.0
 llhls = true
 part_duration_seconds = 0.5
-retention_days = 30
-motion_gating = true
 motion_sensitivity = 0.02
 motion_luma_threshold = 12
 motion_cooldown_seconds = 10.0
 detection_enabled = true
 face_enabled = true
+
+[cameras.front_door.recording]
+mode = "motion"
+continuous_days = 14
+event_days = 60
+quota_bytes = 536870912000
+pre_roll_seconds = 10
+post_roll_seconds = 10
+
+[cameras.front_door.recording.schedule]
+utc_offset = "-05:00"
+
+[[cameras.front_door.recording.schedule.windows]]
+days = ["monday", "tuesday", "wednesday", "thursday", "friday"]
+start = "08:00"
+end = "18:00"
+mode = "continuous"
 
 [[cameras.front_door.zones]]
 name = "porch"
@@ -231,7 +246,7 @@ fn s3_primary_fixture_passes_config_validate() {
 fn unknown_camera_key_fails_config_validate() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("falcon-bad.toml");
-    let bad = LIVE_FIXTURE.replace("motion_gating = true", "motion_gaating = true");
+    let bad = LIVE_FIXTURE.replace("motion_cooldown_seconds", "motion_cooldwn_seconds");
     assert_ne!(bad, LIVE_FIXTURE, "the fixture must contain the key");
     std::fs::write(&path, bad).unwrap();
 

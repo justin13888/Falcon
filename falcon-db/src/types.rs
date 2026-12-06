@@ -132,6 +132,49 @@ pub struct Chunk {
     /// The uploaded object's size once sealed; 0 while open.
     pub size_bytes: u64,
     pub state: ChunkState,
+    /// Whether the camera's motion gate saw motion in it, set when it is
+    /// sealed (migration 0015, adr/0044).
+    pub motion: bool,
+    /// What retention decided to keep it as.
+    pub tier: ChunkTier,
+}
+
+/// What retention keeps a sealed chunk as (adr/0044).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChunkTier {
+    /// Not decided yet: every chunk until retention judges it.
+    Pending,
+    /// Kept the camera's `continuous_days`.
+    Continuous,
+    /// Overlaps a review item: kept the longer of `continuous_days` and
+    /// `event_days`.
+    Event,
+    /// Deleted at the next sweep.
+    Discard,
+}
+
+impl ChunkTier {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Continuous => "continuous",
+            Self::Event => "event",
+            Self::Discard => "discard",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "pending" => Self::Pending,
+            "continuous" => Self::Continuous,
+            "event" => Self::Event,
+            "discard" => Self::Discard,
+            _ => return None,
+        })
+    }
 }
 
 /// Whether a chunk is still being appended to in the spool, or uploaded.

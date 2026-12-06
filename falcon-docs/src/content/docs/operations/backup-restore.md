@@ -144,7 +144,7 @@ SELECT camera_id,
 FROM gaps GROUP BY camera_id;
 ```
 
-The window must not exceed the camera's `retention_days` (default 7) —
+The window must not exceed the camera's `recording.continuous_days` (default 7) —
 the retention sweeper deletes older rows, and a swept row is not a gap.
 With retention shorter than 30 days, run the query per retention window
 and accumulate. Live, the same signal is

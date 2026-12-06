@@ -254,6 +254,14 @@ pub(super) async fn build_router(parts: RouterParts<'_>) -> eyre::Result<Router>
                 .map(|c| (c.id, c.masks.clone()))
                 .collect(),
         ),
+        // The config file's recording settings, the same way (adr/0044).
+        config_recording: Arc::new(
+            config
+                .cameras
+                .values()
+                .map(|c| (c.id, c.recording.clone()))
+                .collect(),
+        ),
         feed: journal_feed,
         exports,
         // Test notifications go through the running engine (adr/0043).
