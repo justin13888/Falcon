@@ -1,0 +1,43 @@
+amends "Adr.pkl"
+
+id = 35
+title = "Camera ONVIF motion can trigger analysis"
+status = "accepted"
+date = "2026-12-06"
+context {
+  "ADR 0011 decodes every camera's substream continuously so its Y-plane motion can find regions; on a weak CPU that decode is most of a quiet camera's cost."
+  "Many cameras run their own motion detector and report it over an ONVIF pull-point subscription, which until now only fed the recording motion gate."
+  "Some devices send motion-on and never motion-off, which would keep analysis running forever."
+}
+decision {
+  "Each camera has a motion_source for analysis: luma (the default, ADR 0011 unchanged), onvif, or both; onvif and both require onvif_events."
+  "In onvif mode the analysis stream is decoded only while the device reports motion and for onvif_motion_hold_seconds after it stops, resuming at a keyframe; inference covers the whole frame in square tiles."
+  "In both mode the stream is always decoded and either signal triggers inference: luma regions when there are any, whole-frame tiles when only the device reports motion."
+  "A device alarm older than onvif_max_alarm_seconds (default 300, 0 never) is over until a fresh motion-start edge; a repeated motion-on does not re-arm it."
+  "Until the device has delivered a notification, and while its feed is lost, onvif and both analyse as luma does: no information means analyse, never go blind."
+}
+consequences {
+  "A quiet camera in onvif mode costs no decode and no inference, so more cameras fit the ADR 0011 CPU budget."
+  "Analysis in onvif mode is only as good as the device's detector; motion it misses is never inferred."
+  "Whole-frame tiles cost more inference per frame than luma regions, bounded by detection.max_regions_per_frame."
+  "The expiry applies to analysis only; the recording motion gate keeps following the device's last edge."
+}
+alternatives {
+  new {
+    option = "Fail closed (analyse nothing) while the device feed is unknown"
+    rejectedBecause =
+      "A camera with no motion rule enabled would never be analysed, with no signal to the operator."
+  }
+  new {
+    option = "Infer on whole-frame tiles while the device feed is unknown"
+    rejectedBecause =
+      "It runs inference on every sampled frame of a camera that may be idle, which costs more than luma motion."
+  }
+  new {
+    option = "Let a repeated motion-on extend an alarm"
+    rejectedBecause =
+      "Devices that resend their current state would never expire, which is the failure the maximum exists for."
+  }
+}
+issues { 71 }
+tags { "vision"; "performance"; "onvif" }

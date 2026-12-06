@@ -20,8 +20,8 @@ use super::wire_api::resolve_public_origin;
 use super::wire_db::record_health_events;
 use super::wire_models::{analyzer_audio_frame, build_audio_rig};
 use super::wire_motion::{
-    MotionGateDirectory, analysis_capability_from_decoder, build_onvif_motion_source,
-    resolve_motion_zones, select_motion_gate,
+    MotionGateDirectory, analysis_capability_from_decoder, camera_motion, resolve_motion_zones,
+    select_motion_gate,
 };
 
 /// S43: a `SystemHealth` bus event lands as a `system_events` row with
@@ -242,7 +242,9 @@ fn onvif_events_with_motion_gating_selects_the_composite() {
     assert!(selected.luma.is_some());
     assert!(selected.onvif.is_some());
     assert!(
-        build_onvif_motion_source(&cfg, &selected).is_some(),
+        camera_motion(&cfg, &cpu_capability(), false)
+            .onvif_source(&cfg)
+            .is_some(),
         "an opted-in camera with an endpoint must get a driver"
     );
 }
@@ -265,12 +267,96 @@ fn onvif_events_without_motion_gating_selects_the_onvif_gate() {
     assert!(selected.onvif.is_some());
 }
 
+/// adr/0035: one subscription serves the recording gates and the analysis
+/// trigger, so a device motion edge reaches all of them.
+#[test]
+fn the_onvif_subscription_also_drives_the_analysis_trigger() {
+    let cfg = testkit::synthetic_camera_config(falcon_core::CameraId::new());
+    let cfg = falcon_core::CameraConfig {
+        motion_gating: false,
+        onvif_events: true,
+        motion_source: falcon_core::MotionSource::Onvif,
+        onvif_url: Some(url::Url::parse("http://cam.lan/onvif/device_service").unwrap()),
+        ..cfg
+    };
+    let motion = camera_motion(&cfg, &cpu_capability(), true);
+    let device = motion
+        .device
+        .clone()
+        .expect("an onvif motion source gets a trigger");
+    let sink = motion.onvif_sink.clone().unwrap();
+    assert_eq!(device.verdict(), falcon_vision::DeviceVerdict::Unknown);
+    sink.motion(true);
+    assert_eq!(device.verdict(), falcon_vision::DeviceVerdict::Motion);
+    sink.feed_lost();
+    assert_eq!(device.verdict(), falcon_vision::DeviceVerdict::Unknown);
+    assert!(motion.onvif_source(&cfg).is_some());
+}
+
+/// The camera chain takes its analyzer's device and its pull-point sink
+/// from one `camera_motion`: for every source that reads the device, with
+/// or without a visual gate, the analyzer's device is the one the driver
+/// delivers into, so an onvif or both camera never falls back to luma
+/// because its device was never fed.
+#[test]
+fn the_chain_hands_its_analyzer_the_device_its_driver_feeds() {
+    use falcon_core::MotionSource;
+    use falcon_vision::{AnalysisMotion, DeviceVerdict};
+    for source in [MotionSource::Onvif, MotionSource::Both] {
+        for motion_gating in [false, true] {
+            let cfg = falcon_core::CameraConfig {
+                motion_gating,
+                onvif_events: true,
+                motion_source: source,
+                onvif_url: Some(url::Url::parse("http://cam.lan/onvif/device_service").unwrap()),
+                ..testkit::synthetic_camera_config(falcon_core::CameraId::new())
+            };
+            let motion = camera_motion(&cfg, &cpu_capability(), true);
+            let analyzer = AnalysisMotion::new(cfg.motion_source, motion.device.clone());
+            let device = match &analyzer {
+                AnalysisMotion::Onvif(d) | AnalysisMotion::Both(d) => d.clone(),
+                AnalysisMotion::Luma => panic!("{source:?} analysed as luma"),
+            };
+            motion.onvif_sink.as_ref().unwrap().motion(true);
+            assert_eq!(
+                device.verdict(),
+                DeviceVerdict::Motion,
+                "{source:?} gating={motion_gating}: the driver's motion reaches the analyzer"
+            );
+        }
+    }
+
+    // A luma camera, or one the chain does not analyse, gets no trigger,
+    // while its subscription still serves the recording gates.
+    let onvif = falcon_core::CameraConfig {
+        onvif_events: true,
+        motion_source: MotionSource::Onvif,
+        onvif_url: Some(url::Url::parse("http://cam.lan/onvif/device_service").unwrap()),
+        ..testkit::synthetic_camera_config(falcon_core::CameraId::new())
+    };
+    let unanalysed = camera_motion(&onvif, &cpu_capability(), false);
+    assert!(unanalysed.device.is_none());
+    assert!(unanalysed.onvif_sink.is_some());
+    let luma = falcon_core::CameraConfig {
+        motion_source: MotionSource::Luma,
+        ..onvif
+    };
+    assert!(
+        camera_motion(&luma, &cpu_capability(), true)
+            .device
+            .is_none()
+    );
+}
+
 /// No opt-in, no driver — the subscription is never opened speculatively.
 #[test]
 fn no_onvif_events_means_no_driver() {
     let cfg = testkit::synthetic_camera_config(falcon_core::CameraId::new());
-    let selected = select_motion_gate(&cfg, &cpu_capability());
-    assert!(build_onvif_motion_source(&cfg, &selected).is_none());
+    assert!(
+        camera_motion(&cfg, &cpu_capability(), true)
+            .onvif_source(&cfg)
+            .is_none()
+    );
 }
 
 /// S65: `cameras.<label>.zones` reach the gate with each zone's
@@ -372,6 +458,85 @@ async fn audio_on_with_missing_model_selects_stub() {
         .expect("enabled audio builds a rig");
     assert_eq!(rig.classifier.name(), "stub");
     assert_eq!(rig.classifier.classes(), &falcon_vision::AudioClass::ALL);
+}
+
+/// Scores every window as a sure alarm and records each run's batch size.
+struct BatchSpyScorer {
+    framing: falcon_vision::YamnetConfig,
+    batches: Arc<std::sync::Mutex<Vec<usize>>>,
+}
+
+impl falcon_vision::BatchAudioScorer for BatchSpyScorer {
+    fn score_batch(
+        &self,
+        windows: &[Vec<f32>],
+    ) -> Result<Vec<falcon_vision::ClassScores>, CvError> {
+        use falcon_vision::AudioClass;
+        self.batches.lock().unwrap().push(windows.len());
+        Ok(windows
+            .iter()
+            .map(|_| {
+                [
+                    (AudioClass::SharpSound, 0.0),
+                    (AudioClass::Alarm, 0.9),
+                    (AudioClass::GlassBreak, 0.0),
+                    (AudioClass::Speech, 0.0),
+                ]
+            })
+            .collect())
+    }
+
+    fn framing(&self) -> &falcon_vision::YamnetConfig {
+        &self.framing
+    }
+
+    fn name(&self) -> &'static str {
+        "batch-spy"
+    }
+}
+
+/// adr/0020: a present model's scorer is wrapped in the cross-camera
+/// batch scheduler, honouring `audio.max_batch` and handing the loader
+/// `audio.confidence_threshold`. A regression back to the unbatched
+/// classifier, or to the default batch size, fails here.
+#[tokio::test]
+async fn audio_with_model_batches_through_the_scheduler_at_max_batch() {
+    use std::io::Write as _;
+    let mut f = tempfile::NamedTempFile::new().unwrap();
+    f.write_all(b"stand-in model bytes").unwrap();
+    f.flush().unwrap();
+    let audio = falcon_core::AudioConfig {
+        enabled: true,
+        model_path: f.path().to_path_buf(),
+        max_batch: 3,
+        confidence_threshold: 0.5,
+        ..falcon_core::AudioConfig::default()
+    };
+    let batches = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let threshold = Arc::new(std::sync::Mutex::new(None));
+    let classifier = super::wire_models::select_audio_classifier_with(&audio, {
+        let (batches, threshold) = (batches.clone(), threshold.clone());
+        let model_path = audio.model_path.clone();
+        move |handle, framing| {
+            assert_eq!(handle.path, model_path);
+            *threshold.lock().unwrap() = Some(framing.confidence_threshold);
+            Ok(Arc::new(BatchSpyScorer { framing, batches }))
+        }
+    })
+    .await
+    .expect("a present model selects the scorer");
+    assert_eq!(classifier.name(), "batch-spy");
+    assert_eq!(*threshold.lock().unwrap(), Some(0.5));
+
+    // One 4.8 s buffer is nine windows: three runs of three, not one of
+    // nine (the default) and not nine of one (unbatched).
+    let pcm = vec![0.0f32; falcon_vision::ANALYSIS_BUFFER_SAMPLES];
+    let events = classifier
+        .classify(falcon_core::CameraId::new(), &pcm)
+        .await
+        .unwrap();
+    assert_eq!(events.len(), 9, "every window's alarm comes back");
+    assert_eq!(*batches.lock().unwrap(), vec![3, 3, 3]);
 }
 
 /// cv/models.md D2: an integrity failure aborts startup — a wrong-hash

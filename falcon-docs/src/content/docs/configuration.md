@@ -64,7 +64,7 @@ the value is a whole number of seconds, otherwise `"<n>ms"`
 (`falcon-core/src/config.rs:720-727`).
 Duration-typed keys: `storage.fallback_budget`, `storage.orphan_grace`,
 `storage.orphan_sweep_interval`, `ingest.connect_timeout`,
-`ingest.read_timeout`, `detection.interval`, `detection.event_debounce`,
+`ingest.read_timeout`, `detection.event_debounce`,
 `detection.write_retry_max_age`, `auth.jwks_cache_ttl`, `auth.clock_skew`,
 `audio.event_debounce`, `audio.trigger_cooldown`.
 
@@ -181,11 +181,17 @@ load with an error naming the keys.
 | Key | Default | Validation | Meaning |
 |---|---|---|---|
 | `enabled` | `true` | — | master switch for object detection |
-| `interval` | `500ms` | — | per-camera max detection rate |
-| `model_path` | `"models/yolov8n.onnx"` | — | YOLO ONNX path |
+| `analysis_fps` | `5.0` | `[0.5, 30.0]` | frames a second each camera's analysis stream is sampled at; every access unit is still decoded ([ADR 0011](/developer/decisions/0011-cpu-only-analysis/)) |
+| `model_path` | `"models/yolo11n-320-int8.onnx"` | — | YOLO11n/YOLOv8n ONNX, INT8, exported at `input_size` |
+| `input_size` | `320` | `[160, 1280]`, multiple of 32 | square model input side |
+| `execution_provider` | `"auto"` | `auto`, `openvino`, `cpu` | `auto` uses OpenVINO when the runtime has it, else the CPU provider; `openvino` fails startup without it |
+| `openvino_device` | `"AUTO"` | non-empty | OpenVINO `device_type`: `CPU`, `GPU` (Intel iGPU) or `AUTO` |
+| `inference_threads` | `0` | `≤ 256` | cores the inference pool uses; `0` = every core but one |
+| `max_batch` | `4` | `[1, 32]` | most motion regions, across cameras, in one inference batch |
+| `max_regions_per_frame` | `3` | `[1, 16]` | most motion regions one analysed frame submits; more are merged |
 | `model_sha256` | unset | — | lowercase-hex SHA-256, verified at startup |
 | `confidence_threshold` | `0.45` | `[0.0, 1.0]` | minimum confidence to publish |
-| `event_debounce` | `10s` | — | per (camera, label) debounce |
+| `event_debounce` | `10s` | — | per (camera, label) debounce on new tracked objects |
 | `decode_failure_threshold` | `10` | — | consecutive keyframe-decode failures per camera before `cv:camera:{id}` degrades ([cv/pipeline](cv/pipeline.md)); `0` disables the signal (failures still counted) |
 | `write_retry_capacity` | `512` | — | deferred-write queue capacity for detection/face rows whose insert failed; overflow drops oldest loudly ([cv/pipeline](cv/pipeline.md)) |
 | `write_retry_max_age` | `5m` | — | deferred rows older than this drop (loudly) instead of retrying forever |
@@ -214,6 +220,7 @@ loaded, and every other key in the section is inert.
 | `model_path` | `"models/yamnet.onnx"` | — | YAMNet ONNX path |
 | `model_sha256` | unset | — | lowercase-hex SHA-256, verified at startup |
 | `confidence_threshold` | `0.60` | `[0.0, 1.0]` | minimum mapped-class score to emit a sound event |
+| `max_batch` | `9` | `[1, 64]` | most 0.96 s windows, across cameras, in one YAMNet run; `9` is one camera's 4.8 s buffer |
 | `event_debounce` | `30s` | — | per (camera, class) debounce |
 | `trigger_recording` | `true` | — | let a sound event open the motion gate; inert while `enabled = false` |
 | `trigger_classes` | `["sharp_sound", "alarm", "glass_break"]` | each entry ∈ {`sharp_sound`, `alarm`, `glass_break`, `speech`}; anything else is a load error naming the entry | classes that may trigger recording |
@@ -252,10 +259,14 @@ label, the embedded `id` is the UUID used in the database
 | `id` | required | UUID | the `CameraId` |
 | `name` | required | length ≥ 1 | display name |
 | `url` | required | scheme ∈ {rtsp, synthetic} | frame source: `rtsp://` = production RTSP ingest; `synthetic://` = built-in test-pattern ingest (dev/test/bench) |
+| `substream_url` | unset | scheme ∈ {rtsp, synthetic} | the low-resolution H.264 substream (about 640x360) motion and object detection analyse instead of `url`; same credentials. Unset, analysis sees only the main stream's keyframes |
 | `username` | unset | requires `password_env` | camera credentials |
 | `password_env` | unset | — | env var holding the password |
 | `onvif_url` | unset | scheme ∈ {http, https} | ONVIF device-service endpoint (conventionally `http://<host>/onvif/device_service`), consumed by the pull-point event subscription (`onvif_events`, [stream/onvif](stream/onvif.md) D7). **ONVIF is opt-in per camera**: unset means Falcon never speaks ONVIF to the camera. ONVIF authenticates with the same `username`/`password_env` pair as RTSP |
 | `onvif_events` | `false` | requires `onvif_url` | subscribe to the camera's ONVIF pull-point event stream and feed its motion into recording ([stream/recording](stream/recording.md) "ONVIF-triggered force-open", [stream/onvif](stream/onvif.md) D6). With `motion_gating = true` the device's motion reinforces Falcon's visual gate and takes over if that analysis proves impossible for the camera's codec; with `motion_gating = false` it becomes the gate. Opt-in per camera for the same reason `onvif_url` is: capability is declared, never guessed |
+| `motion_source` | `luma` | `luma` \| `onvif` \| `both`; `onvif` and `both` require `onvif_events` | what triggers analysis (adr/0035). `luma`: Falcon's motion regions on every sampled frame. `onvif`: the analysis stream is decoded only while the camera reports motion, and inference covers the whole frame in tiles. `both`: either triggers. Until the camera has sent a motion notification, or while its event feed is lost, `onvif` and `both` analyse as `luma` |
+| `onvif_motion_hold_seconds` | `5.0` | f64, `[0.0, 3600.0]` | how long analysis continues after the camera reports motion ended (`onvif`, `both`) |
+| `onvif_max_alarm_seconds` | `300.0` | f64, `[0.0, 86400.0]`; `0` = never | a camera alarm with no motion-off for this long stops triggering analysis until a fresh motion-start (`onvif`, `both`); recording is unaffected |
 | `transport` | `tcp` | `tcp` \| `udp` | preferred RTP transport (`falcon-core/src/config.rs:437-443`) |
 | `segment_duration_seconds` | required | `[1.0, 60.0]` | target segment length; rounded to keyframe boundaries |
 | `llhls` | `false` | bool | serve this camera as Low-Latency HLS ([stream/hls](stream/hls.md) D1). Off by default: turning it on changes the on-disk shape of every segment the camera writes (one `moof`+`mdat` becomes a run of parts) and Falcon has no browser harness, so the format is verified against the RFC and a demuxer rather than a real player. With it off the camera serves a byte-identical plain HLS playlist |
@@ -263,7 +274,7 @@ label, the embedded `id` is the UUID used in the database
 | `retention_days` | required | `[0, 3650]` | `0` = keep forever |
 | `motion_gating` | required | — | gate recording on motion; off = always record |
 | `motion_sensitivity` | `0.02` | f32, `(0.0, 1.0]` | fraction of a zone's pixels that must change before the zone fires ([stream/recording](stream/recording.md)) |
-| `motion_luma_threshold` | `12` | u8, `[1, 255]` | per-pixel luma delta (of 0..255) counted as changed; below it is sensor noise |
+| `motion_luma_threshold` | `12` | u8, `[1, 255]` | per-pixel luma delta (of 0..255) counted as changed, by the motion gate and by the analysis motion regions; below it is sensor noise |
 | `motion_cooldown_seconds` | `10.0` | f64, `[0.0, 3600.0]` | how long motion must stay absent before the gate returns to idle |
 | `zones` | `[]` | array of tables | named polygon motion zones; empty = one implicit zone covering the whole frame at `motion_sensitivity` |
 | `zones[].name` | required | String, non-empty, unique within the camera | zone label used in logs and events |

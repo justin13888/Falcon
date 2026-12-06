@@ -94,7 +94,15 @@ sqlx = { version = "0.9", features = ["runtime-tokio", "sqlite", "uuid", "macros
 opendal = { version = "0.59", features = ["services-s3", "services-fs", "services-memory"] }
 
 # ML / image / video
-ort = { version = "2.0.0-rc.15", default-features = false, features = ["load-dynamic", "ndarray", "api-22"] }
+# `openvino` compiles only the binding for the OpenVINO execution provider
+# (no code is downloaded or linked); whether it runs is decided at runtime by
+# the loaded libonnxruntime (adr/0012-inference-runtime-models.pkl).
+ort = { version = "2.0.0-rc.15", default-features = false, features = [
+    "load-dynamic",
+    "ndarray",
+    "api-22",
+    "openvino",
+] }
 ndarray = "0.17"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 retina = "0.4"

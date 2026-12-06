@@ -130,6 +130,10 @@ implementation names, `label` is a COCO class, `result` is the enum below.
 | `falcon_cv_audio_events_total` | counter | `class` ∈ the four pinned classes | `falcon-cv/src/audio.rs` (per emitted post-debounce sound event, [cv/audio](../cv/audio.md)) |
 | `falcon_cv_audio_decode_failures_total` | counter | `camera` | `falcon-cv/src/audio.rs` (audio access unit failed to decode to PCM) |
 | `falcon_cv_audio_triggers_total` | counter | `camera` | `falcon-cv/src/audio.rs` (motion gate forced open by a sound event — audio-triggered recording activation) |
+| `falcon_cv_audio_batch_seconds` | histogram | `scorer` | `falcon-vision/src/audio/batch.rs` (one batched YAMNet run across cameras) |
+| `falcon_cv_audio_batch_windows` | histogram | — | `falcon-vision/src/audio/batch.rs` (windows in one batched run) |
+| `falcon_cv_audio_batch_failures_total` | counter | — | `falcon-vision/src/audio/batch.rs` (a batched run failed; its buffers emit nothing) |
+| `falcon_cv_audio_buffers_shed_total` | counter | — | `falcon-vision/src/audio/batch.rs` (a buffer dropped because its camera had too many pending) |
 | `falcon_hls_window_segments` | gauge | `camera` | `falcon-stream/src/hls.rs` (`bootstrap`, `ingest_event`) |
 | `falcon_event_bus_receivers` | gauge | — | `falcon-core/src/event_bus.rs` (`publish`, `subscribe`) |
 | `falcon_event_bus_lagged_events_total` | counter | — | `falcon-core/src/event_bus.rs` (`subscribe` stream, incremented by the `lost` count) |

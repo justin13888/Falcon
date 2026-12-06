@@ -1,0 +1,380 @@
+//! One camera's analysis: decode, sample, find motion, infer, track,
+//! report (adr/0011-cpu-only-analysis.pkl).
+//!
+//! The analyzer is an async task fed access units through an
+//! [`AnalysisFeed`]. It decodes every access unit with one persistent
+//! decoder on a blocking thread, keeps the frames the sampler admits, and
+//! runs motion analysis on each. A frame with motion submits its region
+//! crops to the shared [`InferenceScheduler`]; while that request is out,
+//! later frames still update the motion background but are not inferred,
+//! so a saturated pool costs this camera analysis rate, never memory. Each
+//! result updates the tracker; a newly confirmed track becomes one
+//! detection event, and a confirmed `person` track is handed to the face
+//! stack, cropped, until it is matched or out of attempts.
+//!
+//! A camera whose motion source is its own ONVIF detector (adr/0035)
+//! decodes only while that detector reports motion, resuming at a
+//! keyframe, and infers on whole-frame tiles instead of luma regions.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use falcon_core::{CameraId, HealthRegistry, HealthSignal};
+use jiff::Timestamp;
+use metrics::{counter, histogram};
+use tokio::sync::{mpsc, oneshot};
+use tokio_util::sync::CancellationToken;
+use tracing::{debug, warn};
+
+use super::decode::{FrameSampler, SubstreamDecoder, decode_blocking};
+use super::device_motion::{AnalysisMotion, Resync, UnitPlan};
+use super::emit::{AnalysisOutputs, Emitter};
+use super::faces::FaceStack;
+use super::feed::AnalysisAccessUnit;
+use super::frame::YuvFrame;
+use super::inference::{InferenceError, InferenceOutcome, InferenceScheduler, RegionCrop};
+use super::regions::{MotionRegionConfig, MotionRegionDetector, full_frame_tiles};
+use super::tracker::{Track, TrackEvent, Tracker, TrackerConfig};
+use crate::decoder::KeyframeCodec;
+
+/// Tuning for one camera's analysis.
+#[derive(Debug, Clone)]
+pub struct CameraAnalyzerConfig {
+    pub analysis_fps: f32,
+    pub regions: MotionRegionConfig,
+    pub tracker: TrackerConfig,
+    /// Per-label debounce on reported tracks.
+    pub event_debounce: Duration,
+    /// Face matching on confirmed `person` tracks, when present.
+    pub faces: Option<FaceStack>,
+    /// Face attempts per person track before giving up on it.
+    pub max_face_attempts: u32,
+    /// Consecutive decode failures before `cv:camera:{id}` degrades; `0`
+    /// never degrades.
+    pub decode_failure_threshold: u32,
+    /// What triggers inference (adr/0035).
+    pub motion: AnalysisMotion,
+}
+
+/// Cause keys on the shared `cv:camera:{id}` health component.
+const CAUSE_VIDEO_DECODE: &str = "video-decode";
+const CAUSE_CODEC: &str = "codec";
+
+/// The frame an inference request was made from.
+struct Inflight {
+    rx: oneshot::Receiver<Result<InferenceOutcome, InferenceError>>,
+    frame: YuvFrame,
+    received_at: Timestamp,
+}
+
+/// One camera's analysis task.
+pub struct CameraAnalyzer {
+    camera_id: CameraId,
+    config: CameraAnalyzerConfig,
+    scheduler: Arc<InferenceScheduler>,
+    outputs: AnalysisOutputs,
+    health: Arc<HealthSignal>,
+}
+
+impl std::fmt::Debug for CameraAnalyzer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CameraAnalyzer")
+            .field("camera_id", &self.camera_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl CameraAnalyzer {
+    #[must_use]
+    pub fn new(
+        camera_id: CameraId,
+        config: CameraAnalyzerConfig,
+        scheduler: Arc<InferenceScheduler>,
+        outputs: AnalysisOutputs,
+        health: &HealthRegistry,
+    ) -> Self {
+        Self {
+            camera_id,
+            config,
+            scheduler,
+            outputs,
+            health: health.component(format!("cv:camera:{camera_id}")),
+        }
+    }
+
+    /// Analyse until `cancel` fires or the feed closes.
+    pub async fn run(
+        self,
+        mut input: mpsc::Receiver<AnalysisAccessUnit>,
+        cancel: CancellationToken,
+    ) {
+        let mut state = State::new(&self);
+        loop {
+            let event = tokio::select! {
+                biased;
+                () = cancel.cancelled() => break,
+                result = async {
+                    match state.inflight.as_mut() {
+                        Some(inflight) => (&mut inflight.rx).await,
+                        None => std::future::pending().await,
+                    }
+                } => Step::Inferred(result),
+                unit = input.recv() => match unit {
+                    Some(unit) => Step::Unit(unit),
+                    None => break,
+                },
+            };
+            match event {
+                Step::Inferred(result) => {
+                    if let Some(inflight) = state.inflight.take() {
+                        self.on_inferred(&mut state, inflight, result).await;
+                    }
+                }
+                Step::Unit(unit) => self.on_unit(&mut state, unit).await,
+            }
+        }
+        self.scheduler.forget(self.camera_id);
+        debug!(camera_id = %self.camera_id, "camera analyzer stopped");
+    }
+
+    async fn on_unit(&self, state: &mut State, unit: AnalysisAccessUnit) {
+        if unit.codec != KeyframeCodec::H264 {
+            if !state.codec_excluded {
+                state.codec_excluded = true;
+                warn!(camera_id = %self.camera_id, codec = unit.codec.as_str(),
+                    "camera's analysis stream is not H.264; it records but is not analysed. \
+                     Configure an H.264 substream_url (adr/0013)");
+                self.health.degrade_cause(
+                    CAUSE_CODEC,
+                    format!(
+                        "analysis stream codec {} is not H.264 (adr/0013)",
+                        unit.codec
+                    ),
+                );
+            }
+            return;
+        }
+        if std::mem::take(&mut state.codec_excluded) {
+            self.health
+                .recover_cause(CAUSE_CODEC, "analysis stream is H.264 again");
+        }
+        let plan = self.config.motion.plan();
+        if !state.resync.admit(plan, unit.keyframe) {
+            state.luma_live = false;
+            return;
+        }
+        let keep = state.sampler.admit(unit.pts);
+        let Some(decoder) = state.decoder.take() else {
+            return;
+        };
+        let (decoder, frame) = decode_blocking(
+            self.camera_id,
+            decoder,
+            unit.payload,
+            unit.pts,
+            keep,
+            || SubstreamDecoder::new().ok().map(Box::new),
+        )
+        .await;
+        state.decoder = decoder;
+        match frame {
+            Ok(frame) => {
+                self.note_decode_success(state);
+                if let Some(frame) = frame {
+                    self.on_frame(state, frame, unit.received_at, plan);
+                }
+            }
+            Err(_) => self.note_decode_failure(state),
+        }
+    }
+
+    fn on_frame(&self, state: &mut State, frame: YuvFrame, received_at: Timestamp, plan: UnitPlan) {
+        counter!("falcon_vision_frames_analysed_total").increment(1);
+        // A background left stale while luma was not running would report
+        // the whole gap as motion, so it is re-learnt.
+        if plan.luma && !state.luma_live {
+            state.regions.reset();
+        }
+        state.luma_live = plan.luma;
+        let mut regions = if plan.luma {
+            state.regions.detect(&frame)
+        } else {
+            Vec::new()
+        };
+        if regions.is_empty() && plan.tiles {
+            regions = full_frame_tiles(
+                frame.width(),
+                frame.height(),
+                self.scheduler.input_size(),
+                self.config.regions.max_regions,
+            );
+        }
+        if regions.is_empty() {
+            return;
+        }
+        if state.inflight.is_some() {
+            counter!("falcon_vision_frames_shed_total").increment(1);
+            return;
+        }
+        let crops: Vec<RegionCrop> = regions
+            .into_iter()
+            .map(|rect| RegionCrop {
+                rect,
+                pixels: frame.crop_rgb(rect),
+            })
+            .collect();
+        let rx = self.scheduler.submit(self.camera_id, crops);
+        state.inflight = Some(Inflight {
+            rx,
+            frame,
+            received_at,
+        });
+    }
+
+    async fn on_inferred(
+        &self,
+        state: &mut State,
+        inflight: Inflight,
+        result: Result<Result<InferenceOutcome, InferenceError>, oneshot::error::RecvError>,
+    ) {
+        let outcome = match result {
+            Ok(Ok(outcome)) => outcome,
+            Ok(Err(e)) => {
+                debug!(camera_id = %self.camera_id, error = %e, "inference request ended");
+                return;
+            }
+            Err(_) => return,
+        };
+        let lag = self
+            .outputs
+            .clock
+            .now()
+            .duration_since(inflight.received_at);
+        histogram!("falcon_vision_analysis_lag_seconds").record(lag.as_secs_f64().max(0.0));
+        let pts = inflight.frame.pts();
+        for event in state
+            .tracker
+            .update(pts, &outcome.covered, &outcome.detections)
+        {
+            match event {
+                TrackEvent::Confirmed(track) => {
+                    if let Err(e) = state.emitter.track_confirmed(&self.outputs, &track).await {
+                        warn!(camera_id = %self.camera_id, error = %e, "detection not recorded");
+                    }
+                }
+                TrackEvent::Lost(track) => {
+                    state.face_attempts.remove(&track.id);
+                }
+            }
+        }
+        if let Some(faces) = &self.config.faces {
+            let people: Vec<Track> = state
+                .tracker
+                .tracks()
+                .iter()
+                .filter(|t| t.confirmed && t.label == "person" && t.last_seen == pts)
+                .filter(|t| {
+                    state
+                        .face_attempts
+                        .get(&t.id)
+                        .is_none_or(|a| *a < self.config.max_face_attempts)
+                })
+                .cloned()
+                .collect();
+            for person in people {
+                let found = faces.match_person(&inflight.frame, &person.bbox).await;
+                let matched = found.is_some();
+                if let Some((m, face_box)) = found
+                    && let Err(e) = state
+                        .emitter
+                        .face_matched(&self.outputs, &m, face_box)
+                        .await
+                {
+                    warn!(camera_id = %self.camera_id, error = %e, "face match not recorded");
+                }
+                let attempts = state.face_attempts.entry(person.id).or_insert(0);
+                // A matched person needs no further attempts.
+                *attempts = if matched {
+                    self.config.max_face_attempts
+                } else {
+                    *attempts + 1
+                };
+            }
+        }
+    }
+
+    fn note_decode_failure(&self, state: &mut State) {
+        counter!("falcon_cv_decode_failures_total", "camera" => self.camera_id.to_string())
+            .increment(1);
+        state.decode_failures = state.decode_failures.saturating_add(1);
+        let threshold = self.config.decode_failure_threshold;
+        if threshold > 0 && state.decode_failures == threshold {
+            self.health.degrade_cause(
+                CAUSE_VIDEO_DECODE,
+                format!("{threshold} consecutive analysis-stream decode failures"),
+            );
+        }
+    }
+
+    fn note_decode_success(&self, state: &mut State) {
+        let failures = std::mem::take(&mut state.decode_failures);
+        let threshold = self.config.decode_failure_threshold;
+        if threshold > 0 && failures >= threshold {
+            self.health.recover_cause(
+                CAUSE_VIDEO_DECODE,
+                format!("analysis stream decoded after {failures} failures"),
+            );
+        }
+    }
+}
+
+enum Step {
+    Inferred(Result<Result<InferenceOutcome, InferenceError>, oneshot::error::RecvError>),
+    Unit(AnalysisAccessUnit),
+}
+
+/// The analyzer's mutable state, owned by its task.
+struct State {
+    decoder: Option<Box<SubstreamDecoder>>,
+    sampler: FrameSampler,
+    regions: MotionRegionDetector,
+    tracker: Tracker,
+    emitter: Emitter,
+    inflight: Option<Inflight>,
+    face_attempts: HashMap<u64, u32>,
+    decode_failures: u32,
+    codec_excluded: bool,
+    resync: Resync,
+    /// Whether the last analysed frame ran luma motion.
+    luma_live: bool,
+}
+
+impl State {
+    fn new(analyzer: &CameraAnalyzer) -> Self {
+        let mut regions = analyzer.config.regions.clone();
+        regions.min_side = analyzer.scheduler.input_size();
+        Self {
+            decoder: match SubstreamDecoder::new() {
+                Ok(d) => Some(Box::new(d)),
+                Err(e) => {
+                    warn!(camera_id = %analyzer.camera_id, error = %e, "substream decoder unavailable");
+                    None
+                }
+            },
+            sampler: FrameSampler::new(analyzer.config.analysis_fps),
+            regions: MotionRegionDetector::new(regions),
+            tracker: Tracker::new(analyzer.config.tracker.clone()),
+            emitter: Emitter::new(analyzer.camera_id, analyzer.config.event_debounce),
+            inflight: None,
+            face_attempts: HashMap::new(),
+            decode_failures: 0,
+            codec_excluded: false,
+            resync: Resync::default(),
+            luma_live: true,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

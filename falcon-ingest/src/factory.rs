@@ -114,6 +114,24 @@ pub fn build_camera_ingest(
     )
 }
 
+/// The ingest for a camera's analysis substream, or `None` when it has no
+/// `substream_url` (adr/0011). Same credentials and transport as the main
+/// stream; audio is never set up on it.
+pub fn build_substream_ingest(
+    cam_cfg: &CameraConfig,
+    ingest_cfg: &falcon_core::IngestConfig,
+) -> Result<Option<Arc<dyn CameraIngest>>, UnsupportedCameraScheme> {
+    let Some(url) = &cam_cfg.substream_url else {
+        return Ok(None);
+    };
+    let sub = CameraConfig {
+        url: url.clone(),
+        substream_url: None,
+        ..cam_cfg.clone()
+    };
+    build_camera_ingest(&sub, ingest_cfg, false).map(Some)
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
@@ -128,10 +146,14 @@ mod tests {
             id,
             name: format!("synthetic-{id}"),
             url: Url::parse("synthetic://test-pattern/stream").unwrap(),
+            substream_url: None,
             username: None,
             password_env: None,
             onvif_url: None,
             onvif_events: false,
+            motion_source: falcon_core::MotionSource::Luma,
+            onvif_motion_hold_seconds: 5.0,
+            onvif_max_alarm_seconds: 300.0,
             transport: RtspTransport::Tcp,
             segment_duration_seconds: 2.0,
             llhls: false,
@@ -145,6 +167,16 @@ mod tests {
             detection_enabled: true,
             face_enabled: true,
         }
+    }
+
+    #[test]
+    fn substream_ingest_exists_only_with_a_substream_url() {
+        let ingest_cfg = falcon_core::IngestConfig::default();
+        let mut cam = camera();
+        assert!(build_substream_ingest(&cam, &ingest_cfg).unwrap().is_none());
+        cam.substream_url = Some(Url::parse("synthetic://test-pattern/sub").unwrap());
+        let sub = build_substream_ingest(&cam, &ingest_cfg).unwrap().unwrap();
+        assert_eq!(sub.camera_id(), cam.id);
     }
 
     /// [stream/ingest] "Audio demux": `audio.enabled` reaches

@@ -56,7 +56,7 @@ applies:
 
 | Method | Contract |
 |---|---|
-| `async classify(&self, pcm: &[f32]) -> Result<Vec<SoundEvent>, CvError>` | inference over one mono 16 kHz f32 PCM buffer; results already filtered by the impl's own confidence threshold |
+| `async classify(&self, camera_id: CameraId, pcm: &[f32]) -> Result<Vec<SoundEvent>, CvError>` | inference over one mono 16 kHz f32 PCM buffer from `camera_id` (the fairness key a batching impl shares runs across); results already filtered by the impl's own confidence threshold |
 | `classes(&self) -> &[AudioClass]` | stable list of every class the impl can emit |
 | `name(&self) -> &'static str` | stable metrics label (`falcon_cv_audio_classify_seconds{classifier=…}`) |
 
@@ -156,12 +156,16 @@ is built — the [models.md](models.md) contract, identical to
   its own log-mel front end (64 mel bands, 25 ms frame, 10 ms hop), so
   duplicating it here would double-transform the signal.
 - **Output tensor:** `(1, 521)` per-class scores over the AudioSet ontology.
-- **Concurrency:** `parking_lot::Mutex<Session>` shared via `Arc`, inference
-  inside `tokio::task::spawn_blocking`, one in-flight classification per
-  classifier — identical to [detection.md](detection.md) D1, and the same
-  rationale (audio inference is ~9 windows per 4.8 s per camera, nowhere near
-  needing a session pool). A panic in the blocking task surfaces as
-  `CvError::Scheduler`.
+- **Concurrency and batching:** one `parking_lot::Mutex<Session>`. In
+  production the classifier sits behind `AudioBatchScheduler`
+  (`audio/batch.rs`): the analyzer classifies buffers concurrently, and one
+  dedicated thread takes their windows round-robin across cameras (one window
+  per camera per turn) into runs of up to `audio.max_batch` windows. A model
+  whose input has a dynamic batch dimension scores a batch in one
+  `(N, 15360)` run; any other model, or one whose batched run fails, scores
+  one window per run. Either way each window scores as it would alone. A
+  camera holds at most two pending buffers; a third sheds its oldest buffer
+  not yet started. A panicking scorer fails only its batch's buffers.
 - **Mapping (521 → 4):** each Falcon class owns a fixed set of AudioSet class
   indices; the class score is the **maximum** over its member indices (not the
   sum — AudioSet labels within a group are highly correlated, and summing
@@ -223,12 +227,17 @@ Sources (primary):
 ### `StubAudioClassifier`
 
 Returns a canned `Vec<SoundEvent>` ignoring the PCM; `classes()` returns all
-four, `name()` = `"stub"`. Same role as `StubObjectDetector`
-([detection.md](detection.md)): tests, plus the wiring fallback when
+four, `name()` = `"stub"`. Role: tests, plus the wiring fallback when
 `audio.enabled = true` but no model file resolves — in that fallback the server
-logs a loud startup warning that audio classification is inert. The selection
+logs a loud startup warning that audio classification is inert, and the
+`audio-analyzer` task runs but produces no sound events and never triggers
+recording. This differs from object detection, where a missing model selects
+no detector and disables analysis outright
+([detection.md](detection.md#missing-model-disables-analysis)). The selection
 logic (ModelStore check → `OrtYamnetClassifier`, else stub + warning) is owned
-by [server/wiring.md](../server/wiring.md); the contract on this side is that
+by the Audio classifier row of
+[server/wiring.md](../server/wiring.md#the-implementation-selection-matrix);
+the contract on this side is that
 `OrtYamnetClassifier::load` accepts any verified `ModelHandle` and fails with
 `CvError` (never panics) on a bad model.
 
@@ -350,8 +359,12 @@ Names follow [core/observability.md](../core/observability.md) conventions
 | `falcon_cv_audio_events_total` | counter | `class` ∈ the four pinned classes | per emitted (post-debounce) event |
 | `falcon_cv_audio_decode_failures_total` | counter | `camera` | audio access unit failed to decode to PCM |
 | `falcon_cv_audio_triggers_total` | counter | `camera` | motion gate forced open by a sound event |
+| `falcon_cv_audio_batch_seconds` | histogram | `scorer` | one batched YAMNet run |
+| `falcon_cv_audio_batch_windows` | histogram | — | windows in one batched run |
+| `falcon_cv_audio_batch_failures_total` | counter | — | a batched run failed |
+| `falcon_cv_audio_buffers_shed_total` | counter | — | a buffer dropped: its camera had too many pending |
 
-All four must be added to the workspace catalog in
+All eight must be added to the workspace catalog in
 [core/observability.md](../core/observability.md) — that table is
 authoritative, and a metric absent from it does not ship (observability D4).
 
@@ -400,8 +413,11 @@ inventing a parallel variant.
   fail-the-recording posture makes dangerous).
 - **D4 — Stub when unconfigured, warn loudly, never fail startup.** If
   `audio.enabled = true` and the model path does not resolve, wiring installs
-  `StubAudioClassifier` and logs a prominent warning, exactly as detection does
-  with `StubObjectDetector`. Rejected: aborting startup (a missing *optional*
+  `StubAudioClassifier` and logs a prominent warning. Object detection no
+  longer uses a stub here: its missing model disables analysis
+  ([detection.md](detection.md#missing-model-disables-analysis)). Audio still
+  wires its tees and its one `audio-analyzer` task around the stub, which
+  produces no events. Rejected: aborting startup (a missing *optional*
   analysis model should never take down recording); silently disabling (the
   operator enabled it and would never learn it was inert).
 - **D5 — YAMNet as the default model, mapped down to four classes.** YAMNet is

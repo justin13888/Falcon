@@ -48,6 +48,7 @@ openh264 = { workspace = true }
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 tempfile = { workspace = true }
+proptest = { workspace = true }
 mockall = { workspace = true }
 assert_matches = { workspace = true }
 metrics-util = { workspace = true }

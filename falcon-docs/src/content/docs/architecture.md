@@ -158,10 +158,11 @@ current recording and segment per camera, which the analyzers read to stamp
 `recording_id`/`segment_id` on their events so an event can be resolved to
 the video that produced it ([core/recording-cursor.md](core/recording-cursor.md)).
 The analysis path can only *read* it, so D4's "recording never waits for
-analysis" is unaffected. Each keyframe is decoded
-**once** and the image handed to both consumers; the `detection.interval`
-sampling throttle sits after the decode and gates inference only, because
-the motion gate must see every keyframe while inference need not.
+analysis" is unaffected. The motion gate decodes every main-stream
+keyframe of a gated camera; analysis decodes each camera's substream (or,
+without one, its main-stream keyframes) with one persistent decoder,
+samples it at `detection.analysis_fps`, and infers only on motion regions
+([ADR 0011](/developer/decisions/0011-cpu-only-analysis/)).
 
 ### The event bus
 
@@ -189,8 +190,9 @@ component-name table, triple visibility) is pinned in
 | ingest → recorder | none (pull-driven, no queue): a slow spool append, or the chunk upload once a minute, stops frame polling; the upload is bounded by `storage.fallback_budget` ([storage/redundancy.md](storage/redundancy.md)) | blocking backpressure into the socket layer above | `falcon_recorder_segment_append_seconds`, `falcon_recorder_chunk_seal_seconds`, `falcon_storage_put_*` |
 | recorder `SegmentBuffer` | one segment of frames; `max_segment_duration` (8 s) forces a cut ([stream/recording.md](stream/recording.md)) | hard cut without a keyframe (`warn!`) | non-keyframe-aligned segment flagged in its row |
 | keyframe tee → CV and motion gate | per-camera drop-oldest ring, capacity pinned in [stream/keyframes.md](stream/keyframes.md) | lossy latest-wins; recording never blocked | `falcon_keyframes_lagged_total{camera}` + `cv:keyframes:{id}` |
-| CV scheduler | one decode per keyframe, then `detection.interval` sampling gates *inference* only, one keyframe in flight ([cv/pipeline.md](cv/pipeline.md)) | excess keyframes shed upstream (tee ring) | `falcon_cv_decode_failures_total` + `cv:camera:{id}` on chronic decode failure |
-| CV → DB rows | deferred-write queue: 512 entries / 5 m max age ([cv/pipeline.md](cv/pipeline.md)) | drop-oldest / drop-expired, loudly | `falcon_cv_deferred_dropped_total` + `cv:persistence` |
+| analysis feed → camera analyzer | per-camera bounded feed of access units; `detection.analysis_fps` sampling after a persistent decode ([ADR 0011](/developer/decisions/0011-cpu-only-analysis/)) | a full feed drops until the next keyframe; ingest never waits | `falcon_vision_access_units_dropped_total`, `falcon_cv_decode_failures_total` + `cv:camera:{id}` |
+| analyzers → inference pool | one request in flight per camera, round-robin micro-batches | a newer frame supersedes a waiting one; frames with a request out are shed | `falcon_vision_inference_superseded_total`, `falcon_vision_frames_shed_total` |
+| CV → DB rows | deferred-write queue per writer, retried every 5 s: 512 entries / 5 m max age ([cv/pipeline.md](cv/pipeline.md)) | drop-oldest / drop-expired, loudly | `falcon_cv_deferred_dropped_total` + `cv:persistence` |
 | event bus fan-out | per-subscriber ring, capacity pinned in [core/event-bus.md](core/event-bus.md) | drop-oldest + in-stream `Lagged{lost}` marker | `falcon_event_bus_lagged_events_total` |
 | disk (fs storage) | `storage.disk_min_free_bytes` watermark ([stream/retention.md](stream/retention.md)) | emergency oldest-first eviction to watermark + hysteresis (default on) | readiness `disk` degradation + `storage:disk` + eviction gauge/counter |
 

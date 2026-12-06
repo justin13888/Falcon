@@ -25,16 +25,20 @@ ARG DEBIAN_SUITE=bookworm
 # ORT-backed component (object detection, face recognition, sound-event
 # classification) aborts the process on first use.
 #
-# 1.22.x is not a preference: the workspace builds `ort` with its `api-22`
-# feature, so it requires ORT_API_VERSION 22 and refuses an older minor.
-# Bump this only together with that feature.
-ARG ONNXRUNTIME_VERSION=1.22.0
+# The workspace builds `ort` with its `api-22` feature, so it requires
+# ORT_API_VERSION 22 and refuses an older minor. 1.22 itself is too old in
+# practice: `ort` sets an automatic EP selection policy on every session,
+# and 1.22 lists no EP devices to select from, so building any session
+# aborts the process. 1.23 lists the CPU device. The ignored test
+# `a_tuned_session_builds_on_the_shipped_runtime` (falcon-vision) checks a
+# candidate before a bump.
+ARG ONNXRUNTIME_VERSION=1.23.2
 # The image takes the library from Microsoft's NuGet package
 # (Microsoft.ML.OnnxRuntime), because that one immutable artefact carries
 # both the linux-x64 and the linux-arm64 builds under one digest, which is
 # what a multi-arch image needs. The digest is of that artefact, verified by
 # download.
-ARG ONNXRUNTIME_NUPKG_SHA256=d571e63a2329baacb713f441e65ad75284de354db6e1ac435fe4bebbb417986a
+ARG ONNXRUNTIME_NUPKG_SHA256=25fe172f7fcdf34f2b5b02c8b997f6b88abc282956849d4af4335af23d0c4e4a
 
 # -----------------------------------------------------------------------------
 # 1) Chef base: ONE image for every Rust stage.

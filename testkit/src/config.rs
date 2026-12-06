@@ -161,10 +161,14 @@ pub fn synthetic_camera_config(id: CameraId) -> CameraConfig {
         // The explicit `synthetic://` scheme selects the test-pattern ingest
         // in wiring (server/wiring.md matrix); cadence stays at the defaults.
         url: Url::parse("synthetic://test-pattern/stream").expect("static url"),
+        substream_url: None,
         username: None,
         password_env: None,
         onvif_url: None,
         onvif_events: false,
+        motion_source: falcon_core::MotionSource::Luma,
+        onvif_motion_hold_seconds: 5.0,
+        onvif_max_alarm_seconds: 300.0,
         transport: RtspTransport::Tcp,
         segment_duration_seconds: 2.0,
         llhls: false,

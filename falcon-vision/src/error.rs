@@ -18,11 +18,15 @@ pub enum CvError {
 
     #[error(
         "ONNX Runtime shared library `{requested}` not found (searched: {searched}); \
-         install onnxruntime 1.22.x and either place it on the loader path or point \
+         install onnxruntime 1.23.x and either place it on the loader path or point \
          ORT_DYLIB_PATH at it (operations/deployment.md). Without it the process would \
          abort inside `ort` rather than fail here"
     )]
     OrtRuntimeMissing { requested: String, searched: String },
+
+    /// The configured execution provider cannot run (adr/0012).
+    #[error("execution provider unavailable: {0}")]
+    ProviderUnavailable(String),
 
     #[error("ort runtime error: {0}")]
     Ort(#[from] ort::Error),

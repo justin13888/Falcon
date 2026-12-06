@@ -70,8 +70,8 @@ The split that matters: **recording is nearly free, analysis is not.**
 | Workload | Per camera | Notes |
 |---|---|---|
 | RTSP demux + remux + seal + write | **~2–4 % of one modern core** | no decode, no re-encode; XChaCha20-Poly1305 seals at GB/s ([benchmarks.md](benchmarks.md) `encryption/*`) |
-| CV keyframe decode, CPU backend, 1080p | **~10–20 % of one core** at the default `detection.interval` = 500 ms | dominated by decode, not inference |
-| ONNX inference (YOLO-class, CPU EP) | **~15–30 % of one core** at 2 keyframes/s | model- and resolution-dependent |
+| Analysis decode, CPU backend, 640x360 substream | a few % of one core: every access unit decoded, `detection.analysis_fps` = 5 converted | the substream keeps decode cheap; a camera without one decodes 1080p keyframes instead |
+| ONNX inference (YOLO11n 320 INT8, CPU or OpenVINO EP) | on motion regions only, shared across cameras by one batched pool | model- and scene-dependent; a static scene infers nothing |
 | RAM | **~40–80 MB per camera** | segment buffers ([../architecture.md](../architecture.md)), demux state, HLS window |
 | RAM, fixed | **~500 MB–1.5 GB** | process + ONNX Runtime + loaded model |
 
@@ -97,9 +97,12 @@ decode is expensive. Two consequences worth internalizing:
 
 1. **Cameras with CV disabled are almost free.** A node can carry its
    analyzed cameras and a further tail of record-only cameras.
-2. **`detection.interval` is the throttle with the most leverage**
-   ([../cv/pipeline.md](../cv/pipeline.md) D3). Doubling it from 500 ms to
-   1 s halves decode demand and roughly doubles the camera ceiling.
+2. **A substream is the lever with the most leverage.** A 640x360
+   `substream_url` decodes at a small fraction of the 1080p main stream's
+   cost; `detection.analysis_fps` then bounds how many decoded frames are
+   converted and searched for motion, and inference runs only on motion
+   regions (adr/0011). The `cpu-budget` benchmark measures the target
+   ([benchmarks.md](benchmarks.md)).
 
 Analysis decodes H.264 only; an H.265 camera records and streams but is
 not analysed ([../cv/pipeline.md](../cv/pipeline.md) D7).
@@ -363,9 +366,9 @@ its own storage is trusting the failure domain it is meant to survive.
   shape of the pipeline, not committed measurements. The authoritative
   numbers for a given host come from `falcon-bench` baselines
   ([benchmarks.md](benchmarks.md)).
-- **A3** — The camera target assumes CV enabled on every camera at the
-  default `detection.interval` (500 ms). Raising the interval, or disabling
-  detection on a subset, raises the ceiling proportionally.
+- **A3** — The camera target assumes analysis on every camera through an
+  H.264 substream at the default `detection.analysis_fps` (5). Lowering
+  the rate, or disabling detection on a subset, raises the ceiling.
 - **A5** — Flash endurance is not modelled. The write-budget section above
   names the mechanism and the cadence; it does not translate them into a
   drive-lifetime figure, because that needs the specific device's erase
