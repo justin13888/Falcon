@@ -23,7 +23,7 @@ use jiff::{SignedDuration, Timestamp};
 use tracing::warn;
 
 pub use failure::{AuthFailureReason, AuthRejection, AuthTransport, record_auth_failure};
-pub use limiter::{LimitKey, LoginLimiter};
+pub use limiter::{Attempt, LimitKey, LoginLimiter};
 pub use oidc::{OidcClaims, OidcInitError, OidcVerifier, TokenVerifier};
 pub(crate) use password::verify_password;
 pub use password::{

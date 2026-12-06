@@ -40,8 +40,10 @@ POST /api/auth/login {"username", "password", "transport": "cookie" | "bearer"}
   401 after the same argon2 work.
 - Failures count per username and per client address. Past
   `auth.login_max_failures` within `auth.login_window` the answer is 429
-  with `Retry-After`, even for the right password. The limiter is in
-  memory, per process.
+  with `Retry-After`, even for the right password. An attempt counts as
+  a failure from the moment it is admitted until it succeeds, so guesses
+  sent together cannot outnumber the limit. The limiter is in memory,
+  per process.
 - `POST /api/auth/logout` ends the presenting session and clears the
   cookie.
 

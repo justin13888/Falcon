@@ -77,15 +77,30 @@ fn limit_keys(first: LimitKey) -> Vec<LimitKey> {
     keys
 }
 
-pub(super) fn throttle(authn: &Authn, keys: &[LimitKey]) -> Result<(), SignInError> {
-    authn
+/// Admit `guess` against `keys`, or answer 429 when any is locked out.
+///
+/// The guess is counted as a failure when it is admitted, before its
+/// secret is checked, so guesses in flight together never outnumber the
+/// limit. It stays counted when it fails with wrong credentials (or is
+/// cancelled), and is refunded on any other outcome.
+pub(super) async fn guarded<T>(
+    authn: &Authn,
+    keys: &[LimitKey],
+    guess: impl Future<Output = Result<T, SignInError>>,
+) -> Result<T, SignInError> {
+    let attempt = authn
         .limiter()
-        .check(keys, Instant::now())
+        .begin(keys, Instant::now())
         .map_err(|wait| SignInError::Throttled {
             headers: RetryAfter {
                 retry_after: retry_seconds(wait),
             },
-        })
+        })?;
+    let outcome = guess.await;
+    if !matches!(outcome, Err(SignInError::InvalidCredentials(_))) {
+        authn.limiter().refund(attempt);
+    }
+    outcome
 }
 
 /// Whole seconds, rounded up and at least one.
@@ -122,36 +137,7 @@ pub(crate) async fn login(
     let authn = &api.auth;
     let name = body.username.trim().to_lowercase();
     let keys = limit_keys(LimitKey::User(name.clone()));
-    throttle(authn, &keys)?;
-
-    let user = match normalize_username(&name) {
-        Ok(name) => api.repositories.users.get_by_username(&name).await?,
-        Err(_) => None,
-    };
-    let hash = user.as_ref().and_then(|u| u.password_hash.clone());
-    let verified = verify_password(body.password, hash).await;
-    let user = match user {
-        Some(user) if verified && !user.disabled => user,
-        other => {
-            authn.limiter().record_failure(&keys, Instant::now());
-            let mut details = serde_json::Map::new();
-            details.insert(
-                "username".into(),
-                name.chars().take(64).collect::<String>().into(),
-            );
-            let actor = other.map_or_else(|| "anonymous".to_owned(), |u| format!("user:{}", u.id));
-            write_audit(
-                &api,
-                actor,
-                "auth.login_failed",
-                "session",
-                None,
-                Some(details),
-            )
-            .await;
-            return Err(SignInError::InvalidCredentials(BAD_LOGIN));
-        }
-    };
+    let user = guarded(authn, &keys, check_login(&api, &name, body.password)).await?;
     authn.limiter().clear(&LimitKey::User(name));
 
     let transport = body.transport.unwrap_or_default();
@@ -190,6 +176,39 @@ pub(crate) async fn login(
         }),
         cookies,
     ))
+}
+
+/// The enabled account `name` and `password` identify. Every failure is
+/// the same `InvalidCredentials`, after the same argon2id work, and is
+/// audited.
+async fn check_login(api: &ApiContext, name: &str, password: String) -> Result<User, SignInError> {
+    let user = match normalize_username(name) {
+        Ok(name) => api.repositories.users.get_by_username(&name).await?,
+        Err(_) => None,
+    };
+    let hash = user.as_ref().and_then(|u| u.password_hash.clone());
+    let verified = verify_password(password, hash).await;
+    match user {
+        Some(user) if verified && !user.disabled => Ok(user),
+        other => {
+            let mut details = serde_json::Map::new();
+            details.insert(
+                "username".into(),
+                name.chars().take(64).collect::<String>().into(),
+            );
+            let actor = other.map_or_else(|| "anonymous".to_owned(), |u| format!("user:{}", u.id));
+            write_audit(
+                api,
+                actor,
+                "auth.login_failed",
+                "session",
+                None,
+                Some(details),
+            )
+            .await;
+            Err(SignInError::InvalidCredentials(BAD_LOGIN))
+        }
+    }
 }
 
 /// Ends the session this request was made with, and clears the cookie.
@@ -236,11 +255,16 @@ pub(crate) async fn setup(
     Inject(api): Inject<Arc<ApiContext>>,
     Json(body): Json<Setup>,
 ) -> Result<Created<Json<Account>>, SignInError> {
-    let authn = &api.auth;
     let keys = limit_keys(LimitKey::Setup);
-    throttle(authn, &keys)?;
+    guarded(&api.auth, &keys, create_first_admin(&api, body)).await
+}
+
+async fn create_first_admin(
+    api: &ApiContext,
+    body: Setup,
+) -> Result<Created<Json<Account>>, SignInError> {
     // Held to the end, so two setups cannot both see no account.
-    let mut slot = authn.setup_slot().await;
+    let mut slot = api.auth.setup_slot().await;
     if api.repositories.users.count().await? > 0 {
         return Err(ApiError::Conflict("setup is complete: an account exists".into()).into());
     }
@@ -250,8 +274,7 @@ pub(crate) async fn setup(
     // Compared as digests: equal-length, and timing reveals nothing about
     // the token itself.
     if secret_digest(body.setup_token.trim()) != secret_digest(expected) {
-        authn.limiter().record_failure(&keys, Instant::now());
-        write_audit(&api, "anonymous".into(), "setup.failed", "user", None, None).await;
+        write_audit(api, "anonymous".into(), "setup.failed", "user", None, None).await;
         return Err(SignInError::InvalidCredentials("invalid setup token"));
     }
     let username =
@@ -284,7 +307,7 @@ pub(crate) async fn setup(
         credential: CredentialKind::Development,
     };
     super::record_audit(
-        &api,
+        api,
         &actor,
         "setup.complete",
         "user",

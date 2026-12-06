@@ -6,7 +6,6 @@
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
-use std::time::Instant;
 
 use falcon_core::{ApiTokenId, SessionId, UserId};
 use falcon_db::{ApiToken, SessionTransport};
@@ -14,7 +13,7 @@ use jiff::Timestamp;
 use kynos::prelude::*;
 use uuid::Uuid;
 
-use super::auth::{SignInError, throttle};
+use super::auth::{SignInError, guarded};
 use super::record_audit;
 use super::users::new_password_hash;
 use crate::auth::{
@@ -79,20 +78,23 @@ pub(crate) async fn change_password(
     require_session(&caller, "changing the password")?;
     let id = account(&caller)?;
     let keys = [LimitKey::User(caller.username.clone())];
-    throttle(&api.auth, &keys)?;
-    let mut user = api
-        .repositories
-        .users
-        .get(id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound("user not found".into()))?;
-    if user.password_hash.is_none() {
-        return Err(ApiError::BadRequest("this account signs in through OIDC".into()).into());
-    }
-    if !verify_password(body.current_password, user.password_hash.clone()).await {
-        api.auth.limiter().record_failure(&keys, Instant::now());
-        return Err(SignInError::InvalidCredentials("current password is wrong"));
-    }
+    let current = body.current_password;
+    let mut user = guarded(&api.auth, &keys, async {
+        let user = api
+            .repositories
+            .users
+            .get(id)
+            .await?
+            .ok_or_else(|| ApiError::NotFound("user not found".into()))?;
+        if user.password_hash.is_none() {
+            return Err(ApiError::BadRequest("this account signs in through OIDC".into()).into());
+        }
+        if !verify_password(current, user.password_hash.clone()).await {
+            return Err(SignInError::InvalidCredentials("current password is wrong"));
+        }
+        Ok(user)
+    })
+    .await?;
     user.password_hash = Some(new_password_hash(body.new_password).await?);
     user.updated_at = Timestamp::now();
     api.repositories.users.update(&user).await?;

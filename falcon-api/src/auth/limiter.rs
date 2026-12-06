@@ -1,7 +1,9 @@
 //! Login rate limiting (adr/0039): failed sign-ins are counted per username
 //! and per client address over a sliding window, and a key that reaches the
 //! limit is refused before its password is checked until its oldest
-//! counted failure leaves the window.
+//! counted failure leaves the window. A guess is counted when it is
+//! admitted and refunded once it proves right, so concurrent guesses cannot
+//! slip past the check together.
 //!
 //! In memory: a restart forgets the counts, which costs an attacker one
 //! more window per restart and saves a database write per failed sign-in.
@@ -21,6 +23,14 @@ pub enum LimitKey {
     Client(IpAddr),
     /// The first-run setup endpoint, which has no username.
     Setup,
+}
+
+/// A guess [`LoginLimiter::begin`] admitted and counted.
+#[derive(Debug)]
+#[must_use = "an attempt is refunded once it proves not to be a failure"]
+pub struct Attempt {
+    keys: Vec<LimitKey>,
+    at: Instant,
 }
 
 /// Above this many tracked keys, keys whose failures have all left the
@@ -49,7 +59,47 @@ impl LoginLimiter {
     /// `Err(retry_after)` when any of `keys` is locked out at `now`: the
     /// time until its oldest counted failure leaves the window.
     pub fn check(&self, keys: &[LimitKey], now: Instant) -> Result<(), Duration> {
+        self.locked_out(&mut self.failures.lock(), keys, now)
+    }
+
+    /// Admit one guess against `keys`, counting it as a failure in the same
+    /// step as the check, so guesses in flight together can never number
+    /// more than the limit allows. A guess that turns out right, or never
+    /// reached the credential check, is handed back with [`Self::refund`];
+    /// one that is never handed back stays counted.
+    pub fn begin(&self, keys: &[LimitKey], now: Instant) -> Result<Attempt, Duration> {
         let mut failures = self.failures.lock();
+        self.locked_out(&mut failures, keys, now)?;
+        self.record(&mut failures, keys, now);
+        Ok(Attempt {
+            keys: keys.to_vec(),
+            at: now,
+        })
+    }
+
+    /// Uncount an attempt [`Self::begin`] admitted.
+    pub fn refund(&self, attempt: Attempt) {
+        let mut failures = self.failures.lock();
+        for key in &attempt.keys {
+            if let Some(times) = failures.get_mut(key)
+                && let Some(i) = times.iter().rposition(|t| *t == attempt.at)
+            {
+                times.remove(i);
+            }
+        }
+    }
+
+    /// Count one failure against each of `keys`.
+    pub fn record_failure(&self, keys: &[LimitKey], now: Instant) {
+        self.record(&mut self.failures.lock(), keys, now);
+    }
+
+    fn locked_out(
+        &self,
+        failures: &mut HashMap<LimitKey, VecDeque<Instant>>,
+        keys: &[LimitKey],
+        now: Instant,
+    ) -> Result<(), Duration> {
         let mut wait = Duration::ZERO;
         for key in keys {
             if let Some(times) = failures.get_mut(key) {
@@ -64,9 +114,12 @@ impl LoginLimiter {
         if wait.is_zero() { Ok(()) } else { Err(wait) }
     }
 
-    /// Count one failure against each of `keys`.
-    pub fn record_failure(&self, keys: &[LimitKey], now: Instant) {
-        let mut failures = self.failures.lock();
+    fn record(
+        &self,
+        failures: &mut HashMap<LimitKey, VecDeque<Instant>>,
+        keys: &[LimitKey],
+        now: Instant,
+    ) {
         if failures.len() > PRUNE_ABOVE {
             failures.retain(|_, times| {
                 expire(times, now, self.window);
@@ -138,6 +191,20 @@ mod tests {
         assert!(limiter.check(&[user("bob")], t0).is_ok());
         assert!(limiter.check(&[user("bob"), ip], t0).is_err());
         assert!(limiter.check(&[user("alice")], t0).is_err());
+    }
+
+    #[test]
+    fn begin_counts_the_attempt_it_admits_until_refunded() {
+        let limiter = LoginLimiter::new(2, WINDOW);
+        let t0 = Instant::now();
+        let keys = [user("alice")];
+        let first = limiter.begin(&keys, t0).unwrap();
+        let _second = limiter.begin(&keys, t0).unwrap();
+        // Two in flight fill the limit before either is checked.
+        assert!(limiter.begin(&keys, t0).is_err());
+        limiter.refund(first);
+        assert!(limiter.begin(&keys, t0).is_ok());
+        assert!(limiter.begin(&keys, t0).is_err());
     }
 
     #[test]
