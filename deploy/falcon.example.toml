@@ -29,6 +29,14 @@ auto_migrate = true
 [storage.primary]
 kind = "filesystem"
 root = "/app/data/segments"
+# Or S3-compatible object storage, e.g. the compose stack's `s3` profile
+# (deploy/compose.yaml). The secret is read from the env var it names.
+# kind = "s3"
+# bucket = "falcon"
+# region = "us-east-1"
+# endpoint = "http://s3:7070"
+# access_key_id = "falcon"
+# secret_key_env = "S3_SECRET_KEY"
 
 [storage]
 fallback_budget = "10s"
@@ -109,7 +117,7 @@ trigger_cooldown = "30s"
 # with `falcon admin create`, or with the one-time setup token the server
 # logs on a first start with no accounts. OIDC sign-in is optional: set
 # `issuer` and `audience` together to accept tokens from YOUR identity
-# provider as well. The compose stack sets both via
+# provider as well. The development stack (deploy/dev/) sets both via
 # FALCON_AUTH__ISSUER/__AUDIENCE to point at its bundled dex.
 #
 # Dev-only escape hatch: `enabled = false` makes every credential the

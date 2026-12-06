@@ -3,15 +3,14 @@ title: "Deployment and build"
 status: draft
 ---
 
-**Owns:** `deploy/Dockerfile`, `deploy/compose.yaml`, `deploy/dex.yaml`, `deploy/prometheus.yaml`, `deploy/prometheus-rules.yaml`, `deploy/otel-collector.yaml`, root `Cargo.toml` (workspace deps/lints/profiles), `rust-toolchain.toml`, `.cargo/config.toml`, `.github/workflows/{ci,pr-title,master,release-pr,release}.yml`, `.github/ci/*`, `mise.toml` (`deploy/nginx/*` is owned by [reverse-proxy](reverse-proxy.md))
+**Owns:** `deploy/Dockerfile`, `deploy/helm/falcon/*`, `deploy/compose.yaml`, `deploy/dev/*`, root `Cargo.toml` (workspace deps/lints/profiles), `rust-toolchain.toml`, `.cargo/config.toml`, `.github/workflows/{ci,pr-title,master,release-pr,release}.yml`, `.github/ci/*`, `mise.toml` (`deploy/Caddyfile` is owned by [reverse-proxy](reverse-proxy.md))
 **Related:** [configuration](../configuration.md), [server/runtime](../server/runtime.md), [core/observability](../core/observability.md), [api/auth](../api/auth.md), [api/http](../api/http.md), [reverse-proxy](reverse-proxy.md), [host-setup](host-setup.md)
 
 ## Purpose
 
 Everything between `git clone` and a running container: the workspace
 build contract (toolchain, lints, profiles, shared dependency versions),
-the container image, and the local compose stack used for development and
-integration testing.
+the container image, the compose deployment, and the development stack.
 
 ## Design
 
@@ -313,30 +312,132 @@ never read — `EnvFilter::try_new(config)` is used, not `from_env`
 no `RUST_LOG`; verbosity is overridden per-environment via
 `FALCON_OBSERVABILITY__LOG_FILTER`.
 
-### Compose stack (`deploy/compose.yaml`)
+### Kubernetes (`deploy/helm/falcon`)
 
-A dev/integration stack, not a production reference (D2):
+The first-class deployment (adr/0041). Releases publish the chart to
+`oci://ghcr.io/justin13888/charts/falcon` at the release version, which
+is also its default image tag.
+
+```bash
+kubectl create secret generic falcon-master-key \
+  --from-literal=master-key="$(docker run --rm ghcr.io/justin13888/falcon generate-key)"
+helm install falcon oci://ghcr.io/justin13888/charts/falcon \
+  --set masterKey.existingSecret=falcon-master-key \
+  --set publicOrigin=https://falcon.example.com --set ingress.enabled=true
+```
+
+| Value set | Replicas | Database | Storage | `/app/data` | Strategy | Extras |
+|---|---|---|---|---|---|---|
+| `values.yaml` (single node) | 1 | SQLite | filesystem | PVC, kept on uninstall | `Recreate` | — |
+| `values-ha.yaml` | 2 | PostgreSQL (`database.existingSecret`) | S3 (`s3.existingSecret`) | `emptyDir` (spool only) | `RollingUpdate`, `maxUnavailable: 0` | PDB, NetworkPolicy, spread across nodes |
+
+- **Configuration** is the `config` value: Falcon's TOML file verbatim,
+  mounted from a ConfigMap at `/etc/falcon/config.toml`; a change rolls
+  the pods (`checksum/config`). The chart sets only what it must agree
+  with, as `FALCON_*` variables that override the file: `server.bind` and
+  `server.ops_bind` (from `service.port`, `service.opsPort`),
+  `server.public_origin` (`publicOrigin`), `server.trusted_proxies`
+  (`trustedProxies`), `database.url` (from `database.existingSecret`)
+  and `FALCON_MASTER_KEY`; the S3 secret goes in `S3_SECRET_KEY`, which
+  the s3 block's `secret_key_env` names. No other variable may start with
+  `FALCON_`: Falcon reads each as a config key and refuses unknown ones.
+- **The master key** comes from `masterKey.existingSecret`, or
+  `masterKey.value`, which renders a Secret that `helm uninstall` keeps.
+  The chart never generates one: a key deleted with a release makes every
+  recording unreadable.
+- **Probes** are all on the ops port: `startupProbe` `/startupz` (5 s ×
+  120, so a long migration is not killed), `readinessProbe` `/readyz`,
+  `livenessProbe` `/livez` (adr/0017). The Service exposes `http` and
+  `ops`; the Ingress or `HTTPRoute` routes only `http`, and the optional
+  `ServiceMonitor` scrapes `ops` at `/metrics`.
+- **The pod** runs as 65532 with a read-only root filesystem, all
+  capabilities dropped, `RuntimeDefault` seccomp and no service-account
+  token; `/tmp` is an `emptyDir`. Models mount through `extraVolumes` and
+  `extraVolumeMounts` at `/app/models`.
+- **Refusals.** Rendering fails for more than one replica without
+  `database.existingSecret` (SQLite serves one replica, adr/0007) or with
+  a `ReadWriteOnce` data volume, for no master key while
+  `masterKey.enabled`, for both `ingress` and `httpRoute`, for an
+  `httpRoute` without `parentRefs`, and for equal main and ops ports.
+- **The NetworkPolicy** (on in HA) admits the main port from
+  `networkPolicy.apiFrom` (default anywhere) and the ops port from
+  `networkPolicy.opsFrom` (default the release's namespace); egress is
+  left open for cameras, the database, storage and an OIDC issuer.
+
+`mise run helm:lint` lints both value sets strictly and runs
+`deploy/helm/falcon/tests/render_test.sh`, which asserts what each value
+set renders and every refusal above with `helm template` alone.
+`mise run e2e:kind` (`deploy/helm/falcon/e2e/kind.sh`, needs Docker)
+installs both value sets on a kind cluster against the image of the
+checkout: single node with a synthetic camera (Recreate on a bound PVC,
+probes on the ops port and `/metrics` nowhere else, frames recorded, and
+after the pod is deleted the replacement is ready, recording, and still
+has the account created before), then HA on in-cluster PostgreSQL and
+the Versity S3 Gateway (`e2e/backing.yaml`: two ready replicas with the
+database and storage checks ok, a PDB allowing one disruption, and the
+Service answering `/readyz` throughout the deletion of a replica). It
+runs on the master tier as `master.yml`'s `e2e-kind` job, which waits
+for `container` so its image build reuses that job's layer cache; the
+lint is the `helm` job. Lease takeover between replicas is not asserted
+until per-camera leases exist (adr/0007, issue #46).
+
+### Compose (`deploy/compose.yaml`)
+
+The single-host alternative to the Helm chart (adr/0041): Falcon behind
+Caddy, which terminates TLS with automatic HTTPS
+([reverse-proxy](reverse-proxy.md)). Settings come from the environment or
+a `.env` beside the file:
+
+```bash
+cd deploy
+echo "FALCON_MASTER_KEY=$(docker run --rm ghcr.io/justin13888/falcon generate-key)" >> .env
+echo "FALCON_DOMAIN=falcon.example.com" >> .env   # default localhost
+docker compose up -d
+```
+
+| Service | Image | Purpose |
+|---|---|---|
+| `falcon` | `${FALCON_IMAGE:-ghcr.io/justin13888/falcon:latest}` | the server; `${FALCON_CONFIG_FILE:-./falcon.example.toml}` mounted read-only at `/etc/falcon/config.toml`, data on the `falcon-data` volume at `/app/data`; the ops listener published on `127.0.0.1:9464` only |
+| `caddy` | `caddy:2.10-alpine` | the edge on 80, 443 and 443/udp; certificates on the `caddy-data` volume |
+| `postgres` (profile `postgres`) | `postgres:17-alpine` | the database; enable with `--profile postgres`, `POSTGRES_PASSWORD`, and `FALCON_DATABASE_URL=postgres://falcon:PASSWORD@postgres/falcon` |
+| `s3` (profile `s3`) | `versity/versitygw:v1.9.0` | S3-compatible object storage on the `s3-data` volume, bucket `falcon` created at start; enable with `--profile s3`, `S3_SECRET_KEY`, and the example config's commented s3 `[storage.primary]` block |
+
+Compose owns four settings as variables, which override the config
+file: `server.public_origin` (`https://${FALCON_DOMAIN}`),
+`server.trusted_proxies` (the pinned `172.29.0.0/16` network Caddy
+connects from), `database.url` (`FALCON_DATABASE_URL`, default SQLite on
+the data volume) and the S3 secret (`S3_SECRET_KEY`, named by the s3
+block's `secret_key_env`; not `FALCON_`-prefixed, because Falcon reads
+every `FALCON_` variable as a config key). `FALCON_MASTER_KEY` is **required**: compose
+refuses to start without it. A profile's service is waited for only when
+the profile is enabled (`depends_on` with `required: false`, Compose
+2.20 or later). The profiles' passwords use `:-`, not `:?`, because
+compose interpolates every service whether or not its profile is on; the
+services refuse an empty one themselves. MinIO is not offered: it no
+longer publishes container images (adr/0041).
+
+The image creates `/app/data` owned by the server's user (65532), so a
+named volume mounted there is writable on first use.
+
+### Development stack (`deploy/dev/compose.yaml`)
+
+A development stack, not a deployment (D2), started from the repository
+root with `docker compose -f deploy/dev/compose.yaml up --build`:
 
 | Service | Image | Ports | Purpose |
 |---|---|---|---|
-| `falcon` | built from `deploy/Dockerfile` | 3000 (direct dev bypass — no rate limiting; the fronted path is the `proxy`) | the server; config bind-mounted from `deploy/falcon.example.toml` to `/etc/falcon/config.toml` (ro), data on the `falcon-data` volume; auth pointed at dex via `FALCON_AUTH__ISSUER`/`FALCON_AUTH__AUDIENCE` env overrides (the release image has no `dev-noauth`, so auth must be on); `FALCON_SERVER__PUBLIC_ORIGIN=http://localhost:8080` so HLS playlists route playback through the proxy; `FALCON_SERVER__TRUSTED_PROXIES='["172.28.0.0/16"]'` naming the pinned compose subnet so client IPs survive the proxy hop ([reverse-proxy](reverse-proxy.md)); `restart: unless-stopped` because OIDC discovery runs eagerly at boot and may race dex's startup |
-| `proxy` | `nginx:1.27-alpine` | 8080 → 80 | the fronted entry point: the canonical reverse-proxy configuration (`deploy/nginx/falcon.conf`, owned by [reverse-proxy](reverse-proxy.md)) mounted over `/etc/nginx/conf.d/` — split API/HLS rate-limit buckets, health exempt, WebSocket upgrade, unbuffered live playlists, `X-Forwarded-For`; `restart: unless-stopped` because nginx resolves the upstream name at startup |
+| `falcon` | built from `deploy/Dockerfile` | 3000 (plain HTTP, no proxy), 127.0.0.1:9464 (ops) | the server; config bind-mounted from `deploy/falcon.example.toml` to `/etc/falcon/config.toml` (ro), data on the `falcon-data` volume; auth pointed at dex via `FALCON_AUTH__ISSUER`/`FALCON_AUTH__AUDIENCE` env overrides (the release image has no `dev-noauth`, so auth must be on); `FALCON_SERVER__PUBLIC_ORIGIN=http://localhost:3000`; `restart: unless-stopped` because OIDC discovery runs eagerly at boot and may race dex's startup |
 | `mediamtx` | `bluenviron/mediamtx:latest` | 8554 (RTSP), 1935 (RTMP), 8888 (HLS) | RTSP source to point cameras/ffmpeg at |
 | `dex` | `dexidp/dex:v2.40.0` | 5556 | OIDC provider |
 | `prometheus` | `prom/prometheus:latest` | 9090 | scrapes falcon `/metrics`; loads the worked alerting rules |
 | `otel-collector` | `otel/opentelemetry-collector-contrib:latest` | 4317 (gRPC), 4318 (HTTP) | OTLP sink |
 
-The stack's default network pins its subnet to `172.28.0.0/16` so
-`server.trusted_proxies` can name the network the proxy connects from;
-the two values are kept in sync in `deploy/compose.yaml`.
-
-`FALCON_MASTER_KEY` is **required** — compose refuses to start without it
-(`${FALCON_MASTER_KEY:?…}`, `deploy/compose.yaml`); generate one with
+`FALCON_MASTER_KEY` is **required** here too; generate one with
 `falcon generate-key` ([server/runtime](../server/runtime.md)).
 
-### Auxiliary configs
+### Development stack configs (`deploy/dev/`)
 
-- **dex** (`deploy/dex.yaml`): issuer `http://dex:5556/dex`, in-memory
+- **dex** (`deploy/dev/dex.yaml`): issuer `http://dex:5556/dex`, in-memory
   storage, static password `admin@falcon.local` / `admin`
   (`enablePasswordDB: true` — dex refuses to start with `staticPasswords`
   but without the flag). Client setup: Falcon is a pure resource server
@@ -348,22 +449,18 @@ the two values are kept in sync in `deploy/compose.yaml`.
   token exchange. For browser login from the host, `dex` must resolve to
   `127.0.0.1` (hosts-file entry; port 5556 is published) because the
   issuer URL is `http://dex:5556/dex` inside and outside the token.
-- **prometheus** (`deploy/prometheus.yaml`): global `scrape_interval:
+- **prometheus** (`deploy/dev/prometheus.yaml`): global `scrape_interval:
   15s`, one job `falcon`, target `falcon:9464` (the ops listener,
   `server.ops_bind`), `metrics_path: /metrics`
   (unauthenticated by design, [api/http](../api/http.md) A2), and
-  `rule_files` loading `deploy/prometheus-rules.yaml` — the worked
+  `rule_files` loading `deploy/dev/prometheus-rules.yaml` — the worked
   disk-free alerting rule (`FalconDiskFreeLow` on
   `falcon_storage_disk_available_bytes{root}`) that
   [host-setup](host-setup.md) tells operators to copy. Prometheus takes
   rules only from separate files, hence the second YAML; the stack runs
   no Alertmanager, so firing rules surface on the Prometheus `/alerts`
   page.
-- **nginx** (`deploy/nginx/falcon.conf`): the canonical reverse-proxy
-  configuration, **owned by [reverse-proxy](reverse-proxy.md)** and kept
-  byte-identical to that document's listing; mounted by the `proxy`
-  service.
-- **otel-collector** (`deploy/otel-collector.yaml`): OTLP gRPC + HTTP
+- **otel-collector** (`deploy/dev/otel-collector.yaml`): OTLP gRPC + HTTP
   receivers, `debug` exporter (verbosity detailed), traces and metrics
   pipelines. Falcon only exports traces over OTLP (metrics go out via the
   Prometheus endpoint), so the metrics pipeline is headroom, not load.
@@ -376,7 +473,7 @@ each ending in one aggregate job that is the check to require:
 | Tier | Workflow | Runs on | Adds | Aggregate |
 |---|---|---|---|---|
 | PR | `ci.yml`, `pr-title.yml` | pull requests | `mise run check`'s gates, path-filtered; PR-title lint; OpenAPI drift slot | `pr-tier` |
-| Master | `master.yml` | pushes to `master` | the PR tier unfiltered, plus `features`, `coverage`, `container`, `deny`, Helm/kind slots | `master-tier` |
+| Master | `master.yml` | pushes to `master` | the PR tier unfiltered, plus `features`, `coverage`, `container`, `deny`, `helm` (`helm:lint`), `e2e-kind` (`e2e:kind`, after `container`) | `master-tier` |
 | Release PR | `release-pr.yml` | same-repository `release-plz-*` pull requests | the master tier, plus amd64/arm64 image builds, CPU-budget and mediamtx e2e slots | `release-pr-tier` |
 | Nightly | `nightly.yml` | schedule, `workflow_dispatch` | the benchmarks ([benchmarks](benchmarks.md)) | none |
 
@@ -466,8 +563,9 @@ they are running.
 
 It publishes to `ghcr.io` the CPU image `:X.Y.Z` for linux/amd64 and
 linux/arm64 (each built natively, joined by digest); static musl `falcon`
-binaries for x86_64 and aarch64; the Helm chart and a per-minor docs deploy
-once their sources exist; and a GitHub release with git-cliff notes, the
+binaries for x86_64 and aarch64; the Helm chart, versioned as the release,
+to `oci://ghcr.io/OWNER/charts/falcon`; a per-minor docs deploy once its
+secrets exist; and a GitHub release with git-cliff notes, the
 binaries and `SHA256SUMS`.
 
 `:latest` moves **only for a plain `vX.Y.Z` tag**. A prerelease
@@ -499,11 +597,12 @@ image.
   runtime with the one C library the binary needs, running nonroot.
   Rejected: alpine/musl (ONNX Runtime and `ort` load-dynamic are
   glibc-oriented), full debian runtime (attack surface).
-- **D2 — Compose is a dev stack.** In-memory dex, static passwords, debug
-  OTLP exporter, `latest` tags for infra images: all acceptable because
-  this stack exists to exercise integration paths locally, not to be
-  copied to production. Production guidance is config + orchestrator
-  restart policy ([configuration](../configuration.md) A3).
+- **D2 — The development stack is not a deployment.** In-memory dex,
+  static passwords, debug OTLP exporter, `latest` tags for infra images:
+  all acceptable in `deploy/dev/` because it exists to exercise
+  integration paths locally. The deployments are `deploy/compose.yaml`
+  and the Helm chart (adr/0041), which pin their infrastructure images to
+  a release line and ship no development services.
 - **D3 — Stable toolchain, single pin.** `rust-version` (manifest),
   `rust-toolchain.toml`, and the Dockerfile `RUST_VERSION` must name the
   same stable release, bumped together in one PR. No nightly features are
@@ -622,4 +721,15 @@ image.
 
 ## Current deviations
 
-None.
+- **HA replicas each record every camera.** Per-camera leases (adr/0007)
+  are not implemented yet, so with `values-ha.yaml` every replica runs a
+  recording chain for every configured camera. Until they land, run HA
+  with one replica, or with no cameras, and treat the second replica as
+  an API and playback server only. The kind e2e asserts no lease
+  takeover until they land (issue #46).
+- **An S3 `[storage.primary]` does not load.** The config loader merges
+  the default filesystem `root` into it and the S3 backend refuses the
+  key, so `values-ha.yaml`, the compose `s3` profile and the HA phase of
+  `e2e:kind` fail to start Falcon until the loader replaces a configured
+  backend wholesale (issue #101). Until then the `e2e-kind` job, and so
+  `master-tier`, fails on master.

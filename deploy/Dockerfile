@@ -148,6 +148,8 @@ RUN set -eu; \
       echo "FALCON_GIT_SHA must be a full 40-hex commit id" >&2; exit 1; \
     fi; \
     cargo build --release --bin falcon
+# The data directory the runtime stage copies in with the server's owner.
+RUN mkdir -p /build/app/data
 
 # -----------------------------------------------------------------------------
 # 4) Runtime stage: distroless cc with the binary, the ONNX Runtime shared
@@ -160,6 +162,10 @@ RUN set -eu; \
 FROM gcr.io/distroless/cc-debian12 AS runtime
 WORKDIR /app
 COPY --from=builder /build/target/release/falcon /usr/local/bin/falcon
+# /app/data (the database, segments and chunk spool by default) owned by
+# the server's user. A named volume mounted there copies this ownership on
+# first use; without it the volume is root's and the server cannot write.
+COPY --from=builder --chown=65532:65532 /build/app/ /app/
 # ONNX Runtime. Without it the binary still boots and serves, but every
 # ORT-backed component -- object detection, face recognition, sound-event
 # classification -- aborts the process the moment a model is configured,
