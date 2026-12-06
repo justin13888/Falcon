@@ -82,8 +82,6 @@ pub enum ExportState {
     Ready { size_bytes: u64 },
     /// The scan failed, or the range held no footage.
     Failed { reason: String },
-    /// Removed by its owner before it finished.
-    Cancelled,
 }
 
 /// One export job.

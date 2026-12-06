@@ -136,6 +136,8 @@ implementation names, `label` is a COCO class, `result` is the enum below.
 | `falcon_cv_audio_batch_failures_total` | counter | — | `falcon-vision/src/audio/batch.rs` (a batched run failed; its buffers emit nothing) |
 | `falcon_cv_audio_buffers_shed_total` | counter | — | `falcon-vision/src/audio/batch.rs` (a buffer dropped because its camera had too many pending) |
 | `falcon_hls_window_segments` | gauge | `camera` | `falcon-stream/src/hls.rs` (`bootstrap`, `ingest_event`) |
+| `falcon_export_jobs_total` | counter | `outcome` ∈ {`ready`, `no_footage`, `failed`, `refused`, `cancelled`} | `falcon-live/src/export/queue.rs` (an export job finished, was refused by a full queue, or was deleted before it finished, adr/0041) |
+| `falcon_export_skipped_total` | counter | `reason` ∈ {`init`, `malformed`, `deleted`} | `falcon-live/src/export.rs` (`Exporter::scan` — a recording with no readable init, or a fragment that did not parse or was deleted, left out of a clip) |
 | `falcon_event_bus_receivers` | gauge | — | `falcon-core/src/event_bus.rs` (`publish`, `subscribe`) |
 | `falcon_event_bus_lagged_events_total` | counter | — | `falcon-core/src/event_bus.rs` (`subscribe` stream, incremented by the `lost` count) |
 | `falcon_http_requests_total` | counter | `route` (axum `MatchedPath` template, `unmatched` fallback), `status` | `falcon-api/src/routes.rs` (`track_http_metrics`, main bind only) |

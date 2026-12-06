@@ -319,14 +319,14 @@ fn params(sps_tail: u8, audio: bool) -> StreamParameters {
 /// long, a keyframe first; and, with audio, 20 ms of G.711 per 20 ms of
 /// the first `audio_ms`.
 #[derive(Debug, Clone)]
-struct Fragment {
+pub(crate) struct Fragment {
     sizes: Vec<usize>,
     audio_ms: u64,
 }
 
 /// One recording: its parameter sets and its fragments.
 #[derive(Debug, Clone)]
-struct Recording {
+pub(crate) struct Recording {
     sps_tail: u8,
     audio: bool,
     fragments: Vec<Fragment>,
@@ -340,25 +340,33 @@ struct Expected {
     audio: Vec<Vec<u8>>,
 }
 
-struct Footage {
-    inits: Vec<Bytes>,
+pub(crate) struct Footage {
+    pub(crate) inits: Vec<Bytes>,
     /// `(recording, fragment bytes)` in media order.
-    fragments: Vec<(usize, Bytes)>,
+    pub(crate) fragments: Vec<(usize, Bytes)>,
+    /// Video frames in each fragment, parallel to `fragments`.
+    video_frames: Vec<usize>,
     expected: Expected,
 }
 
 fn record(recordings: &[Recording]) -> Footage {
-    let rt = tokio::runtime::Builder::new_current_thread()
+    tokio::runtime::Builder::new_current_thread()
         .build()
-        .unwrap();
+        .unwrap()
+        .block_on(recorded(recordings))
+}
+
+/// Run `recordings` through the production muxer.
+pub(crate) async fn recorded(recordings: &[Recording]) -> Footage {
     let muxer = Mp4SegmentMuxer::new();
     let mut inits = Vec::new();
     let mut fragments = Vec::new();
+    let mut video_frames = Vec::new();
     let mut expected = Expected::default();
     let mut frame_no = 0u64;
     for (r, rec) in recordings.iter().enumerate() {
         let p = params(rec.sps_tail, rec.audio);
-        inits.push(rt.block_on(muxer.init_segment(&p)).unwrap());
+        inits.push(muxer.init_segment(&p).await.unwrap());
         // Each recording restarts its clock, as a new ingest session does.
         let mut t = 0u64;
         for frag in &rec.fragments {
@@ -406,13 +414,15 @@ fn record(recordings: &[Recording]) -> Footage {
                 frames.sort_by_key(|f| f.dts);
             }
             let span = Duration::from_millis(t - start_ms);
-            let bytes = rt.block_on(muxer.build_segment(&p, &frames, span)).unwrap();
+            let bytes = muxer.build_segment(&p, &frames, span).await.unwrap();
             fragments.push((r, bytes));
+            video_frames.push(frag.sizes.len());
         }
     }
     Footage {
         inits,
         fragments,
+        video_frames,
         expected,
     }
 }
@@ -449,14 +459,44 @@ fn audio(d: &Demuxed) -> Option<&DTrack> {
 }
 
 fn one(sizes: &[usize]) -> Recording {
+    video_only(&[sizes])
+}
+
+/// A video-only recording with one fragment per entry of `fragments`, each
+/// the frame sizes it holds.
+pub(crate) fn video_only(fragments: &[&[usize]]) -> Recording {
     Recording {
         sps_tail: 0,
         audio: false,
-        fragments: vec![Fragment {
-            sizes: sizes.to_vec(),
-            audio_ms: 0,
-        }],
+        fragments: fragments
+            .iter()
+            .map(|sizes| Fragment {
+                sizes: sizes.to_vec(),
+                audio_ms: 0,
+            })
+            .collect(),
     }
+}
+
+/// Assert `file` is a well-formed progressive MP4 holding exactly the
+/// video samples of `footage`'s fragments `kept`, in order.
+pub(crate) fn assert_holds(file: &[u8], footage: &Footage, kept: &[usize]) {
+    let d = demux(file);
+    let got: Vec<Vec<u8>> = video(&d).samples.iter().map(|s| s.data.clone()).collect();
+    // Frames are numbered across all fragments; pick the kept ones.
+    let mut want = Vec::new();
+    let mut at = 0;
+    for (i, &frames) in footage.video_frames.iter().enumerate() {
+        if kept.contains(&i) {
+            want.extend(
+                footage.expected.video[at..at + frames]
+                    .iter()
+                    .map(|(d, _)| d.clone()),
+            );
+        }
+        at += frames;
+    }
+    assert_eq!(got, want);
 }
 
 // ---------------------------------------------------------------------------

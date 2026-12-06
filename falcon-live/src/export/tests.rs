@@ -1,0 +1,366 @@
+//! The exporter over real storage and a real fragment index: what a scan
+//! selects, what a read returns, and how the job queue runs.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
+use falcon_core::{CameraId, ClipExporter as _, ClipRange, ExportError, ExportState};
+use falcon_db::{
+    Chunk, ChunkRepo as _, ChunkState, Pool, RecordingRepo, Segment, SegmentRepo, SqlxCameraRepo,
+    SqlxChunkRepo, SqlxRecordingRepo, SqlxSegmentRepo,
+};
+use falcon_storage::{ContentType, OpendalStorage, Storage, StorageKey};
+use jiff::{SignedDuration, Timestamp};
+
+use super::remux::tests::{Footage, Recording, assert_holds, recorded, video_only};
+use super::*;
+use crate::test_helpers::{insert_camera, media};
+
+/// Footage stored as the recorder stores it: fragments appended to chunks
+/// of `per_chunk`, indexed, sealed. Fragment `i` starts `2 s × i` after
+/// [`t0`] and is indexed as lasting 2 s.
+struct Rig {
+    exporter: Exporter,
+    media: Arc<ChunkStore>,
+    camera: CameraId,
+    footage: Footage,
+    /// Each fragment's chunk key.
+    keys: Vec<String>,
+}
+
+fn t0() -> Timestamp {
+    Timestamp::from_second(1_800_000_000).unwrap()
+}
+
+fn at(seconds: i64) -> Timestamp {
+    t0() + SignedDuration::from_secs(seconds)
+}
+
+async fn rig(recordings: &[Recording], per_chunk: usize) -> Rig {
+    let footage = recorded(recordings).await;
+    let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+    let camera = CameraId::new();
+    insert_camera(&SqlxCameraRepo::new(pool.clone()), camera).await;
+    let storage: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
+    let media = media(storage);
+    let recordings_repo: Arc<dyn RecordingRepo> = Arc::new(SqlxRecordingRepo::new(pool.clone()));
+    let segments: Arc<dyn SegmentRepo> = Arc::new(SqlxSegmentRepo::new(pool.clone()));
+    let chunks = SqlxChunkRepo::new(pool.clone());
+
+    let mut keys = Vec::new();
+    let mut i = 0usize;
+    for (r, init) in footage.inits.iter().enumerate() {
+        let frags: Vec<&Bytes> = footage
+            .fragments
+            .iter()
+            .filter(|(fr, _)| *fr == r)
+            .map(|(_, b)| b)
+            .collect();
+        let rec = recordings_repo
+            .start(camera, at(2 * i as i64))
+            .await
+            .unwrap();
+        let init_key = format!("cameras/{camera}/recording-{}/init.m4s", rec.id);
+        media
+            .put_object(
+                &StorageKey::new(init_key.clone()).unwrap(),
+                init.clone(),
+                ContentType::video_mp4(),
+            )
+            .await
+            .unwrap();
+        recordings_repo
+            .set_init_key(rec.id, &init_key)
+            .await
+            .unwrap();
+        for (c, group) in frags.chunks(per_chunk).enumerate() {
+            let key = format!("cameras/{camera}/recording-{}/chunk-{c}.m4s", rec.id);
+            let skey = StorageKey::new(key.clone()).unwrap();
+            chunks
+                .open(&Chunk {
+                    storage_key: key.clone(),
+                    recording_id: rec.id,
+                    camera_id: camera,
+                    started_at: at(2 * i as i64),
+                    ended_at: at(2 * i as i64),
+                    size_bytes: 0,
+                    state: ChunkState::Open,
+                })
+                .await
+                .unwrap();
+            media.begin(&skey).await.unwrap();
+            for bytes in group {
+                let range = media.append(&skey, (*bytes).clone()).await.unwrap();
+                segments
+                    .insert(&Segment {
+                        id: falcon_core::SegmentId::new(),
+                        recording_id: rec.id,
+                        camera_id: camera,
+                        sequence: keys.len() as u64,
+                        started_at: at(2 * i as i64),
+                        duration_seconds: 2.0,
+                        size_bytes: range.len,
+                        storage_key: key.clone(),
+                        byte_offset: range.offset,
+                        content_type: "video/mp4".into(),
+                        is_keyframe_aligned: true,
+                    })
+                    .await
+                    .unwrap();
+                keys.push(key.clone());
+                i += 1;
+            }
+            let size = media.seal(&skey).await.unwrap();
+            chunks.seal(&key, at(2 * i as i64), size).await.unwrap();
+        }
+    }
+    Rig {
+        exporter: Exporter::new(Arc::clone(&media), segments, recordings_repo),
+        media,
+        camera,
+        footage,
+        keys,
+    }
+}
+
+impl Rig {
+    fn range(&self, from: i64, to: i64) -> ClipRange {
+        ClipRange {
+            camera_id: self.camera,
+            from: at(from),
+            to: at(to),
+        }
+    }
+
+    async fn scan(&self, from: i64, to: i64) -> Option<Clip> {
+        self.exporter
+            .scan(self.range(from, to), &|_, _| {}, &AtomicBool::new(false))
+            .await
+            .unwrap()
+    }
+}
+
+/// The whole clip, read in spans of `span` bytes, taking short reads.
+async fn read_all(clip: &Clip, span: u64) -> Vec<u8> {
+    let mut out = Vec::new();
+    while (out.len() as u64) < clip.len() {
+        let first = out.len() as u64;
+        let last = (first + span - 1).min(clip.len() - 1);
+        let bytes = clip.read(first, last).await.unwrap();
+        assert!(!bytes.is_empty(), "a read returns at least one byte");
+        assert!(
+            bytes.len() as u64 <= last - first + 1,
+            "never more than asked"
+        );
+        out.extend_from_slice(&bytes);
+    }
+    out
+}
+
+fn two_recordings() -> Vec<Recording> {
+    vec![
+        video_only(&[&[40, 9, 8], &[41, 7], &[42, 6, 6]]),
+        video_only(&[&[43, 5], &[44]]),
+    ]
+}
+
+#[tokio::test]
+async fn a_scan_reads_back_as_the_recorded_samples_in_any_spans() {
+    let rig = rig(&two_recordings(), 2).await;
+    let clip = rig.scan(0, 60).await.expect("footage in range");
+    let whole = read_all(&clip, u64::MAX / 2).await;
+    assert_eq!(whole.len() as u64, clip.len());
+    for span in [1, 7, 64, 1000] {
+        assert_eq!(read_all(&clip, span).await, whole, "span {span}");
+    }
+    assert_holds(&whole, &rig.footage, &[0, 1, 2, 3, 4]);
+}
+
+#[tokio::test]
+async fn only_fragments_overlapping_the_range_are_exported() {
+    // Fragments start at 0, 2, 4, 6 and 8 s and last 2 s.
+    let rig = rig(&two_recordings(), 2).await;
+    let clip = rig.scan(3, 6).await.unwrap();
+    // [2, 4) overlaps 3; [4, 6) is inside; [6, 8) starts at the end.
+    assert_holds(&read_all(&clip, 4096).await, &rig.footage, &[1, 2]);
+    let clip = rig.scan(4, 5).await.unwrap();
+    assert_holds(&read_all(&clip, 4096).await, &rig.footage, &[2]);
+}
+
+#[tokio::test]
+async fn a_range_with_no_footage_has_no_clip() {
+    let rig = rig(&two_recordings(), 2).await;
+    assert!(rig.scan(-100, -50).await.is_none());
+    assert!(rig.scan(100, 200).await.is_none());
+    let queue = ExportQueue::new(rig.exporter.clone(), QueueLimits::default());
+    assert!(matches!(
+        queue.clip(rig.range(100, 200)).await,
+        Err(ExportError::NoFootage)
+    ));
+}
+
+#[tokio::test]
+async fn a_recording_without_an_init_segment_is_skipped() {
+    let rig = rig(&two_recordings(), 2).await;
+    // The second recording's init object is gone.
+    let second = rig.keys[3].rsplit_once('/').unwrap().0;
+    rig.media
+        .delete(&StorageKey::new(format!("{second}/init.m4s")).unwrap())
+        .await
+        .unwrap();
+    let clip = rig.scan(0, 60).await.unwrap();
+    assert_holds(&read_all(&clip, 4096).await, &rig.footage, &[0, 1, 2]);
+}
+
+#[tokio::test]
+async fn the_etag_names_the_footage_and_the_filename_the_range() {
+    let rig = rig(&two_recordings(), 2).await;
+    let a = rig.scan(0, 60).await.unwrap();
+    let b = rig.scan(0, 60).await.unwrap();
+    let c = rig.scan(0, 5).await.unwrap();
+    assert_eq!(ClipBody::etag(&a), ClipBody::etag(&b));
+    assert_ne!(ClipBody::etag(&a), ClipBody::etag(&c));
+    assert_eq!(
+        ClipBody::filename(&c),
+        format!(
+            "falcon-{}-20270115T080000Z-20270115T080005Z.mp4",
+            rig.camera
+        )
+    );
+}
+
+#[tokio::test]
+async fn footage_deleted_after_the_scan_fails_the_read_not_the_header() {
+    let rig = rig(&two_recordings(), 2).await;
+    let clip = rig.scan(0, 60).await.unwrap();
+    let header = clip.layout.header.len() as u64;
+    for key in &rig.keys {
+        rig.media
+            .delete(&StorageKey::new(key.clone()).unwrap())
+            .await
+            .unwrap();
+    }
+    assert_eq!(clip.read(0, header - 1).await.unwrap().len() as u64, header);
+    assert!(matches!(
+        clip.read(header, header).await,
+        Err(LiveError::ClipChanged)
+    ));
+    assert!(matches!(
+        clip.read(clip.len(), clip.len()).await,
+        Err(LiveError::ClipChanged)
+    ));
+}
+
+#[tokio::test]
+async fn a_job_runs_to_ready_and_downloads_its_clip() {
+    let rig = rig(&two_recordings(), 2).await;
+    let queue = ExportQueue::new(rig.exporter.clone(), QueueLimits::default());
+    let job = queue.submit("user:a".into(), rig.range(0, 60)).unwrap();
+    assert_eq!(job.state, ExportState::Queued);
+    assert!(queue.download(job.id).is_none(), "nothing to download yet");
+    queue.run_next().await;
+    let done = queue.job(job.id).unwrap();
+    let ExportState::Ready { size_bytes } = done.state else {
+        panic!("{:?}", done.state);
+    };
+    assert!(done.finished_at.is_some() && done.expires_at > done.finished_at);
+    let body = queue.download(job.id).unwrap();
+    assert_eq!(body.len(), size_bytes);
+    let mut file = Vec::new();
+    while (file.len() as u64) < body.len() {
+        let first = file.len() as u64;
+        file.extend_from_slice(&body.read(first, body.len() - 1).await.unwrap());
+    }
+    assert_holds(&file, &rig.footage, &[0, 1, 2, 3, 4]);
+    assert_eq!(queue.jobs(), vec![done]);
+}
+
+#[tokio::test]
+async fn a_job_over_a_range_with_no_footage_fails() {
+    let rig = rig(&two_recordings(), 2).await;
+    let queue = ExportQueue::new(rig.exporter.clone(), QueueLimits::default());
+    let job = queue.submit("user:a".into(), rig.range(100, 200)).unwrap();
+    queue.run_next().await;
+    assert_eq!(
+        queue.job(job.id).unwrap().state,
+        ExportState::Failed {
+            reason: "no footage in the range".into()
+        }
+    );
+    assert!(queue.download(job.id).is_none());
+}
+
+#[tokio::test]
+async fn the_queue_refuses_a_job_past_its_waiting_limit() {
+    let rig = rig(&two_recordings(), 2).await;
+    let limits = QueueLimits {
+        waiting: 2,
+        ..QueueLimits::default()
+    };
+    let queue = ExportQueue::new(rig.exporter.clone(), limits);
+    let first = queue.submit("user:a".into(), rig.range(0, 60)).unwrap();
+    queue.submit("user:a".into(), rig.range(0, 60)).unwrap();
+    assert!(matches!(
+        queue.submit("user:a".into(), rig.range(0, 60)),
+        Err(ExportError::QueueFull)
+    ));
+    // Removing a waiting job cancels it and frees its place.
+    assert_eq!(queue.remove(first.id).unwrap().id, first.id);
+    assert!(queue.job(first.id).is_none());
+    queue.submit("user:a".into(), rig.range(0, 60)).unwrap();
+    // A running job no longer waits.
+    queue.run_next().await;
+    queue.submit("user:a".into(), rig.range(0, 60)).unwrap();
+    assert_eq!(queue.jobs().len(), 3);
+}
+
+#[tokio::test]
+async fn finished_jobs_expire_and_are_bounded() {
+    let rig = rig(&two_recordings(), 2).await;
+    let expiring = ExportQueue::new(
+        rig.exporter.clone(),
+        QueueLimits {
+            ttl: SignedDuration::ZERO,
+            ..QueueLimits::default()
+        },
+    );
+    let job = expiring.submit("user:a".into(), rig.range(0, 60)).unwrap();
+    expiring.run_next().await;
+    assert!(expiring.job(job.id).is_none(), "expired as it finished");
+
+    let bounded = ExportQueue::new(
+        rig.exporter.clone(),
+        QueueLimits {
+            retained: 1,
+            ..QueueLimits::default()
+        },
+    );
+    let old = bounded.submit("user:a".into(), rig.range(0, 60)).unwrap();
+    bounded.run_next().await;
+    let new = bounded.submit("user:a".into(), rig.range(0, 5)).unwrap();
+    bounded.run_next().await;
+    assert!(
+        bounded.job(old.id).is_none(),
+        "the oldest finished is forgotten"
+    );
+    assert!(bounded.download(new.id).is_some());
+}
+
+#[tokio::test]
+async fn a_cancelled_scan_stops_without_a_clip() {
+    let rig = rig(&two_recordings(), 2).await;
+    let cancelled = AtomicBool::new(true);
+    let clip = rig
+        .exporter
+        .scan(rig.range(0, 60), &|_, _| {}, &cancelled)
+        .await
+        .unwrap();
+    assert!(clip.is_none());
+}

@@ -16,7 +16,7 @@ decision {
   "Exporting is two passes: a scan reads each fragment once and keeps only its sample table, building `ftyp` and `moov`; a download reads the fragments again and copies their sample bytes. No clip is written to disk."
   "Downloads are `Served` over a `ByteSource` with a strong ETag, so `Range` and `If-Range` work and a download resumes; `BinaryStream` is not used."
   "`GET /api/cameras/{camera_id}/clip?from&to` scans and serves inline, for spans up to 10 minutes; a longer span is a 400 that names the export jobs."
-  "`POST /api/cameras/{camera_id}/exports` queues a scan of up to 6 hours: one worker, at most 4 jobs waiting, a full queue a 503. A job reports queued, running with progress, ready, failed or cancelled."
+  "`POST /api/cameras/{camera_id}/exports` queues a scan of up to 6 hours: one worker, at most 4 jobs waiting, a full queue a 503. A job reports queued, running with progress, ready or failed; deleting it cancels it."
   "A ready job's layout is held in memory for 1 hour after it finishes, and at most 16 finished jobs are kept, oldest evicted first. Jobs do not survive a restart, and no table records them."
   "A job is seen and downloaded only by its creator or an admin, and only while the caller is still granted its camera; anything else is a 404."
   "Gaps and recording boundaries are closed up: samples play back to back. Tracks are the first recording's; at each recording boundary the shorter tracks' last samples are stretched so tracks stay aligned."
