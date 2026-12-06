@@ -18,7 +18,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use falcon_core::UserId;
-use falcon_db::{DbError, OidcLink, Repositories, Role, Session, SessionTransport, User};
+use falcon_db::{
+    DbError, OidcLink, Repositories, Role, Session, SessionTransport, User, UserChanges,
+};
 use jiff::{SignedDuration, Timestamp};
 use tracing::warn;
 
@@ -286,16 +288,18 @@ impl Authn {
         let users = &self.0.repos.users;
         let claimed = role_from_claims(&claims.roles);
         let user = match users.get_by_oidc(&claims.issuer, &claims.sub).await? {
-            Some(mut user) => {
-                if let Some(role) = claimed
-                    && role != user.role
-                {
-                    user.role = role;
-                    user.updated_at = Timestamp::now();
-                    users.update(&user).await?;
+            Some(user) => match claimed {
+                // Only the role: an admin's disable made since the read
+                // above must survive, and is then seen below.
+                Some(role) if role != user.role => {
+                    let changes = UserChanges {
+                        role: Some(role),
+                        ..UserChanges::default()
+                    };
+                    users.update(user.id, &changes, Timestamp::now()).await?
                 }
-                user
-            }
+                _ => user,
+            },
             None => self.provision_oidc(claims, claimed).await?,
         };
         if user.disabled {

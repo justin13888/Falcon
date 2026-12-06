@@ -20,7 +20,7 @@ pub use repositories::{
     SegmentWindow, SessionRepo, SqlxApiTokenRepo, SqlxAudioRepo, SqlxAuditRepo, SqlxCameraRepo,
     SqlxChunkRepo, SqlxDetectionRepo, SqlxEventJournalRepo, SqlxFaceRepo, SqlxGrantRepo,
     SqlxRecordingRepo, SqlxReviewRepo, SqlxSegmentRepo, SqlxSessionRepo, SqlxSystemEventRepo,
-    SqlxUserRepo, SystemEventRepo, UserRepo,
+    SqlxUserRepo, SystemEventRepo, UserChanges, UserRepo,
 };
 pub use types::{
     ApiToken, AudioEventRow, AuditLogEntry, Camera, Chunk, ChunkState, DetectionEventRow,

@@ -52,8 +52,9 @@ not 403 ([../api/http.md](../api/http.md) D3).
 `<meta name="falcon-config" content="__FALCON_UI_CONFIG__">` placeholder
 that `ui_router()` substitutes once at construction with HTML-escaped JSON —
 `authEnabled` (= `auth.enabled`), `issuer`, `audience`, and `clientId`
-(= `auth.browser_client_id`). That is everything the browser PKCE flow
-needs and none of it is secret. An unsubstituted placeholder (the `vite dev`
+(= `auth.browser_client_id`). That is everything the browser needs to
+choose its sign-in (the OIDC button appears only with an issuer and a
+client id) and none of it is secret. An unsubstituted placeholder (the `vite dev`
 server) makes the app assume dev-noauth rather than crash.
 
 **Content-Security-Policy.** Every shell response carries a CSP header
@@ -83,7 +84,8 @@ interpolated `stateDetail` into `innerHTML`, which this port removed.
 
 Build commands, from `falcon-server/ui/`: `npm ci` (locked install),
 `npm run check` (svelte-check, warnings fail), `npm test` (vitest unit
-tests for the pure logic: the PKCE helpers, the timeline math in
+tests for the pure logic: the PKCE helpers, the sign-in, setup and
+admin-gating flows against a stubbed `fetch`, the timeline math in
 `src/lib/timeline.ts`, the zone-editor geometry/validation in
 `src/lib/zones.ts`, and the route table), `npm run build` (production
 `dist/`).
@@ -198,9 +200,11 @@ transport; `UpdateCameraInput`: name, URL — per-camera
 detection/face/motion/retention settings stay config-owned,
 [../configuration.md](../configuration.md)) and surface mutation errors by
 `code` (`NOT_FOUND`, `BAD_REQUEST`) rather than a generic failure toast.
-The camera table also shows each camera's state and `zonesSource`. These mutations are **admin**-gated; a `user`-scoped token
-gets the views without the forms, driven off `{ me { roles } }` — the UI
-hides what the server would refuse, and the server still refuses it.
+The camera table also shows each camera's state and `zonesSource`. These mutations are **admin**-gated; a credential without the
+`admin` permission gets the views without the forms, driven off the
+`permissions` of `GET /api/me` (not the account's role, so a narrowed
+token is not shown controls it cannot use) — the UI hides what the server
+would refuse, and the server still refuses it.
 
 A camera created here takes effect **live**, without a restart; the
 supervisor/assembler/CV lifecycle that makes this true is designed in
@@ -312,27 +316,49 @@ Two properties are load-bearing and must not be optimized away:
 Injected rather than fetched, so it survives first paint and any API
 failure.
 
-### Auth: browser PKCE
+### Auth: local accounts, optional OIDC
 
-Falcon stays a **pure resource server** ([../api/auth.md](../api/auth.md)
-D1/D5): it issues nothing, stores nothing, proxies nothing. The frontend is
-the public OAuth client and runs **Authorization Code + PKCE** entirely in
-the browser against the configured OIDC issuer, exactly as pinned in
-[../api/auth.md](../api/auth.md) — S256 challenge, `state`/`nonce`,
-in-memory-only access token, silent renewal via `prompt=none` or a rotated
-refresh token, logout through the issuer's `end_session_endpoint`.
+Sign-in follows adr/0005 and adr/0039. At boot `src/lib/auth.ts` asks, in
+order:
+
+1. `GET /api/setup` — `required: true` means no account exists, and every
+   route shows the **first-run setup** screen: the one-time setup token the
+   server logged at startup, the first admin's username, and the password
+   twice. `POST /api/setup` creates the admin and the UI signs straight in
+   as it. A 409 (another browser or `falcon admin create` closed setup) or
+   a failed sign-in afterwards lands on the login form with the reason.
+2. `GET /api/me` — a valid `falcon_session` cookie resumes the session.
+3. With OIDC configured, one silent renewal (below).
+
+Failing all three, every route shows the **login form**, which posts to
+`POST /api/auth/login` with `transport: "cookie"`. The server sets the
+HttpOnly, SameSite=Strict `falcon_session` cookie, so no session secret is
+ever readable from JavaScript; every request but GET/HEAD/OPTIONS carries
+`X-Falcon-CSRF` (`apiHeaders`). The form shows the server's uniform
+failure message and a 429's `Retry-After` wait, and clears the typed
+password after each attempt. Setup and login replace the routed view
+rather than being routes, so the URL opened while signed out is where the
+user lands once signed in. **Sign out** in the header posts
+`POST /api/auth/logout` and forgets the session locally even when the
+server is unreachable. A 401 mid-session returns a cookie session to the
+login form — sessions are not extended by use.
+
+**OIDC** is offered beside the form only when `auth.issuer` and
+`auth.browser_client_id` are set. The frontend is then the public OAuth
+client and runs **Authorization Code + PKCE** in the browser against the
+issuer, as pinned in [../api/auth.md](../api/auth.md) — S256 challenge,
+`state`/`nonce`, in-memory-only bearer token, silent renewal via
+`prompt=none`, logout through the issuer's `end_session_endpoint`.
 
 The boundary that matters here: **the redirect route is served by the SPA
 fallback and no Rust handler ever sees the authorization code.**
 `redirect_uri = {public_origin}/ui/auth/callback` resolves through the
 static-asset fallback above; the app shell loads and JavaScript consumes
 the `code` query parameter. There is no `callback` route in the axum router
-table ([../api/http.md](../api/http.md)), no code-for-token exchange in the
-server, and no cookie session. Introducing one would make Falcon an
-authorization-flow participant and break D1 — this is precisely the line
-the SPA fallback exists to hold.
+table ([../api/http.md](../api/http.md)) and no code-for-token exchange in
+the server.
 
-The frontend needs three pieces of static configuration to start the flow —
+The OIDC path needs three pieces of static configuration —
 `auth.issuer`, `auth.audience`, and the public browser client id
 (`auth.browser_client_id`, default `"falcon-web"`) — served as part of the
 app shell via the `falcon-config` meta tag (Serving, above). It does not
@@ -347,7 +373,11 @@ JavaScript memory. Interactive login is the only path that stages
 round-trip only, removed on completion ([../api/auth.md](../api/auth.md)).
 The bearer sent to Falcon is the access token when the issuer mints JWT
 access tokens (dex does), else the ID token — whichever JWT carries the
-configured audience.
+configured audience. A renewal in flight is shared: a second renewal
+request joins it, and a 401 that lands meanwhile is left to its outcome.
+
+Admin gating reads `GET /api/me`'s `permissions` once the auth state
+settles, and the user is forgotten whenever it is not signed in.
 
 Under `dev-noauth` (`auth.enabled = false`) the login flow is skipped
 entirely and every request goes out unauthenticated. `/readyz` and
@@ -390,7 +420,11 @@ entirely and every request goes out unauthenticated. `/readyz` and
   image (couples every Rust-only build to a node toolchain and makes the
   shipped bundle unreviewable — the committed output is exactly what CI
   verified).
-- **D5 — Browser PKCE, with the callback served by the SPA fallback.** The
+- **D5 — Browser PKCE, with the callback served by the SPA fallback.**
+  *(Superseded by adr/0005 and adr/0039: local accounts with an HttpOnly
+  cookie session and `X-Falcon-CSRF` are the default sign-in, and PKCE is
+  the optional OIDC path; the callback is still served by the SPA
+  fallback.)* The
   frontend is a public OAuth client; Falcon gains no OAuth machinery — no
   callback handler, no token endpoint, no session store, no user table.
   The redirect target is a *static route*, which is what keeps
