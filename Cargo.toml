@@ -90,6 +90,8 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 ipnet = "2"
 
 # Persistence / storage
+# Both drivers are always on: database.url picks the backend at runtime
+# (adr/0037).
 sqlx = { version = "0.9", features = [
     "runtime-tokio",
     "sqlite",

@@ -16,6 +16,7 @@ decision {
   "PostgreSQL stores each value in SQLite's form: UUIDs and fixed-width RFC 3339 timestamps as TEXT, integers as BIGINT, embeddings as BYTEA. Timestamp and sorted name columns are COLLATE \"C\" so they compare byte by byte, as in SQLite."
   "A PostgreSQL migration keeps its SQLite twin's number and produces the same schema, so one ordinal names one change on both backends; each new migration adds both files."
   "The PostgreSQL event journal keeps the highest pruned seq in a one-row table, the role sqlite_sequence plays in SQLite, so latest_seq never falls after a prune and never counts an uncommitted insert."
+  "Both drivers, and sqlx's rustls TLS for PostgreSQL, compile into every build with no cargo feature: the backend is a runtime choice of database.url, so one binary serves both."
 }
 consequences {
   "A query is written and reviewed once, and the contract suite proves it on both backends."
@@ -34,6 +35,11 @@ alternatives {
     option = "sqlx's Any driver"
     rejectedBecause =
       "It cannot carry SQLite's per-connection pragmas, refuses SQLite column types outside its small set, and has no hook for the custom timestamp encoding."
+  }
+  new {
+    option = "A cargo feature that leaves the PostgreSQL driver out of SQLite-only builds"
+    rejectedBecause =
+      "Every on_pool! site and every contract test would need a cfg arm, a postgres:// URL would fail only on some builds, and the saving is the pure-Rust driver alone: rustls and ring are already linked through reqwest."
   }
   new {
     option = "Native uuid and timestamptz columns on PostgreSQL"
