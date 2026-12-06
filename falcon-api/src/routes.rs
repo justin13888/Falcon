@@ -9,6 +9,7 @@ mod cameras;
 mod events;
 mod faces;
 mod recordings;
+mod review;
 mod stream;
 mod system;
 
@@ -81,6 +82,17 @@ pub(crate) fn router() -> Router<Api> {
                     events::list_audio_events,
                     events::acknowledge_audio_event,
                     stream::event_stream,
+                ])
+                .mount(kynos::routes![
+                    review::list_review_items,
+                    review::get_review_item,
+                    review::list_review_item_detections,
+                    review::acknowledge_review_item,
+                    review::unacknowledge_review_item,
+                    review::bookmark_review_item,
+                    review::unbookmark_review_item,
+                    review::mark_review_item_false_positive,
+                    review::clear_review_item_false_positive,
                 ])
                 .mount(kynos::routes![
                     faces::list_face_identities,

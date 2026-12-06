@@ -125,6 +125,7 @@ impl Emitter {
                 label: row.label.clone(),
                 confidence: row.confidence,
                 bbox: row.bbox,
+                review_item_id,
             }),
         ));
         counter!("falcon_cv_detection_events_total", "label" => row.label).increment(1);

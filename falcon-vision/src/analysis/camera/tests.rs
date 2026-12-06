@@ -699,7 +699,10 @@ async fn detection_events_are_published_with_the_row_id() {
     let event = events.next().await.unwrap();
     assert_eq!(event.id, sink.detections.lock()[0].id);
     assert_eq!(sink.detections.lock()[0].review_item_id, Some(item));
-    assert!(matches!(event.payload, EventPayload::DetectionEvent(_)));
+    assert!(matches!(
+        event.payload,
+        EventPayload::DetectionEvent(d) if d.review_item_id == Some(item)
+    ));
 }
 
 /// A non-H.264 analysis stream degrades the camera once and decodes

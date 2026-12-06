@@ -21,7 +21,9 @@ use tokio::sync::broadcast;
 use tokio_stream::StreamExt as _;
 use tokio_stream::wrappers::BroadcastStream;
 
-use crate::ids::{CameraId, EventId, FaceEnrollmentId, FaceIdentityId, RecordingId, SegmentId};
+use crate::ids::{
+    CameraId, EventId, FaceEnrollmentId, FaceIdentityId, RecordingId, ReviewItemId, SegmentId,
+};
 
 /// Body of a single event.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -84,6 +86,10 @@ pub struct DetectionEvent {
     pub confidence: f32,
     /// (x_min, y_min, x_max, y_max) in original frame coordinates.
     pub bbox: [f32; 4],
+    /// The review item the detection was reported under (adr/0037).
+    /// Defaulted so journal entries written before it read back.
+    #[serde(default)]
+    pub review_item_id: Option<ReviewItemId>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -488,6 +494,7 @@ mod tests {
             label: "person".into(),
             confidence: 0.9,
             bbox: [0.0, 0.0, 1.0, 1.0],
+            review_item_id: None,
         }))
     }
 

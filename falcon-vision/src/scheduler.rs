@@ -602,6 +602,7 @@ impl DetectionScheduler {
                     label: det.label.clone(),
                     confidence: det.confidence,
                     bbox: det.bbox.as_array(),
+                    review_item_id: None,
                 }),
             ));
             counter!("falcon_cv_detection_events_total",

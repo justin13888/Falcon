@@ -8,6 +8,7 @@ mod cameras;
 mod events;
 mod faces;
 mod playback;
+mod review;
 mod system;
 
 pub use cameras::{
@@ -22,4 +23,5 @@ pub use playback::{
     PlaybackGap, PlaybackRecording, PlaybackSegment, PlaybackTimeline, Recording, RecordingStatus,
     Segment,
 };
+pub use review::{ReviewItem, ReviewSeverity};
 pub use system::{AuditEntry, BuildIdentity, DiscoveredCamera, HealthStatus, Me};
