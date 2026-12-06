@@ -12,10 +12,10 @@ use std::error::Error as StdError;
 
 use async_trait::async_trait;
 
-use crate::FaceIdentityId;
 use crate::records::{
     AudioEventRow, DetectionEventRow, FaceEnrollment, FaceIdentity, FaceMatchRow, ReviewItemRow,
 };
+use crate::{CameraId, FaceIdentityId, ReviewItemId};
 
 /// A failure inside a port's adapter, carried opaquely to the caller.
 ///
@@ -60,6 +60,14 @@ pub trait ReviewSink: Send + Sync + 'static {
     /// its severity, end, labels and zones. A reviewer's marks are never
     /// touched, so a late write cannot undo an acknowledgement.
     async fn upsert_review_item(&self, row: &ReviewItemRow) -> Result<(), PortError>;
+    /// Close every item still open, of `camera_id` alone when given, except
+    /// `keep`: items whose closing write was lost to a crash, a failed write
+    /// at stop or a dropped retry. Returns how many closed.
+    async fn close_open_review_items(
+        &self,
+        camera_id: Option<CameraId>,
+        keep: Option<ReviewItemId>,
+    ) -> Result<u64, PortError>;
 }
 
 /// The enrolled faces the vision subsystem matches against.

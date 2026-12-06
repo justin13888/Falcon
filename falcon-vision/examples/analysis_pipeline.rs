@@ -32,7 +32,7 @@ use bytes::Bytes;
 use falcon_core::{
     AudioEventRow, BroadcastEventBus, CameraId, DetectionEventRow, DetectionSink, EventBus,
     FaceEnrollment, FaceGallery, FaceIdentity, FaceIdentityId, FaceMatchRow, HealthRegistry,
-    MaskConfig, PortError, ReviewItemRow, ReviewSink, WallClock, ZoneConfig,
+    MaskConfig, PortError, ReviewItemId, ReviewItemRow, ReviewSink, WallClock, ZoneConfig,
 };
 use falcon_vision::{
     AnalysisAccessUnit, AnalysisOutputs, BatchDetector, BoundingBox, CameraAnalyzer,
@@ -135,6 +135,14 @@ impl ReviewSink for PrintingSink {
         self.reviews.lock().retain(|r| r.id != row.id);
         self.reviews.lock().push(row.clone());
         Ok(())
+    }
+
+    async fn close_open_review_items(
+        &self,
+        _camera_id: Option<CameraId>,
+        _keep: Option<ReviewItemId>,
+    ) -> Result<u64, PortError> {
+        Ok(0)
     }
 }
 

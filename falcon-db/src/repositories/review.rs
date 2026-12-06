@@ -59,6 +59,15 @@ pub trait ReviewRepo: Send + Sync + 'static {
     /// Insert the item, or replace the columns analysis owns (severity,
     /// end, labels, zones) of an existing one; the marks are never touched.
     async fn upsert(&self, item: &ReviewItemRow) -> Result<(), DbError>;
+    /// Close every open item, of `camera_id` alone when given, except
+    /// `keep`: items whose closing write was lost. Each ends at its last
+    /// reported detection, or where it started when it has none. Returns
+    /// how many closed.
+    async fn close_open(
+        &self,
+        camera_id: Option<CameraId>,
+        keep: Option<ReviewItemId>,
+    ) -> Result<u64, DbError>;
     async fn get(&self, id: ReviewItemId) -> Result<Option<ReviewItemRow>, DbError>;
     /// Newest first.
     async fn list(
@@ -126,6 +135,15 @@ impl ReviewRepo for SqlxReviewRepo {
         .execute(self.pool.inner())
         .await?;
         Ok(())
+    }
+
+    #[instrument(skip(self))]
+    async fn close_open(
+        &self,
+        _camera_id: Option<CameraId>,
+        _keep: Option<ReviewItemId>,
+    ) -> Result<u64, DbError> {
+        Ok(0)
     }
 
     #[instrument(skip(self), fields(review_item_id = %id))]
@@ -325,6 +343,60 @@ mod tests {
         assert_eq!(got.bookmarked_at, Some(at));
         assert_eq!(got.false_positive_at, Some(at));
         assert_eq!(got.ended_at, Some(at));
+    }
+
+    /// An item whose closing write was lost is closed at its last reported
+    /// detection, or at its start without one; a closed item, the kept
+    /// item and another camera's items are left alone.
+    #[tokio::test]
+    async fn close_open_ends_leftover_items_at_their_last_detection() {
+        let repo = repo().await;
+        let (cam, other) = (CameraId::new(), CameraId::new());
+        let base = now();
+        let with_detection = item(cam, base, ReviewSeverity::Alert);
+        let bare = item(cam, base, ReviewSeverity::Detection);
+        let kept = item(cam, base, ReviewSeverity::Alert);
+        let closed = ReviewItemRow {
+            ended_at: Some(base + SignedDuration::from_secs(5)),
+            ..item(cam, base, ReviewSeverity::Alert)
+        };
+        let elsewhere = item(other, base, ReviewSeverity::Alert);
+        for row in [&with_detection, &bare, &kept, &closed, &elsewhere] {
+            repo.upsert(row).await.unwrap();
+        }
+        let last_seen = base + SignedDuration::from_secs(12);
+        for at in [base + SignedDuration::from_secs(3), last_seen] {
+            sqlx::query(
+                "INSERT INTO detection_events
+                 (id, camera_id, occurred_at, label, confidence,
+                  bbox_xmin, bbox_ymin, bbox_xmax, bbox_ymax, review_item_id)
+                 VALUES (?, ?, ?, 'person', 0.9, 0, 0, 1, 1, ?)",
+            )
+            .bind(falcon_core::EventId::new().to_string())
+            .bind(cam.to_string())
+            .bind(SqlTimestamp(at))
+            .bind(with_detection.id.to_string())
+            .execute(repo.pool.inner())
+            .await
+            .unwrap();
+        }
+
+        let n = repo.close_open(Some(cam), Some(kept.id)).await.unwrap();
+        assert_eq!(n, 2);
+        let ended = |id| {
+            let repo = repo.clone();
+            async move { repo.get(id).await.unwrap().unwrap().ended_at }
+        };
+        assert_eq!(ended(with_detection.id).await, Some(last_seen));
+        assert_eq!(ended(bare.id).await, Some(base));
+        assert_eq!(ended(kept.id).await, None);
+        assert_eq!(ended(closed.id).await, closed.ended_at);
+        assert_eq!(ended(elsewhere.id).await, None);
+
+        // At boot every camera's leftovers close.
+        assert_eq!(repo.close_open(None, None).await.unwrap(), 2);
+        assert_eq!(ended(kept.id).await, Some(base));
+        assert_eq!(ended(elsewhere.id).await, Some(base));
     }
 
     #[tokio::test]

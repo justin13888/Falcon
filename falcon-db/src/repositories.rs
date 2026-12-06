@@ -148,6 +148,17 @@ impl falcon_core::ReviewSink for Repositories {
             .await
             .map_err(falcon_core::PortError::new)
     }
+
+    async fn close_open_review_items(
+        &self,
+        camera_id: Option<falcon_core::CameraId>,
+        keep: Option<falcon_core::ReviewItemId>,
+    ) -> Result<u64, falcon_core::PortError> {
+        self.reviews
+            .close_open(camera_id, keep)
+            .await
+            .map_err(falcon_core::PortError::new)
+    }
 }
 
 #[async_trait::async_trait]

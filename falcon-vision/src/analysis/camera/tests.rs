@@ -67,6 +67,8 @@ struct MemorySink {
     reviews: Mutex<Vec<ReviewItemRow>>,
     /// Upserts to fail before the sink starts accepting them.
     failing_review_writes: Mutex<u32>,
+    /// Every `close_open_review_items` call, as (camera, keep).
+    review_sweeps: Mutex<Vec<(Option<CameraId>, Option<ReviewItemId>)>>,
 }
 
 #[async_trait]
@@ -83,6 +85,25 @@ impl ReviewSink for MemorySink {
         reviews.retain(|r| r.id != row.id);
         reviews.push(row.clone());
         Ok(())
+    }
+
+    async fn close_open_review_items(
+        &self,
+        camera_id: Option<CameraId>,
+        keep: Option<ReviewItemId>,
+    ) -> Result<u64, PortError> {
+        self.review_sweeps.lock().push((camera_id, keep));
+        let mut closed = 0;
+        for row in self.reviews.lock().iter_mut() {
+            if row.ended_at.is_none()
+                && camera_id.is_none_or(|c| c == row.camera_id)
+                && keep != Some(row.id)
+            {
+                row.ended_at = Some(row.started_at);
+                closed += 1;
+            }
+        }
+        Ok(closed)
     }
 }
 
@@ -204,6 +225,7 @@ struct Setup {
     masks: Vec<MaskConfig>,
     zones: Vec<ZoneConfig>,
     review_gap: Duration,
+    camera: CameraId,
     sink: Arc<MemorySink>,
     /// Pause after each access unit, so its inference completes first.
     pace: Duration,
@@ -219,6 +241,7 @@ impl Default for Setup {
             masks: Vec::new(),
             zones: Vec::new(),
             review_gap: Duration::from_secs(30),
+            camera: CameraId::new(),
             sink: Arc::new(MemorySink::default()),
             pace: Duration::from_millis(30),
             pause_after: None,
@@ -234,6 +257,7 @@ async fn analyse_full(units: Vec<AnalysisAccessUnit>, setup: Setup) -> Rig {
         masks,
         zones,
         review_gap,
+        camera,
         sink,
         pace,
         pause_after,
@@ -282,7 +306,6 @@ async fn analyse_full(units: Vec<AnalysisAccessUnit>, setup: Setup) -> Rig {
         review_gap,
     };
     let health = HealthRegistry::new(bus.clone());
-    let camera = CameraId::new();
     let analyzer = CameraAnalyzer::new(camera, config, scheduler, outputs, &health);
     let (tx, rx) = mpsc::channel(units.len().max(1));
     let task = tokio::spawn(analyzer.run(rx, CancellationToken::new()));
@@ -630,6 +653,90 @@ async fn a_failed_review_write_is_retried() {
     assert_eq!(reviews.len(), 1);
     assert!(reviews[0].ended_at.is_some());
     assert_eq!(*sink.failing_review_writes.lock(), 0);
+}
+
+/// An item a previous analyzer of this camera left open (its closing write
+/// lost to a crash or a failed write at stop) is closed when the camera's
+/// analysis starts; another camera's open item and the item this analyzer
+/// opens are left to their own analyzers.
+#[tokio::test]
+async fn a_leftover_open_item_is_closed_when_analysis_starts() {
+    let sink = Arc::new(MemorySink::default());
+    let camera = CameraId::new();
+    let leftover = |camera_id| ReviewItemRow {
+        id: ReviewItemId::new(),
+        camera_id,
+        severity: ReviewSeverity::Alert,
+        started_at: Timestamp::now(),
+        ended_at: None,
+        labels: vec!["person".into()],
+        zones: Vec::new(),
+        recording_id: None,
+        segment_id: None,
+        acknowledged_at: None,
+        bookmarked_at: None,
+        false_positive_at: None,
+    };
+    let (mine, theirs) = (leftover(camera), leftover(CameraId::new()));
+    sink.reviews.lock().extend([mine.clone(), theirs.clone()]);
+    let _ = analyse_full(
+        moving_person(),
+        Setup {
+            camera,
+            sink: sink.clone(),
+            ..Setup::default()
+        },
+    )
+    .await;
+    let reviews = sink.reviews.lock().clone();
+    let ended = |id| reviews.iter().find(|r| r.id == id).unwrap().ended_at;
+    assert_eq!(ended(mine.id), Some(mine.started_at));
+    assert_eq!(ended(theirs.id), None);
+    assert_eq!(reviews.len(), 3, "{reviews:?}");
+    assert!(
+        sink.review_sweeps
+            .lock()
+            .iter()
+            .all(|(c, _)| *c == Some(camera))
+    );
+}
+
+/// After a failed review write (one that may have been dropped past the
+/// retry cap), the camera's leftover open items are closed once writes
+/// recover, keeping only the item still open: a sweep follows the
+/// recovery, not just the start.
+#[tokio::test]
+async fn a_failed_review_write_is_followed_by_a_sweep_once_writes_recover() {
+    let quiet = Arc::new(MemorySink::default());
+    let _ = analyse_full(
+        moving_person(),
+        Setup {
+            sink: quiet.clone(),
+            ..Setup::default()
+        },
+    )
+    .await;
+    assert_eq!(quiet.review_sweeps.lock().len(), 1, "one sweep at start");
+
+    let failing = Arc::new(MemorySink::default());
+    *failing.failing_review_writes.lock() = 1;
+    let _ = analyse_full(
+        moving_person(),
+        Setup {
+            sink: failing.clone(),
+            ..Setup::default()
+        },
+    )
+    .await;
+    let sweeps = failing.review_sweeps.lock().clone();
+    assert_eq!(
+        sweeps.len(),
+        2,
+        "a second sweep after the failure: {sweeps:?}"
+    );
+    let reviews = failing.reviews.lock().clone();
+    assert_eq!(reviews.len(), 1);
+    assert!(reviews[0].ended_at.is_some());
 }
 
 #[tokio::test]
