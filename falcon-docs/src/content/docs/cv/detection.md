@@ -107,13 +107,24 @@ blocking task surfaces as `CvError::Scheduler` (`ort_yolo.rs:96`).
 ### `StubObjectDetector`
 
 Returns a canned `Vec<Detection>` ignoring the image (`detector.rs:71`);
-`labels()` = `["person", "car", "dog"]`, `name()` = `"stub"`. Target role:
-tests, plus the wiring fallback when no model file is configured — in that
-fallback the server logs a loud startup warning that detection is inert. The
-selection logic itself (ModelStore check → `OrtYoloDetector`, else stub +
-warning) is owned by [server/wiring.md](../server/wiring.md); the contract on
-this side is that `OrtYoloDetector::load` accepts any verified `ModelHandle`
-and fails with `CvError` (never panics) on a bad model.
+`labels()` = `["person", "car", "dog"]`, `name()` = `"stub"`. Role: tests,
+and the empty detector of the motion gates' keyframe decode pump, which runs
+no analysis. It is **never** a fallback for a missing model.
+
+### Missing model disables analysis
+
+When `detection.enabled = true` but `detection.model_path` does not exist
+(`CvError::ModelNotFound`), wiring selects no detector: there is no analysis
+rig, so no camera is analysed, and no detection or face events are produced.
+The server logs one loud startup `WARN` (`OBJECT DETECTION DISABLED`) naming
+the missing path. Recording, live view and motion-gated recording are
+unaffected. An integrity failure (`IntegrityFailed`) still aborts startup
+([models.md](models.md)). The selection logic is owned by the Object
+detector row of
+[server/wiring.md](../server/wiring.md#the-implementation-selection-matrix);
+the contract on this side is that `OrtYoloDetector::load` accepts any
+verified `ModelHandle` and fails with `CvError` (never panics) on a bad
+model.
 
 ## Decisions
 
