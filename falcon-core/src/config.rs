@@ -295,14 +295,16 @@ fn validate_trusted_proxies(entries: &[String]) -> Result<(), ValidationError> {
 }
 
 /// Bounds on `storage.chunk_duration`: a chunk must hold at least one 2 s
-/// fragment, and an hour already makes the spool hold an hour of footage
-/// per camera that no backend has yet.
+/// fragment, and at most five minutes. A seal through a backend that cannot
+/// stream (a redundant or encrypted stack) holds the chunk in memory, about
+/// 300 MB for an 8 Mbps main stream at the cap, and the spool holds that
+/// much footage per camera that no backend has yet.
 fn validate_chunk_duration(duration: &Duration) -> Result<(), ValidationError> {
-    if (Duration::from_secs(2)..=Duration::from_secs(3600)).contains(duration) {
+    if (Duration::from_secs(2)..=Duration::from_secs(300)).contains(duration) {
         Ok(())
     } else {
         Err(ValidationError::new("chunk_duration")
-            .with_message("storage.chunk_duration must be between 2s and 1h".into()))
+            .with_message("storage.chunk_duration must be between 2s and 5m".into()))
     }
 }
 
@@ -365,7 +367,7 @@ pub struct StorageConfig {
     /// Media length of one chunk, the object footage is stored as (adr/0008):
     /// about thirty 2 s fragments at the default 60 s. Longer chunks mean
     /// fewer objects and uploads; shorter ones mean less footage held only in
-    /// the spool. Between 2 s and 1 h.
+    /// the spool. Between 2 s and 5 min.
     #[serde(with = "humantime_serde_compat")]
     #[validate(custom(function = "validate_chunk_duration"))]
     pub chunk_duration: Duration,
@@ -1685,13 +1687,13 @@ mod tests {
     }
 
     /// Chunks default to a minute spooled under `data/spool`; a length below
-    /// one 2 s fragment or above an hour is refused at load.
+    /// one 2 s fragment or above five minutes is refused at load.
     #[test]
     fn chunk_duration_defaults_to_a_minute_and_is_bounded() {
         let defaults = StorageConfig::default();
         assert_eq!(defaults.chunk_duration, Duration::from_secs(60));
         assert_eq!(defaults.spool_dir, PathBuf::from("data/spool"));
-        for (secs, ok) in [(1, false), (2, true), (3600, true), (3601, false)] {
+        for (secs, ok) in [(1, false), (2, true), (300, true), (301, false)] {
             let cfg = StorageConfig {
                 chunk_duration: Duration::from_secs(secs),
                 ..StorageConfig::default()

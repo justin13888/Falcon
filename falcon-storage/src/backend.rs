@@ -8,10 +8,15 @@ use falcon_core::StorageBackendConfig;
 use jiff::Timestamp;
 use opendal::Operator;
 use opendal::services::{Fs, Memory, S3};
+use tokio::io::AsyncReadExt as _;
 use tracing::instrument;
 
 use crate::error::{BackendError, StorageError};
 use crate::storage::{ContentType, ObjectMetadata, Storage, StorageKey};
+
+/// Bytes per write when [`Storage::put_file`] streams a file: above S3's
+/// 5 MiB multipart minimum, and the most a chunk upload holds in memory.
+pub(crate) const UPLOAD_PART: usize = 8 * 1024 * 1024;
 
 /// Generic opendal-backed storage. The `name` is used in metrics + error
 /// messages; backend-specific constructors below set it to a stable label
@@ -291,6 +296,55 @@ impl Storage for OpendalStorage {
         Ok(())
     }
 
+    /// Streams the file through opendal's writer 8 MiB (`UPLOAD_PART`) at a
+    /// time (an S3 multipart part, a filesystem write), so a sealed chunk
+    /// costs one part of memory rather than its whole size.
+    #[instrument(skip(self, path), fields(backend = %self.name, key = %key))]
+    async fn put_file(
+        &self,
+        key: &StorageKey,
+        path: &Path,
+        content_type: ContentType,
+    ) -> Result<u64, StorageError> {
+        let io_err = |source: std::io::Error| StorageError::Backend {
+            backend: self.name.clone(),
+            source: BackendError::Io(source),
+        };
+        let mut file = tokio::fs::File::open(path).await.map_err(io_err)?;
+        let mut writer = self
+            .op
+            .writer_with(key.as_str())
+            .content_type(content_type.as_str())
+            .await
+            .map_err(|e| self.map_put_err(e))?;
+        let mut size = 0u64;
+        loop {
+            let mut part = bytes::BytesMut::with_capacity(UPLOAD_PART);
+            while part.len() < UPLOAD_PART {
+                if file.read_buf(&mut part).await.map_err(io_err)? == 0 {
+                    break;
+                }
+            }
+            if part.is_empty() {
+                break;
+            }
+            size += part.len() as u64;
+            let last = part.len() < UPLOAD_PART;
+            if let Err(e) = writer.write(part.freeze()).await {
+                let _ = writer.abort().await;
+                return Err(self.map_put_err(e));
+            }
+            if last {
+                break;
+            }
+        }
+        writer.close().await.map_err(|e| self.map_put_err(e))?;
+        if let Some(root) = &self.fsync_root {
+            self.fsync_object(root.clone(), key).await?;
+        }
+        Ok(size)
+    }
+
     #[instrument(skip(self), fields(backend = %self.name, key = %key))]
     async fn get(&self, key: &StorageKey) -> Result<Bytes, StorageError> {
         match self.op.read(key.as_str()).await {
@@ -483,6 +537,52 @@ mod tests {
         assert!(matches!(missing, StorageError::NotFound { .. }));
         let missing = storage.get_range(&key, 0, 1).await.unwrap_err();
         assert!(matches!(missing, StorageError::NotFound { .. }));
+    }
+
+    /// `put_file` streams a file over several parts (two whole parts and a
+    /// short tail, and an exact multiple with no tail) and an empty file,
+    /// and the object reads back byte for byte with its size returned.
+    #[tokio::test]
+    async fn put_file_streams_every_part() {
+        let dir = tempfile::tempdir().unwrap();
+        let fs_root = dir.path().join("fs");
+        let backends = [
+            OpendalStorage::memory().unwrap(),
+            OpendalStorage::filesystem_durable(&fs_root).unwrap(),
+        ];
+        for (i, len) in [2 * UPLOAD_PART + 123, UPLOAD_PART, 0]
+            .into_iter()
+            .enumerate()
+        {
+            let body: Vec<u8> = (0..len).map(|n| (n % 251) as u8).collect();
+            let path = dir.path().join(format!("spooled-{i}"));
+            std::fs::write(&path, &body).unwrap();
+            for storage in &backends {
+                let key = StorageKey::new(format!("chunks/{i}.chunk")).unwrap();
+                let size = storage
+                    .put_file(&key, &path, ContentType::octet_stream())
+                    .await
+                    .unwrap();
+                assert_eq!(size, len as u64, "{}: size of {len}", storage.name());
+                assert!(
+                    storage.get(&key).await.unwrap() == body,
+                    "{}: {len} bytes round trip",
+                    storage.name()
+                );
+            }
+        }
+        let missing = backends[0]
+            .put_file(
+                &StorageKey::new("chunks/missing.chunk").unwrap(),
+                &dir.path().join("absent"),
+                ContentType::octet_stream(),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(missing, StorageError::Backend { .. }),
+            "{missing:?}"
+        );
     }
 
     #[tokio::test]

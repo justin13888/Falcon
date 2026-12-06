@@ -192,20 +192,36 @@ impl ChunkStore {
     }
 
     /// Upload an open chunk whole, then drop its spool entry. Returns the
-    /// chunk's size. The backend's `put` is the one durability point (one
-    /// fsync on a filesystem backend) per chunk.
+    /// chunk's size. The backend's write is the one durability point (one
+    /// fsync on a filesystem backend) per chunk. A directory spool's entry
+    /// is streamed from its file ([`Storage::put_file`]), so a backend that
+    /// writes in parts never holds the chunk in memory whole.
     #[instrument(skip(self), fields(key = %key))]
     pub async fn seal(&self, key: &StorageKey) -> Result<u64, StorageError> {
-        let body = self
-            .spool
-            .read_all(key)
-            .await
-            .map_err(spool_error)?
-            .ok_or_else(|| StorageError::NotFound {
-                key: key.as_str().to_string(),
-            })?;
-        let size = body.len() as u64;
-        self.raw.put(key, body, ContentType::octet_stream()).await?;
+        let not_found = || StorageError::NotFound {
+            key: key.as_str().to_string(),
+        };
+        let size = match self.spool.entry_path(key) {
+            Some(path) => {
+                if self.spool.len(key).await.map_err(spool_error)?.is_none() {
+                    return Err(not_found());
+                }
+                self.raw
+                    .put_file(key, &path, ContentType::octet_stream())
+                    .await?
+            }
+            None => {
+                let body = self
+                    .spool
+                    .read_all(key)
+                    .await
+                    .map_err(spool_error)?
+                    .ok_or_else(not_found)?;
+                let size = body.len() as u64;
+                self.raw.put(key, body, ContentType::octet_stream()).await?;
+                size
+            }
+        };
         // The upload is durable; a crash before this removal leaves a spool
         // entry that recovery re-uploads, which is idempotent.
         self.spool.remove(key).await.map_err(spool_error)?;

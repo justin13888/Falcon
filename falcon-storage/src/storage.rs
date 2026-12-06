@@ -148,6 +148,32 @@ pub trait Storage: Send + Sync + 'static {
         content_type: ContentType,
     ) -> Result<(), StorageError>;
 
+    /// Upload the local file at `path` as an object and return its size:
+    /// how a sealed chunk leaves the spool. Same durability contract as
+    /// [`put`](Self::put).
+    ///
+    /// The default reads the file whole and calls `put`; backends that can
+    /// write in parts override it, so a chunk is never held in memory whole.
+    async fn put_file(
+        &self,
+        key: &StorageKey,
+        path: &std::path::Path,
+        content_type: ContentType,
+    ) -> Result<u64, StorageError> {
+        let path = path.to_path_buf();
+        let body = tokio::task::spawn_blocking(move || std::fs::read(path))
+            .await
+            .map_err(|join| std::io::Error::other(format!("read task failed: {join}")))
+            .and_then(|read| read)
+            .map_err(|source| StorageError::Backend {
+                backend: self.name().to_string(),
+                source: crate::error::BackendError::Io(source),
+            })?;
+        let size = body.len() as u64;
+        self.put(key, Bytes::from(body), content_type).await?;
+        Ok(size)
+    }
+
     /// Read an object in full.
     async fn get(&self, key: &StorageKey) -> Result<Bytes, StorageError>;
 

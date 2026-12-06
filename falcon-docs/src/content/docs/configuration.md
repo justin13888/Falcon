@@ -105,7 +105,7 @@ the proxies that actually front the process
 | `replicas` | `[]` | async replicas; failures logged, never block recording |
 | `fallback_budget` | `10s` | wall-clock budget for the primary→fallback chain |
 | `encryption` | disabled | at-rest encryption, below |
-| `chunk_duration` | `60s` | media per stored chunk (adr/0008): segments are appended to a camera's open chunk and the chunk is uploaded whole once it holds this much — one backend write and fsync per chunk. `2s`–`1h` |
+| `chunk_duration` | `60s` | media per stored chunk (adr/0008): segments are appended to a camera's open chunk and the chunk is uploaded whole once it holds this much — one backend write and fsync per chunk, streamed from the spool file. `2s`–`5m` |
 | `spool_dir` | `data/spool` | local directory an open chunk accumulates in until it is sealed; reconciled at boot after a crash. Never fsynced. Unused with the `memory` backend |
 | `disk_min_free_bytes` | `1073741824` (1 GiB) | readiness watermark for filesystem roots: below this free space, `/health/ready` degrades (503) while recording continues best-effort ([storage/interface](storage/interface.md), [api/http](api/http.md) D5). Ignored with no filesystem backend |
 | `fsync_on_write` | `true` | fsync filesystem chunk and init writes (file + parent dir) after close so completed writes survive power loss ([storage/backends](storage/backends.md) D7); `false` opts out for flash-wear-sensitive installs. Memory/S3 ignore it |
