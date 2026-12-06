@@ -195,6 +195,7 @@ falcon-storage = { path = "falcon-storage" }
 falcon-db = { path = "falcon-db" }
 falcon-record = { path = "falcon-record" }
 falcon-vision = { path = "falcon-vision" }
+falcon-alerts = { path = "falcon-alerts" }
 falcon-live = { path = "falcon-live" }
 falcon-api = { path = "falcon-api" }
 falcon-cli = { path = "falcon-cli" }

@@ -146,7 +146,12 @@ impl AnalysisRig {
             scheduler,
             outputs: AnalysisOutputs {
                 sink: Arc::new(parts.repos.clone()),
-                reviews: Arc::new(parts.repos.clone()),
+                // Each item written is published, for the alert engine
+                // and the event stream (adr/0043).
+                reviews: Arc::new(falcon_alerts::PublishingReviewSink::new(
+                    Arc::new(parts.repos.clone()),
+                    parts.event_bus.clone(),
+                )),
                 gallery: Arc::new(parts.repos.clone()),
                 event_bus: parts.event_bus.clone(),
                 clock: parts.clock.clone(),
