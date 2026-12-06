@@ -16,7 +16,10 @@ use falcon_db::{
     Chunk, ChunkRepo as _, ChunkState, Pool, RecordingRepo, Segment, SegmentRepo, SqlxCameraRepo,
     SqlxChunkRepo, SqlxRecordingRepo, SqlxSegmentRepo,
 };
-use falcon_storage::{ContentType, OpendalStorage, Storage, StorageKey};
+use falcon_storage::{
+    ChaCha20Encryption, ContentType, EncryptionError, KeyVault, OpendalStorage, SecretKey, Spool,
+    Storage, StorageKey,
+};
 use jiff::{SignedDuration, Timestamp};
 
 use super::remux::tests::{Footage, Recording, assert_holds, recorded, video_only};
@@ -43,13 +46,43 @@ fn at(seconds: i64) -> Timestamp {
     t0() + SignedDuration::from_secs(seconds)
 }
 
+/// How the rig stores its footage.
+#[derive(Debug, Clone, Copy, Default)]
+struct Stored {
+    /// Seal fragments and init segments (D9), as an encrypted deployment does.
+    encrypted: bool,
+    /// Leave each recording's last chunk open, its fragments still in the
+    /// spool, as a recording in progress does.
+    last_open: bool,
+}
+
+struct StaticVault;
+
+#[async_trait::async_trait]
+impl KeyVault for StaticVault {
+    async fn current_key(&self) -> Result<SecretKey, EncryptionError> {
+        SecretKey::from_slice(&[7u8; 32])
+    }
+}
+
 async fn rig(recordings: &[Recording], per_chunk: usize) -> Rig {
+    rig_stored(recordings, per_chunk, Stored::default()).await
+}
+
+async fn rig_stored(recordings: &[Recording], per_chunk: usize, stored: Stored) -> Rig {
     let footage = recorded(recordings).await;
     let pool = Pool::connect_in_memory_for_tests().await.unwrap();
     let camera = CameraId::new();
     insert_camera(&SqlxCameraRepo::new(pool.clone()), camera).await;
     let storage: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
-    let media = media(storage);
+    let media = if stored.encrypted {
+        Arc::new(
+            ChunkStore::new(storage, Spool::memory())
+                .with_encryption(Arc::new(ChaCha20Encryption::new(Arc::new(StaticVault)))),
+        )
+    } else {
+        media(storage)
+    };
     let recordings_repo: Arc<dyn RecordingRepo> = Arc::new(SqlxRecordingRepo::new(pool.clone()));
     let segments: Arc<dyn SegmentRepo> = Arc::new(SqlxSegmentRepo::new(pool.clone()));
     let chunks = SqlxChunkRepo::new(pool.clone());
@@ -80,6 +113,7 @@ async fn rig(recordings: &[Recording], per_chunk: usize) -> Rig {
             .set_init_key(rec.id, &init_key)
             .await
             .unwrap();
+        let groups = frags.chunks(per_chunk).count();
         for (c, group) in frags.chunks(per_chunk).enumerate() {
             let key = format!("cameras/{camera}/recording-{}/chunk-{c}.m4s", rec.id);
             let skey = StorageKey::new(key.clone()).unwrap();
@@ -116,6 +150,9 @@ async fn rig(recordings: &[Recording], per_chunk: usize) -> Rig {
                     .unwrap();
                 keys.push(key.clone());
                 i += 1;
+            }
+            if stored.last_open && c + 1 == groups {
+                continue;
             }
             let size = media.seal(&skey).await.unwrap();
             chunks.seal(&key, at(2 * i as i64), size).await.unwrap();
@@ -181,6 +218,66 @@ async fn a_scan_reads_back_as_the_recorded_samples_in_any_spans() {
         assert_eq!(read_all(&clip, span).await, whole, "span {span}");
     }
     assert_holds(&whole, &rig.footage, &[0, 1, 2, 3, 4]);
+}
+
+/// Export encrypted footage stored as `stored`, inline and through a job,
+/// and check both read back as the recorded samples.
+async fn exports_encrypted(stored: Stored) -> Rig {
+    let rig = rig_stored(&two_recordings(), 2, stored).await;
+    // What is stored is sealed: no fragment's plaintext is in it.
+    for (key, (_, plain)) in rig.keys.iter().zip(&rig.footage.fragments) {
+        let key = StorageKey::new(key.clone()).unwrap();
+        let raw = match rig.media.storage().get(&key).await {
+            Ok(raw) => raw,
+            Err(StorageError::NotFound { .. }) => continue,
+            Err(e) => panic!("{e}"),
+        };
+        assert!(!raw.windows(plain.len()).any(|w| w == &plain[..]));
+    }
+    let clip = rig.scan(0, 60).await.expect("footage in range");
+    assert_holds(&read_all(&clip, 1000).await, &rig.footage, &[0, 1, 2, 3, 4]);
+
+    let queue = ExportQueue::new(rig.exporter.clone(), QueueLimits::default());
+    let job = queue.submit("user:a".into(), rig.range(0, 60)).unwrap();
+    queue.run_next().await;
+    let body = queue.download(job.id).expect("ready");
+    let mut file = Vec::new();
+    while (file.len() as u64) < body.len() {
+        let first = file.len() as u64;
+        file.extend_from_slice(&body.read(first, body.len() - 1).await.unwrap());
+    }
+    assert_holds(&file, &rig.footage, &[0, 1, 2, 3, 4]);
+    rig
+}
+
+#[tokio::test]
+async fn encrypted_footage_already_uploaded_exports_and_downloads() {
+    let rig = exports_encrypted(Stored {
+        encrypted: true,
+        last_open: false,
+    })
+    .await;
+    assert!(rig.media.spooled().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn encrypted_footage_still_in_the_spool_exports_and_downloads() {
+    let rig = exports_encrypted(Stored {
+        encrypted: true,
+        last_open: true,
+    })
+    .await;
+    // Each recording's last chunk is open: fragment 2's, and 3 and 4's.
+    let spooled: Vec<String> = rig
+        .media
+        .spooled()
+        .await
+        .unwrap()
+        .iter()
+        .map(|k| k.as_str().to_owned())
+        .collect();
+    assert_eq!(spooled.len(), 2);
+    assert!(spooled.contains(&rig.keys[2]) && spooled.contains(&rig.keys[4]));
 }
 
 #[tokio::test]
