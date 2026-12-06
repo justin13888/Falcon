@@ -7,6 +7,7 @@
 
 mod decode;
 mod frame;
+mod inference;
 mod regions;
 #[cfg(test)]
 mod test_stream;
@@ -14,5 +15,11 @@ mod tracker;
 
 pub use decode::{FrameSampler, SubstreamDecoder};
 pub use frame::{PixelRect, YuvFrame};
+#[cfg(any(test, feature = "mocks"))]
+pub use inference::MockBatchDetector;
+pub use inference::{
+    BatchDetector, InferenceError, InferenceOutcome, InferenceScheduler, InferenceSchedulerConfig,
+    RegionCrop,
+};
 pub use regions::{MotionRegionConfig, MotionRegionDetector};
 pub use tracker::{Track, TrackEvent, Tracker, TrackerConfig};

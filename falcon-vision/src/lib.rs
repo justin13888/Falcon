@@ -26,8 +26,9 @@ mod pcm;
 mod scheduler;
 
 pub use analysis::{
-    FrameSampler, MotionRegionConfig, MotionRegionDetector, PixelRect, SubstreamDecoder, Track,
-    TrackEvent, Tracker, TrackerConfig, YuvFrame,
+    BatchDetector, FrameSampler, InferenceError, InferenceOutcome, InferenceScheduler,
+    InferenceSchedulerConfig, MotionRegionConfig, MotionRegionDetector, PixelRect, RegionCrop,
+    SubstreamDecoder, Track, TrackEvent, Tracker, TrackerConfig, YuvFrame,
 };
 pub use audio::{
     AnalyzerAudioFrame, AudioAnalyzer, AudioAnalyzerConfig, AudioClass, AudioClassifier,
@@ -65,6 +66,8 @@ pub use pcm::{
 };
 pub use scheduler::{DecodedKeyframeSink, DetectionScheduler, SchedulerConfig, SchedulerKeyframe};
 
+#[cfg(any(test, feature = "mocks"))]
+pub use analysis::MockBatchDetector;
 #[cfg(any(test, feature = "mocks"))]
 pub use audio::MockAudioClassifier;
 #[cfg(any(test, feature = "mocks"))]
