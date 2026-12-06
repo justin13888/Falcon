@@ -293,6 +293,27 @@ async fn onvif_mode_infers_the_whole_frame_while_the_device_reports_motion() {
     assert_eq!(rows[0].label, "person");
 }
 
+/// Whole-frame tiles overlap: the 320x192 frame is two 192-px tiles
+/// sharing x 128..192, and the standing person sits inside that overlap,
+/// so both tiles see it whole. It is still one object: one track, one face
+/// lookup, one face-match row.
+#[tokio::test]
+async fn a_person_seen_by_two_tiles_is_one_track() {
+    let device = device_after(&[true], None);
+    let rig = analyse_with(standing_person(), true, AnalysisMotion::Onvif(device)).await;
+    assert!(*rig.detector.crops.lock() >= 2, "both tiles were inferred");
+    assert_eq!(*rig.matcher.calls.lock(), 1, "one face lookup");
+    assert_eq!(rig.sink.faces.lock().len(), 1, "one face-match row");
+    let rows = rig.sink.detections.lock().clone();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let [x0, y0, x1, y1] = rows[0].bbox;
+    assert!(
+        x0 <= 141.0 && x1 >= 163.0 && y0 <= 81.0 && y1 >= 103.0,
+        "the reported box spans the seam: {:?}",
+        rows[0].bbox
+    );
+}
+
 /// A device stuck on motion-on stops triggering inference at the maximum.
 #[tokio::test]
 async fn a_stuck_device_alarm_expires() {
