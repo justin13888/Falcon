@@ -178,6 +178,7 @@ impl AnalysisRig {
         CameraAnalyzerConfig {
             analysis_fps: self.detection.analysis_fps,
             regions: MotionRegionConfig {
+                luma_threshold: cfg.motion_luma_threshold,
                 max_regions: self.detection.max_regions_per_frame as usize,
                 ..MotionRegionConfig::default()
             },

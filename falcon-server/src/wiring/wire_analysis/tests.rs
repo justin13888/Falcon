@@ -86,6 +86,37 @@ fn each_chain_reads_analysis_from_the_right_stream() {
     }
 }
 
+/// Detects nothing; the test below never reaches inference.
+struct NoDetector;
+
+impl BatchDetector for NoDetector {
+    fn detect_batch(
+        &self,
+        crops: &[image::RgbImage],
+    ) -> Result<Vec<Vec<falcon_vision::Detection>>, CvError> {
+        Ok(vec![Vec::new(); crops.len()])
+    }
+    fn input_size(&self) -> u32 {
+        320
+    }
+    fn name(&self) -> &'static str {
+        "none"
+    }
+}
+
+/// A camera's motion regions use its own `motion_luma_threshold`, the one
+/// per-pixel noise knob the recording gate also reads.
+#[tokio::test]
+async fn regions_use_the_cameras_luma_threshold() {
+    let infra = testkit::TestInfra::new().await.unwrap();
+    let rig = test_rig(Arc::new(NoDetector), &infra.repos, &infra.bus);
+    let mut cfg = testkit::synthetic_camera_config(CameraId::new());
+    cfg.motion_luma_threshold = 40;
+    assert_eq!(rig.analyzer_config(&cfg).regions.luma_threshold, 40);
+    cfg.motion_luma_threshold = 7;
+    assert_eq!(rig.analyzer_config(&cfg).regions.luma_threshold, 7);
+}
+
 /// The analysis queue degrades `cv:persistence` under its own cause, never
 /// the motion-gate pump's, so neither queue's drain recovers the other.
 #[test]

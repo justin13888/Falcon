@@ -878,7 +878,8 @@ pub struct CameraConfig {
     #[validate(range(exclusive_min = 0.0, max = 1.0))]
     pub motion_sensitivity: f32,
     /// Per-pixel absolute luma delta (of 0..255) counted as changed; below
-    /// it is sensor noise ([stream/recording] `LumaDeltaGate`).
+    /// it is sensor noise ([stream/recording] `LumaDeltaGate`, and the
+    /// analysis pipeline's motion regions, adr/0011).
     #[serde(default = "default_motion_luma_threshold")]
     #[validate(range(min = 1, max = 255))]
     pub motion_luma_threshold: u8,

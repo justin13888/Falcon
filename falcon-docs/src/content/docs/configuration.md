@@ -268,7 +268,7 @@ label, the embedded `id` is the UUID used in the database
 | `retention_days` | required | `[0, 3650]` | `0` = keep forever |
 | `motion_gating` | required | — | gate recording on motion; off = always record |
 | `motion_sensitivity` | `0.02` | f32, `(0.0, 1.0]` | fraction of a zone's pixels that must change before the zone fires ([stream/recording](stream/recording.md)) |
-| `motion_luma_threshold` | `12` | u8, `[1, 255]` | per-pixel luma delta (of 0..255) counted as changed; below it is sensor noise |
+| `motion_luma_threshold` | `12` | u8, `[1, 255]` | per-pixel luma delta (of 0..255) counted as changed, by the motion gate and by the analysis motion regions; below it is sensor noise |
 | `motion_cooldown_seconds` | `10.0` | f64, `[0.0, 3600.0]` | how long motion must stay absent before the gate returns to idle |
 | `zones` | `[]` | array of tables | named polygon motion zones; empty = one implicit zone covering the whole frame at `motion_sensitivity` |
 | `zones[].name` | required | String, non-empty, unique within the camera | zone label used in logs and events |
