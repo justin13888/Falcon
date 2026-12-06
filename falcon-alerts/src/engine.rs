@@ -19,7 +19,6 @@ use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
 use crate::rules::{describe, matches};
-use crate::schedule::{effective_mode, in_quiet_hours};
 
 /// Turns review items into notifications, and sends test notifications.
 pub struct AlertEngine {
@@ -117,7 +116,7 @@ impl AlertEngine {
         item: &ReviewItemRow,
     ) -> Result<Vec<AlertNotification>, PortError> {
         let now = self.clock.now();
-        let mode = effective_mode(&self.store.arming().await?, now);
+        let mode = self.store.arming().await?.effective_mode(now);
         let mut audiences: HashMap<UserId, Option<AlertAudience>> = HashMap::new();
         let mut settled: HashSet<UserId> = HashSet::new();
         let mut camera_name = None;
@@ -189,7 +188,7 @@ impl AlertEngine {
             }
         };
         let (title, body) = describe(rule, item, &camera);
-        let quiet = rule.quiet_hours.is_some_and(|q| in_quiet_hours(&q, now));
+        let quiet = rule.quiet_hours.is_some_and(|q| q.contains(now));
         let notification = AlertNotification {
             id: AlertNotificationId::new(),
             user_id: rule.user_id,

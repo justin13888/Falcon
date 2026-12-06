@@ -19,7 +19,6 @@ mod engine;
 mod outbox;
 mod review_sink;
 mod rules;
-mod schedule;
 mod send;
 mod signature;
 #[cfg(test)]
@@ -32,7 +31,6 @@ pub use outbox::{
 };
 pub use review_sink::PublishingReviewSink;
 pub use rules::{MAX_TEXT_CHARS, describe, matches};
-pub use schedule::{effective_mode, in_quiet_hours, latest_transition};
 pub use send::{
     DELIVERY_HEADER, EVENT_HEADER, HttpSender, Outcome, PushPayload, REQUEST_TIMEOUT, Sender,
     WEBHOOK_EVENT, WebhookPayload,

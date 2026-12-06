@@ -5,8 +5,9 @@
 //! offset: no time zone database is compiled in (adr/0023), so a
 //! daylight-saving change is a change to the offset.
 
-use falcon_core::{ArmingMode, ArmingState, QuietHours, Weekday};
 use jiff::Timestamp;
+
+use super::{ArmingMode, ArmingState, ArmingTransition, QuietHours, Weekday};
 
 const SECONDS_PER_DAY: i64 = 86_400;
 
@@ -27,53 +28,54 @@ fn instant(day: i64, minute: u16, utc_offset_minutes: i32) -> Option<Timestamp> 
     Timestamp::from_second(seconds).ok()
 }
 
-/// The latest scheduled transition at or before `now`, and the mode it
-/// switched to. Of two transitions at the same minute, the later in the
-/// schedule wins.
-#[must_use]
-pub fn latest_transition(state: &ArmingState, now: Timestamp) -> Option<(Timestamp, ArmingMode)> {
-    let (today, minute_now) = local(now, state.utc_offset_minutes);
-    // A week back always reaches every weekday a transition names.
-    for back in 0..=7 {
-        let day = today - back;
-        let weekday = Weekday::from_days_since_epoch(day);
-        let latest = state
-            .schedule
-            .iter()
-            .filter(|t| t.days.contains(&weekday) && (back > 0 || t.minute <= minute_now))
-            .fold(
-                None,
-                |best: Option<&falcon_core::ArmingTransition>, t| match best {
+impl ArmingState {
+    /// The latest scheduled transition at or before `now`, and the mode it
+    /// switched to. Of two transitions at the same minute, the later in
+    /// the schedule wins.
+    #[must_use]
+    pub fn latest_transition(&self, now: Timestamp) -> Option<(Timestamp, ArmingMode)> {
+        let (today, minute_now) = local(now, self.utc_offset_minutes);
+        // A week back always reaches every weekday a transition names.
+        for back in 0..=7 {
+            let day = today - back;
+            let weekday = Weekday::from_days_since_epoch(day);
+            let latest = self
+                .schedule
+                .iter()
+                .filter(|t| t.days.contains(&weekday) && (back > 0 || t.minute <= minute_now))
+                .fold(None, |best: Option<&ArmingTransition>, t| match best {
                     Some(b) if b.minute > t.minute => Some(b),
                     _ => Some(t),
-                },
-            );
-        if let Some(t) = latest {
-            return instant(day, t.minute, state.utc_offset_minutes).map(|at| (at, t.mode));
+                });
+            if let Some(t) = latest {
+                return instant(day, t.minute, self.utc_offset_minutes).map(|at| (at, t.mode));
+            }
+        }
+        None
+    }
+
+    /// The mode in force at `now`: the latest scheduled transition when it
+    /// came after the mode was last set by hand, else the mode set by hand.
+    #[must_use]
+    pub fn effective_mode(&self, now: Timestamp) -> ArmingMode {
+        match self.latest_transition(now) {
+            Some((at, mode)) if at > self.set_at => mode,
+            _ => self.mode,
         }
     }
-    None
 }
 
-/// The mode in force at `now`: the latest scheduled transition when it
-/// came after the mode was last set by hand, else the mode set by hand.
-#[must_use]
-pub fn effective_mode(state: &ArmingState, now: Timestamp) -> ArmingMode {
-    match latest_transition(state, now) {
-        Some((at, mode)) if at > state.set_at => mode,
-        _ => state.mode,
-    }
-}
-
-/// Whether `now` falls in `quiet`'s daily window.
-#[must_use]
-pub fn in_quiet_hours(quiet: &QuietHours, now: Timestamp) -> bool {
-    let (_, minute) = local(now, quiet.utc_offset_minutes);
-    let (start, end) = (quiet.start_minute, quiet.end_minute);
-    if start <= end {
-        start <= minute && minute < end
-    } else {
-        minute >= start || minute < end
+impl QuietHours {
+    /// Whether `now` falls in the daily window.
+    #[must_use]
+    pub fn contains(&self, now: Timestamp) -> bool {
+        let (_, minute) = local(now, self.utc_offset_minutes);
+        let (start, end) = (self.start_minute, self.end_minute);
+        if start <= end {
+            start <= minute && minute < end
+        } else {
+            minute >= start || minute < end
+        }
     }
 }
 
@@ -82,11 +84,23 @@ pub fn in_quiet_hours(quiet: &QuietHours, now: Timestamp) -> bool {
 mod tests {
     use std::collections::BTreeSet;
 
-    use falcon_core::{ArmingTransition, MAX_UTC_OFFSET_MINUTES, MINUTES_PER_DAY};
     use jiff::SignedDuration;
     use proptest::prelude::*;
 
     use super::*;
+    use crate::{MAX_UTC_OFFSET_MINUTES, MINUTES_PER_DAY};
+
+    fn effective_mode(s: &ArmingState, now: Timestamp) -> ArmingMode {
+        s.effective_mode(now)
+    }
+
+    fn latest_transition(s: &ArmingState, now: Timestamp) -> Option<(Timestamp, ArmingMode)> {
+        s.latest_transition(now)
+    }
+
+    fn in_quiet_hours(q: &QuietHours, now: Timestamp) -> bool {
+        q.contains(now)
+    }
 
     /// 2026-12-07T00:00:00Z, a Monday.
     fn monday() -> Timestamp {

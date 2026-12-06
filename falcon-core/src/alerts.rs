@@ -9,6 +9,8 @@
 //! after local midnight at a fixed UTC offset: no time zone database is
 //! compiled in (adr/0023).
 
+mod schedule;
+
 use std::collections::BTreeSet;
 
 use async_trait::async_trait;
