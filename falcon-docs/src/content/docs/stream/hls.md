@@ -453,8 +453,8 @@ fit, so the cap is a defense against a pathological duration config, not a
 pagination surface.
 
 **Retention gaps are gaps, not errors.** A range may legitimately span
-periods with no segments: retention deleted them ([retention.md](retention.md)),
-motion gating skipped them ([recording.md](recording.md)), or the camera
+periods with no segments: retention deleted them, including footage its
+recording mode or schedule discards ([retention.md](retention.md)), or the camera
 was offline. These are indistinguishable from the assembler's side and are
 treated identically — the missing time is simply **absent from the
 playlist**, and the surrounding segments are separated by a

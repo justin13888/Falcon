@@ -124,7 +124,7 @@ at boot naming the flag.
 
 - **D1 — Storage-first deletion; the DB row is the retry marker.**
   Deleting bytes before the row means a crash or storage failure leaves
-  an *orphaned row*, which `list_expired_for_camera` returns again next
+  an *orphaned row*, which the tier feeds return again next
   sweep — so
   deletion is retried until it sticks and **the sweeper never orphans
   bytes** (a row deleted first would make its bytes invisible and

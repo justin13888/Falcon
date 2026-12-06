@@ -16,7 +16,7 @@ status: draft
 > on tracked people only; its deferred rows are retried by the
 > `analysis-deferred-writes` task. The `DetectionScheduler` below survives
 > only as the **motion gates' decode pump**: the composition root runs it
-> when some camera has `motion_gating = true`, with an inert detector and
+> when some camera has a `motion` recording mode, with an inert detector and
 > no face stack, so steps 3–9 produce nothing in production. Its
 > `sample_interval` is `1 / detection.analysis_fps`; there is no
 > `detection.interval` key.
@@ -270,7 +270,7 @@ recovers and analysis resumes.
 
 The consequence of an exclusion is precise: the camera still **records and
 streams normally** (both paths are codec-agnostic passthrough), but it
-produces no detections and no face matches. A `motion_gating = true`
+produces no detections and no face matches. A motion-mode
 camera's `LumaDeltaGate` is starved of decoded keyframes — and **recording
 is protected**: the gate fails open rather than holding Idle forever. The
 composition root hands every gate the decoder's codec capability,

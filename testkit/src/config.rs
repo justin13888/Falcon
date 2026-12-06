@@ -153,7 +153,7 @@ impl ConfigBuilder {
 }
 
 /// A single synthetic [`CameraConfig`] (`synthetic://` URL, no credentials,
-/// motion gating off, detection + face on) suitable for wiring tests.
+/// continuous recording, detection + face on) suitable for wiring tests.
 #[must_use]
 pub fn synthetic_camera_config(id: CameraId) -> CameraConfig {
     CameraConfig {

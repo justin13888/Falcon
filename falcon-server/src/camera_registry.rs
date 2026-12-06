@@ -342,9 +342,9 @@ impl CameraRegistry {
         );
 
         // Per-camera keyframe tee ([server/wiring] keyframe-tee row): a
-        // motion-gated camera's keyframes feed the decode pump, since
+        // motion-mode camera's keyframes feed the decode pump, since
         // `LumaDeltaGate` consumes its decoded keyframes ([stream/keyframes]
-        // "Two consumers") and an unfed gate would skip everything forever;
+        // "Two consumers") and an unfed gate would mark no chunk as motion;
         // an analysed camera without a substream is analysed on its
         // main-stream keyframes (adr/0011). Backpressure from a busy pump
         // surfaces as lag on this camera's broadcast ring, degrading

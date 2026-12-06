@@ -323,8 +323,8 @@ impl DetectionScheduler {
             backend,
             "camera excluded from CV analysis: the active decode backend cannot decode this \
              codec. The camera still records and streams (passthrough is codec-agnostic), but \
-             it will produce no detections or face matches; a motion-gated camera's gate, \
-             starved of analysis, fails open and records continuously rather than never \
+             it will produce no detections or face matches; a motion-mode camera's gate, \
+             starved of analysis, fails open and marks every chunk as motion rather than none \
              (stream/recording.md D11 fail-open latch). Remedy: configure the camera's stream \
              as H.264, the only codec analysis decodes (adr/0013)"
         );

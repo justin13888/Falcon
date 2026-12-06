@@ -181,10 +181,14 @@ a chunk — its chunk's `storage_key`, `byte_offset` and stored `size_bytes`
 | Method | Contract |
 |---|---|
 | `open` | Inserts an `open` row before the chunk's spool entry exists, so recovery can attribute every spooled byte. |
-| `seal` | Marks an uploaded chunk `sealed` with its end and size. |
+| `seal` | Marks an uploaded chunk `sealed` with its end, size and motion mark. |
 | `get` | `Option<Chunk>`. |
 | `list_open` | Chunks still `open` — what boot recovery and the runtime chunk sweep reconcile. |
-| `list_expired_for_camera` | One camera's **sealed** chunks that ended before a cutoff, oldest first — the retention sweep's feed ([stream/retention](../stream/retention.md)). |
+| `list_sealed_in_tier` | One camera's **sealed** chunks of one retention tier that ended before a cutoff, oldest first — the retention sweep's feeds ([stream/retention](../stream/retention.md), adr/0043). |
+| `set_tier` | Sets a chunk's retention tier. |
+| `motion_between` | Whether a camera has a sealed chunk with motion overlapping a span — motion mode's pre- and post-roll. |
+| `sealed_bytes` | A camera's sealed bytes, against its quota. |
+| `list_quota_candidates` | A camera's sealed chunks, non-event before event, oldest first — the quota's feed. |
 | `list_oldest_sealed` | Every camera's sealed chunks, oldest end first — the disk-pressure eviction's feed; an open chunk is never evicted. |
 | `delete` | Deletes the chunk and, by cascade, its fragment rows. |
 
