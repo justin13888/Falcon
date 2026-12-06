@@ -17,7 +17,7 @@
 //! | Outcome | What happens |
 //! |---|---|
 //! | file present, hash absent or matching | the real ORT detector loads |
-//! | **file absent** | an inert stub, and a loud startup warning |
+//! | **file absent** | no camera is analysed, and a loud startup warning |
 //! | **hash configured and mismatched** | **startup aborts** |
 //!
 //! The asymmetry is deliberate ([cv/models.md] D2). A missing model is a
@@ -26,10 +26,7 @@
 //! declared, which is a security question -- so it fails closed rather than
 //! degrading quietly.
 
-use std::sync::Arc;
-
-use falcon_vision::{CvError, ModelStore, ObjectDetector, StubObjectDetector};
-use image::DynamicImage;
+use falcon_vision::{CvError, ModelStore};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -40,13 +37,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     match ModelStore::ensure(&missing, None).await {
         Err(CvError::ModelNotFound { path }) => {
             println!("no model at {}", path.display());
-            println!("  -> falls back to an inert detector, with a startup WARN");
-            let detector: Arc<dyn ObjectDetector> = Arc::new(StubObjectDetector::new(vec![]));
-            let found = detector.detect(DynamicImage::new_rgb8(64, 64)).await?.len();
-            println!(
-                "  -> detector `{}` returns {found} detections, always",
-                detector.name()
-            );
+            println!("  -> no detector and no analysis rig: no camera is analysed");
+            println!("  -> recording runs as usual, and startup logs a WARN naming the path");
         }
         Ok(_) => println!("UNEXPECTED: a nonexistent file resolved"),
         Err(e) => println!("UNEXPECTED: {e}"),
