@@ -1,0 +1,47 @@
+amends "Adr.pkl"
+
+id = 33
+title = "REST conventions and an event journal for SSE replay"
+status = "accepted"
+date = "2026-12-06"
+context {
+  "ADR 0001 moves the API to REST, OpenAPI 3.2 and SSE but leaves the resource shapes, errors and replay open."
+  "SSE clients reconnect with `Last-Event-ID`; Kynos leaves replay to the application, and the event bus keeps no history."
+  "HLS, the ops UI, `/health/*` and `/metrics` are axum routes that later issues replace (#39, #45, #50)."
+}
+decision {
+  "Operations live under `/api`, except the unauthenticated `GET /version`. Fields are snake_case; ids are UUIDs; instants are RFC 3339."
+  "Errors are RFC 9457 problems typed `https://falcon.justinchung.net/problems/{kind}`; internal failures are opaque."
+  "Lists take `limit` (default 50, clamped to 500) and `offset`. Writes need the `admin` role; reads need any valid token."
+  "Every bus event is appended to an `event_journal` table, kept 24 hours, and then published; its `seq` is the SSE `id`."
+  "`/api/events/stream` replays the journal after a minted `Last-Event-ID`, then tails live; any other id starts at the tail."
+  "The SSE event name equals the payload's `kind`. The stream ends at shutdown once caught up, and the client resumes."
+  "`info.version` is a hand-bumped contract version, so a release that leaves the API alone leaves `openapi.json` unchanged."
+  "axum stays the listener for now; requests no axum route matches go to the Kynos service, with bodies capped at 1 MiB."
+}
+consequences {
+  "A client that reconnects within 24 hours misses nothing and sees nothing twice."
+  "Every event costs one SQLite insert before it reaches a stream."
+  "The drift test in the suite is the CI check on `openapi.json`; `mise run openapi` regenerates it."
+  "The ops UI still speaks GraphQL and cannot reach the API until #50 rebuilds it on the generated client."
+  "`dev-noauth` still requires a bearer token, of any value, because the security scheme is declared on every operation."
+  "`falcon-api` no longer uses `falcon-live` or `falcon-media`, so the ADR 0029 allowlist loses those two edges."
+}
+alternatives {
+  new {
+    option = "Replay from the per-table rows (detections, audio, ...)"
+    rejectedBecause =
+      "Camera-state and segment events have no table, and merging tables gives no single ordered id."
+  }
+  new {
+    option = "An in-memory ring buffer"
+    rejectedBecause = "A restart loses the history a reconnecting client asks for."
+  }
+  new {
+    option = "Use the event's UUIDv7 as the SSE id"
+    rejectedBecause =
+      "Ids minted on different tasks can reach the bus out of order, so `after this id` is ambiguous."
+  }
+}
+issues { 32 }
+tags { "api"; "events" }
