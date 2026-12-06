@@ -32,7 +32,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{Instrument as _, error, info, warn};
 use url::Url;
 
-use falcon_ingest::build_camera_ingest;
+use falcon_ingest::{build_camera_ingest, build_substream_ingest};
 
 use crate::wiring::{
     MotionGateDirectory, WiringError, build_onvif_motion_source, select_motion_gate,
@@ -120,13 +120,12 @@ pub(crate) struct CameraRegistryDeps {
     pub clock: Arc<dyn Clock>,
     pub ingest: IngestConfig,
     pub shutdown: GracefulShutdown,
-    /// Feed into the CV scheduler's keyframe stream; `None` when neither
-    /// detection nor face recognition is enabled (no scheduler runs).
+    /// Feed into the motion-gate decode pump's keyframe stream; `None`
+    /// when no camera gates recording on motion (no pump runs).
     pub cv_keyframes: Option<mpsc::Sender<SchedulerKeyframe>>,
-    /// Global `detection.enabled` gate for the per-camera tee.
-    pub detection_active: bool,
-    /// Global `face.enabled` gate for the per-camera tee.
-    pub face_active: bool,
+    /// The shared analysis rig (adr/0011); `None` when object detection is
+    /// not running, so no camera is analysed.
+    pub analysis: Option<Arc<crate::wiring::AnalysisRig>>,
     /// Per-camera `LumaDeltaGate` map bridging the CV scheduler's
     /// decoded-keyframe feed to the recorders' gates ([server/wiring]
     /// `MotionGateDirectory`); `start` registers a gate per
@@ -202,6 +201,12 @@ impl CameraRegistry {
         // iff the audio subsystem is (`audio.enabled` ⇒ `audio_frames`
         // exists, [stream/ingest] "Audio demux").
         let ingest = build_camera_ingest(cfg, &self.deps.ingest, self.deps.audio_frames.is_some())?;
+        let analysed = self.deps.analysis.is_some() && cfg.detection_enabled;
+        let substream = if analysed {
+            build_substream_ingest(cfg, &self.deps.ingest)?
+        } else {
+            None
+        };
 
         let mut chains = self.chains.lock().await;
         if chains.contains_key(&cfg.id) {
@@ -323,28 +328,46 @@ impl CameraRegistry {
             self.deps.clock.clone(),
         );
 
-        // Per-camera keyframe-tee gate ([server/wiring] keyframe-tee row):
-        // this camera's own broadcaster + a forwarder task feeding the CV
-        // scheduler's channel, when the global switch and the per-camera
-        // opt-in agree — or when the camera gates recording on motion, since
-        // `LumaDeltaGate` consumes the scheduler's decoded keyframes
-        // ([stream/keyframes] "Two consumers") and an unfed gate would skip
-        // everything forever. Backpressure from a busy scheduler surfaces as
-        // lag on this camera's broadcast ring, degrading `cv:keyframes:{id}`
-        // — the same per-camera loss accounting as before.
-        let tee = (self.deps.detection_active && cfg.detection_enabled)
-            || (self.deps.face_active && cfg.face_enabled)
-            || cfg.motion_gating;
-        let supervisor = match (&self.deps.cv_keyframes, tee) {
-            (Some(cv_tx), true) => {
-                let broadcaster = Arc::new(
-                    KeyframeBroadcaster::for_camera(cfg.id, KEYFRAME_RING_CAPACITY).with_health(
-                        HealthSignal::new(
-                            format!("cv:keyframes:{}", cfg.id),
-                            self.deps.event_bus.clone(),
-                        ),
+        // Per-camera keyframe tee ([server/wiring] keyframe-tee row): a
+        // motion-gated camera's keyframes feed the decode pump, since
+        // `LumaDeltaGate` consumes its decoded keyframes ([stream/keyframes]
+        // "Two consumers") and an unfed gate would skip everything forever;
+        // an analysed camera without a substream is analysed on its
+        // main-stream keyframes (adr/0011). Backpressure from a busy pump
+        // surfaces as lag on this camera's broadcast ring, degrading
+        // `cv:keyframes:{id}`.
+        let pump = self
+            .deps
+            .cv_keyframes
+            .as_ref()
+            .filter(|_| cfg.motion_gating);
+        let keyframe_analysis = analysed && substream.is_none();
+        let broadcaster = (pump.is_some() || keyframe_analysis).then(|| {
+            Arc::new(
+                KeyframeBroadcaster::for_camera(cfg.id, KEYFRAME_RING_CAPACITY).with_health(
+                    HealthSignal::new(
+                        format!("cv:keyframes:{}", cfg.id),
+                        self.deps.event_bus.clone(),
                     ),
-                );
+                ),
+            )
+        });
+        if let Some(rig) = &self.deps.analysis {
+            let keyframes = broadcaster
+                .as_ref()
+                .filter(|_| keyframe_analysis)
+                .map(|b| b.subscribe());
+            for (name, task) in rig.camera_tasks(cfg, substream, keyframes, &token) {
+                tasks.push(spawn_chain_unit(
+                    name,
+                    self.deps.shutdown.clone(),
+                    token.clone(),
+                    task,
+                ));
+            }
+        }
+        if let (Some(cv_tx), Some(broadcaster)) = (pump, &broadcaster) {
+            {
                 let mut sub = broadcaster.subscribe();
                 let tx = cv_tx.clone();
                 let fw_cancel = token.clone();
@@ -390,9 +413,11 @@ impl CameraRegistry {
                         }
                     },
                 ));
-                supervisor.with_keyframe_broadcaster(broadcaster)
             }
-            _ => supervisor,
+        }
+        let supervisor = match broadcaster {
+            Some(broadcaster) => supervisor.with_keyframe_broadcaster(broadcaster),
+            None => supervisor,
         };
 
         // Audio tee ([cv/audio], [stream/recording] "Audio track"): when the
@@ -673,8 +698,7 @@ mod tests {
             ingest: IngestConfig::default(),
             shutdown: shutdown.clone(),
             cv_keyframes: None,
-            detection_active: false,
-            face_active: false,
+            analysis: None,
             motion_gates: Arc::new(MotionGateDirectory::default()),
             // Test chains run synthetic H.264 streams on the CPU backend's
             // capability, so no gate ever fails open for codec reasons.

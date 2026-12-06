@@ -1,0 +1,237 @@
+//! Analysis wiring (adr/0011-cpu-only-analysis.pkl): the one inference
+//! scheduler over the tuned detector, and each camera's analyzer fed by its
+//! substream, or by its main stream's keyframes when it has none.
+
+use std::sync::Arc;
+
+use falcon_core::{
+    CameraConfig, CameraId, Clock, DetectionConfig, EventBus, HealthRegistry, HealthSignal,
+    RecordingCursors,
+};
+use falcon_db::Repositories;
+use falcon_ingest::{
+    CameraIngest, KeyframeNotice, KeyframeStream, SubstreamBackoff, run_substream,
+    with_parameter_sets,
+};
+use falcon_media::{FrameKind, MediaFrame, VideoCodec};
+use falcon_vision::{
+    AnalysisAccessUnit, AnalysisFeed, AnalysisOutputs, BatchDetector, CameraAnalyzer,
+    CameraAnalyzerConfig, CvError, DeferredWriteQueue, FaceStack, InferenceScheduler,
+    InferenceSchedulerConfig, KeyframeCodec, MotionRegionConfig, TrackerConfig,
+};
+use futures::StreamExt as _;
+use futures::future::BoxFuture;
+use tokio_util::sync::CancellationToken;
+
+/// Access units buffered between a camera's stream and its analyzer: a few
+/// seconds of a 15 fps substream. Ingest never waits on it.
+const ANALYSIS_FEED_CAPACITY: usize = 64;
+
+/// Face attempts per tracked person before giving up on it.
+const MAX_FACE_ATTEMPTS: u32 = 5;
+
+/// The process-wide analysis state every camera's analyzer shares.
+pub(crate) struct AnalysisRig {
+    scheduler: Arc<InferenceScheduler>,
+    outputs: AnalysisOutputs,
+    health: Arc<HealthRegistry>,
+    detection: DetectionConfig,
+    faces: Option<FaceStack>,
+}
+
+impl std::fmt::Debug for AnalysisRig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AnalysisRig").finish_non_exhaustive()
+    }
+}
+
+/// What [`AnalysisRig::new`] is built from beyond the detector.
+pub(crate) struct AnalysisRigParts<'a> {
+    pub(crate) detection: &'a DetectionConfig,
+    pub(crate) repos: &'a Repositories,
+    pub(crate) event_bus: &'a Arc<dyn EventBus>,
+    pub(crate) clock: &'a Arc<dyn Clock>,
+    pub(crate) health: &'a Arc<HealthRegistry>,
+    pub(crate) persistence_health: &'a Arc<HealthSignal>,
+    pub(crate) cursors: &'a RecordingCursors,
+    pub(crate) faces: Option<FaceStack>,
+}
+
+/// The tracker's thresholds for a detection configuration: a track is born
+/// and reported at `confidence_threshold`, and kept alive by detections
+/// down to the tracker's low threshold.
+pub(crate) fn tracker_config(detection: &DetectionConfig) -> TrackerConfig {
+    let defaults = TrackerConfig::default();
+    TrackerConfig {
+        high_confidence: detection.confidence_threshold,
+        low_confidence: defaults.low_confidence.min(detection.confidence_threshold),
+        ..defaults
+    }
+}
+
+impl AnalysisRig {
+    /// Start the inference pool over `detector`.
+    ///
+    /// # Errors
+    ///
+    /// [`CvError::Io`] when the pool's thread cannot be spawned.
+    pub(crate) fn new(
+        detector: Arc<dyn BatchDetector>,
+        parts: AnalysisRigParts<'_>,
+    ) -> Result<Self, CvError> {
+        let scheduler = Arc::new(InferenceScheduler::start(
+            detector,
+            InferenceSchedulerConfig {
+                max_batch: parts.detection.max_batch as usize,
+                workers: 1,
+            },
+        )?);
+        let deferred = Arc::new(DeferredWriteQueue::new(
+            parts.detection.write_retry_capacity as usize,
+            parts.detection.write_retry_max_age,
+            parts.clock.clone(),
+            parts.persistence_health.clone(),
+            "detection-writes",
+        ));
+        Ok(Self {
+            scheduler,
+            outputs: AnalysisOutputs {
+                sink: Arc::new(parts.repos.clone()),
+                gallery: Arc::new(parts.repos.clone()),
+                event_bus: parts.event_bus.clone(),
+                clock: parts.clock.clone(),
+                cursors: Some(parts.cursors.clone()),
+                deferred: Some(deferred),
+            },
+            health: parts.health.clone(),
+            detection: parts.detection.clone(),
+            faces: parts.faces,
+        })
+    }
+
+    /// Drop a removed camera's queued inference.
+    pub(crate) fn forget(&self, camera: CameraId) {
+        self.scheduler.forget(camera);
+    }
+
+    /// The analyzer configuration for one camera.
+    pub(crate) fn analyzer_config(&self, cfg: &CameraConfig) -> CameraAnalyzerConfig {
+        CameraAnalyzerConfig {
+            analysis_fps: self.detection.analysis_fps,
+            regions: MotionRegionConfig {
+                max_regions: self.detection.max_regions_per_frame as usize,
+                ..MotionRegionConfig::default()
+            },
+            tracker: tracker_config(&self.detection),
+            event_debounce: self.detection.event_debounce,
+            faces: self.faces.clone().filter(|_| cfg.face_enabled),
+            max_face_attempts: MAX_FACE_ATTEMPTS,
+            decode_failure_threshold: self.detection.decode_failure_threshold,
+        }
+    }
+
+    /// The tasks analysing `cfg`, each named for supervision: the analyzer,
+    /// and the task feeding it, from the substream when the camera has one
+    /// and from the main stream's `keyframes` otherwise. Empty when the
+    /// camera opted out of detection.
+    pub(crate) fn camera_tasks(
+        &self,
+        cfg: &CameraConfig,
+        substream: Option<Arc<dyn CameraIngest>>,
+        keyframes: Option<KeyframeStream>,
+        cancel: &CancellationToken,
+    ) -> Vec<(&'static str, BoxFuture<'static, ()>)> {
+        if !cfg.detection_enabled {
+            return Vec::new();
+        }
+        let (mut feed, rx) = AnalysisFeed::channel(cfg.id, ANALYSIS_FEED_CAPACITY);
+        let analyzer = CameraAnalyzer::new(
+            cfg.id,
+            self.analyzer_config(cfg),
+            self.scheduler.clone(),
+            self.outputs.clone(),
+            &self.health,
+        );
+        let mut tasks: Vec<(&'static str, BoxFuture<'static, ()>)> = vec![(
+            "camera-analyzer",
+            Box::pin(analyzer.run(rx, cancel.clone())),
+        )];
+        match (substream, keyframes) {
+            (Some(ingest), _) => {
+                let cancel = cancel.clone();
+                tasks.push((
+                    "analysis-substream",
+                    Box::pin(run_substream(
+                        ingest,
+                        SubstreamBackoff::default(),
+                        cancel,
+                        move |frame| {
+                            if let Some(unit) = unit_from_frame(frame) {
+                                feed.push(unit);
+                            }
+                        },
+                    )),
+                ));
+            }
+            (None, Some(mut keyframes)) => {
+                let cancel = cancel.clone();
+                tasks.push((
+                    "analysis-keyframes",
+                    Box::pin(async move {
+                        loop {
+                            tokio::select! {
+                                () = cancel.cancelled() => break,
+                                notice = keyframes.next() => match notice {
+                                    Some(n) => {
+                                        feed.push(unit_from_keyframe(&n));
+                                    }
+                                    None => break,
+                                },
+                            }
+                        }
+                    }),
+                ));
+            }
+            (None, None) => {}
+        }
+        tasks
+    }
+}
+
+fn codec(codec: VideoCodec) -> KeyframeCodec {
+    // Exhaustive: a new stream codec fails to compile here rather than
+    // reaching the analyzer mislabelled.
+    match codec {
+        VideoCodec::H264 => KeyframeCodec::H264,
+        VideoCodec::H265 => KeyframeCodec::H265,
+    }
+}
+
+/// A substream video frame as an analysis access unit.
+pub(crate) fn unit_from_frame(frame: MediaFrame) -> Option<AnalysisAccessUnit> {
+    let FrameKind::Video(video) = frame.kind else {
+        return None;
+    };
+    Some(AnalysisAccessUnit {
+        codec: codec(video),
+        payload: frame.payload,
+        pts: frame.pts,
+        keyframe: frame.is_keyframe,
+        received_at: frame.received_at,
+    })
+}
+
+/// A main-stream keyframe as an analysis access unit, its parameter sets
+/// in-band so the analyzer's decoder can start on it.
+pub(crate) fn unit_from_keyframe(notice: &KeyframeNotice) -> AnalysisAccessUnit {
+    AnalysisAccessUnit {
+        codec: codec(notice.codec),
+        payload: with_parameter_sets(&notice.params, &notice.payload),
+        pts: notice.pts,
+        keyframe: true,
+        received_at: notice.received_at,
+    }
+}
+
+#[cfg(test)]
+mod tests;

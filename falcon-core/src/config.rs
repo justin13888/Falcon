@@ -636,7 +636,7 @@ impl DetectionConfig {
 }
 
 fn validate_input_size(size: u32) -> Result<(), ValidationError> {
-    if size % 32 == 0 {
+    if size.is_multiple_of(32) {
         Ok(())
     } else {
         Err(ValidationError::new("detection_input_size")
