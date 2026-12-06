@@ -22,7 +22,7 @@ use super::wire_motion::{CameraCleanupHooks, MotionGateDirectory};
 
 /// Interval between periodic face-matcher index refreshes — the safety net for
 /// out-of-band enrollment DB edits (direct SQL, backup restores) that bypass
-/// the GraphQL mutations (cv/face.md Design, [server/wiring] matrix). The
+/// the API's face writes (cv/face.md Design, [server/wiring] matrix). The
 /// mutation-triggered refresh keeps the common enroll/delete path fresh within
 /// milliseconds; this bound caps staleness for everything else.
 const FACE_MATCHER_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);

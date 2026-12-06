@@ -10,10 +10,11 @@ mod types;
 pub use error::DbError;
 pub use pool::Pool;
 pub use repositories::{
-    AudioFilter, AudioRepo, AuditRepo, CameraRepo, DetectionFilter, DetectionRepo, FaceRepo,
-    RecordingRepo, Repositories, SegmentRepo, SegmentWindow, SqlxAudioRepo, SqlxAuditRepo,
-    SqlxCameraRepo, SqlxDetectionRepo, SqlxFaceRepo, SqlxRecordingRepo, SqlxSegmentRepo,
-    SqlxSystemEventRepo, SystemEventRepo,
+    AudioFilter, AudioRepo, AuditRepo, CameraRepo, DetectionFilter, DetectionRepo,
+    EventJournalRepo, FaceRepo, JournalEntry, JournalPage, RecordingRepo, Repositories,
+    SegmentRepo, SegmentWindow, SqlxAudioRepo, SqlxAuditRepo, SqlxCameraRepo, SqlxDetectionRepo,
+    SqlxEventJournalRepo, SqlxFaceRepo, SqlxRecordingRepo, SqlxSegmentRepo, SqlxSystemEventRepo,
+    SystemEventRepo,
 };
 pub use types::{
     AudioEventRow, AuditLogEntry, Camera, DetectionEventRow, FaceEnrollment, FaceIdentity,
@@ -24,6 +25,6 @@ pub use types::{
 
 #[cfg(any(test, feature = "mocks"))]
 pub use repositories::{
-    MockAudioRepo, MockAuditRepo, MockCameraRepo, MockDetectionRepo, MockFaceRepo,
-    MockRecordingRepo, MockSegmentRepo, MockSystemEventRepo,
+    MockAudioRepo, MockAuditRepo, MockCameraRepo, MockDetectionRepo, MockEventJournalRepo,
+    MockFaceRepo, MockRecordingRepo, MockSegmentRepo, MockSystemEventRepo,
 };

@@ -137,6 +137,7 @@ implementation names, `label` is a COCO class, `result` is the enum below.
 | `falcon_onvif_subscription_up` | gauge | `camera` | `falcon-stream/src/motion/onvif.rs` (`OnvifMotionSource::session` — 1 while a pull-point subscription is live, 0 otherwise) |
 | `falcon_db_wal_checkpoint_total` | counter | `mode` ∈ {`truncate`}, `result` ∈ {`ok`, `busy`, `err`} | `falcon-db/src/pool.rs` (`checkpoint_truncate`, shutdown only — [db/repositories](../db/repositories.md) D9) |
 | `falcon_db_wal_checkpoint_seconds` | histogram | `mode` ∈ {`truncate`} | `falcon-db/src/pool.rs` (`checkpoint_truncate`) |
+| `falcon_db_journal_undecodable_total` | counter | — | `falcon-db/src/repositories/journal.rs` (`list_after` — a journaled event this release cannot decode, skipped from the replay) |
 
 Notes on `result` semantics for `falcon_storage_put_total`: `err` is used
 for both a failed primary attempt and a failed synchronous fallback attempt

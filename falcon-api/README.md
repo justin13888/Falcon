@@ -1,13 +1,17 @@
 # falcon-api
 
-GraphQL / HTTP surface for [Falcon](../README.md): the async-graphql schema,
-OIDC token verification, and the axum router (GraphQL over HTTP + WebSocket
-subscriptions, health probes, and `/metrics`).
+The HTTP surface of [Falcon](../README.md): REST operations on
+[Kynos](https://crates.io/crates/kynos), their OpenAPI 3.2 description
+(`openapi.json`), the Server-Sent Events stream with its replay journal,
+OIDC token verification, and the axum host (health probes, `/metrics`,
+client-IP resolution, CORS).
 
 Published as a library; the binary lives in `falcon-server`.
 
-Design is owned by the docs — do not duplicate it here:
+`openapi.json` is generated: run `mise run openapi` after changing an
+operation, and commit the result. `mise run openapi:check` and the
+`openapi` test fail on drift.
 
-- Schema, types, and scalars: [`docs/api/graphql.md`](../docs/api/graphql.md)
-- Authentication and WS auth: [`docs/api/auth.md`](../docs/api/auth.md)
-- Routes and HTTP error mapping: [`docs/api/http.md`](../docs/api/http.md)
+Decisions: [ADR 0001](../adr/0001-api-style.pkl) (the API style) and
+[ADR 0033](../adr/0033-rest-conventions-and-an-event-journal-for-sse.pkl) (REST
+conventions and the event journal).

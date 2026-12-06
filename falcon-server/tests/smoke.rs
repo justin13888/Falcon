@@ -100,45 +100,42 @@ async fn server_boots_serves_health_live_and_shuts_down() {
     // reconciliation fix every config-declared camera retry-looped on
     // FOREIGN KEY failures without ever recording.
     let token = testkit::signed_token(&issuer.issuer_url(), "falcon", "smoke", &["admin"]);
-    let gql = |query: String| {
+    // One REST call with the admin token; a body only for a JSON answer.
+    let api = |method: reqwest::Method, path: String, body: Option<serde_json::Value>| {
         let client = client.clone();
         let bind = bind.clone();
         let token = token.clone();
         async move {
-            let resp: serde_json::Value = client
-                .post(format!("http://{bind}/graphql"))
-                .bearer_auth(&token)
-                .json(&serde_json::json!({ "query": query }))
-                .send()
-                .await
-                .expect("graphql request")
-                .json()
-                .await
-                .expect("graphql body");
-            assert!(resp["errors"].is_null(), "graphql errors: {resp}");
-            resp
+            let mut req = client
+                .request(method, format!("http://{bind}/api{path}"))
+                .bearer_auth(&token);
+            if let Some(body) = body {
+                req = req.json(&body);
+            }
+            let resp = req.send().await.expect("api request");
+            let status = resp.status();
+            assert!(status.is_success(), "{path}: {status}");
+            if status == reqwest::StatusCode::NO_CONTENT {
+                return serde_json::Value::Null;
+            }
+            resp.json::<serde_json::Value>().await.expect("api body")
         }
     };
+    let get = |path: String| api(reqwest::Method::GET, path, None);
 
-    let cameras = gql("{ cameras { id state } }".to_string()).await;
-    let camera_id = cameras["data"]["cameras"][0]["id"]
+    let cameras = get("/cameras".to_string()).await;
+    let camera_id = cameras[0]["id"]
         .as_str()
         .unwrap_or_else(|| panic!("configured camera missing from DB: {cameras}"))
         .to_string();
 
-    let gql_deadline = Instant::now() + Duration::from_secs(15);
+    let api_deadline = Instant::now() + Duration::from_secs(15);
     loop {
-        let resp = gql(format!(
-            "{{ recordings(cameraId: \"{camera_id}\", limit: 1) {{ id status }} }}"
-        ))
-        .await;
-        if resp["data"]["recordings"]
-            .as_array()
-            .is_some_and(|r| !r.is_empty())
-        {
+        let resp = get(format!("/cameras/{camera_id}/recordings?limit=1")).await;
+        if resp.as_array().is_some_and(|r| !r.is_empty()) {
             break; // the synthetic camera is genuinely recording
         }
-        if Instant::now() >= gql_deadline {
+        if Instant::now() >= api_deadline {
             let _ = child.kill();
             let _ = child.wait();
             panic!("no recording started for the configured camera: {resp}");
@@ -147,30 +144,25 @@ async fn server_boots_serves_health_live_and_shuts_down() {
     }
 
     // S70 ([server/wiring] runtime camera lifecycle): a camera added through
-    // GraphQL begins recording in the running process — no restart. The
-    // mutation writes the row, then the runtime registry starts its chain.
-    let add = gql(r#"mutation {
-            addCamera(input: {
-                name: "Runtime cam",
-                url: "synthetic://runtime/stream?fps=30&keyframe_every=5"
-            }) { id name }
-        }"#
-    .to_string())
+    // the API begins recording in the running process — no restart. The
+    // write commits the row, then the runtime registry starts its chain.
+    let add = api(
+        reqwest::Method::POST,
+        "/cameras".to_string(),
+        Some(serde_json::json!({
+            "name": "Runtime cam",
+            "url": "synthetic://runtime/stream?fps=30&keyframe_every=5"
+        })),
+    )
     .await;
-    let runtime_id = add["data"]["addCamera"]["id"]
+    let runtime_id = add["id"]
         .as_str()
-        .unwrap_or_else(|| panic!("addCamera returned no id: {add}"))
+        .unwrap_or_else(|| panic!("camera create returned no id: {add}"))
         .to_string();
     let runtime_deadline = Instant::now() + Duration::from_secs(15);
     loop {
-        let resp = gql(format!(
-            "{{ recordings(cameraId: \"{runtime_id}\", limit: 1) {{ id }} }}"
-        ))
-        .await;
-        if resp["data"]["recordings"]
-            .as_array()
-            .is_some_and(|r| !r.is_empty())
-        {
+        let resp = get(format!("/cameras/{runtime_id}/recordings?limit=1")).await;
+        if resp.as_array().is_some_and(|r| !r.is_empty()) {
             break; // the runtime-added camera is genuinely recording
         }
         if Instant::now() >= runtime_deadline {
@@ -184,13 +176,14 @@ async fn server_boots_serves_health_live_and_shuts_down() {
     // …and a removed camera stops cleanly: its row is gone and the process
     // keeps serving (the config camera below still works, and shutdown at the
     // end of this test is still graceful).
-    let removed = gql(format!(
-        r#"mutation {{ removeCamera(id: "{runtime_id}") }}"#
-    ))
+    api(
+        reqwest::Method::DELETE,
+        format!("/cameras/{runtime_id}"),
+        None,
+    )
     .await;
-    assert_eq!(removed["data"]["removeCamera"], serde_json::json!(true));
-    let cameras_after = gql("{ cameras { id } }".to_string()).await;
-    let still_listed = cameras_after["data"]["cameras"]
+    let cameras_after = get("/cameras".to_string()).await;
+    let still_listed = cameras_after
         .as_array()
         .unwrap()
         .iter()

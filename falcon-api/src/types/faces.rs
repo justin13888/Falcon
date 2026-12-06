@@ -1,0 +1,104 @@
+//! Enrolled faces and the matches against them.
+
+use falcon_core::{EventId, FaceMatchEvent};
+use jiff::Timestamp;
+use kynos::prelude::*;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+/// A person faces are matched against.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
+pub struct FaceIdentity {
+    pub id: Uuid,
+    pub name: String,
+    pub description: Option<String>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+impl From<falcon_db::FaceIdentity> for FaceIdentity {
+    fn from(f: falcon_db::FaceIdentity) -> Self {
+        Self {
+            id: f.id.as_uuid(),
+            name: f.name,
+            description: f.description,
+            created_at: f.created_at,
+            updated_at: f.updated_at,
+        }
+    }
+}
+
+/// A face seen on a camera that matched an enrolled identity.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
+pub struct FaceMatch {
+    pub id: Uuid,
+    pub camera_id: Uuid,
+    /// The footage it came from: a hint to resolve, never a guarantee the
+    /// segment still exists, since retention may have deleted it.
+    pub recording_id: Option<Uuid>,
+    pub segment_id: Option<Uuid>,
+    pub identity_id: Uuid,
+    /// The enrollment that matched. It may since have been deleted; the
+    /// match is kept as history.
+    pub enrollment_id: Uuid,
+    pub identity_name: String,
+    pub similarity: f32,
+    pub occurred_at: Timestamp,
+    /// `[x_min, y_min, x_max, y_max]` in source-frame pixels.
+    pub bbox: [f32; 4],
+}
+
+impl From<falcon_db::FaceMatchWithIdentity> for FaceMatch {
+    fn from(m: falcon_db::FaceMatchWithIdentity) -> Self {
+        let r = m.r#match;
+        Self {
+            id: r.id.as_uuid(),
+            camera_id: r.camera_id.as_uuid(),
+            recording_id: r.recording_id.map(|id| id.as_uuid()),
+            segment_id: r.segment_id.map(|id| id.as_uuid()),
+            identity_id: r.identity_id.as_uuid(),
+            enrollment_id: r.enrollment_id.as_uuid(),
+            identity_name: m.identity_name,
+            similarity: r.similarity,
+            occurred_at: r.occurred_at,
+            bbox: r.bbox,
+        }
+    }
+}
+
+impl FaceMatch {
+    /// Present a bus event; its envelope carries the persisted row's id.
+    #[must_use]
+    pub fn from_event(id: EventId, occurred_at: Timestamp, m: FaceMatchEvent) -> Self {
+        Self {
+            id: id.as_uuid(),
+            camera_id: m.camera_id.as_uuid(),
+            recording_id: m.recording_id.map(|r| r.as_uuid()),
+            segment_id: m.segment_id.map(|s| s.as_uuid()),
+            identity_id: m.identity_id.as_uuid(),
+            enrollment_id: m.enrollment_id.as_uuid(),
+            identity_name: m.identity_name,
+            similarity: m.similarity,
+            occurred_at,
+            bbox: m.bbox,
+        }
+    }
+}
+
+/// An embedding to enroll, for an existing identity or a new one.
+#[derive(Debug, Clone, Serialize, Deserialize, Schema)]
+pub struct EnrollFace {
+    /// The identity to add the embedding to. Absent creates a new identity
+    /// named `name`.
+    pub identity_id: Option<Uuid>,
+    pub name: String,
+    pub embedding: Vec<f32>,
+}
+
+/// A face identity's new name, and its description in full: absent clears
+/// it.
+#[derive(Debug, Clone, Serialize, Deserialize, Schema)]
+pub struct RenameFaceIdentity {
+    pub name: String,
+    pub description: Option<String>,
+}

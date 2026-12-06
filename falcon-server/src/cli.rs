@@ -28,7 +28,7 @@ pub(crate) struct Cli {
 // variant fights clap's derive for no runtime benefit.
 #[allow(clippy::large_enum_variant)]
 pub(crate) enum Command {
-    /// Start the HTTP / GraphQL / HLS server.
+    /// Start the HTTP API and HLS server.
     Serve,
     /// Apply any pending database migrations and exit.
     Migrate,

@@ -4,9 +4,9 @@
 //! HLS assembler registration, keyframe broadcaster + CV feed when teed).
 //!
 //! Boot populates it — once per configured camera, then once per DB-only
-//! camera row created through GraphQL in an earlier run — and afterwards it
-//! is the **single mutation point**: the GraphQL camera mutations reach it
-//! through the [`falcon_api::CameraLifecycle`] handle in `GraphQLContext`
+//! camera row created through the API in an earlier run — and afterwards it
+//! is the **single mutation point**: the API's camera writes reach it
+//! through the [`falcon_api::CameraLifecycle`] handle in `ApiContext`
 //! and start, rebuild, or tear down chains while the process keeps running.
 
 use std::collections::HashMap;
@@ -589,7 +589,7 @@ where
     })
 }
 
-/// The [`CameraLifecycle`] implementation handed to the GraphQL layer: maps
+/// The [`CameraLifecycle`] implementation handed to the API: maps
 /// the committed DB row onto a [`CameraConfig`] (config-declared fields for
 /// runtime cameras come from the pinned defaults) and drives the registry.
 pub(crate) struct RegistryCameraLifecycle {

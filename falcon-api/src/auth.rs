@@ -26,8 +26,6 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use tracing::{debug, instrument, warn};
 
-use crate::error::ApiError;
-
 /// Authenticated principal.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct User {
@@ -103,11 +101,12 @@ impl AuthFailureReason {
 }
 
 /// Transport a rejected credential arrived over — the pinned `transport`
-/// label of `falcon_auth_failures_total`.
+/// label of `falcon_auth_failures_total`. Every credential now arrives on a
+/// plain HTTP request, the event stream included; the label stays so the
+/// metric keeps its shape when another transport is added.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuthTransport {
     Http,
-    Websocket,
 }
 
 impl AuthTransport {
@@ -115,7 +114,6 @@ impl AuthTransport {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Http => "http",
-            Self::Websocket => "websocket",
         }
     }
 }
@@ -154,16 +152,6 @@ impl AuthRejection {
     }
 }
 
-/// The client-facing conversion is opaque by design: every rejection becomes
-/// the same `Unauthorized`, because telling an attacker *which* check failed
-/// is free reconnaissance (api/auth.md D7). The classification lives in the
-/// WARN log and the counter, never in the response.
-impl From<AuthRejection> for ApiError {
-    fn from(_: AuthRejection) -> Self {
-        ApiError::Unauthorized("invalid bearer token".into())
-    }
-}
-
 /// Emit the telemetry for one rejected token (docs/api/auth.md): exactly one
 /// structured WARN — `client_ip`, `reason`, `kid`, `transport`, `route`, and
 /// no token material — and one increment of
@@ -193,24 +181,25 @@ pub fn record_auth_failure(
     .increment(1);
 }
 
+/// Verifies a bearer token. Whatever the reason, a client sees the same
+/// opaque 401, because telling an attacker *which* check failed is free
+/// reconnaissance (api/auth.md D7): the [`AuthRejection`] reason feeds
+/// [`record_auth_failure`] and never the response.
 #[async_trait]
 pub trait TokenVerifier: Send + Sync + 'static {
-    /// Validate a bearer token and return the authenticated user.
-    async fn verify(&self, token: &str) -> Result<User, ApiError>;
-
-    /// Like [`verify`](Self::verify), but a rejection carries the pinned
-    /// [`AuthFailureReason`] so callers can feed [`record_auth_failure`].
-    /// The default delegates to `verify` and classifies any rejection as
-    /// `bad_signature` (the taxonomy's unmapped fallback); [`OidcVerifier`]
-    /// overrides it with the real per-check classification.
-    async fn verify_classified(&self, token: &str) -> Result<User, AuthRejection> {
-        self.verify(token)
-            .await
-            .map_err(|_| AuthRejection::new(AuthFailureReason::BadSignature, None))
-    }
+    /// Validate a bearer token and return the authenticated user, or the
+    /// classified reason it was rejected.
+    async fn verify(&self, token: &str) -> Result<User, AuthRejection>;
 
     fn name(&self) -> &'static str;
 }
+
+/// Why an [`OidcVerifier`] could not be built: the configuration lacks a
+/// field it needs, or the issuer's discovery document was unreachable or
+/// unusable.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct OidcInitError(String);
 
 /// Skip verification; useful for unit tests and the `dev-noauth` feature.
 #[derive(Debug, Clone)]
@@ -218,7 +207,7 @@ pub struct NoAuthVerifier;
 
 #[async_trait]
 impl TokenVerifier for NoAuthVerifier {
-    async fn verify(&self, _token: &str) -> Result<User, ApiError> {
+    async fn verify(&self, _token: &str) -> Result<User, AuthRejection> {
         Ok(User::dev_admin())
     }
     fn name(&self) -> &'static str {
@@ -278,20 +267,22 @@ struct OidcDiscovery {
 }
 
 impl OidcVerifier {
-    pub async fn from_config(cfg: &AuthConfig) -> Result<Self, ApiError> {
+    pub async fn from_config(cfg: &AuthConfig) -> Result<Self, OidcInitError> {
         let issuer = cfg
             .issuer
             .as_ref()
-            .ok_or_else(|| ApiError::Internal("auth.issuer not configured".into()))?
+            .ok_or_else(|| OidcInitError("auth.issuer not configured".into()))?
             .as_str()
             .trim_end_matches('/')
             .to_string();
         let audience = cfg
             .audience
             .clone()
-            .ok_or_else(|| ApiError::Internal("auth.audience not configured".into()))?;
+            .ok_or_else(|| OidcInitError("auth.audience not configured".into()))?;
         let discovery_url = format!("{issuer}/.well-known/openid-configuration");
-        let discovery: OidcDiscovery = reqwest_get_json(&discovery_url).await?;
+        let discovery: OidcDiscovery = reqwest_get_json(&discovery_url)
+            .await
+            .map_err(OidcInitError)?;
         Ok(Self {
             issuer,
             audience,
@@ -306,7 +297,7 @@ impl OidcVerifier {
         })
     }
 
-    async fn ensure_jwks(&self) -> Result<Vec<JwkKey>, ApiError> {
+    async fn ensure_jwks(&self) -> Result<Vec<JwkKey>, String> {
         let current = self.inner.load();
         if current.fetched_at.elapsed() < self.cache_ttl && !current.keys.is_empty() {
             return Ok(current.keys.clone());
@@ -334,11 +325,7 @@ impl OidcVerifier {
 #[async_trait]
 impl TokenVerifier for OidcVerifier {
     #[instrument(skip(self, token))]
-    async fn verify(&self, token: &str) -> Result<User, ApiError> {
-        self.verify_classified(token).await.map_err(ApiError::from)
-    }
-
-    async fn verify_classified(&self, token: &str) -> Result<User, AuthRejection> {
+    async fn verify(&self, token: &str) -> Result<User, AuthRejection> {
         use AuthFailureReason as Reason;
         let header =
             decode_header(token).map_err(|_| AuthRejection::new(Reason::Malformed, None))?;
@@ -413,23 +400,21 @@ fn jwk_to_decoding_key(key: &JwkKey) -> Result<DecodingKey, jsonwebtoken::errors
     }
 }
 
-async fn reqwest_get_json<T: serde::de::DeserializeOwned>(url: &str) -> Result<T, ApiError> {
+async fn reqwest_get_json<T: serde::de::DeserializeOwned>(url: &str) -> Result<T, String> {
     let resp = reqwest::Client::builder()
         .timeout(Duration::from_secs(5))
         .build()
-        .map_err(|e| ApiError::Internal(format!("build reqwest client: {e}").into()))?
+        .map_err(|e| format!("build reqwest client: {e}"))?
         .get(url)
         .send()
         .await
-        .map_err(|e| ApiError::Internal(format!("GET {url}: {e}").into()))?;
+        .map_err(|e| format!("GET {url}: {e}"))?;
     if !resp.status().is_success() {
-        return Err(ApiError::Internal(
-            format!("GET {url} status {}", resp.status()).into(),
-        ));
+        return Err(format!("GET {url} status {}", resp.status()));
     }
     resp.json::<T>()
         .await
-        .map_err(|e| ApiError::Internal(format!("decode {url}: {e}").into()))
+        .map_err(|e| format!("decode {url}: {e}"))
 }
 
 /// Helper used by tests: build a [`User`] without going through OIDC.
@@ -476,17 +461,5 @@ mod tests {
             assert_eq!(reason.as_str(), label);
         }
         assert_eq!(AuthTransport::Http.as_str(), "http");
-        assert_eq!(AuthTransport::Websocket.as_str(), "websocket");
-    }
-
-    #[test]
-    fn client_facing_error_is_opaque_regardless_of_reason() {
-        // The classification is internal telemetry; every rejection converts
-        // to the same Unauthorized so the 401 is not a probing oracle (D7).
-        let a: ApiError =
-            AuthRejection::new(AuthFailureReason::Expired, Some("kid-1".into())).into();
-        let b: ApiError = AuthRejection::new(AuthFailureReason::UnknownKid, None).into();
-        assert_eq!(a.to_string(), b.to_string());
-        assert!(!a.to_string().contains("kid-1"), "no kid in client errors");
     }
 }

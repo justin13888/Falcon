@@ -25,7 +25,7 @@ use super::wire_motion::{
 };
 
 /// S43: a `SystemHealth` bus event lands as a `system_events` row with
-/// the pinned severity mapping, making the GraphQL `systemHealth` query
+/// the pinned severity mapping, making `GET /api/system/health-events`
 /// observe live degradations ([core/event-bus] convention).
 #[tokio::test]
 async fn health_recorder_persists_system_health_events() {

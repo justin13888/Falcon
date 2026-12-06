@@ -54,9 +54,9 @@ pub(super) fn spawn_health_recorder(
     shutdown: &GracefulShutdown,
 ) -> JoinHandle<()> {
     // Health recorder: persists every `SystemHealth` bus event into
-    // `system_events`, which is what the GraphQL `systemHealth` query reads —
+    // `system_events`, which is what `GET /api/system/health-events` reads —
     // without this task the query would only ever see rows written by hand
-    // ([core/event-bus] degradation-signaling convention, [api/graphql]).
+    // ([core/event-bus] degradation-signaling convention).
     let health_sub = event_bus.subscribe();
     let health_repo = repos.system_events.clone();
     let health_cancel = shutdown.child_token();

@@ -12,6 +12,7 @@ mod audit;
 mod camera;
 mod detection;
 mod face;
+mod journal;
 mod recording;
 mod segment;
 mod system_event;
@@ -24,6 +25,7 @@ pub use audit::{AuditRepo, SqlxAuditRepo};
 pub use camera::{CameraRepo, SqlxCameraRepo};
 pub use detection::{DetectionFilter, DetectionRepo, SqlxDetectionRepo};
 pub use face::{FaceRepo, SqlxFaceRepo};
+pub use journal::{EventJournalRepo, JournalEntry, JournalPage, SqlxEventJournalRepo};
 pub use recording::{RecordingRepo, SqlxRecordingRepo};
 pub use segment::{SegmentRepo, SegmentWindow, SqlxSegmentRepo};
 pub use system_event::{SqlxSystemEventRepo, SystemEventRepo};
@@ -38,6 +40,8 @@ pub use camera::MockCameraRepo;
 pub use detection::MockDetectionRepo;
 #[cfg(any(test, feature = "mocks"))]
 pub use face::MockFaceRepo;
+#[cfg(any(test, feature = "mocks"))]
+pub use journal::MockEventJournalRepo;
 #[cfg(any(test, feature = "mocks"))]
 pub use recording::MockRecordingRepo;
 #[cfg(any(test, feature = "mocks"))]
@@ -57,6 +61,7 @@ pub struct Repositories {
     pub faces: Arc<dyn FaceRepo>,
     pub system_events: Arc<dyn SystemEventRepo>,
     pub audit: Arc<dyn AuditRepo>,
+    pub journal: Arc<dyn EventJournalRepo>,
 }
 
 impl Repositories {
@@ -71,7 +76,8 @@ impl Repositories {
             audio: Arc::new(SqlxAudioRepo::new(pool.clone())),
             faces: Arc::new(SqlxFaceRepo::new(pool.clone())),
             system_events: Arc::new(SqlxSystemEventRepo::new(pool.clone())),
-            audit: Arc::new(SqlxAuditRepo::new(pool)),
+            audit: Arc::new(SqlxAuditRepo::new(pool.clone())),
+            journal: Arc::new(SqlxEventJournalRepo::new(pool)),
         }
     }
 }

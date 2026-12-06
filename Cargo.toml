@@ -65,14 +65,20 @@ metrics-exporter-prometheus = { version = "0.18", default-features = false }
 # unit tests (core/observability.md catalog rows are contract).
 metrics-util = "0.20"
 
-# HTTP / GraphQL / Auth
-axum = { version = "0.8", features = ["tracing", "http2", "macros", "ws"] }
+# HTTP / REST / Auth
+# The REST API (adr/0001): typed routes, the OpenAPI 3.2 document, SSE and
+# RFC 9457 problems. No `server` feature: axum still hosts the listener and
+# hands unmatched requests to the Kynos service (adr/0033).
+kynos = { version = "0.6.2", default-features = false, features = [
+    "openapi32",
+    "macros",
+    "json",
+    "time-jiff1",
+    "uuid1",
+] }
+axum = { version = "0.8", features = ["tracing", "http2", "macros"] }
 tower = "0.5"
 tower-http = { version = "0.7", features = ["cors", "timeout", "trace", "compression-gzip", "fs"] }
-# Default features off: they carry the Playground and GraphiQL IDEs, which
-# Falcon does not serve.
-async-graphql = { version = "7", default-features = false, features = ["uuid", "dataloader"] }
-async-graphql-axum = "7"
 jsonwebtoken = { version = "12", features = ["aws_lc_rs"] }
 http = "1"
 # Compile-time embedding of the built web frontend (`falcon-server/ui/dist`,
