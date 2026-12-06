@@ -23,6 +23,7 @@ decision {
   "A webhook is a JSON POST signed `X-Falcon-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 over \"<t>.<body>\">` with a 32-byte secret the server generates and shows once; a receiver should refuse a stale `t`."
   "A UnifiedPush message is compact plain JSON (title, body, ids) POSTed to the user's endpoint on a self-hosted distributor, with `Urgency` high, or low when quiet. It is not RFC 8291 encrypted."
   "The outbox claims a due delivery with a 60 s lease. A 2xx delivers. 408, 425, 429, 5xx and network failures retry after 10 s, doubling to at most 1 h, for 10 attempts. Any other answer fails at once."
+  "A test notification's delivery gets one attempt and is never retried, and the outbox reads rules' deliveries before test ones, so test notifications, which any viewer may send, never wait ahead of a real alert."
   "Redirects are not followed. Notifications and their deliveries are kept 30 days."
   "Any account manages its own rules, UnifiedPush channels and test notification with `view`. A webhook channel needs `admin`. Setting arming needs `operate`."
   "falcon-alerts depends on falcon-core alone; falcon-server wires it and hands its engine to the API for test notifications."

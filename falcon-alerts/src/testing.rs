@@ -170,9 +170,14 @@ impl AlertOutbox for FakeStore {
             .into_iter()
             .filter(|d| d.state == DeliveryState::Pending && d.next_attempt_at <= now)
             .collect();
-        due.sort_by_key(|d| (d.next_attempt_at, d.id));
-        let channels = self.channels.lock().unwrap().clone();
         let notifications = self.notifications();
+        let test = |d: &AlertDelivery| {
+            notifications
+                .iter()
+                .any(|n| n.id == d.notification_id && n.test)
+        };
+        due.sort_by_key(|d| (test(d), d.next_attempt_at, d.id));
+        let channels = self.channels.lock().unwrap().clone();
         Ok(due
             .into_iter()
             .take(limit as usize)

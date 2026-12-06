@@ -17,7 +17,8 @@ use crate::time::SqlTimestamp;
 #[async_trait]
 pub trait AlertOutboxRepo: Send + Sync + 'static {
     /// Up to `limit` pending deliveries whose next attempt is at or before
-    /// `now`, earliest first, each with its channel and notification.
+    /// `now`, each with its channel and notification: rules' notifications
+    /// before test ones, then earliest first.
     async fn due(&self, now: Timestamp, limit: u32) -> Result<Vec<DueDelivery>, DbError>;
     /// Move `id`'s next attempt to `lease_until` if it is pending and its
     /// next attempt is still `seen`. Returns whether it moved.
@@ -71,7 +72,10 @@ impl AlertOutboxRepo for SqlxAlertOutboxRepo {
             "SELECT ",
             delivery_columns!(),
             " FROM alert_deliveries WHERE state = 'pending' AND next_attempt_at <= $1
-              ORDER BY next_attempt_at, id LIMIT $2"
+              ORDER BY (SELECT n.test FROM alert_notifications n
+                        WHERE n.id = alert_deliveries.notification_id),
+                       next_attempt_at, id
+              LIMIT $2"
         ))
         .bind(SqlTimestamp(now))
         .bind(i64::from(limit))

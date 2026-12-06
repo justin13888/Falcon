@@ -1,6 +1,8 @@
 //! The delivery outbox worker (adr/0043): sends each pending delivery,
 //! retrying failures with exponential backoff until one succeeds, the
-//! receiver refuses it for good, or the attempts run out.
+//! receiver refuses it for good, or the attempts run out. A test
+//! notification's delivery gets one attempt, and is sent only once no
+//! rule's delivery is waiting.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -120,7 +122,13 @@ impl OutboxWorker {
                 "delivered"
             }
             Outcome::Retry(error) => {
-                let retry_at = retry_delay(attempts).and_then(|delay| done.checked_add(delay).ok());
+                // A test checks reachability now; retrying one only
+                // occupies the outbox.
+                let retry_at = if d.notification.test {
+                    None
+                } else {
+                    retry_delay(attempts).and_then(|delay| done.checked_add(delay).ok())
+                };
                 self.outbox
                     .failed(d.delivery.id, attempts, retry_at, error)
                     .await?;

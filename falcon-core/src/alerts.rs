@@ -348,7 +348,9 @@ pub trait AlertStore: Send + Sync + 'static {
 /// The delivery outbox the sender drains.
 #[async_trait]
 pub trait AlertOutbox: Send + Sync + 'static {
-    /// Up to `limit` pending deliveries due at `now`, earliest first.
+    /// Up to `limit` pending deliveries due at `now`: rules' notifications
+    /// before test ones, so tests never hold the outbox ahead of a real
+    /// alert, then earliest first.
     async fn due(&self, now: Timestamp, limit: u32) -> Result<Vec<DueDelivery>, PortError>;
     /// Take `id` for an attempt by moving its next attempt to
     /// `lease_until`, if it is still pending at `seen`. Returns whether this

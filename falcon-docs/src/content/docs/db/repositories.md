@@ -241,7 +241,7 @@ Append-only — no update or delete methods exist by design.
 | `AlertChannelRepo` | `create`, `get`, `list_for_user` oldest first, `delete` (cascades its deliveries). |
 | `ArmingRepo` | `get` answers away with no schedule until the first `set`, which upserts the one row. |
 | `AlertNotificationRepo` | `record` inserts a notification and its deliveries in one transaction, `ON CONFLICT DO NOTHING` on `(user_id, review_item_id)`, and answers whether it was new; `get`; `list_for_user` newest first; `deliveries`; `last_notified(rule, camera)` for cooldown; `prune_before`. |
-| `AlertOutboxRepo` | `due` (pending, `next_attempt_at <= now`, earliest due first, with channel and notification); `claim` moves `next_attempt_at` to a lease only if it still holds the value read, so one worker wins; `delivered`; `failed` with a retry time stays pending, without one fails. |
+| `AlertOutboxRepo` | `due` (pending, `next_attempt_at <= now`, rules' deliveries before test ones, then earliest due first, with channel and notification); `claim` moves `next_attempt_at` to a lease only if it still holds the value read, so one worker wins; `delivered`; `failed` with a retry time stays pending, without one fails. |
 
 `Repositories` implements the `AlertStore` and `AlertOutbox` ports for
 `falcon-alerts`. Its audience is `None` for a missing or disabled account,

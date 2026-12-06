@@ -64,13 +64,15 @@ to webhooks, marked `quiet`, and **not** pushed over UnifiedPush.
 | Answer | Outcome |
 |---|---|
 | 2xx | delivered |
-| 408, 425, 429, 5xx, network failure | retry after 10 s, doubling to 1 h, 10 attempts in all |
+| 408, 425, 429, 5xx, network failure | retry after 10 s, doubling to 1 h, 10 attempts in all; a test notification's delivery fails at once |
 | anything else, redirects included | failed at once |
 
 A worker claims a due delivery by moving its `next_attempt_at` 60 s ahead,
 so replicas sharing the database never send it concurrently. A worker that
 stalls past the lease can repeat a send: treat `X-Falcon-Delivery` as an
-idempotency key. Notifications and deliveries are pruned after 30 days.
+idempotency key. Rules' deliveries are read before test ones, so test
+notifications, which any viewer may send, never wait ahead of a real
+alert. Notifications and deliveries are pruned after 30 days.
 
 ### Verifying a webhook
 
