@@ -87,7 +87,7 @@ never resurrects deleted footage.
 | Corrupted/tampered segment bytes | **Falcon (detect)** | with encryption on, every read is Poly1305-authenticated — corrupt bytes fail loudly (`OpenFailed`), never play garbage ([../storage/encryption.md](../storage/encryption.md)) |
 | Disk/hardware redundancy | **Admin** | RAID/ZFS/battery-backed storage; Falcon's fallbacks/replicas complement, not replace, device redundancy |
 | Memory corruption | **Admin (ECC) + Falcon (containment)** | ECC RAM is the real defense; Falcon's containment is `panic = "abort"` + fail-fast restart + authenticated reads + boot `quick_check` — corrupt state dies with the process instead of persisting |
-| Power loss | **Falcon (bounded window) + admin (hardware)** | a sealed chunk is fsynced on upload; the open chunk lives in the never-fsynced spool and SQLite runs `synchronous=NORMAL` (adr/0034) — a power loss can lose the open chunk's tail and the commits since the last checkpoint, and boot chunk recovery keeps the fragments whose bytes survived whole and seals them; an uploaded object whose row was rolled back is reconciled by the orphan sweeper ([../stream/retention.md](../stream/retention.md)). Admin still owns UPS and honest drive write caches — an fsync a disk lies about is below every software layer |
+| Power loss | **Falcon (bounded window) + admin (hardware)** | a sealed chunk is fsynced on upload; the open chunk lives in the never-fsynced spool and SQLite runs `synchronous=NORMAL` (adr/0036) — a power loss can lose the open chunk's tail and the commits since the last checkpoint, and boot chunk recovery keeps the fragments whose bytes survived whole and seals them; an uploaded object whose row was rolled back is reconciled by the orphan sweeper ([../stream/retention.md](../stream/retention.md)). Admin still owns UPS and honest drive write caches — an fsync a disk lies about is below every software layer |
 | TLS, network policy | **Admin** | reverse proxy + firewall ([reverse-proxy.md](reverse-proxy.md)) |
 
 ### Reliability targets
@@ -108,7 +108,7 @@ the committed baseline is
 
 The measured column is evidence about **process crash only** (SIGKILL —
 the kernel still flushes every completed write). Power-loss durability
-rests on boot chunk recovery under `synchronous=NORMAL` (adr/0034), not
+rests on boot chunk recovery under `synchronous=NORMAL` (adr/0036), not
 on measurement — the residual fault-injection confirmation is
 [benchmarks.md](benchmarks.md) V2 — and neither number above may be
 quoted as a power-loss guarantee.

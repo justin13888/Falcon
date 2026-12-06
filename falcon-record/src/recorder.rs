@@ -1859,7 +1859,7 @@ mod tests {
         }
     }
 
-    /// The write budget adr/0034 records: a recording costs one backend
+    /// The write budget adr/0036 records: a recording costs one backend
     /// write per chunk (plus its init segment), not one per segment. At the
     /// shipped 2 s segments and 60 s chunks that is 1 durable write per
     /// minute of footage per camera where it was 30. Scaled down here to

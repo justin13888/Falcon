@@ -1,4 +1,4 @@
-//! Chunked recording storage (adr/0008, adr/0034).
+//! Chunked recording storage (adr/0008, adr/0036).
 //!
 //! A camera's footage is written as **chunks**: objects of about a minute,
 //! each the concatenation of about thirty fMP4 **fragments** of about two

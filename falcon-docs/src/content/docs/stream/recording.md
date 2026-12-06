@@ -132,7 +132,7 @@ is PTS delta, not wall clock**: `elapsed = frame.pts − first_pts`
 ### Segment emission ordering (pinned)
 
 A segment is stored as one **fragment** of the camera's open **chunk**
-(adr/0008, adr/0034; `falcon-record/src/chunking.rs`). `finalize_segment`
+(adr/0008, adr/0036; `falcon-record/src/chunking.rs`). `finalize_segment`
 performs, strictly in order:
 
 1. `muxer.build_segment(params, frames, duration)`;

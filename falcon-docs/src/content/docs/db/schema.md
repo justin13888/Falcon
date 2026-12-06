@@ -332,7 +332,7 @@ references `face_matches`, so the drop and rename touch nothing else.
 
 ### Migration 0010 — chunks and the fragment byte-range index
 
-`0010_chunked_storage.sql` (adr/0008, adr/0034) adds `chunks` (primary key
+`0010_chunked_storage.sql` (adr/0008, adr/0036) adds `chunks` (primary key
 `storage_key`; `recording_id` → `recordings` cascade; `camera_id`,
 `started_at`, `ended_at`, `size_bytes`, `state` ∈ {`open`, `sealed`}) with
 partial indexes for retention (sealed, by camera and `ended_at`), eviction

@@ -87,7 +87,7 @@ pub(crate) async fn run_server(
     let wire_storage::StorageStack { storage, media } =
         wire_storage::build_storage(&config).await?;
     // Chunks a crash left open are reconciled before any recorder starts
-    // appending (adr/0034). A failure here is logged, not fatal: recording
+    // appending (adr/0036). A failure here is logged, not fatal: recording
     // new footage outranks tidying old, and the next boot retries.
     if let Err(e) =
         falcon_record::recover_open_chunks(&media, repos.chunks.as_ref(), repos.segments.as_ref())

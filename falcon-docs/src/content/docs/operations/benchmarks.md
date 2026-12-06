@@ -116,7 +116,7 @@ safety**. The power-loss question is bounded by design, not by this
 scenario: the pool runs `synchronous=NORMAL` and the spool is never
 fsynced, so a power loss can roll back recent commits and spool bytes,
 and boot chunk recovery reconciles every open chunk with the bytes that
-survived (adr/0034, D6). VM-level forced reset
+survived (adr/0036, D6). VM-level forced reset
 (`virsh destroy` / hypervisor power-off between iterations) or
 block-layer fault injection (`dm-flakey`, `dm-log-writes` replay) would
 still be the right tools to confirm the layers *below* SQLite end to
@@ -215,7 +215,7 @@ never fail the job (D4).
   scenario `durability` or `power-loss`, and asserting the loss bound as
   a crash-safety guarantee on the strength of SIGKILL alone.
 - **D6 — Power-loss durability is bounded by recovery, not by
-  measurement** (adr/0034, superseding the earlier `synchronous=FULL`
+  measurement** (adr/0036, superseding the earlier `synchronous=FULL`
   choice). The pool runs `synchronous=NORMAL`: a power loss can roll back
   the commits since the last checkpoint, and the never-fsynced spool can
   lose its tail. Boot chunk recovery reconciles both, so the result is a

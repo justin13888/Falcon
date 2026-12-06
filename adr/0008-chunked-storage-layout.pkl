@@ -4,7 +4,7 @@ id = 8
 title = "Fragments appended into minute-long chunk objects"
 status = "superseded"
 date = "2026-12-06"
-supersededBy = 34
+supersededBy = 36
 context {
   "Eight cameras write about four files a second, each with a file fsync, a directory fsync and a full SQLite commit."
   "Per-segment objects make S3 storage expensive and make retention delete thousands of objects an hour."

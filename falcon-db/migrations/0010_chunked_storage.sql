@@ -1,5 +1,5 @@
 -- Migration 0010 — chunked storage and the fragment byte-range index
--- (adr/0008, adr/0034).
+-- (adr/0008, adr/0036).
 --
 -- Footage is stored as chunks: objects of about a minute, each the
 -- concatenation of fragments of about two seconds. A `segments` row is one

@@ -1,4 +1,4 @@
-//! Boot-time chunk recovery (adr/0008, adr/0034).
+//! Boot-time chunk recovery (adr/0008, adr/0036).
 //!
 //! A chunk is `open` while its recorder appends to it. One still open at
 //! boot was left by a crash, and its spool entry, its uploaded object (if

@@ -28,7 +28,7 @@ impl Pool {
         let mut opts = SqliteConnectOptions::from_str(&config.url)
             .map_err(DbError::Connect)?
             .journal_mode(SqliteJournalMode::Wal)
-            // `NORMAL` (adr/0034): in WAL mode a commit no longer fsyncs;
+            // `NORMAL` (adr/0036): in WAL mode a commit no longer fsyncs;
             // the WAL is synced at checkpoint. A process crash loses
             // nothing; a power loss can roll back the last commits. That is
             // safe because no commit promises bytes that are already
@@ -222,7 +222,7 @@ mod tests {
         assert_eq!(row.0, 0);
     }
 
-    /// The pool runs WAL with `synchronous=NORMAL` (adr/0034): a commit does
+    /// The pool runs WAL with `synchronous=NORMAL` (adr/0036): a commit does
     /// not fsync, and chunk recovery reconciles whatever a power loss rolls
     /// back. Asserted against a file-backed pool (the production shape, where
     /// WAL is real) by querying the effective pragmas: `PRAGMA synchronous`
