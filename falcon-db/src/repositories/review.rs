@@ -90,6 +90,15 @@ pub trait ReviewRepo: Send + Sync + 'static {
         mark: ReviewMark,
         at: Option<Timestamp>,
     ) -> Result<(), DbError>;
+    /// Whether an item of the camera not marked false positive overlaps
+    /// `[from, to]`, an open item reaching to now: what makes footage
+    /// event footage for retention (adr/0043).
+    async fn overlaps(
+        &self,
+        camera_id: CameraId,
+        from: Timestamp,
+        to: Timestamp,
+    ) -> Result<bool, DbError>;
 }
 
 #[derive(Debug, Clone)]
@@ -172,6 +181,27 @@ impl ReviewRepo for SqlxReviewRepo {
             }
             q.build().execute(p).await?.rows_affected()
         }))
+    }
+
+    #[instrument(skip(self), fields(camera_id = %camera_id))]
+    async fn overlaps(
+        &self,
+        camera_id: CameraId,
+        from: Timestamp,
+        to: Timestamp,
+    ) -> Result<bool, DbError> {
+        Ok(on_pool!(self.pool, |p| sqlx::query(
+            "SELECT id FROM review_items
+             WHERE camera_id = $1 AND false_positive_at IS NULL
+               AND started_at <= $2 AND (ended_at IS NULL OR ended_at >= $3)
+             LIMIT 1",
+        )
+        .bind(camera_id.to_string())
+        .bind(SqlTimestamp(to))
+        .bind(SqlTimestamp(from))
+        .fetch_optional(p)
+        .await?
+        .is_some()))
     }
 
     #[instrument(skip(self), fields(review_item_id = %id))]
@@ -332,6 +362,7 @@ mod tests {
         close_open_ends_leftover_items_at_their_last_detection,
         marks_set_and_clear_independently,
         list_filters_and_orders_newest_first,
+        overlaps_sees_open_and_closed_items_but_not_false_positives,
     );
 
     fn item(camera: CameraId, started_at: Timestamp, severity: ReviewSeverity) -> ReviewItemRow {
@@ -354,6 +385,56 @@ mod tests {
     /// Timestamps the database stores at its own precision.
     fn now() -> Timestamp {
         Timestamp::from_second(Timestamp::now().as_second()).unwrap()
+    }
+
+    /// Retention's event check (adr/0043): a closed item overlaps the
+    /// ranges it touches, an open one every range after its start, and an
+    /// item marked false positive none.
+    async fn overlaps_sees_open_and_closed_items_but_not_false_positives(pool: Pool) {
+        let repo = SqlxReviewRepo::new(pool);
+        let cam = CameraId::new();
+        let t0 = now() - SignedDuration::from_hours(2);
+        let min = |m: i64| t0 + SignedDuration::from_mins(m);
+        let closed = ReviewItemRow {
+            ended_at: Some(min(10)),
+            ..item(cam, min(5), ReviewSeverity::Alert)
+        };
+        repo.upsert(&closed).await.unwrap();
+        assert!(
+            repo.overlaps(cam, min(0), min(5)).await.unwrap(),
+            "touching its start"
+        );
+        assert!(
+            repo.overlaps(cam, min(7), min(8)).await.unwrap(),
+            "inside it"
+        );
+        assert!(
+            repo.overlaps(cam, min(10), min(12)).await.unwrap(),
+            "touching its end"
+        );
+        assert!(!repo.overlaps(cam, min(11), min(12)).await.unwrap());
+        assert!(!repo.overlaps(cam, min(0), min(4)).await.unwrap());
+        assert!(
+            !repo
+                .overlaps(CameraId::new(), min(0), min(60))
+                .await
+                .unwrap()
+        );
+
+        let open = item(cam, min(30), ReviewSeverity::Detection);
+        repo.upsert(&open).await.unwrap();
+        assert!(
+            repo.overlaps(cam, min(90), min(91)).await.unwrap(),
+            "an open item reaches now"
+        );
+
+        repo.set_mark(open.id, ReviewMark::FalsePositive, Some(now()))
+            .await
+            .unwrap();
+        assert!(
+            !repo.overlaps(cam, min(90), min(91)).await.unwrap(),
+            "false positives keep nothing"
+        );
     }
 
     async fn upsert_inserts_then_updates_what_analysis_owns(pool: Pool) {

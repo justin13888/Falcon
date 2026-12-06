@@ -392,6 +392,8 @@ mod tests {
                 ended_at: started_at,
                 size_bytes: 0,
                 state: ChunkState::Open,
+                motion: false,
+                tier: falcon_db::ChunkTier::Pending,
             };
             self.chunks.open(&chunk).await.unwrap();
             let seg = Segment {
@@ -417,7 +419,7 @@ mod tests {
                     )
                     .await
                     .unwrap();
-                self.chunks.seal(&key, ended_at, 1).await.unwrap();
+                self.chunks.seal(&key, ended_at, 1, true).await.unwrap();
             }
             let chunk = self.chunks.get(&key).await.unwrap().unwrap();
             (chunk, seg)

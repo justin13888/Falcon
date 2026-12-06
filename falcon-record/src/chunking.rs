@@ -154,6 +154,8 @@ impl ChunkWriter {
                 ended_at: started_at,
                 size_bytes: 0,
                 state: ChunkState::Open,
+                motion: false,
+                tier: falcon_db::ChunkTier::Pending,
             })
             .await?;
         self.media.begin(&storage_key).await?;
@@ -177,7 +179,7 @@ impl ChunkWriter {
         // the seal ([`crate::retry_unowned_chunks`]).
         let size = self.media.seal(&chunk.key).await?;
         self.chunks
-            .seal(chunk.key.as_str(), chunk.ended_at, size)
+            .seal(chunk.key.as_str(), chunk.ended_at, size, true)
             .await?;
         histogram!("falcon_recorder_chunk_seal_seconds").record(started.elapsed().as_secs_f64());
         counter!("falcon_recorder_chunks_sealed_total",

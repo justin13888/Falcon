@@ -281,11 +281,13 @@ mod tests {
                 ended_at: Timestamp::now(),
                 size_bytes: 0,
                 state: ChunkState::Open,
+                motion: false,
+                tier: falcon_db::ChunkTier::Pending,
             })
             .await
             .unwrap();
         f.chunks
-            .seal(&rowed_key, Timestamp::now(), 1)
+            .seal(&rowed_key, Timestamp::now(), 1, true)
             .await
             .unwrap();
 
