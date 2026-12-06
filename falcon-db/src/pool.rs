@@ -1,109 +1,136 @@
 //! Connection pool wrapper.
 //!
-//! Falcon uses SQLite via `sqlx`. The wrapper exists so the rest of the
-//! workspace doesn't import `sqlx` types directly and so we can apply our
-//! preferred pragmas (WAL, foreign keys, busy_timeout) in one place.
+//! Falcon persists through `sqlx` to one of two backends (adr/0006): SQLite
+//! for a single node and PostgreSQL for HA. The wrapper keeps `sqlx` types
+//! out of the rest of the workspace, picks the backend from the URL, and
+//! applies each backend's connection settings (SQLite's WAL, foreign keys
+//! and busy_timeout pragmas) in one place.
 
 use std::str::FromStr;
 use std::time::Duration;
 
 use falcon_core::DatabaseConfig;
 use sqlx::ConnectOptions as _;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 use tracing::{info, instrument, warn};
 
 use crate::error::DbError;
 
-/// Pool of SQLite connections shared across repositories.
+/// The database a [`Pool`] talks to, chosen by the URL's scheme.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Backend {
+    /// `sqlite:` URLs: one process owns the database file.
+    Sqlite,
+    /// `postgres://` and `postgresql://` URLs: the database every HA
+    /// replica shares.
+    Postgres,
+}
+
+impl Backend {
+    /// The backend a database URL names, or `None` for any other scheme.
+    #[must_use]
+    pub fn from_url(url: &str) -> Option<Self> {
+        if url.starts_with("sqlite:") {
+            Some(Self::Sqlite)
+        } else if url.starts_with("postgres://") || url.starts_with("postgresql://") {
+            Some(Self::Postgres)
+        } else {
+            None
+        }
+    }
+}
+
+/// The sqlx pool behind a [`Pool`]. Repositories reach it through
+/// [`on_pool!`], never by matching it themselves.
+#[derive(Debug, Clone)]
+pub(crate) enum Inner {
+    Sqlite(sqlx::SqlitePool),
+    Postgres(sqlx::PgPool),
+}
+
+/// Run `$body` with `$p` bound to whichever sqlx pool backs `$pool`.
+///
+/// The body is compiled once per backend, so one query text serves both
+/// wherever the SQL is portable. Both arms must evaluate to one type, so a
+/// body ends in a backend-neutral value: rows decoded through
+/// [`crate::row::DbRow`], `rows_affected()`, or a scalar.
+macro_rules! on_pool {
+    ($pool:expr, |$p:ident| $body:expr) => {
+        match $pool.inner() {
+            $crate::pool::Inner::Sqlite($p) => $body,
+            $crate::pool::Inner::Postgres($p) => $body,
+        }
+    };
+}
+pub(crate) use on_pool;
+
+/// Pool of database connections shared across repositories.
 #[derive(Debug, Clone)]
 pub struct Pool {
-    pool: sqlx::SqlitePool,
+    inner: Inner,
 }
 
 impl Pool {
-    /// Open a pool from a database URL like `sqlite::memory:` or
-    /// `sqlite://data/falcon.sqlite?mode=rwc`.
+    /// Open a pool from a database URL: `sqlite::memory:`,
+    /// `sqlite://data/falcon.sqlite?mode=rwc`, or
+    /// `postgres://user:password@host/falcon`.
     #[instrument(skip(config), fields(url = %sanitize_url(&config.url)))]
     pub async fn connect(config: &DatabaseConfig) -> Result<Self, DbError> {
-        let mut opts = SqliteConnectOptions::from_str(&config.url)
-            .map_err(DbError::Connect)?
-            .journal_mode(SqliteJournalMode::Wal)
-            // `NORMAL` (adr/0036): in WAL mode a commit no longer fsyncs;
-            // the WAL is synced at checkpoint. A process crash loses
-            // nothing; a power loss can roll back the last commits. That is
-            // safe because no commit promises bytes that are already
-            // durable elsewhere: a fragment row names bytes in a spool that
-            // is not fsynced either, and boot recovery reconciles every
-            // chunk still `open` with the bytes that survived. A `sealed`
-            // mark rolled back leaves an `open` chunk whose object exists,
-            // which recovery seals again. Eight cameras commit about 4 rows
-            // a second; `FULL` was one fsync each.
-            .synchronous(SqliteSynchronous::Normal)
-            .foreign_keys(true)
-            .busy_timeout(Duration::from_secs(5))
-            // Checkpoint policy, stated rather than inherited ([db/repositories]
-            // D9). SQLite applies `wal_autocheckpoint = 1000` implicitly; left
-            // implicit, the only durability knob an operator can see is
-            // `synchronous`, and the WAL's growth bound is invisible. Both
-            // pragmas are per-connection, so they ride the connect options and
-            // therefore apply to every pooled connection including ones opened
-            // later to satisfy demand.
-            .pragma(
-                "wal_autocheckpoint",
-                config.wal_autocheckpoint_pages.to_string(),
-            )
-            .pragma(
-                "journal_size_limit",
-                config.journal_size_limit_bytes.to_string(),
-            );
-        // Sqlx defaults to logging every query at `Info` -- way too noisy for
-        // a hot path. Move to `Debug`.
-        opts = opts.log_statements(tracing::log::LevelFilter::Debug);
-
-        let pool = SqlitePoolOptions::new()
-            .max_connections(config.max_connections)
-            .acquire_timeout(Duration::from_secs(10))
-            .connect_with(opts)
-            .await
-            .map_err(DbError::Connect)?;
-
-        // Boot-time integrity check, unconditional ([db/repositories] D):
-        // the metadata database stays small (segment bytes live in object
-        // storage; writes arrive at ~0.5 Hz per camera), so `quick_check`
-        // costs milliseconds — and booting on a corrupt database would turn
-        // every later query into an undiagnosable failure. `quick_check(1)`
-        // reports the first problem only; a clean database yields one `ok`
-        // row.
-        let (integrity,): (String,) = sqlx::query_as("PRAGMA quick_check(1)")
-            .fetch_one(&pool)
-            .await
-            .map_err(DbError::Connect)?;
-        if integrity != "ok" {
-            return Err(DbError::IntegrityCheck { detail: integrity });
-        }
-
-        info!(
-            "connected to sqlite pool ({} max conns)",
-            config.max_connections
-        );
-        Ok(Self { pool })
+        let inner = match Backend::from_url(&config.url) {
+            Some(Backend::Sqlite) => Inner::Sqlite(connect_sqlite(config).await?),
+            Some(Backend::Postgres) => Inner::Postgres(connect_postgres(config).await?),
+            None => {
+                return Err(DbError::UnsupportedUrl {
+                    url: sanitize_url(&config.url),
+                });
+            }
+        };
+        Ok(Self { inner })
     }
 
-    /// Apply embedded migrations under `./migrations`.
+    /// The backend this pool talks to.
+    #[must_use]
+    pub fn backend(&self) -> Backend {
+        match self.inner {
+            Inner::Sqlite(_) => Backend::Sqlite,
+            Inner::Postgres(_) => Backend::Postgres,
+        }
+    }
+
+    /// Apply the embedded migrations of this pool's backend: under
+    /// `./migrations/sqlite` or `./migrations/postgres` (adr/0006). On
+    /// PostgreSQL sqlx holds an advisory lock while it migrates, so replicas
+    /// booting together apply each migration once.
     #[instrument(skip(self))]
     pub async fn migrate(&self) -> Result<(), DbError> {
-        sqlx::migrate!("./migrations")
-            .run(&self.pool)
-            .await
-            .map_err(DbError::Migrate)?;
+        match &self.inner {
+            Inner::Sqlite(pool) => sqlx::migrate!("./migrations/sqlite").run(pool).await,
+            Inner::Postgres(pool) => sqlx::migrate!("./migrations/postgres").run(pool).await,
+        }
+        .map_err(DbError::Migrate)?;
         info!("migrations applied");
         Ok(())
     }
 
-    /// Access the underlying sqlx pool. Repository implementations live in
-    /// this crate; nothing outside should need this.
-    pub(crate) fn inner(&self) -> &sqlx::SqlitePool {
-        &self.pool
+    /// The underlying sqlx pool. Repository implementations live in this
+    /// crate and reach it through [`on_pool!`]; nothing outside needs it.
+    pub(crate) fn inner(&self) -> &Inner {
+        &self.inner
+    }
+
+    /// The SQLite pool, for tests that inspect SQLite-only state (pragmas,
+    /// the WAL file).
+    #[cfg(test)]
+    #[allow(
+        clippy::panic,
+        reason = "a test asked a PostgreSQL pool for SQLite state"
+    )]
+    pub(crate) fn sqlite(&self) -> &sqlx::SqlitePool {
+        match &self.inner {
+            Inner::Sqlite(pool) => pool,
+            Inner::Postgres(_) => panic!("not a SQLite pool"),
+        }
     }
 
     /// Publish the pool gauges `falcon_db_pool_connections{state ∈ {idle,
@@ -111,8 +138,12 @@ impl Pool {
     /// ([core/observability] catalog). Called periodically by the composition
     /// root's `db-pool-metrics` task; cheap (two atomic reads).
     pub fn sample_metrics(&self) {
-        let size = u64::from(self.pool.size());
-        let idle = u64::try_from(self.pool.num_idle()).unwrap_or(0);
+        let (size, idle) = match &self.inner {
+            Inner::Sqlite(pool) => (pool.size(), pool.num_idle()),
+            Inner::Postgres(pool) => (pool.size(), pool.num_idle()),
+        };
+        let size = u64::from(size);
+        let idle = u64::try_from(idle).unwrap_or(0);
         let active = size.saturating_sub(idle);
         #[allow(clippy::cast_precision_loss)]
         metrics::gauge!("falcon_db_pool_connections", "state" => "idle").set(idle as f64);
@@ -132,17 +163,23 @@ impl Pool {
     /// loses a committed transaction. The failure is logged and counted, not
     /// propagated.
     ///
+    /// PostgreSQL checkpoints on its own schedule, so on that backend this
+    /// does nothing and counts nothing.
+    ///
     /// Emits `falcon_db_wal_checkpoint_seconds{mode}` and
     /// `falcon_db_wal_checkpoint_total{mode,result}`
     /// ([core/observability] catalog).
     pub async fn checkpoint_truncate(&self) {
+        let Inner::Sqlite(pool) = &self.inner else {
+            return;
+        };
         let started = std::time::Instant::now();
         // `wal_checkpoint` returns a row (busy, log, checkpointed); a `busy`
         // of 1 means the writer lock was not obtained and the checkpoint was
         // incomplete, which SQLite reports without raising an error.
         let outcome: Result<(i64, i64, i64), sqlx::Error> =
             sqlx::query_as("PRAGMA wal_checkpoint(TRUNCATE)")
-                .fetch_one(&self.pool)
+                .fetch_one(pool)
                 .await;
         let result = match outcome {
             Ok((0, _log, _checkpointed)) => "ok",
@@ -180,7 +217,10 @@ impl Pool {
         if checkpoint {
             self.checkpoint_truncate().await;
         }
-        self.pool.close().await;
+        match &self.inner {
+            Inner::Sqlite(pool) => pool.close().await,
+            Inner::Postgres(pool) => pool.close().await,
+        }
     }
 
     /// Convenience for tests: build a pool against `sqlite::memory:` with
@@ -198,10 +238,160 @@ impl Pool {
     }
 }
 
+/// Open the SQLite pool with Falcon's pinned pragmas, then refuse a corrupt
+/// file.
+async fn connect_sqlite(config: &DatabaseConfig) -> Result<sqlx::SqlitePool, DbError> {
+    let mut opts = SqliteConnectOptions::from_str(&config.url)
+        .map_err(DbError::Connect)?
+        .journal_mode(SqliteJournalMode::Wal)
+        // `NORMAL` (adr/0036): in WAL mode a commit no longer fsyncs;
+        // the WAL is synced at checkpoint. A process crash loses
+        // nothing; a power loss can roll back the last commits. That is
+        // safe because no commit promises bytes that are already
+        // durable elsewhere: a fragment row names bytes in a spool that
+        // is not fsynced either, and boot recovery reconciles every
+        // chunk still `open` with the bytes that survived. A `sealed`
+        // mark rolled back leaves an `open` chunk whose object exists,
+        // which recovery seals again. Eight cameras commit about 4 rows
+        // a second; `FULL` was one fsync each.
+        .synchronous(SqliteSynchronous::Normal)
+        .foreign_keys(true)
+        .busy_timeout(Duration::from_secs(5))
+        // Checkpoint policy, stated rather than inherited ([db/repositories]
+        // D9). SQLite applies `wal_autocheckpoint = 1000` implicitly; left
+        // implicit, the only durability knob an operator can see is
+        // `synchronous`, and the WAL's growth bound is invisible. Both
+        // pragmas are per-connection, so they ride the connect options and
+        // therefore apply to every pooled connection including ones opened
+        // later to satisfy demand.
+        .pragma(
+            "wal_autocheckpoint",
+            config.wal_autocheckpoint_pages.to_string(),
+        )
+        .pragma(
+            "journal_size_limit",
+            config.journal_size_limit_bytes.to_string(),
+        );
+    // Sqlx defaults to logging every query at `Info` -- way too noisy for
+    // a hot path. Move to `Debug`.
+    opts = opts.log_statements(tracing::log::LevelFilter::Debug);
+
+    let pool = SqlitePoolOptions::new()
+        .max_connections(config.max_connections)
+        .acquire_timeout(Duration::from_secs(10))
+        .connect_with(opts)
+        .await
+        .map_err(DbError::Connect)?;
+
+    // Boot-time integrity check, unconditional ([db/repositories] D):
+    // the metadata database stays small (segment bytes live in object
+    // storage; writes arrive at ~0.5 Hz per camera), so `quick_check`
+    // costs milliseconds — and booting on a corrupt database would turn
+    // every later query into an undiagnosable failure. `quick_check(1)`
+    // reports the first problem only; a clean database yields one `ok`
+    // row.
+    let (integrity,): (String,) = sqlx::query_as("PRAGMA quick_check(1)")
+        .fetch_one(&pool)
+        .await
+        .map_err(DbError::Connect)?;
+    if integrity != "ok" {
+        return Err(DbError::IntegrityCheck { detail: integrity });
+    }
+
+    info!(
+        "connected to sqlite pool ({} max conns)",
+        config.max_connections
+    );
+    Ok(pool)
+}
+
+/// Open the PostgreSQL pool. Durability and checkpointing are the server's
+/// own settings, so nothing is pinned per connection.
+async fn connect_postgres(config: &DatabaseConfig) -> Result<sqlx::PgPool, DbError> {
+    let opts = PgConnectOptions::from_str(&config.url)
+        .map_err(DbError::Connect)?
+        // As for SQLite: statement logging at `Info` is far too noisy.
+        .log_statements(tracing::log::LevelFilter::Debug);
+    let pool = PgPoolOptions::new()
+        .max_connections(config.max_connections)
+        .acquire_timeout(Duration::from_secs(10))
+        .connect_with(opts)
+        .await
+        .map_err(DbError::Connect)?;
+    info!(
+        "connected to postgres pool ({} max conns)",
+        config.max_connections
+    );
+    Ok(pool)
+}
+
+/// The URL with what may hold a secret removed, for logs and errors: the
+/// query string (`?password=…` is legal in a PostgreSQL URL) and the
+/// userinfo's password (`postgres://user:secret@host`). A string that is
+/// not a URL may be a libpq keyword/value string (`host=db password=…`), so
+/// its `password` pair is dropped too.
 fn sanitize_url(url: &str) -> String {
-    // Strip query params (could contain credentials in non-sqlite backends);
-    // for the sqlite URLs we use, this is just defensive.
-    url.split('?').next().unwrap_or(url).to_string()
+    let Some((scheme, rest)) = url.split_once("://") else {
+        let kept = without_password_pair(url);
+        return kept.split('?').next().unwrap_or(&kept).to_owned();
+    };
+    let rest = rest.split('?').next().unwrap_or(rest);
+    let (authority, path) = rest.find('/').map_or((rest, ""), |i| rest.split_at(i));
+    match authority.rsplit_once('@') {
+        Some((userinfo, host)) => {
+            let user = userinfo.split(':').next().unwrap_or_default();
+            format!("{scheme}://{user}@{host}{path}")
+        }
+        None => format!("{scheme}://{rest}"),
+    }
+}
+
+/// `s` with every libpq `password = value` pair removed and every other
+/// whitespace-separated word kept verbatim. A value is single-quoted (with
+/// `\'` and `\\` escapes) or runs to the next unescaped whitespace, as libpq
+/// parses a keyword/value connection string.
+fn without_password_pair(s: &str) -> String {
+    let mut kept = Vec::new();
+    let mut rest = s;
+    loop {
+        rest = rest.trim_start();
+        if rest.is_empty() {
+            break;
+        }
+        let key_end = rest
+            .find(|c: char| c == '=' || c.is_whitespace())
+            .unwrap_or(rest.len());
+        let key = &rest[..key_end];
+        let Some(value) = rest[key_end..].trim_start().strip_prefix('=') else {
+            // A bare word, not a pair (`sqlite::memory:`, a file path).
+            kept.push(key);
+            rest = &rest[key_end..];
+            continue;
+        };
+        let value = value.trim_start();
+        let consumed = rest.len() - value.len() + value_len(value);
+        if key != "password" {
+            kept.push(&rest[..consumed]);
+        }
+        rest = &rest[consumed..];
+    }
+    kept.join(" ")
+}
+
+/// The byte length of the libpq value `s` starts with.
+fn value_len(s: &str) -> usize {
+    let quoted = s.starts_with('\'');
+    let mut escaped = false;
+    for (i, c) in s.char_indices().skip(usize::from(quoted)) {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            '\'' if quoted => return i + 1,
+            c if !quoted && c.is_whitespace() => return i,
+            _ => {}
+        }
+    }
+    s.len()
 }
 
 #[cfg(test)]
@@ -211,12 +401,114 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn the_url_scheme_picks_the_backend() {
+        for (url, backend) in [
+            ("sqlite::memory:", Some(Backend::Sqlite)),
+            (
+                "sqlite://data/falcon.sqlite?mode=rwc",
+                Some(Backend::Sqlite),
+            ),
+            ("postgres://falcon@db/falcon", Some(Backend::Postgres)),
+            ("postgresql://falcon@db/falcon", Some(Backend::Postgres)),
+            ("mysql://falcon@db/falcon", None),
+            ("data/falcon.sqlite", None),
+        ] {
+            assert_eq!(Backend::from_url(url), backend, "{url}");
+        }
+    }
+
+    /// A PostgreSQL URL carries its password in the userinfo or the query;
+    /// neither may reach a log line or an error message.
+    #[test]
+    fn sanitized_urls_hold_no_password() {
+        for (url, shown) in [
+            (
+                "postgres://falcon:s3cret@db:5432/falcon",
+                "postgres://falcon@db:5432/falcon",
+            ),
+            (
+                "postgres://falcon@db/falcon?password=s3cret",
+                "postgres://falcon@db/falcon",
+            ),
+            ("postgres://db/falcon", "postgres://db/falcon"),
+            (
+                "postgres://user:p@ss:w@rd@db/falcon",
+                "postgres://user@db/falcon",
+            ),
+            (
+                "sqlite://data/falcon.sqlite?mode=rwc",
+                "sqlite://data/falcon.sqlite",
+            ),
+            ("sqlite::memory:", "sqlite::memory:"),
+            ("sqlite::memory:?cache=shared", "sqlite::memory:"),
+            ("data/falcon.sqlite", "data/falcon.sqlite"),
+        ] {
+            assert_eq!(sanitize_url(url), shown, "{url}");
+        }
+    }
+
+    /// A libpq keyword/value string is not a URL, but carries its password
+    /// as a `password=` pair, quoted or not, with or without spaces around
+    /// `=`; the pair is dropped and every other pair kept.
+    #[test]
+    fn sanitized_key_value_strings_hold_no_password() {
+        for (dsn, shown) in [
+            ("host=db password=s3cret", "host=db"),
+            (
+                "host=db password=s3cret dbname=falcon",
+                "host=db dbname=falcon",
+            ),
+            ("password = s3cret host=db", "host=db"),
+            (
+                "host=db password='s3 cret' user=falcon",
+                "host=db user=falcon",
+            ),
+            (
+                r"host=db password='it\'s s3cret' user=falcon",
+                "host=db user=falcon",
+            ),
+            (
+                r"host=db password=s3\ cret user=falcon",
+                "host=db user=falcon",
+            ),
+            ("host=db password=s3?cret", "host=db"),
+            ("host=db user=falcon", "host=db user=falcon"),
+        ] {
+            let sanitized = sanitize_url(dsn);
+            assert_eq!(sanitized, shown, "{dsn}");
+            assert!(!sanitized.contains("s3"), "{dsn} -> {sanitized}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_key_value_string_is_refused_without_its_password() {
+        let cfg = DatabaseConfig {
+            url: "host=db password=s3cret".into(),
+            ..DatabaseConfig::default()
+        };
+        let err = Pool::connect(&cfg).await.unwrap_err();
+        assert!(matches!(err, DbError::UnsupportedUrl { .. }), "{err}");
+        assert!(!err.to_string().contains("s3cret"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn an_unknown_scheme_is_refused_without_its_secrets() {
+        let cfg = DatabaseConfig {
+            url: "mysql://falcon:s3cret@db/falcon".into(),
+            ..DatabaseConfig::default()
+        };
+        let err = Pool::connect(&cfg).await.unwrap_err();
+        assert!(matches!(err, DbError::UnsupportedUrl { .. }), "{err}");
+        assert!(!err.to_string().contains("s3cret"), "{err}");
+    }
+
     #[tokio::test]
     async fn in_memory_pool_runs_migrations() {
         let pool = Pool::connect_in_memory_for_tests().await.unwrap();
         // Querying after migrate proves the schema is in place.
         let row: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM cameras")
-            .fetch_one(pool.inner())
+            .fetch_one(pool.sqlite())
             .await
             .unwrap();
         assert_eq!(row.0, 0);
@@ -240,13 +532,13 @@ mod tests {
         let pool = Pool::connect(&cfg).await.unwrap();
 
         let (journal_mode,): (String,) = sqlx::query_as("PRAGMA journal_mode")
-            .fetch_one(pool.inner())
+            .fetch_one(pool.sqlite())
             .await
             .unwrap();
         assert_eq!(journal_mode, "wal");
 
         let (synchronous,): (i64,) = sqlx::query_as("PRAGMA synchronous")
-            .fetch_one(pool.inner())
+            .fetch_one(pool.sqlite())
             .await
             .unwrap();
         assert_eq!(synchronous, 1, "PRAGMA synchronous must be NORMAL (1)");
@@ -315,14 +607,14 @@ mod tests {
     /// WAL accumulates frames the way per-segment commits do in production.
     async fn write_burst(pool: &Pool, rows: usize) {
         sqlx::query("CREATE TABLE IF NOT EXISTS wal_burst (id INTEGER PRIMARY KEY, blob BLOB)")
-            .execute(pool.inner())
+            .execute(pool.sqlite())
             .await
             .unwrap();
         let payload = vec![0u8; 4096];
         for _ in 0..rows {
             sqlx::query("INSERT INTO wal_burst (blob) VALUES (?)")
                 .bind(&payload[..])
-                .execute(pool.inner())
+                .execute(pool.sqlite())
                 .await
                 .unwrap();
         }
@@ -346,13 +638,13 @@ mod tests {
         let (pool, _path) = file_backed(&dir, DatabaseConfig::default()).await;
 
         let (autocheckpoint,): (i64,) = sqlx::query_as("PRAGMA wal_autocheckpoint")
-            .fetch_one(pool.inner())
+            .fetch_one(pool.sqlite())
             .await
             .unwrap();
         assert_eq!(autocheckpoint, 1000, "wal_autocheckpoint must be pinned");
 
         let (size_limit,): (i64,) = sqlx::query_as("PRAGMA journal_size_limit")
-            .fetch_one(pool.inner())
+            .fetch_one(pool.sqlite())
             .await
             .unwrap();
         assert_eq!(size_limit, 67_108_864, "journal_size_limit must be pinned");
@@ -374,12 +666,12 @@ mod tests {
         .await;
 
         let (autocheckpoint,): (i64,) = sqlx::query_as("PRAGMA wal_autocheckpoint")
-            .fetch_one(pool.inner())
+            .fetch_one(pool.sqlite())
             .await
             .unwrap();
         assert_eq!(autocheckpoint, 4000);
         let (size_limit,): (i64,) = sqlx::query_as("PRAGMA journal_size_limit")
-            .fetch_one(pool.inner())
+            .fetch_one(pool.sqlite())
             .await
             .unwrap();
         assert_eq!(size_limit, 1_048_576);
@@ -497,7 +789,7 @@ mod tests {
         {
             let pool = Pool::connect(&cfg).await.unwrap();
             pool.migrate().await.unwrap();
-            pool.inner().close().await;
+            pool.sqlite().close().await;
         }
 
         // Flip bytes in the middle of the second page — past the header, so

@@ -90,7 +90,17 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 ipnet = "2"
 
 # Persistence / storage
-sqlx = { version = "0.9", features = ["runtime-tokio", "sqlite", "uuid", "macros", "migrate"] }
+# Both drivers are always on: database.url picks the backend at runtime
+# (adr/0037).
+sqlx = { version = "0.9", features = [
+    "runtime-tokio",
+    "sqlite",
+    "postgres",
+    "tls-rustls-ring-native-roots",
+    "uuid",
+    "macros",
+    "migrate",
+] }
 opendal = { version = "0.59", features = ["services-s3", "services-fs", "services-memory"] }
 
 # ML / image / video
@@ -157,6 +167,9 @@ proptest = "1"
 tempfile = "3"
 wiremock = "0.6"
 assert_matches = "1"
+# A throwaway PostgreSQL server per falcon-db contract test (adr/0006): the
+# suite runs every repository behaviour on both backends. Test-only.
+testcontainers-modules = { version = "0.15", features = ["postgres"] }
 
 # Internal crates (declared so member crates can depend on them via workspace = true)
 falcon-core = { path = "falcon-core" }

@@ -3,12 +3,12 @@
 use async_trait::async_trait;
 use falcon_core::{CameraId, CameraState, ZoneConfig};
 use jiff::Timestamp;
-use sqlx::Row;
 use tracing::instrument;
 use uuid::Uuid;
 
 use crate::error::DbError;
-use crate::pool::Pool;
+use crate::pool::{Pool, on_pool};
+use crate::row::DbRow;
 use crate::time::SqlTimestamp;
 use crate::types::{Camera, camera_state_as_db_str, parse_camera_db_state};
 
@@ -56,10 +56,10 @@ impl SqlxCameraRepo {
 impl CameraRepo for SqlxCameraRepo {
     #[instrument(skip(self), fields(camera_id = %camera.id))]
     async fn create(&self, camera: &Camera) -> Result<(), DbError> {
-        sqlx::query(
+        on_pool!(self.pool, |p| sqlx::query(
             "INSERT INTO cameras
              (id, name, url, transport, state, state_detail, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
         )
         .bind(camera.id.to_string())
         .bind(&camera.name)
@@ -69,18 +69,18 @@ impl CameraRepo for SqlxCameraRepo {
         .bind(camera.state_detail.as_deref())
         .bind(SqlTimestamp(camera.created_at))
         .bind(SqlTimestamp(camera.updated_at))
-        .execute(self.pool.inner())
+        .execute(p)
         .await
-        .map_err(|e| DbError::from_sqlx("camera", camera.id.to_string(), e))?;
-        Ok(())
+        .map(|_| ()))
+        .map_err(|e| DbError::from_sqlx("camera", camera.id.to_string(), e))
     }
 
     #[instrument(skip(self), fields(camera_id = %camera.id))]
     async fn update(&self, camera: &Camera) -> Result<(), DbError> {
         let now = Timestamp::now();
-        let res = sqlx::query(
-            "UPDATE cameras SET name = ?, url = ?, transport = ?, state = ?,
-             state_detail = ?, updated_at = ? WHERE id = ?",
+        let affected = on_pool!(self.pool, |p| sqlx::query(
+            "UPDATE cameras SET name = $1, url = $2, transport = $3, state = $4,
+             state_detail = $5, updated_at = $6 WHERE id = $7",
         )
         .bind(&camera.name)
         .bind(&camera.url)
@@ -89,9 +89,10 @@ impl CameraRepo for SqlxCameraRepo {
         .bind(camera.state_detail.as_deref())
         .bind(SqlTimestamp(now))
         .bind(camera.id.to_string())
-        .execute(self.pool.inner())
-        .await?;
-        if res.rows_affected() == 0 {
+        .execute(p)
+        .await?
+        .rows_affected());
+        if affected == 0 {
             return Err(DbError::NotFound {
                 entity: "camera",
                 id: camera.id.to_string(),
@@ -102,36 +103,43 @@ impl CameraRepo for SqlxCameraRepo {
 
     #[instrument(skip(self), fields(camera_id = %id))]
     async fn delete(&self, id: CameraId) -> Result<(), DbError> {
-        sqlx::query("DELETE FROM cameras WHERE id = ?")
-            .bind(id.to_string())
-            .execute(self.pool.inner())
-            .await?;
+        on_pool!(self.pool, |p| sqlx::query(
+            "DELETE FROM cameras WHERE id = $1"
+        )
+        .bind(id.to_string())
+        .execute(p)
+        .await?
+        .rows_affected());
         Ok(())
     }
 
     #[instrument(skip(self), fields(camera_id = %id))]
     async fn get(&self, id: CameraId) -> Result<Option<Camera>, DbError> {
-        let row = sqlx::query(
+        on_pool!(self.pool, |p| sqlx::query(
             "SELECT id, name, url, transport, state, state_detail, created_at, updated_at
-             FROM cameras WHERE id = ?",
+             FROM cameras WHERE id = $1",
         )
         .bind(id.to_string())
-        .fetch_optional(self.pool.inner())
-        .await?;
-        row.map(row_to_camera).transpose()
+        .fetch_optional(p)
+        .await?
+        .as_ref()
+        .map(row_to_camera)
+        .transpose())
     }
 
     #[instrument(skip(self), fields(limit, offset))]
     async fn list(&self, limit: u32, offset: u32) -> Result<Vec<Camera>, DbError> {
-        let rows = sqlx::query(
+        on_pool!(self.pool, |p| sqlx::query(
             "SELECT id, name, url, transport, state, state_detail, created_at, updated_at
-             FROM cameras ORDER BY name ASC LIMIT ? OFFSET ?",
+             FROM cameras ORDER BY name ASC LIMIT $1 OFFSET $2",
         )
-        .bind(limit)
-        .bind(offset)
-        .fetch_all(self.pool.inner())
-        .await?;
-        rows.into_iter().map(row_to_camera).collect()
+        .bind(i64::from(limit))
+        .bind(i64::from(offset))
+        .fetch_all(p)
+        .await?
+        .iter()
+        .map(row_to_camera)
+        .collect())
     }
 
     #[instrument(skip(self), fields(camera_id = %id, state = camera_state_as_db_str(state)))]
@@ -142,16 +150,17 @@ impl CameraRepo for SqlxCameraRepo {
         detail: Option<String>,
     ) -> Result<(), DbError> {
         let now = Timestamp::now();
-        let res = sqlx::query(
-            "UPDATE cameras SET state = ?, state_detail = ?, updated_at = ? WHERE id = ?",
+        let affected = on_pool!(self.pool, |p| sqlx::query(
+            "UPDATE cameras SET state = $1, state_detail = $2, updated_at = $3 WHERE id = $4",
         )
         .bind(camera_state_as_db_str(state))
         .bind(detail.as_deref())
         .bind(SqlTimestamp(now))
         .bind(id.to_string())
-        .execute(self.pool.inner())
-        .await?;
-        if res.rows_affected() == 0 {
+        .execute(p)
+        .await?
+        .rows_affected());
+        if affected == 0 {
             return Err(DbError::NotFound {
                 entity: "camera",
                 id: id.to_string(),
@@ -162,17 +171,21 @@ impl CameraRepo for SqlxCameraRepo {
 
     #[instrument(skip(self), fields(camera_id = %id))]
     async fn get_zones(&self, id: CameraId) -> Result<Option<Vec<ZoneConfig>>, DbError> {
-        let row = sqlx::query("SELECT zones_json FROM cameras WHERE id = ?")
-            .bind(id.to_string())
-            .fetch_optional(self.pool.inner())
-            .await?;
-        let Some(row) = row else {
+        // Outer `None`: no such camera. Inner `None`: the column is NULL.
+        let raw: Option<Option<String>> = on_pool!(self.pool, |p| sqlx::query(
+            "SELECT zones_json FROM cameras WHERE id = $1"
+        )
+        .bind(id.to_string())
+        .fetch_optional(p)
+        .await?
+        .map(|row| row.column("zones_json"))
+        .transpose()?);
+        let Some(raw) = raw else {
             return Err(DbError::NotFound {
                 entity: "camera",
                 id: id.to_string(),
             });
         };
-        let raw: Option<String> = row.try_get("zones_json")?;
         raw.map(|json| {
             serde_json::from_str(&json).map_err(|e| DbError::InvalidRow {
                 entity: "camera",
@@ -192,13 +205,17 @@ impl CameraRepo for SqlxCameraRepo {
                 })
             })
             .transpose()?;
-        let res = sqlx::query("UPDATE cameras SET zones_json = ?, updated_at = ? WHERE id = ?")
-            .bind(json)
-            .bind(SqlTimestamp(Timestamp::now()))
-            .bind(id.to_string())
-            .execute(self.pool.inner())
-            .await?;
-        if res.rows_affected() == 0 {
+        let now = SqlTimestamp(Timestamp::now());
+        let affected = on_pool!(self.pool, |p| sqlx::query(
+            "UPDATE cameras SET zones_json = $1, updated_at = $2 WHERE id = $3"
+        )
+        .bind(json)
+        .bind(now)
+        .bind(id.to_string())
+        .execute(p)
+        .await?
+        .rows_affected());
+        if affected == 0 {
             return Err(DbError::NotFound {
                 entity: "camera",
                 id: id.to_string(),
@@ -208,26 +225,26 @@ impl CameraRepo for SqlxCameraRepo {
     }
 }
 
-fn row_to_camera(row: sqlx::sqlite::SqliteRow) -> Result<Camera, DbError> {
-    let id_str: String = row.try_get("id")?;
+fn row_to_camera(row: &impl DbRow) -> Result<Camera, DbError> {
+    let id_str: String = row.column("id")?;
     let id = Uuid::parse_str(&id_str).map_err(|e| DbError::InvalidRow {
         entity: "camera",
         source: format!("invalid camera.id {id_str:?}: {e}").into(),
     })?;
-    let state_str: String = row.try_get("state")?;
+    let state_str: String = row.column("state")?;
     let state = parse_camera_db_state(&state_str).ok_or_else(|| DbError::InvalidRow {
         entity: "camera",
         source: format!("invalid camera.state {state_str:?}").into(),
     })?;
     Ok(Camera {
         id: CameraId::from_uuid(id),
-        name: row.try_get("name")?,
-        url: row.try_get("url")?,
-        transport: row.try_get("transport")?,
+        name: row.column("name")?,
+        url: row.column("url")?,
+        transport: row.column("transport")?,
         state,
-        state_detail: row.try_get("state_detail")?,
-        created_at: row.try_get::<SqlTimestamp, _>("created_at")?.0,
-        updated_at: row.try_get::<SqlTimestamp, _>("updated_at")?.0,
+        state_detail: row.column("state_detail")?,
+        created_at: row.column::<SqlTimestamp>("created_at")?.0,
+        updated_at: row.column::<SqlTimestamp>("updated_at")?.0,
     })
 }
 
@@ -238,6 +255,21 @@ mod tests {
 
     use super::*;
     use crate::Pool;
+    use crate::testing::contract_tests;
+
+    contract_tests!(
+        create_get_list_round_trip,
+        list_paginates_ordered_by_name,
+        list_orders_names_bytewise,
+        set_state_changes_state,
+        update_returns_not_found_for_unknown_id,
+        set_state_returns_not_found_for_unknown_id,
+        duplicate_id_is_a_conflict,
+        zone_override_round_trips_and_clears,
+        zone_ops_on_unknown_camera_are_not_found,
+        corrupt_zones_json_is_invalid_row,
+        delete_removes_row,
+    );
 
     fn make_camera(name: &str) -> Camera {
         let now = Timestamp::now();
@@ -253,9 +285,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn create_get_list_round_trip() {
-        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+    async fn create_get_list_round_trip(pool: Pool) {
         let repo = SqlxCameraRepo::new(pool);
         let cam = make_camera("front");
         repo.create(&cam).await.unwrap();
@@ -265,9 +295,7 @@ mod tests {
         assert_eq!(listed.len(), 1);
     }
 
-    #[tokio::test]
-    async fn list_paginates_ordered_by_name() {
-        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+    async fn list_paginates_ordered_by_name(pool: Pool) {
         let repo = SqlxCameraRepo::new(pool);
         for name in ["a", "b", "c", "d"] {
             repo.create(&make_camera(name)).await.unwrap();
@@ -284,9 +312,26 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn set_state_changes_state() {
-        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+    /// Names sort by byte, as SQLite's `BINARY` collation does, on both
+    /// backends: uppercase before lowercase, punctuation by code point. A
+    /// PostgreSQL database with a linguistic default collation would sort
+    /// these case-insensitively unless the column is `COLLATE "C"`.
+    async fn list_orders_names_bytewise(pool: Pool) {
+        let repo = SqlxCameraRepo::new(pool);
+        for name in ["b", "B", "a", "A", "_x", "a-b", "ab"] {
+            repo.create(&make_camera(name)).await.unwrap();
+        }
+        let names: Vec<_> = repo
+            .list(10, 0)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|c| c.name)
+            .collect();
+        assert_eq!(names, vec!["A", "B", "_x", "a", "a-b", "ab", "b"]);
+    }
+
+    async fn set_state_changes_state(pool: Pool) {
         let repo = SqlxCameraRepo::new(pool);
         let cam = make_camera("back");
         repo.create(&cam).await.unwrap();
@@ -298,9 +343,7 @@ mod tests {
         assert_eq!(got.state_detail.as_deref(), Some("ok"));
     }
 
-    #[tokio::test]
-    async fn update_returns_not_found_for_unknown_id() {
-        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+    async fn update_returns_not_found_for_unknown_id(pool: Pool) {
         let repo = SqlxCameraRepo::new(pool);
         let mut cam = make_camera("ghost");
         cam.name = "renamed".into();
@@ -314,9 +357,7 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
-    async fn set_state_returns_not_found_for_unknown_id() {
-        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+    async fn set_state_returns_not_found_for_unknown_id(pool: Pool) {
         let repo = SqlxCameraRepo::new(pool);
         let err = repo
             .set_state(CameraId::new(), CameraState::Healthy, None)
@@ -331,9 +372,7 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
-    async fn duplicate_id_is_a_conflict() {
-        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+    async fn duplicate_id_is_a_conflict(pool: Pool) {
         let repo = SqlxCameraRepo::new(pool);
         let cam = make_camera("x");
         repo.create(&cam).await.unwrap();
@@ -349,9 +388,7 @@ mod tests {
 
     /// S77: the zone override round-trips — NULL (config-managed) by
     /// default, `Some` after `set_zones`, and NULL again after clearing.
-    #[tokio::test]
-    async fn zone_override_round_trips_and_clears() {
-        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+    async fn zone_override_round_trips_and_clears(pool: Pool) {
         let repo = SqlxCameraRepo::new(pool);
         let cam = make_camera("zoned");
         repo.create(&cam).await.unwrap();
@@ -382,9 +419,7 @@ mod tests {
         assert!(repo.get_zones(cam.id).await.unwrap().is_none());
     }
 
-    #[tokio::test]
-    async fn zone_ops_on_unknown_camera_are_not_found() {
-        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+    async fn zone_ops_on_unknown_camera_are_not_found(pool: Pool) {
         let repo = SqlxCameraRepo::new(pool);
         let ghost = CameraId::new();
         assert!(matches!(
@@ -405,17 +440,18 @@ mod tests {
 
     /// An out-of-band corrupt `zones_json` is a loud `InvalidRow`, never a
     /// silently empty zone list (db/schema.md A2).
-    #[tokio::test]
-    async fn corrupt_zones_json_is_invalid_row() {
-        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+    async fn corrupt_zones_json_is_invalid_row(pool: Pool) {
         let repo = SqlxCameraRepo::new(pool.clone());
         let cam = make_camera("corrupt");
         repo.create(&cam).await.unwrap();
-        sqlx::query("UPDATE cameras SET zones_json = 'not json' WHERE id = ?")
-            .bind(cam.id.to_string())
-            .execute(pool.inner())
-            .await
-            .unwrap();
+        on_pool!(pool, |p| sqlx::query(
+            "UPDATE cameras SET zones_json = 'not json' WHERE id = $1"
+        )
+        .bind(cam.id.to_string())
+        .execute(p)
+        .await
+        .unwrap()
+        .rows_affected());
         assert!(matches!(
             repo.get_zones(cam.id).await.unwrap_err(),
             DbError::InvalidRow {
@@ -425,9 +461,7 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
-    async fn delete_removes_row() {
-        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+    async fn delete_removes_row(pool: Pool) {
         let repo = SqlxCameraRepo::new(pool);
         let cam = make_camera("c");
         repo.create(&cam).await.unwrap();

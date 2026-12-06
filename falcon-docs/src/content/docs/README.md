@@ -100,7 +100,7 @@ Owns line. This table is the authoritative map.
 | [storage/backends.md](storage/backends.md) | `falcon-storage/src/backend.rs` |
 | [storage/redundancy.md](storage/redundancy.md) | `falcon-storage/src/redundant.rs` |
 | [storage/encryption.md](storage/encryption.md) | `falcon-storage/src/encryption.rs`, `falcon-storage/src/key_vault.rs`, `falcon-storage/src/encrypted.rs` |
-| [db/schema.md](db/schema.md) | `falcon-db/migrations/*.sql`, `falcon-db/src/types.rs` |
+| [db/schema.md](db/schema.md) | `falcon-db/migrations/sqlite/*.sql`, `falcon-db/src/types.rs` |
 | [db/repositories.md](db/repositories.md) | `falcon-db/src/pool.rs`, `falcon-db/src/error.rs`, `falcon-db/src/repositories.rs`, `falcon-db/src/repositories/*.rs` |
 | [stream/ingest.md](stream/ingest.md) | `falcon-stream/src/frame.rs`, `falcon-stream/src/ingest.rs` (+ `ingest/h265.rs`, `ingest/tests.rs`), `falcon-stream/src/error.rs` |
 | [stream/recording.md](stream/recording.md) | `falcon-stream/src/recorder.rs`, `falcon-stream/src/motion.rs` (+ `motion/luma.rs`, `motion/onvif.rs`, `motion/tests.rs`), `falcon-stream/src/muxer.rs` (+ `muxer/hevc.rs`) |

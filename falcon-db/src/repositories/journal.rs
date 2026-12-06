@@ -8,11 +8,10 @@
 use async_trait::async_trait;
 use falcon_core::Event;
 use jiff::Timestamp;
-use sqlx::Row;
 use tracing::{instrument, warn};
 
 use crate::error::DbError;
-use crate::pool::Pool;
+use crate::pool::{Backend, Inner, Pool, on_pool};
 use crate::time::SqlTimestamp;
 
 /// One journaled event and the position it was appended at.
@@ -53,8 +52,10 @@ pub trait EventJournalRepo: Send + Sync + 'static {
     /// longer decode are skipped (see [`JournalPage`]).
     async fn list_after(&self, after: u64, limit: u32) -> Result<JournalPage, DbError>;
 
-    /// The newest `seq` ever appended, or 0 when nothing was. Pruning does
-    /// not lower it.
+    /// The journal's high-water mark, 0 when nothing was appended: at least
+    /// the newest `seq` ever appended, and below the `seq` of every append
+    /// that starts after it returns. A refused duplicate append may raise it
+    /// past the newest row; pruning never lowers it.
     async fn latest_seq(&self) -> Result<u64, DbError>;
 
     /// Delete entries that occurred before `before`; returns how many.
@@ -73,6 +74,16 @@ impl SqlxEventJournalRepo {
     }
 }
 
+const APPEND_SQL: &str = "INSERT INTO event_journal (event_id, occurred_at, payload_json)
+     VALUES ($1, $2, $3)
+     ON CONFLICT (event_id) DO NOTHING
+     RETURNING seq";
+
+/// The PostgreSQL advisory-lock key that serializes journal appends: the
+/// ASCII bytes of `fjournal`, so it cannot collide by accident with another
+/// lock this database's clients take.
+const JOURNAL_APPEND_LOCK: i64 = i64::from_be_bytes(*b"fjournal");
+
 fn invalid(source: String) -> DbError {
     DbError::InvalidRow {
         entity: "event_journal",
@@ -80,7 +91,7 @@ fn invalid(source: String) -> DbError {
     }
 }
 
-/// SQLite hands `INTEGER` back as `i64`; a `seq` is AUTOINCREMENT from 1, so
+/// Both backends hand `seq` back as `i64`; it is assigned upward from 1, so
 /// a negative one is a corrupt row, not a value to wrap.
 fn seq_from_db(raw: i64) -> Result<u64, DbError> {
     u64::try_from(raw).map_err(|_| invalid(format!("negative seq {raw}")))
@@ -98,47 +109,73 @@ impl EventJournalRepo for SqlxEventJournalRepo {
     async fn append(&self, event: &Event) -> Result<u64, DbError> {
         let payload = serde_json::to_string(event)
             .map_err(|e| invalid(format!("failed to serialize event: {e}")))?;
-        let inserted: Option<i64> = sqlx::query_scalar(
-            "INSERT INTO event_journal (event_id, occurred_at, payload_json)
-             VALUES (?, ?, ?)
-             ON CONFLICT(event_id) DO NOTHING
-             RETURNING seq",
-        )
-        .bind(event.id.to_string())
-        .bind(SqlTimestamp(event.at))
-        .bind(payload)
-        .fetch_optional(self.pool.inner())
-        .await?;
-        let raw = match inserted {
-            Some(seq) => seq,
-            None => {
-                sqlx::query_scalar("SELECT seq FROM event_journal WHERE event_id = ?")
-                    .bind(event.id.to_string())
-                    .fetch_one(self.pool.inner())
+        // A refused duplicate still consumes a number on both backends, so
+        // `seq` can skip; it never repeats or decreases, which is all a
+        // resuming reader relies on.
+        let event_id = event.id.to_string();
+        let at = SqlTimestamp(event.at);
+        let inserted: Option<i64> = match self.pool.inner() {
+            // SQLite has one writer at a time, so appends commit in `seq`
+            // order by construction.
+            Inner::Sqlite(p) => {
+                sqlx::query_scalar(APPEND_SQL)
+                    .bind(&event_id)
+                    .bind(at)
+                    .bind(&payload)
+                    .fetch_optional(p)
                     .await?
             }
+            // PostgreSQL draws identity values outside any lock, so two
+            // concurrent appends (two replicas, or two pooled connections)
+            // could commit `seq` 6 before 5, and a reader paging `seq > 5`
+            // in between would never see 5. Holding a transaction-scoped
+            // advisory lock from draw to commit makes commit order `seq`
+            // order. The one multi-statement transaction in the crate.
+            Inner::Postgres(p) => {
+                let mut tx = p.begin().await?;
+                sqlx::query("SELECT pg_advisory_xact_lock($1)")
+                    .bind(JOURNAL_APPEND_LOCK)
+                    .execute(&mut *tx)
+                    .await?;
+                let inserted = sqlx::query_scalar(APPEND_SQL)
+                    .bind(&event_id)
+                    .bind(at)
+                    .bind(&payload)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+                tx.commit().await?;
+                inserted
+            }
+        };
+        let raw = match inserted {
+            Some(seq) => seq,
+            None => on_pool!(self.pool, |p| sqlx::query_scalar(
+                "SELECT seq FROM event_journal WHERE event_id = $1"
+            )
+            .bind(event.id.to_string())
+            .fetch_one(p)
+            .await?),
         };
         seq_from_db(raw)
     }
 
     #[instrument(skip(self))]
     async fn list_after(&self, after: u64, limit: u32) -> Result<JournalPage, DbError> {
-        let rows = sqlx::query(
+        let rows: Vec<(i64, String)> = on_pool!(self.pool, |p| sqlx::query_as(
             "SELECT seq, payload_json FROM event_journal
-             WHERE seq > ? ORDER BY seq ASC LIMIT ?",
+             WHERE seq > $1 ORDER BY seq ASC LIMIT $2",
         )
         .bind(seq_to_db(after))
-        .bind(limit)
-        .fetch_all(self.pool.inner())
-        .await?;
+        .bind(i64::from(limit))
+        .fetch_all(p)
+        .await?);
         let mut page = JournalPage {
             entries: Vec::with_capacity(rows.len()),
             rows: 0,
             scanned_to: after,
         };
-        for row in rows {
-            let seq = seq_from_db(row.try_get("seq")?)?;
-            let payload: String = row.try_get("payload_json")?;
+        for (seq, payload) in rows {
+            let seq = seq_from_db(seq)?;
             page.rows = page.rows.saturating_add(1);
             page.scanned_to = seq;
             match serde_json::from_str(&payload) {
@@ -153,22 +190,56 @@ impl EventJournalRepo for SqlxEventJournalRepo {
     }
 
     async fn latest_seq(&self) -> Result<u64, DbError> {
-        // `sqlite_sequence` keeps AUTOINCREMENT's high-water mark, which a
-        // prune of the newest rows does not lower; `MAX(seq)` would.
-        let raw: Option<i64> =
-            sqlx::query_scalar("SELECT seq FROM sqlite_sequence WHERE name = 'event_journal'")
-                .fetch_optional(self.pool.inner())
-                .await?;
+        // A prune of the newest rows must not lower the high-water mark, so
+        // neither backend reads it as `MAX(seq)` alone. SQLite's
+        // `sqlite_sequence` keeps AUTOINCREMENT's mark. PostgreSQL's identity
+        // sequence would count a value an in-flight or conflicting insert
+        // drew and never committed, so it takes the committed maximum and the
+        // mark `prune_before` recorded (migrations/postgres/0009).
+        let sql = match self.pool.backend() {
+            Backend::Sqlite => "SELECT seq FROM sqlite_sequence WHERE name = 'event_journal'",
+            Backend::Postgres => {
+                "SELECT GREATEST(
+                     (SELECT COALESCE(MAX(seq), 0) FROM event_journal),
+                     (SELECT pruned_seq FROM event_journal_high_water))"
+            }
+        };
+        let raw: Option<i64> = on_pool!(self.pool, |p| sqlx::query_scalar(sql)
+            .fetch_optional(p)
+            .await?);
         raw.map_or(Ok(0), seq_from_db)
     }
 
     #[instrument(skip(self))]
     async fn prune_before(&self, before: Timestamp) -> Result<u64, DbError> {
-        let result = sqlx::query("DELETE FROM event_journal WHERE occurred_at < ?")
-            .bind(SqlTimestamp(before))
-            .execute(self.pool.inner())
-            .await?;
-        Ok(result.rows_affected())
+        let before = SqlTimestamp(before);
+        let pruned = match self.pool.inner() {
+            Inner::Sqlite(p) => sqlx::query("DELETE FROM event_journal WHERE occurred_at < $1")
+                .bind(before)
+                .execute(p)
+                .await?
+                .rows_affected(),
+            // One statement, so the delete and the mark `latest_seq` reads
+            // commit together: a reader never sees the newest rows gone with
+            // the mark not yet raised.
+            Inner::Postgres(p) => {
+                let count: i64 = sqlx::query_scalar(
+                    "WITH pruned AS (
+                         DELETE FROM event_journal WHERE occurred_at < $1 RETURNING seq
+                     ), mark AS (
+                         UPDATE event_journal_high_water
+                         SET pruned_seq = GREATEST(
+                             pruned_seq, (SELECT COALESCE(MAX(seq), 0) FROM pruned))
+                     )
+                     SELECT COUNT(*) FROM pruned",
+                )
+                .bind(before)
+                .fetch_one(p)
+                .await?;
+                u64::try_from(count).unwrap_or(0)
+            }
+        };
+        Ok(pruned)
     }
 }
 
@@ -182,6 +253,7 @@ mod tests {
     use jiff::SignedDuration;
 
     use super::*;
+    use crate::testing::contract_tests;
 
     fn state_event(at: Timestamp) -> Event {
         Event::with_identity(
@@ -195,13 +267,52 @@ mod tests {
         )
     }
 
-    async fn repo() -> SqlxEventJournalRepo {
-        SqlxEventJournalRepo::new(Pool::connect_in_memory_for_tests().await.unwrap())
+    contract_tests!(
+        append_assigns_increasing_seqs_and_round_trips_the_event,
+        appending_the_same_event_twice_keeps_one_row,
+        list_after_honours_the_limit_in_seq_order,
+        an_undecodable_row_is_skipped_not_fatal,
+        pruning_never_lowers_or_reuses_seq,
+        concurrent_appends_get_distinct_seqs_in_order,
+    );
+
+    /// Appends racing on several pooled connections, as several replicas
+    /// would, each get their own `seq`, and a reader paging from 0 sees all
+    /// of them in `seq` order.
+    async fn concurrent_appends_get_distinct_seqs_in_order(pool: Pool) {
+        let repo = repo(pool);
+        let appends: Vec<_> = (0..16)
+            .map(|_| {
+                let repo = repo.clone();
+                tokio::spawn(
+                    async move { repo.append(&state_event(Timestamp::now())).await.unwrap() },
+                )
+            })
+            .collect();
+        let mut seqs = Vec::new();
+        for append in appends {
+            seqs.push(append.await.unwrap());
+        }
+        seqs.sort_unstable();
+        seqs.dedup();
+        assert_eq!(seqs.len(), 16, "every append got its own seq");
+        let listed: Vec<u64> = repo
+            .list_after(0, 100)
+            .await
+            .unwrap()
+            .entries
+            .iter()
+            .map(|e| e.seq)
+            .collect();
+        assert_eq!(listed, seqs);
     }
 
-    #[tokio::test]
-    async fn append_assigns_increasing_seqs_and_round_trips_the_event() {
-        let repo = repo().await;
+    fn repo(pool: Pool) -> SqlxEventJournalRepo {
+        SqlxEventJournalRepo::new(pool)
+    }
+
+    async fn append_assigns_increasing_seqs_and_round_trips_the_event(pool: Pool) {
+        let repo = repo(pool);
         assert_eq!(repo.latest_seq().await.unwrap(), 0);
         let first = state_event(Timestamp::now());
         let second = Event::new(EventPayload::SystemHealth(SystemHealthEvent {
@@ -233,18 +344,26 @@ mod tests {
         assert!(repo.list_after(2, 10).await.unwrap().entries.is_empty());
     }
 
-    #[tokio::test]
-    async fn appending_the_same_event_twice_keeps_one_row() {
-        let repo = repo().await;
+    async fn appending_the_same_event_twice_keeps_one_row(pool: Pool) {
+        let repo = repo(pool);
         let event = state_event(Timestamp::now());
         let seq = repo.append(&event).await.unwrap();
         assert_eq!(repo.append(&event).await.unwrap(), seq);
         assert_eq!(repo.list_after(0, 10).await.unwrap().entries.len(), 1);
+        // The refused append still consumed a number on both backends
+        // (SQLite's AUTOINCREMENT counter, PostgreSQL's identity), so the
+        // mark may sit past the one row, but never below it, and the next
+        // append lands past the mark: a reader that resumes from it misses
+        // nothing.
+        let latest = repo.latest_seq().await.unwrap();
+        assert!(latest >= seq, "latest {latest} < appended {seq}");
+        let next = repo.append(&state_event(Timestamp::now())).await.unwrap();
+        assert!(next > latest, "next {next} <= latest {latest}");
+        assert_eq!(repo.latest_seq().await.unwrap(), next);
     }
 
-    #[tokio::test]
-    async fn list_after_honours_the_limit_in_seq_order() {
-        let repo = repo().await;
+    async fn list_after_honours_the_limit_in_seq_order(pool: Pool) {
+        let repo = repo(pool);
         for _ in 0..5 {
             repo.append(&state_event(Timestamp::now())).await.unwrap();
         }
@@ -263,24 +382,24 @@ mod tests {
     /// Journal a row this release cannot decode, as an older or newer
     /// release's `Event` shape would leave behind.
     async fn append_undecodable(repo: &SqlxEventJournalRepo, at: Timestamp) {
-        sqlx::query(
+        on_pool!(repo.pool, |p| sqlx::query(
             "INSERT INTO event_journal (event_id, occurred_at, payload_json)
-             VALUES (?, ?, ?)",
+             VALUES ($1, $2, $3)",
         )
         .bind(EventId::new().to_string())
         .bind(SqlTimestamp(at))
         .bind(r#"{"id":"not-an-event","payload":{"type":"from_the_future"}}"#)
-        .execute(repo.pool.inner())
+        .execute(p)
         .await
-        .unwrap();
+        .unwrap()
+        .rows_affected());
     }
 
     /// A row that no longer decodes is skipped, not fatal: failing the
     /// page would end every replay that reaches it, and a reconnect with
     /// the same `Last-Event-ID` would hit it again until it is pruned.
-    #[tokio::test]
-    async fn an_undecodable_row_is_skipped_not_fatal() {
-        let repo = repo().await;
+    async fn an_undecodable_row_is_skipped_not_fatal(pool: Pool) {
+        let repo = repo(pool);
         let now = Timestamp::now();
         let first = state_event(now);
         let third = state_event(now);
@@ -302,9 +421,8 @@ mod tests {
     /// Pruning removes old rows, and a `seq` is never handed out again even
     /// when the newest rows were the ones pruned — a reused `seq` would make
     /// a reconnecting client skip the event that reused it.
-    #[tokio::test]
-    async fn pruning_never_lowers_or_reuses_seq() {
-        let repo = repo().await;
+    async fn pruning_never_lowers_or_reuses_seq(pool: Pool) {
+        let repo = repo(pool);
         let now = Timestamp::now();
         let old = now - SignedDuration::from_hours(48);
         repo.append(&state_event(old)).await.unwrap();

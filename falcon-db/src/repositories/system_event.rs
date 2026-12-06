@@ -3,12 +3,13 @@
 use async_trait::async_trait;
 use falcon_core::EventId;
 use jiff::Timestamp;
-use sqlx::Row;
+use sqlx::QueryBuilder;
 use tracing::instrument;
 use uuid::Uuid;
 
 use crate::error::DbError;
-use crate::pool::Pool;
+use crate::pool::{Pool, on_pool};
+use crate::row::DbRow;
 use crate::time::SqlTimestamp;
 use crate::types::{SystemEventRow, SystemEventSeverity};
 
@@ -51,10 +52,10 @@ impl SystemEventRepo for SqlxSystemEventRepo {
                 })
             })
             .transpose()?;
-        sqlx::query(
+        on_pool!(self.pool, |p| sqlx::query(
             "INSERT INTO system_events
              (id, occurred_at, component, severity, message, details_json)
-             VALUES (?, ?, ?, ?, ?, ?)",
+             VALUES ($1, $2, $3, $4, $5, $6)",
         )
         .bind(event.id.to_string())
         .bind(SqlTimestamp(event.occurred_at))
@@ -62,8 +63,9 @@ impl SystemEventRepo for SqlxSystemEventRepo {
         .bind(event.severity.as_str())
         .bind(&event.message)
         .bind(details)
-        .execute(self.pool.inner())
-        .await?;
+        .execute(p)
+        .await?
+        .rows_affected());
         Ok(())
     }
 
@@ -75,28 +77,34 @@ impl SystemEventRepo for SqlxSystemEventRepo {
         limit: u32,
         offset: u32,
     ) -> Result<Vec<SystemEventRow>, DbError> {
-        let mut q = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
-            "SELECT id, occurred_at, component, severity, message, details_json FROM system_events WHERE 1=1",
-        );
-        if let Some(since) = since {
-            q.push(" AND occurred_at >= ")
-                .push_bind(SqlTimestamp(since));
-        }
-        if let Some(component) = component {
-            q.push(" AND component = ").push_bind(component);
-        }
-        q.push(" ORDER BY occurred_at DESC LIMIT ")
-            .push_bind(limit)
-            .push(" OFFSET ")
-            .push_bind(offset);
-        let rows = q.build().fetch_all(self.pool.inner()).await?;
-        rows.into_iter().map(row_to_event).collect()
+        on_pool!(self.pool, |p| {
+            let mut q = QueryBuilder::new(
+                "SELECT id, occurred_at, component, severity, message, details_json FROM system_events WHERE 1=1",
+            );
+            if let Some(since) = since {
+                q.push(" AND occurred_at >= ")
+                    .push_bind(SqlTimestamp(since));
+            }
+            if let Some(component) = component {
+                q.push(" AND component = ").push_bind(component);
+            }
+            q.push(" ORDER BY occurred_at DESC LIMIT ")
+                .push_bind(i64::from(limit))
+                .push(" OFFSET ")
+                .push_bind(i64::from(offset));
+            q.build()
+                .fetch_all(p)
+                .await?
+                .iter()
+                .map(row_to_event)
+                .collect()
+        })
     }
 }
 
-fn row_to_event(row: sqlx::sqlite::SqliteRow) -> Result<SystemEventRow, DbError> {
-    let id_str: String = row.try_get("id")?;
-    let sev_str: String = row.try_get("severity")?;
+fn row_to_event(row: &impl DbRow) -> Result<SystemEventRow, DbError> {
+    let id_str: String = row.column("id")?;
+    let sev_str: String = row.column("severity")?;
     let id = Uuid::parse_str(&id_str).map_err(|e| DbError::InvalidRow {
         entity: "system_event",
         source: format!("invalid id {id_str:?}: {e}").into(),
@@ -105,7 +113,7 @@ fn row_to_event(row: sqlx::sqlite::SqliteRow) -> Result<SystemEventRow, DbError>
         entity: "system_event",
         source: format!("invalid severity {sev_str:?}").into(),
     })?;
-    let details_str: Option<String> = row.try_get("details_json")?;
+    let details_str: Option<String> = row.column("details_json")?;
     let details = details_str
         .as_deref()
         .map(serde_json::from_str)
@@ -116,10 +124,10 @@ fn row_to_event(row: sqlx::sqlite::SqliteRow) -> Result<SystemEventRow, DbError>
         })?;
     Ok(SystemEventRow {
         id: EventId::from_uuid(id),
-        occurred_at: row.try_get::<SqlTimestamp, _>("occurred_at")?.0,
-        component: row.try_get("component")?,
+        occurred_at: row.column::<SqlTimestamp>("occurred_at")?.0,
+        component: row.column("component")?,
         severity,
-        message: row.try_get("message")?,
+        message: row.column("message")?,
         details,
     })
 }
@@ -128,10 +136,11 @@ fn row_to_event(row: sqlx::sqlite::SqliteRow) -> Result<SystemEventRow, DbError>
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+    use crate::testing::contract_tests;
 
-    #[tokio::test]
-    async fn record_and_list() {
-        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+    contract_tests!(record_and_list, list_paginates_newest_first);
+
+    async fn record_and_list(pool: Pool) {
         let repo = SqlxSystemEventRepo::new(pool);
         let evt = SystemEventRow {
             id: EventId::new(),
@@ -148,9 +157,7 @@ mod tests {
         assert_eq!(list[0].details, Some(serde_json::json!({"dropped": 17})));
     }
 
-    #[tokio::test]
-    async fn list_paginates_newest_first() {
-        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+    async fn list_paginates_newest_first(pool: Pool) {
         let repo = SqlxSystemEventRepo::new(pool);
         for i in 0..4 {
             let evt = SystemEventRow {

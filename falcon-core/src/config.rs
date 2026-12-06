@@ -563,7 +563,9 @@ impl Default for KeyVaultConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, Validate)]
 #[serde(deny_unknown_fields, default)]
 pub struct DatabaseConfig {
-    /// SQLite URL, e.g. `sqlite://data/falcon.sqlite?mode=rwc`.
+    /// Database URL; its scheme picks the backend (adr/0006): SQLite for a
+    /// single node, e.g. `sqlite://data/falcon.sqlite?mode=rwc`, or
+    /// PostgreSQL for HA, e.g. `postgres://falcon:secret@db/falcon`.
     #[validate(length(min = 1))]
     pub url: String,
     /// `sqlx` connection pool size.
