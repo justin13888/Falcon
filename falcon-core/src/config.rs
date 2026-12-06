@@ -296,7 +296,7 @@ fn validate_trusted_proxies(entries: &[String]) -> Result<(), ValidationError> {
 
 /// Bounds on `storage.chunk_duration`: a chunk must hold at least one 2 s
 /// fragment, and at most five minutes. A seal through a backend that cannot
-/// stream (a redundant or encrypted stack) holds the chunk in memory, about
+/// stream (a redundant stack) holds the chunk in memory, about
 /// 300 MB for an 8 Mbps main stream at the cap, and the spool holds that
 /// much footage per camera that no backend has yet.
 fn validate_chunk_duration(duration: &Duration) -> Result<(), ValidationError> {
