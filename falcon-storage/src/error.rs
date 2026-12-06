@@ -64,6 +64,14 @@ pub enum EncryptionError {
     OpenFailed,
     #[error("sealed payload too short (got {got} bytes, need at least {need})")]
     PayloadTooShort { got: usize, need: usize },
+    /// Sealed camera credentials in a format this build does not read
+    /// (adr/0044).
+    #[error("sealed camera credentials have unknown format version {0}")]
+    UnknownCredentialFormat(u8),
+    /// Camera credentials that authenticated but do not decode: a bug, not
+    /// a wrong key.
+    #[error("sealed camera credentials decode to a malformed record")]
+    MalformedCredentials,
 }
 
 /// Errors at the storage backend level (filesystem / S3 / opendal).
