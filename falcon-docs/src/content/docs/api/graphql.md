@@ -287,7 +287,7 @@ with the S77 backend (D8 records why it waited). The shape, pinned:
   ([server/wiring](../server/wiring.md) runtime lifecycle). A camera with
   no running chain is a no-op; the persisted zones apply at its next
   start. Zones shape the motion gate only on a camera with a `motion`
-  recording mode (adr/0043); a zone write on any other camera persists
+  recording mode (adr/0044); a zone write on any other camera persists
   but is inert until such a mode is set.
 
 Camera administration through GraphQL remains what the mutation table

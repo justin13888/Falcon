@@ -8,7 +8,7 @@ use falcon_core::CameraConfig;
 use falcon_media::{AlwaysRecord, MotionGate, VideoCodec};
 use falcon_vision::{AnalysisCapability, LumaDeltaConfig, LumaDeltaGate};
 
-/// Select a camera's motion gate from its recording settings (adr/0043,
+/// Select a camera's motion gate from its recording settings (adr/0044,
 /// [server/wiring](../../docs/server/wiring.md) matrix): a camera whose
 /// mode, or any schedule window's mode, is `motion` gets the production
 /// `LumaDeltaGate` built from its `motion_*` thresholds; any other the

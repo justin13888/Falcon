@@ -7,7 +7,7 @@
 //! Every frame is recorded whatever the camera's recording mode: the motion
 //! gate's verdict only marks the chunk holding the frame as having motion,
 //! and retention keeps or discards the chunk on that mark later
-//! (adr/0043).
+//! (adr/0044).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -385,7 +385,7 @@ impl Recorder {
                             .await?;
                         }
                         // The verdict marks the frame's chunk; it never
-                        // drops the frame (adr/0043).
+                        // drops the frame (adr/0044).
                         let motion =
                             matches!(self.motion.decide(&frame).await?, MotionDecision::Record);
                         if !motion {
@@ -2867,7 +2867,7 @@ mod tests {
         }
     }
 
-    /// adr/0043: the gate's verdict never drops a frame. Every frame is
+    /// adr/0044: the gate's verdict never drops a frame. Every frame is
     /// recorded, and only the chunks holding frames with motion are sealed
     /// as having motion, for retention to judge later.
     #[tokio::test]

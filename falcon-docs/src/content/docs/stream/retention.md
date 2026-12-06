@@ -4,11 +4,11 @@ status: draft
 ---
 
 **Owns:** `falcon-record/src/retention.rs`, `falcon-record/src/schedule.rs`, `falcon-record/src/orphan.rs`
-**Related:** [ADR 0043](/developer/decisions/0043-recording-modes-schedules-and-retention-tiers/), [../configuration.md](../configuration.md) (`cameras.*.recording`), [../storage/interface.md](../storage/interface.md) (`delete`), [../server/wiring.md](../server/wiring.md), [../core/shutdown.md](../core/shutdown.md)
+**Related:** [ADR 0044](/developer/decisions/0044-recording-modes-schedules-and-retention-tiers/), [../configuration.md](../configuration.md) (`cameras.*.recording`), [../storage/interface.md](../storage/interface.md) (`delete`), [../server/wiring.md](../server/wiring.md), [../core/shutdown.md](../core/shutdown.md)
 
 ## Purpose
 
-Keep each camera's footage by its recording settings (adr/0043) and
+Keep each camera's footage by its recording settings (adr/0044) and
 delete the rest — whole chunks, object then row. The recorder writes every
 frame; this sweeper is where recording modes, schedules, tiers and quotas
 take effect, and the only component that removes recorded data.

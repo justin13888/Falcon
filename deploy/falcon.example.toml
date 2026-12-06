@@ -171,7 +171,7 @@ login_window = "15m"   # ...counted per username and per client address
 # detection_enabled = true
 # face_enabled = true
 #
-# Recording mode, schedule and retention tiers (adr/0043). Every frame is
+# Recording mode, schedule and retention tiers (adr/0044). Every frame is
 # recorded; retention keeps it by mode: "continuous" keeps every chunk,
 # "motion" chunks with motion (plus pre/post-roll), "events" only chunks
 # overlapping a review item. Event footage is kept the longer of the two
@@ -187,7 +187,7 @@ login_window = "15m"   # ...counted per username and per client address
 # [cameras.front_door.recording.schedule]
 # utc_offset = "+00:00"
 # [[cameras.front_door.recording.schedule.windows]]
-# days = ["mon", "tue", "wed", "thu", "fri"]
+# days = ["monday", "tuesday", "wednesday", "thursday", "friday"]
 # start = "08:00"
 # end = "18:00"
 # mode = "motion"

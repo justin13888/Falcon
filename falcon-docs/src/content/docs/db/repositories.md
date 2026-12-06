@@ -184,7 +184,7 @@ a chunk — its chunk's `storage_key`, `byte_offset` and stored `size_bytes`
 | `seal` | Marks an uploaded chunk `sealed` with its end, size and motion mark. |
 | `get` | `Option<Chunk>`. |
 | `list_open` | Chunks still `open` — what boot recovery and the runtime chunk sweep reconcile. |
-| `list_sealed_in_tier` | One camera's **sealed** chunks of one retention tier that ended before a cutoff, oldest first — the retention sweep's feeds ([stream/retention](../stream/retention.md), adr/0043). |
+| `list_sealed_in_tier` | One camera's **sealed** chunks of one retention tier that ended before a cutoff, oldest first — the retention sweep's feeds ([stream/retention](../stream/retention.md), adr/0044). |
 | `set_tier` | Sets a chunk's retention tier. |
 | `motion_between` | Whether a camera has a sealed chunk with motion overlapping a span — motion mode's pre- and post-roll. |
 | `tiered_bytes` | A camera's tiered sealed bytes, against its quota; a chunk awaiting its tier is not counted. |
@@ -236,6 +236,20 @@ limit, offset)` ordered `occurred_at DESC LIMIT ? OFFSET ?`
 >=, resource =, limit, offset)` ordered `occurred_at DESC LIMIT ? OFFSET ?`
 (`audit.rs:76-91`).
 Append-only — no update or delete methods exist by design.
+
+**Alerts** (migration 0014, adr/0043, [server/alerts](../server/alerts.md)):
+
+| Repository | Contract |
+|---|---|
+| `AlertRuleRepo` | `create` (unknown user → `NotFound("user")`), `get`, `list_for_user` and `list_enabled` oldest first, `update`, `delete`. |
+| `AlertChannelRepo` | `create`, `get`, `list_for_user` oldest first, `delete` (cascades its deliveries). |
+| `ArmingRepo` | `get` answers away with no schedule until the first `set`, which upserts the one row. |
+| `AlertNotificationRepo` | `record` inserts a notification and its deliveries in one transaction, `ON CONFLICT DO NOTHING` on `(user_id, review_item_id)`, and answers whether it was new; `get`; `list_for_user` newest first; `deliveries`; `last_notified(rule, camera)` for cooldown; `prune_before`. |
+| `AlertOutboxRepo` | `due` (pending, `next_attempt_at <= now`, rules' deliveries before test ones, then earliest due first, with channel and notification); `claim` moves `next_attempt_at` to a lease only if it still holds the value read, so one worker wins; `delivered`; `failed` with a retry time stays pending, without one fails. |
+
+`Repositories` implements the `AlertStore` and `AlertOutbox` ports for
+`falcon-alerts`. Its audience is `None` for a missing or disabled account,
+every camera for an admin or `all_cameras`, else the grants.
 
 `DetectionFilter`, `AudioFilter` and `ReviewFilter` also carry `cameras:
 Option<Vec<CameraId>>`, the caller's granted cameras (adr/0005): `None` is

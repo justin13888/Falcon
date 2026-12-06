@@ -2,7 +2,7 @@
 //!
 //! A camera in motion mode marks each chunk by whether anything is
 //! "happening" in the scene, and retention keeps or discards the chunk on
-//! that mark (adr/0043); the recorder writes every frame either way.
+//! that mark (adr/0044); the recorder writes every frame either way.
 //! [`LumaDeltaGate`] is the production gate
 //! ([stream/recording](../../docs/stream/recording.md) Design).
 

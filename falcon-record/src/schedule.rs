@@ -1,5 +1,5 @@
 //! Which recording mode is in force when, and what a sealed chunk is kept
-//! as (adr/0043). Pure: retention gathers the facts from the database and
+//! as (adr/0044). Pure: retention gathers the facts from the database and
 //! asks here.
 
 use std::time::Duration;
@@ -166,7 +166,7 @@ mod tests {
         let s = scheduled(
             0,
             vec![window(
-                &[Weekday::Mon],
+                &[Weekday::Monday],
                 8 * 60,
                 18 * 60,
                 RecordingMode::Continuous,
@@ -190,7 +190,7 @@ mod tests {
         let s = scheduled(
             -5 * 3600,
             vec![window(
-                &[Weekday::Mon],
+                &[Weekday::Monday],
                 8 * 60,
                 9 * 60,
                 RecordingMode::Continuous,
@@ -206,7 +206,7 @@ mod tests {
         );
         let s = scheduled(
             5 * 3600,
-            vec![window(&[Weekday::Mon], 0, 3 * 60, RecordingMode::Motion)],
+            vec![window(&[Weekday::Monday], 0, 3 * 60, RecordingMode::Motion)],
         );
         assert_eq!(
             mode_at(&s, at("2026-12-06T21:00:00Z")),
@@ -219,7 +219,7 @@ mod tests {
         let s = scheduled(
             0,
             vec![window(
-                &[Weekday::Mon],
+                &[Weekday::Monday],
                 23 * 60,
                 24 * 60,
                 RecordingMode::Motion,
@@ -240,7 +240,7 @@ mod tests {
         let s = scheduled(
             0,
             vec![window(
-                &[Weekday::Mon],
+                &[Weekday::Monday],
                 8 * 60,
                 9 * 60,
                 RecordingMode::Continuous,
@@ -361,8 +361,7 @@ mod tests {
             s.mode = default;
             prop_assert_eq!(mode_at(&s, when), default);
             s.schedule.windows = vec![window(
-                &[Weekday::Mon, Weekday::Tue, Weekday::Wed, Weekday::Thu,
-                  Weekday::Fri, Weekday::Sat, Weekday::Sun],
+                &Weekday::ALL,
                 0,
                 24 * 60,
                 whole_week,

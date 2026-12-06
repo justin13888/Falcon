@@ -4,6 +4,7 @@
 //! UTC strings. Each type converts from the repository row or bus event it
 //! presents; none is stored.
 
+mod alerts;
 mod camera_recording;
 mod cameras;
 mod events;
@@ -14,8 +15,13 @@ mod playback;
 mod review;
 mod system;
 
+pub use alerts::{
+    AlertChannel, AlertChannelKind, AlertDelivery, AlertNotification, AlertNotificationDetail,
+    AlertRule, AlertRuleInput, Arming, ArmingMode, ArmingTransition, CreateAlertChannel,
+    CreatedAlertChannel, DeliveryState, QuietHours, SetArming, Weekday,
+};
 pub use camera_recording::{
-    CameraRecording, RecordingMode, RecordingSchedule, RecordingSettings, ScheduleWindow, Weekday,
+    CameraRecording, RecordingMode, RecordingSchedule, RecordingSettings, ScheduleWindow,
 };
 pub use cameras::{
     AddCamera, Camera, CameraMask, CameraRegions, CameraState, CameraZone, LiveStream, SetMasks,

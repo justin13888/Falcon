@@ -133,13 +133,13 @@ pub struct Chunk {
     pub size_bytes: u64,
     pub state: ChunkState,
     /// Whether the camera's motion gate saw motion in it, set when it is
-    /// sealed (migration 0014, adr/0043).
+    /// sealed (migration 0015, adr/0044).
     pub motion: bool,
     /// What retention decided to keep it as.
     pub tier: ChunkTier,
 }
 
-/// What retention keeps a sealed chunk as (adr/0043).
+/// What retention keeps a sealed chunk as (adr/0044).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChunkTier {

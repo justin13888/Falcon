@@ -1,5 +1,5 @@
--- Migration 0014 — recording modes, schedules and retention tiers
--- (adr/0043).
+-- Migration 0015 — recording modes, schedules and retention tiers
+-- (adr/0044).
 --
 -- `motion` says whether the motion gate saw motion in the chunk; a camera
 -- without a gate marks every chunk, and a chunk recovered after a crash

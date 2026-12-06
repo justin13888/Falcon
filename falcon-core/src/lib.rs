@@ -8,6 +8,7 @@
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
+mod alerts;
 mod build_info;
 mod clock;
 mod config;
@@ -23,6 +24,11 @@ mod records;
 mod shutdown;
 mod zones;
 
+pub use alerts::{
+    AlertAudience, AlertChannel, AlertChannelKind, AlertDelivery, AlertNotification, AlertNotifier,
+    AlertOutbox, AlertRule, AlertStore, ArmingMode, ArmingState, ArmingTransition, DeliveryState,
+    DueDelivery, MAX_UTC_OFFSET_MINUTES, MINUTES_PER_DAY, QuietHours, Weekday,
+};
 pub use build_info::{BuildInfo, LICENSE, REVISION, SOURCE_URL, VERSION};
 pub use clock::{Clock, WallClock};
 pub use config::{
@@ -42,8 +48,9 @@ pub use export::{
     INLINE_CLIP_MAX_SPAN,
 };
 pub use ids::{
-    ApiTokenId, CameraId, EventId, ExportId, FaceEnrollmentId, FaceIdentityId, IdParseError,
-    RecordingId, ReviewItemId, SegmentId, SessionId, UserId,
+    AlertChannelId, AlertDeliveryId, AlertNotificationId, AlertRuleId, ApiTokenId, CameraId,
+    EventId, ExportId, FaceEnrollmentId, FaceIdentityId, IdParseError, RecordingId, ReviewItemId,
+    SegmentId, SessionId, UserId,
 };
 pub use observability::{
     MetricsHandle, ObservabilityGuard, init, init_minimal, init_minimal_stderr,
@@ -51,7 +58,7 @@ pub use observability::{
 pub use ports::{DetectionSink, FaceGallery, PortError, ReviewSink};
 pub use recording::{
     ClockTime, RecordingMode, RecordingSchedule, RecordingSettings, ScheduleWindow, UtcOffset,
-    Weekday, validate_recording_settings,
+    validate_recording_settings,
 };
 pub use recording_cursor::{RecordingCursors, RecordingPosition};
 pub use records::{

@@ -1,6 +1,6 @@
 amends "Adr.pkl"
 
-id = 43
+id = 44
 title = "Recording modes, schedules and retention tiers decided per chunk"
 status = "accepted"
 date = "2026-12-06"

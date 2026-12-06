@@ -92,7 +92,7 @@ pub trait ReviewRepo: Send + Sync + 'static {
     ) -> Result<(), DbError>;
     /// Whether an item of the camera not marked false positive overlaps
     /// `[from, to]`, an open item reaching to now: what makes footage
-    /// event footage for retention (adr/0043).
+    /// event footage for retention (adr/0044).
     async fn overlaps(
         &self,
         camera_id: CameraId,
@@ -387,7 +387,7 @@ mod tests {
         Timestamp::from_second(Timestamp::now().as_second()).unwrap()
     }
 
-    /// Retention's event check (adr/0043): a closed item overlaps the
+    /// Retention's event check (adr/0044): a closed item overlaps the
     /// ranges it touches, an open one every range after its start, and an
     /// item marked false positive none.
     async fn overlaps_sees_open_and_closed_items_but_not_false_positives(pool: Pool) {

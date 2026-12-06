@@ -125,7 +125,7 @@ pub(super) fn spawn_retention_sweeper(
     event_bus: &Arc<dyn EventBus>,
     shutdown: &GracefulShutdown,
 ) -> JoinHandle<()> {
-    // Retention sweeper (adr/0043): one supervised task sweeping every
+    // Retention sweeper (adr/0044): one supervised task sweeping every
     // camera row each tick by its effective recording settings, read afresh
     // every sweep (the API override, else the config file's, else
     // keep-forever for a camera added through the API). When

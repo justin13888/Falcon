@@ -1,4 +1,4 @@
-//! Retention sweeper (adr/0043): tiers each camera's sealed chunks by its
+//! Retention sweeper (adr/0044): tiers each camera's sealed chunks by its
 //! recording settings, deletes whole chunks whose tier's day window has
 //! passed, and enforces each camera's byte quota; plus the emergency
 //! disk-pressure eviction loop (oldest-first, ignoring every setting) that
@@ -38,7 +38,7 @@ const EVICTION_BATCH: u32 = 2;
 const EVICTION_PASS_CAP: usize = 16;
 /// The shortest time a sealed chunk waits before it is tiered, so the
 /// review items around it, and its neighbours' motion marks, have been
-/// reported (adr/0043).
+/// reported (adr/0044).
 const MIN_DECISION_DELAY: Duration = Duration::from_secs(600);
 /// Chunks fetched per quota batch.
 const QUOTA_BATCH: u32 = 16;
@@ -55,7 +55,7 @@ pub struct RetentionConfig {
 }
 
 impl RetentionConfig {
-    /// The production tunables (adr/0043): a sweep every 5 minutes, 200
+    /// The production tunables (adr/0044): a sweep every 5 minutes, 200
     /// chunks a sweep, and a decision delay of 10 minutes or two chunk
     /// lengths, whichever is longer.
     #[must_use]
@@ -426,7 +426,7 @@ impl RetentionSweeper {
             spend(budget, expired.len());
             for chunk in expired {
                 // An event reported since the chunk was tiered keeps it as
-                // event footage instead (adr/0043).
+                // event footage instead (adr/0044).
                 if tier != ChunkTier::Event && self.overlaps_event(&chunk, settings).await? {
                     self.chunks
                         .set_tier(&chunk.storage_key, ChunkTier::Event)
@@ -454,7 +454,7 @@ impl RetentionSweeper {
     /// neither counted nor deleted: the review items that decide it may not
     /// be reported yet, so it waits for tiering like any other. A non-event
     /// chunk a review item reported since its tiering overlaps is promoted
-    /// to `event` instead, as at expiry (adr/0043).
+    /// to `event` instead, as at expiry (adr/0044).
     async fn enforce_quota(
         &self,
         camera_id: CameraId,

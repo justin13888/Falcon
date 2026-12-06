@@ -285,7 +285,7 @@ label, the embedded `id` is the UUID used in the database
 | `segment_duration_seconds` | required | `[1.0, 60.0]` | target segment length; rounded to keyframe boundaries |
 | `llhls` | `false` | bool | serve this camera as Low-Latency HLS ([stream/hls](stream/hls.md) D1). Off by default: turning it on changes the on-disk shape of every segment the camera writes (one `moof`+`mdat` becomes a run of parts) and Falcon has no browser harness, so the format is verified against the RFC and a demuxer rather than a real player. With it off the camera serves a byte-identical plain HLS playlist |
 | `part_duration_seconds` | `0.5` | `[0.1, 4.0]`, `≤ segment_duration_seconds` | target LL-HLS partial-segment length ([stream/hls](stream/hls.md) `EXT-X-PART`) — the live-edge latency floor. Parts are held in memory and never written to storage, so lowering this costs CPU and RAM, never disk writes ([operations/host-setup](operations/host-setup.md) "Write budget") |
-| `recording` | see below | table | recording mode, schedule and retention tiers (adr/0043) |
+| `recording` | see below | table | recording mode, schedule and retention tiers (adr/0044) |
 | `recording.mode` | `continuous` | `continuous` \| `motion` \| `events` | what retention keeps outside every schedule window: every chunk, chunks with motion (a motion gate runs), or only chunks overlapping a review item. Every frame is recorded whatever the mode |
 | `recording.continuous_days` | `7` | `[0, 3650]`; `0` = forever | days to keep chunks the mode keeps that overlap no review item |
 | `recording.event_days` | `30` | `[0, 3650]`; `0` = forever | days to keep chunks overlapping a review item (not marked false positive), when longer than `continuous_days` |
@@ -294,7 +294,7 @@ label, the embedded `id` is the UUID used in the database
 | `recording.post_roll_seconds` | `10` | `[0, 300]` | footage after a review item or motion kept with it |
 | `recording.schedule.utc_offset` | `+00:00` | `±HH:MM` or `Z`, at most ±18:00 | the fixed offset schedule windows are read in; it does not follow daylight saving time |
 | `recording.schedule.windows` | `[]` | array of tables; windows sharing a day may not overlap | weekly windows that switch the mode |
-| `recording.schedule.windows[].days` | required | non-empty, each of `mon`…`sun` once | the days the window covers |
+| `recording.schedule.windows[].days` | required | non-empty, each of `monday`…`sunday` once | the days the window covers |
 | `recording.schedule.windows[].start` / `end` | required | `HH:MM`, `start < end`, `end` may be `24:00` | the window's span each day; split a window across midnight in two |
 | `recording.schedule.windows[].mode` | required | as `recording.mode` | the mode inside the window |
 | `motion_sensitivity` | `0.02` | f32, `(0.0, 1.0]` | fraction of a zone's pixels that must change before the zone fires ([stream/recording](stream/recording.md)) |
@@ -330,7 +330,7 @@ a restart, and `Camera.zonesSource` keeps the override state visible.
 Masks follow the same rule through `cameras.masks_json`, set and cleared
 with `PUT`/`DELETE /api/cameras/{id}/masks`, and recording settings
 through `cameras.recording_json`, set and cleared with
-`PUT`/`DELETE /api/cameras/{id}/recording` (adr/0043).
+`PUT`/`DELETE /api/cameras/{id}/recording` (adr/0044).
 
 **Review items (adr/0038):** a camera's confirmed objects are grouped
 into one review item until none is seen for `detection.review_gap`. An

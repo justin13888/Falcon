@@ -34,7 +34,7 @@ struct OpenChunk {
     media: Duration,
     /// End of its last fragment.
     ended_at: Timestamp,
-    /// The motion gate saw motion in one of its fragments (adr/0043).
+    /// The motion gate saw motion in one of its fragments (adr/0044).
     motion: bool,
 }
 

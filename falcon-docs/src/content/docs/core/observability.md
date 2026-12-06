@@ -94,7 +94,7 @@ implementation names, `label` is a COCO class, `result` is the enum below.
 | `falcon_storage_disk_available_bytes` | gauge | `root` | `falcon-storage/src/disk.rs` (`sample_root`) |
 | `falcon_storage_disk_used_ratio` | gauge | `root` | `falcon-storage/src/disk.rs` (`sample_root`) |
 | `falcon_recorder_frames_recorded_total` | counter | `camera` | `falcon-stream/src/recorder.rs:146` |
-| `falcon_recorder_frames_without_motion_total` | counter | `camera` | `falcon-record/src/recorder.rs` (frames the motion gate saw no motion in; every frame is recorded, adr/0043) |
+| `falcon_recorder_frames_without_motion_total` | counter | `camera` | `falcon-record/src/recorder.rs` (frames the motion gate saw no motion in; every frame is recorded, adr/0044) |
 | `falcon_recorder_segment_append_seconds` | histogram | `muxer` | `falcon-record/src/recorder.rs` (`finalize_segment` — one fragment into the open chunk's spool entry, adr/0008) |
 | `falcon_recorder_chunk_seal_seconds` | histogram | — | `falcon-record/src/chunking.rs` (upload of a full chunk: the one backend write per chunk) |
 | `falcon_recorder_chunks_sealed_total` | counter | `camera` | `falcon-record/src/chunking.rs` |
@@ -111,7 +111,7 @@ implementation names, `label` is a COCO class, `result` is the enum below.
 | `falcon_keyframes_lagged_total` | counter | `camera` (absent on unlabelled broadcasters) | `falcon-stream/src/keyframe.rs` (`subscribe` lag adapter, incremented by the lost count; sustained lag also degrades `cv:keyframes:{id}`, [stream/keyframes](../stream/keyframes.md)) |
 | `falcon_ingest_timeouts_total` | counter | `camera`, `phase` ∈ {`describe`, `setup`, `play`, `read`} | `falcon-stream/src/ingest.rs` (`timeout_error` — `[ingest]` timeout expiries, [stream/ingest](../stream/ingest.md)) |
 | `falcon_ingest_invalid_frames_total` | counter | `camera` | `falcon-stream/src/ingest.rs` (invalid-frame gate: every skipped malformed access unit, [stream/ingest](../stream/ingest.md)) |
-| `falcon_retention_deleted_total` | counter | — | `falcon-record/src/retention.rs` (chunks discarded or past their tier's window, adr/0043) |
+| `falcon_retention_deleted_total` | counter | — | `falcon-record/src/retention.rs` (chunks discarded or past their tier's window, adr/0044) |
 | `falcon_retention_tiered_total` | counter | `tier` | `falcon-record/src/retention.rs` (sealed chunks given a retention tier: `continuous`, `event` or `discard`) |
 | `falcon_retention_quota_deleted_total` | counter | `camera` | `falcon-record/src/retention.rs` (chunks deleted to bring a camera under `recording.quota_bytes`) |
 | `falcon_orphans_deleted_total` | counter | — | `falcon-stream/src/orphan.rs` (orphan sweep collected an unreferenced object, [stream/retention](../stream/retention.md)) |
@@ -153,6 +153,11 @@ implementation names, `label` is a COCO class, `result` is the enum below.
 | `falcon_db_wal_checkpoint_total` | counter | `mode` ∈ {`truncate`}, `result` ∈ {`ok`, `busy`, `err`} | `falcon-db/src/pool.rs` (`checkpoint_truncate`, shutdown only — [db/repositories](../db/repositories.md) D9) |
 | `falcon_db_wal_checkpoint_seconds` | histogram | `mode` ∈ {`truncate`} | `falcon-db/src/pool.rs` (`checkpoint_truncate`) |
 | `falcon_db_journal_undecodable_total` | counter | — | `falcon-db/src/repositories/journal.rs` (`list_after` — a journaled event this release cannot decode, skipped from the replay) |
+| `falcon_alerts_notifications_total` | counter | `source` ∈ {`rule`, `test`} | `falcon-alerts/src/engine.rs` (`raise` — a notification recorded and published, [server/alerts](../server/alerts.md)) |
+| `falcon_alerts_suppressed_total` | counter | `reason` ∈ {`audience`, `cooldown`, `duplicate`} | `falcon-alerts/src/engine.rs` (a matching rule that stayed silent) |
+| `falcon_alerts_evaluation_failures_total` | counter | — | `falcon-alerts/src/engine.rs` (`run` — a review item whose rules could not be read or whose notification could not be recorded) |
+| `falcon_alerts_lagged_events_total` | counter | — | `falcon-alerts/src/engine.rs` (`run` — bus events the engine fell behind on and never evaluated) |
+| `falcon_alerts_delivery_attempts_total` | counter | `channel` ∈ {`webhook`, `unified_push`}, `result` ∈ {`delivered`, `retry`, `failed`} | `falcon-alerts/src/outbox.rs` (one claimed delivery sent) |
 
 Notes on `result` semantics for `falcon_storage_put_total`: `err` is used
 for both a failed primary attempt and a failed synchronous fallback attempt

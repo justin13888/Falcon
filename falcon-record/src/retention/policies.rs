@@ -1,5 +1,5 @@
 //! Where retention reads each camera's recording settings, every sweep, so
-//! a change through the API applies without a restart (adr/0043).
+//! a change through the API applies without a restart (adr/0044).
 
 use std::collections::HashMap;
 use std::sync::Arc;

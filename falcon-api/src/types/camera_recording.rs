@@ -1,12 +1,12 @@
 //! A camera's recording settings: its mode, weekly schedule and retention
-//! tiers (adr/0043).
+//! tiers (adr/0044).
 
 use falcon_core::{ClockTime, UtcOffset};
 use kynos::prelude::*;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::ZoneSource;
+use super::{Weekday, ZoneSource};
 
 /// What footage retention keeps beyond the event tier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schema)]
@@ -36,47 +36,6 @@ impl From<RecordingMode> for falcon_core::RecordingMode {
             RecordingMode::Continuous => Self::Continuous,
             RecordingMode::Motion => Self::Motion,
             RecordingMode::Events => Self::Events,
-        }
-    }
-}
-
-/// A day of the week.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schema)]
-#[serde(rename_all = "snake_case")]
-pub enum Weekday {
-    Mon,
-    Tue,
-    Wed,
-    Thu,
-    Fri,
-    Sat,
-    Sun,
-}
-
-impl From<falcon_core::Weekday> for Weekday {
-    fn from(d: falcon_core::Weekday) -> Self {
-        match d {
-            falcon_core::Weekday::Mon => Self::Mon,
-            falcon_core::Weekday::Tue => Self::Tue,
-            falcon_core::Weekday::Wed => Self::Wed,
-            falcon_core::Weekday::Thu => Self::Thu,
-            falcon_core::Weekday::Fri => Self::Fri,
-            falcon_core::Weekday::Sat => Self::Sat,
-            falcon_core::Weekday::Sun => Self::Sun,
-        }
-    }
-}
-
-impl From<Weekday> for falcon_core::Weekday {
-    fn from(d: Weekday) -> Self {
-        match d {
-            Weekday::Mon => Self::Mon,
-            Weekday::Tue => Self::Tue,
-            Weekday::Wed => Self::Wed,
-            Weekday::Thu => Self::Thu,
-            Weekday::Fri => Self::Fri,
-            Weekday::Sat => Self::Sat,
-            Weekday::Sun => Self::Sun,
         }
     }
 }

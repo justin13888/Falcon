@@ -4,6 +4,7 @@
 //! subsystem's construction lives in its own `wire_*` module
 //! (adr/0029-crate-topology.pkl).
 
+mod wire_alerts;
 mod wire_analysis;
 mod wire_api;
 mod wire_db;
@@ -134,6 +135,13 @@ pub(crate) async fn run_server(
     // event stream can replay everything this process published.
     let (journal_feed, journal_handle) =
         wire_api::spawn_event_journal(&event_bus, &repos, &shutdown);
+    let clock = WallClock::shared();
+    // The alert engine subscribes before any camera starts, so it sees
+    // every review item analysis publishes (adr/0043).
+    let wire_alerts::Alerts {
+        engine: alert_engine,
+        handles: alert_handles,
+    } = wire_alerts::spawn_alerts(&event_bus, &repos, &clock, &shutdown)?;
 
     // HLS registry and per-camera assemblers (bootstrapped from DB).
     let hls_registry = HlsRegistry::new();
@@ -144,7 +152,6 @@ pub(crate) async fn run_server(
         faces,
         face_matcher,
     } = wire_models::select(&config, &repos).await?;
-    let clock = WallClock::shared();
 
     // Audio classifier + frame channel ([server/wiring] step 8, matrix row
     // "Audio classifier"): selected ONLY when `audio.enabled = true`. With
@@ -156,7 +163,7 @@ pub(crate) async fn run_server(
 
     // Motion-gate keyframe feed: one bounded channel from the per-camera
     // forwarders into the decode pump, created up front so cameras added at
-    // runtime, or switched to motion mode through the API (adr/0043), can
+    // runtime, or switched to motion mode through the API (adr/0044), can
     // join it ([server/wiring] runtime lifecycle). It idles while no camera
     // uses motion mode. Detection and faces do not use it: each camera's
     // analyzer has its own feed (adr/0011).
@@ -296,6 +303,7 @@ pub(crate) async fn run_server(
         camera_registry: &camera_registry,
         journal_feed,
         exports,
+        alerts: alert_engine,
         shutdown: &shutdown,
     })
     .await?;
@@ -334,6 +342,7 @@ pub(crate) async fn run_server(
     handles.push(health_handle);
     handles.push(journal_handle);
     handles.push(export_handle);
+    handles.extend(alert_handles);
     let pending = await_with_timeout(handles, std::time::Duration::from_secs(30)).await;
     if pending > 0 {
         warn!(

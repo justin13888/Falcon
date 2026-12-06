@@ -14,13 +14,18 @@ mod types;
 pub use error::DbError;
 pub use pool::{Backend, Pool};
 pub use repositories::{
-    AdminGuarded, ApiTokenRepo, AudioFilter, AudioRepo, AuditRepo, CameraRepo, ChunkRepo,
-    DetectionFilter, DetectionRepo, EventJournalRepo, FaceRepo, GrantRepo, JournalEntry,
-    JournalPage, RecordingRepo, Repositories, ReviewFilter, ReviewMark, ReviewRepo, SegmentRepo,
-    SegmentWindow, SessionRepo, SqlxApiTokenRepo, SqlxAudioRepo, SqlxAuditRepo, SqlxCameraRepo,
-    SqlxChunkRepo, SqlxDetectionRepo, SqlxEventJournalRepo, SqlxFaceRepo, SqlxGrantRepo,
-    SqlxRecordingRepo, SqlxReviewRepo, SqlxSegmentRepo, SqlxSessionRepo, SqlxSystemEventRepo,
-    SqlxUserRepo, SystemEventRepo, UserChanges, UserRepo,
+    AdminGuarded, AlertChannelRepo, AlertNotificationRepo, AlertOutboxRepo, AlertRuleRepo,
+    ArmingRepo, SqlxAlertChannelRepo, SqlxAlertNotificationRepo, SqlxAlertOutboxRepo,
+    SqlxAlertRuleRepo, SqlxArmingRepo,
+};
+pub use repositories::{
+    ApiTokenRepo, AudioFilter, AudioRepo, AuditRepo, CameraRepo, ChunkRepo, DetectionFilter,
+    DetectionRepo, EventJournalRepo, FaceRepo, GrantRepo, JournalEntry, JournalPage, RecordingRepo,
+    Repositories, ReviewFilter, ReviewMark, ReviewRepo, SegmentRepo, SegmentWindow, SessionRepo,
+    SqlxApiTokenRepo, SqlxAudioRepo, SqlxAuditRepo, SqlxCameraRepo, SqlxChunkRepo,
+    SqlxDetectionRepo, SqlxEventJournalRepo, SqlxFaceRepo, SqlxGrantRepo, SqlxRecordingRepo,
+    SqlxReviewRepo, SqlxSegmentRepo, SqlxSessionRepo, SqlxSystemEventRepo, SqlxUserRepo,
+    SystemEventRepo, UserChanges, UserRepo,
 };
 pub use types::{
     ApiToken, AudioEventRow, AuditLogEntry, Camera, Chunk, ChunkState, ChunkTier,
@@ -30,6 +35,11 @@ pub use types::{
     parse_camera_db_state,
 };
 
+#[cfg(any(test, feature = "mocks"))]
+pub use repositories::{
+    MockAlertChannelRepo, MockAlertNotificationRepo, MockAlertOutboxRepo, MockAlertRuleRepo,
+    MockArmingRepo,
+};
 #[cfg(any(test, feature = "mocks"))]
 pub use repositories::{
     MockApiTokenRepo, MockAudioRepo, MockAuditRepo, MockCameraRepo, MockChunkRepo,

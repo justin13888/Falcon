@@ -198,7 +198,7 @@ post_roll_seconds = 10
 utc_offset = "-05:00"
 
 [[cameras.front_door.recording.schedule.windows]]
-days = ["mon", "tue", "wed", "thu", "fri"]
+days = ["monday", "tuesday", "wednesday", "thursday", "friday"]
 start = "08:00"
 end = "18:00"
 mode = "continuous"

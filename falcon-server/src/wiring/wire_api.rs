@@ -12,8 +12,8 @@ use falcon_api::{
     require_stream_access, resolve_client_ip, run_journal_writer, track_http_metrics, with_api,
 };
 use falcon_core::{
-    AuthConfig, ClipExporter, EventBus, FalconConfig, GracefulShutdown, MetricsHandle,
-    ServerConfig, spawn_supervised_unit,
+    AlertNotifier, AuthConfig, ClipExporter, EventBus, FalconConfig, GracefulShutdown,
+    MetricsHandle, ServerConfig, spawn_supervised_unit,
 };
 use falcon_db::Repositories;
 use falcon_live::{ExportQueue, Exporter, HlsRegistry, QueueLimits};
@@ -159,6 +159,7 @@ pub(super) struct RouterParts<'a> {
     pub(super) camera_registry: &'a Arc<CameraRegistry>,
     pub(super) journal_feed: JournalFeed,
     pub(super) exports: Arc<dyn ClipExporter>,
+    pub(super) alerts: Arc<dyn AlertNotifier>,
     pub(super) shutdown: &'a GracefulShutdown,
 }
 
@@ -201,6 +202,7 @@ pub(super) async fn build_router(parts: RouterParts<'_>) -> eyre::Result<Router>
         camera_registry,
         journal_feed,
         exports,
+        alerts,
         shutdown,
     } = parts;
     let public_origin = resolve_public_origin(&config.server)?;
@@ -252,7 +254,7 @@ pub(super) async fn build_router(parts: RouterParts<'_>) -> eyre::Result<Router>
                 .map(|c| (c.id, c.masks.clone()))
                 .collect(),
         ),
-        // The config file's recording settings, the same way (adr/0043).
+        // The config file's recording settings, the same way (adr/0044).
         config_recording: Arc::new(
             config
                 .cameras
@@ -262,6 +264,8 @@ pub(super) async fn build_router(parts: RouterParts<'_>) -> eyre::Result<Router>
         ),
         feed: journal_feed,
         exports,
+        // Test notifications go through the running engine (adr/0043).
+        alerts,
         // Ends open event streams when shutdown begins, so the listener's
         // graceful drain is not held by a connection that never finishes.
         shutdown: shutdown.child_token(),

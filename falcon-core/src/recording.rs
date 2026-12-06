@@ -1,4 +1,4 @@
-//! A camera's recording settings (adr/0043): its mode, weekly schedule
+//! A camera's recording settings (adr/0044): its mode, weekly schedule
 //! windows and retention tiers. The recorder writes every frame whatever
 //! they say; retention reads them to decide which chunks to keep and for how
 //! long.
@@ -7,6 +7,8 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 use validator::ValidationError;
+
+use crate::Weekday;
 
 /// What footage a camera keeps beyond the event tier, ordered from least to
 /// most retentive so the most retentive of several is their maximum.
@@ -32,35 +34,6 @@ impl RecordingMode {
             Self::Events => "events",
             Self::Motion => "motion",
             Self::Continuous => "continuous",
-        }
-    }
-}
-
-/// A day of the week, as a schedule window names it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Weekday {
-    Mon,
-    Tue,
-    Wed,
-    Thu,
-    Fri,
-    Sat,
-    Sun,
-}
-
-impl Weekday {
-    /// The weekday of a civil date.
-    #[must_use]
-    pub fn from_jiff(day: jiff::civil::Weekday) -> Self {
-        match day {
-            jiff::civil::Weekday::Monday => Self::Mon,
-            jiff::civil::Weekday::Tuesday => Self::Tue,
-            jiff::civil::Weekday::Wednesday => Self::Wed,
-            jiff::civil::Weekday::Thursday => Self::Thu,
-            jiff::civil::Weekday::Friday => Self::Fri,
-            jiff::civil::Weekday::Saturday => Self::Sat,
-            jiff::civil::Weekday::Sunday => Self::Sun,
         }
     }
 }
@@ -119,7 +92,7 @@ impl fmt::Display for ClockTime {
 }
 
 /// A fixed offset from UTC, written `+HH:MM` or `-HH:MM` (`Z` is `+00:00`).
-/// It does not follow daylight saving time (adr/0043).
+/// It does not follow daylight saving time (adr/0044).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct UtcOffset(i32);
@@ -205,7 +178,7 @@ pub struct RecordingSchedule {
     pub windows: Vec<ScheduleWindow>,
 }
 
-/// A camera's recording settings (`cameras.<label>.recording`, adr/0043).
+/// A camera's recording settings (`cameras.<label>.recording`, adr/0044).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RecordingSettings {
@@ -251,7 +224,7 @@ impl Default for RecordingSettings {
 
 impl RecordingSettings {
     /// Continuous recording kept forever, with no quota: a camera added
-    /// through the API until its settings are changed (adr/0043).
+    /// through the API until its settings are changed (adr/0044).
     #[must_use]
     pub fn keep_forever() -> Self {
         Self {
@@ -432,7 +405,7 @@ mod tests {
                 utc_offset: UtcOffset::from_seconds(3600).unwrap(),
                 windows: vec![ScheduleWindow {
                     mode: RecordingMode::Motion,
-                    ..window(&[Weekday::Mon, Weekday::Fri], "08:00", "24:00")
+                    ..window(&[Weekday::Monday, Weekday::Friday], "08:00", "24:00")
                 }],
             },
             quota_bytes: 1 << 30,
@@ -440,7 +413,7 @@ mod tests {
         };
         let json = serde_json::to_string(&s).unwrap();
         assert!(json.contains(r#""utc_offset":"+01:00""#), "{json}");
-        assert!(json.contains(r#""days":["mon","fri"]"#), "{json}");
+        assert!(json.contains(r#""days":["monday","friday"]"#), "{json}");
         assert_eq!(serde_json::from_str::<RecordingSettings>(&json).unwrap(), s);
     }
 
@@ -471,7 +444,7 @@ mod tests {
         );
         assert_eq!(
             code(&with_windows(vec![window(
-                &[Weekday::Mon, Weekday::Mon],
+                &[Weekday::Monday, Weekday::Monday],
                 "08:00",
                 "09:00"
             )]))
@@ -480,7 +453,7 @@ mod tests {
         );
         for (start, end) in [("09:00", "09:00"), ("22:00", "06:00")] {
             assert_eq!(
-                code(&with_windows(vec![window(&[Weekday::Mon], start, end)])).as_deref(),
+                code(&with_windows(vec![window(&[Weekday::Monday], start, end)])).as_deref(),
                 Some("recording_window_empty"),
                 "{start}-{end}"
             );
@@ -490,18 +463,18 @@ mod tests {
     #[test]
     fn windows_may_touch_but_not_overlap_on_a_shared_day() {
         let touching = with_windows(vec![
-            window(&[Weekday::Mon], "08:00", "12:00"),
-            window(&[Weekday::Mon], "12:00", "18:00"),
+            window(&[Weekday::Monday], "08:00", "12:00"),
+            window(&[Weekday::Monday], "12:00", "18:00"),
         ]);
         assert_eq!(code(&touching), None);
         let other_days = with_windows(vec![
-            window(&[Weekday::Mon], "08:00", "12:00"),
-            window(&[Weekday::Tue], "10:00", "18:00"),
+            window(&[Weekday::Monday], "08:00", "12:00"),
+            window(&[Weekday::Tuesday], "10:00", "18:00"),
         ]);
         assert_eq!(code(&other_days), None);
         let overlapping = with_windows(vec![
-            window(&[Weekday::Mon, Weekday::Tue], "08:00", "12:00"),
-            window(&[Weekday::Tue], "11:59", "18:00"),
+            window(&[Weekday::Monday, Weekday::Tuesday], "08:00", "12:00"),
+            window(&[Weekday::Tuesday], "11:59", "18:00"),
         ]);
         assert_eq!(
             code(&overlapping).as_deref(),
@@ -511,11 +484,11 @@ mod tests {
 
     #[test]
     fn a_window_covers_its_start_but_not_its_end() {
-        let w = window(&[Weekday::Wed], "08:00", "09:00");
-        assert!(w.covers(Weekday::Wed, 480));
-        assert!(w.covers(Weekday::Wed, 539));
-        assert!(!w.covers(Weekday::Wed, 540));
-        assert!(!w.covers(Weekday::Thu, 480));
+        let w = window(&[Weekday::Wednesday], "08:00", "09:00");
+        assert!(w.covers(Weekday::Wednesday, 480));
+        assert!(w.covers(Weekday::Wednesday, 539));
+        assert!(!w.covers(Weekday::Wednesday, 540));
+        assert!(!w.covers(Weekday::Thursday, 480));
     }
 
     #[test]
@@ -523,7 +496,7 @@ mod tests {
         assert!(!RecordingSettings::default().uses_motion());
         let by_window = with_windows(vec![ScheduleWindow {
             mode: RecordingMode::Motion,
-            ..window(&[Weekday::Sun], "00:00", "01:00")
+            ..window(&[Weekday::Sunday], "00:00", "01:00")
         }]);
         assert!(by_window.uses_motion());
         let by_mode = RecordingSettings {

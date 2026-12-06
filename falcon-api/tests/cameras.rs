@@ -650,7 +650,7 @@ async fn masks_persist_rebuild_audit_and_clear_to_config() {
     h.client.assert_conformance();
 }
 
-/// adr/0043: recording settings come from the config file until an admin
+/// adr/0044: recording settings come from the config file until an admin
 /// overrides them; a write is validated like the config loader's, rebuilds
 /// the chain, is audited, and clearing it returns the config file's.
 #[tokio::test]
@@ -684,7 +684,7 @@ async fn recording_settings_override_rebuild_audit_and_clear_to_config() {
         "mode": "events",
         "schedule": {
             "utc_offset": "-05:00",
-            "windows": [{ "days": ["mon", "tue"], "start": "08:00", "end": "18:30", "mode": "continuous" }],
+            "windows": [{ "days": ["monday", "tuesday"], "start": "08:00", "end": "18:30", "mode": "continuous" }],
         },
         "continuous_days": 2,
         "event_days": 60,
@@ -719,8 +719,8 @@ async fn recording_settings_override_rebuild_audit_and_clear_to_config() {
     // Overlapping windows on Monday, and a time that does not parse.
     let mut overlap = settings.clone();
     overlap["schedule"]["windows"] = json!([
-        { "days": ["mon"], "start": "08:00", "end": "12:00", "mode": "continuous" },
-        { "days": ["mon"], "start": "11:00", "end": "13:00", "mode": "motion" },
+        { "days": ["monday"], "start": "08:00", "end": "12:00", "mode": "continuous" },
+        { "days": ["monday"], "start": "11:00", "end": "13:00", "mode": "motion" },
     ]);
     let mut bad_time = settings.clone();
     bad_time["schedule"]["windows"][0]["start"] = json!("25:00");

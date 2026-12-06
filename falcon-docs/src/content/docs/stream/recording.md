@@ -47,7 +47,7 @@ recording row:
      configuration (resolution/profile switch) triggers
      `rollover_recording` — see below;
    - the motion gate is consulted, but **every frame is recorded**
-     (adr/0043): `Record` marks the segment, and with it its chunk, as
+     (adr/0044): `Record` marks the segment, and with it its chunk, as
      holding motion; `Skip` only increments
      `falcon_recorder_frames_without_motion_total`. The mark is what the
      retention sweeper's motion mode reads ([retention.md](retention.md));
@@ -180,7 +180,7 @@ Metrics catalog entries: `falcon_recorder_frames_without_motion_total`,
 
 `MotionGate` (`falcon-stream/src/motion.rs:39-43`): `decide(&MediaFrame) ->
 MotionDecision::{Record, Skip}` plus a stable `name()`. The verdict marks
-chunks; it never drops a frame (adr/0043). Implementations:
+chunks; it never drops a frame (adr/0044). Implementations:
 
 - `AlwaysRecord` (`motion.rs:47`) — the neutral gate, `name =
   "always_record"`. Selected when no mode of the camera's

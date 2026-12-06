@@ -22,7 +22,7 @@ pub trait ChunkRepo: Send + Sync + 'static {
     /// names that recovery cannot attribute.
     async fn open(&self, chunk: &Chunk) -> Result<(), DbError>;
     /// Mark an uploaded chunk sealed, with its end, size, and whether the
-    /// motion gate saw motion in it (adr/0043).
+    /// motion gate saw motion in it (adr/0044).
     async fn seal(
         &self,
         key: &str,
@@ -38,7 +38,7 @@ pub trait ChunkRepo: Send + Sync + 'static {
     async fn list_oldest_sealed(&self, limit: u32) -> Result<Vec<Chunk>, DbError>;
     /// One camera's sealed chunks of `tier` that ended before
     /// `ended_before`, oldest end first: retention's feed for tiering
-    /// (`Pending`) and for each tier's expiry (adr/0043).
+    /// (`Pending`) and for each tier's expiry (adr/0044).
     async fn list_sealed_in_tier(
         &self,
         camera_id: CameraId,
@@ -57,11 +57,11 @@ pub trait ChunkRepo: Send + Sync + 'static {
         to: Timestamp,
     ) -> Result<bool, DbError>;
     /// The bytes of the camera's tiered chunks: what its quota counts. A
-    /// sealed chunk still awaiting its tier is not counted (adr/0043).
+    /// sealed chunk still awaiting its tier is not counted (adr/0044).
     async fn tiered_bytes(&self, camera_id: CameraId) -> Result<u64, DbError>;
     /// The camera's tiered chunks in quota-eviction order: every non-event
     /// chunk oldest end first, then the event chunks oldest end first. A
-    /// chunk awaiting its tier is never a candidate (adr/0043).
+    /// chunk awaiting its tier is never a candidate (adr/0044).
     async fn list_quota_candidates(
         &self,
         camera_id: CameraId,
@@ -533,7 +533,7 @@ mod tests {
             include_str!("../../migrations/sqlite/0011_camera_masks.sql"),
             include_str!("../../migrations/sqlite/0012_review_items.sql"),
             include_str!("../../migrations/sqlite/0013_identity.sql"),
-            include_str!("../../migrations/sqlite/0014_recording_tiers.sql"),
+            include_str!("../../migrations/sqlite/0015_recording_tiers.sql"),
         ] {
             sqlx::raw_sql(sql).execute(pool.sqlite()).await.unwrap();
         }
@@ -544,7 +544,7 @@ mod tests {
             let chunk = chunks.get(key).await.unwrap().unwrap();
             assert_eq!(chunk.state, ChunkState::Sealed);
             assert_eq!(chunk.size_bytes, size);
-            // Migration 0014: footage from before tiers stays continuous.
+            // Migration 0015: footage from before tiers stays continuous.
             assert_eq!(chunk.tier, ChunkTier::Continuous);
             assert!(chunk.motion);
             assert_eq!(chunk.recording_id, rec);

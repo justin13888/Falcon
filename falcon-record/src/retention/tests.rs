@@ -360,7 +360,7 @@ async fn a_schedule_window_switches_the_mode() {
         schedule: RecordingSchedule {
             utc_offset: UtcOffset::default(),
             windows: vec![ScheduleWindow {
-                days: vec![Weekday::Mon],
+                days: vec![Weekday::Monday],
                 start: ClockTime::from_minutes(8 * 60).unwrap(),
                 end: ClockTime::from_minutes(10 * 60).unwrap(),
                 mode: RecordingMode::Continuous,

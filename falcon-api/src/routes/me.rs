@@ -43,7 +43,7 @@ pub(crate) struct TokenPath {
 }
 
 /// The caller's account id; the development principal has none.
-fn account(caller: &Principal) -> Result<UserId, ApiError> {
+pub(crate) fn account(caller: &Principal) -> Result<UserId, ApiError> {
     caller
         .user_id
         .ok_or_else(|| ApiError::Forbidden("the development principal has no account".into()))

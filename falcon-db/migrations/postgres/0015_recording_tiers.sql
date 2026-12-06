@@ -1,5 +1,5 @@
--- Migration 0014 — recording modes, schedules and retention tiers
--- (adr/0043). PostgreSQL twin of migrations/sqlite/0014 (adr/0037).
+-- Migration 0015 — recording modes, schedules and retention tiers
+-- (adr/0044). PostgreSQL twin of migrations/sqlite/0015 (adr/0037).
 --
 -- `motion` says whether the motion gate saw motion in the chunk. `tier` is
 -- what retention decided the chunk is kept as: `pending` until decided,

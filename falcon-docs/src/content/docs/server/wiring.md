@@ -92,7 +92,7 @@ heart of it — the implementation-selection matrix.
    chain too, built from the row with the pinned runtime defaults (D6), so
    a camera added through the admin surface keeps recording across
    restarts. Any start failure aborts boot (D3).
-10. Retention sweeper, every 5 minutes (`wire_record.rs`, adr/0043). Each
+10. Retention sweeper, every 5 minutes (`wire_record.rs`, adr/0044). Each
     sweep reads every camera row and its effective recording settings:
     the `recording_json` API override, else the config file's, else
     keep-forever for a runtime-added camera (D6).
@@ -261,7 +261,7 @@ deviation):
 | Face detector | `face.enabled` + model via `ModelStore` (sha-verified) | `OrtRetinaFaceDetector` | `StubFaceDetector` + `WARN` | as designed: `select_face_detector` runs `ModelStore::ensure(face.detector_model_path, face.detector_model_sha256)` — file present ⇒ `OrtRetinaFaceDetector` (score threshold from `face.detector_confidence`), `ModelNotFound` ⇒ `StubFaceDetector` + loud `warn!`, `IntegrityFailed` ⇒ startup aborts; skipped entirely when `face.enabled = false` |
 | Face embedder | `face.enabled` + model via `ModelStore` (sha-verified) | `OrtArcFaceEmbedder` | `StubFaceEmbedder` + `WARN` | as designed: `select_face_embedder` runs `ModelStore::ensure(face.embedder_model_path, face.embedder_model_sha256)` — file present ⇒ `OrtArcFaceEmbedder` (512-d, `[-1, 1]` inputs), `ModelNotFound` ⇒ `StubFaceEmbedder::zeros(512)` + `warn!`, `IntegrityFailed` ⇒ aborts |
 | Face matcher | `face.enabled` | `CosineFaceMatcher` + periodic and mutation-triggered index refresh | — | as designed: matcher built unconditionally and carried in `GraphQLContext`; refreshed at startup, every 60s by a supervised task, and after each `enrollFace`/`deleteFaceIdentity` mutation (`wiring.rs`) |
-| Retention | per camera | one supervised sweeper tiering, expiring and quota-trimming each camera's chunks by its effective recording settings (adr/0043) | — | as designed (`wire_record.rs`; [stream/retention](../stream/retention.md)) |
+| Retention | per camera | one supervised sweeper tiering, expiring and quota-trimming each camera's chunks by its effective recording settings (adr/0044) | — | as designed (`wire_record.rs`; [stream/retention](../stream/retention.md)) |
 | Authentication | `auth.enabled`; OIDC when `auth.issuer` and `auth.audience` are set | `Authn` over the account store, with `OidcVerifier` when OIDC is configured; HLS behind `require_stream_access`; the one-time setup token logged while no account exists | every credential is the development admin (`dev-noauth` builds only) | as designed (`wire_api.rs`, [api/auth](../api/auth.md)) |
 | HTTP middleware | `server.cors_allow_origins` | `CorsLayer` (policy in [api/http](../api/http.md)) + `TraceLayer` | — | as designed: `cors_layer(&server.cors_allow_origins)` + `TraceLayer::new_for_http()` layered on the merged router |
 | `public_origin` | `server.public_origin` | use it verbatim | **required**: startup error when unset and `server.bind` is a wildcard address (`0.0.0.0`/`[::]`) — the fallback `http://{bind}` would be unusable | as designed: `resolve_public_origin` errors on wildcard binds, falls back to `http://{bind}` only for concrete loopback/routable binds |

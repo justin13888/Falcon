@@ -1,5 +1,5 @@
 //! `/api/cameras/{camera_id}/recording`: a camera's recording mode,
-//! schedule and retention tiers (adr/0043).
+//! schedule and retention tiers (adr/0044).
 //!
 //! Settings come from the config file until an admin overrides them here;
 //! clearing the override returns them to the config file's. Retention reads

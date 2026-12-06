@@ -1201,7 +1201,7 @@ pub struct CameraConfig {
     #[serde(default = "default_part_duration_seconds")]
     #[validate(range(min = 0.1, max = 4.0))]
     pub part_duration_seconds: f32,
-    /// Recording mode, schedule and retention tiers (adr/0043). The recorder
+    /// Recording mode, schedule and retention tiers (adr/0044). The recorder
     /// writes every frame; retention keeps what these settings say. A
     /// motion gate marking chunks runs whenever the mode, or any schedule
     /// window's mode, is `motion`.

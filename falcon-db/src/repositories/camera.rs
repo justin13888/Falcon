@@ -46,7 +46,7 @@ pub trait CameraRepo: Send + Sync + 'static {
     /// caller's contract. 0 rows → `NotFound`.
     async fn set_masks(&self, id: CameraId, masks: Option<Vec<MaskConfig>>) -> Result<(), DbError>;
     /// The camera's recording-settings runtime override
-    /// (`cameras.recording_json`, migration 0014, adr/0043), with
+    /// (`cameras.recording_json`, migration 0015, adr/0044), with
     /// `get_zones`' semantics: `Ok(None)` = config-managed,
     /// `Ok(Some(settings))` = an API-written override.
     async fn get_recording(&self, id: CameraId) -> Result<Option<RecordingSettings>, DbError>;
@@ -550,7 +550,7 @@ mod tests {
         ));
     }
 
-    /// Migration 0014: the recording-settings override is NULL by default,
+    /// Migration 0015: the recording-settings override is NULL by default,
     /// round-trips whole, clears back to NULL, and leaves the other
     /// overrides alone.
     async fn recording_override_round_trips_and_clears(pool: Pool) {
@@ -566,7 +566,7 @@ mod tests {
             schedule: RecordingSchedule {
                 utc_offset: UtcOffset::from_seconds(-18_000).unwrap(),
                 windows: vec![ScheduleWindow {
-                    days: vec![Weekday::Sat, Weekday::Sun],
+                    days: vec![Weekday::Saturday, Weekday::Sunday],
                     start: ClockTime::from_minutes(0).unwrap(),
                     end: ClockTime::END_OF_DAY,
                     mode: RecordingMode::Continuous,

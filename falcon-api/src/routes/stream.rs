@@ -10,6 +10,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 
+use falcon_core::UserId;
 use falcon_db::{DbError, EventJournalRepo, JournalEntry};
 use futures::Stream;
 use kynos::extract::sse::LastEventId;
@@ -73,6 +74,10 @@ struct Tail {
     camera: Option<Uuid>,
     /// The caller's cameras: events about any other are never sent.
     access: CameraAccess,
+    /// The caller's account: another user's notifications are never sent.
+    /// `None` is the development principal, which has no account and sees
+    /// them all.
+    user: Option<UserId>,
     advised: bool,
     shutdown: CancellationToken,
 }
@@ -140,6 +145,11 @@ impl Tail {
         {
             return None;
         }
+        if let (Some(owner), Some(user)) = (event.user_id(), self.user)
+            && owner != user.as_uuid()
+        {
+            return None;
+        }
         let name = event.name();
         let mut sse = Event::new(event).event(name).id(entry.seq.to_string());
         if !self.advised {
@@ -151,7 +161,8 @@ impl Tail {
 }
 
 /// Streams domain events: detections, sound events, face matches, camera
-/// state changes, written segments and system health.
+/// state changes, written segments, system health, review items, and the
+/// caller's own alert notifications.
 ///
 /// Reconnect with `Last-Event-ID` set to the last `id` received to resume
 /// without loss; the journal keeps 24 hours. The stream ends when the
@@ -170,16 +181,37 @@ pub(crate) async fn event_stream(
     let live = api.feed.subscribe();
     let latest = api.repositories.journal.latest_seq().await?;
     let (cursor, fill) = resume_point(resume.as_deref(), latest);
+    let caller = principal(caller.into_inner());
     let events = feed(
         api.repositories.journal.clone(),
         live,
         cursor,
         fill,
         query.camera_id,
-        principal(caller.into_inner()).cameras,
+        Audience {
+            cameras: caller.cameras,
+            user: caller.user_id,
+        },
         api.shutdown.clone(),
     );
     Ok(Sse::new(events).keep_alive(KeepAlive::new().interval(KEEP_ALIVE)))
+}
+
+/// Whose stream it is: the cameras it may see, and the account whose
+/// notifications it carries.
+struct Audience {
+    cameras: CameraAccess,
+    user: Option<UserId>,
+}
+
+impl From<CameraAccess> for Audience {
+    /// Every user's notifications, as the development principal sees them.
+    fn from(cameras: CameraAccess) -> Self {
+        Self {
+            cameras,
+            user: None,
+        }
+    }
 }
 
 /// The events after `cursor`: the journal's backlog when `fill`, then the
@@ -190,9 +222,10 @@ fn feed(
     cursor: u64,
     fill: bool,
     camera: Option<Uuid>,
-    access: CameraAccess,
+    audience: impl Into<Audience>,
     shutdown: CancellationToken,
 ) -> impl Stream<Item = Result<Event<StreamEvent>, DbError>> + Send + 'static {
+    let audience = audience.into();
     let tail = Tail {
         journal,
         live,
@@ -201,7 +234,8 @@ fn feed(
         scanned: cursor,
         fill,
         camera,
-        access,
+        access: audience.cameras,
+        user: audience.user,
         advised: false,
         shutdown,
     };
@@ -363,6 +397,60 @@ mod tests {
         let access = CameraAccess::Only([mine].into_iter().collect());
         let got = ids(feed(journal, live, 0, true, None, access, shutdown)).await;
         assert_eq!(got, ["2", "3"]);
+    }
+
+    fn alert(user: UserId) -> falcon_core::Event {
+        falcon_core::Event::new(EventPayload::AlertNotification(
+            falcon_core::AlertNotification {
+                id: falcon_core::AlertNotificationId::new(),
+                user_id: user,
+                rule_id: None,
+                camera_id: None,
+                review_item_id: None,
+                title: "Test notification".into(),
+                body: String::new(),
+                labels: Vec::new(),
+                zones: Vec::new(),
+                quiet: false,
+                test: true,
+                created_at: jiff::Timestamp::now(),
+            },
+        ))
+    }
+
+    /// A user's stream carries their own notifications and no one
+    /// else's; the development principal, with no account, sees them all.
+    #[tokio::test]
+    async fn notifications_stream_only_to_their_owner() {
+        let journal = journal().await;
+        let (me, them) = (UserId::new(), UserId::new());
+        append(&*journal, alert(them)).await;
+        append(&*journal, alert(me)).await;
+        append(&*journal, health()).await;
+        for (user, expected) in [
+            (Some(me), &["2", "3"][..]),
+            (Some(them), &["1", "3"][..]),
+            (None, &["1", "2", "3"][..]),
+        ] {
+            let (_tx, live) = broadcast::channel(8);
+            let shutdown = CancellationToken::new();
+            shutdown.cancel();
+            let audience = Audience {
+                cameras: CameraAccess::All,
+                user,
+            };
+            let got = ids(feed(
+                journal.clone(),
+                live,
+                0,
+                true,
+                None,
+                audience,
+                shutdown,
+            ))
+            .await;
+            assert_eq!(got, expected, "{user:?}");
+        }
     }
 
     /// A journal whose rows are `None` where the stored payload no longer

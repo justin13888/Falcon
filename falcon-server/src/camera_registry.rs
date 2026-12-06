@@ -59,7 +59,7 @@ const CHAIN_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(
 /// - segment duration 2 s (the testkit/dev default),
 /// - continuous recording kept forever (a runtime camera is never silently
 ///   deleted; set its recording settings through the API to opt into
-///   retention, adr/0043),
+///   retention, adr/0044),
 /// - detection and face opted **in** (still gated on the global
 ///   `detection.enabled` / `face.enabled` switches).
 pub(crate) const RUNTIME_CAMERA_SEGMENT_DURATION_SECONDS: f32 = 2.0;
@@ -475,7 +475,7 @@ impl CameraRegistry {
     /// means an out-of-band edit, and a zone that could never fire must
     /// abort the chain build rather than silently never record. The
     /// `masks_json` override (adr/0038) replaces the base masks the same way.
-    /// The `recording_json` override (adr/0043) replaces the base recording
+    /// The `recording_json` override (adr/0044) replaces the base recording
     /// settings, which choose the motion gate; one that does not parse is
     /// logged and the base settings kept, because the recorder writes every
     /// frame whatever the mode and must not stop over a marking choice.
@@ -726,7 +726,7 @@ impl CameraLifecycle for RegistryCameraLifecycle {
         camera_id: CameraId,
     ) -> Result<(), CameraLifecycleError> {
         // `start` re-reads the committed `recording_json`, so the rebuilt
-        // chain's motion gate follows the new mode (adr/0043).
+        // chain's motion gate follows the new mode (adr/0044).
         self.registry
             .rebuild_current(camera_id)
             .await
