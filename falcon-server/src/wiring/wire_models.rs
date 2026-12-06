@@ -8,10 +8,11 @@ use falcon_core::{AudioConfig, DetectionConfig, FaceConfig, FalconConfig};
 use falcon_db::Repositories;
 use falcon_vision::{
     AnalyzerAudioFrame, ArcFaceConfig, AudioBatchConfig, AudioBatchScheduler, AudioClassifier,
-    AudioStreamSpec, BatchDetector, CosineFaceMatcher, CvError, FaceDetector, FaceEmbedder,
-    FaceMatcher, G711Law, ModelStore, OrtArcFaceEmbedder, OrtRetinaFaceDetector,
-    OrtYamnetClassifier, OrtYoloDetector, RetinaFaceConfig, SessionTuning, StubAudioClassifier,
-    StubFaceDetector, StubFaceEmbedder, YamnetConfig, YoloConfig, ensure_ort_runtime,
+    AudioStreamSpec, BatchAudioScorer, BatchDetector, CosineFaceMatcher, CvError, FaceDetector,
+    FaceEmbedder, FaceMatcher, G711Law, ModelHandle, ModelStore, OrtArcFaceEmbedder,
+    OrtRetinaFaceDetector, OrtYamnetClassifier, OrtYoloDetector, RetinaFaceConfig, SessionTuning,
+    StubAudioClassifier, StubFaceDetector, StubFaceEmbedder, YamnetConfig, YoloConfig,
+    ensure_ort_runtime,
 };
 use tracing::{info, warn};
 
@@ -200,10 +201,28 @@ pub(super) async fn select_face_embedder(
 pub(super) async fn select_audio_classifier(
     audio: &AudioConfig,
 ) -> Result<Arc<dyn AudioClassifier>, CvError> {
+    select_audio_classifier_with(audio, load_yamnet).await
+}
+
+/// The production YAMNet loader [`select_audio_classifier`] hands
+/// [`select_audio_classifier_with`].
+fn load_yamnet(
+    handle: &ModelHandle,
+    config: YamnetConfig,
+) -> Result<Arc<dyn BatchAudioScorer>, CvError> {
+    ensure_ort_runtime()?;
+    Ok(Arc::new(OrtYamnetClassifier::load(handle, config)?))
+}
+
+/// [`select_audio_classifier`] over an injectable scorer `load`, so tests
+/// reach the verified-model branch without an ONNX model or runtime.
+pub(super) async fn select_audio_classifier_with(
+    audio: &AudioConfig,
+    load: impl FnOnce(&ModelHandle, YamnetConfig) -> Result<Arc<dyn BatchAudioScorer>, CvError>,
+) -> Result<Arc<dyn AudioClassifier>, CvError> {
     match ModelStore::ensure(&audio.model_path, audio.model_sha256.as_deref()).await {
         Ok(handle) => {
-            ensure_ort_runtime()?;
-            let classifier = OrtYamnetClassifier::load(
+            let classifier = load(
                 &handle,
                 YamnetConfig {
                     confidence_threshold: audio.confidence_threshold,
@@ -215,11 +234,12 @@ pub(super) async fn select_audio_classifier(
                 sha256 = %handle.sha256,
                 size = handle.size,
                 max_batch = audio.max_batch,
-                "audio classification: OrtYamnetClassifier loaded"
+                scorer = classifier.name(),
+                "audio classification: YAMNet scorer loaded"
             );
             // Every camera's windows share batched runs (adr/0020).
             let scheduler = AudioBatchScheduler::start(
-                Arc::new(classifier),
+                classifier,
                 AudioBatchConfig {
                     max_batch: audio.max_batch as usize,
                     ..AudioBatchConfig::default()
