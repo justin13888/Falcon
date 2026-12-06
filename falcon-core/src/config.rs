@@ -833,6 +833,25 @@ pub struct CameraConfig {
     /// becomes the gate outright.
     #[serde(default)]
     pub onvif_events: bool,
+    /// What tells the analysis pipeline where and when to look
+    /// (adr/0035): Falcon's own Y-plane motion (`luma`, the default), the
+    /// camera's ONVIF motion events (`onvif`), or either (`both`). `onvif`
+    /// and `both` require `onvif_events`.
+    #[serde(default)]
+    pub motion_source: MotionSource,
+    /// Seconds analysis continues after the device reports motion ended, so
+    /// a subject that pauses is not lost between two alarms. Used by
+    /// `motion_source = "onvif"` and `"both"`.
+    #[serde(default = "default_onvif_motion_hold_seconds")]
+    #[validate(range(min = 0.0, max = 3600.0))]
+    pub onvif_motion_hold_seconds: f64,
+    /// Seconds after which a device alarm that never reported motion ended
+    /// is treated as over (ZoneMinder's `max_alarm_duration`); `0` never
+    /// expires one. Only a fresh motion-start edge re-arms an expired
+    /// alarm. Used by `motion_source = "onvif"` and `"both"`.
+    #[serde(default = "default_onvif_max_alarm_seconds")]
+    #[validate(range(min = 0.0, max = 86400.0))]
+    pub onvif_max_alarm_seconds: f64,
     /// Preferred RTP transport.
     #[serde(default)]
     pub transport: RtspTransport,
@@ -932,6 +951,37 @@ fn default_motion_cooldown_seconds() -> f64 {
     10.0
 }
 
+fn default_onvif_motion_hold_seconds() -> f64 {
+    5.0
+}
+
+fn default_onvif_max_alarm_seconds() -> f64 {
+    300.0
+}
+
+/// Which motion signal drives a camera's analysis (adr/0035).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MotionSource {
+    /// Falcon's Y-plane motion regions on every sampled frame.
+    #[default]
+    Luma,
+    /// The camera's ONVIF motion events: the analysis stream is decoded only
+    /// while the device reports motion, and inference covers the whole
+    /// frame.
+    Onvif,
+    /// Either signal triggers inference; the stream is always decoded.
+    Both,
+}
+
+impl MotionSource {
+    /// Whether this source consumes the device's ONVIF motion events.
+    #[must_use]
+    pub fn uses_onvif(self) -> bool {
+        matches!(self, Self::Onvif | Self::Both)
+    }
+}
+
 fn validate_camera_config(camera: &CameraConfig) -> Result<(), ValidationError> {
     if camera.username.is_some() && camera.password_env.is_none() {
         return Err(ValidationError::new(
@@ -947,6 +997,11 @@ fn validate_camera_config(camera: &CameraConfig) -> Result<(), ValidationError> 
     if camera.onvif_events && camera.onvif_url.is_none() {
         return Err(ValidationError::new(
             "camera.onvif_events requires camera.onvif_url",
+        ));
+    }
+    if camera.motion_source.uses_onvif() && !camera.onvif_events {
+        return Err(ValidationError::new(
+            "camera.motion_source onvif or both requires camera.onvif_events",
         ));
     }
     if let Some(onvif_url) = &camera.onvif_url
@@ -1270,6 +1325,9 @@ mod tests {
             password_env: None,
             onvif_url: None,
             onvif_events: false,
+            motion_source: MotionSource::Luma,
+            onvif_motion_hold_seconds: 5.0,
+            onvif_max_alarm_seconds: 300.0,
             transport: RtspTransport::Tcp,
             segment_duration_seconds: 2.0,
             llhls: false,
@@ -1596,8 +1654,75 @@ mod tests {
             assert!((cam.motion_sensitivity - 0.02).abs() < f32::EPSILON);
             assert_eq!(cam.motion_luma_threshold, 12);
             assert!((cam.motion_cooldown_seconds - 10.0).abs() < f64::EPSILON);
+            assert_eq!(cam.motion_source, MotionSource::Luma);
+            assert!((cam.onvif_motion_hold_seconds - 5.0).abs() < f64::EPSILON);
+            assert!((cam.onvif_max_alarm_seconds - 300.0).abs() < f64::EPSILON);
             Ok(())
         });
+    }
+
+    /// adr/0035: the device-motion keys parse from TOML, and a device source
+    /// without the event subscription it reads is a load error rather than a
+    /// camera that is silently never analysed.
+    #[test]
+    fn motion_source_parses_and_requires_onvif_events() {
+        Jail::expect_with(|jail| {
+            let camera = |extra: &str| {
+                format!(
+                    r#"
+                    [auth]
+                    enabled = false
+
+                    [cameras.cam]
+                    id = "0192f7b8-7c80-7000-8000-000000000012"
+                    name = "cam"
+                    url = "synthetic://test/stream"
+                    onvif_url = "http://cam.lan/onvif/device_service"
+                    segment_duration_seconds = 2.0
+                    retention_days = 1
+                    motion_gating = false
+                    detection_enabled = true
+                    face_enabled = false
+                    {extra}
+                "#
+                )
+            };
+            jail.create_file(
+                "config.toml",
+                &camera(
+                    "onvif_events = true\nmotion_source = \"onvif\"\n\
+                     onvif_motion_hold_seconds = 2.5\nonvif_max_alarm_seconds = 0",
+                ),
+            )?;
+            let cfg = FalconConfig::load(Some(Path::new("config.toml"))).unwrap();
+            let cam = cfg.cameras.get("cam").unwrap();
+            assert_eq!(cam.motion_source, MotionSource::Onvif);
+            assert!((cam.onvif_motion_hold_seconds - 2.5).abs() < f64::EPSILON);
+            assert!(cam.onvif_max_alarm_seconds.abs() < f64::EPSILON);
+
+            jail.create_file("config.toml", &camera("motion_source = \"both\""))?;
+            assert!(matches!(
+                FalconConfig::load(Some(Path::new("config.toml"))).unwrap_err(),
+                ConfigError::Validation(_)
+            ));
+
+            jail.create_file(
+                "config.toml",
+                &camera("onvif_events = true\nonvif_max_alarm_seconds = -1.0"),
+            )?;
+            assert!(matches!(
+                FalconConfig::load(Some(Path::new("config.toml"))).unwrap_err(),
+                ConfigError::Validation(_)
+            ));
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn only_device_sources_use_onvif() {
+        assert!(!MotionSource::Luma.uses_onvif());
+        assert!(MotionSource::Onvif.uses_onvif());
+        assert!(MotionSource::Both.uses_onvif());
     }
 
     /// S64: out-of-range motion keys are load errors, not silently clamped —
@@ -1899,6 +2024,9 @@ mod tests {
                 password_env: None,
                 onvif_url: None,
                 onvif_events: false,
+                motion_source: MotionSource::Luma,
+                onvif_motion_hold_seconds: 5.0,
+                onvif_max_alarm_seconds: 300.0,
                 transport: RtspTransport::Tcp,
                 segment_duration_seconds: 2.0,
                 llhls: false,
@@ -1976,6 +2104,9 @@ mod tests {
             password_env: None,
             onvif_url: Some(Url::parse("rtsp://cam.lan/onvif").unwrap()),
             onvif_events: false,
+            motion_source: MotionSource::Luma,
+            onvif_motion_hold_seconds: 5.0,
+            onvif_max_alarm_seconds: 300.0,
             transport: RtspTransport::Tcp,
             segment_duration_seconds: 2.0,
             llhls: false,

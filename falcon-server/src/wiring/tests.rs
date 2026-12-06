@@ -234,6 +234,9 @@ fn onvif_events_with_motion_gating_selects_the_composite() {
     let cfg = falcon_core::CameraConfig {
         motion_gating: true,
         onvif_events: true,
+        motion_source: falcon_core::MotionSource::Luma,
+        onvif_motion_hold_seconds: 5.0,
+        onvif_max_alarm_seconds: 300.0,
         onvif_url: Some(url::Url::parse("http://cam.lan/onvif/device_service").unwrap()),
         ..cfg
     };
@@ -256,6 +259,9 @@ fn onvif_events_without_motion_gating_selects_the_onvif_gate() {
     let cfg = falcon_core::CameraConfig {
         motion_gating: false,
         onvif_events: true,
+        motion_source: falcon_core::MotionSource::Luma,
+        onvif_motion_hold_seconds: 5.0,
+        onvif_max_alarm_seconds: 300.0,
         onvif_url: Some(url::Url::parse("http://cam.lan/onvif/device_service").unwrap()),
         ..cfg
     };

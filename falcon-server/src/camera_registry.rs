@@ -92,6 +92,9 @@ pub(crate) fn camera_config_from_row(row: &falcon_db::Camera) -> Result<CameraCo
         // (configuration.md `onvif_url`).
         onvif_url: None,
         onvif_events: false,
+        motion_source: falcon_core::MotionSource::Luma,
+        onvif_motion_hold_seconds: 5.0,
+        onvif_max_alarm_seconds: 300.0,
         transport: match row.transport.as_str() {
             "udp" => RtspTransport::Udp,
             _ => RtspTransport::Tcp,
