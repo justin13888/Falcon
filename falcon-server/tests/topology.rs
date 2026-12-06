@@ -56,6 +56,9 @@ const ALLOWED: &[(&str, &[&str])] = &[
             "falcon-vision",
         ],
     ),
+    // Generated from falcon-api/openapi.json alone (adr/0002): it speaks
+    // the API's wire format and shares no Rust type with the server.
+    ("falcon-client", &[]),
     (
         "falcon-cli",
         &["falcon-core", "falcon-ingest", "falcon-media"],
