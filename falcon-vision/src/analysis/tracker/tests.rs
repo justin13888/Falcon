@@ -59,7 +59,10 @@ fn a_steady_object_is_confirmed_once() {
 fn confirmation_waits_for_min_hits() {
     let mut t = Tracker::new(TrackerConfig::default());
     let d = det("car", 0.9, bbox(10.0, 10.0, 50.0));
-    assert_eq!(confirmed(&t.update(at(0), &whole_frame(), &[d.clone()])), 0);
+    assert_eq!(
+        confirmed(&t.update(at(0), &whole_frame(), std::slice::from_ref(&d))),
+        0
+    );
     assert_eq!(confirmed(&t.update(at(1), &whole_frame(), &[d])), 1);
 }
 
@@ -82,7 +85,7 @@ fn a_one_frame_false_positive_never_confirms() {
 fn an_uncovered_track_is_not_missed() {
     let mut t = Tracker::new(TrackerConfig::default());
     let parked = det("car", 0.9, bbox(10.0, 10.0, 50.0));
-    t.update(at(0), &whole_frame(), &[parked.clone()]);
+    t.update(at(0), &whole_frame(), std::slice::from_ref(&parked));
     t.update(at(1), &whole_frame(), &[parked]);
     // Motion elsewhere for 100 frames.
     let elsewhere = vec![bbox(500.0, 500.0, 320.0)];
@@ -98,7 +101,7 @@ fn a_covered_track_is_lost_after_max_misses() {
     let max_misses = config.max_misses;
     let mut t = Tracker::new(config);
     let d = det("person", 0.9, bbox(10.0, 10.0, 50.0));
-    t.update(at(0), &whole_frame(), &[d.clone()]);
+    t.update(at(0), &whole_frame(), std::slice::from_ref(&d));
     t.update(at(1), &whole_frame(), &[d]);
     for f in 0..max_misses {
         assert!(
@@ -124,7 +127,7 @@ fn low_confidence_extends_but_never_starts_a_track() {
     assert!(t.tracks().is_empty());
 
     let strong = det("cat", 0.9, bbox(0.0, 0.0, 40.0));
-    t.update(at(1), &whole_frame(), &[strong.clone()]);
+    t.update(at(1), &whole_frame(), std::slice::from_ref(&strong));
     t.update(at(2), &whole_frame(), &[strong]);
     for f in 3..30 {
         // Weak detections keep the confirmed track from missing.
@@ -157,7 +160,7 @@ fn tracks_age_out_without_coverage() {
     };
     let mut t = Tracker::new(config);
     let d = det("car", 0.9, bbox(10.0, 10.0, 50.0));
-    t.update(at(0), &whole_frame(), &[d.clone()]);
+    t.update(at(0), &whole_frame(), std::slice::from_ref(&d));
     t.update(at(1), &whole_frame(), &[d]);
     let events = t.update(Duration::from_secs(60), &[], &[]);
     assert!(matches!(&events[..], [TrackEvent::Lost(_)]));
