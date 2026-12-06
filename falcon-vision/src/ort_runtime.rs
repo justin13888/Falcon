@@ -263,7 +263,7 @@ pub(crate) fn resolve_provider(
 
 /// The graph optimisation every tuned session runs with.
 pub(crate) const SESSION_OPTIMIZATION: ort::session::builder::GraphOptimizationLevel =
-    ort::session::builder::GraphOptimizationLevel::Level3;
+    ort::session::builder::GraphOptimizationLevel::All;
 
 /// Build a session for `path` on the provider `tuning` selects, with the
 /// CPU provider's threads set to the pool's budget. Under `auto`, an
