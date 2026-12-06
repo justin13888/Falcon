@@ -154,28 +154,19 @@ impl CameraAnalyzer {
                 .recover_cause(CAUSE_CODEC, "analysis stream is H.264 again");
         }
         let keep = state.sampler.admit(unit.pts);
-        let Some(mut decoder) = state.decoder.take() else {
+        let Some(decoder) = state.decoder.take() else {
             return;
         };
-        let pts = unit.pts;
-        let decoded = tokio::task::spawn_blocking(move || {
-            let out = decoder.decode(&unit.payload, pts, keep);
-            (decoder, out)
-        })
+        let (decoder, frame) = decode_blocking(
+            self.camera_id,
+            decoder,
+            unit.payload,
+            unit.pts,
+            keep,
+            || SubstreamDecoder::new().ok().map(Box::new),
+        )
         .await;
-        let frame = match decoded {
-            Ok((decoder, out)) => {
-                state.decoder = Some(decoder);
-                out
-            }
-            Err(e) => {
-                // The decoder panicked; start a fresh one at the next
-                // keyframe rather than lose the camera.
-                warn!(camera_id = %self.camera_id, error = %e, "substream decoder panicked; rebuilding");
-                state.decoder = SubstreamDecoder::new().ok().map(Box::new);
-                Err(CvError::NalDecode("decoder panicked"))
-            }
-        };
+        state.decoder = decoder;
         match frame {
             Ok(frame) => {
                 self.note_decode_success(state);
@@ -305,6 +296,54 @@ impl CameraAnalyzer {
                 CAUSE_VIDEO_DECODE,
                 format!("analysis stream decoded after {failures} failures"),
             );
+        }
+    }
+}
+
+/// What [`decode_blocking`] feeds access units to.
+pub(crate) trait AccessUnitDecoder: Send + 'static {
+    fn decode(
+        &mut self,
+        access_unit: &[u8],
+        pts: Duration,
+        keep: bool,
+    ) -> Result<Option<YuvFrame>, CvError>;
+}
+
+impl AccessUnitDecoder for SubstreamDecoder {
+    fn decode(
+        &mut self,
+        access_unit: &[u8],
+        pts: Duration,
+        keep: bool,
+    ) -> Result<Option<YuvFrame>, CvError> {
+        SubstreamDecoder::decode(self, access_unit, pts, keep)
+    }
+}
+
+/// Decode one access unit on a blocking thread, handing the decoder back.
+/// A decoder that panics is replaced by `rebuild`, so the camera resumes
+/// at its next keyframe instead of losing analysis; the access unit counts
+/// as a decode failure. Only where panics unwind: under `panic = "abort"`
+/// the process ends first.
+pub(crate) async fn decode_blocking<D: AccessUnitDecoder>(
+    camera_id: CameraId,
+    mut decoder: Box<D>,
+    access_unit: bytes::Bytes,
+    pts: Duration,
+    keep: bool,
+    rebuild: impl FnOnce() -> Option<Box<D>>,
+) -> (Option<Box<D>>, Result<Option<YuvFrame>, CvError>) {
+    let decoded = tokio::task::spawn_blocking(move || {
+        let out = decoder.decode(&access_unit, pts, keep);
+        (decoder, out)
+    })
+    .await;
+    match decoded {
+        Ok((decoder, out)) => (Some(decoder), out),
+        Err(e) => {
+            warn!(camera_id = %camera_id, error = %e, "substream decoder panicked; rebuilding");
+            (rebuild(), Err(CvError::NalDecode("decoder panicked")))
         }
     }
 }

@@ -296,3 +296,70 @@ fn a_full_feed_drops_until_the_next_keyframe() {
     assert!(feed.push(unit(true)));
     assert!(rx.try_recv().unwrap().keyframe);
 }
+
+/// Panics on an empty access unit, decodes nothing otherwise, and counts
+/// the units it was fed.
+struct PanicsOnEmpty {
+    fed: u32,
+}
+
+impl AccessUnitDecoder for PanicsOnEmpty {
+    fn decode(
+        &mut self,
+        access_unit: &[u8],
+        _pts: Duration,
+        _keep: bool,
+    ) -> Result<Option<YuvFrame>, CvError> {
+        assert!(!access_unit.is_empty(), "decoder panicked on purpose");
+        self.fed += 1;
+        Ok(None)
+    }
+}
+
+/// A decoder that panics is replaced, the unit counts as a decode failure,
+/// and the fresh decoder serves the next unit; a decoder that does not
+/// panic is handed back as it was.
+#[tokio::test]
+async fn a_panicked_decoder_is_rebuilt() {
+    let camera = CameraId::new();
+    let (decoder, out) = decode_blocking(
+        camera,
+        Box::new(PanicsOnEmpty { fed: 7 }),
+        Bytes::from_static(&[1]),
+        Duration::ZERO,
+        true,
+        || Some(Box::new(PanicsOnEmpty { fed: 0 })),
+    )
+    .await;
+    assert!(matches!(out, Ok(None)));
+    assert_eq!(
+        decoder.unwrap().fed,
+        8,
+        "the same decoder came back, not a rebuilt one"
+    );
+
+    let (decoder, out) = decode_blocking(
+        camera,
+        Box::new(PanicsOnEmpty { fed: 7 }),
+        Bytes::new(),
+        Duration::ZERO,
+        true,
+        || Some(Box::new(PanicsOnEmpty { fed: 0 })),
+    )
+    .await;
+    assert!(matches!(out, Err(CvError::NalDecode(_))));
+    let decoder = decoder.expect("a replacement decoder");
+    assert_eq!(decoder.fed, 0, "the replacement is fresh");
+
+    let (decoder, out) = decode_blocking(
+        camera,
+        decoder,
+        Bytes::from_static(&[1]),
+        Duration::ZERO,
+        true,
+        || None,
+    )
+    .await;
+    assert!(out.is_ok());
+    assert_eq!(decoder.unwrap().fed, 1);
+}

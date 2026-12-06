@@ -214,3 +214,43 @@ fn closing_resolves_waiting_requests() {
     let late = h.scheduler.submit(CameraId::new(), vec![crop(1, 0, 0)]);
     assert_eq!(wait(late).unwrap_err(), InferenceError::Closed);
 }
+
+/// Panics on a crop 13 pixels wide and detects nothing otherwise.
+struct PanicsOnThirteen;
+
+impl BatchDetector for PanicsOnThirteen {
+    fn detect_batch(&self, crops: &[RgbImage]) -> Result<Vec<Vec<Detection>>, CvError> {
+        assert!(
+            crops.iter().all(|c| c.width() != 13),
+            "detector panicked on purpose"
+        );
+        Ok(vec![Vec::new(); crops.len()])
+    }
+    fn input_size(&self) -> u32 {
+        320
+    }
+    fn name(&self) -> &'static str {
+        "panics"
+    }
+}
+
+/// A detector panic fails only the batch it was running: that request
+/// reports the panic, and the pool's thread lives on to serve the next.
+#[test]
+fn a_detector_panic_fails_only_its_batch() {
+    let scheduler = InferenceScheduler::start(
+        Arc::new(PanicsOnThirteen),
+        InferenceSchedulerConfig {
+            max_batch: 1,
+            workers: 1,
+        },
+    )
+    .unwrap();
+    let failed = wait(scheduler.submit(CameraId::new(), vec![crop(13, 0, 0)]));
+    assert!(
+        matches!(&failed, Err(InferenceError::Failed(e)) if e.contains("detector panicked")),
+        "{failed:?}"
+    );
+    let served = wait(scheduler.submit(CameraId::new(), vec![crop(5, 0, 0)]));
+    assert!(served.unwrap().detections.is_empty());
+}
