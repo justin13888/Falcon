@@ -932,6 +932,43 @@ async fn oidc_sign_in_provisions_and_follows_the_roles_claim() {
     h.client.assert_conformance();
 }
 
+/// The roles claim wins over the last-active-admin rule: the issuer, not
+/// Falcon, decides an OIDC account's role, so a claim that demotes the
+/// only admin is followed. `falcon admin create` restores an admin.
+#[tokio::test]
+async fn the_roles_claim_demotes_even_the_last_admin() {
+    let h = Harness::with(Options {
+        oidc: Some(Arc::new(FakeIssuer)),
+        ..Options::default()
+    })
+    .await;
+    let me: Value = h
+        .client
+        .get("/api/me")
+        .bearer("oidc.nadia.admin")
+        .send()
+        .await
+        .json();
+    assert_eq!(me["role"], "admin");
+    h.client
+        .delete(&format!("/api/users/{}", h.admin_id.unwrap()))
+        .bearer("oidc.nadia.admin")
+        .send()
+        .await
+        .assert_status(204);
+    assert_eq!(h.infra.repos.users.count_active_admins().await.unwrap(), 1);
+
+    let me: Value = h
+        .client
+        .get("/api/me")
+        .bearer("oidc.nadia.viewer")
+        .send()
+        .await
+        .json();
+    assert_eq!(me["role"], "viewer");
+    assert_eq!(h.infra.repos.users.count_active_admins().await.unwrap(), 0);
+}
+
 /// Without OIDC configured, a token that is not Falcon's is refused.
 #[tokio::test]
 async fn foreign_tokens_are_refused_without_oidc() {

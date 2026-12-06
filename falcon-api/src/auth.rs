@@ -278,6 +278,10 @@ impl Authn {
 
     /// Link a verified OIDC subject to its account, creating one on first
     /// sign-in, and keep its role in step with the roles claim.
+    ///
+    /// The claim wins over the last-active-admin rule (adr/0039): the
+    /// issuer decides an OIDC account's role, so a demotion it claims is
+    /// followed even when it leaves no active admin.
     async fn oidc_principal(&self, claims: &OidcClaims) -> Result<Principal, AuthnError> {
         let users = &self.0.repos.users;
         let claimed = role_from_claims(&claims.roles);

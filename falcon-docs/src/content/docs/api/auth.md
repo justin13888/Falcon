@@ -113,7 +113,9 @@ A first sign-in provisions an account keyed by (issuer, `sub`), named from
 `preferred_username`, `email` or `sub`; a name a local account holds gets a
 `-xxxxxxxx` suffix. The role follows the highest role named in the claim
 `auth.roles_claim` (default `roles`) whenever it names one; otherwise it
-stays as stored (viewer at first). Provisioned accounts have no camera
+stays as stored (viewer at first). The claim wins over the last-admin
+rule: it can demote the only active admin, and `falcon admin create`
+restores one. Provisioned accounts have no camera
 until granted one.
 
 The ops UI still signs in through browser PKCE against the issuer and
