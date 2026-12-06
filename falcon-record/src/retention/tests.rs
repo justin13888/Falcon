@@ -486,6 +486,111 @@ async fn the_quota_evicts_non_event_footage_first() {
     assert!(f.exists(&c[2]).await);
 }
 
+/// The quota neither counts nor evicts a chunk still awaiting its tier:
+/// an events-mode camera at quota keeps its fresh footage, whose review
+/// items may not be reported yet, and its old event footage alike.
+#[tokio::test]
+async fn the_quota_spares_chunks_awaiting_their_tier() {
+    let f = Fixture::new().await;
+    let cam = f.camera().await;
+    let s = RecordingSettings {
+        quota_bytes: 250,
+        ..settings(RecordingMode::Events, 0, 0)
+    };
+    // Two old 100-byte chunks an item overlaps: tiered event.
+    let mut events = Vec::new();
+    for i in 0..2u64 {
+        let chunk = f.sealed(cam, i, now() - days(1) + mins(i as i64 * 2)).await;
+        f.review(cam.0, chunk.0.started_at, Some(chunk.0.ended_at))
+            .await;
+        events.push(chunk);
+    }
+    f.sweeper(vec![(cam.0, s.clone())])
+        .sweep_at(now())
+        .await
+        .unwrap();
+    // Three fresh chunks inside the decision delay, the newest under an
+    // item reported already: 500 sealed bytes against a 250-byte quota.
+    let mut fresh = Vec::new();
+    for i in 0..3u64 {
+        fresh.push(f.sealed(cam, 10 + i, now() - mins(6 - i as i64 * 2)).await);
+    }
+    f.review(cam.0, fresh[2].0.started_at, Some(fresh[2].0.ended_at))
+        .await;
+
+    let report = f.sweeper(vec![(cam.0, s)]).sweep_at(now()).await.unwrap();
+    assert_eq!(report.deleted, 0, "{report:?}");
+    for chunk in events.iter().chain(&fresh) {
+        assert!(f.exists(chunk).await, "{}", chunk.0.storage_key);
+    }
+    assert_eq!(f.tier(&fresh[2]).await, ChunkTier::Pending);
+}
+
+/// A non-event chunk a review item reported since its tiering overlaps is
+/// promoted rather than evicted by the quota, which takes the next
+/// non-event chunk before any event.
+#[tokio::test]
+async fn the_quota_promotes_a_late_event_rather_than_evict_it() {
+    let f = Fixture::new().await;
+    let cam = f.camera().await;
+    let mut c = Vec::new();
+    for i in 0..3u64 {
+        c.push(f.sealed(cam, i, now() - days(1) + mins(i as i64 * 2)).await);
+    }
+    f.review(cam.0, c[0].0.started_at, Some(c[0].0.ended_at))
+        .await;
+    let s = settings(RecordingMode::Continuous, 0, 0);
+    f.sweeper(vec![(cam.0, s.clone())])
+        .sweep_at(now())
+        .await
+        .unwrap();
+    assert_eq!(f.tier(&c[0]).await, ChunkTier::Event);
+    assert_eq!(f.tier(&c[1]).await, ChunkTier::Continuous);
+
+    // Reported after chunk 1 was tiered continuous.
+    f.review(cam.0, c[1].0.started_at, Some(c[1].0.ended_at))
+        .await;
+    let report = f
+        .sweeper(vec![(
+            cam.0,
+            RecordingSettings {
+                quota_bytes: 200,
+                ..s
+            },
+        )])
+        .sweep_at(now())
+        .await
+        .unwrap();
+    assert_eq!((report.promoted, report.deleted), (1, 1), "{report:?}");
+    assert!(f.exists(&c[0]).await, "the older event stays");
+    assert!(f.exists(&c[1]).await, "the late event is kept");
+    assert_eq!(f.tier(&c[1]).await, ChunkTier::Event);
+    assert!(!f.exists(&c[2]).await, "the non-event chunk goes");
+}
+
+/// One camera's backlog cannot starve the cameras after it: a sweep that
+/// exhausts its budget on a camera starts the next sweep at the camera
+/// after it.
+#[tokio::test]
+async fn a_backlogged_camera_does_not_starve_the_rest() {
+    let f = Fixture::new().await;
+    let (a, b) = (f.camera().await, f.camera().await);
+    for seq in 0..20 {
+        f.sealed(a, seq, now() - days(40) + mins(seq as i64)).await;
+    }
+    let lone = f.sealed(b, 100, now() - days(40)).await;
+    let s = settings(RecordingMode::Continuous, 7, 7);
+    let sweeper = f.sweeper_with(vec![(a.0, s.clone()), (b.0, s)], 3);
+    // Sweep 1 spends the budget on camera a; sweep 2 starts at camera b.
+    for _ in 0..2 {
+        sweeper.sweep_at(now()).await.unwrap();
+    }
+    assert!(
+        !f.exists(&lone).await,
+        "camera b's expired chunk is deleted"
+    );
+}
+
 /// The per-sweep budget counts chunks tiered and deleted across the fleet;
 /// the remainder goes next sweep.
 #[tokio::test]
