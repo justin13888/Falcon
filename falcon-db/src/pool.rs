@@ -6,6 +6,7 @@
 //! applies each backend's connection settings (SQLite's WAL, foreign keys
 //! and busy_timeout pragmas) in one place.
 
+use std::ops::Range;
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -333,15 +334,18 @@ async fn connect_postgres(config: &DatabaseConfig) -> Result<sqlx::PgPool, DbErr
 /// precedes its first `://` is an RFC 3986 scheme, so a keyword/value
 /// string holding `://` in a value is still read as one; a URL inside such a
 /// string, as a word or a value, loses its userinfo password there too.
+/// Both kinds of password span are found on the original string and every
+/// one is removed, so neither reading can hide a password from the other.
 fn sanitize_url(url: &str) -> String {
     let Some((scheme, rest)) = url
         .split_once("://")
         .filter(|(scheme, _)| is_url_scheme(scheme))
     else {
-        // Userinfo first: a password pair inside a userinfo password would
-        // otherwise be dropped alone and take the userinfo's `@` with it.
-        let kept = without_password_pair(&without_userinfo_password(url));
-        return kept.split('?').next().unwrap_or(&kept).to_owned();
+        let mut spans = userinfo_password_spans(url);
+        spans.extend(password_pair_spans(url));
+        let kept = without_spans(url, &spans);
+        let kept = kept.trim();
+        return kept.split('?').next().unwrap_or(kept).to_owned();
     };
     let rest = rest.split('?').next().unwrap_or(rest);
     let (authority, path) = rest.find('/').map_or((rest, ""), |i| rest.split_at(i));
@@ -362,65 +366,66 @@ fn is_url_scheme(s: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
 }
 
-/// `s` with every libpq `password = value` pair removed and every other
-/// whitespace-separated word kept verbatim. A value is single-quoted (with
-/// `\'` and `\\` escapes) or runs to the next unescaped whitespace, as libpq
-/// parses a keyword/value connection string.
-fn without_password_pair(s: &str) -> String {
-    let mut kept = Vec::new();
-    let mut rest = s;
-    loop {
-        rest = rest.trim_start();
+/// The byte span of every libpq `password = value` pair in `s`, each with
+/// the whitespace before it, so removing it leaves the words around it
+/// separated as they were. A value is single-quoted (with `\'` and `\\`
+/// escapes) or runs to the next unescaped whitespace, as libpq parses a
+/// keyword/value connection string.
+fn password_pair_spans(s: &str) -> Vec<Range<usize>> {
+    let mut spans = Vec::new();
+    let mut pos = 0;
+    while pos < s.len() {
+        let word_start = s.len() - s[pos..].trim_start().len();
+        let rest = &s[word_start..];
         if rest.is_empty() {
             break;
         }
         let key_end = rest
             .find(|c: char| c == '=' || c.is_whitespace())
             .unwrap_or(rest.len());
-        let key = &rest[..key_end];
         let Some(value) = rest[key_end..].trim_start().strip_prefix('=') else {
             // A bare word, not a pair (`sqlite::memory:`, a file path).
-            kept.push(key);
-            rest = &rest[key_end..];
+            pos = word_start + key_end;
             continue;
         };
         let value = value.trim_start();
-        let consumed = rest.len() - value.len() + value_len(value);
-        if key != "password" {
-            kept.push(&rest[..consumed]);
+        let end = s.len() - value.len() + value_len(value);
+        if &rest[..key_end] == "password" {
+            spans.push(pos..end);
         }
-        rest = &rest[consumed..];
+        pos = end;
     }
-    kept.join(" ")
+    spans
 }
 
-/// `s` with the userinfo password removed after every `://` in it. The
-/// authority runs to the next `/` or `?` and the userinfo to its last `@`,
-/// and the user before the first `:` is kept, exactly as the URL branch of
-/// [`sanitize_url`] reads them, so a password holding `#`, a quote, or
-/// whitespace is dropped here as it is there.
-fn without_userinfo_password(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut rest = s;
-    while let Some(i) = rest.find("://") {
-        let (head, tail) = rest.split_at(i + "://".len());
-        out.push_str(head);
-        let authority_len = tail
-            .find(|c: char| matches!(c, '/' | '?'))
-            .unwrap_or(tail.len());
-        let authority = &tail[..authority_len];
-        match authority.rsplit_once('@') {
-            Some((userinfo, host)) => {
-                out.push_str(userinfo.split(':').next().unwrap_or_default());
-                out.push('@');
-                out.push_str(host);
-            }
-            None => out.push_str(authority),
+/// The byte span of the userinfo password after every `://` in `s`: from
+/// the userinfo's first `:` to its last `@`. The authority runs to the next
+/// `/` or `?`, exactly as the URL branch of [`sanitize_url`] reads it, so a
+/// password holding `#`, a quote, or whitespace is spanned here as it is
+/// dropped there.
+fn userinfo_password_spans(s: &str) -> Vec<Range<usize>> {
+    let mut spans = Vec::new();
+    let mut pos = 0;
+    while let Some(i) = s[pos..].find("://") {
+        let start = pos + i + "://".len();
+        let tail = &s[start..];
+        let authority_len = tail.find(['/', '?']).unwrap_or(tail.len());
+        if let Some((userinfo, _)) = tail[..authority_len].rsplit_once('@')
+            && let Some(colon) = userinfo.find(':')
+        {
+            spans.push(start + colon..start + userinfo.len());
         }
-        rest = &tail[authority_len..];
+        pos = start + authority_len;
     }
-    out.push_str(rest);
-    out
+    spans
+}
+
+/// `s` without any byte that falls inside one of `spans`.
+fn without_spans(s: &str, spans: &[Range<usize>]) -> String {
+    s.char_indices()
+        .filter(|(i, _)| !spans.iter().any(|span| span.contains(i)))
+        .map(|(_, c)| c)
+        .collect()
 }
 
 /// The byte length of the libpq value `s` starts with.
@@ -581,11 +586,12 @@ mod tests {
                 "dbname=postgres://falcon:pa s3cret@db/falcon",
                 "dbname=postgres://falcon@db/falcon",
             ),
-            // A password holding ` password=`: the userinfo ends at its last
-            // `@`, so the pair inside it goes with it, as on the URL branch.
+            // A password holding ` password=`: the userinfo span runs to its
+            // last `@`, and libpq reads `1@db/falcon` as a password value, so
+            // both spans go and nothing of either password is left.
             (
                 "dbname=postgres://falcon:s3cret password=1@db/falcon",
-                "dbname=postgres://falcon@db/falcon",
+                "dbname=postgres://falcon",
             ),
             // A quoted value holding `://` and a `:` before its closing
             // quote, then an `@` and a password pair: the userinfo span runs
