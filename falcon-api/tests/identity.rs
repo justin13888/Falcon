@@ -167,6 +167,26 @@ async fn login_is_rate_limited_per_account() {
     h.client.assert_conformance();
 }
 
+/// Guesses sent together are counted as they are admitted, not after their
+/// password is checked, so one window admits no more wrong guesses than
+/// `login_max_failures` however many are in flight.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_guesses_never_exceed_the_limit() {
+    let h = Harness::with(Options {
+        settings: AuthSettings {
+            login_max_failures: 2,
+            login_window: Duration::from_secs(600),
+            ..AuthSettings::default()
+        },
+        ..Options::default()
+    })
+    .await;
+    let guesses = (0..8).map(|_| login(&h, "victor", "nope nope", "bearer"));
+    let mut statuses = futures::future::join_all(guesses).await;
+    statuses.sort_unstable();
+    assert_eq!(statuses, [401, 401, 429, 429, 429, 429, 429, 429]);
+}
+
 /// Logout ends the session it was made with and clears the cookie.
 #[tokio::test]
 async fn logout_ends_the_session() {
