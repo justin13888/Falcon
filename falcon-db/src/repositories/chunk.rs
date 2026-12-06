@@ -33,14 +33,6 @@ pub trait ChunkRepo: Send + Sync + 'static {
     async fn get(&self, key: &str) -> Result<Option<Chunk>, DbError>;
     /// Chunks still open: at boot, the ones a crash left behind.
     async fn list_open(&self, limit: u32) -> Result<Vec<Chunk>, DbError>;
-    /// One camera's sealed chunks that ended before `cutoff`, oldest first:
-    /// the retention sweep's feed.
-    async fn list_expired_for_camera(
-        &self,
-        camera_id: CameraId,
-        cutoff: Timestamp,
-        limit: u32,
-    ) -> Result<Vec<Chunk>, DbError>;
     /// Every camera's sealed chunks, oldest end first: the disk-pressure
     /// eviction's feed.
     async fn list_oldest_sealed(&self, limit: u32) -> Result<Vec<Chunk>, DbError>;
@@ -173,30 +165,6 @@ impl ChunkRepo for SqlxChunkRepo {
             " FROM chunks WHERE state = 'open' \
              ORDER BY started_at ASC LIMIT $1"
         ))
-        .bind(i64::from(limit))
-        .fetch_all(p)
-        .await?
-        .iter()
-        .map(row_to_chunk)
-        .collect())
-    }
-
-    #[instrument(skip(self), fields(camera_id = %camera_id, limit))]
-    async fn list_expired_for_camera(
-        &self,
-        camera_id: CameraId,
-        cutoff: Timestamp,
-        limit: u32,
-    ) -> Result<Vec<Chunk>, DbError> {
-        on_pool!(self.pool, |p| sqlx::query(concat!(
-            "SELECT ",
-            columns!(),
-            " FROM chunks \
-             WHERE camera_id = $1 AND state = 'sealed' AND ended_at < $2 \
-             ORDER BY ended_at ASC LIMIT $3"
-        ))
-        .bind(camera_id.to_string())
-        .bind(SqlTimestamp(cutoff))
         .bind(i64::from(limit))
         .fetch_all(p)
         .await?

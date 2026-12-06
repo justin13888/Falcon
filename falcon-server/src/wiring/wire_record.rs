@@ -7,7 +7,7 @@ use falcon_core::{
     Clock, EventBus, FalconConfig, GracefulShutdown, spawn_supervised, spawn_supervised_unit,
 };
 use falcon_db::Repositories;
-use falcon_record::{CameraRetention, RetentionConfig, RetentionSweeper};
+use falcon_record::{CameraRecordingPolicies, RetentionConfig, RetentionSweeper};
 use falcon_storage::{ChunkStore, DiskMonitor, Storage};
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
@@ -125,25 +125,27 @@ pub(super) fn spawn_retention_sweeper(
     event_bus: &Arc<dyn EventBus>,
     shutdown: &GracefulShutdown,
 ) -> JoinHandle<()> {
-    // Retention sweeper: one supervised task iterating every configured
-    // camera each tick, honoring that camera's own `continuous_days`
-    // (0 = keep forever). Disabled outright when every camera opts out
-    // ([stream/retention](../../docs/stream/retention.md) Design). When
+    // Retention sweeper (adr/0043): one supervised task sweeping every
+    // camera row each tick by its effective recording settings, read afresh
+    // every sweep (the API override, else the config file's, else
+    // keep-forever for a camera added through the API). When
     // `storage.disk_evict_enabled` and a disk monitor exists, the same task
     // also runs the emergency disk-pressure eviction loop (oldest-first,
-    // ignoring the day windows, `storage:disk` health component).
-    let retention_cameras: Vec<CameraRetention> = config
-        .cameras
-        .values()
-        .map(|c| CameraRetention {
-            camera_id: c.id,
-            retention_days: c.recording.continuous_days,
-        })
-        .collect();
+    // ignoring every setting, `storage:disk` health component).
+    let policies = CameraRecordingPolicies::new(
+        repos.cameras.clone(),
+        config
+            .cameras
+            .values()
+            .map(|c| (c.id, c.recording.clone()))
+            .collect(),
+    );
     let mut sweeper = RetentionSweeper::new(
-        RetentionConfig::new(retention_cameras, std::time::Duration::from_secs(3600)),
+        RetentionConfig::new(config.storage.chunk_duration),
+        Arc::new(policies),
         storage.clone(),
         repos.chunks.clone(),
+        repos.reviews.clone(),
     );
     match (&disk_monitor, config.storage.disk_evict_enabled) {
         (Some(monitor), true) => {
