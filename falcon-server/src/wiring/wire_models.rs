@@ -7,11 +7,11 @@ use std::sync::Arc;
 use falcon_core::{AudioConfig, DetectionConfig, FaceConfig, FalconConfig};
 use falcon_db::Repositories;
 use falcon_vision::{
-    AnalyzerAudioFrame, ArcFaceConfig, AudioClassifier, AudioStreamSpec, BatchDetector,
-    CosineFaceMatcher, CvError, FaceDetector, FaceEmbedder, FaceMatcher, G711Law, ModelStore,
-    OrtArcFaceEmbedder, OrtRetinaFaceDetector, OrtYamnetClassifier, OrtYoloDetector,
-    RetinaFaceConfig, SessionTuning, StubAudioClassifier, StubFaceDetector, StubFaceEmbedder,
-    YamnetConfig, YoloConfig, ensure_ort_runtime,
+    AnalyzerAudioFrame, ArcFaceConfig, AudioBatchConfig, AudioBatchScheduler, AudioClassifier,
+    AudioStreamSpec, BatchDetector, CosineFaceMatcher, CvError, FaceDetector, FaceEmbedder,
+    FaceMatcher, G711Law, ModelStore, OrtArcFaceEmbedder, OrtRetinaFaceDetector,
+    OrtYamnetClassifier, OrtYoloDetector, RetinaFaceConfig, SessionTuning, StubAudioClassifier,
+    StubFaceDetector, StubFaceEmbedder, YamnetConfig, YoloConfig, ensure_ort_runtime,
 };
 use tracing::{info, warn};
 
@@ -187,6 +187,7 @@ pub(super) async fn select_face_embedder(
 /// `audio.model_sha256` when set:
 ///
 /// - **file present (verified)** → the production [`OrtYamnetClassifier`]
+///   behind an [`AudioBatchScheduler`] batching windows across cameras
 ///   (16 kHz mono waveform in, 521 AudioSet scores mapped to the four
 ///   pinned classes, cv/audio.md);
 /// - **file absent** → [`StubAudioClassifier`] + a prominent startup `warn!`
@@ -213,9 +214,18 @@ pub(super) async fn select_audio_classifier(
                 model = %handle.path.display(),
                 sha256 = %handle.sha256,
                 size = handle.size,
+                max_batch = audio.max_batch,
                 "audio classification: OrtYamnetClassifier loaded"
             );
-            Ok(Arc::new(classifier))
+            // Every camera's windows share batched runs (adr/0020).
+            let scheduler = AudioBatchScheduler::start(
+                Arc::new(classifier),
+                AudioBatchConfig {
+                    max_batch: audio.max_batch as usize,
+                    ..AudioBatchConfig::default()
+                },
+            )?;
+            Ok(Arc::new(scheduler))
         }
         Err(CvError::ModelNotFound { path }) => {
             warn!(

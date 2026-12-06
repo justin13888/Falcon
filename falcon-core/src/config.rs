@@ -694,6 +694,10 @@ pub struct AudioConfig {
     /// Minimum mapped-class score to emit a sound event.
     #[validate(range(min = 0.0, max = 1.0))]
     pub confidence_threshold: f32,
+    /// Most 0.96 s analysis windows, across cameras, run as one YAMNet
+    /// batch. The default is one camera's 4.8 s buffer.
+    #[validate(range(min = 1, max = 64))]
+    pub max_batch: u32,
     /// Debounce per (camera, class) — longer than detection's because a
     /// siren is continuous for minutes (cv/audio.md D2).
     #[serde(with = "humantime_serde_compat")]
@@ -717,6 +721,7 @@ impl Default for AudioConfig {
             model_path: PathBuf::from("models/yamnet.onnx"),
             model_sha256: None,
             confidence_threshold: 0.60,
+            max_batch: 9,
             event_debounce: Duration::from_secs(30),
             trigger_recording: true,
             // `speech` deliberately excluded: far too common to gate
@@ -1426,7 +1431,19 @@ mod tests {
             "speech must not trigger recording by default"
         );
         assert_eq!(audio.trigger_cooldown, Duration::from_secs(30));
+        assert_eq!(audio.max_batch, 9, "one camera's 4.8 s buffer per batch");
         assert!(audio.validate().is_ok());
+    }
+
+    #[test]
+    fn audio_batch_bounds_are_validated() {
+        for (max_batch, ok) in [(0, false), (1, true), (64, true), (65, false)] {
+            let audio = AudioConfig {
+                max_batch,
+                ..AudioConfig::default()
+            };
+            assert_eq!(audio.validate().is_ok(), ok, "max_batch = {max_batch}");
+        }
     }
 
     /// S68: a misspelled trigger class is a load error, not a silently dead
