@@ -13,6 +13,7 @@ mod clock;
 mod config;
 mod error;
 mod event_bus;
+mod export;
 mod ids;
 mod observability;
 mod ports;
@@ -35,9 +36,13 @@ pub use event_bus::{
     DetectionEvent, Event, EventBus, EventPayload, EventStream, FaceMatchEvent, HealthRegistry,
     HealthSignal, HealthStatus, SegmentWrittenEvent, SystemHealthEvent,
 };
+pub use export::{
+    ClipBody, ClipExporter, ClipRange, EXPORT_MAX_SPAN, ExportError, ExportJob, ExportState,
+    INLINE_CLIP_MAX_SPAN,
+};
 pub use ids::{
-    ApiTokenId, CameraId, EventId, FaceEnrollmentId, FaceIdentityId, IdParseError, RecordingId,
-    ReviewItemId, SegmentId, SessionId, UserId,
+    ApiTokenId, CameraId, EventId, ExportId, FaceEnrollmentId, FaceIdentityId, IdParseError,
+    RecordingId, ReviewItemId, SegmentId, SessionId, UserId,
 };
 pub use observability::{
     MetricsHandle, ObservabilityGuard, init, init_minimal, init_minimal_stderr,

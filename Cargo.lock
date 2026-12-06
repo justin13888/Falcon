@@ -1577,6 +1577,7 @@ version = "0.1.0"
 dependencies = [
  "assert_matches",
  "async-trait",
+ "bytes",
  "figment",
  "futures",
  "ipnet",
@@ -1674,6 +1675,7 @@ dependencies = [
  "jiff 1.0.2",
  "metrics",
  "parking_lot 0.13.0",
+ "proptest",
  "serde",
  "thiserror",
  "tokio",

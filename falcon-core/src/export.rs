@@ -1,0 +1,165 @@
+//! The clip export port (adr/0041): a camera's footage over a time range as
+//! one progressive MP4, inline for short ranges and through a bounded job
+//! queue for long ones.
+//!
+//! `falcon-live` implements [`ClipExporter`]; the API serves what it returns
+//! without depending on it (adr/0029). A [`ClipBody`] knows its length and
+//! reads any byte range of itself, so a download answers `Range`.
+
+use std::fmt;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use bytes::Bytes;
+use jiff::{SignedDuration, Timestamp};
+
+use crate::{CameraId, ExportId, PortError};
+
+/// The longest range `GET /api/cameras/{camera_id}/clip` scans inline. A
+/// longer one goes through an export job.
+pub const INLINE_CLIP_MAX_SPAN: SignedDuration = SignedDuration::from_mins(10);
+
+/// The longest range one export job covers: the VOD playlist's span.
+pub const EXPORT_MAX_SPAN: SignedDuration = SignedDuration::from_hours(6);
+
+/// A camera's footage over `[from, to)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClipRange {
+    pub camera_id: CameraId,
+    pub from: Timestamp,
+    pub to: Timestamp,
+}
+
+impl ClipRange {
+    /// `to - from`.
+    #[must_use]
+    pub fn span(&self) -> SignedDuration {
+        self.to.duration_since(self.from)
+    }
+}
+
+/// A progressive MP4 whose bytes are read on demand.
+#[async_trait]
+pub trait ClipBody: Send + Sync + 'static {
+    /// The whole file's length in bytes.
+    fn len(&self) -> u64;
+
+    /// Whether the file is empty. A clip never is: it holds at least one
+    /// sample.
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// A strong validator: two clips with the same tag have the same bytes.
+    fn etag(&self) -> &str;
+
+    /// The file name a download suggests.
+    fn filename(&self) -> &str;
+
+    /// Bytes `first..=last`, both within [`len`](Self::len). May return
+    /// fewer than asked for; the caller asks again for the rest. Never
+    /// returns none for a non-empty span.
+    async fn read(&self, first: u64, last: u64) -> Result<Bytes, PortError>;
+}
+
+impl fmt::Debug for dyn ClipBody {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ClipBody")
+            .field("len", &self.len())
+            .field("etag", &self.etag())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Where an export job is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExportState {
+    /// Waiting for the worker.
+    Queued,
+    /// Being scanned: `scanned` of `total` fragments read.
+    Running { scanned: u64, total: u64 },
+    /// Done: the clip can be downloaded until the job expires.
+    Ready { size_bytes: u64 },
+    /// The scan failed, or the range held no footage.
+    Failed { reason: String },
+    /// Removed by its owner before it finished.
+    Cancelled,
+}
+
+/// One export job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExportJob {
+    pub id: ExportId,
+    /// Who submitted it, as an audit actor (`user:<id>`).
+    pub owner: String,
+    pub range: ClipRange,
+    pub state: ExportState,
+    pub created_at: Timestamp,
+    pub finished_at: Option<Timestamp>,
+    /// When a finished job is forgotten.
+    pub expires_at: Option<Timestamp>,
+}
+
+/// Why an export could not be produced.
+#[derive(Debug, thiserror::Error)]
+pub enum ExportError {
+    /// The range holds no footage the camera recorded.
+    #[error("no footage in the range")]
+    NoFootage,
+    /// The job queue is full.
+    #[error("the export queue is full")]
+    QueueFull,
+    /// Reading or remuxing the footage failed.
+    #[error(transparent)]
+    Failed(#[from] PortError),
+}
+
+/// Produces clips and runs export jobs.
+#[async_trait]
+pub trait ClipExporter: Send + Sync + 'static {
+    /// Scan `range` now and return its clip. The caller bounds the span.
+    async fn clip(&self, range: ClipRange) -> Result<Arc<dyn ClipBody>, ExportError>;
+
+    /// Queue a scan of `range` for `owner`. The caller bounds the span.
+    ///
+    /// # Errors
+    ///
+    /// [`ExportError::QueueFull`] when the queue holds as many jobs as it
+    /// may.
+    fn submit(&self, owner: String, range: ClipRange) -> Result<ExportJob, ExportError>;
+
+    /// One job, unless it never existed or has expired.
+    fn job(&self, id: ExportId) -> Option<ExportJob>;
+
+    /// Every job still known, oldest first.
+    fn jobs(&self) -> Vec<ExportJob>;
+
+    /// A ready job's clip.
+    fn download(&self, id: ExportId) -> Option<Arc<dyn ClipBody>>;
+
+    /// Forget a job, cancelling it if it has not finished. Returns the job
+    /// as it was.
+    fn remove(&self, id: ExportId) -> Option<ExportJob>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_inline_span_is_shorter_than_a_job_span() {
+        assert!(INLINE_CLIP_MAX_SPAN < EXPORT_MAX_SPAN);
+        assert_eq!(EXPORT_MAX_SPAN.as_secs(), 21_600);
+    }
+
+    #[test]
+    fn span_is_to_minus_from() {
+        let from = Timestamp::UNIX_EPOCH;
+        let range = ClipRange {
+            camera_id: CameraId::new(),
+            from,
+            to: from + SignedDuration::from_secs(90),
+        };
+        assert_eq!(range.span(), SignedDuration::from_secs(90));
+    }
+}
