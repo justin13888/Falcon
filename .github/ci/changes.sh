@@ -5,7 +5,8 @@
 # `mise run ci:changes`; asserted by `mise run ci:test`.
 #
 #   rust     fmt, clippy, the feature union, nextest, rustdoc, OpenAPI drift
-#   ui       the ops UI (falcon-server/ui): typecheck, tests, dist drift
+#   ui       the ops UI (falcon-server/ui): typecheck, tests, dist and
+#            API-type drift
 #   site     the docs site build (falcon-docs, docs, adr)
 #   adr      decision records and their renderer
 #   commits  the commit-message rule and its fixtures
@@ -37,8 +38,10 @@ else
         ;;
     esac
 
+    # The OpenAPI document generates the ops UI's committed API types
+    # (adr/0002), so a change to it must run the UI's drift guard.
     case "$path" in
-      falcon-server/ui/*) hit[ui]=true ;;
+      falcon-server/ui/* | falcon-api/openapi.json) hit[ui]=true ;;
     esac
     case "$path" in
       falcon-docs/* | docs/* | docs | adr/*) hit[site]=true ;;

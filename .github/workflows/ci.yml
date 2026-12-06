@@ -271,6 +271,10 @@ jobs:
         # --intent-to-add makes files the rebuild *added* visible to diff,
         # not just modified/deleted ones.
         run: git add -N dist && git diff --exit-code -- dist
+      # `mise run ui:gen-api:check`: the committed API types must be what
+      # openapi-typescript generates from falcon-api/openapi.json (adr/0002).
+      - name: API types drift guard
+        run: npm run gen:api && git add -N src/api/schema.ts && git diff --exit-code -- src/api/schema.ts
 
   # The tier's one required check: passes when every gate passed or was
   # skipped by a path filter, fails when any gate failed or was cancelled.

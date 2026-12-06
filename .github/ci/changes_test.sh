@@ -29,6 +29,7 @@ expect "unclassified path runs rust" "rust" deploy/falcon.example.toml
 expect "embedded ui dist" "rust ui" falcon-server/ui/dist/index.html
 expect "embedded ui vendor" "rust ui" falcon-server/ui/vendor/hls.min.js
 expect "ui source only" "ui" falcon-server/ui/src/App.svelte
+expect "openapi document generates the ui types" "rust ui" falcon-api/openapi.json
 expect "docs prose" "site" docs/README.md
 expect "docs site" "site" falcon-docs/astro.config.mjs
 expect "adr record" "site adr" adr/0026-ci-tiers.pkl

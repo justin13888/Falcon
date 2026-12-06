@@ -232,6 +232,23 @@ depends = ["ui:install"]
 # not just modified or deleted ones. Mirrors the CI drift guard.
 run = ["npm run build", "git add -N dist && git diff --exit-code -- dist"]
 
+# The web client's types are generated from the committed OpenAPI document
+# (adr/0002) and committed, so svelte-check and the build see them with no
+# generation step. The check regenerates them and fails when the committed
+# file differs, which is the drift guard the `ui` CI job runs.
+
+[tasks."ui:gen-api"]
+description = "Regenerate the ops UI's API types (src/api/schema.ts) from falcon-api/openapi.json"
+dir = "falcon-server/ui"
+depends = ["ui:install"]
+run = "npm run gen:api"
+
+[tasks."ui:gen-api:check"]
+description = "Fail when the ops UI's API types differ from falcon-api/openapi.json"
+dir = "falcon-server/ui"
+depends = ["ui:install"]
+run = ["npm run gen:api", "git add -N src/api/schema.ts && git diff --exit-code -- src/api/schema.ts"]
+
 # --- Docs site (falcon-docs) ---------------------------------------------
 # Mirror the `docs-site` job in .github/workflows/ci.yml. `docs` at the root
 # is a symlink to falcon-docs/src/content/docs, so these build every page.
@@ -289,6 +306,7 @@ depends = [
     "ui:check",
     "ui:test",
     "ui:build",
+    "ui:gen-api:check",
     "site:test",
     "site:build",
 ]

@@ -100,45 +100,38 @@ async fn server_boots_serves_health_live_and_shuts_down() {
     // reconciliation fix every config-declared camera retry-looped on
     // FOREIGN KEY failures without ever recording.
     let token = testkit::signed_token(&issuer.issuer_url(), "falcon", "smoke", &["admin"]);
-    // One REST call with the admin token; a body only for a JSON answer.
-    let api = |method: reqwest::Method, path: String, body: Option<serde_json::Value>| {
-        let client = client.clone();
-        let bind = bind.clone();
-        let token = token.clone();
-        async move {
-            let mut req = client
-                .request(method, format!("http://{bind}/api{path}"))
-                .bearer_auth(&token);
-            if let Some(body) = body {
-                req = req.json(&body);
-            }
-            let resp = req.send().await.expect("api request");
-            let status = resp.status();
-            assert!(status.is_success(), "{path}: {status}");
-            if status == reqwest::StatusCode::NO_CONTENT {
-                return serde_json::Value::Null;
-            }
-            resp.json::<serde_json::Value>().await.expect("api body")
-        }
-    };
-    let get = |path: String| api(reqwest::Method::GET, path, None);
+    // The REST calls go through the client generated from the committed
+    // spec (adr/0002), so a route this test depends on that drifts from the
+    // document fails to compile here rather than at run time.
+    let api = falcon_client::Client::new(&format!("http://{bind}"))
+        .expect("bind is an http base URL")
+        .with_bearer_auth(falcon_client::SecretString::from(token));
+    let one_recording = || Some(falcon_client::ListRecordingsParams::default().limit(1));
 
-    let cameras = get("/cameras".to_string()).await;
-    let camera_id = cameras[0]["id"]
-        .as_str()
-        .unwrap_or_else(|| panic!("configured camera missing from DB: {cameras}"))
-        .to_string();
+    let cameras = api
+        .list_cameras(None)
+        .await
+        .expect("list cameras")
+        .into_inner();
+    let camera_id = cameras
+        .first()
+        .unwrap_or_else(|| panic!("configured camera missing from DB: {cameras:?}"))
+        .id;
 
     let api_deadline = Instant::now() + Duration::from_secs(15);
     loop {
-        let resp = get(format!("/cameras/{camera_id}/recordings?limit=1")).await;
-        if resp.as_array().is_some_and(|r| !r.is_empty()) {
+        let recordings = api
+            .list_recordings(camera_id, one_recording())
+            .await
+            .expect("list recordings")
+            .into_inner();
+        if !recordings.is_empty() {
             break; // the synthetic camera is genuinely recording
         }
         if Instant::now() >= api_deadline {
             let _ = child.kill();
             let _ = child.wait();
-            panic!("no recording started for the configured camera: {resp}");
+            panic!("no recording started for the configured camera");
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
@@ -146,29 +139,29 @@ async fn server_boots_serves_health_live_and_shuts_down() {
     // S70 ([server/wiring] runtime camera lifecycle): a camera added through
     // the API begins recording in the running process — no restart. The
     // write commits the row, then the runtime registry starts its chain.
-    let add = api(
-        reqwest::Method::POST,
-        "/cameras".to_string(),
-        Some(serde_json::json!({
-            "name": "Runtime cam",
-            "url": "synthetic://runtime/stream?fps=30&keyframe_every=5"
-        })),
-    )
-    .await;
-    let runtime_id = add["id"]
-        .as_str()
-        .unwrap_or_else(|| panic!("camera create returned no id: {add}"))
-        .to_string();
+    let runtime_id = api
+        .add_camera(falcon_client::types::AddCameraRequired {
+            name: "Runtime cam".to_string(),
+            url: "synthetic://runtime/stream?fps=30&keyframe_every=5".to_string(),
+        })
+        .await
+        .expect("add camera")
+        .into_inner()
+        .id;
     let runtime_deadline = Instant::now() + Duration::from_secs(15);
     loop {
-        let resp = get(format!("/cameras/{runtime_id}/recordings?limit=1")).await;
-        if resp.as_array().is_some_and(|r| !r.is_empty()) {
+        let recordings = api
+            .list_recordings(runtime_id, one_recording())
+            .await
+            .expect("list runtime camera recordings")
+            .into_inner();
+        if !recordings.is_empty() {
             break; // the runtime-added camera is genuinely recording
         }
         if Instant::now() >= runtime_deadline {
             let _ = child.kill();
             let _ = child.wait();
-            panic!("runtime-added camera never started recording: {resp}");
+            panic!("runtime-added camera never started recording");
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
@@ -176,19 +169,17 @@ async fn server_boots_serves_health_live_and_shuts_down() {
     // …and a removed camera stops cleanly: its row is gone and the process
     // keeps serving (the config camera below still works, and shutdown at the
     // end of this test is still graceful).
-    api(
-        reqwest::Method::DELETE,
-        format!("/cameras/{runtime_id}"),
-        None,
-    )
-    .await;
-    let cameras_after = get("/cameras".to_string()).await;
-    let still_listed = cameras_after
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|c| c["id"].as_str() == Some(runtime_id.as_str()));
-    assert!(!still_listed, "removed camera must vanish: {cameras_after}");
+    api.remove_camera(runtime_id).await.expect("remove camera");
+    let cameras_after = api
+        .list_cameras(None)
+        .await
+        .expect("list cameras after removal")
+        .into_inner();
+    let still_listed = cameras_after.iter().any(|c| c.id == runtime_id);
+    assert!(
+        !still_listed,
+        "removed camera must vanish: {cameras_after:?}"
+    );
 
     // Ops UI is on by default (`server.enable_ui`): `/ui` serves the embedded
     // page and its assets ([server/ops-ui]).
