@@ -179,7 +179,7 @@ impl AlertOutboxRepo for SqlxAlertOutboxRepo {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use falcon_core::{AlertChannelKind, DeliveryState};
+    use falcon_core::{AlertChannelKind, AlertNotification, DeliveryState};
     use jiff::SignedDuration;
 
     use super::*;
@@ -192,6 +192,7 @@ mod tests {
         due_lists_pending_deliveries_whose_time_came,
         one_of_two_claims_wins,
         outcomes_settle_or_reschedule,
+        rule_deliveries_come_before_test_deliveries,
         deleting_a_channel_drops_what_it_was_owed,
     );
 
@@ -285,6 +286,40 @@ mod tests {
             (d.state, d.attempts, d.delivered_at, d.last_error),
             (DeliveryState::Delivered, 3, Some(at(20)), None)
         );
+    }
+
+    /// A rule's delivery is read before test deliveries due earlier, so
+    /// tests never hold the outbox ahead of a real alert; within each,
+    /// earliest first.
+    async fn rule_deliveries_come_before_test_deliveries(pool: Pool) {
+        let alice = owner(&pool, "alice").await;
+        let c = channel(alice, AlertChannelKind::Webhook);
+        SqlxAlertChannelRepo::new(pool.clone())
+            .create(&c)
+            .await
+            .unwrap();
+        let notifications = SqlxAlertNotificationRepo::new(pool.clone());
+        let mut owed = Vec::new();
+        for (second, test) in [(0, true), (1, true), (5, false), (6, false)] {
+            let n = AlertNotification {
+                test,
+                ..notification(alice, at(second))
+            };
+            let d = delivery(&n, c.id);
+            notifications
+                .record(&n, std::slice::from_ref(&d))
+                .await
+                .unwrap();
+            owed.push(d.id);
+        }
+        let repo = SqlxAlertOutboxRepo::new(pool);
+        let read =
+            |due: Vec<DueDelivery>| -> Vec<_> { due.into_iter().map(|d| d.delivery.id).collect() };
+        assert_eq!(
+            read(repo.due(at(10), 10).await.unwrap()),
+            [owed[2], owed[3], owed[0], owed[1]]
+        );
+        assert_eq!(read(repo.due(at(10), 1).await.unwrap()), [owed[2]]);
     }
 
     async fn deleting_a_channel_drops_what_it_was_owed(pool: Pool) {

@@ -14,9 +14,17 @@ fn start() -> Timestamp {
     "2026-12-07T12:00:00Z".parse().unwrap()
 }
 
-/// A store owing one webhook delivery due at `start()`.
+/// A store owing one webhook delivery of a rule's notification, due at
+/// `start()`.
 async fn owing() -> (Arc<FakeStore>, AlertDeliveryId) {
     let store = Arc::new(FakeStore::default());
+    let id = owe(&store, false, start()).await;
+    (store, id)
+}
+
+/// Record in `store` a notification, a test one when `test`, owing one
+/// webhook delivery due at `due`.
+async fn owe(store: &FakeStore, test: bool, due: Timestamp) -> AlertDeliveryId {
     let user = UserId::new();
     let channel = AlertChannel {
         id: AlertChannelId::new(),
@@ -39,8 +47,8 @@ async fn owing() -> (Arc<FakeStore>, AlertDeliveryId) {
         labels: Vec::new(),
         zones: Vec::new(),
         quiet: false,
-        test: true,
-        created_at: start(),
+        test,
+        created_at: due,
     };
     let d = AlertDelivery {
         id: AlertDeliveryId::new(),
@@ -48,16 +56,16 @@ async fn owing() -> (Arc<FakeStore>, AlertDeliveryId) {
         channel_id: channel.id,
         state: DeliveryState::Pending,
         attempts: 0,
-        next_attempt_at: start(),
+        next_attempt_at: due,
         last_error: None,
-        created_at: start(),
+        created_at: due,
         delivered_at: None,
     };
     store
         .record_notification(&n, std::slice::from_ref(&d))
         .await
         .unwrap();
-    (store, d.id)
+    d.id
 }
 
 fn worker(
@@ -158,6 +166,53 @@ async fn attempts_run_out() {
     let d = store.delivery(id);
     assert_eq!((d.state, d.attempts), (DeliveryState::Failed, MAX_ATTEMPTS));
     assert_eq!(sender.calls(), MAX_ATTEMPTS as usize);
+}
+
+/// A test notification checks reachability now: a delivery of one that
+/// fails is not retried, so tests never pile up retries in the outbox.
+#[tokio::test]
+async fn a_test_delivery_gets_one_attempt() {
+    let store = Arc::new(FakeStore::default());
+    let id = owe(&store, true, start()).await;
+    let sender = Arc::new(ScriptedSender::answering([Outcome::Retry(
+        "timeout".into(),
+    )]));
+    let clock = Arc::new(TestClock::at(start()));
+    let w = worker(&store, &sender, &clock);
+    assert_eq!(w.drain_once().await.unwrap(), 1);
+    let d = store.delivery(id);
+    assert_eq!((d.state, d.attempts), (DeliveryState::Failed, 1));
+    assert_eq!(d.last_error.as_deref(), Some("timeout"));
+    clock.advance(MAX_RETRY);
+    assert_eq!(w.drain_once().await.unwrap(), 0);
+}
+
+/// Deliveries of rules' notifications are read before any test delivery,
+/// however long the tests have been due, so a flood of tests cannot hold
+/// the outbox ahead of a real alert.
+#[tokio::test]
+async fn rule_deliveries_are_read_before_test_deliveries() {
+    let store = Arc::new(FakeStore::default());
+    let mut tests = Vec::new();
+    for second in 0..BATCH {
+        tests.push(
+            owe(
+                &store,
+                true,
+                start() + SignedDuration::from_secs(i64::from(second)),
+            )
+            .await,
+        );
+    }
+    let real = owe(&store, false, start() + SignedDuration::from_hours(1)).await;
+    let due = store
+        .due(start() + SignedDuration::from_hours(2), BATCH)
+        .await
+        .unwrap();
+    assert_eq!(due.len(), BATCH as usize);
+    assert_eq!(due[0].delivery.id, real);
+    let rest: Vec<_> = due[1..].iter().map(|d| d.delivery.id).collect();
+    assert_eq!(rest, tests[..BATCH as usize - 1]);
 }
 
 /// Two workers that read the same delivery due attempt it once.
