@@ -11,6 +11,8 @@
 
 #![allow(clippy::print_stderr, clippy::print_stdout)]
 
+mod cpu_budget;
+
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::io::Write as _;
@@ -34,7 +36,9 @@ const YOLO_MODEL_ENV: &str = "FALCON_BENCH_YOLO_MODEL";
 struct Args {
     /// Scenario: record-throughput | graphql-search | boot-to-ready | cv |
     /// crash-recovery | all (`cv` is model-gated: skipped unless
-    /// FALCON_BENCH_YOLO_MODEL points at a real ONNX file).
+    /// FALCON_BENCH_YOLO_MODEL points at a real ONNX file), or cpu-budget,
+    /// the release gate, which is never part of `all` and exits non-zero
+    /// unless every budget holds.
     #[arg(long, default_value = "all")]
     scenario: String,
     /// Path to the falcon binary. Build with:
@@ -85,6 +89,10 @@ fn main() {
     let mut stdout = std::io::stdout().lock();
     serde_json::to_writer_pretty(&mut stdout, &report).expect("write report");
     let _ = writeln!(stdout);
+    // A gate scenario that did not pass fails the process.
+    if report.pointer("/results/cpu_budget/pass") == Some(&serde_json::Value::Bool(false)) {
+        std::process::exit(1);
+    }
 }
 
 async fn run(args: &Args, data_dir: &Path) -> serde_json::Value {
@@ -113,6 +121,16 @@ async fn run(args: &Args, data_dir: &Path) -> serde_json::Value {
             "crash_recovery".into(),
             crash_recovery(args, data_dir).await,
         );
+    }
+    if args.scenario == "cpu-budget" {
+        let result = match cpu_budget::run(args, data_dir).await {
+            Ok(report) => report,
+            Err(reason) => {
+                eprintln!("cpu-budget: cannot run — {reason}");
+                json!({ "pass": false, "failures": [reason] })
+            }
+        };
+        results.insert("cpu_budget".into(), result);
     }
     if results.is_empty() {
         eprintln!("unknown scenario `{}`", args.scenario);
@@ -611,6 +629,33 @@ impl Server {
     /// the cameras run object detection against that ONNX model (the `cv`
     /// scenario); otherwise CV is off so the recording path is measured alone.
     fn spawn(args: &Args, dir: &Path, cameras: u32, detection_model: Option<&Path>) -> Self {
+        let cameras = (0..cameras)
+            .map(|i| {
+                let id = falcon_core::CameraId::new();
+                let mut cam = testkit::synthetic_camera_config(id);
+                cam.url = url::Url::parse(&format!(
+                    "synthetic://bench-{i}/stream?fps={}&keyframe_every={}",
+                    args.fps, args.fps
+                ))
+                .expect("camera url");
+                // CV runs only for the `cv` scenario; face recognition stays off.
+                cam.detection_enabled = detection_model.is_some();
+                cam.face_enabled = false;
+                cam
+            })
+            .collect();
+        Self::launch(args, dir, cameras, detection_model, None)
+    }
+
+    /// Spawn the falcon binary over `cameras`, optionally pinned to the CPU
+    /// list `cpus` with `taskset`.
+    fn launch(
+        args: &Args,
+        dir: &Path,
+        cameras: Vec<falcon_core::CameraConfig>,
+        detection_model: Option<&Path>,
+        cpus: Option<&str>,
+    ) -> Self {
         let port = free_port();
         let ops_port = free_port();
         let bind = format!("127.0.0.1:{port}");
@@ -626,23 +671,20 @@ impl Server {
                 dir.join("falcon.sqlite").display()
             ))
             .storage_filesystem(dir.join("segments"));
-        for i in 0..cameras {
-            let id = falcon_core::CameraId::new();
-            let mut cam = testkit::synthetic_camera_config(id);
-            cam.url = url::Url::parse(&format!(
-                "synthetic://bench-{i}/stream?fps={}&keyframe_every={}",
-                args.fps, args.fps
-            ))
-            .expect("camera url");
-            // CV runs only for the `cv` scenario; face recognition stays off.
-            cam.detection_enabled = detection_model.is_some();
-            cam.face_enabled = false;
+        for (i, cam) in cameras.into_iter().enumerate() {
             builder = builder.with_camera(format!("bench_{i}"), cam);
         }
         let cfg_path = dir.join("falcon.toml");
         builder.write_toml(&cfg_path);
 
-        let mut command = Command::new(&args.falcon_bin);
+        let mut command = match cpus {
+            Some(cpus) => {
+                let mut c = Command::new("taskset");
+                c.args(["-c", cpus]).arg(&args.falcon_bin);
+                c
+            }
+            None => Command::new(&args.falcon_bin),
+        };
         command
             .args(["--config", cfg_path.to_str().expect("utf8 path"), "serve"])
             .stdout(Stdio::null())

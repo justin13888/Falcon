@@ -104,8 +104,8 @@ jobs:
         name: Install toolchain
         run: rustup show active-toolchain || rustup toolchain install
       - if: steps.slot.outputs.active == 'true'
-        name: Install nasm (openh264 source build)
-        run: sudo apt-get update && sudo apt-get install -y nasm
+        name: Install nasm (openh264 source build) and ffmpeg (stream fixtures)
+        run: sudo apt-get update && sudo apt-get install -y nasm ffmpeg
       - if: steps.slot.outputs.active == 'true'
         uses: Swatinem/rust-cache@v2
       - if: steps.slot.outputs.active == 'true'
