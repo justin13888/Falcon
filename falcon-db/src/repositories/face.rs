@@ -426,6 +426,7 @@ mod tests {
         list_identities_paginates_ordered_by_name,
         duplicate_name_is_a_conflict,
         enrollments_round_trip_embedding,
+        list_enrollments_spans_every_identity_oldest_first,
         matches_round_trip,
     );
 
@@ -576,6 +577,39 @@ mod tests {
         let list = repo.list_enrollments_for_identity(id.id).await.unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].embedding, enr.embedding);
+    }
+
+    /// The matcher loads every enrollment at once: all identities, oldest
+    /// first, with the embedding intact, whatever order they were added in.
+    async fn list_enrollments_spans_every_identity_oldest_first(pool: Pool) {
+        let repo = SqlxFaceRepo::new(pool);
+        assert!(repo.list_enrollments().await.unwrap().is_empty());
+        let erin = make_identity("Erin");
+        let finn = make_identity("Finn");
+        repo.create_identity(&erin).await.unwrap();
+        repo.create_identity(&finn).await.unwrap();
+        let base = Timestamp::now();
+        let at = |secs: i64| {
+            base.checked_sub(jiff::SignedDuration::from_secs(secs))
+                .unwrap()
+        };
+        let mut newest = make_enrollment(erin.id);
+        newest.created_at = at(0);
+        let mut oldest = make_enrollment(finn.id);
+        oldest.created_at = at(20);
+        let mut middle = make_enrollment(erin.id);
+        middle.created_at = at(10);
+        for e in [&newest, &oldest, &middle] {
+            repo.add_enrollment(e).await.unwrap();
+        }
+
+        let all = repo.list_enrollments().await.unwrap();
+        assert_eq!(
+            all.iter().map(|e| e.id).collect::<Vec<_>>(),
+            vec![oldest.id, middle.id, newest.id]
+        );
+        assert_eq!(all[0].identity_id, finn.id);
+        assert_eq!(all[0].embedding, oldest.embedding);
     }
 
     async fn matches_round_trip(pool: Pool) {
