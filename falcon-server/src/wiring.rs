@@ -286,6 +286,7 @@ pub(crate) async fn run_server(
     wire_vision::register_health_cleanup(&cv_health, &cv_cleanup);
     let refresh_handle = wire_vision::spawn_face_refresh(&face_matcher, &shutdown);
     let disk_handle = wire_storage::spawn_disk_monitor(&disk_monitor, &shutdown);
+    let (exports, export_handle) = wire_api::spawn_export_queue(&media, &repos, &shutdown);
 
     let router = wire_api::build_router(wire_api::RouterParts {
         config: &config,
@@ -296,6 +297,7 @@ pub(crate) async fn run_server(
         face_matcher,
         camera_registry: &camera_registry,
         journal_feed,
+        exports,
         shutdown: &shutdown,
     })
     .await?;
@@ -333,6 +335,7 @@ pub(crate) async fn run_server(
     handles.push(pool_metrics_handle);
     handles.push(health_handle);
     handles.push(journal_handle);
+    handles.push(export_handle);
     let pending = await_with_timeout(handles, std::time::Duration::from_secs(30)).await;
     if pending > 0 {
         warn!(

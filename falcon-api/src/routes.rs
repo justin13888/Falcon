@@ -10,6 +10,7 @@
 mod auth;
 mod cameras;
 mod events;
+mod export;
 mod faces;
 mod me;
 mod recordings;
@@ -93,6 +94,14 @@ pub(crate) fn router() -> Router<Api> {
                     recordings::get_recording,
                     recordings::list_segments,
                     recordings::playback_timeline,
+                ])
+                .mount(kynos::routes![
+                    export::camera_clip,
+                    export::create_export,
+                    export::list_exports,
+                    export::get_export,
+                    export::download_export,
+                    export::delete_export,
                 ])
                 .mount(kynos::routes![
                     events::list_detections,

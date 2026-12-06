@@ -137,6 +137,11 @@ define_id!(
     ApiTokenId,
     "ApiTokenId"
 );
+define_id!(
+    /// Identifier for a clip export job (adr/0042).
+    ExportId,
+    "ExportId"
+);
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]

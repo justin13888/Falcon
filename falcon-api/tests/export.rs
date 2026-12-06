@@ -1,0 +1,394 @@
+//! Clip export over HTTP (adr/0042): the inline clip and export jobs, their
+//! ranged delivery, their limits, and who may see them. The exporter is a
+//! fake; `falcon-live` tests the real one over stored footage.
+
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+mod support;
+
+use falcon_api::PROBLEM_BASE;
+use falcon_core::{CameraId, ExportId};
+use falcon_db::Role;
+use serde_json::{Value, json};
+use support::exports::clip_bytes;
+use support::{ADMIN, Harness, OPERATOR, VIEWER};
+
+const FROM: &str = "2027-01-15T08:00:00Z";
+const TEN_MIN: &str = "2027-01-15T08:10:00Z";
+const JUST_OVER_TEN_MIN: &str = "2027-01-15T08:10:01Z";
+const SIX_HOURS: &str = "2027-01-15T14:00:00Z";
+const JUST_OVER_SIX_HOURS: &str = "2027-01-15T14:00:01Z";
+
+async fn with_footage() -> (Harness, CameraId) {
+    let h = Harness::new().await;
+    let camera = h.camera("front").await;
+    h.exports.record(camera);
+    (h, camera)
+}
+
+fn clip_path(camera: CameraId, from: &str, to: &str) -> String {
+    format!("/api/cameras/{camera}/clip?from={from}&to={to}")
+}
+
+#[tokio::test]
+async fn an_inline_clip_downloads_as_an_mp4_attachment() {
+    let (h, camera) = with_footage().await;
+    let res = h
+        .client
+        .get(&clip_path(camera, FROM, TEN_MIN))
+        .bearer(VIEWER)
+        .send()
+        .await;
+    res.assert_status(200)
+        .assert_header("content-type", "video/mp4")
+        .assert_header("accept-ranges", "bytes")
+        .assert_header("content-length", "1000")
+        .assert_header("etag", &format!("\"clip-{camera}\""));
+    let disposition = res.header("content-disposition").unwrap();
+    assert!(disposition.starts_with("attachment"), "{disposition}");
+    assert!(
+        disposition.contains(&format!("falcon-{camera}.mp4")),
+        "{disposition}"
+    );
+    assert_eq!(res.bytes(), &clip_bytes());
+}
+
+#[tokio::test]
+async fn a_clip_answers_a_range_and_a_matching_if_range() {
+    let (h, camera) = with_footage().await;
+    let path = clip_path(camera, FROM, TEN_MIN);
+    let res = h
+        .client
+        .get(&path)
+        .bearer(VIEWER)
+        .header("range", "bytes=150-449")
+        .send()
+        .await;
+    res.assert_status(206).assert_part(150, 449, 1000);
+    assert_eq!(res.bytes(), &clip_bytes().slice(150..450));
+
+    let etag = format!("\"clip-{camera}\"");
+    let res = h
+        .client
+        .get(&path)
+        .bearer(VIEWER)
+        .header("range", "bytes=990-")
+        .header("if-range", &etag)
+        .send()
+        .await;
+    res.assert_status(206).assert_part(990, 999, 1000);
+
+    // A changed clip ignores the range and sends everything.
+    let res = h
+        .client
+        .get(&path)
+        .bearer(VIEWER)
+        .header("range", "bytes=990-")
+        .header("if-range", "\"stale\"")
+        .send()
+        .await;
+    res.assert_status(200);
+    assert_eq!(res.bytes().len(), 1000);
+
+    h.client
+        .get(&path)
+        .bearer(VIEWER)
+        .header("range", "bytes=5000-")
+        .send()
+        .await
+        .assert_status(416);
+}
+
+#[tokio::test]
+async fn an_inline_clip_is_at_most_ten_minutes() {
+    let (h, camera) = with_footage().await;
+    let res = h
+        .client
+        .get(&clip_path(camera, FROM, JUST_OVER_TEN_MIN))
+        .bearer(VIEWER)
+        .send()
+        .await;
+    res.assert_problem(400, &format!("{PROBLEM_BASE}bad-request"));
+    let detail = res.problem().detail.unwrap();
+    assert!(detail.contains("600 s"), "{detail}");
+    assert!(
+        detail.contains(&format!("/api/cameras/{camera}/exports")),
+        "{detail}"
+    );
+
+    h.client
+        .get(&clip_path(camera, TEN_MIN, FROM))
+        .bearer(VIEWER)
+        .send()
+        .await
+        .assert_status(400);
+}
+
+#[tokio::test]
+async fn a_range_without_footage_is_not_found() {
+    let h = Harness::new().await;
+    let camera = h.camera("front").await;
+    h.client
+        .get(&clip_path(camera, FROM, TEN_MIN))
+        .bearer(VIEWER)
+        .send()
+        .await
+        .assert_problem(404, &format!("{PROBLEM_BASE}not-found"));
+}
+
+#[tokio::test]
+async fn an_ungranted_camera_is_not_found_for_clips_and_exports() {
+    let (h, camera) = with_footage().await;
+    let (_, token) = h.account("nina", Role::Viewer).await;
+    h.client
+        .get(&clip_path(camera, FROM, TEN_MIN))
+        .bearer(&token)
+        .send()
+        .await
+        .assert_status(404);
+    h.client
+        .post(&format!("/api/cameras/{camera}/exports"))
+        .bearer(&token)
+        .json(&json!({ "from": FROM, "to": TEN_MIN }))
+        .send()
+        .await
+        .assert_status(404);
+}
+
+async fn submit(h: &Harness, camera: CameraId, token: &str, to: &str) -> Value {
+    let res = h
+        .client
+        .post(&format!("/api/cameras/{camera}/exports"))
+        .bearer(token)
+        .json(&json!({ "from": FROM, "to": to }))
+        .send()
+        .await;
+    res.assert_status(202);
+    res.json()
+}
+
+fn id_of(job: &Value) -> ExportId {
+    job["id"].as_str().unwrap().parse().unwrap()
+}
+
+#[tokio::test]
+async fn an_export_job_is_queued_then_downloaded_once_ready() {
+    let (h, camera) = with_footage().await;
+    let job = submit(&h, camera, VIEWER, SIX_HOURS).await;
+    assert_eq!(job["status"], "queued");
+    assert_eq!(job["camera_id"], camera.to_string());
+    assert!(job["download_url"].is_null());
+    let id = id_of(&job);
+    let path = format!("/api/exports/{id}");
+
+    h.client
+        .get(&format!("{path}/download"))
+        .bearer(VIEWER)
+        .send()
+        .await
+        .assert_problem(409, &format!("{PROBLEM_BASE}conflict"));
+
+    h.exports.finish(id);
+    let res = h.client.get(&path).bearer(VIEWER).send().await;
+    res.assert_status(200);
+    let ready: Value = res.json();
+    assert_eq!(ready["status"], "ready");
+    assert_eq!(ready["size_bytes"], 1000);
+    assert_eq!(
+        ready["download_url"],
+        format!("https://nvr.example/api/exports/{id}/download")
+    );
+    assert!(ready["expires_at"].is_string());
+
+    let res = h
+        .client
+        .get(&format!("{path}/download"))
+        .bearer(VIEWER)
+        .header("range", "bytes=0-99")
+        .send()
+        .await;
+    res.assert_status(206).assert_part(0, 99, 1000);
+    assert_eq!(res.bytes(), &clip_bytes().slice(0..100));
+
+    let list: Value = h
+        .client
+        .get("/api/exports")
+        .bearer(VIEWER)
+        .send()
+        .await
+        .json();
+    assert_eq!(list.as_array().unwrap().len(), 1);
+
+    h.client
+        .delete(&path)
+        .bearer(VIEWER)
+        .send()
+        .await
+        .assert_status(204);
+    h.client
+        .get(&path)
+        .bearer(VIEWER)
+        .send()
+        .await
+        .assert_status(404);
+}
+
+#[tokio::test]
+async fn a_job_without_footage_fails_with_its_reason() {
+    let h = Harness::new().await;
+    let camera = h.camera("front").await;
+    let id = id_of(&submit(&h, camera, VIEWER, TEN_MIN).await);
+    h.exports.finish(id);
+    let job: Value = h
+        .client
+        .get(&format!("/api/exports/{id}"))
+        .bearer(VIEWER)
+        .send()
+        .await
+        .json();
+    assert_eq!(job["status"], "failed");
+    assert_eq!(job["error"], "no footage in the range");
+}
+
+#[tokio::test]
+async fn an_export_is_at_most_six_hours() {
+    let (h, camera) = with_footage().await;
+    let res = h
+        .client
+        .post(&format!("/api/cameras/{camera}/exports"))
+        .bearer(VIEWER)
+        .json(&json!({ "from": FROM, "to": JUST_OVER_SIX_HOURS }))
+        .send()
+        .await;
+    res.assert_problem(400, &format!("{PROBLEM_BASE}bad-request"));
+    assert!(res.problem().detail.unwrap().contains("21600 s"));
+}
+
+#[tokio::test]
+async fn an_inline_clip_past_the_scan_limit_is_unavailable() {
+    let (h, camera) = with_footage().await;
+    h.exports.saturate();
+    let res = h
+        .client
+        .get(&clip_path(camera, FROM, TEN_MIN))
+        .bearer(VIEWER)
+        .send()
+        .await;
+    res.assert_problem(503, &format!("{PROBLEM_BASE}unavailable"));
+    assert!(
+        res.problem()
+            .detail
+            .unwrap()
+            .contains("too many clips are being prepared")
+    );
+}
+
+#[tokio::test]
+async fn a_full_queue_is_unavailable() {
+    let (h, camera) = with_footage().await;
+    for _ in 0..4 {
+        submit(&h, camera, VIEWER, TEN_MIN).await;
+    }
+    h.client
+        .post(&format!("/api/cameras/{camera}/exports"))
+        .bearer(VIEWER)
+        .json(&json!({ "from": FROM, "to": TEN_MIN }))
+        .send()
+        .await
+        .assert_problem(503, &format!("{PROBLEM_BASE}unavailable"));
+}
+
+#[tokio::test]
+async fn a_job_is_seen_only_by_its_creator_and_admins() {
+    let (h, camera) = with_footage().await;
+    let id = id_of(&submit(&h, camera, VIEWER, TEN_MIN).await);
+    let path = format!("/api/exports/{id}");
+    h.exports.finish(id);
+
+    // Another non-admin account, even one granted the camera, sees nothing.
+    for token in [OPERATOR] {
+        h.client
+            .get(&path)
+            .bearer(token)
+            .send()
+            .await
+            .assert_status(404);
+        h.client
+            .get(&format!("{path}/download"))
+            .bearer(token)
+            .send()
+            .await
+            .assert_status(404);
+        h.client
+            .delete(&path)
+            .bearer(token)
+            .send()
+            .await
+            .assert_status(404);
+        let list: Value = h
+            .client
+            .get("/api/exports")
+            .bearer(token)
+            .send()
+            .await
+            .json();
+        assert!(list.as_array().unwrap().is_empty());
+    }
+
+    // An admin sees it.
+    h.client
+        .get(&path)
+        .bearer(ADMIN)
+        .send()
+        .await
+        .assert_status(200);
+    let list: Value = h
+        .client
+        .get("/api/exports")
+        .bearer(ADMIN)
+        .send()
+        .await
+        .json();
+    assert_eq!(list.as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_job_on_a_camera_no_longer_granted_is_not_found() {
+    let (h, camera) = with_footage().await;
+    let (user, token) = h.account("nina", Role::Viewer).await;
+    h.grant(user, &[camera]).await;
+    let id = id_of(&submit(&h, camera, &token, TEN_MIN).await);
+    h.exports.finish(id);
+    let path = format!("/api/exports/{id}");
+    h.client
+        .get(&path)
+        .bearer(&token)
+        .send()
+        .await
+        .assert_status(200);
+
+    h.grant(user, &[]).await;
+    h.client
+        .get(&path)
+        .bearer(&token)
+        .send()
+        .await
+        .assert_status(404);
+    h.client
+        .get(&format!("{path}/download"))
+        .bearer(&token)
+        .send()
+        .await
+        .assert_status(404);
+}
+
+#[tokio::test]
+async fn an_unknown_export_is_not_found() {
+    let h = Harness::new().await;
+    h.client
+        .get(&format!("/api/exports/{}", ExportId::new()))
+        .bearer(VIEWER)
+        .send()
+        .await
+        .assert_problem(404, &format!("{PROBLEM_BASE}not-found"));
+}

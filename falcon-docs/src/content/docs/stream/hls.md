@@ -471,6 +471,30 @@ segment-search GraphQL query ([../api/graphql.md](../api/graphql.md)),
 which owns exposing segment time ranges and gaps to the frontend and is
 **not** this document's business.
 
+### MP4 clip export
+
+A range is also downloadable as one progressive MP4
+(adr/0042-clip-export-as-a-lazily-read-progressive-mp4.pkl), served by the
+REST API rather than these routes:
+
+| Operation | Range | Answers |
+|---|---|---|
+| `GET /api/cameras/{camera_id}/clip?from&to` | ≤ 10 min, scanned inline | `video/mp4` attachment, `Range`/`If-Range`; 503 when 2 scans run |
+| `POST /api/cameras/{camera_id}/exports` | ≤ 6 h, queued | 202 job; 503 when 4 already wait |
+| `GET /api/exports`, `GET /api/exports/{export_id}` | — | the caller's jobs (an admin's: all) |
+| `GET /api/exports/{export_id}/download` | — | as the inline clip; 409 until ready |
+| `DELETE /api/exports/{export_id}` | — | 204, cancelling an unfinished job |
+
+`falcon-live/src/export.rs` scans the fragments overlapping the range once,
+keeping only their sample tables, and lays out `ftyp + moov + mdat`; a
+download re-reads the fragments and copies their samples into place, so no
+clip touches disk. Cuts fall on fragment (keyframe) boundaries and gaps
+are closed up. A ready job is kept in memory for an hour; jobs do not
+survive a restart. The last 4 inline layouts are reused for 10 minutes by
+exact range, so a seeking player's Range requests cost one scan. A job or
+reused layout holds only its sample tables; each download reads through its
+own one-fragment cache, freed when it ends.
+
 ### Segment fetch and the DB fallback
 
 `segment_bytes(recording_id, sequence)` resolves the exact
