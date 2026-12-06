@@ -97,8 +97,8 @@ pub struct SweepReport {
     pub tiered: usize,
     /// Chunks deleted: discarded, past their tier's window, or over quota.
     pub deleted: usize,
-    /// Non-event chunks found to overlap a review item at expiry and kept
-    /// as event footage instead.
+    /// Non-event chunks found to overlap a review item at expiry or under
+    /// the quota and kept as event footage instead.
     pub promoted: usize,
 }
 
@@ -424,7 +424,7 @@ impl RetentionSweeper {
 
         // 3. The quota: oldest non-event footage first, then events.
         if settings.quota_bytes > 0 {
-            self.enforce_quota(camera_id, settings.quota_bytes, budget, report)
+            self.enforce_quota(camera_id, settings, budget, report)
                 .await?;
         }
         Ok(())
@@ -433,14 +433,17 @@ impl RetentionSweeper {
     /// Delete the camera's quota candidates until its tiered bytes fit
     /// `quota`, or the budget runs out. A chunk awaiting its tier is
     /// neither counted nor deleted: the review items that decide it may not
-    /// be reported yet, so it waits for tiering like any other.
+    /// be reported yet, so it waits for tiering like any other. A non-event
+    /// chunk a review item reported since its tiering overlaps is promoted
+    /// to `event` instead, as at expiry (adr/0043).
     async fn enforce_quota(
         &self,
         camera_id: CameraId,
-        quota: u64,
+        settings: &RecordingSettings,
         budget: &mut u32,
         report: &mut SweepReport,
     ) -> Result<(), RecordError> {
+        let quota = settings.quota_bytes;
         let mut used = self.chunks.tiered_bytes(camera_id).await?;
         while used > quota && *budget > 0 {
             let batch = self
@@ -454,6 +457,14 @@ impl RetentionSweeper {
             for chunk in batch {
                 if used <= quota {
                     return Ok(());
+                }
+                if chunk.tier != ChunkTier::Event && self.overlaps_event(&chunk, settings).await? {
+                    // Now ranked with the events; still counted.
+                    self.chunks
+                        .set_tier(&chunk.storage_key, ChunkTier::Event)
+                        .await?;
+                    report.promoted += 1;
+                    continue;
                 }
                 if !self.delete_logged(&chunk).await {
                     // It would be listed first again; the next sweep

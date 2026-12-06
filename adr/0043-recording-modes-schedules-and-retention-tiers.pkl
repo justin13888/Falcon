@@ -19,7 +19,7 @@ decision {
   "A chunk is `event` when a review item not marked false positive overlaps it, widened by the pre- and post-roll. Otherwise its mode, the most retentive in force at its start or end, decides."
   "Continuous mode tiers it `continuous`. Motion mode tiers it `continuous` when it or a chunk within the pre- or post-roll has motion, else `discard`. Events mode tiers it `discard`."
   "A `continuous` chunk is kept `continuous_days`, an `event` chunk the longer of `continuous_days` and `event_days`, and a `discard` chunk is deleted at the next sweep. A window of 0 days keeps footage forever."
-  "Before a non-event chunk is deleted its event overlap is checked again; a review item reported since its tiering promotes it to `event` instead."
+  "Before a non-event chunk is deleted, past its window or over the quota, its event overlap is checked again; a review item reported since its tiering promotes it to `event` instead."
   "While a camera's tiered chunks exceed `quota_bytes` (0 is no quota), its oldest non-event chunks are deleted first, then its oldest event chunks. The quota overrides the day windows; disk-pressure eviction overrides both."
   "A chunk awaiting its tier is neither counted nor deleted by the quota."
   "The settings come from `cameras.<label>.recording` in the config file; `PUT /api/cameras/{camera_id}/recording` (admin) overrides them in `cameras.recording_json` and `DELETE` reverts. `GET` needs `view` and a grant."
