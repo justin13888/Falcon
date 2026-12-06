@@ -649,6 +649,120 @@ async fn quota_promotions_spend_the_budget_and_make_progress() {
     assert_eq!(kept, [false, false, false, true, true], "oldest events go");
 }
 
+/// A chunk repository that counts the quota's candidate listings and
+/// delegates everything to the fixture's.
+struct CountingChunks {
+    inner: Arc<dyn ChunkRepo>,
+    quota_lists: AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl ChunkRepo for CountingChunks {
+    async fn open(&self, chunk: &Chunk) -> Result<(), falcon_db::DbError> {
+        self.inner.open(chunk).await
+    }
+    async fn seal(
+        &self,
+        key: &str,
+        ended_at: Timestamp,
+        size_bytes: u64,
+        motion: bool,
+    ) -> Result<(), falcon_db::DbError> {
+        self.inner.seal(key, ended_at, size_bytes, motion).await
+    }
+    async fn get(&self, key: &str) -> Result<Option<Chunk>, falcon_db::DbError> {
+        self.inner.get(key).await
+    }
+    async fn list_open(&self, limit: u32) -> Result<Vec<Chunk>, falcon_db::DbError> {
+        self.inner.list_open(limit).await
+    }
+    async fn list_oldest_sealed(&self, limit: u32) -> Result<Vec<Chunk>, falcon_db::DbError> {
+        self.inner.list_oldest_sealed(limit).await
+    }
+    async fn list_sealed_in_tier(
+        &self,
+        camera_id: CameraId,
+        tier: ChunkTier,
+        ended_before: Timestamp,
+        limit: u32,
+    ) -> Result<Vec<Chunk>, falcon_db::DbError> {
+        self.inner
+            .list_sealed_in_tier(camera_id, tier, ended_before, limit)
+            .await
+    }
+    async fn set_tier(&self, key: &str, tier: ChunkTier) -> Result<(), falcon_db::DbError> {
+        self.inner.set_tier(key, tier).await
+    }
+    async fn motion_between(
+        &self,
+        camera_id: CameraId,
+        from: Timestamp,
+        to: Timestamp,
+    ) -> Result<bool, falcon_db::DbError> {
+        self.inner.motion_between(camera_id, from, to).await
+    }
+    async fn tiered_bytes(&self, camera_id: CameraId) -> Result<u64, falcon_db::DbError> {
+        self.inner.tiered_bytes(camera_id).await
+    }
+    async fn list_quota_candidates(
+        &self,
+        camera_id: CameraId,
+        limit: u32,
+    ) -> Result<Vec<Chunk>, falcon_db::DbError> {
+        self.quota_lists.fetch_add(1, Ordering::SeqCst);
+        self.inner.list_quota_candidates(camera_id, limit).await
+    }
+    async fn delete(&self, key: &str) -> Result<(), falcon_db::DbError> {
+        self.inner.delete(key).await
+    }
+}
+
+/// Promotions do not multiply the quota's database reads: a batch that
+/// holds every candidate is listed once however many of its chunks are
+/// promoted, and each promoted chunk still goes by its age among the
+/// events.
+#[tokio::test]
+async fn quota_promotions_rank_within_the_listed_batch() {
+    let f = Fixture::new().await;
+    let cam = f.camera().await;
+    let mut c = Vec::new();
+    for i in 0..5u64 {
+        c.push(f.sealed(cam, i, now() - days(1) + mins(i as i64 * 2)).await);
+    }
+    let s = settings(RecordingMode::Continuous, 0, 0);
+    f.sweeper(vec![(cam.0, s.clone())])
+        .sweep_at(now())
+        .await
+        .unwrap();
+    // Every chunk gains an event after it was tiered continuous.
+    for chunk in &c {
+        f.review(cam.0, chunk.0.started_at, Some(chunk.0.ended_at))
+            .await;
+    }
+    let chunks = Arc::new(CountingChunks {
+        inner: f.chunks.clone(),
+        quota_lists: AtomicUsize::new(0),
+    });
+    let sweeper = RetentionSweeper::new(
+        RetentionConfig::new(Duration::from_secs(60)),
+        Arc::new(StaticPolicies(vec![(
+            cam.0,
+            RecordingSettings {
+                quota_bytes: 250,
+                ..s
+            },
+        )])),
+        f.storage.clone(),
+        chunks.clone(),
+        f.reviews.clone(),
+    );
+    let report = sweeper.sweep_at(now()).await.unwrap();
+    assert_eq!((report.promoted, report.deleted), (5, 3), "{report:?}");
+    assert_eq!(chunks.quota_lists.load(Ordering::SeqCst), 1, "one listing");
+    let kept: Vec<bool> = futures::future::join_all(c.iter().map(|s| f.exists(s))).await;
+    assert_eq!(kept, [false, false, false, true, true], "oldest events go");
+}
+
 /// One camera's backlog cannot starve the cameras after it: a sweep that
 /// exhausts its budget on a camera starts the next sweep at the camera
 /// after it.
