@@ -79,6 +79,9 @@ pub(crate) fn camera_config_from_row(row: &falcon_db::Camera) -> Result<CameraCo
         id: row.id,
         name: row.name.clone(),
         url,
+        // A camera row carries one URL; give it a substream through the
+        // config file (configuration.md `substream_url`).
+        substream_url: None,
         username: None,
         password_env: None,
         // Runtime cameras have no ONVIF endpoint: pull-point events are

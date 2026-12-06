@@ -528,18 +528,58 @@ impl Default for IngestConfig {
     }
 }
 
+/// Which ONNX Runtime execution provider runs the detector
+/// (adr/0012-inference-runtime-models.pkl).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExecutionProvider {
+    /// OpenVINO when the loaded runtime offers it, otherwise the CPU
+    /// provider.
+    #[default]
+    Auto,
+    /// OpenVINO only: startup fails when the runtime lacks it.
+    Openvino,
+    /// The default CPU provider only.
+    Cpu,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Validate)]
 #[serde(deny_unknown_fields, default)]
 pub struct DetectionConfig {
     /// Master switch.
     pub enabled: bool,
-    /// Run detection at most this often per camera.
-    #[serde(with = "humantime_serde_compat")]
-    pub interval: Duration,
-    /// Path to the YOLO ONNX model.
+    /// Frames per second each camera's analysis stream is sampled at
+    /// (adr/0011-cpu-only-analysis.pkl). Every access unit is still decoded,
+    /// because a P-frame needs its predecessors; only this many frames a
+    /// second reach motion analysis and inference.
+    #[validate(range(min = 0.5, max = 30.0))]
+    pub analysis_fps: f32,
+    /// Path to the detector ONNX model: a YOLO11n or YOLOv8n export, INT8,
+    /// at `input_size` (adr/0012).
     pub model_path: PathBuf,
     /// Optional SHA-256 of the ONNX model (lowercase hex). Verified at startup.
     pub model_sha256: Option<String>,
+    /// Square input side the detector model was exported at, in pixels.
+    /// A multiple of 32, as YOLO's strides require.
+    #[validate(range(min = 160, max = 1280), custom(function = "validate_input_size"))]
+    pub input_size: u32,
+    /// Execution provider selection (adr/0012).
+    pub execution_provider: ExecutionProvider,
+    /// OpenVINO `device_type` when OpenVINO runs: `CPU`, `GPU` (the Intel
+    /// iGPU) or `AUTO`, which lets OpenVINO choose.
+    #[validate(length(min = 1))]
+    pub openvino_device: String,
+    /// Cores the inference pool may use. `0` means every core but one, so
+    /// the async runtime keeps headroom for recording and HTTP (adr/0011).
+    #[validate(range(max = 256))]
+    pub inference_threads: u32,
+    /// Most motion regions, across cameras, run as one inference batch.
+    #[validate(range(min = 1, max = 32))]
+    pub max_batch: u32,
+    /// Most motion regions one analysed frame submits to inference; more
+    /// are merged until this many remain.
+    #[validate(range(min = 1, max = 16))]
+    pub max_regions_per_frame: u32,
     /// Minimum confidence to publish a detection.
     #[validate(range(min = 0.0, max = 1.0))]
     pub confidence_threshold: f32,
@@ -565,15 +605,42 @@ impl Default for DetectionConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            interval: Duration::from_millis(500),
-            model_path: PathBuf::from("models/yolov8n.onnx"),
+            analysis_fps: 5.0,
+            model_path: PathBuf::from("models/yolo11n-320-int8.onnx"),
             model_sha256: None,
+            input_size: 320,
+            execution_provider: ExecutionProvider::Auto,
+            openvino_device: "AUTO".to_string(),
+            inference_threads: 0,
+            max_batch: 4,
+            max_regions_per_frame: 3,
             confidence_threshold: 0.45,
             event_debounce: Duration::from_secs(10),
             decode_failure_threshold: 10,
             write_retry_capacity: 512,
             write_retry_max_age: Duration::from_secs(300),
         }
+    }
+}
+
+impl DetectionConfig {
+    /// The inference pool's core count: `inference_threads`, or every core
+    /// but one (at least one) when it is `0` (adr/0011).
+    #[must_use]
+    pub fn resolved_inference_threads(&self, available_cores: usize) -> usize {
+        match self.inference_threads {
+            0 => available_cores.saturating_sub(1).max(1),
+            n => n as usize,
+        }
+    }
+}
+
+fn validate_input_size(size: u32) -> Result<(), ValidationError> {
+    if size % 32 == 0 {
+        Ok(())
+    } else {
+        Err(ValidationError::new("detection_input_size")
+            .with_message("detection.input_size must be a multiple of 32".into()))
     }
 }
 
@@ -735,6 +802,14 @@ pub struct CameraConfig {
     /// `?fps=<1..=240>&keyframe_every=<1..=3600>` query parameters. No other
     /// scheme exists.
     pub url: Url,
+    /// The camera's low-resolution substream, analysed instead of the
+    /// recorded `url` (adr/0011-cpu-only-analysis.pkl): motion and object
+    /// detection decode it continuously, so it should be H.264 at about
+    /// 640x360. Same scheme rules and credentials as `url`. Absent, analysis
+    /// falls back to the main stream's keyframes only: one frame per GOP,
+    /// each decoded at full resolution.
+    #[serde(default)]
+    pub substream_url: Option<Url>,
     /// Optional basic/digest credentials. The password is read from the env
     /// var named here so secrets never sit in the TOML.
     pub username: Option<String>,
@@ -879,6 +954,17 @@ fn validate_camera_config(camera: &CameraConfig) -> Result<(), ValidationError> 
         return Err(ValidationError::new(
             "camera.onvif_url scheme must be http or https",
         ));
+    }
+    if let Some(substream) = &camera.substream_url {
+        match substream.scheme() {
+            "rtsp" => {}
+            "synthetic" => validate_synthetic_url(substream)?,
+            _ => {
+                return Err(ValidationError::new(
+                    "camera.substream_url scheme must be rtsp or synthetic",
+                ));
+            }
+        }
     }
     match camera.url.scheme() {
         "rtsp" => Ok(()),
@@ -1178,6 +1264,7 @@ mod tests {
             id: CameraId::new(),
             name: "x".into(),
             url: Url::parse("rtsp://example/stream").unwrap(),
+            substream_url: None,
             username: None,
             password_env: None,
             onvif_url: None,
@@ -1220,6 +1307,105 @@ mod tests {
         );
 
         assert!(validate_camera_config(&base).is_ok());
+    }
+
+    /// A substream follows the main URL's scheme rules: rtsp, or synthetic
+    /// with only the known parameters.
+    #[test]
+    fn substream_url_scheme_is_validated() {
+        let mut camera = sample_camera();
+        camera.substream_url = Some(Url::parse("rtsp://cam.lan/sub").unwrap());
+        assert!(validate_camera_config(&camera).is_ok());
+
+        camera.substream_url = Some(Url::parse("synthetic://sub/stream?fps=5").unwrap());
+        assert!(validate_camera_config(&camera).is_ok());
+
+        camera.substream_url = Some(Url::parse("synthetic://sub/stream?speed=5").unwrap());
+        assert!(
+            validate_camera_config(&camera).is_err(),
+            "an unknown synthetic parameter must be refused on the substream too"
+        );
+
+        camera.substream_url = Some(Url::parse("http://cam.lan/sub").unwrap());
+        assert!(validate_camera_config(&camera).is_err());
+    }
+
+    /// The analysis defaults are the CPU-first ones (adr/0011, adr/0012):
+    /// 5 fps substream sampling, a 320-pixel INT8 detector, OpenVINO when
+    /// available, every core but one for inference.
+    #[test]
+    fn detection_defaults_are_cpu_first() {
+        let detection = DetectionConfig::default();
+        assert!((detection.analysis_fps - 5.0).abs() < f32::EPSILON);
+        assert_eq!(detection.input_size, 320);
+        assert_eq!(
+            detection.model_path,
+            PathBuf::from("models/yolo11n-320-int8.onnx")
+        );
+        assert_eq!(detection.execution_provider, ExecutionProvider::Auto);
+        assert_eq!(detection.inference_threads, 0);
+        assert!(detection.validate().is_ok());
+    }
+
+    #[test]
+    fn inference_threads_leave_one_core_for_the_runtime() {
+        let auto = DetectionConfig::default();
+        assert_eq!(auto.resolved_inference_threads(4), 3);
+        assert_eq!(auto.resolved_inference_threads(1), 1);
+        assert_eq!(auto.resolved_inference_threads(0), 1);
+        let pinned = DetectionConfig {
+            inference_threads: 2,
+            ..DetectionConfig::default()
+        };
+        assert_eq!(pinned.resolved_inference_threads(16), 2);
+    }
+
+    #[test]
+    fn detection_bounds_are_validated() {
+        for bad in [
+            DetectionConfig {
+                input_size: 330,
+                ..DetectionConfig::default()
+            },
+            DetectionConfig {
+                analysis_fps: 0.0,
+                ..DetectionConfig::default()
+            },
+            DetectionConfig {
+                max_batch: 0,
+                ..DetectionConfig::default()
+            },
+            DetectionConfig {
+                openvino_device: String::new(),
+                ..DetectionConfig::default()
+            },
+        ] {
+            assert!(bad.validate().is_err(), "{bad:?} must be refused");
+        }
+    }
+
+    #[test]
+    fn execution_provider_parses_lowercase() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [auth]
+                    enabled = false
+                    [detection]
+                    execution_provider = "openvino"
+                    openvino_device = "GPU"
+                "#,
+            )?;
+            let cfg = FalconConfig::load(Some(Path::new("config.toml")))
+                .map_err(|e| figment::Error::from(e.to_string()))?;
+            assert_eq!(
+                cfg.detection.execution_provider,
+                ExecutionProvider::Openvino
+            );
+            assert_eq!(cfg.detection.openvino_device, "GPU");
+            Ok(())
+        });
     }
 
     /// S68: the `[audio]` defaults are the pinned ones (configuration.md) —
@@ -1707,6 +1893,7 @@ mod tests {
                 id: CameraId::new(),
                 name: "x".into(),
                 url: Url::parse(url).unwrap(),
+                substream_url: None,
                 username: None,
                 password_env: None,
                 onvif_url: None,
@@ -1783,6 +1970,7 @@ mod tests {
             id: CameraId::new(),
             name: "x".into(),
             url: Url::parse("rtsp://cam.lan/main").unwrap(),
+            substream_url: None,
             username: None,
             password_env: None,
             onvif_url: Some(Url::parse("rtsp://cam.lan/onvif").unwrap()),

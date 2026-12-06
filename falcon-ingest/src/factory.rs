@@ -128,6 +128,7 @@ mod tests {
             id,
             name: format!("synthetic-{id}"),
             url: Url::parse("synthetic://test-pattern/stream").unwrap(),
+            substream_url: None,
             username: None,
             password_env: None,
             onvif_url: None,

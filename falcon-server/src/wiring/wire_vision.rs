@@ -123,7 +123,9 @@ pub(super) fn spawn_detection_scheduler(
         let scheduler = Arc::new(
             DetectionScheduler::new(
                 SchedulerConfig {
-                    sample_interval: config.detection.interval,
+                    sample_interval: std::time::Duration::from_secs_f32(
+                        1.0 / config.detection.analysis_fps,
+                    ),
                     event_debounce: config.detection.event_debounce,
                     min_confidence: config.detection.confidence_threshold,
                     face_enabled: config.face.enabled,
