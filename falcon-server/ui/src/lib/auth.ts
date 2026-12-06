@@ -81,6 +81,9 @@ let renewTimer: ReturnType<typeof setTimeout> | null = null;
 /** How the current authenticated state was reached, or null. */
 let via: AuthVia | null = null;
 
+/** The OIDC silent renewal in flight, which every caller and 401 joins. */
+let renewing: Promise<boolean> | null = null;
+
 /** The OIDC bearer token for API calls, or null (session cookie / dev-noauth / logged out). */
 export function token(): string | null {
   return accessToken;
@@ -440,8 +443,18 @@ export async function completeLogin(config: FalconUiConfig): Promise<boolean> {
  * request in a hidden iframe with `prompt=none`. The callback page inside the
  * iframe posts `code`/`state` back; verifier and state never leave memory
  * here. Resolves true on success, false when an interactive login is needed.
+ * A call while a renewal runs joins it rather than starting a second one.
  */
-export async function silentRenew(): Promise<boolean> {
+export function silentRenew(): Promise<boolean> {
+  if (renewing === null) {
+    renewing = renewOnce().finally(() => {
+      renewing = null;
+    });
+  }
+  return renewing;
+}
+
+async function renewOnce(): Promise<boolean> {
   if (!cfg || !oidcConfigured(cfg) || !cfg.clientId) return false;
   store.update((s) => (s.phase === "authenticated" ? s : { phase: "pending" }));
   try {
@@ -555,10 +568,13 @@ export async function initAuth(config: FalconUiConfig): Promise<void> {
 /**
  * The API saw a 401 mid-session. A cookie session is not extended by use,
  * so it has simply expired: back to the login form. An OIDC token is
- * renewed silently first.
+ * renewed silently first. While a renewal runs, a 401 (another request
+ * that carried the expired token) is left to it: the renewal alone
+ * decides between a fresh token and the login form.
  */
 export function onUnauthorized(): void {
   if (!cfg?.authEnabled) return;
+  if (renewing !== null) return;
   accessToken = null;
   if (via === "oidc") {
     via = null;
