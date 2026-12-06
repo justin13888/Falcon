@@ -1,7 +1,7 @@
-//! Cameras: registration + lifecycle state.
+//! Cameras: their whole configuration (adr/0044) and lifecycle state.
 
 use async_trait::async_trait;
-use falcon_core::{CameraId, CameraState, MaskConfig, ZoneConfig};
+use falcon_core::{CameraId, CameraSettings, CameraState, MaskConfig, ZoneConfig};
 use jiff::Timestamp;
 use tracing::instrument;
 use uuid::Uuid;
@@ -12,9 +12,40 @@ use crate::row::DbRow;
 use crate::time::SqlTimestamp;
 use crate::types::{Camera, camera_state_as_db_str, parse_camera_db_state};
 
+/// A camera's whole stored configuration (adr/0044): its row, settings
+/// document, zones, masks and sealed credentials, with the revision every
+/// configuration write bumps.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CameraRecord {
+    pub camera: Camera,
+    /// `settings_json`; a NULL column reads as the defaults.
+    pub settings: CameraSettings,
+    /// `zones_json`; NULL reads as none, and none is written as NULL.
+    pub zones: Vec<ZoneConfig>,
+    /// `masks_json`, the same way.
+    pub masks: Vec<MaskConfig>,
+    /// The username and password sealed under the master key; `None` is
+    /// anonymous.
+    pub credentials_sealed: Option<Vec<u8>>,
+    /// Read-only: bumped by the store on every configuration write, never
+    /// by a state change. Ignored on write.
+    pub config_revision: i64,
+}
+
 #[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
 #[async_trait]
 pub trait CameraRepo: Send + Sync + 'static {
+    /// Insert a camera with its whole configuration in one statement, at
+    /// configuration revision 1.
+    async fn create_record(&self, record: &CameraRecord) -> Result<(), DbError>;
+    /// Replace a camera's name, URL, transport, settings, zones, masks and
+    /// credentials in one statement, leaving its state alone, and return
+    /// the new configuration revision. 0 rows → `NotFound`.
+    async fn update_record(&self, record: &CameraRecord) -> Result<i64, DbError>;
+    /// A camera's whole stored configuration.
+    async fn get_record(&self, id: CameraId) -> Result<Option<CameraRecord>, DbError>;
+    /// Every camera's configuration revision, for the reconciler's poll.
+    async fn config_revisions(&self) -> Result<Vec<(CameraId, i64)>, DbError>;
     async fn create(&self, camera: &Camera) -> Result<(), DbError>;
     async fn update(&self, camera: &Camera) -> Result<(), DbError>;
     async fn delete(&self, id: CameraId) -> Result<(), DbError>;
@@ -61,6 +92,90 @@ impl SqlxCameraRepo {
 
 #[async_trait]
 impl CameraRepo for SqlxCameraRepo {
+    #[instrument(skip(self, record), fields(camera_id = %record.camera.id))]
+    async fn create_record(&self, record: &CameraRecord) -> Result<(), DbError> {
+        let columns = RecordColumns::encode(record)?;
+        let camera = &record.camera;
+        on_pool!(self.pool, |p| sqlx::query(
+            "INSERT INTO cameras
+             (id, name, url, transport, state, state_detail, created_at, updated_at,
+              settings_json, zones_json, masks_json, credentials_sealed, config_revision)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 1)",
+        )
+        .bind(camera.id.to_string())
+        .bind(&camera.name)
+        .bind(&camera.url)
+        .bind(&camera.transport)
+        .bind(camera_state_as_db_str(camera.state))
+        .bind(camera.state_detail.as_deref())
+        .bind(SqlTimestamp(camera.created_at))
+        .bind(SqlTimestamp(camera.updated_at))
+        .bind(&columns.settings)
+        .bind(&columns.zones)
+        .bind(&columns.masks)
+        .bind(record.credentials_sealed.as_deref())
+        .execute(p)
+        .await
+        .map(|_| ()))
+        .map_err(|e| DbError::from_sqlx("camera", camera.id.to_string(), e))
+    }
+
+    #[instrument(skip(self, record), fields(camera_id = %record.camera.id))]
+    async fn update_record(&self, record: &CameraRecord) -> Result<i64, DbError> {
+        let columns = RecordColumns::encode(record)?;
+        let camera = &record.camera;
+        let revision: Option<i64> = on_pool!(self.pool, |p| sqlx::query(
+            "UPDATE cameras SET name = $1, url = $2, transport = $3, settings_json = $4,
+             zones_json = $5, masks_json = $6, credentials_sealed = $7, updated_at = $8,
+             config_revision = config_revision + 1
+             WHERE id = $9 RETURNING config_revision",
+        )
+        .bind(&camera.name)
+        .bind(&camera.url)
+        .bind(&camera.transport)
+        .bind(&columns.settings)
+        .bind(&columns.zones)
+        .bind(&columns.masks)
+        .bind(record.credentials_sealed.as_deref())
+        .bind(SqlTimestamp(Timestamp::now()))
+        .bind(camera.id.to_string())
+        .fetch_optional(p)
+        .await?
+        .map(|row| row.column("config_revision"))
+        .transpose()?);
+        revision.ok_or_else(|| DbError::NotFound {
+            entity: "camera",
+            id: camera.id.to_string(),
+        })
+    }
+
+    #[instrument(skip(self), fields(camera_id = %id))]
+    async fn get_record(&self, id: CameraId) -> Result<Option<CameraRecord>, DbError> {
+        on_pool!(self.pool, |p| sqlx::query(
+            "SELECT id, name, url, transport, state, state_detail, created_at, updated_at,
+             settings_json, zones_json, masks_json, credentials_sealed, config_revision
+             FROM cameras WHERE id = $1"
+        )
+        .bind(id.to_string())
+        .fetch_optional(p)
+        .await?
+        .as_ref()
+        .map(row_to_record)
+        .transpose())
+    }
+
+    #[instrument(skip(self))]
+    async fn config_revisions(&self) -> Result<Vec<(CameraId, i64)>, DbError> {
+        on_pool!(self.pool, |p| sqlx::query(
+            "SELECT id, config_revision FROM cameras ORDER BY id"
+        )
+        .fetch_all(p)
+        .await?
+        .iter()
+        .map(|row| Ok((parse_camera_id(row)?, row.column("config_revision")?)))
+        .collect())
+    }
+
     #[instrument(skip(self), fields(camera_id = %camera.id))]
     async fn create(&self, camera: &Camera) -> Result<(), DbError> {
         on_pool!(self.pool, |p| sqlx::query(
@@ -87,7 +202,8 @@ impl CameraRepo for SqlxCameraRepo {
         let now = Timestamp::now();
         let affected = on_pool!(self.pool, |p| sqlx::query(
             "UPDATE cameras SET name = $1, url = $2, transport = $3, state = $4,
-             state_detail = $5, updated_at = $6 WHERE id = $7",
+             state_detail = $5, updated_at = $6, config_revision = config_revision + 1
+             WHERE id = $7",
         )
         .bind(&camera.name)
         .bind(&camera.url)
@@ -199,8 +315,7 @@ impl CameraRepo for SqlxCameraRepo {
     }
 }
 
-/// A camera column holding a JSON runtime override: NULL means the config
-/// file manages the value.
+/// A camera column holding a JSON list: NULL means none.
 #[derive(Debug, Clone, Copy)]
 enum OverrideColumn {
     Zones,
@@ -224,8 +339,14 @@ impl OverrideColumn {
 
     fn update(self) -> &'static str {
         match self {
-            Self::Zones => "UPDATE cameras SET zones_json = $1, updated_at = $2 WHERE id = $3",
-            Self::Masks => "UPDATE cameras SET masks_json = $1, updated_at = $2 WHERE id = $3",
+            Self::Zones => {
+                "UPDATE cameras SET zones_json = $1, updated_at = $2,
+                 config_revision = config_revision + 1 WHERE id = $3"
+            }
+            Self::Masks => {
+                "UPDATE cameras SET masks_json = $1, updated_at = $2,
+                 config_revision = config_revision + 1 WHERE id = $3"
+            }
         }
     }
 }
@@ -292,12 +413,71 @@ impl SqlxCameraRepo {
     }
 }
 
-fn row_to_camera(row: &impl DbRow) -> Result<Camera, DbError> {
+/// A [`CameraRecord`]'s JSON columns, encoded for a write.
+struct RecordColumns {
+    settings: String,
+    zones: Option<String>,
+    masks: Option<String>,
+}
+
+impl RecordColumns {
+    fn encode(record: &CameraRecord) -> Result<Self, DbError> {
+        fn json<T: serde::Serialize>(name: &str, value: &T) -> Result<String, DbError> {
+            serde_json::to_string(value).map_err(|e| DbError::InvalidRow {
+                entity: "camera",
+                source: format!("unserializable camera.{name}: {e}").into(),
+            })
+        }
+        Ok(Self {
+            settings: json("settings_json", &record.settings)?,
+            zones: (!record.zones.is_empty())
+                .then(|| json("zones_json", &record.zones))
+                .transpose()?,
+            masks: (!record.masks.is_empty())
+                .then(|| json("masks_json", &record.masks))
+                .transpose()?,
+        })
+    }
+}
+
+fn row_to_record(row: &impl DbRow) -> Result<CameraRecord, DbError> {
+    fn json<T: serde::de::DeserializeOwned + Default>(
+        row: &impl DbRow,
+        name: &str,
+    ) -> Result<T, DbError> {
+        let raw: Option<String> = row.column(name)?;
+        raw.map_or_else(
+            || Ok(T::default()),
+            |raw| {
+                serde_json::from_str(&raw).map_err(|e| DbError::InvalidRow {
+                    entity: "camera",
+                    source: format!("invalid camera.{name}: {e}").into(),
+                })
+            },
+        )
+    }
+    Ok(CameraRecord {
+        camera: row_to_camera(row)?,
+        settings: json(row, "settings_json")?,
+        zones: json(row, "zones_json")?,
+        masks: json(row, "masks_json")?,
+        credentials_sealed: row.column("credentials_sealed")?,
+        config_revision: row.column("config_revision")?,
+    })
+}
+
+fn parse_camera_id(row: &impl DbRow) -> Result<CameraId, DbError> {
     let id_str: String = row.column("id")?;
-    let id = Uuid::parse_str(&id_str).map_err(|e| DbError::InvalidRow {
-        entity: "camera",
-        source: format!("invalid camera.id {id_str:?}: {e}").into(),
-    })?;
+    Uuid::parse_str(&id_str)
+        .map(CameraId::from_uuid)
+        .map_err(|e| DbError::InvalidRow {
+            entity: "camera",
+            source: format!("invalid camera.id {id_str:?}: {e}").into(),
+        })
+}
+
+fn row_to_camera(row: &impl DbRow) -> Result<Camera, DbError> {
+    let id = parse_camera_id(row)?.as_uuid();
     let state_str: String = row.column("state")?;
     let state = parse_camera_db_state(&state_str).ok_or_else(|| DbError::InvalidRow {
         entity: "camera",
@@ -337,7 +517,129 @@ mod tests {
         zone_ops_on_unknown_camera_are_not_found,
         corrupt_zones_json_is_invalid_row,
         delete_removes_row,
+        a_record_round_trips_every_column,
+        a_plain_row_reads_as_defaults,
+        configuration_writes_bump_the_revision_and_state_does_not,
+        update_record_of_an_unknown_camera_is_not_found,
     );
+
+    fn make_record(name: &str) -> CameraRecord {
+        let settings = CameraSettings {
+            substream_url: Some(url::Url::parse("rtsp://cam.lan/sub").unwrap()),
+            motion_gating: true,
+            retention_days: 14,
+            ..CameraSettings::default()
+        };
+        CameraRecord {
+            camera: make_camera(name),
+            settings,
+            zones: vec![ZoneConfig {
+                name: "drive".into(),
+                polygon: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]],
+                ..ZoneConfig::default()
+            }],
+            masks: vec![MaskConfig {
+                name: "tree".into(),
+                polygon: vec![[0.0, 0.0], [0.5, 0.0], [0.5, 0.5]],
+            }],
+            credentials_sealed: Some(vec![1, 0, 255, 7]),
+            config_revision: 1,
+        }
+    }
+
+    async fn a_record_round_trips_every_column(pool: Pool) {
+        let repo = SqlxCameraRepo::new(pool);
+        let record = make_record("porch");
+        repo.create_record(&record).await.unwrap();
+        assert_eq!(
+            repo.get_record(record.camera.id).await.unwrap(),
+            Some(record.clone())
+        );
+        assert_eq!(
+            repo.get(record.camera.id).await.unwrap(),
+            Some(record.camera.clone())
+        );
+        assert_eq!(
+            repo.get_zones(record.camera.id).await.unwrap(),
+            Some(record.zones.clone())
+        );
+        assert!(repo.get_record(CameraId::new()).await.unwrap().is_none());
+    }
+
+    /// A row written before migration 0015, or by `create`, has NULL
+    /// configuration columns: they read as the defaults, none, anonymous.
+    async fn a_plain_row_reads_as_defaults(pool: Pool) {
+        let repo = SqlxCameraRepo::new(pool);
+        let cam = make_camera("plain");
+        repo.create(&cam).await.unwrap();
+        let record = repo.get_record(cam.id).await.unwrap().unwrap();
+        assert_eq!(record.settings, CameraSettings::default());
+        assert!(record.zones.is_empty() && record.masks.is_empty());
+        assert!(record.credentials_sealed.is_none());
+        assert_eq!(record.config_revision, 1);
+    }
+
+    async fn configuration_writes_bump_the_revision_and_state_does_not(pool: Pool) {
+        let repo = SqlxCameraRepo::new(pool);
+        let mut record = make_record("yard");
+        let id = record.camera.id;
+        repo.create_record(&record).await.unwrap();
+        let revision = |repo: &SqlxCameraRepo| {
+            let repo = repo.clone();
+            async move { repo.get_record(id).await.unwrap().unwrap().config_revision }
+        };
+        repo.set_state(id, CameraState::Healthy, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            revision(&repo).await,
+            1,
+            "a state change is not configuration"
+        );
+
+        record.settings.retention_days = 3;
+        record.zones.clear();
+        record.credentials_sealed = None;
+        assert_eq!(repo.update_record(&record).await.unwrap(), 2);
+        let stored = repo.get_record(id).await.unwrap().unwrap();
+        assert_eq!(stored.settings.retention_days, 3);
+        assert!(stored.zones.is_empty() && stored.credentials_sealed.is_none());
+        assert_eq!(
+            stored.camera.state,
+            CameraState::Healthy,
+            "update_record keeps state"
+        );
+        assert_eq!(
+            repo.get_zones(id).await.unwrap(),
+            None,
+            "no zones are written as NULL"
+        );
+
+        repo.set_zones(id, Some(vec![])).await.unwrap();
+        assert_eq!(revision(&repo).await, 3);
+        repo.set_masks(id, None).await.unwrap();
+        assert_eq!(revision(&repo).await, 4);
+        let mut row = repo.get(id).await.unwrap().unwrap();
+        row.name = "renamed".into();
+        repo.update(&row).await.unwrap();
+        assert_eq!(revision(&repo).await, 5);
+
+        let other = make_record("other");
+        repo.create_record(&other).await.unwrap();
+        let mut revisions = repo.config_revisions().await.unwrap();
+        revisions.sort();
+        let mut want = vec![(id, 5), (other.camera.id, 1)];
+        want.sort();
+        assert_eq!(revisions, want);
+    }
+
+    async fn update_record_of_an_unknown_camera_is_not_found(pool: Pool) {
+        let repo = SqlxCameraRepo::new(pool);
+        assert!(matches!(
+            repo.update_record(&make_record("ghost")).await.unwrap_err(),
+            DbError::NotFound { .. }
+        ));
+    }
 
     fn make_camera(name: &str) -> Camera {
         let now = Timestamp::now();

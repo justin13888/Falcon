@@ -27,6 +27,7 @@ pub use repositories::{
     SqlxReviewRepo, SqlxSegmentRepo, SqlxSessionRepo, SqlxSystemEventRepo, SqlxUserRepo,
     SystemEventRepo, UserChanges, UserRepo,
 };
+pub use repositories::{CameraRecord, SettingsRepo, SqlxSettingsRepo, StoredSettings};
 pub use types::{
     ApiToken, AudioEventRow, AuditLogEntry, Camera, Chunk, ChunkState, DetectionEventRow,
     FaceEnrollment, FaceIdentity, FaceMatchRow, FaceMatchWithIdentity, OidcLink, Recording,
@@ -34,6 +35,8 @@ pub use types::{
     User, camera_state_as_db_str, decode_embedding, encode_embedding, parse_camera_db_state,
 };
 
+#[cfg(any(test, feature = "mocks"))]
+pub use repositories::MockSettingsRepo;
 #[cfg(any(test, feature = "mocks"))]
 pub use repositories::{
     MockAlertChannelRepo, MockAlertNotificationRepo, MockAlertOutboxRepo, MockAlertRuleRepo,
