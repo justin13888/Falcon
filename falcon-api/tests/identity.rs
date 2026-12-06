@@ -627,6 +627,36 @@ async fn the_last_admin_is_kept() {
     h.client.assert_conformance();
 }
 
+/// Two admins removing each other at once cannot both succeed: the check
+/// that another active admin remains and the write are one step.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_admin_removals_keep_an_admin() {
+    for remove in [
+        json!({ "disabled": true }),
+        json!({ "role": "viewer" }),
+        Value::Null,
+    ] {
+        let h = Harness::new().await;
+        let alice = h.admin_id.unwrap();
+        let (kim, kim_token) = h.account("kim", Role::Admin).await;
+        let send = |target: falcon_core::UserId, token: String| {
+            let (h, remove) = (&h, remove.clone());
+            async move {
+                let path = format!("/api/users/{target}");
+                let req = if remove.is_null() {
+                    h.client.delete(&path)
+                } else {
+                    h.client.patch(&path).json(&remove)
+                };
+                req.bearer(&token).send().await.status().as_u16()
+            }
+        };
+        let (a, b) = tokio::join!(send(kim, ADMIN.into()), send(alice, kim_token));
+        let admins = h.infra.repos.users.count_active_admins().await.unwrap();
+        assert_eq!(admins, 1, "{remove}: statuses {a} and {b}");
+    }
+}
+
 /// Changing the password needs the current one and signs out everywhere.
 #[tokio::test]
 async fn changing_the_password_signs_out_everywhere() {
