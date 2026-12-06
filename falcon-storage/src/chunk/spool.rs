@@ -26,7 +26,7 @@ fn lock(map: &MemoryEntries) -> MutexGuard<'_, HashMap<String, Vec<u8>>> {
 }
 
 /// The subdirectory of the configured spool directory that the spool owns.
-/// Entries live only here and [`Spool::keys`] walks only here, so a spool
+/// Entries live only here and recovery's listing walks only here, so a spool
 /// directory shared with anything else (the database, a storage root, the
 /// key file) never has those files listed, let alone removed.
 pub const OWNED_SUBDIR: &str = "open-chunks";
