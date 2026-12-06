@@ -11,8 +11,8 @@ pub use error::DbError;
 pub use pool::Pool;
 pub use repositories::{
     AudioFilter, AudioRepo, AuditRepo, CameraRepo, DetectionFilter, DetectionRepo,
-    EventJournalRepo, FaceRepo, JournalEntry, RecordingRepo, Repositories, SegmentRepo,
-    SegmentWindow, SqlxAudioRepo, SqlxAuditRepo, SqlxCameraRepo, SqlxDetectionRepo,
+    EventJournalRepo, FaceRepo, JournalEntry, JournalPage, RecordingRepo, Repositories,
+    SegmentRepo, SegmentWindow, SqlxAudioRepo, SqlxAuditRepo, SqlxCameraRepo, SqlxDetectionRepo,
     SqlxEventJournalRepo, SqlxFaceRepo, SqlxRecordingRepo, SqlxSegmentRepo, SqlxSystemEventRepo,
     SystemEventRepo,
 };

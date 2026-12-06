@@ -158,7 +158,7 @@ mod tests {
         let second = live.recv().await.unwrap();
         assert_eq!((first.seq, &first.event), (1, &a));
         assert_eq!((second.seq, &second.event), (2, &b));
-        let stored = journal.list_after(0, 10).await.unwrap();
+        let stored = journal.list_after(0, 10).await.unwrap().entries;
         assert_eq!(stored, vec![first, second]);
 
         cancel.cancel();

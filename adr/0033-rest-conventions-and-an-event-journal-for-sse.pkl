@@ -15,12 +15,14 @@ decision {
   "Lists take `limit` (default 50, clamped to 500) and `offset`. Writes need the `admin` role; reads need any valid token."
   "Every bus event is appended to an `event_journal` table, kept 24 hours, and then published; its `seq` is the SSE `id`."
   "`/api/events/stream` replays the journal after a minted `Last-Event-ID`, then tails live; any other id starts at the tail."
+  "A journaled row this release cannot decode is skipped, logged and counted; the replay advances past it instead of ending. Rows are not versioned."
   "The SSE event name equals the payload's `kind`. The stream ends at shutdown once caught up, and the client resumes."
   "`info.version` is a hand-bumped contract version, so a release that leaves the API alone leaves `openapi.json` unchanged."
   "axum stays the listener for now; requests no axum route matches go to the Kynos service, with bodies capped at 1 MiB."
 }
 consequences {
-  "A client that reconnects within 24 hours misses nothing and sees nothing twice."
+  "A client that reconnects within 24 hours misses nothing this release can decode and sees nothing twice."
+  "Across an upgrade that changes an event's shape, the older events in the journal are dropped from replays until pruned."
   "Every event costs one SQLite insert before it reaches a stream."
   "The drift test in the suite is the CI check on `openapi.json`; `mise run openapi` regenerates it."
   "The ops UI still speaks GraphQL and cannot reach the API until #50 rebuilds it on the generated client."
@@ -36,6 +38,21 @@ alternatives {
   new {
     option = "An in-memory ring buffer"
     rejectedBecause = "A restart loses the history a reconnecting client asks for."
+  }
+  new {
+    option = "Fail the replay page on a row that does not decode"
+    rejectedBecause =
+      "The stream ends at that row, and every reconnect with the same id hits it again until it is pruned, up to 24 hours later."
+  }
+  new {
+    option = "Version the stored payload and migrate old rows on read"
+    rejectedBecause =
+      "The journal is a 24-hour reconnect buffer, not a record; per-version decoders cost more than losing a day of replay once per upgrade."
+  }
+  new {
+    option = "Delete rows that do not decode"
+    rejectedBecause =
+      "A rollback would destroy rows the older release can still read; pruning removes them within 24 hours anyway."
   }
   new {
     option = "Use the event's UUIDv7 as the SSE id"

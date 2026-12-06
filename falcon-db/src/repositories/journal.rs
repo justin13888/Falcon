@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use falcon_core::Event;
 use jiff::Timestamp;
 use sqlx::Row;
-use tracing::instrument;
+use tracing::{instrument, warn};
 
 use crate::error::DbError;
 use crate::pool::Pool;
@@ -23,6 +23,25 @@ pub struct JournalEntry {
     pub event: Event,
 }
 
+/// One page of the journal, as [`EventJournalRepo::list_after`] read it.
+///
+/// A row whose payload this release cannot decode (one written by a release
+/// whose `Event` shape differs) is skipped, not returned: it counts in
+/// `rows` and `scanned_to` but is absent from `entries`. Failing the page
+/// instead would end every replay that reaches the row, and the client's
+/// reconnect would hit it again until it is pruned.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct JournalPage {
+    /// The decodable entries, oldest first.
+    pub entries: Vec<JournalEntry>,
+    /// Rows read, decodable or not. A page with fewer rows than the limit
+    /// is the journal's end; a full page may have more after it.
+    pub rows: u32,
+    /// The highest `seq` read, decodable or not, or the `after` the page
+    /// was asked for when it read nothing. The next page starts after it.
+    pub scanned_to: u64,
+}
+
 #[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
 #[async_trait]
 pub trait EventJournalRepo: Send + Sync + 'static {
@@ -30,8 +49,9 @@ pub trait EventJournalRepo: Send + Sync + 'static {
     /// already journaled returns the existing `seq` and writes nothing.
     async fn append(&self, event: &Event) -> Result<u64, DbError>;
 
-    /// Up to `limit` entries with `seq > after`, oldest first.
-    async fn list_after(&self, after: u64, limit: u32) -> Result<Vec<JournalEntry>, DbError>;
+    /// Up to `limit` rows with `seq > after`, oldest first; rows that no
+    /// longer decode are skipped (see [`JournalPage`]).
+    async fn list_after(&self, after: u64, limit: u32) -> Result<JournalPage, DbError>;
 
     /// The newest `seq` ever appended, or 0 when nothing was. Pruning does
     /// not lower it.
@@ -102,7 +122,7 @@ impl EventJournalRepo for SqlxEventJournalRepo {
     }
 
     #[instrument(skip(self))]
-    async fn list_after(&self, after: u64, limit: u32) -> Result<Vec<JournalEntry>, DbError> {
+    async fn list_after(&self, after: u64, limit: u32) -> Result<JournalPage, DbError> {
         let rows = sqlx::query(
             "SELECT seq, payload_json FROM event_journal
              WHERE seq > ? ORDER BY seq ASC LIMIT ?",
@@ -111,15 +131,25 @@ impl EventJournalRepo for SqlxEventJournalRepo {
         .bind(limit)
         .fetch_all(self.pool.inner())
         .await?;
-        rows.into_iter()
-            .map(|row| {
-                let seq = seq_from_db(row.try_get("seq")?)?;
-                let payload: String = row.try_get("payload_json")?;
-                let event = serde_json::from_str(&payload)
-                    .map_err(|e| invalid(format!("invalid payload_json at seq {seq}: {e}")))?;
-                Ok(JournalEntry { seq, event })
-            })
-            .collect()
+        let mut page = JournalPage {
+            entries: Vec::with_capacity(rows.len()),
+            rows: 0,
+            scanned_to: after,
+        };
+        for row in rows {
+            let seq = seq_from_db(row.try_get("seq")?)?;
+            let payload: String = row.try_get("payload_json")?;
+            page.rows = page.rows.saturating_add(1);
+            page.scanned_to = seq;
+            match serde_json::from_str(&payload) {
+                Ok(event) => page.entries.push(JournalEntry { seq, event }),
+                Err(error) => {
+                    warn!(seq, %error, "skipping a journal entry this release cannot decode");
+                    metrics::counter!("falcon_db_journal_undecodable_total").increment(1);
+                }
+            }
+        }
+        Ok(page)
     }
 
     async fn latest_seq(&self) -> Result<u64, DbError> {
@@ -183,7 +213,7 @@ mod tests {
         assert_eq!(repo.append(&second).await.unwrap(), 2);
         assert_eq!(repo.latest_seq().await.unwrap(), 2);
 
-        let all = repo.list_after(0, 10).await.unwrap();
+        let all = repo.list_after(0, 10).await.unwrap().entries;
         assert_eq!(
             all,
             vec![
@@ -197,10 +227,10 @@ mod tests {
                 },
             ]
         );
-        let tail = repo.list_after(1, 10).await.unwrap();
+        let tail = repo.list_after(1, 10).await.unwrap().entries;
         assert_eq!(tail.len(), 1);
         assert_eq!(tail[0].seq, 2);
-        assert!(repo.list_after(2, 10).await.unwrap().is_empty());
+        assert!(repo.list_after(2, 10).await.unwrap().entries.is_empty());
     }
 
     #[tokio::test]
@@ -209,7 +239,7 @@ mod tests {
         let event = state_event(Timestamp::now());
         let seq = repo.append(&event).await.unwrap();
         assert_eq!(repo.append(&event).await.unwrap(), seq);
-        assert_eq!(repo.list_after(0, 10).await.unwrap().len(), 1);
+        assert_eq!(repo.list_after(0, 10).await.unwrap().entries.len(), 1);
     }
 
     #[tokio::test]
@@ -219,9 +249,15 @@ mod tests {
             repo.append(&state_event(Timestamp::now())).await.unwrap();
         }
         let page = repo.list_after(1, 2).await.unwrap();
-        assert_eq!(page.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![2, 3]);
-        // A cursor nobody minted, even one past i64::MAX, is an empty page.
-        assert!(repo.list_after(u64::MAX, 10).await.unwrap().is_empty());
+        let seqs: Vec<_> = page.entries.iter().map(|e| e.seq).collect();
+        assert_eq!((seqs, page.rows, page.scanned_to), (vec![2, 3], 2, 3));
+        // A cursor nobody minted, even one past i64::MAX, is an empty page
+        // that read nothing and leaves the cursor where it was.
+        let empty = repo.list_after(u64::MAX, 10).await.unwrap();
+        assert_eq!(
+            (empty.entries.len(), empty.rows, empty.scanned_to),
+            (0, 0, u64::MAX)
+        );
     }
 
     /// Journal a row this release cannot decode, as an older or newer
@@ -253,7 +289,14 @@ mod tests {
         repo.append(&third).await.unwrap();
 
         let page = repo.list_after(0, 10).await.unwrap();
-        assert_eq!(page.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![1, 3]);
+        let seqs: Vec<_> = page.entries.iter().map(|e| e.seq).collect();
+        assert_eq!(seqs, vec![1, 3]);
+        // The skipped row still counts as read, so a reader advances past
+        // it and a full page of them is not mistaken for the journal's end.
+        assert_eq!((page.rows, page.scanned_to), (3, 3));
+        let only_bad = repo.list_after(1, 1).await.unwrap();
+        assert!(only_bad.entries.is_empty());
+        assert_eq!((only_bad.rows, only_bad.scanned_to), (1, 2));
     }
 
     /// Pruning removes old rows, and a `seq` is never handed out again even
@@ -270,7 +313,7 @@ mod tests {
 
         let cutoff = now - SignedDuration::from_hours(24);
         assert_eq!(repo.prune_before(cutoff).await.unwrap(), 2);
-        let left = repo.list_after(0, 10).await.unwrap();
+        let left = repo.list_after(0, 10).await.unwrap().entries;
         assert_eq!(left.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![3]);
 
         assert_eq!(

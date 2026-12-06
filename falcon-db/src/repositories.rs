@@ -25,7 +25,7 @@ pub use audit::{AuditRepo, SqlxAuditRepo};
 pub use camera::{CameraRepo, SqlxCameraRepo};
 pub use detection::{DetectionFilter, DetectionRepo, SqlxDetectionRepo};
 pub use face::{FaceRepo, SqlxFaceRepo};
-pub use journal::{EventJournalRepo, JournalEntry, SqlxEventJournalRepo};
+pub use journal::{EventJournalRepo, JournalEntry, JournalPage, SqlxEventJournalRepo};
 pub use recording::{RecordingRepo, SqlxRecordingRepo};
 pub use segment::{SegmentRepo, SegmentWindow, SqlxSegmentRepo};
 pub use system_event::{SqlxSystemEventRepo, SystemEventRepo};

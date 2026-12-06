@@ -60,9 +60,13 @@ pub(crate) fn resume_point(last_event_id: Option<&str>, latest: u64) -> (u64, bo
 struct Tail {
     journal: Arc<dyn EventJournalRepo>,
     live: broadcast::Receiver<JournalEntry>,
-    /// The last `seq` handed on, sent or filtered out.
+    /// The last `seq` handed on, sent, filtered out, or skipped as
+    /// undecodable.
     cursor: u64,
     backlog: VecDeque<JournalEntry>,
+    /// The highest `seq` the journal reads have covered, decodable or not;
+    /// the cursor reaches it once the backlog read with it is drained.
+    scanned: u64,
     /// The journal holds entries after `cursor` the backlog does not.
     fill: bool,
     camera: Option<Uuid>,
@@ -79,11 +83,18 @@ impl Tail {
                 }
                 continue;
             }
+            // The backlog is drained, so every row up to `scanned` was
+            // handed on or skipped: the rows the journal could not decode
+            // are passed over, not read again.
+            self.cursor = self.cursor.max(self.scanned);
             if self.fill {
                 match self.journal.list_after(self.cursor, REPLAY_PAGE).await {
                     Ok(page) => {
-                        self.fill = page.len() == REPLAY_PAGE as usize;
-                        self.backlog.extend(page);
+                        // A full page counts undecodable rows too, so a
+                        // page of only those is not taken for the end.
+                        self.fill = page.rows == REPLAY_PAGE;
+                        self.scanned = page.scanned_to;
+                        self.backlog.extend(page.entries);
                         continue;
                     }
                     // Ends the stream; the client reconnects with the last
@@ -181,6 +192,7 @@ fn feed(
         live,
         cursor,
         backlog: VecDeque::new(),
+        scanned: cursor,
         fill,
         camera,
         advised: false,
@@ -195,7 +207,7 @@ fn feed(
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use falcon_core::{CameraId, DetectionEvent, EventPayload, HealthStatus, SystemHealthEvent};
-    use falcon_db::{Pool, SqlxEventJournalRepo};
+    use falcon_db::{JournalPage, Pool, SqlxEventJournalRepo};
     use futures::StreamExt as _;
 
     use super::*;
@@ -300,6 +312,70 @@ mod tests {
         // Reconnection advice rides on the first event only.
         assert_eq!(events[0].retry, Some(RETRY));
         assert_eq!(events[1].retry, None);
+    }
+
+    /// A journal whose rows are `None` where the stored payload no longer
+    /// decodes, paging the way `SqlxEventJournalRepo` does.
+    struct Undecodable(Vec<Option<falcon_core::Event>>);
+
+    #[async_trait::async_trait]
+    impl EventJournalRepo for Undecodable {
+        async fn append(&self, _: &falcon_core::Event) -> Result<u64, DbError> {
+            unreachable!("the stream only reads")
+        }
+
+        async fn list_after(&self, after: u64, limit: u32) -> Result<JournalPage, DbError> {
+            let mut page = JournalPage {
+                scanned_to: after,
+                ..JournalPage::default()
+            };
+            let rows = (1u64..).zip(&self.0).filter(|(seq, _)| *seq > after);
+            for (seq, row) in rows.take(limit as usize) {
+                page.rows += 1;
+                page.scanned_to = seq;
+                if let Some(event) = row {
+                    page.entries.push(JournalEntry {
+                        seq,
+                        event: event.clone(),
+                    });
+                }
+            }
+            Ok(page)
+        }
+
+        async fn latest_seq(&self) -> Result<u64, DbError> {
+            Ok(self.0.len() as u64)
+        }
+
+        async fn prune_before(&self, _: jiff::Timestamp) -> Result<u64, DbError> {
+            unreachable!("the stream only reads")
+        }
+    }
+
+    /// Rows that no longer decode are passed over: the replay carries on
+    /// past them instead of ending, even across more than a full page of
+    /// them, and the live feed's next entry is not taken for a gap.
+    #[tokio::test]
+    async fn undecodable_rows_are_skipped_without_ending_the_replay() {
+        let mut rows = vec![Some(health()), None];
+        rows.extend((0..REPLAY_PAGE + 10).map(|_| None));
+        rows.push(Some(health()));
+        let good = rows.len() as u64;
+        // The newest row is undecodable too, so the live entry after it is
+        // contiguous only if the stream passed over it.
+        rows.push(None);
+        let next = rows.len() as u64 + 1;
+        let (tx, live) = broadcast::channel(8);
+        let shutdown = CancellationToken::new();
+        tx.send(JournalEntry {
+            seq: next,
+            event: health(),
+        })
+        .unwrap();
+        shutdown.cancel();
+        let journal: Arc<dyn EventJournalRepo> = Arc::new(Undecodable(rows));
+        let got = ids(feed(journal, live, 0, true, None, shutdown)).await;
+        assert_eq!(got, ["1".to_owned(), good.to_string(), next.to_string()]);
     }
 
     #[test]
