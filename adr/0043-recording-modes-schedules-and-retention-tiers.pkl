@@ -24,7 +24,7 @@ decision {
   "A chunk awaiting its tier is neither counted nor deleted by the quota."
   "The settings come from `cameras.<label>.recording` in the config file; `PUT /api/cameras/{camera_id}/recording` (admin) overrides them in `cameras.recording_json` and `DELETE` reverts. `GET` needs `view` and a grant."
   "Retention reads the effective settings every sweep, so day windows and quotas apply to existing footage at once; a mode or schedule change applies to chunks not yet tiered and rebuilds the camera's chain."
-  "Retention sweeps every 5 minutes, deleting at most 200 chunks a sweep across cameras. Chunks recorded before this record are tiered `continuous`."
+  "Retention sweeps every 5 minutes, deleting at most 200 chunks a sweep across cameras and starting at the first camera the last sweep did not reach. Chunks recorded before this record are tiered `continuous`."
   "A camera added through the API records continuously and keeps its footage forever until its settings are changed."
 }
 consequences {

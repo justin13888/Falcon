@@ -48,7 +48,8 @@ its camera: nothing of it is deleted until it is fixed.
    is checked against review items first, as at expiry.
 
 Every chunk tiered or deleted spends the shared budget; the rest waits for
-the next sweep. Each deletion is **object first, then row** (fragment rows
+the next sweep, which starts at the first camera this one did not reach,
+so one camera's backlog cannot starve the rest. Each deletion is **object first, then row** (fragment rows
 cascade). Counters: `falcon_retention_tiered_total{tier}`,
 `falcon_retention_deleted_total`,
 `falcon_retention_quota_deleted_total{camera}`.

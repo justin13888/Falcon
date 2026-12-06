@@ -10,7 +10,7 @@ mod policies;
 mod tests;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use falcon_core::{CameraId, HealthSignal, RecordingMode, RecordingSettings};
@@ -109,6 +109,10 @@ pub struct RetentionSweeper {
     chunks: Arc<dyn ChunkRepo>,
     reviews: Arc<dyn ReviewRepo>,
     eviction: Option<EvictionState>,
+    /// The position in the camera list the next sweep starts at: the
+    /// camera a sweep's budget ran out before, so no camera's backlog
+    /// starves the cameras after it.
+    next_start: AtomicUsize,
 }
 
 impl std::fmt::Debug for RetentionSweeper {
@@ -173,6 +177,7 @@ impl RetentionSweeper {
             chunks,
             reviews,
             eviction: None,
+            next_start: AtomicUsize::new(0),
         }
     }
 
@@ -338,15 +343,29 @@ impl RetentionSweeper {
     /// the chunks whose tier's window has passed, then enforce its quota.
     /// Every chunk tiered or deleted counts against the shared per-sweep
     /// budget, so one pass's storage and database load stays bounded across
-    /// the fleet; the remainder goes next sweep.
+    /// the fleet; the remainder goes next sweep, which starts at the first
+    /// camera this one did not reach.
     pub(crate) async fn sweep_at(&self, now: Timestamp) -> Result<SweepReport, RecordError> {
         let mut budget = self.config.max_per_sweep;
         let mut report = SweepReport::default();
-        for (camera_id, settings) in self.policies.current().await? {
+        let cameras = self.policies.current().await?;
+        let start = self
+            .next_start
+            .load(Ordering::Relaxed)
+            .checked_rem(cameras.len())
+            .unwrap_or(0);
+        let order = cameras
+            .iter()
+            .enumerate()
+            .cycle()
+            .skip(start)
+            .take(cameras.len());
+        for (at, (camera_id, settings)) in order {
             if budget == 0 {
+                self.next_start.store(at, Ordering::Relaxed);
                 break;
             }
-            self.sweep_camera(camera_id, &settings, now, &mut budget, &mut report)
+            self.sweep_camera(*camera_id, settings, now, &mut budget, &mut report)
                 .await?;
         }
         if report.deleted > 0 || report.tiered > 0 {
