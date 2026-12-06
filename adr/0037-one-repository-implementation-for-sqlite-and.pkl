@@ -1,6 +1,6 @@
 amends "Adr.pkl"
 
-id = 36
+id = 37
 title = "One repository implementation for SQLite and PostgreSQL"
 status = "accepted"
 date = "2026-12-06"

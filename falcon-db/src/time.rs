@@ -9,7 +9,7 @@
 //! always writes nine fractional digits instead (see [`SqlTimestamp::to_text`]):
 //! `2026-11-22T10:00:00.123456789Z`.
 //!
-//! PostgreSQL stores the same text rather than `timestamptz` (adr/0036):
+//! PostgreSQL stores the same text rather than `timestamptz` (adr/0037):
 //! `timestamptz` keeps microseconds, so a nanosecond `Timestamp` would not
 //! round-trip, and the two backends would order ties differently. Its
 //! timestamp columns are `COLLATE "C"`, so they compare byte by byte as

@@ -22,7 +22,7 @@ composition root as one value.
 single node, `postgres://` or `postgresql://` for HA; anything else is
 `DbError::UnsupportedUrl`. `Pool::backend()` reports which.
 
-Each `Sqlx*` repository is **one** implementation for both (adr/0036). A
+Each `Sqlx*` repository is **one** implementation for both (adr/0037). A
 method writes its SQL once with `$N` placeholders, which both drivers
 accept, and runs it through `on_pool!`, which compiles the body once per
 backend; rows decode through one function generic over `row::DbRow`. Only
@@ -245,7 +245,7 @@ the same struct from mocks.
   method is one statement; there is no `begin()`/transaction surface on
   `Pool`. The one exception is internal: a PostgreSQL journal append takes
   a transaction-scoped advisory lock before its insert, so appends commit in
-  `seq` order (adr/0036). Consequence accepted deliberately: cross-plane sequences are
+  `seq` order (adr/0037). Consequence accepted deliberately: cross-plane sequences are
   non-atomic — retention deletes the storage object **then** the row
   (`falcon-stream/src/retention.rs:126-129`), and a crash in between leaves
   a row pointing at a deleted object until the next sweep retries

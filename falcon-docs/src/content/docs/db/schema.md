@@ -33,7 +33,7 @@ the numbers stay in pinned order) — and the Rust row types and codecs in
 
 `falcon-db/migrations/postgres/` holds one twin per SQLite migration, with
 the same number and the same resulting tables, columns and indexes
-(adr/0036). Every value keeps its SQLite storage form so one repository
+(adr/0037). Every value keeps its SQLite storage form so one repository
 implementation serves both:
 
 | SQLite | PostgreSQL |

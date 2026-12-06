@@ -1,4 +1,4 @@
-//! The repository contract suite's harness (adr/0006, adr/0036).
+//! The repository contract suite's harness (adr/0006, adr/0037).
 //!
 //! A contract test is an `async fn name(pool: Pool)` in a repository's test
 //! module, listed in that module's [`contract_tests!`]. The macro runs it

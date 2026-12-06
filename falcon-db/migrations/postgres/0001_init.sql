@@ -1,5 +1,5 @@
 -- PostgreSQL twin of sqlite/0001_init.sql: the same tables, columns and
--- indexes, read and written by the same repository code (adr/0036).
+-- indexes, read and written by the same repository code (adr/0037).
 --
 -- Storage forms match SQLite's, so one query text and one row decoder
 -- serve both backends:

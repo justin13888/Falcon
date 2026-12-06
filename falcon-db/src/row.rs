@@ -4,7 +4,7 @@
 //! [`DbRow`], so the row mapping cannot drift between SQLite and
 //! PostgreSQL. A column type is usable when both backends decode it
 //! ([`Column`]); the schemas keep that true by storing each Rust type in the
-//! same storage form on both (adr/0036).
+//! same storage form on both (adr/0037).
 
 use sqlx::decode::Decode;
 use sqlx::postgres::PgRow;
