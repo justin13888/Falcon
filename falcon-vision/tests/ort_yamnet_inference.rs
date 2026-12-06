@@ -20,9 +20,10 @@
 // provisioning contract (the ort_yolo_inference idiom).
 #![allow(clippy::expect_used, clippy::print_stderr)]
 
+use falcon_core::CameraId;
 use falcon_vision::{
-    ANALYSIS_BUFFER_SAMPLES, ANALYSIS_SAMPLE_RATE, AudioClass, AudioClassifier, ModelStore,
-    OrtYamnetClassifier, YamnetConfig,
+    ANALYSIS_BUFFER_SAMPLES, ANALYSIS_SAMPLE_RATE, AudioBatchConfig, AudioBatchScheduler,
+    AudioClass, AudioClassifier, BatchAudioScorer, ModelStore, OrtYamnetClassifier, YamnetConfig,
 };
 
 /// Resolve the model from the env var through the same `ModelStore`
@@ -76,7 +77,7 @@ async fn ort_yamnet_load_exposes_the_pinned_vocabulary() {
     // The production classifier always advertises the four pinned classes
     // and a stable metrics name (cv/audio.md Design).
     assert_eq!(classifier.classes(), &AudioClass::ALL);
-    assert_eq!(classifier.name(), "ort-yamnet");
+    assert_eq!(AudioClassifier::name(&classifier), "ort-yamnet");
 }
 
 #[tokio::test]
@@ -89,7 +90,7 @@ async fn ort_yamnet_runs_real_inference_and_returns_well_formed_events() {
     };
     let buffer = analysis_buffer();
     let events = classifier
-        .classify(falcon_core::CameraId::new(), &buffer)
+        .classify(CameraId::new(), &buffer)
         .await
         .expect("inference on a valid model must not error");
 
@@ -114,5 +115,57 @@ async fn ort_yamnet_runs_real_inference_and_returns_well_formed_events() {
             e.offset.as_secs_f64()
         );
         assert!(AudioClass::ALL.contains(&e.class));
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires FALCON_TEST_YAMNET_MODEL to point at a YAMNet ONNX model"]
+async fn ort_yamnet_batched_windows_score_as_they_do_one_at_a_time() {
+    let Some(classifier) = load_classifier(0.0).await else {
+        return;
+    };
+    let buffer = analysis_buffer();
+    let framing = classifier.framing().clone();
+    let windows: Vec<Vec<f32>> = framing
+        .window_starts(buffer.len())
+        .filter_map(|start| buffer.get(start..start + framing.window_samples))
+        .map(<[f32]>::to_vec)
+        .collect();
+    let batched = classifier
+        .score_batch(&windows)
+        .expect("a batch of windows must score");
+    assert_eq!(batched.len(), windows.len());
+    for (window, batch_scores) in windows.iter().zip(&batched) {
+        let alone = classifier
+            .score_batch(std::slice::from_ref(window))
+            .expect("one window must score");
+        let alone = alone.first().expect("one result per window");
+        for ((class, in_batch), (_, single)) in batch_scores.iter().zip(alone) {
+            assert!(
+                (in_batch - single).abs() < 1e-4,
+                "{class:?}: batched {in_batch} vs one at a time {single}"
+            );
+        }
+    }
+
+    // Through the scheduler, two cameras at once classify as the
+    // one-window-at-a-time classifier does.
+    let reference = classifier
+        .classify(CameraId::new(), &buffer)
+        .await
+        .expect("one-at-a-time classification");
+    let scheduler =
+        AudioBatchScheduler::start(std::sync::Arc::new(classifier), AudioBatchConfig::default())
+            .expect("start the batch scheduler");
+    let (a, b) = tokio::join!(
+        scheduler.classify(CameraId::new(), &buffer),
+        scheduler.classify(CameraId::new(), &buffer)
+    );
+    for events in [a.expect("camera a"), b.expect("camera b")] {
+        assert_eq!(events.len(), reference.len());
+        for (got, want) in events.iter().zip(&reference) {
+            assert_eq!((got.class, got.offset), (want.class, want.offset));
+            assert!((got.confidence - want.confidence).abs() < 1e-4);
+        }
     }
 }
