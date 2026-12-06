@@ -22,7 +22,7 @@ The router state (`falcon-api/src/routes.rs:20-27`):
 
 | Field | Type | Meaning |
 |---|---|---|
-| `schema` | `FalconSchema` | the built GraphQL schema |
+| `auth` | `Authn` | credential resolver, login limiter and setup token ([api/auth](auth.md)) |
 | `verifier` | `Arc<dyn TokenVerifier>` | bearer-token verifier ([api/auth](auth.md)) |
 | `metrics` | `Option<MetricsHandle>` | Prometheus render handle; `None` ⇒ no `/metrics` route. The composition root passes it only to the ops listener (`server.ops_bind`), so the scrape target exists nowhere else |
 | `dev_noauth` | `bool` | runtime no-auth switch (= `!auth.enabled`, `falcon-server/src/wiring.rs`) |

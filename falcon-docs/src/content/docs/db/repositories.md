@@ -233,13 +233,26 @@ limit, offset)` ordered `occurred_at DESC LIMIT ? OFFSET ?`
 (`audit.rs:76-91`).
 Append-only — no update or delete methods exist by design.
 
+`DetectionFilter`, `AudioFilter` and `ReviewFilter` also carry `cameras:
+Option<Vec<CameraId>>`, the caller's granted cameras (adr/0005): `None` is
+every camera, an empty set matches no row.
+
+**Identity** (migration 0013, adr/0005, adr/0039):
+
+| Repo | Contract |
+|---|---|
+| `UserRepo` | `create` (taken username or linked OIDC subject → `Conflict("user")`), `get`, `get_by_username` (the caller lowercases), `get_by_oidc(issuer, subject)`, `list` (`ORDER BY username`), `update` (every mutable column; 0 rows → `NotFound`), `delete` (cascades grants, sessions and tokens; 0 rows → `NotFound`), `count` (zero means first run), `count_active_admins`, `update_keeping_an_admin` and `delete_keeping_an_admin` (`AdminGuarded::LastAdmin` instead of leaving no active admin; one statement on SQLite, under a transaction-scoped advisory lock on PostgreSQL). |
+| `GrantRepo` | `list_for_user` (`ORDER BY camera_id`) and `replace(user, cameras)`, one transaction; duplicates collapse, an unknown camera → `NotFound("camera")` and nothing changes. |
+| `SessionRepo` | `create`, `get_by_token_hash` (expired rows too: the caller judges expiry), `list_for_user` (newest first), `delete` (0 rows → `NotFound`), `delete_for_user`, `delete_expired(now)`. |
+| `ApiTokenRepo` | `create`, `get_by_token_hash`, `get`, `list_for_user` (newest first), `delete` (0 rows → `NotFound`). |
+
 ### The `Repositories` bundle
 
-`Repositories` (`repositories.rs:47-55`) holds one `Arc<dyn …Repo>` per
-aggregate: `cameras`, `recordings`, `segments`, `detections`, `faces`,
-`system_events`, `audit`. `Repositories::from_pool(pool)` wires all seven
-`Sqlx*` impls over clones of one pool (`repositories.rs:60-70`); tests build
-the same struct from mocks.
+`Repositories` (`repositories.rs`) holds one `Arc<dyn …Repo>` per
+aggregate, the identity repositories (`users`, `grants`, `sessions`,
+`api_tokens`) included. `Repositories::from_pool(pool)` wires every
+`Sqlx*` impl over clones of one pool; tests build the same struct from
+mocks.
 
 ## Decisions
 

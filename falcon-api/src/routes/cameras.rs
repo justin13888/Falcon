@@ -12,9 +12,10 @@ use kynos::prelude::*;
 use uuid::Uuid;
 
 use super::{Page, record_audit};
+use crate::auth::{CameraAccess, Principal};
 use crate::context::ApiContext;
 use crate::error::ApiError;
-use crate::security::{Admin, FalconToken};
+use crate::security::{Admin, Caller, View, principal};
 use crate::types::{
     AddCamera, Camera, CameraMask, CameraRegions, CameraZone, LiveStream, SetMasks, SetZones,
     UpdateCamera, ZoneSource,
@@ -112,18 +113,49 @@ async fn load(api: &ApiContext, id: CameraId) -> Result<falcon_db::Camera, ApiEr
         .ok_or_else(|| ApiError::NotFound("camera not found".into()))
 }
 
-/// Lists cameras, ordered by name.
+/// A camera the caller may see; any other is a 404, so a camera's existence
+/// does not leak past its grants.
+pub(crate) async fn load_visible(
+    api: &ApiContext,
+    caller: &Principal,
+    id: CameraId,
+) -> Result<falcon_db::Camera, ApiError> {
+    if !caller.cameras.allows(id) {
+        return Err(ApiError::NotFound("camera not found".into()));
+    }
+    load(api, id).await
+}
+
+/// Lists the cameras the caller may see, ordered by name.
 #[kynos::get("/cameras")]
 pub(crate) async fn list_cameras(
-    Auth(_user): Auth<FalconToken>,
+    caller: Scoped<Caller, View>,
     Inject(api): Inject<Arc<ApiContext>>,
     Query(page): Query<Page>,
 ) -> Result<Json<Vec<Camera>>, ApiError> {
-    let rows = api
-        .repositories
-        .cameras
-        .list(page.limit(), page.offset())
-        .await?;
+    let caller = principal(caller.into_inner());
+    let rows = match &caller.cameras {
+        CameraAccess::All => {
+            api.repositories
+                .cameras
+                .list(page.limit(), page.offset())
+                .await?
+        }
+        // A grant set is a handful of cameras: read each and page in memory.
+        CameraAccess::Only(granted) => {
+            let mut rows = Vec::with_capacity(granted.len());
+            for id in granted {
+                if let Some(row) = api.repositories.cameras.get(*id).await? {
+                    rows.push(row);
+                }
+            }
+            rows.sort_by(|a, b| a.name.cmp(&b.name));
+            rows.into_iter()
+                .skip(page.offset() as usize)
+                .take(page.limit() as usize)
+                .collect()
+        }
+    };
     let mut cameras = Vec::with_capacity(rows.len());
     for row in rows {
         cameras.push(present(&api, row).await?);
@@ -137,11 +169,11 @@ pub(crate) async fn list_cameras(
 /// fails, so a restart cannot resurrect a camera that never ran.
 #[kynos::post("/cameras")]
 pub(crate) async fn add_camera(
-    caller: Scoped<FalconToken, Admin>,
+    caller: Scoped<Caller, Admin>,
     Inject(api): Inject<Arc<ApiContext>>,
     Json(input): Json<AddCamera>,
 ) -> Result<Created<Json<Camera>>, ApiError> {
-    let user = caller.into_inner();
+    let user = principal(caller.into_inner());
     validate_camera_url(&input.url)?;
     let now = Timestamp::now();
     let row = falcon_db::Camera {
@@ -189,11 +221,12 @@ pub(crate) async fn add_camera(
 /// Reads one camera.
 #[kynos::get("/cameras/{camera_id}")]
 pub(crate) async fn get_camera(
-    Auth(_user): Auth<FalconToken>,
+    caller: Scoped<Caller, View>,
     Inject(api): Inject<Arc<ApiContext>>,
     Path(path): Path<CameraPath>,
 ) -> Result<Json<Camera>, ApiError> {
-    let row = load(&api, path.camera_id.into()).await?;
+    let caller = principal(caller.into_inner());
+    let row = load_visible(&api, &caller, path.camera_id.into()).await?;
     Ok(Json(present(&api, row).await?))
 }
 
@@ -203,12 +236,12 @@ pub(crate) async fn get_camera(
 /// next restart rebuilds from the committed row.
 #[kynos::patch("/cameras/{camera_id}")]
 pub(crate) async fn update_camera(
-    caller: Scoped<FalconToken, Admin>,
+    caller: Scoped<Caller, Admin>,
     Inject(api): Inject<Arc<ApiContext>>,
     Path(path): Path<CameraPath>,
     Json(input): Json<UpdateCamera>,
 ) -> Result<Json<Camera>, ApiError> {
-    let user = caller.into_inner();
+    let user = principal(caller.into_inner());
     let id = CameraId::from(path.camera_id);
     let mut row = load(&api, id).await?;
     if let Some(name) = input.name {
@@ -230,11 +263,11 @@ pub(crate) async fn update_camera(
 /// retention removes it.
 #[kynos::delete("/cameras/{camera_id}")]
 pub(crate) async fn remove_camera(
-    caller: Scoped<FalconToken, Admin>,
+    caller: Scoped<Caller, Admin>,
     Inject(api): Inject<Arc<ApiContext>>,
     Path(path): Path<CameraPath>,
 ) -> Result<NoContent, ApiError> {
-    let user = caller.into_inner();
+    let user = principal(caller.into_inner());
     let id = CameraId::from(path.camera_id);
     api.repositories.cameras.delete(id).await?;
     let hook = api.camera_lifecycle.camera_removed(id).await;
@@ -251,7 +284,7 @@ pub(crate) async fn remove_camera(
 /// resolution.
 #[kynos::put("/cameras/{camera_id}/zones")]
 pub(crate) async fn set_camera_zones(
-    caller: Scoped<FalconToken, Admin>,
+    caller: Scoped<Caller, Admin>,
     Inject(api): Inject<Arc<ApiContext>>,
     Path(path): Path<CameraPath>,
     Json(input): Json<SetZones>,
@@ -264,7 +297,7 @@ pub(crate) async fn set_camera_zones(
 /// or none.
 #[kynos::delete("/cameras/{camera_id}/zones")]
 pub(crate) async fn clear_camera_zones(
-    caller: Scoped<FalconToken, Admin>,
+    caller: Scoped<Caller, Admin>,
     Inject(api): Inject<Arc<ApiContext>>,
     Path(path): Path<CameraPath>,
 ) -> Result<Json<Camera>, ApiError> {
@@ -276,11 +309,11 @@ pub(crate) async fn clear_camera_zones(
 /// committed, and its record must survive.
 async fn write_zones(
     api: &ApiContext,
-    caller: Scoped<FalconToken, Admin>,
+    caller: Scoped<Caller, Admin>,
     id: CameraId,
     zones: Option<Vec<ZoneConfig>>,
 ) -> Result<Json<Camera>, ApiError> {
-    let user = caller.into_inner();
+    let user = principal(caller.into_inner());
     load(api, id).await?;
     if let Some(zones) = &zones {
         validate_zones(zones)?;
@@ -299,7 +332,7 @@ async fn write_zones(
 /// masked (adr/0038).
 #[kynos::put("/cameras/{camera_id}/masks")]
 pub(crate) async fn set_camera_masks(
-    caller: Scoped<FalconToken, Admin>,
+    caller: Scoped<Caller, Admin>,
     Inject(api): Inject<Arc<ApiContext>>,
     Path(path): Path<CameraPath>,
     Json(input): Json<SetMasks>,
@@ -312,7 +345,7 @@ pub(crate) async fn set_camera_masks(
 /// or none.
 #[kynos::delete("/cameras/{camera_id}/masks")]
 pub(crate) async fn clear_camera_masks(
-    caller: Scoped<FalconToken, Admin>,
+    caller: Scoped<Caller, Admin>,
     Inject(api): Inject<Arc<ApiContext>>,
     Path(path): Path<CameraPath>,
 ) -> Result<Json<Camera>, ApiError> {
@@ -322,11 +355,11 @@ pub(crate) async fn clear_camera_masks(
 /// [`write_zones`] for masks.
 async fn write_masks(
     api: &ApiContext,
-    caller: Scoped<FalconToken, Admin>,
+    caller: Scoped<Caller, Admin>,
     id: CameraId,
     masks: Option<Vec<MaskConfig>>,
 ) -> Result<Json<Camera>, ApiError> {
-    let user = caller.into_inner();
+    let user = principal(caller.into_inner());
     load(api, id).await?;
     if let Some(masks) = &masks {
         validate_masks(masks)?;
@@ -342,12 +375,13 @@ async fn write_masks(
 /// Where a camera's live HLS stream is served.
 #[kynos::get("/cameras/{camera_id}/live")]
 pub(crate) async fn live_stream(
-    Auth(_user): Auth<FalconToken>,
+    caller: Scoped<Caller, View>,
     Inject(api): Inject<Arc<ApiContext>>,
     Path(path): Path<CameraPath>,
 ) -> Result<Json<LiveStream>, ApiError> {
+    let caller = principal(caller.into_inner());
     let id = CameraId::from(path.camera_id);
-    load(&api, id).await?;
+    load_visible(&api, &caller, id).await?;
     let origin = api.public_origin.as_str().trim_end_matches('/');
     Ok(Json(LiveStream {
         camera_id: path.camera_id,

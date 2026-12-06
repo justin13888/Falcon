@@ -11,12 +11,12 @@ use std::sync::Arc;
 
 use axum::Router;
 use falcon_api::{
-    CameraOwnership, MAX_API_BODY, OpsState, OwnershipProbe, Probes, ReadinessProbe, StartupStep,
-    cors_layer, ops_router, readiness_probe, resolve_client_ip, with_api,
+    AuthSettings, CameraOwnership, MAX_API_BODY, OpsState, OwnershipProbe, Probes, ReadinessProbe,
+    StartupStep, cors_layer, ops_router, readiness_probe, resolve_client_ip, with_api,
 };
 use falcon_storage::{MockStorage, OpendalStorage, Storage, StorageError};
 use ipnet::IpNet;
-use support::{ADMIN, Harness};
+use support::{ADMIN, Harness, Options, PASSWORD};
 use url::Url;
 
 /// The server's composition, minus the HLS and UI routes: the probes on
@@ -269,6 +269,50 @@ async fn the_bridge_forwards_requests_with_the_resolved_client_ip() {
         let resp = client.get(format!("{base}{path}")).send().await.unwrap();
         assert_eq!(resp.status().as_u16(), 404, "{path}");
     }
+}
+
+/// Wrong setup tokens lock out the client address that sent them, not
+/// setup itself: another client can still create the first admin.
+#[tokio::test]
+async fn setup_guesses_lock_out_only_their_client() {
+    let h = Harness::with(Options {
+        seed: false,
+        settings: AuthSettings {
+            login_max_failures: 1,
+            ..AuthSettings::default()
+        },
+        ..Options::default()
+    })
+    .await;
+    let token = h
+        .api
+        .context()
+        .auth
+        .issue_setup_token()
+        .await
+        .unwrap()
+        .unwrap();
+    let base = serve(host(&h, None, &[])).await;
+    let client = reqwest::Client::new();
+    let setup = |from: &'static str, token: String| {
+        let (client, base) = (client.clone(), base.clone());
+        async move {
+            client
+                .post(format!("{base}/api/setup"))
+                .header("x-forwarded-for", from)
+                .json(&serde_json::json!({
+                    "setup_token": token, "username": "root", "password": PASSWORD,
+                }))
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .as_u16()
+        }
+    };
+    assert_eq!(setup("198.51.100.1", "guess".into()).await, 401);
+    assert_eq!(setup("198.51.100.1", token.clone()).await, 429);
+    assert_eq!(setup("198.51.100.2", token).await, 201);
 }
 
 #[tokio::test]

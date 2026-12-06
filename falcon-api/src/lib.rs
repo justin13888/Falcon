@@ -15,16 +15,18 @@ mod journal;
 mod request;
 mod routes;
 mod security;
+mod stream_guard;
 mod types;
 
 use kynos::openapi::{Document, Info, License, SpecVersion};
 use kynos::router::service::Service;
 
-#[doc(hidden)]
-pub use auth::test_user;
 pub use auth::{
-    AuthFailureReason, AuthRejection, AuthTransport, NoAuthVerifier, OidcInitError, OidcVerifier,
-    TokenVerifier, User, record_auth_failure,
+    Attempt, AuthFailureReason, AuthRejection, AuthSettings, AuthTransport, Authn, AuthnError,
+    CameraAccess, CredentialKind, LimitKey, LoginLimiter, MAX_PASSWORD_BYTES, MIN_PASSWORD_CHARS,
+    OidcClaims, OidcInitError, OidcVerifier, PasswordError, Permission, Principal, SecretKind,
+    TokenVerifier, generate_secret, hash_password, hash_password_blocking, normalize_username,
+    record_auth_failure, role_from_claims, secret_digest, validate_password,
 };
 pub use context::{Api, ApiContext, CameraLifecycle, CameraLifecycleError, NoopCameraLifecycle};
 pub use discovery::{DiscoveredDeviceInfo, DiscoveryBackend, DiscoveryError, NoDiscovery};
@@ -38,7 +40,10 @@ pub use host::{
 pub use journal::{FEED_CAPACITY, JOURNAL_RETENTION, JournalFeed, run_journal_writer};
 pub use request::RequestMeta;
 pub use routes::{DEFAULT_LIMIT, MAX_LIMIT};
-pub use security::{Admin, FalconToken, Role};
+pub use security::{
+    Admin, BearerAuth, CSRF_HEADER, Caller, Operate, SESSION_COOKIE, SessionCookie, View,
+};
+pub use stream_guard::require_stream_access;
 pub use types::*;
 
 /// The API contract's version: `info.version` of the OpenAPI document.
@@ -47,7 +52,7 @@ pub use types::*;
 /// the build: bump it when `openapi.json` changes, by semver on the
 /// contract. A release that leaves the API untouched leaves it alone, and the
 /// committed document stays byte-identical.
-pub const API_VERSION: &str = "0.1.0";
+pub const API_VERSION: &str = "0.2.0";
 
 /// Every operation, with the document's metadata.
 #[must_use]

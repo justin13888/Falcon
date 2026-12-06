@@ -2,6 +2,7 @@
 
 #![allow(clippy::print_stdout)] // CLI subcommands need to print to stdout.
 
+mod admin;
 mod camera_registry;
 mod cli;
 mod discovery_backend;
@@ -30,6 +31,7 @@ fn main() -> Result<()> {
         Command::CameraTest(camera_test_args) => {
             falcon_cli::camera_test::run(args.config, camera_test_args)
         }
+        Command::Admin(admin_args) => admin::run(args.config, admin_args),
     }
 }
 

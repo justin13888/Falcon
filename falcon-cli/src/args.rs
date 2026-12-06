@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use clap::{Args, ValueEnum};
+use clap::{Args, Subcommand, ValueEnum};
 use url::Url;
 
 /// Arguments for `falcon discover` (server/runtime.md, stream/onvif.md).
@@ -127,4 +127,50 @@ impl From<TransportArg> for falcon_core::RtspTransport {
             TransportArg::Udp => Self::Udp,
         }
     }
+}
+
+/// Arguments for `falcon admin` (adr/0039).
+#[derive(Debug, Args)]
+pub struct AdminArgs {
+    #[command(subcommand)]
+    pub command: AdminCommand,
+}
+
+/// What `falcon admin` does.
+#[derive(Debug, Subcommand)]
+pub enum AdminCommand {
+    /// Create a local account, the first admin included, directly in the
+    /// database. Runs pending migrations first.
+    Create(CreateAccountArgs),
+}
+
+/// Arguments for `falcon admin create`.
+#[derive(Debug, Args)]
+pub struct CreateAccountArgs {
+    /// The account's username: lowercased, 1 to 64 of `a-z`, `0-9`, `.`,
+    /// `_`, `-` and `@`.
+    pub username: String,
+
+    /// The account's role.
+    #[arg(long, value_enum, default_value_t = RoleArg::Admin)]
+    pub role: RoleArg,
+
+    /// Name of the environment variable holding the password. Without it
+    /// the password is read from the first line of standard input. Never
+    /// the password itself: process listings are world-readable.
+    #[arg(long)]
+    pub password_env: Option<String>,
+
+    /// Let a viewer or operator see every camera, present and future. An
+    /// admin always does.
+    #[arg(long)]
+    pub all_cameras: bool,
+}
+
+/// `--role` values, mirroring the account roles (adr/0005).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum RoleArg {
+    Viewer,
+    Operator,
+    Admin,
 }

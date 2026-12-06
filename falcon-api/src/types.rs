@@ -7,6 +7,7 @@
 mod cameras;
 mod events;
 mod faces;
+mod identity;
 mod playback;
 mod review;
 mod system;
@@ -19,9 +20,14 @@ pub use events::{
     AudioEvent, CameraStateChange, DetectionEvent, SegmentWritten, StreamEvent, SystemHealth,
 };
 pub use faces::{EnrollFace, FaceIdentity, FaceMatch, RenameFaceIdentity};
+pub use identity::{
+    Account, AccountRole, ApiTokenInfo, CameraGrants, ChangePassword, CreateAccount,
+    CreateApiToken, CreatedApiToken, CredentialType, Login, LoginSession, LoginTransport, Me,
+    SessionInfo, Setup, SetupStatus, TokenScope, UpdateAccount,
+};
 pub use playback::{
     PlaybackGap, PlaybackRecording, PlaybackSegment, PlaybackTimeline, Recording, RecordingStatus,
     Segment,
 };
 pub use review::{ReviewItem, ReviewSeverity};
-pub use system::{AuditEntry, BuildIdentity, DiscoveredCamera, HealthStatus, Me};
+pub use system::{AuditEntry, BuildIdentity, DiscoveredCamera, HealthStatus};

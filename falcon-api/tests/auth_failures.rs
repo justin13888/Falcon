@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use falcon_api::{
-    AuthFailureReason, AuthRejection, AuthTransport, OidcVerifier, TokenVerifier, User,
+    AuthFailureReason, AuthRejection, AuthTransport, OidcClaims, OidcVerifier, TokenVerifier,
     record_auth_failure, resolve_client_ip, with_api,
 };
 use falcon_core::AuthConfig;
@@ -387,7 +387,7 @@ struct RejectAllVerifier;
 
 #[async_trait::async_trait]
 impl TokenVerifier for RejectAllVerifier {
-    async fn verify(&self, _token: &str) -> Result<User, AuthRejection> {
+    async fn verify(&self, _token: &str) -> Result<OidcClaims, AuthRejection> {
         Err(AuthRejection::new(
             AuthFailureReason::Expired,
             Some("test-kid".to_string()),
@@ -435,7 +435,7 @@ fn send_rejected(
                 .unwrap();
             rt.block_on(async {
                 let h = support::Harness::with(support::Options {
-                    verifier: Arc::new(RejectAllVerifier),
+                    oidc: Some(Arc::new(RejectAllVerifier)),
                     ..support::Options::default()
                 })
                 .await;
@@ -510,7 +510,7 @@ fn rejected_token_never_reaches_the_logs() {
     let token = testkit::signed_token("https://issuer.test", "falcon", "mallory", &["admin"]);
     let (status, logs, _) = send_rejected(peer, None, trusted(&[]), &token);
     assert_eq!(status, 401);
-    assert!(logs.contains("rejected bearer token"), "logs: {logs}");
+    assert!(logs.contains("rejected credential"), "logs: {logs}");
     assert!(logs.contains(r#"reason="expired""#), "logs: {logs}");
     assert!(logs.contains(r#"transport="http""#), "logs: {logs}");
     assert!(logs.contains(r#"route="/api/me""#), "logs: {logs}");

@@ -1,0 +1,175 @@
+//! Rejected-credential telemetry: the pinned `reason` taxonomy, one WARN and
+//! one counter increment per rejection, and never any credential material
+//! (docs/api/auth.md).
+
+use std::net::IpAddr;
+
+use tracing::warn;
+
+/// Why a presented credential was rejected — the pinned `reason` taxonomy
+/// of docs/api/auth.md, shared by the auth-failure WARN log and the
+/// `falcon_auth_failures_total{reason}` label. Internal telemetry only: the
+/// client always receives the same opaque 401, because a discriminating
+/// error message is a probing oracle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthFailureReason {
+    /// The credential is not in any form Falcon issues or accepts: a JWT
+    /// whose header does not decode, or a bearer token that is neither a
+    /// Falcon secret nor a JWT while OIDC is configured.
+    Malformed,
+    /// No `kid` in the token header.
+    MissingKid,
+    /// `kid` not in the cached JWKS.
+    UnknownKid,
+    /// The JWK could not become a decoding key (`kty` neither RSA nor EC).
+    UnsupportedKey,
+    /// Signature verification failed — also the fallback for any
+    /// verification error without a more specific mapping.
+    BadSignature,
+    /// A JWT's `exp`, a session's or an API token's expiry, has passed.
+    Expired,
+    /// `aud` ≠ `auth.audience`.
+    BadAudience,
+    /// `iss` ≠ the configured issuer.
+    BadIssuer,
+    /// Decode succeeded but a required claim (`sub`) is absent.
+    MissingClaim,
+    /// The JWKS could not be fetched or refreshed — an availability failure,
+    /// not an attack.
+    JwksUnavailable,
+    /// A Falcon session or API token secret that matches nothing stored:
+    /// never issued, signed out, or revoked. Also a JWT presented while OIDC
+    /// is not configured.
+    UnknownToken,
+    /// The credential is valid but its account is disabled.
+    DisabledAccount,
+    /// A session cookie on an unsafe request without the `X-Falcon-CSRF`
+    /// header: what a cross-site form post looks like.
+    MissingCsrf,
+}
+
+impl AuthFailureReason {
+    /// The pinned label value (docs/api/auth.md, docs/core/observability.md).
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Malformed => "malformed",
+            Self::MissingKid => "missing_kid",
+            Self::UnknownKid => "unknown_kid",
+            Self::UnsupportedKey => "unsupported_key",
+            Self::BadSignature => "bad_signature",
+            Self::Expired => "expired",
+            Self::BadAudience => "bad_audience",
+            Self::BadIssuer => "bad_issuer",
+            Self::MissingClaim => "missing_claim",
+            Self::JwksUnavailable => "jwks_unavailable",
+            Self::UnknownToken => "unknown_token",
+            Self::DisabledAccount => "disabled_account",
+            Self::MissingCsrf => "missing_csrf",
+        }
+    }
+}
+
+/// How a rejected credential arrived — the pinned `transport` label of
+/// `falcon_auth_failures_total`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthTransport {
+    /// An `Authorization: Bearer` header.
+    Http,
+    /// The session cookie.
+    Cookie,
+}
+
+impl AuthTransport {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Http => "http",
+            Self::Cookie => "cookie",
+        }
+    }
+}
+
+/// A classified rejection. Deliberately carries **no credential material**:
+/// no raw token, no prefix, no signature, no claim values. `kid` is the one
+/// header field exempted — a public key name whose presence makes a
+/// key-rotation incident diagnosable.
+#[derive(Debug)]
+pub struct AuthRejection {
+    pub reason: AuthFailureReason,
+    /// The token header's `kid`, when one was present.
+    pub kid: Option<String>,
+}
+
+impl AuthRejection {
+    #[must_use]
+    pub fn new(reason: AuthFailureReason, kid: Option<String>) -> Self {
+        Self { reason, kid }
+    }
+
+    /// A rejection that carries no `kid`.
+    #[must_use]
+    pub fn because(reason: AuthFailureReason) -> Self {
+        Self::new(reason, None)
+    }
+}
+
+/// Emit the telemetry for one rejected credential: exactly one structured
+/// WARN — `client_ip`, `reason`, `kid`, `transport`, `route`, and no
+/// credential material — and one increment of
+/// `falcon_auth_failures_total{reason, transport}`. `client_ip` is a log
+/// field only, never a metric label (unbounded cardinality,
+/// core/observability.md A3).
+pub fn record_auth_failure(
+    rejection: &AuthRejection,
+    client_ip: Option<IpAddr>,
+    transport: AuthTransport,
+    route: &str,
+) {
+    let client_ip = client_ip.map(|ip| ip.to_string());
+    warn!(
+        client_ip = client_ip.as_deref(),
+        reason = rejection.reason.as_str(),
+        kid = rejection.kid.as_deref(),
+        transport = transport.as_str(),
+        route,
+        "rejected credential"
+    );
+    metrics::counter!(
+        "falcon_auth_failures_total",
+        "reason" => rejection.reason.as_str(),
+        "transport" => transport.as_str()
+    )
+    .increment(1);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reason_labels_match_the_pinned_taxonomy() {
+        // The pinned `reason` values (docs/api/auth.md,
+        // docs/core/observability.md). A drift here silently breaks alerting.
+        let expected = [
+            (AuthFailureReason::Malformed, "malformed"),
+            (AuthFailureReason::MissingKid, "missing_kid"),
+            (AuthFailureReason::UnknownKid, "unknown_kid"),
+            (AuthFailureReason::UnsupportedKey, "unsupported_key"),
+            (AuthFailureReason::BadSignature, "bad_signature"),
+            (AuthFailureReason::Expired, "expired"),
+            (AuthFailureReason::BadAudience, "bad_audience"),
+            (AuthFailureReason::BadIssuer, "bad_issuer"),
+            (AuthFailureReason::MissingClaim, "missing_claim"),
+            (AuthFailureReason::JwksUnavailable, "jwks_unavailable"),
+            (AuthFailureReason::UnknownToken, "unknown_token"),
+            (AuthFailureReason::DisabledAccount, "disabled_account"),
+            (AuthFailureReason::MissingCsrf, "missing_csrf"),
+        ];
+        for (reason, label) in expected {
+            assert_eq!(reason.as_str(), label);
+        }
+        assert_eq!(AuthTransport::Http.as_str(), "http");
+        assert_eq!(AuthTransport::Cookie.as_str(), "cookie");
+    }
+}

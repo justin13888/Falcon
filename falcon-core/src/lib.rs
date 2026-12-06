@@ -36,8 +36,8 @@ pub use event_bus::{
     HealthSignal, HealthStatus, SegmentWrittenEvent, SystemHealthEvent,
 };
 pub use ids::{
-    CameraId, EventId, FaceEnrollmentId, FaceIdentityId, IdParseError, RecordingId, ReviewItemId,
-    SegmentId, UserId,
+    ApiTokenId, CameraId, EventId, FaceEnrollmentId, FaceIdentityId, IdParseError, RecordingId,
+    ReviewItemId, SegmentId, SessionId, UserId,
 };
 pub use observability::{
     MetricsHandle, ObservabilityGuard, init, init_minimal, init_minimal_stderr,

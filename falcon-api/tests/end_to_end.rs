@@ -13,7 +13,7 @@ use falcon_ingest::{CameraIngest, SyntheticCameraIngest};
 use falcon_media::{AlwaysRecord, ConcatSegmentMuxer, MotionGate, SegmentMuxer};
 use falcon_record::{Recorder, RecorderConfig};
 use serde_json::{Value, json};
-use support::{ADMIN, Harness, VIEWER};
+use support::{ADMIN, Harness, OPERATOR, VIEWER};
 use testkit::TestInfra;
 use tokio_util::sync::CancellationToken;
 
@@ -431,7 +431,7 @@ async fn a_streamed_detection_carries_the_id_acknowledge_accepts() {
 
     h.client
         .post(&format!("/api/detections/{streamed_id}/acknowledge"))
-        .bearer(VIEWER)
+        .bearer(OPERATOR)
         .send()
         .await
         .assert_status(204);

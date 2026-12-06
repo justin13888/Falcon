@@ -1,46 +1,37 @@
 //! The in-process API every integration test drives: a fresh in-memory
 //! database, the real router, and a [`TestClient`] that checks each
 //! response against the OpenAPI description.
+//!
+//! Three accounts are seeded, each with a bearer session whose token is a
+//! constant: [`ADMIN`], [`OPERATOR`] and [`VIEWER`]. The operator and the
+//! viewer see every camera, so a test about something else need not grant
+//! cameras; [`Harness::account`] makes a narrower one.
 
 #![allow(dead_code, unreachable_pub, clippy::unwrap_used)]
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use async_trait::async_trait;
 use falcon_api::{
-    Api, ApiContext, AuthFailureReason, AuthRejection, CameraLifecycle, DiscoveryBackend,
-    JournalFeed, NoDiscovery, NoopCameraLifecycle, TokenVerifier, User,
+    Api, ApiContext, AuthSettings, Authn, CameraLifecycle, DiscoveryBackend, JournalFeed,
+    NoDiscovery, NoopCameraLifecycle, TokenVerifier, secret_digest,
 };
-use falcon_core::{CameraId, MaskConfig, ZoneConfig};
+use falcon_core::{CameraId, MaskConfig, SessionId, UserId, ZoneConfig};
+use falcon_db::{Role, Session, SessionTransport, User};
+use jiff::{SignedDuration, Timestamp};
 use kynos::test::TestClient;
 use testkit::TestInfra;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
-/// A bearer token [`Tokens`] resolves to an admin.
-pub const ADMIN: &str = "admin-token";
-/// A bearer token [`Tokens`] resolves to a user with no roles.
-pub const VIEWER: &str = "viewer-token";
-
-/// Resolves [`ADMIN`] and [`VIEWER`]; rejects anything else.
-#[derive(Debug)]
-pub struct Tokens;
-
-#[async_trait]
-impl TokenVerifier for Tokens {
-    async fn verify(&self, token: &str) -> Result<User, AuthRejection> {
-        match token {
-            ADMIN => Ok(falcon_api::test_user("alice", &["admin"])),
-            VIEWER => Ok(falcon_api::test_user("victor", &[])),
-            _ => Err(AuthRejection::new(AuthFailureReason::BadSignature, None)),
-        }
-    }
-
-    fn name(&self) -> &'static str {
-        "test-tokens"
-    }
-}
+/// A session token for the seeded admin, `alice`.
+pub const ADMIN: &str = "falcon_s_admin";
+/// A session token for the seeded operator, `olivia`.
+pub const OPERATOR: &str = "falcon_s_operator";
+/// A session token for the seeded viewer, `victor`.
+pub const VIEWER: &str = "falcon_s_viewer";
+/// The password of every account the harness makes.
+pub const PASSWORD: &str = "correct horse battery";
 
 /// What a test may swap out of the context.
 pub struct Options {
@@ -48,7 +39,12 @@ pub struct Options {
     pub discovery: Arc<dyn DiscoveryBackend>,
     pub config_zones: HashMap<CameraId, Vec<ZoneConfig>>,
     pub config_masks: HashMap<CameraId, Vec<MaskConfig>>,
-    pub verifier: Arc<dyn TokenVerifier>,
+    /// The OIDC verifier; `None` is a local-accounts-only deployment.
+    pub oidc: Option<Arc<dyn TokenVerifier>>,
+    pub settings: AuthSettings,
+    /// Seed [`ADMIN`], [`OPERATOR`] and [`VIEWER`]; `false` leaves the
+    /// database without accounts, for first-run setup.
+    pub seed: bool,
 }
 
 impl Default for Options {
@@ -58,7 +54,9 @@ impl Default for Options {
             discovery: Arc::new(NoDiscovery),
             config_zones: HashMap::new(),
             config_masks: HashMap::new(),
-            verifier: Arc::new(Tokens),
+            oidc: None,
+            settings: AuthSettings::default(),
+            seed: true,
         }
     }
 }
@@ -68,6 +66,7 @@ pub struct Harness {
     pub infra: TestInfra,
     pub api: Api,
     pub client: TestClient<Api>,
+    pub admin_id: Option<UserId>,
 }
 
 impl Harness {
@@ -77,6 +76,7 @@ impl Harness {
 
     pub async fn with(options: Options) -> Self {
         let infra = TestInfra::new().await.unwrap();
+        let auth = Authn::new(infra.repos.clone(), options.settings, options.oidc);
         let context = ApiContext {
             repositories: infra.repos.clone(),
             public_origin: Url::parse("https://nvr.example").unwrap(),
@@ -90,14 +90,72 @@ impl Harness {
             config_masks: Arc::new(options.config_masks),
             feed: JournalFeed::default(),
             shutdown: CancellationToken::new(),
+            auth,
         };
-        let api = Api::new(context, options.verifier);
+        let api = Api::new(context);
         let client = TestClient::new(falcon_api::service(api.clone()).unwrap());
-        Self { infra, api, client }
+        let mut h = Self {
+            infra,
+            api,
+            client,
+            admin_id: None,
+        };
+        if options.seed {
+            h.admin_id = Some(h.account_with("alice", Role::Admin, true, ADMIN).await);
+            h.account_with("olivia", Role::Operator, true, OPERATOR)
+                .await;
+            h.account_with("victor", Role::Viewer, true, VIEWER).await;
+        }
+        h
     }
 
     /// Insert a camera row directly, bypassing the API.
     pub async fn camera(&self, name: &str) -> CameraId {
         self.infra.insert_camera(name).await.unwrap()
+    }
+
+    /// An account that sees only the cameras granted to it, with a bearer
+    /// session; returns its id and session token.
+    pub async fn account(&self, name: &str, role: Role) -> (UserId, String) {
+        let token = format!("falcon_s_{name}");
+        let id = self.account_with(name, role, false, &token).await;
+        (id, token)
+    }
+
+    /// Grant `user` exactly `cameras`.
+    pub async fn grant(&self, user: UserId, cameras: &[CameraId]) {
+        self.infra
+            .repos
+            .grants
+            .replace(user, cameras)
+            .await
+            .unwrap();
+    }
+
+    async fn account_with(&self, name: &str, role: Role, all: bool, token: &str) -> UserId {
+        let now = Timestamp::now();
+        let user = User {
+            id: UserId::new(),
+            username: name.into(),
+            display_name: None,
+            password_hash: Some(falcon_api::hash_password_blocking(PASSWORD).unwrap()),
+            role,
+            all_cameras: all,
+            disabled: false,
+            oidc: None,
+            created_at: now,
+            updated_at: now,
+        };
+        self.infra.repos.users.create(&user).await.unwrap();
+        let session = Session {
+            id: SessionId::new(),
+            token_hash: secret_digest(token),
+            user_id: user.id,
+            transport: SessionTransport::Bearer,
+            created_at: now,
+            expires_at: now + SignedDuration::from_hours(1),
+        };
+        self.infra.repos.sessions.create(&session).await.unwrap();
+        user.id
     }
 }

@@ -1,24 +1,32 @@
 //! The REST operations, grouped by resource.
 //!
-//! Every operation lives under `/api` and requires a bearer token
-//! ([`FalconToken`](crate::security::FalconToken)); writes that configure the
-//! system also require the `admin` role. `/version` is the one exception:
-//! the AGPL source offer must not demand credentials.
+//! Every operation lives under `/api` and requires a credential
+//! ([`Caller`](crate::security::Caller)) holding the permission it names:
+//! `view` to read, `operate` to mark events, `admin` to configure. A
+//! resource on a camera the caller is not granted answers 404. Four
+//! operations take no credential: `/version`, because the AGPL source offer
+//! must not demand one, and sign-in and first-run setup, which issue one.
 
+mod auth;
 mod cameras;
 mod events;
 mod faces;
+mod me;
 mod recordings;
 mod review;
 mod stream;
 mod system;
+mod users;
 
 use falcon_core::EventId;
 use jiff::Timestamp;
 use kynos::prelude::*;
 
-use crate::auth::User;
+use falcon_core::CameraId;
+
+use crate::auth::Principal;
 use crate::context::{Api, ApiContext};
+use crate::error::ApiError;
 use crate::request::RequestMeta;
 
 /// Rows a list returns when the request names no `limit`.
@@ -48,6 +56,16 @@ impl Page {
     #[must_use]
     pub(crate) fn offset(&self) -> u32 {
         self.offset.unwrap_or(0)
+    }
+}
+
+/// Refuse a camera the caller is not granted as a 404, so its existence
+/// does not leak.
+pub(crate) fn require_camera(caller: &Principal, camera: CameraId) -> Result<(), ApiError> {
+    if caller.cameras.allows(camera) {
+        Ok(())
+    } else {
+        Err(ApiError::NotFound("camera not found".into()))
     }
 }
 
@@ -103,10 +121,34 @@ pub(crate) fn router() -> Router<Api> {
                     faces::list_face_matches,
                 ])
                 .mount(kynos::routes![
-                    system::me,
                     system::discover_cameras,
                     system::system_health,
                     system::audit_log,
+                ])
+                .mount(kynos::routes![
+                    auth::login,
+                    auth::logout,
+                    auth::setup_status,
+                    auth::setup,
+                ])
+                .mount(kynos::routes![
+                    me::me,
+                    me::change_password,
+                    me::list_my_sessions,
+                    me::revoke_my_session,
+                    me::list_my_tokens,
+                    me::create_my_token,
+                    me::revoke_my_token,
+                ])
+                .mount(kynos::routes![
+                    users::list_users,
+                    users::create_user,
+                    users::get_user,
+                    users::update_user,
+                    users::delete_user,
+                    users::get_user_cameras,
+                    users::set_user_cameras,
+                    users::revoke_user_sessions,
                 ]),
         )
         .mount(kynos::routes![system::version])
@@ -118,22 +160,36 @@ pub(crate) fn router() -> Router<Api> {
 /// operation (api/graphql.md D2).
 pub(crate) async fn record_audit(
     api: &ApiContext,
-    user: &User,
+    caller: &Principal,
     action: &str,
     resource: &str,
     resource_id: Option<String>,
 ) {
-    let details = RequestMeta::current()
-        .client_ip
-        .map(|ip| serde_json::json!({ "client_ip": ip.to_string() }));
+    write_audit(api, caller.actor(), action, resource, resource_id, None).await;
+}
+
+/// [`record_audit`] for an actor that is not an authenticated caller, such
+/// as a failed sign-in, with `extra` members merged into `details_json`.
+pub(crate) async fn write_audit(
+    api: &ApiContext,
+    actor: String,
+    action: &str,
+    resource: &str,
+    resource_id: Option<String>,
+    extra: Option<serde_json::Map<String, serde_json::Value>>,
+) {
+    let mut details = extra.unwrap_or_default();
+    if let Some(ip) = RequestMeta::current().client_ip {
+        details.insert("client_ip".into(), ip.to_string().into());
+    }
     let entry = falcon_db::AuditLogEntry {
         id: EventId::new(),
         occurred_at: Timestamp::now(),
-        actor: format!("user:{}", user.sub),
+        actor,
         action: action.into(),
         resource: resource.into(),
         resource_id,
-        details,
+        details: (!details.is_empty()).then_some(serde_json::Value::Object(details)),
     };
     if let Err(e) = api.repositories.audit.record(&entry).await {
         tracing::warn!(error = %e, "audit log insert failed");

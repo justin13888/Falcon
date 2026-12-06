@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
-use falcon_cli::{CameraTestArgs, DiscoverArgs};
+use falcon_cli::{AdminArgs, CameraTestArgs, DiscoverArgs};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -64,4 +64,9 @@ pub(crate) enum Command {
     /// validates an existing report against the schema and consistency
     /// rules.
     CameraTest(CameraTestArgs),
+    /// Administer accounts directly in the database, for when no admin can
+    /// sign in: `falcon admin create <username>` makes a local account
+    /// (the first admin by default), reading its password from
+    /// `--password-env` or standard input.
+    Admin(AdminArgs),
 }

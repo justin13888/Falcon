@@ -14,22 +14,24 @@ mod types;
 pub use error::DbError;
 pub use pool::{Backend, Pool};
 pub use repositories::{
-    AudioFilter, AudioRepo, AuditRepo, CameraRepo, ChunkRepo, DetectionFilter, DetectionRepo,
-    EventJournalRepo, FaceRepo, JournalEntry, JournalPage, RecordingRepo, Repositories,
-    ReviewFilter, ReviewMark, ReviewRepo, SegmentRepo, SegmentWindow, SqlxAudioRepo, SqlxAuditRepo,
-    SqlxCameraRepo, SqlxChunkRepo, SqlxDetectionRepo, SqlxEventJournalRepo, SqlxFaceRepo,
-    SqlxRecordingRepo, SqlxReviewRepo, SqlxSegmentRepo, SqlxSystemEventRepo, SystemEventRepo,
+    AdminGuarded, ApiTokenRepo, AudioFilter, AudioRepo, AuditRepo, CameraRepo, ChunkRepo,
+    DetectionFilter, DetectionRepo, EventJournalRepo, FaceRepo, GrantRepo, JournalEntry,
+    JournalPage, RecordingRepo, Repositories, ReviewFilter, ReviewMark, ReviewRepo, SegmentRepo,
+    SegmentWindow, SessionRepo, SqlxApiTokenRepo, SqlxAudioRepo, SqlxAuditRepo, SqlxCameraRepo,
+    SqlxChunkRepo, SqlxDetectionRepo, SqlxEventJournalRepo, SqlxFaceRepo, SqlxGrantRepo,
+    SqlxRecordingRepo, SqlxReviewRepo, SqlxSegmentRepo, SqlxSessionRepo, SqlxSystemEventRepo,
+    SqlxUserRepo, SystemEventRepo, UserRepo,
 };
 pub use types::{
-    AudioEventRow, AuditLogEntry, Camera, Chunk, ChunkState, DetectionEventRow, FaceEnrollment,
-    FaceIdentity, FaceMatchRow, FaceMatchWithIdentity, Recording, RecordingStatus, Segment,
-    SystemEventRow, SystemEventSeverity, camera_state_as_db_str, decode_embedding,
-    encode_embedding, parse_camera_db_state,
+    ApiToken, AudioEventRow, AuditLogEntry, Camera, Chunk, ChunkState, DetectionEventRow,
+    FaceEnrollment, FaceIdentity, FaceMatchRow, FaceMatchWithIdentity, OidcLink, Recording,
+    RecordingStatus, Role, Segment, Session, SessionTransport, SystemEventRow, SystemEventSeverity,
+    User, camera_state_as_db_str, decode_embedding, encode_embedding, parse_camera_db_state,
 };
 
 #[cfg(any(test, feature = "mocks"))]
 pub use repositories::{
-    MockAudioRepo, MockAuditRepo, MockCameraRepo, MockChunkRepo, MockDetectionRepo,
-    MockEventJournalRepo, MockFaceRepo, MockRecordingRepo, MockReviewRepo, MockSegmentRepo,
-    MockSystemEventRepo,
+    MockApiTokenRepo, MockAudioRepo, MockAuditRepo, MockCameraRepo, MockChunkRepo,
+    MockDetectionRepo, MockEventJournalRepo, MockFaceRepo, MockGrantRepo, MockRecordingRepo,
+    MockReviewRepo, MockSegmentRepo, MockSessionRepo, MockSystemEventRepo, MockUserRepo,
 };
