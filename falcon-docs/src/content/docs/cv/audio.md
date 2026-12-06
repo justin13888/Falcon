@@ -223,12 +223,17 @@ Sources (primary):
 ### `StubAudioClassifier`
 
 Returns a canned `Vec<SoundEvent>` ignoring the PCM; `classes()` returns all
-four, `name()` = `"stub"`. Same role as `StubObjectDetector`
-([detection.md](detection.md)): tests, plus the wiring fallback when
+four, `name()` = `"stub"`. Role: tests, plus the wiring fallback when
 `audio.enabled = true` but no model file resolves — in that fallback the server
-logs a loud startup warning that audio classification is inert. The selection
+logs a loud startup warning that audio classification is inert, and the
+`audio-analyzer` task runs but produces no sound events and never triggers
+recording. This differs from object detection, where a missing model selects
+no detector and disables analysis outright
+([detection.md](detection.md#missing-model-disables-analysis)). The selection
 logic (ModelStore check → `OrtYamnetClassifier`, else stub + warning) is owned
-by [server/wiring.md](../server/wiring.md); the contract on this side is that
+by the Audio classifier row of
+[server/wiring.md](../server/wiring.md#the-implementation-selection-matrix);
+the contract on this side is that
 `OrtYamnetClassifier::load` accepts any verified `ModelHandle` and fails with
 `CvError` (never panics) on a bad model.
 
@@ -400,8 +405,11 @@ inventing a parallel variant.
   fail-the-recording posture makes dangerous).
 - **D4 — Stub when unconfigured, warn loudly, never fail startup.** If
   `audio.enabled = true` and the model path does not resolve, wiring installs
-  `StubAudioClassifier` and logs a prominent warning, exactly as detection does
-  with `StubObjectDetector`. Rejected: aborting startup (a missing *optional*
+  `StubAudioClassifier` and logs a prominent warning. Object detection no
+  longer uses a stub here: its missing model disables analysis
+  ([detection.md](detection.md#missing-model-disables-analysis)). Audio still
+  wires its tees and its one `audio-analyzer` task around the stub, which
+  produces no events. Rejected: aborting startup (a missing *optional*
   analysis model should never take down recording); silently disabling (the
   operator enabled it and would never learn it was inert).
 - **D5 — YAMNet as the default model, mapped down to four classes.** YAMNet is
