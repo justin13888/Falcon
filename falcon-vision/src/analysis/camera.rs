@@ -9,13 +9,13 @@
 //! later frames still update the motion background but are not inferred,
 //! so a saturated pool costs this camera analysis rate, never memory. Each
 //! result updates the tracker; every confirmed track seen joins the
-//! camera's review item with the zones it counts in (adr/0037), a newly
+//! camera's review item with the zones it counts in (adr/0038), a newly
 //! confirmed track becomes one detection event under that item, and a
 //! confirmed `person` track is handed to the face stack, cropped, until it
 //! is matched or out of attempts.
 //!
 //! Every decoded frame has the camera's masks applied first, so masked
-//! pixels reach neither motion, inference nor the face stack (adr/0037).
+//! pixels reach neither motion, inference nor the face stack (adr/0038).
 //!
 //! A camera whose motion source is its own ONVIF detector (adr/0035)
 //! decodes only while that detector reports motion, resuming at a
@@ -63,12 +63,12 @@ pub struct CameraAnalyzerConfig {
     pub decode_failure_threshold: u32,
     /// What triggers inference (adr/0035).
     pub motion: AnalysisMotion,
-    /// Regions of the frame analysis never sees (adr/0037).
+    /// Regions of the frame analysis never sees (adr/0038).
     pub masks: Vec<MaskConfig>,
     /// The camera's zones, whose object filters decide which review items
-    /// are alerts (adr/0037).
+    /// are alerts (adr/0038).
     pub zones: Vec<ZoneConfig>,
-    /// Quiet time after which a review item closes (adr/0037).
+    /// Quiet time after which a review item closes (adr/0038).
     pub review_gap: Duration,
 }
 
@@ -224,7 +224,7 @@ impl CameraAnalyzer {
     fn on_frame(&self, state: &mut State, frame: YuvFrame, received_at: Timestamp, plan: UnitPlan) {
         counter!("falcon_vision_frames_analysed_total").increment(1);
         // Masked pixels are gone before motion, inference and face crops
-        // read the frame (adr/0037).
+        // read the frame (adr/0038).
         let frame = state.masks.apply(frame);
         // A background left stale while luma was not running would report
         // the whole gap as motion, so it is re-learnt.
@@ -292,7 +292,7 @@ impl CameraAnalyzer {
             .tracker
             .update(pts, &outcome.covered, &outcome.detections);
         // Every confirmed object matched in this frame joins the camera's
-        // review item, with the zones it counts in (adr/0037). This runs
+        // review item, with the zones it counts in (adr/0038). This runs
         // before newly confirmed tracks are reported, so their detections
         // name the item.
         let (width, height) = (inflight.frame.width(), inflight.frame.height());

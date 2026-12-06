@@ -139,7 +139,7 @@ pub(super) async fn build_router(
                 .map(|c| (c.id, c.zones.clone()))
                 .collect(),
         ),
-        // The config file's analysis masks, the same way (adr/0037).
+        // The config file's analysis masks, the same way (adr/0038).
         config_masks: Arc::new(
             config
                 .cameras

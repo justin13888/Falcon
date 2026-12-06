@@ -500,7 +500,7 @@ async fn invalid_zones_are_refused_with_the_config_messages() {
     h.client.assert_conformance();
 }
 
-/// adr/0037: a zone's object filters round-trip; absent filters read back
+/// adr/0038: a zone's object filters round-trip; absent filters read back
 /// as their defaults; an out-of-range filter is refused with the config
 /// loader's message.
 #[tokio::test]
@@ -552,7 +552,7 @@ async fn zone_object_filters_round_trip_and_are_validated() {
     h.client.assert_conformance();
 }
 
-/// adr/0037: masks persist as their own override, rebuild the chain, are
+/// adr/0038: masks persist as their own override, rebuild the chain, are
 /// audited, fall back to the config file's when cleared, need admin, and
 /// are validated with the config loader's messages.
 #[tokio::test]

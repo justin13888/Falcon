@@ -6,6 +6,12 @@ pub enum DbError {
     #[error("database connection failed: {0}")]
     Connect(#[source] sqlx::Error),
 
+    #[error(
+        "unsupported database URL {url:?}: use sqlite: for a single node or \
+         postgres:// for HA"
+    )]
+    UnsupportedUrl { url: String },
+
     #[error("migration failed: {0}")]
     Migrate(#[source] sqlx::migrate::MigrateError),
 

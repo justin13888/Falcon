@@ -28,7 +28,7 @@ Subsystem crates, one binary ([ADR 0029](https://github.com/justin13888/Falcon/b
 | `falcon-media` | Frame contract, H.264/H.265 parsing, fMP4 muxer, the recorder's media-typed ports (`MotionGate`, `LivePartSink`); no IO |
 | `falcon-ingest` | RTSP and synthetic ingest, keyframe and audio tees, stream probe, ONVIF client and WS-Discovery |
 | `falcon-storage` | `Storage` trait, fs/S3/memory backends, redundancy, encryption |
-| `falcon-db` | SQLite pool, migrations, repositories; the adapter for the vision ports |
+| `falcon-db` | SQLite or PostgreSQL pool, per-backend migrations, repositories; the adapter for the vision ports |
 | `falcon-record` | Recorder, per-camera chain supervision, retention and orphan sweeps |
 | `falcon-vision` | Motion gates, keyframe decode, detection scheduler, faces, audio classification |
 | `falcon-alerts` | Alert rules and event delivery to external consumers; empty, with no edges, until the alert engine lands (adr/0004) |

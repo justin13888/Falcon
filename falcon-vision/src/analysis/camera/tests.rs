@@ -482,7 +482,7 @@ fn mask_over_standing_person() -> Vec<MaskConfig> {
     }]
 }
 
-/// adr/0037: with the whole frame inferred, a person under a mask never
+/// adr/0038: with the whole frame inferred, a person under a mask never
 /// reaches inference: the tiles are inferred, and none holds a pixel of it.
 #[tokio::test]
 async fn masked_pixels_never_reach_inference() {
@@ -504,7 +504,7 @@ async fn masked_pixels_never_reach_inference() {
     assert_eq!(*rig.matcher.calls.lock(), 0, "nor face-matched");
 }
 
-/// adr/0037: motion inside a mask is no motion, so it costs no inference;
+/// adr/0038: motion inside a mask is no motion, so it costs no inference;
 /// a mask elsewhere in the frame changes nothing.
 #[tokio::test]
 async fn motion_under_a_mask_is_not_inferred() {
@@ -556,7 +556,7 @@ async fn review_person(zones: Vec<ZoneConfig>) -> (Vec<ReviewItemRow>, Vec<Detec
     (reviews, detections)
 }
 
-/// adr/0037: a person crossing a zoneless camera is one review item, an
+/// adr/0038: a person crossing a zoneless camera is one review item, an
 /// alert, closed when analysis stops, and its detection names it.
 #[tokio::test]
 async fn a_tracked_person_is_one_review_item() {
@@ -572,7 +572,7 @@ async fn a_tracked_person_is_one_review_item() {
     assert_eq!(detections[0].review_item_id, Some(item.id));
 }
 
-/// adr/0037: with zones, the item is an alert only when the person counts
+/// adr/0038: with zones, the item is an alert only when the person counts
 /// in one: standing in it, with a label it counts, after its wait.
 #[tokio::test]
 async fn zone_filters_decide_the_review_severity() {
@@ -615,7 +615,7 @@ async fn zone_filters_decide_the_review_severity() {
     }
 }
 
-/// adr/0037: an item closes once nothing has been seen for the review gap,
+/// adr/0038: an item closes once nothing has been seen for the review gap,
 /// and the same person seen again after it starts a new item.
 #[tokio::test]
 async fn a_quiet_gap_closes_the_item_and_a_new_sighting_opens_another() {

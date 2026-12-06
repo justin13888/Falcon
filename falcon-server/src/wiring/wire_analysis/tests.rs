@@ -117,7 +117,7 @@ async fn regions_use_the_cameras_luma_threshold() {
     assert_eq!(rig.analyzer_config(&cfg, None).regions.luma_threshold, 7);
 }
 
-/// adr/0037: the camera's effective masks reach its analyzer.
+/// adr/0038: the camera's effective masks reach its analyzer.
 #[tokio::test]
 async fn the_cameras_masks_reach_its_analyzer() {
     let infra = testkit::TestInfra::new().await.unwrap();
@@ -131,7 +131,7 @@ async fn the_cameras_masks_reach_its_analyzer() {
     assert_eq!(rig.analyzer_config(&cfg, None).masks, cfg.masks);
 }
 
-/// adr/0037: the camera's effective zones and the review gap reach its
+/// adr/0038: the camera's effective zones and the review gap reach its
 /// analyzer.
 #[tokio::test]
 async fn the_cameras_zones_and_the_review_gap_reach_its_analyzer() {

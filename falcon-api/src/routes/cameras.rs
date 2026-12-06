@@ -53,7 +53,7 @@ fn validate_zones(zones: &[ZoneConfig]) -> Result<(), ApiError> {
     })
 }
 
-/// The same validation for masks (adr/0037).
+/// The same validation for masks (adr/0038).
 fn validate_masks(masks: &[MaskConfig]) -> Result<(), ApiError> {
     falcon_core::validate_camera_masks(masks).map_err(|e| {
         ApiError::BadRequest(
@@ -296,7 +296,7 @@ async fn write_zones(
 /// Replaces a camera's analysis masks, overriding the config file's, and
 /// applies them to the running camera (a recording boundary). Masked pixels
 /// never reach motion detection or inference; recorded footage is not
-/// masked (adr/0037).
+/// masked (adr/0038).
 #[kynos::put("/cameras/{camera_id}/masks")]
 pub(crate) async fn set_camera_masks(
     caller: Scoped<FalconToken, Admin>,

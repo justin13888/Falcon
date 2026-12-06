@@ -5,7 +5,7 @@
 //! detector turns each sampled frame into regions, and only those regions
 //! reach the one global inference scheduler. A camera's masks blank their
 //! pixels in every frame before any of that, and its tracked objects are
-//! grouped into review items whose severity its zones decide (adr/0037).
+//! grouped into review items whose severity its zones decide (adr/0038).
 
 mod camera;
 mod decode;

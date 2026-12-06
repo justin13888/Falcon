@@ -52,7 +52,7 @@ pub trait DetectionSink: Send + Sync + 'static {
     async fn insert_sound_event(&self, row: &AudioEventRow) -> Result<(), PortError>;
 }
 
-/// Where the vision subsystem writes its review items (adr/0037).
+/// Where the vision subsystem writes its review items (adr/0038).
 #[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
 #[async_trait]
 pub trait ReviewSink: Send + Sync + 'static {

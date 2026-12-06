@@ -2061,7 +2061,7 @@
     },
     "/api/cameras/{camera_id}/masks": {
       "put": {
-        "summary": "Replaces a camera's analysis masks, overriding the config file's, and applies them to the running camera (a recording boundary). Masked pixels never reach motion detection or inference; recorded footage is not masked (adr/0037).",
+        "summary": "Replaces a camera's analysis masks, overriding the config file's, and applies them to the running camera (a recording boundary). Masked pixels never reach motion detection or inference; recorded footage is not masked (adr/0038).",
         "operationId": "set_camera_masks",
         "parameters": [
           {
@@ -10357,7 +10357,7 @@
           "name",
           "polygon"
         ],
-        "description": "One zone: a polygon in normalized `[0, 1]` frame coordinates, origin\ntop-left (stream/recording.md \"Per-camera polygon zones\"), with the\nobject filters that make a review item an alert (adr/0037)."
+        "description": "One zone: a polygon in normalized `[0, 1]` frame coordinates, origin\ntop-left (stream/recording.md \"Per-camera polygon zones\"), with the\nobject filters that make a review item an alert (adr/0038)."
       },
       "ZoneSource": {
         "type": "string",
@@ -10391,7 +10391,7 @@
           "name",
           "polygon"
         ],
-        "description": "One analysis mask: a polygon in normalized `[0, 1]` frame coordinates\nwhose pixels analysis never sees (adr/0037). Recorded footage is not\nmasked."
+        "description": "One analysis mask: a polygon in normalized `[0, 1]` frame coordinates\nwhose pixels analysis never sees (adr/0038). Recorded footage is not\nmasked."
       },
       "Camera": {
         "properties": {
@@ -10862,7 +10862,7 @@
               "null"
             ],
             "format": "uuid",
-            "description": "The review item it was reported under (adr/0037), when one grouped\nit."
+            "description": "The review item it was reported under (adr/0038), when one grouped\nit."
           }
         },
         "type": "object",

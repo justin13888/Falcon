@@ -3,12 +3,15 @@
 use async_trait::async_trait;
 use falcon_core::{CameraId, EventId, RecordingId, ReviewItemId, SegmentId};
 use jiff::Timestamp;
-use sqlx::Row;
+use sqlx::encode::Encode;
+use sqlx::types::Type;
+use sqlx::{Database, QueryBuilder};
 use tracing::instrument;
 use uuid::Uuid;
 
 use crate::error::DbError;
-use crate::pool::Pool;
+use crate::pool::{Pool, on_pool};
+use crate::row::DbRow;
 use crate::time::SqlTimestamp;
 use crate::types::DetectionEventRow;
 
@@ -21,32 +24,6 @@ pub struct DetectionFilter {
     pub only_unacknowledged: bool,
     /// Only the detections reported under this review item.
     pub review_item_id: Option<ReviewItemId>,
-}
-
-impl DetectionFilter {
-    /// Append this filter's conditions to a query that ends in a `WHERE`
-    /// clause.
-    fn push_conditions(&self, q: &mut sqlx::QueryBuilder<sqlx::Sqlite>) {
-        if let Some(cid) = self.camera_id {
-            q.push(" AND camera_id = ").push_bind(cid.to_string());
-        }
-        if let Some(label) = &self.label {
-            q.push(" AND label = ").push_bind(label.clone());
-        }
-        if let Some(since) = self.since {
-            q.push(" AND occurred_at >= ")
-                .push_bind(SqlTimestamp(since));
-        }
-        if let Some(until) = self.until {
-            q.push(" AND occurred_at < ").push_bind(SqlTimestamp(until));
-        }
-        if self.only_unacknowledged {
-            q.push(" AND acknowledged_at IS NULL");
-        }
-        if let Some(item) = self.review_item_id {
-            q.push(" AND review_item_id = ").push_bind(item.to_string());
-        }
-    }
 }
 
 #[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
@@ -79,11 +56,11 @@ impl SqlxDetectionRepo {
 impl DetectionRepo for SqlxDetectionRepo {
     #[instrument(skip(self), fields(event_id = %event.id))]
     async fn insert(&self, event: &DetectionEventRow) -> Result<(), DbError> {
-        sqlx::query(
+        on_pool!(self.pool, |p| sqlx::query(
             "INSERT INTO detection_events
              (id, camera_id, recording_id, segment_id, occurred_at, label, confidence,
               bbox_xmin, bbox_ymin, bbox_xmax, bbox_ymax, acknowledged_at, review_item_id)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
         )
         .bind(event.id.to_string())
         .bind(event.camera_id.to_string())
@@ -98,19 +75,23 @@ impl DetectionRepo for SqlxDetectionRepo {
         .bind(event.bbox[3])
         .bind(event.acknowledged_at.map(SqlTimestamp))
         .bind(event.review_item_id.map(|id| id.to_string()))
-        .execute(self.pool.inner())
-        .await?;
+        .execute(p)
+        .await?
+        .rows_affected());
         Ok(())
     }
 
     #[instrument(skip(self), fields(event_id = %id))]
     async fn acknowledge(&self, id: EventId, at: Timestamp) -> Result<(), DbError> {
-        let res = sqlx::query("UPDATE detection_events SET acknowledged_at = ? WHERE id = ?")
-            .bind(SqlTimestamp(at))
-            .bind(id.to_string())
-            .execute(self.pool.inner())
-            .await?;
-        if res.rows_affected() == 0 {
+        let affected = on_pool!(self.pool, |p| sqlx::query(
+            "UPDATE detection_events SET acknowledged_at = $1 WHERE id = $2"
+        )
+        .bind(SqlTimestamp(at))
+        .bind(id.to_string())
+        .execute(p)
+        .await?
+        .rows_affected());
+        if affected == 0 {
             return Err(DbError::NotFound {
                 entity: "detection_event",
                 id: id.to_string(),
@@ -126,36 +107,69 @@ impl DetectionRepo for SqlxDetectionRepo {
         limit: u32,
         offset: u32,
     ) -> Result<Vec<DetectionEventRow>, DbError> {
-        let mut q = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
-            "SELECT id, camera_id, recording_id, segment_id, occurred_at, label, confidence,
-                    bbox_xmin, bbox_ymin, bbox_xmax, bbox_ymax, acknowledged_at, review_item_id
-             FROM detection_events WHERE 1=1",
-        );
-        filter.push_conditions(&mut q);
-        q.push(" ORDER BY occurred_at DESC LIMIT ").push_bind(limit);
-        q.push(" OFFSET ").push_bind(offset);
-
-        let rows = q.build().fetch_all(self.pool.inner()).await?;
-        rows.into_iter().map(row_to_detection).collect()
+        on_pool!(self.pool, |p| {
+            let mut q = QueryBuilder::new(
+                "SELECT id, camera_id, recording_id, segment_id, occurred_at, label, confidence,
+                        bbox_xmin, bbox_ymin, bbox_xmax, bbox_ymax, acknowledged_at, review_item_id
+                 FROM detection_events WHERE 1=1",
+            );
+            push_filter(&mut q, filter);
+            q.push(" ORDER BY occurred_at DESC LIMIT ")
+                .push_bind(i64::from(limit));
+            q.push(" OFFSET ").push_bind(i64::from(offset));
+            q.build()
+                .fetch_all(p)
+                .await?
+                .iter()
+                .map(row_to_detection)
+                .collect()
+        })
     }
 
     #[instrument(skip(self, filter))]
     async fn count(&self, filter: &DetectionFilter) -> Result<u64, DbError> {
-        let mut q = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
-            "SELECT COUNT(*) FROM detection_events WHERE 1=1",
-        );
-        filter.push_conditions(&mut q);
-        let row = q.build().fetch_one(self.pool.inner()).await?;
-        let count: i64 = row.try_get(0)?;
+        let count: i64 = on_pool!(self.pool, |p| {
+            let mut q = QueryBuilder::new("SELECT COUNT(*) FROM detection_events WHERE 1=1");
+            push_filter(&mut q, filter);
+            q.build_query_scalar().fetch_one(p).await?
+        });
         Ok(u64::try_from(count).unwrap_or(0))
     }
 }
 
-fn row_to_detection(row: sqlx::sqlite::SqliteRow) -> Result<DetectionEventRow, DbError> {
-    let id_str: String = row.try_get("id")?;
-    let cid_str: String = row.try_get("camera_id")?;
-    let rid_str: Option<String> = row.try_get("recording_id")?;
-    let sid_str: Option<String> = row.try_get("segment_id")?;
+/// Append the `DetectionFilter` predicates to a query of either backend.
+fn push_filter<DB>(q: &mut QueryBuilder<DB>, filter: &DetectionFilter)
+where
+    DB: Database,
+    String: for<'t> Encode<'t, DB> + Type<DB>,
+    SqlTimestamp: for<'t> Encode<'t, DB> + Type<DB>,
+{
+    if let Some(cid) = filter.camera_id {
+        q.push(" AND camera_id = ").push_bind(cid.to_string());
+    }
+    if let Some(label) = &filter.label {
+        q.push(" AND label = ").push_bind(label.clone());
+    }
+    if let Some(since) = filter.since {
+        q.push(" AND occurred_at >= ")
+            .push_bind(SqlTimestamp(since));
+    }
+    if let Some(until) = filter.until {
+        q.push(" AND occurred_at < ").push_bind(SqlTimestamp(until));
+    }
+    if filter.only_unacknowledged {
+        q.push(" AND acknowledged_at IS NULL");
+    }
+    if let Some(item) = filter.review_item_id {
+        q.push(" AND review_item_id = ").push_bind(item.to_string());
+    }
+}
+
+fn row_to_detection(row: &impl DbRow) -> Result<DetectionEventRow, DbError> {
+    let id_str: String = row.column("id")?;
+    let cid_str: String = row.column("camera_id")?;
+    let rid_str: Option<String> = row.column("recording_id")?;
+    let sid_str: Option<String> = row.column("segment_id")?;
     let id = Uuid::parse_str(&id_str).map_err(|e| DbError::InvalidRow {
         entity: "detection_event",
         source: format!("invalid id {id_str:?}: {e}").into(),
@@ -183,20 +197,20 @@ fn row_to_detection(row: sqlx::sqlite::SqliteRow) -> Result<DetectionEventRow, D
         camera_id: CameraId::from_uuid(cid),
         recording_id: rid,
         segment_id: sid,
-        occurred_at: row.try_get::<SqlTimestamp, _>("occurred_at")?.0,
-        label: row.try_get("label")?,
-        confidence: row.try_get("confidence")?,
+        occurred_at: row.column::<SqlTimestamp>("occurred_at")?.0,
+        label: row.column("label")?,
+        confidence: row.column("confidence")?,
         bbox: [
-            row.try_get("bbox_xmin")?,
-            row.try_get("bbox_ymin")?,
-            row.try_get("bbox_xmax")?,
-            row.try_get("bbox_ymax")?,
+            row.column("bbox_xmin")?,
+            row.column("bbox_ymin")?,
+            row.column("bbox_xmax")?,
+            row.column("bbox_ymax")?,
         ],
         acknowledged_at: row
-            .try_get::<Option<SqlTimestamp>, _>("acknowledged_at")?
+            .column::<Option<SqlTimestamp>>("acknowledged_at")?
             .map(|t| t.0),
         review_item_id: row
-            .try_get::<Option<String>, _>("review_item_id")?
+            .column::<Option<String>>("review_item_id")?
             .map(|s| Uuid::parse_str(&s).map(ReviewItemId::from_uuid))
             .transpose()
             .map_err(|e| DbError::InvalidRow {
@@ -212,6 +226,13 @@ mod tests {
     use jiff::{SignedDuration, Timestamp};
 
     use super::*;
+    use crate::testing::contract_tests;
+
+    contract_tests!(
+        insert_list_acknowledge,
+        filter_by_label_and_time,
+        review_item_link_round_trips_and_filters,
+    );
 
     fn make_event(cid: CameraId, label: &str, at: Timestamp) -> DetectionEventRow {
         DetectionEventRow {
@@ -229,9 +250,7 @@ mod tests {
     }
 
     /// Migration 0012: a detection's review item round-trips and filters.
-    #[tokio::test]
-    async fn review_item_link_round_trips_and_filters() {
-        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+    async fn review_item_link_round_trips_and_filters(pool: Pool) {
         let repo = SqlxDetectionRepo::new(pool);
         let cid = CameraId::new();
         let item = ReviewItemId::new();
@@ -252,9 +271,7 @@ mod tests {
         assert_eq!(repo.count(&filter).await.unwrap(), 1);
     }
 
-    #[tokio::test]
-    async fn insert_list_acknowledge() {
-        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+    async fn insert_list_acknowledge(pool: Pool) {
         let repo = SqlxDetectionRepo::new(pool);
         let cid = CameraId::new();
         let now = Timestamp::now();
@@ -284,9 +301,7 @@ mod tests {
         assert_eq!(only_open[0].id, e2.id);
     }
 
-    #[tokio::test]
-    async fn filter_by_label_and_time() {
-        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+    async fn filter_by_label_and_time(pool: Pool) {
         let repo = SqlxDetectionRepo::new(pool);
         let cid = CameraId::new();
         let base = Timestamp::now();

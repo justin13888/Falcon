@@ -1,4 +1,4 @@
--- Review items (adr/0037): one camera's tracked objects grouped into one
+-- Review items (adr/0038): one camera's tracked objects grouped into one
 -- event to review. Analysis owns every column up to `zones_json` and
 -- rewrites them as the item grows and closes; the three marks are a
 -- reviewer's, written only through the API, and an analysis upsert never

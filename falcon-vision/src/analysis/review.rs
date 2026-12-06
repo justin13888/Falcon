@@ -1,4 +1,4 @@
-//! Review items (adr/0037): one camera's tracked objects grouped into one
+//! Review items (adr/0038): one camera's tracked objects grouped into one
 //! event.
 //!
 //! An item opens with the first confirmed object, takes every confirmed

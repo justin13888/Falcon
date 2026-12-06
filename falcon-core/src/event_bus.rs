@@ -86,7 +86,7 @@ pub struct DetectionEvent {
     pub confidence: f32,
     /// (x_min, y_min, x_max, y_max) in original frame coordinates.
     pub bbox: [f32; 4],
-    /// The review item the detection was reported under (adr/0037).
+    /// The review item the detection was reported under (adr/0038).
     /// Defaulted so journal entries written before it read back.
     #[serde(default)]
     pub review_item_id: Option<ReviewItemId>,

@@ -475,7 +475,7 @@ impl CameraRegistry {
     /// zone rules: the mutations validate before writing, so a failure here
     /// means an out-of-band edit, and a zone that could never fire must
     /// abort the chain build rather than silently never record. The
-    /// `masks_json` override (adr/0037) replaces the base masks the same way.
+    /// `masks_json` override (adr/0038) replaces the base masks the same way.
     async fn config_with_zone_override(
         &self,
         base_cfg: &CameraConfig,
@@ -487,7 +487,7 @@ impl CameraRegistry {
             Err(falcon_db::DbError::NotFound { .. }) => None,
             Err(e) => return Err(WiringError::Database(e)),
         };
-        // The mask override (adr/0037) follows the same precedence rule.
+        // The mask override (adr/0038) follows the same precedence rule.
         let masks = match self.deps.repos.cameras.get_masks(base_cfg.id).await {
             Ok(masks) => masks,
             Err(falcon_db::DbError::NotFound { .. }) => None,
@@ -1002,7 +1002,7 @@ mod tests {
         assert_eq!(effective.zones[0].name, "config-zone");
     }
 
-    /// adr/0037: a `masks_json` override replaces the config masks, leaves
+    /// adr/0038: a `masks_json` override replaces the config masks, leaves
     /// the zones alone, and clearing it restores the config masks; an
     /// invalid one refuses the chain build.
     #[tokio::test]

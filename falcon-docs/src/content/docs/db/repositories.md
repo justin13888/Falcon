@@ -16,10 +16,37 @@ composition root as one value.
 
 ## Design
 
-### `Pool`
+### Backends
 
-`Pool::connect(&DatabaseConfig)` (`pool.rs:27-73`) opens a
-`sqlx::SqlitePool` with, pinned:
+`database.url`'s scheme picks the backend (adr/0006): `sqlite:` for a
+single node, `postgres://` or `postgresql://` for HA; anything else is
+`DbError::UnsupportedUrl`. `Pool::backend()` reports which.
+
+Each `Sqlx*` repository is **one** implementation for both (adr/0037). A
+method writes its SQL once with `$N` placeholders, which both drivers
+accept, and runs it through `on_pool!`, which compiles the body once per
+backend; rows decode through one function generic over `row::DbRow`. Only
+the event journal branches on the backend: its append (PostgreSQL takes an
+advisory lock so appends commit in `seq` order), its prune (PostgreSQL
+raises the high-water mark in the same statement), and its high-water mark
+read. PostgreSQL
+stores every value in SQLite's form (TEXT ids and timestamps, timestamps
+`COLLATE "C"`), so ordering and round-trips match; [schema.md](schema.md)
+has the column mapping.
+
+The repository contract suite runs every repository test on both backends:
+a repository's test module lists its `async fn(Pool)` tests in
+`contract_tests!` (`falcon-db/src/testing.rs`), which runs each as
+`tests::sqlite::name` on a fresh SQLite file and `tests::postgres::name` on
+a fresh PostgreSQL container (testcontainers), one database per test. The
+PostgreSQL half needs a container runtime: Docker, or a rootless Podman
+socket that `.config/nextest/container-host.sh` points `DOCKER_HOST` at. It
+fails rather than skips without one. `.config/nextest.toml` runs at most four
+containers at once.
+
+### `Pool` on SQLite
+
+`Pool::connect(&DatabaseConfig)` opens a `sqlx::SqlitePool` with, pinned:
 
 | Setting | Value |
 |---|---|
@@ -41,13 +68,25 @@ stays small (segment bytes live in object storage; writes arrive at
 ~0.5 Hz per camera, [../architecture.md](../architecture.md) D3), so the
 check costs milliseconds, and an escape hatch would be an unnecessary knob.
 
-`Pool::migrate` runs migrations **embedded at compile time** via
-`sqlx::migrate!("./migrations")` (`pool.rs:69-76`) — the binary carries its
-schema; no migration files ship alongside it.
-`Pool::connect_in_memory_for_tests` builds a migrated `sqlite::memory:`
-pool with `max_connections: 1` (`pool.rs:100-109`). The raw sqlx pool is
-`pub(crate)` only (`pool.rs:78-82`); connect-time tracing sanitizes the URL
-by stripping query params (`pool.rs:112-116`).
+### `Pool` on PostgreSQL
+
+`max_connections` and the 10 s `acquire_timeout` as above, statement
+logging at `Debug`, and nothing else pinned: durability, checkpoints and
+integrity are the server's. TLS follows the URL's `sslmode` (rustls with the
+platform's root certificates). `checkpoint_truncate` and the shutdown
+checkpoint do nothing.
+
+### Both
+
+`Pool::migrate` runs the backend's migrations **embedded at compile time**
+via `sqlx::migrate!("./migrations/sqlite")` or
+`sqlx::migrate!("./migrations/postgres")` — the binary carries its schema;
+no migration files ship alongside it. On PostgreSQL sqlx holds an advisory
+lock while migrating, so replicas booting together apply each migration
+once. `Pool::connect_in_memory_for_tests` builds a migrated
+`sqlite::memory:` pool with `max_connections: 1`. The raw sqlx pool is
+`pub(crate)` only; connect-time tracing sanitizes the URL by stripping the
+query string and the userinfo's password.
 
 ### `DbError` taxonomy
 
@@ -56,11 +95,12 @@ by stripping query params (`pool.rs:112-116`).
 | Variant | Meaning |
 |---|---|
 | `Connect(sqlx::Error)` | Pool open failed. |
+| `UnsupportedUrl { url }` | `database.url` names neither backend; `url` is sanitized. |
 | `Migrate(MigrateError)` | Migration run failed. |
 | `IntegrityCheck { detail }` | Boot-time `quick_check` found corruption; the message points at the backup-restore runbook and notes that object-storage bytes are unaffected. |
 | `NotFound { entity, id }` | A mutation matched zero rows. |
 | `Conflict { entity, key }` | Unique-constraint violation. |
-| `InvalidRow { entity, source }` | Row decoded from SQLite is malformed (bad UUID, unknown enum string, bad embedding blob, bad JSON). |
+| `InvalidRow { entity, source }` | Row decoded from the database is malformed (bad UUID, unknown enum string, bad embedding blob, bad JSON). |
 | `Sqlx(sqlx::Error)` | Everything else, `#[from]`. |
 
 `DbError::from_sqlx(entity, key, err)` (`error.rs:32-42`) classifies: if the
@@ -208,7 +248,9 @@ the same struct from mocks.
   impossible.
 - **D3 — No multi-statement transactions anywhere.** Every repository
   method is one statement; there is no `begin()`/transaction surface on
-  `Pool`. Consequence accepted deliberately: cross-plane sequences are
+  `Pool`. The one exception is internal: a PostgreSQL journal append takes
+  a transaction-scoped advisory lock before its insert, so appends commit in
+  `seq` order (adr/0037). Consequence accepted deliberately: cross-plane sequences are
   non-atomic — retention deletes the storage object **then** the row
   (`falcon-stream/src/retention.rs:126-129`), and a crash in between leaves
   a row pointing at a deleted object until the next sweep retries

@@ -1,15 +1,18 @@
-//! Review items (adr/0037): one camera's tracked objects grouped into one
+//! Review items (adr/0038): one camera's tracked objects grouped into one
 //! event, and a reviewer's acknowledge, bookmark and false-positive marks.
 
 use async_trait::async_trait;
 use falcon_core::{CameraId, RecordingId, ReviewItemId, ReviewItemRow, ReviewSeverity, SegmentId};
 use jiff::Timestamp;
-use sqlx::Row;
+use sqlx::encode::Encode;
+use sqlx::types::Type;
+use sqlx::{Database, QueryBuilder};
 use tracing::instrument;
 use uuid::Uuid;
 
 use crate::error::DbError;
-use crate::pool::Pool;
+use crate::pool::{Pool, on_pool};
+use crate::row::DbRow;
 use crate::time::SqlTimestamp;
 
 /// Which review items to list. Every field is optional; none lists all.
@@ -46,9 +49,9 @@ impl ReviewMark {
 
     fn update(self) -> &'static str {
         match self {
-            Self::Acknowledged => "UPDATE review_items SET acknowledged_at = ? WHERE id = ?",
-            Self::Bookmarked => "UPDATE review_items SET bookmarked_at = ? WHERE id = ?",
-            Self::FalsePositive => "UPDATE review_items SET false_positive_at = ? WHERE id = ?",
+            Self::Acknowledged => "UPDATE review_items SET acknowledged_at = $1 WHERE id = $2",
+            Self::Bookmarked => "UPDATE review_items SET bookmarked_at = $1 WHERE id = $2",
+            Self::FalsePositive => "UPDATE review_items SET false_positive_at = $1 WHERE id = $2",
         }
     }
 }
@@ -109,11 +112,13 @@ fn to_json(values: &[String]) -> Result<String, DbError> {
 impl ReviewRepo for SqlxReviewRepo {
     #[instrument(skip(self, item), fields(review_item_id = %item.id))]
     async fn upsert(&self, item: &ReviewItemRow) -> Result<(), DbError> {
-        sqlx::query(
+        let labels = to_json(&item.labels)?;
+        let zones = to_json(&item.zones)?;
+        on_pool!(self.pool, |p| sqlx::query(
             "INSERT INTO review_items
              (id, camera_id, severity, started_at, ended_at, labels_json, zones_json,
               recording_id, segment_id, acknowledged_at, bookmarked_at, false_positive_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
              ON CONFLICT(id) DO UPDATE SET
                severity = excluded.severity,
                ended_at = excluded.ended_at,
@@ -125,15 +130,16 @@ impl ReviewRepo for SqlxReviewRepo {
         .bind(item.severity.as_str())
         .bind(SqlTimestamp(item.started_at))
         .bind(item.ended_at.map(SqlTimestamp))
-        .bind(to_json(&item.labels)?)
-        .bind(to_json(&item.zones)?)
+        .bind(labels)
+        .bind(zones)
         .bind(item.recording_id.map(|id| id.to_string()))
         .bind(item.segment_id.map(|id| id.to_string()))
         .bind(item.acknowledged_at.map(SqlTimestamp))
         .bind(item.bookmarked_at.map(SqlTimestamp))
         .bind(item.false_positive_at.map(SqlTimestamp))
-        .execute(self.pool.inner())
-        .await?;
+        .execute(p)
+        .await?
+        .rows_affected());
         Ok(())
     }
 
@@ -144,34 +150,40 @@ impl ReviewRepo for SqlxReviewRepo {
         keep: Option<ReviewItemId>,
     ) -> Result<u64, DbError> {
         // Fixed-width timestamps (crate::time) make MAX the latest instant.
-        let mut q = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
-            "UPDATE review_items SET ended_at = MAX(started_at, COALESCE(
-               (SELECT MAX(d.occurred_at) FROM detection_events d
-                WHERE d.review_item_id = review_items.id),
-               started_at))
-             WHERE ended_at IS NULL",
-        );
-        if let Some(cid) = camera_id {
-            q.push(" AND camera_id = ").push_bind(cid.to_string());
-        }
-        if let Some(keep) = keep {
-            q.push(" AND id != ").push_bind(keep.to_string());
-        }
-        let res = q.build().execute(self.pool.inner()).await?;
-        Ok(res.rows_affected())
+        // Only detections after the start count, so the end never precedes
+        // it; neither backend has a two-argument maximum the other accepts.
+        Ok(on_pool!(self.pool, |p| {
+            let mut q = QueryBuilder::new(
+                "UPDATE review_items SET ended_at = COALESCE(
+                   (SELECT MAX(d.occurred_at) FROM detection_events d
+                    WHERE d.review_item_id = review_items.id
+                      AND d.occurred_at > review_items.started_at),
+                   started_at)
+                 WHERE ended_at IS NULL",
+            );
+            if let Some(cid) = camera_id {
+                q.push(" AND camera_id = ").push_bind(cid.to_string());
+            }
+            if let Some(keep) = keep {
+                q.push(" AND id != ").push_bind(keep.to_string());
+            }
+            q.build().execute(p).await?.rows_affected()
+        }))
     }
 
     #[instrument(skip(self), fields(review_item_id = %id))]
     async fn get(&self, id: ReviewItemId) -> Result<Option<ReviewItemRow>, DbError> {
-        let row = sqlx::query(
+        on_pool!(self.pool, |p| sqlx::query(
             "SELECT id, camera_id, severity, started_at, ended_at, labels_json, zones_json,
                     recording_id, segment_id, acknowledged_at, bookmarked_at, false_positive_at
-             FROM review_items WHERE id = ?",
+             FROM review_items WHERE id = $1",
         )
         .bind(id.to_string())
-        .fetch_optional(self.pool.inner())
-        .await?;
-        row.map(row_to_item).transpose()
+        .fetch_optional(p)
+        .await?
+        .as_ref()
+        .map(row_to_item)
+        .transpose())
     }
 
     #[instrument(skip(self, filter))]
@@ -181,41 +193,23 @@ impl ReviewRepo for SqlxReviewRepo {
         limit: u32,
         offset: u32,
     ) -> Result<Vec<ReviewItemRow>, DbError> {
-        let mut q = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
-            "SELECT id, camera_id, severity, started_at, ended_at, labels_json, zones_json,
-                    recording_id, segment_id, acknowledged_at, bookmarked_at, false_positive_at
-             FROM review_items WHERE 1=1",
-        );
-        if let Some(cid) = filter.camera_id {
-            q.push(" AND camera_id = ").push_bind(cid.to_string());
-        }
-        if let Some(severity) = filter.severity {
-            q.push(" AND severity = ").push_bind(severity.as_str());
-        }
-        if let Some(since) = filter.since {
-            q.push(" AND started_at >= ").push_bind(SqlTimestamp(since));
-        }
-        if let Some(until) = filter.until {
-            q.push(" AND started_at < ").push_bind(SqlTimestamp(until));
-        }
-        for (mark, wanted) in [
-            (ReviewMark::Acknowledged, filter.acknowledged),
-            (ReviewMark::Bookmarked, filter.bookmarked),
-            (ReviewMark::FalsePositive, filter.false_positive),
-        ] {
-            if let Some(wanted) = wanted {
-                q.push(" AND ").push(mark.column()).push(if wanted {
-                    " IS NOT NULL"
-                } else {
-                    " IS NULL"
-                });
-            }
-        }
-        q.push(" ORDER BY started_at DESC, id DESC LIMIT ")
-            .push_bind(limit);
-        q.push(" OFFSET ").push_bind(offset);
-        let rows = q.build().fetch_all(self.pool.inner()).await?;
-        rows.into_iter().map(row_to_item).collect()
+        on_pool!(self.pool, |p| {
+            let mut q = QueryBuilder::new(
+                "SELECT id, camera_id, severity, started_at, ended_at, labels_json, zones_json,
+                        recording_id, segment_id, acknowledged_at, bookmarked_at, false_positive_at
+                 FROM review_items WHERE 1=1",
+            );
+            push_filter(&mut q, filter);
+            q.push(" ORDER BY started_at DESC, id DESC LIMIT ")
+                .push_bind(i64::from(limit));
+            q.push(" OFFSET ").push_bind(i64::from(offset));
+            q.build()
+                .fetch_all(p)
+                .await?
+                .iter()
+                .map(row_to_item)
+                .collect()
+        })
     }
 
     #[instrument(skip(self), fields(review_item_id = %id, mark = ?mark, set = at.is_some()))]
@@ -225,18 +219,53 @@ impl ReviewRepo for SqlxReviewRepo {
         mark: ReviewMark,
         at: Option<Timestamp>,
     ) -> Result<(), DbError> {
-        let res = sqlx::query(mark.update())
+        let affected = on_pool!(self.pool, |p| sqlx::query(mark.update())
             .bind(at.map(SqlTimestamp))
             .bind(id.to_string())
-            .execute(self.pool.inner())
-            .await?;
-        if res.rows_affected() == 0 {
+            .execute(p)
+            .await?
+            .rows_affected());
+        if affected == 0 {
             return Err(DbError::NotFound {
                 entity: "review_item",
                 id: id.to_string(),
             });
         }
         Ok(())
+    }
+}
+
+fn push_filter<DB>(q: &mut QueryBuilder<DB>, filter: &ReviewFilter)
+where
+    DB: Database,
+    String: for<'t> Encode<'t, DB> + Type<DB>,
+    SqlTimestamp: for<'t> Encode<'t, DB> + Type<DB>,
+{
+    if let Some(cid) = filter.camera_id {
+        q.push(" AND camera_id = ").push_bind(cid.to_string());
+    }
+    if let Some(severity) = filter.severity {
+        q.push(" AND severity = ")
+            .push_bind(severity.as_str().to_owned());
+    }
+    if let Some(since) = filter.since {
+        q.push(" AND started_at >= ").push_bind(SqlTimestamp(since));
+    }
+    if let Some(until) = filter.until {
+        q.push(" AND started_at < ").push_bind(SqlTimestamp(until));
+    }
+    for (mark, wanted) in [
+        (ReviewMark::Acknowledged, filter.acknowledged),
+        (ReviewMark::Bookmarked, filter.bookmarked),
+        (ReviewMark::FalsePositive, filter.false_positive),
+    ] {
+        if let Some(wanted) = wanted {
+            q.push(" AND ").push(mark.column()).push(if wanted {
+                " IS NOT NULL"
+            } else {
+                " IS NULL"
+            });
+        }
     }
 }
 
@@ -251,30 +280,30 @@ fn parse_uuid(what: &str, s: &str) -> Result<Uuid, DbError> {
     Uuid::parse_str(s).map_err(|e| invalid(what, e))
 }
 
-fn row_to_item(row: sqlx::sqlite::SqliteRow) -> Result<ReviewItemRow, DbError> {
-    let severity: String = row.try_get("severity")?;
-    let labels: String = row.try_get("labels_json")?;
-    let zones: String = row.try_get("zones_json")?;
+fn row_to_item(row: &impl DbRow) -> Result<ReviewItemRow, DbError> {
+    let severity: String = row.column("severity")?;
+    let labels: String = row.column("labels_json")?;
+    let zones: String = row.column("zones_json")?;
     let ts = |col: &str| -> Result<Option<Timestamp>, DbError> {
-        Ok(row.try_get::<Option<SqlTimestamp>, _>(col)?.map(|t| t.0))
+        Ok(row.column::<Option<SqlTimestamp>>(col)?.map(|t| t.0))
     };
     Ok(ReviewItemRow {
-        id: ReviewItemId::from_uuid(parse_uuid("id", &row.try_get::<String, _>("id")?)?),
+        id: ReviewItemId::from_uuid(parse_uuid("id", &row.column::<String>("id")?)?),
         camera_id: CameraId::from_uuid(parse_uuid(
             "camera_id",
-            &row.try_get::<String, _>("camera_id")?,
+            &row.column::<String>("camera_id")?,
         )?),
         severity: ReviewSeverity::parse(&severity).ok_or_else(|| invalid("severity", &severity))?,
-        started_at: row.try_get::<SqlTimestamp, _>("started_at")?.0,
+        started_at: row.column::<SqlTimestamp>("started_at")?.0,
         ended_at: ts("ended_at")?,
         labels: serde_json::from_str(&labels).map_err(|e| invalid("labels_json", e))?,
         zones: serde_json::from_str(&zones).map_err(|e| invalid("zones_json", e))?,
         recording_id: row
-            .try_get::<Option<String>, _>("recording_id")?
+            .column::<Option<String>>("recording_id")?
             .map(|s| parse_uuid("recording_id", &s).map(RecordingId::from_uuid))
             .transpose()?,
         segment_id: row
-            .try_get::<Option<String>, _>("segment_id")?
+            .column::<Option<String>>("segment_id")?
             .map(|s| parse_uuid("segment_id", &s).map(SegmentId::from_uuid))
             .transpose()?,
         acknowledged_at: ts("acknowledged_at")?,
@@ -289,6 +318,15 @@ mod tests {
     use jiff::SignedDuration;
 
     use super::*;
+    use crate::testing::contract_tests;
+
+    contract_tests!(
+        upsert_inserts_then_updates_what_analysis_owns,
+        an_upsert_never_clears_a_mark,
+        close_open_ends_leftover_items_at_their_last_detection,
+        marks_set_and_clear_independently,
+        list_filters_and_orders_newest_first,
+    );
 
     fn item(camera: CameraId, started_at: Timestamp, severity: ReviewSeverity) -> ReviewItemRow {
         ReviewItemRow {
@@ -307,18 +345,13 @@ mod tests {
         }
     }
 
-    async fn repo() -> SqlxReviewRepo {
-        SqlxReviewRepo::new(Pool::connect_in_memory_for_tests().await.unwrap())
-    }
-
     /// Timestamps the database stores at its own precision.
     fn now() -> Timestamp {
         Timestamp::from_second(Timestamp::now().as_second()).unwrap()
     }
 
-    #[tokio::test]
-    async fn upsert_inserts_then_updates_what_analysis_owns() {
-        let repo = repo().await;
+    async fn upsert_inserts_then_updates_what_analysis_owns(pool: Pool) {
+        let repo = SqlxReviewRepo::new(pool);
         let mut row = item(CameraId::new(), now(), ReviewSeverity::Detection);
         repo.upsert(&row).await.unwrap();
         assert_eq!(repo.get(row.id).await.unwrap(), Some(row.clone()));
@@ -332,9 +365,8 @@ mod tests {
     }
 
     /// A reviewer's mark survives a later analysis upsert of the same item.
-    #[tokio::test]
-    async fn an_upsert_never_clears_a_mark() {
-        let repo = repo().await;
+    async fn an_upsert_never_clears_a_mark(pool: Pool) {
+        let repo = SqlxReviewRepo::new(pool);
         let row = item(CameraId::new(), now(), ReviewSeverity::Alert);
         repo.upsert(&row).await.unwrap();
         let at = now();
@@ -363,9 +395,8 @@ mod tests {
     /// An item whose closing write was lost is closed at its last reported
     /// detection, or at its start without one; a closed item, the kept
     /// item and another camera's items are left alone.
-    #[tokio::test]
-    async fn close_open_ends_leftover_items_at_their_last_detection() {
-        let repo = repo().await;
+    async fn close_open_ends_leftover_items_at_their_last_detection(pool: Pool) {
+        let repo = SqlxReviewRepo::new(pool);
         let (cam, other) = (CameraId::new(), CameraId::new());
         let base = now();
         let with_detection = item(cam, base, ReviewSeverity::Alert);
@@ -381,19 +412,20 @@ mod tests {
         }
         let last_seen = base + SignedDuration::from_secs(12);
         for at in [base + SignedDuration::from_secs(3), last_seen] {
-            sqlx::query(
+            on_pool!(repo.pool, |p| sqlx::query(
                 "INSERT INTO detection_events
                  (id, camera_id, occurred_at, label, confidence,
                   bbox_xmin, bbox_ymin, bbox_xmax, bbox_ymax, review_item_id)
-                 VALUES (?, ?, ?, 'person', 0.9, 0, 0, 1, 1, ?)",
+                 VALUES ($1, $2, $3, 'person', 0.9, 0, 0, 1, 1, $4)",
             )
             .bind(falcon_core::EventId::new().to_string())
             .bind(cam.to_string())
             .bind(SqlTimestamp(at))
             .bind(with_detection.id.to_string())
-            .execute(repo.pool.inner())
+            .execute(p)
             .await
-            .unwrap();
+            .unwrap()
+            .rows_affected());
         }
 
         let n = repo.close_open(Some(cam), Some(kept.id)).await.unwrap();
@@ -414,9 +446,8 @@ mod tests {
         assert_eq!(ended(elsewhere.id).await, Some(base));
     }
 
-    #[tokio::test]
-    async fn marks_set_and_clear_independently() {
-        let repo = repo().await;
+    async fn marks_set_and_clear_independently(pool: Pool) {
+        let repo = SqlxReviewRepo::new(pool);
         let row = item(CameraId::new(), now(), ReviewSeverity::Alert);
         repo.upsert(&row).await.unwrap();
         let at = now();
@@ -444,9 +475,8 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
-    async fn list_filters_and_orders_newest_first() {
-        let repo = repo().await;
+    async fn list_filters_and_orders_newest_first(pool: Pool) {
+        let repo = SqlxReviewRepo::new(pool);
         let (a, b) = (CameraId::new(), CameraId::new());
         let base = now();
         let old = item(

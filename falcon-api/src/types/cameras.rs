@@ -43,7 +43,7 @@ pub enum ZoneSource {
 
 /// One zone: a polygon in normalized `[0, 1]` frame coordinates, origin
 /// top-left (stream/recording.md "Per-camera polygon zones"), with the
-/// object filters that make a review item an alert (adr/0037).
+/// object filters that make a review item an alert (adr/0038).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
 pub struct CameraZone {
     pub name: String,
@@ -90,7 +90,7 @@ impl From<CameraZone> for ZoneConfig {
 }
 
 /// One analysis mask: a polygon in normalized `[0, 1]` frame coordinates
-/// whose pixels analysis never sees (adr/0037). Recorded footage is not
+/// whose pixels analysis never sees (adr/0038). Recorded footage is not
 /// masked.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
 pub struct CameraMask {

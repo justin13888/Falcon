@@ -566,7 +566,7 @@ impl DetectionScheduler {
                 confidence: det.confidence,
                 bbox: det.bbox.as_array(),
                 acknowledged_at: None,
-                // The keyframe pipeline groups no review items (adr/0037).
+                // The keyframe pipeline groups no review items (adr/0038).
                 review_item_id: None,
             };
             if let Err(e) = self.sink.insert_detection(&row).await {

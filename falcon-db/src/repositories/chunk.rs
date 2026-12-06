@@ -5,12 +5,12 @@
 use async_trait::async_trait;
 use falcon_core::{CameraId, RecordingId};
 use jiff::Timestamp;
-use sqlx::Row;
 use tracing::instrument;
 use uuid::Uuid;
 
 use crate::error::DbError;
-use crate::pool::Pool;
+use crate::pool::{Pool, on_pool};
+use crate::row::DbRow;
 use crate::time::SqlTimestamp;
 use crate::types::{Chunk, ChunkState};
 
@@ -65,10 +65,10 @@ macro_rules! columns {
 impl ChunkRepo for SqlxChunkRepo {
     #[instrument(skip(self), fields(key = %chunk.storage_key))]
     async fn open(&self, chunk: &Chunk) -> Result<(), DbError> {
-        sqlx::query(concat!(
+        on_pool!(self.pool, |p| sqlx::query(concat!(
             "INSERT INTO chunks (",
             columns!(),
-            ") VALUES (?, ?, ?, ?, ?, ?, ?)"
+            ") VALUES ($1, $2, $3, $4, $5, $6, $7)"
         ))
         .bind(&chunk.storage_key)
         .bind(chunk.recording_id.to_string())
@@ -77,24 +77,26 @@ impl ChunkRepo for SqlxChunkRepo {
         .bind(SqlTimestamp(chunk.ended_at))
         .bind(i64::try_from(chunk.size_bytes).unwrap_or(i64::MAX))
         .bind(chunk.state.as_str())
-        .execute(self.pool.inner())
+        .execute(p)
         .await
-        .map_err(|e| DbError::from_sqlx("chunk", chunk.storage_key.clone(), e))?;
+        .map_err(|e| DbError::from_sqlx("chunk", chunk.storage_key.clone(), e))?
+        .rows_affected());
         Ok(())
     }
 
     #[instrument(skip(self), fields(key))]
     async fn seal(&self, key: &str, ended_at: Timestamp, size_bytes: u64) -> Result<(), DbError> {
-        let res = sqlx::query(
-            "UPDATE chunks SET state = 'sealed', ended_at = ?, size_bytes = ? \
-             WHERE storage_key = ?",
+        let affected = on_pool!(self.pool, |p| sqlx::query(
+            "UPDATE chunks SET state = 'sealed', ended_at = $1, size_bytes = $2 \
+             WHERE storage_key = $3",
         )
         .bind(SqlTimestamp(ended_at))
         .bind(i64::try_from(size_bytes).unwrap_or(i64::MAX))
         .bind(key)
-        .execute(self.pool.inner())
-        .await?;
-        if res.rows_affected() == 0 {
+        .execute(p)
+        .await?
+        .rows_affected());
+        if affected == 0 {
             return Err(DbError::NotFound {
                 entity: "chunk",
                 id: key.to_string(),
@@ -105,29 +107,33 @@ impl ChunkRepo for SqlxChunkRepo {
 
     #[instrument(skip(self), fields(key))]
     async fn get(&self, key: &str) -> Result<Option<Chunk>, DbError> {
-        let row = sqlx::query(concat!(
+        on_pool!(self.pool, |p| sqlx::query(concat!(
             "SELECT ",
             columns!(),
-            " FROM chunks WHERE storage_key = ?"
+            " FROM chunks WHERE storage_key = $1"
         ))
         .bind(key)
-        .fetch_optional(self.pool.inner())
-        .await?;
-        row.map(row_to_chunk).transpose()
+        .fetch_optional(p)
+        .await?
+        .as_ref()
+        .map(row_to_chunk)
+        .transpose())
     }
 
     #[instrument(skip(self), fields(limit))]
     async fn list_open(&self, limit: u32) -> Result<Vec<Chunk>, DbError> {
-        let rows = sqlx::query(concat!(
+        on_pool!(self.pool, |p| sqlx::query(concat!(
             "SELECT ",
             columns!(),
             " FROM chunks WHERE state = 'open' \
-             ORDER BY started_at ASC LIMIT ?"
+             ORDER BY started_at ASC LIMIT $1"
         ))
-        .bind(limit)
-        .fetch_all(self.pool.inner())
-        .await?;
-        rows.into_iter().map(row_to_chunk).collect()
+        .bind(i64::from(limit))
+        .fetch_all(p)
+        .await?
+        .iter()
+        .map(row_to_chunk)
+        .collect())
     }
 
     #[instrument(skip(self), fields(camera_id = %camera_id, limit))]
@@ -137,62 +143,69 @@ impl ChunkRepo for SqlxChunkRepo {
         cutoff: Timestamp,
         limit: u32,
     ) -> Result<Vec<Chunk>, DbError> {
-        let rows = sqlx::query(concat!(
+        on_pool!(self.pool, |p| sqlx::query(concat!(
             "SELECT ",
             columns!(),
             " FROM chunks \
-             WHERE camera_id = ? AND state = 'sealed' AND ended_at < ? \
-             ORDER BY ended_at ASC LIMIT ?"
+             WHERE camera_id = $1 AND state = 'sealed' AND ended_at < $2 \
+             ORDER BY ended_at ASC LIMIT $3"
         ))
         .bind(camera_id.to_string())
         .bind(SqlTimestamp(cutoff))
-        .bind(limit)
-        .fetch_all(self.pool.inner())
-        .await?;
-        rows.into_iter().map(row_to_chunk).collect()
+        .bind(i64::from(limit))
+        .fetch_all(p)
+        .await?
+        .iter()
+        .map(row_to_chunk)
+        .collect())
     }
 
     #[instrument(skip(self), fields(limit))]
     async fn list_oldest_sealed(&self, limit: u32) -> Result<Vec<Chunk>, DbError> {
-        let rows = sqlx::query(concat!(
+        on_pool!(self.pool, |p| sqlx::query(concat!(
             "SELECT ",
             columns!(),
             " FROM chunks WHERE state = 'sealed' \
-             ORDER BY ended_at ASC LIMIT ?"
+             ORDER BY ended_at ASC LIMIT $1"
         ))
-        .bind(limit)
-        .fetch_all(self.pool.inner())
-        .await?;
-        rows.into_iter().map(row_to_chunk).collect()
+        .bind(i64::from(limit))
+        .fetch_all(p)
+        .await?
+        .iter()
+        .map(row_to_chunk)
+        .collect())
     }
 
     #[instrument(skip(self), fields(key))]
     async fn delete(&self, key: &str) -> Result<(), DbError> {
-        sqlx::query("DELETE FROM chunks WHERE storage_key = ?")
-            .bind(key)
-            .execute(self.pool.inner())
-            .await?;
+        on_pool!(self.pool, |p| sqlx::query(
+            "DELETE FROM chunks WHERE storage_key = $1"
+        )
+        .bind(key)
+        .execute(p)
+        .await?
+        .rows_affected());
         Ok(())
     }
 }
 
-fn parse_uuid(row: &sqlx::sqlite::SqliteRow, column: &str) -> Result<Uuid, DbError> {
-    let text: String = row.try_get(column)?;
+fn parse_uuid(row: &impl DbRow, column: &str) -> Result<Uuid, DbError> {
+    let text: String = row.column(column)?;
     Uuid::parse_str(&text).map_err(|e| DbError::InvalidRow {
         entity: "chunk",
         source: format!("invalid chunk.{column} {text:?}: {e}").into(),
     })
 }
 
-fn row_to_chunk(row: sqlx::sqlite::SqliteRow) -> Result<Chunk, DbError> {
-    let state: String = row.try_get("state")?;
-    let size_bytes: i64 = row.try_get("size_bytes")?;
+fn row_to_chunk(row: &impl DbRow) -> Result<Chunk, DbError> {
+    let state: String = row.column("state")?;
+    let size_bytes: i64 = row.column("size_bytes")?;
     Ok(Chunk {
-        storage_key: row.try_get("storage_key")?,
-        recording_id: RecordingId::from_uuid(parse_uuid(&row, "recording_id")?),
-        camera_id: CameraId::from_uuid(parse_uuid(&row, "camera_id")?),
-        started_at: row.try_get::<SqlTimestamp, _>("started_at")?.0,
-        ended_at: row.try_get::<SqlTimestamp, _>("ended_at")?.0,
+        storage_key: row.column("storage_key")?,
+        recording_id: RecordingId::from_uuid(parse_uuid(row, "recording_id")?),
+        camera_id: CameraId::from_uuid(parse_uuid(row, "camera_id")?),
+        started_at: row.column::<SqlTimestamp>("started_at")?.0,
+        ended_at: row.column::<SqlTimestamp>("ended_at")?.0,
         size_bytes: u64::try_from(size_bytes).unwrap_or(0),
         state: ChunkState::parse(&state).ok_or_else(|| DbError::InvalidRow {
             entity: "chunk",
@@ -210,11 +223,17 @@ mod tests {
     use crate::repositories::camera::{CameraRepo, SqlxCameraRepo};
     use crate::repositories::recording::{RecordingRepo, SqlxRecordingRepo};
     use crate::repositories::segment::{SegmentRepo, SqlxSegmentRepo};
+    use crate::testing::contract_tests;
     use crate::types::{Camera, Segment};
     use falcon_core::{CameraState, SegmentId};
 
-    async fn setup() -> (Pool, CameraId, RecordingId) {
-        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+    contract_tests!(
+        open_seal_get_round_trip,
+        expiry_and_eviction_feeds_take_sealed_chunks_by_end,
+        delete_cascades_to_the_fragment_index,
+    );
+
+    async fn setup(pool: Pool) -> (Pool, CameraId, RecordingId) {
         let cam = Camera {
             id: CameraId::new(),
             name: "c".into(),
@@ -248,9 +267,8 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn open_seal_get_round_trip() {
-        let (pool, cam, rec) = setup().await;
+    async fn open_seal_get_round_trip(pool: Pool) {
+        let (pool, cam, rec) = setup(pool).await;
         let repo = SqlxChunkRepo::new(pool);
         let started = Timestamp::now();
         let c = chunk(cam, rec, 0, started);
@@ -274,9 +292,8 @@ mod tests {
 
     /// Retention sees only sealed chunks that ended before the cutoff, of
     /// its own camera, oldest end first; eviction sees every camera's.
-    #[tokio::test]
-    async fn expiry_and_eviction_feeds_take_sealed_chunks_by_end() {
-        let (pool, cam, rec) = setup().await;
+    async fn expiry_and_eviction_feeds_take_sealed_chunks_by_end(pool: Pool) {
+        let (pool, cam, rec) = setup(pool).await;
         let repo = SqlxChunkRepo::new(pool);
         let base = Timestamp::now() - SignedDuration::from_hours(48);
         for n in [2u32, 0, 1] {
@@ -314,7 +331,8 @@ mod tests {
 
     /// Migration 0010 turns every pre-chunk segment, which was its own
     /// object, into a sealed one-fragment chunk at offset 0, so it stays
-    /// readable and retention can delete it.
+    /// readable and retention can delete it. SQLite only: a PostgreSQL
+    /// database is new with this backend, so none holds pre-chunk rows.
     #[tokio::test]
     async fn migration_0010_turns_each_legacy_segment_into_a_chunk() {
         let pool = Pool::connect(&falcon_core::DatabaseConfig {
@@ -325,17 +343,17 @@ mod tests {
         .await
         .unwrap();
         for sql in [
-            include_str!("../../migrations/0001_init.sql"),
-            include_str!("../../migrations/0002_face_recognition.sql"),
-            include_str!("../../migrations/0003_audit.sql"),
-            include_str!("../../migrations/0004_recording_init_key.sql"),
-            include_str!("../../migrations/0005_audio_events.sql"),
-            include_str!("../../migrations/0006_camera_zones.sql"),
-            include_str!("../../migrations/0007_event_footage_linkage.sql"),
-            include_str!("../../migrations/0008_face_match_enrollment_is_a_hint.sql"),
-            include_str!("../../migrations/0009_event_journal.sql"),
+            include_str!("../../migrations/sqlite/0001_init.sql"),
+            include_str!("../../migrations/sqlite/0002_face_recognition.sql"),
+            include_str!("../../migrations/sqlite/0003_audit.sql"),
+            include_str!("../../migrations/sqlite/0004_recording_init_key.sql"),
+            include_str!("../../migrations/sqlite/0005_audio_events.sql"),
+            include_str!("../../migrations/sqlite/0006_camera_zones.sql"),
+            include_str!("../../migrations/sqlite/0007_event_footage_linkage.sql"),
+            include_str!("../../migrations/sqlite/0008_face_match_enrollment_is_a_hint.sql"),
+            include_str!("../../migrations/sqlite/0009_event_journal.sql"),
         ] {
-            sqlx::raw_sql(sql).execute(pool.inner()).await.unwrap();
+            sqlx::raw_sql(sql).execute(pool.sqlite()).await.unwrap();
         }
         let cam = CameraId::new();
         let rec = RecordingId::new();
@@ -346,14 +364,14 @@ mod tests {
         .bind(cam.to_string())
         .bind(now)
         .bind(now)
-        .execute(pool.inner())
+        .execute(pool.sqlite())
         .await
         .unwrap();
         sqlx::query("INSERT INTO recordings (id, camera_id, started_at) VALUES (?, ?, ?)")
             .bind(rec.to_string())
             .bind(cam.to_string())
             .bind(now)
-            .execute(pool.inner())
+            .execute(pool.sqlite())
             .await
             .unwrap();
         for (sequence, size, key) in [(0i64, 100i64, "k/seg-0.m4s"), (1, 200, "k/seg-1.m4s")] {
@@ -369,15 +387,17 @@ mod tests {
             .bind(now)
             .bind(size)
             .bind(key)
-            .execute(pool.inner())
+            .execute(pool.sqlite())
             .await
             .unwrap();
         }
 
-        sqlx::raw_sql(include_str!("../../migrations/0010_chunked_storage.sql"))
-            .execute(pool.inner())
-            .await
-            .unwrap();
+        sqlx::raw_sql(include_str!(
+            "../../migrations/sqlite/0010_chunked_storage.sql"
+        ))
+        .execute(pool.sqlite())
+        .await
+        .unwrap();
 
         let chunks = SqlxChunkRepo::new(pool.clone());
         let segments = SqlxSegmentRepo::new(pool);
@@ -394,9 +414,8 @@ mod tests {
     }
 
     /// Deleting a chunk deletes its fragment rows with it.
-    #[tokio::test]
-    async fn delete_cascades_to_the_fragment_index() {
-        let (pool, cam, rec) = setup().await;
+    async fn delete_cascades_to_the_fragment_index(pool: Pool) {
+        let (pool, cam, rec) = setup(pool).await;
         let repo = SqlxChunkRepo::new(pool.clone());
         let segments = SqlxSegmentRepo::new(pool);
         let c = chunk(cam, rec, 0, Timestamp::now());

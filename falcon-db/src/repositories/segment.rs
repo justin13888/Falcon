@@ -4,12 +4,12 @@
 use async_trait::async_trait;
 use falcon_core::{CameraId, RecordingId, SegmentId};
 use jiff::Timestamp;
-use sqlx::Row;
 use tracing::instrument;
 use uuid::Uuid;
 
 use crate::error::DbError;
-use crate::pool::Pool;
+use crate::pool::{Pool, on_pool};
+use crate::row::DbRow;
 use crate::time::SqlTimestamp;
 use crate::types::Segment;
 
@@ -102,10 +102,10 @@ impl SqlxSegmentRepo {
 impl SegmentRepo for SqlxSegmentRepo {
     #[instrument(skip(self), fields(segment_id = %segment.id))]
     async fn insert(&self, segment: &Segment) -> Result<(), DbError> {
-        sqlx::query(concat!(
+        on_pool!(self.pool, |p| sqlx::query(concat!(
             "INSERT INTO segments (",
             columns!(),
-            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            ") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)"
         ))
         .bind(segment.id.to_string())
         .bind(segment.recording_id.to_string())
@@ -117,46 +117,54 @@ impl SegmentRepo for SqlxSegmentRepo {
         .bind(&segment.storage_key)
         .bind(i64::try_from(segment.byte_offset).unwrap_or(i64::MAX))
         .bind(&segment.content_type)
-        .bind(i64::from(segment.is_keyframe_aligned))
-        .execute(self.pool.inner())
+        .bind(segment.is_keyframe_aligned)
+        .execute(p)
         .await
-        .map_err(|e| DbError::from_sqlx("segment", segment.storage_key.clone(), e))?;
+        .map_err(|e| DbError::from_sqlx("segment", segment.storage_key.clone(), e))?
+        .rows_affected());
         Ok(())
     }
 
     #[instrument(skip(self), fields(segment_id = %id))]
     async fn delete(&self, id: SegmentId) -> Result<(), DbError> {
-        sqlx::query("DELETE FROM segments WHERE id = ?")
-            .bind(id.to_string())
-            .execute(self.pool.inner())
-            .await?;
+        on_pool!(self.pool, |p| sqlx::query(
+            "DELETE FROM segments WHERE id = $1"
+        )
+        .bind(id.to_string())
+        .execute(p)
+        .await?
+        .rows_affected());
         Ok(())
     }
 
     #[instrument(skip(self), fields(segment_id = %id))]
     async fn get(&self, id: SegmentId) -> Result<Option<Segment>, DbError> {
-        let row = sqlx::query(concat!(
+        on_pool!(self.pool, |p| sqlx::query(concat!(
             "SELECT ",
             columns!(),
-            " FROM segments WHERE id = ?"
+            " FROM segments WHERE id = $1"
         ))
         .bind(id.to_string())
-        .fetch_optional(self.pool.inner())
-        .await?;
-        row.map(row_to_segment).transpose()
+        .fetch_optional(p)
+        .await?
+        .as_ref()
+        .map(row_to_segment)
+        .transpose())
     }
 
     #[instrument(skip(self), fields(storage_key))]
     async fn list_for_chunk(&self, storage_key: &str) -> Result<Vec<Segment>, DbError> {
-        let rows = sqlx::query(concat!(
+        on_pool!(self.pool, |p| sqlx::query(concat!(
             "SELECT ",
             columns!(),
-            " FROM segments WHERE storage_key = ? ORDER BY byte_offset ASC"
+            " FROM segments WHERE storage_key = $1 ORDER BY byte_offset ASC"
         ))
         .bind(storage_key)
-        .fetch_all(self.pool.inner())
-        .await?;
-        rows.into_iter().map(row_to_segment).collect()
+        .fetch_all(p)
+        .await?
+        .iter()
+        .map(row_to_segment)
+        .collect())
     }
 
     #[instrument(skip(self), fields(storage_key, byte_offset))]
@@ -165,12 +173,14 @@ impl SegmentRepo for SqlxSegmentRepo {
         storage_key: &str,
         byte_offset: u64,
     ) -> Result<u64, DbError> {
-        let res = sqlx::query("DELETE FROM segments WHERE storage_key = ? AND byte_offset >= ?")
-            .bind(storage_key)
-            .bind(i64::try_from(byte_offset).unwrap_or(i64::MAX))
-            .execute(self.pool.inner())
-            .await?;
-        Ok(res.rows_affected())
+        Ok(on_pool!(self.pool, |p| sqlx::query(
+            "DELETE FROM segments WHERE storage_key = $1 AND byte_offset >= $2"
+        )
+        .bind(storage_key)
+        .bind(i64::try_from(byte_offset).unwrap_or(i64::MAX))
+        .execute(p)
+        .await?
+        .rows_affected()))
     }
 
     #[instrument(skip(self), fields(recording_id = %recording_id, sequence))]
@@ -179,16 +189,18 @@ impl SegmentRepo for SqlxSegmentRepo {
         recording_id: RecordingId,
         sequence: u64,
     ) -> Result<Option<Segment>, DbError> {
-        let row = sqlx::query(concat!(
+        on_pool!(self.pool, |p| sqlx::query(concat!(
             "SELECT ",
             columns!(),
-            " FROM segments WHERE recording_id = ? AND sequence = ?"
+            " FROM segments WHERE recording_id = $1 AND sequence = $2"
         ))
         .bind(recording_id.to_string())
         .bind(i64::try_from(sequence).unwrap_or(i64::MAX))
-        .fetch_optional(self.pool.inner())
-        .await?;
-        row.map(row_to_segment).transpose()
+        .fetch_optional(p)
+        .await?
+        .as_ref()
+        .map(row_to_segment)
+        .transpose())
     }
 
     #[instrument(skip(self), fields(recording_id = %recording_id, limit, offset))]
@@ -198,18 +210,20 @@ impl SegmentRepo for SqlxSegmentRepo {
         limit: u32,
         offset: u32,
     ) -> Result<Vec<Segment>, DbError> {
-        let rows = sqlx::query(concat!(
+        on_pool!(self.pool, |p| sqlx::query(concat!(
             "SELECT ",
             columns!(),
-            " FROM segments WHERE recording_id = ? \
-             ORDER BY sequence ASC LIMIT ? OFFSET ?"
+            " FROM segments WHERE recording_id = $1 \
+             ORDER BY sequence ASC LIMIT $2 OFFSET $3"
         ))
         .bind(recording_id.to_string())
-        .bind(limit)
-        .bind(offset)
-        .fetch_all(self.pool.inner())
-        .await?;
-        rows.into_iter().map(row_to_segment).collect()
+        .bind(i64::from(limit))
+        .bind(i64::from(offset))
+        .fetch_all(p)
+        .await?
+        .iter()
+        .map(row_to_segment)
+        .collect())
     }
 
     #[instrument(skip(self), fields(camera_id = %camera_id))]
@@ -220,21 +234,23 @@ impl SegmentRepo for SqlxSegmentRepo {
         limit: u32,
         offset: u32,
     ) -> Result<Vec<Segment>, DbError> {
-        let rows = sqlx::query(concat!(
+        on_pool!(self.pool, |p| sqlx::query(concat!(
             "SELECT ",
             columns!(),
             " FROM segments \
-             WHERE camera_id = ? AND started_at >= ? AND started_at < ? \
-             ORDER BY started_at ASC LIMIT ? OFFSET ?"
+             WHERE camera_id = $1 AND started_at >= $2 AND started_at < $3 \
+             ORDER BY started_at ASC LIMIT $4 OFFSET $5"
         ))
         .bind(camera_id.to_string())
         .bind(SqlTimestamp(window.from))
         .bind(SqlTimestamp(window.to))
-        .bind(limit)
-        .bind(offset)
-        .fetch_all(self.pool.inner())
-        .await?;
-        rows.into_iter().map(row_to_segment).collect()
+        .bind(i64::from(limit))
+        .bind(i64::from(offset))
+        .fetch_all(p)
+        .await?
+        .iter()
+        .map(row_to_segment)
+        .collect())
     }
 
     #[instrument(skip(self), fields(camera_id = %camera_id, limit))]
@@ -243,24 +259,26 @@ impl SegmentRepo for SqlxSegmentRepo {
         camera_id: CameraId,
         limit: u32,
     ) -> Result<Vec<Segment>, DbError> {
-        let rows = sqlx::query(concat!(
+        on_pool!(self.pool, |p| sqlx::query(concat!(
             "SELECT ",
             columns!(),
-            " FROM segments WHERE camera_id = ? \
-             ORDER BY started_at DESC LIMIT ?"
+            " FROM segments WHERE camera_id = $1 \
+             ORDER BY started_at DESC LIMIT $2"
         ))
         .bind(camera_id.to_string())
-        .bind(limit)
-        .fetch_all(self.pool.inner())
-        .await?;
-        rows.into_iter().map(row_to_segment).collect()
+        .bind(i64::from(limit))
+        .fetch_all(p)
+        .await?
+        .iter()
+        .map(row_to_segment)
+        .collect())
     }
 }
 
-fn row_to_segment(row: sqlx::sqlite::SqliteRow) -> Result<Segment, DbError> {
-    let id_str: String = row.try_get("id")?;
-    let rid_str: String = row.try_get("recording_id")?;
-    let cid_str: String = row.try_get("camera_id")?;
+fn row_to_segment(row: &impl DbRow) -> Result<Segment, DbError> {
+    let id_str: String = row.column("id")?;
+    let rid_str: String = row.column("recording_id")?;
+    let cid_str: String = row.column("camera_id")?;
     let id = Uuid::parse_str(&id_str).map_err(|e| DbError::InvalidRow {
         entity: "segment",
         source: format!("invalid segment.id {id_str:?}: {e}").into(),
@@ -273,22 +291,21 @@ fn row_to_segment(row: sqlx::sqlite::SqliteRow) -> Result<Segment, DbError> {
         entity: "segment",
         source: format!("invalid segment.camera_id {cid_str:?}: {e}").into(),
     })?;
-    let sequence: i64 = row.try_get("sequence")?;
-    let size_bytes: i64 = row.try_get("size_bytes")?;
-    let byte_offset: i64 = row.try_get("byte_offset")?;
-    let aligned: i64 = row.try_get("is_keyframe_aligned")?;
+    let sequence: i64 = row.column("sequence")?;
+    let size_bytes: i64 = row.column("size_bytes")?;
+    let byte_offset: i64 = row.column("byte_offset")?;
     Ok(Segment {
         id: SegmentId::from_uuid(id),
         recording_id: RecordingId::from_uuid(rid),
         camera_id: CameraId::from_uuid(cid),
         sequence: u64::try_from(sequence).unwrap_or(0),
-        started_at: row.try_get::<SqlTimestamp, _>("started_at")?.0,
-        duration_seconds: row.try_get("duration_seconds")?,
+        started_at: row.column::<SqlTimestamp>("started_at")?.0,
+        duration_seconds: row.column("duration_seconds")?,
         size_bytes: u64::try_from(size_bytes).unwrap_or(0),
-        storage_key: row.try_get("storage_key")?,
+        storage_key: row.column("storage_key")?,
         byte_offset: u64::try_from(byte_offset).unwrap_or(0),
-        content_type: row.try_get("content_type")?,
-        is_keyframe_aligned: aligned != 0,
+        content_type: row.column("content_type")?,
+        is_keyframe_aligned: row.column("is_keyframe_aligned")?,
     })
 }
 
@@ -301,8 +318,25 @@ mod tests {
     use crate::repositories::camera::{CameraRepo, SqlxCameraRepo};
     use crate::repositories::chunk::{ChunkRepo, SqlxChunkRepo};
     use crate::repositories::recording::{RecordingRepo, SqlxRecordingRepo};
+    use crate::testing::contract_tests;
     use crate::types::{Camera, Chunk, ChunkState};
     use falcon_core::CameraState;
+
+    contract_tests!(
+        insert_get_round_trip,
+        list_for_recording_orders_by_sequence,
+        list_for_recording_paginates,
+        list_for_chunk_orders_by_offset_and_scopes_to_the_chunk,
+        delete_for_chunk_from_cuts_the_tail_only,
+        a_fragment_without_its_chunk_is_refused,
+        list_recent_for_camera_returns_newest_first,
+        list_for_camera_in_window_is_half_open,
+        list_for_camera_in_window_orders_ascending_and_paginates,
+        get_by_recording_and_sequence_resolves_exact_pair,
+        duplicate_chunk_range_maps_to_conflict,
+        duplicate_recording_sequence_maps_to_conflict,
+        delete_removes_one_row,
+    );
 
     /// The segment repository, whose `insert` first opens the chunk the
     /// segment names when no row has it yet: every fragment row needs its
@@ -345,8 +379,7 @@ mod tests {
         }
     }
 
-    async fn setup() -> (Pool, CameraId, RecordingId) {
-        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+    async fn setup(pool: Pool) -> (Pool, CameraId, RecordingId) {
         let cam_repo = SqlxCameraRepo::new(pool.clone());
         let rec_repo = SqlxRecordingRepo::new(pool.clone());
         let cam = Camera {
@@ -386,9 +419,8 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn insert_get_round_trip() {
-        let (pool, cid, rid) = setup().await;
+    async fn insert_get_round_trip(pool: Pool) {
+        let (pool, cid, rid) = setup(pool).await;
         let repo = TestRepo::new(pool);
         let seg = make_segment(rid, cid, 0, Timestamp::now());
         repo.insert(&seg).await.unwrap();
@@ -396,9 +428,8 @@ mod tests {
         assert_eq!(got, seg);
     }
 
-    #[tokio::test]
-    async fn list_for_recording_orders_by_sequence() {
-        let (pool, cid, rid) = setup().await;
+    async fn list_for_recording_orders_by_sequence(pool: Pool) {
+        let (pool, cid, rid) = setup(pool).await;
         let repo = TestRepo::new(pool);
         let now = Timestamp::now();
         for i in (0..3u64).rev() {
@@ -418,9 +449,8 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn list_for_recording_paginates() {
-        let (pool, cid, rid) = setup().await;
+    async fn list_for_recording_paginates(pool: Pool) {
+        let (pool, cid, rid) = setup(pool).await;
         let repo = TestRepo::new(pool);
         let now = Timestamp::now();
         for i in 0..5u64 {
@@ -452,9 +482,8 @@ mod tests {
 
     /// A chunk's fragments come back in byte order, whatever order they
     /// were indexed in, and only that chunk's.
-    #[tokio::test]
-    async fn list_for_chunk_orders_by_offset_and_scopes_to_the_chunk() {
-        let (pool, cid, rid) = setup().await;
+    async fn list_for_chunk_orders_by_offset_and_scopes_to_the_chunk(pool: Pool) {
+        let (pool, cid, rid) = setup(pool).await;
         let repo = TestRepo::new(pool.clone());
         let other_rid = SqlxRecordingRepo::new(pool)
             .start(cid, Timestamp::now())
@@ -481,9 +510,8 @@ mod tests {
 
     /// Recovery cuts the index at a byte offset: the rows at or after it go,
     /// the rows before it and other chunks' rows stay.
-    #[tokio::test]
-    async fn delete_for_chunk_from_cuts_the_tail_only() {
-        let (pool, cid, rid) = setup().await;
+    async fn delete_for_chunk_from_cuts_the_tail_only(pool: Pool) {
+        let (pool, cid, rid) = setup(pool).await;
         let repo = TestRepo::new(pool.clone());
         let other_rid = SqlxRecordingRepo::new(pool)
             .start(cid, Timestamp::now())
@@ -514,9 +542,8 @@ mod tests {
 
     /// A fragment row needs its chunk's row (the foreign key), so the index
     /// can never name a chunk retention does not know about.
-    #[tokio::test]
-    async fn a_fragment_without_its_chunk_is_refused() {
-        let (pool, cid, rid) = setup().await;
+    async fn a_fragment_without_its_chunk_is_refused(pool: Pool) {
+        let (pool, cid, rid) = setup(pool).await;
         let segments = SqlxSegmentRepo::new(pool);
         let err = segments
             .insert(&make_segment(rid, cid, 0, Timestamp::now()))
@@ -525,9 +552,8 @@ mod tests {
         assert!(matches!(err, DbError::Sqlx(_)), "{err:?}");
     }
 
-    #[tokio::test]
-    async fn list_recent_for_camera_returns_newest_first() {
-        let (pool, cid, rid) = setup().await;
+    async fn list_recent_for_camera_returns_newest_first(pool: Pool) {
+        let (pool, cid, rid) = setup(pool).await;
         let repo = TestRepo::new(pool);
         let now = Timestamp::now();
         for i in 0..3u64 {
@@ -547,9 +573,8 @@ mod tests {
     }
 
     /// The window is half-open: `started_at >= from AND started_at < to`.
-    #[tokio::test]
-    async fn list_for_camera_in_window_is_half_open() {
-        let (pool, cid, rid) = setup().await;
+    async fn list_for_camera_in_window_is_half_open(pool: Pool) {
+        let (pool, cid, rid) = setup(pool).await;
         let repo = TestRepo::new(pool);
         let t0 = Timestamp::now();
         for i in 0..3u64 {
@@ -580,9 +605,8 @@ mod tests {
     /// The window query pages with `LIMIT ? OFFSET ?` in ascending
     /// `started_at` order — the `playbackTimeline` resolver's feed
     /// (api/graphql.md pagination policy).
-    #[tokio::test]
-    async fn list_for_camera_in_window_orders_ascending_and_paginates() {
-        let (pool, cid, rid) = setup().await;
+    async fn list_for_camera_in_window_orders_ascending_and_paginates(pool: Pool) {
+        let (pool, cid, rid) = setup(pool).await;
         let repo = TestRepo::new(pool);
         let t0 = Timestamp::now();
         // Insert out of order; the query must return started_at ASC.
@@ -627,9 +651,8 @@ mod tests {
     /// `get_by_recording_and_sequence` resolves the exact unique pair —
     /// same sequence under a different recording is a distinct segment
     /// (stream/hls.md D8) — and misses as `None`, not an error.
-    #[tokio::test]
-    async fn get_by_recording_and_sequence_resolves_exact_pair() {
-        let (pool, cid, rid) = setup().await;
+    async fn get_by_recording_and_sequence_resolves_exact_pair(pool: Pool) {
+        let (pool, cid, rid) = setup(pool).await;
         let repo = TestRepo::new(pool.clone());
         let other_rid = SqlxRecordingRepo::new(pool)
             .start(cid, Timestamp::now())
@@ -668,9 +691,8 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn duplicate_chunk_range_maps_to_conflict() {
-        let (pool, cid, rid) = setup().await;
+    async fn duplicate_chunk_range_maps_to_conflict(pool: Pool) {
+        let (pool, cid, rid) = setup(pool).await;
         let repo = TestRepo::new(pool);
         let seg = make_segment(rid, cid, 0, Timestamp::now());
         repo.insert(&seg).await.unwrap();
@@ -686,9 +708,8 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn duplicate_recording_sequence_maps_to_conflict() {
-        let (pool, cid, rid) = setup().await;
+    async fn duplicate_recording_sequence_maps_to_conflict(pool: Pool) {
+        let (pool, cid, rid) = setup(pool).await;
         let repo = TestRepo::new(pool);
         repo.insert(&make_segment(rid, cid, 0, Timestamp::now()))
             .await
@@ -709,9 +730,8 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn delete_removes_one_row() {
-        let (pool, cid, rid) = setup().await;
+    async fn delete_removes_one_row(pool: Pool) {
+        let (pool, cid, rid) = setup(pool).await;
         let repo = TestRepo::new(pool);
         let seg = make_segment(rid, cid, 0, Timestamp::now());
         let next = make_segment(rid, cid, 1, Timestamp::now());

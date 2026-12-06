@@ -97,7 +97,7 @@ pub(crate) async fn run_server(
     }
     // Review items a crash or a lost write left open, of every camera,
     // including ones since removed, are closed before analysis starts
-    // (adr/0037). Each analyzer also sweeps its own camera as it starts.
+    // (adr/0038). Each analyzer also sweeps its own camera as it starts.
     match repos.reviews.close_open(None, None).await {
         Ok(0) => {}
         Ok(closed) => tracing::warn!(closed, "closed review items left open at shutdown"),

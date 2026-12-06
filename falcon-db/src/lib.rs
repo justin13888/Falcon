@@ -1,14 +1,18 @@
-//! Falcon persistent state: SQLite pool, migrations, per-aggregate
-//! repository traits with `sqlx`-backed implementations.
+//! Falcon persistent state: a SQLite or PostgreSQL pool (adr/0006), each
+//! backend's migrations, and per-aggregate repository traits with one
+//! `sqlx`-backed implementation that serves both backends.
 
 mod error;
 mod pool;
 mod repositories;
+mod row;
+#[cfg(test)]
+mod testing;
 mod time;
 mod types;
 
 pub use error::DbError;
-pub use pool::Pool;
+pub use pool::{Backend, Pool};
 pub use repositories::{
     AudioFilter, AudioRepo, AuditRepo, CameraRepo, ChunkRepo, DetectionFilter, DetectionRepo,
     EventJournalRepo, FaceRepo, JournalEntry, JournalPage, RecordingRepo, Repositories,

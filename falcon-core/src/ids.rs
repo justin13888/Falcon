@@ -107,7 +107,7 @@ define_id!(
 );
 define_id!(
     /// Identifier for a review item: the tracked objects of one camera
-    /// grouped into one event to review (adr/0037).
+    /// grouped into one event to review (adr/0038).
     ReviewItemId,
     "ReviewItemId"
 );

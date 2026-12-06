@@ -1,4 +1,4 @@
-//! Zone object filters (adr/0037): which tracked objects count in which of
+//! Zone object filters (adr/0038): which tracked objects count in which of
 //! a camera's zones.
 //!
 //! An object is in a zone when the bottom centre of its box, where it
@@ -36,7 +36,7 @@ impl ZoneEvaluator {
     }
 
     /// Whether the camera has zones. A camera without zones counts every
-    /// confirmed object (adr/0037).
+    /// confirmed object (adr/0038).
     #[must_use]
     pub fn has_zones(&self) -> bool {
         !self.zones.is_empty()

@@ -26,7 +26,7 @@ pub struct DetectionEvent {
     /// `[x_min, y_min, x_max, y_max]` in source-frame pixels.
     pub bbox: [f32; 4],
     pub acknowledged_at: Option<Timestamp>,
-    /// The review item it was reported under (adr/0037), when one grouped
+    /// The review item it was reported under (adr/0038), when one grouped
     /// it.
     pub review_item_id: Option<Uuid>,
 }

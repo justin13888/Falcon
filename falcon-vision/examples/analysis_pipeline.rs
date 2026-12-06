@@ -12,7 +12,7 @@
 //! per-frame detections into tracks, and a track becomes **one** detection
 //! event when it is confirmed, not one per frame.
 //!
-//! The tracked objects are grouped into one **review item** (adr/0037). The
+//! The tracked objects are grouped into one **review item** (adr/0038). The
 //! camera's `porch` zone counts only people standing in the lower half of
 //! the frame, so the item is an alert; drop the zone's `person` label and
 //! it stays a detection. A mask over the top-left corner blanks those
@@ -117,7 +117,7 @@ impl DetectionSink for PrintingSink {
     }
 }
 
-/// Review items are upserted as they open, grow and close (adr/0037).
+/// Review items are upserted as they open, grow and close (adr/0038).
 #[async_trait]
 impl ReviewSink for PrintingSink {
     async fn upsert_review_item(&self, row: &ReviewItemRow) -> Result<(), PortError> {

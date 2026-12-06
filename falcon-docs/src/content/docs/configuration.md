@@ -145,14 +145,17 @@ or the contents of the key file — must be present and non-empty.
 
 | Key | Default | Validation |
 |---|---|---|
-| `url` | `"sqlite://data/falcon.sqlite?mode=rwc"` | length ≥ 1 |
+| `url` | `"sqlite://data/falcon.sqlite?mode=rwc"` | length ≥ 1; scheme `sqlite:`, `postgres://` or `postgresql://`, else boot fails with `UnsupportedUrl` |
 | `max_connections` | `16` | `[1, 256]` |
 | `auto_migrate` | `true` | — |
 | `wal_autocheckpoint_pages` | `1000` | `≤ 1000000`; `0` disables auto-checkpointing |
 | `journal_size_limit_bytes` | `67108864` | `≤ 68719476736` (64 GiB) |
 | `checkpoint_on_shutdown` | `true` | — |
 
-The last three are the WAL checkpoint policy
+The URL's scheme picks the backend (adr/0006): SQLite for a single node,
+PostgreSQL (`postgres://user:password@host/db`, TLS through `sslmode`) for
+HA. The last three keys are SQLite's WAL checkpoint policy and do nothing on
+PostgreSQL. They are the WAL checkpoint policy
 ([db/repositories](db/repositories.md) D9). Defaults reproduce SQLite's own
 behaviour except for `journal_size_limit_bytes`, which caps a `-wal` file
 that would otherwise stay at its high-water mark forever, and the
@@ -192,7 +195,7 @@ load with an error naming the keys.
 | `model_sha256` | unset | — | lowercase-hex SHA-256, verified at startup |
 | `confidence_threshold` | `0.45` | `[0.0, 1.0]` | minimum confidence to publish |
 | `event_debounce` | `10s` | — | per (camera, label) debounce on new tracked objects |
-| `review_gap` | `30s` | `≥ 1s` | how long a camera's review item stays open with none of its objects seen (adr/0037) |
+| `review_gap` | `30s` | `≥ 1s` | how long a camera's review item stays open with none of its objects seen (adr/0038) |
 | `decode_failure_threshold` | `10` | — | consecutive keyframe-decode failures per camera before `cv:camera:{id}` degrades ([cv/pipeline](cv/pipeline.md)); `0` disables the signal (failures still counted) |
 | `write_retry_capacity` | `512` | — | deferred-write queue capacity for detection/face rows whose insert failed; overflow drops oldest loudly ([cv/pipeline](cv/pipeline.md)) |
 | `write_retry_max_age` | `5m` | — | deferred rows older than this drop (loudly) instead of retrying forever |
@@ -281,10 +284,10 @@ label, the embedded `id` is the UUID used in the database
 | `zones[].name` | required | String, non-empty, unique within the camera | zone label used in logs and events |
 | `zones[].polygon` | required | array of `[f64; 2]`, ≥ 3 vertices, each coordinate in `[0.0, 1.0]` | normalized-coordinate polygon, resolution-independent |
 | `zones[].sensitivity` | inherits `motion_sensitivity` | f32, `(0.0, 1.0]` | per-zone override of the firing fraction |
-| `zones[].objects` | `[]` | array of non-empty labels | labels the zone counts toward alerts; empty counts every label (adr/0037) |
+| `zones[].objects` | `[]` | array of non-empty labels | labels the zone counts toward alerts; empty counts every label (adr/0038) |
 | `zones[].min_area` | `0.0` | f32, `[0.0, 1.0)` | smallest object box the zone counts, as a fraction of the frame |
 | `zones[].loitering_seconds` | `0.0` | f64, `[0, 86400]` | media time an object must stay in the zone before it counts |
-| `masks` | `[]` | array of tables | named polygons blanked in every analysis frame before motion and inference; recorded footage is not masked (adr/0037) |
+| `masks` | `[]` | array of tables | named polygons blanked in every analysis frame before motion and inference; recorded footage is not masked (adr/0038) |
 | `masks[].name` | required | String, non-empty, unique within the camera | mask label |
 | `masks[].polygon` | required | as `zones[].polygon` | the region analysis never sees |
 | `detection_enabled` | required | — | run object detection on this camera |
@@ -307,7 +310,7 @@ a restart, and `Camera.zonesSource` keeps the override state visible.
 Masks follow the same rule through `cameras.masks_json`, set and cleared
 with `PUT`/`DELETE /api/cameras/{id}/masks`.
 
-**Review items (adr/0037):** a camera's confirmed objects are grouped
+**Review items (adr/0038):** a camera's confirmed objects are grouped
 into one review item until none is seen for `detection.review_gap`. An
 object counts in a zone when the bottom centre of its box is inside it and
 it passes the zone's `objects`, `min_area` and `loitering_seconds`; an item

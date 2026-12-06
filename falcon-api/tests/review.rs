@@ -1,4 +1,4 @@
-//! `/api/review` (adr/0037): review items listed and filtered, their
+//! `/api/review` (adr/0038): review items listed and filtered, their
 //! detections, and the acknowledge, bookmark and false-positive lifecycle.
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]

@@ -96,7 +96,7 @@ pub struct ApiContext {
     pub config_zones: Arc<HashMap<CameraId, Vec<ZoneConfig>>>,
     /// The config file's per-camera analysis masks, snapshotted at boot: a
     /// camera's effective masks fall back to these when it has no
-    /// `masks_json` override (adr/0037).
+    /// `masks_json` override (adr/0038).
     pub config_masks: Arc<HashMap<CameraId, Vec<MaskConfig>>>,
     /// Live journal entries for the event stream (adr/0033).
     pub feed: JournalFeed,

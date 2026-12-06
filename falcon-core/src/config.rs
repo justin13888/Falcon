@@ -563,7 +563,9 @@ impl Default for KeyVaultConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, Validate)]
 #[serde(deny_unknown_fields, default)]
 pub struct DatabaseConfig {
-    /// SQLite URL, e.g. `sqlite://data/falcon.sqlite?mode=rwc`.
+    /// Database URL; its scheme picks the backend (adr/0006): SQLite for a
+    /// single node, e.g. `sqlite://data/falcon.sqlite?mode=rwc`, or
+    /// PostgreSQL for HA, e.g. `postgres://falcon:secret@db/falcon`.
     #[validate(length(min = 1))]
     pub url: String,
     /// `sqlx` connection pool size.
@@ -699,7 +701,7 @@ pub struct DetectionConfig {
     #[serde(with = "humantime_serde_compat")]
     pub event_debounce: Duration,
     /// How long a camera's review item stays open with none of its objects
-    /// seen before it closes (adr/0037). Objects seen within it join the
+    /// seen before it closes (adr/0038). Objects seen within it join the
     /// same item. At least one second, the granularity at which an open
     /// item is checked for having gone quiet.
     #[serde(with = "humantime_serde_compat")]
@@ -756,7 +758,7 @@ impl DetectionConfig {
 
 /// Lower bound on `detection.review_gap`: a gap shorter than the
 /// one-second review tick would close the open item on every analysed frame,
-/// one review item per frame instead of per activity (adr/0037).
+/// one review item per frame instead of per activity (adr/0038).
 fn validate_review_gap(gap: &Duration) -> Result<(), ValidationError> {
     if *gap >= Duration::from_secs(1) {
         Ok(())
@@ -1048,7 +1050,7 @@ pub struct CameraConfig {
     /// frame at `motion_sensitivity`; zones are opt-in refinement.
     #[serde(default)]
     pub zones: Vec<ZoneConfig>,
-    /// Named polygons analysis never sees (adr/0037): their pixels are
+    /// Named polygons analysis never sees (adr/0038): their pixels are
     /// blanked in every decoded analysis frame before motion detection and
     /// inference. Recorded footage is passthrough and is not masked.
     #[serde(default)]
@@ -1064,7 +1066,7 @@ pub struct CameraConfig {
 /// motion sensitivity override ([stream/recording] "Per-camera polygon
 /// zones", [configuration](../../docs/configuration.md)
 /// `cameras.<label>.zones`), and the object filters that decide which
-/// tracked objects in it make a review item an alert (adr/0037).
+/// tracked objects in it make a review item an alert (adr/0038).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ZoneConfig {
@@ -1099,7 +1101,7 @@ impl ZoneConfig {
 }
 
 /// One named analysis mask: a polygon in normalized `[0, 1]` frame
-/// coordinates whose pixels analysis never sees (adr/0037).
+/// coordinates whose pixels analysis never sees (adr/0038).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MaskConfig {
@@ -1255,7 +1257,7 @@ pub fn validate_camera_zones(zones: &[ZoneConfig]) -> Result<(), ValidationError
 /// The longest loitering time a zone may ask for: one day.
 const MAX_LOITERING_SECONDS: f64 = 86_400.0;
 
-/// Load-time analysis-mask validation (adr/0037): the same polygon rules
+/// Load-time analysis-mask validation (adr/0038): the same polygon rules
 /// zones follow, so a mask that covers no pixel at the analysis resolution
 /// is an error, not a silently inert mask.
 ///
@@ -1692,7 +1694,7 @@ mod tests {
 
     /// A review gap below the one-second review tick would close the open
     /// item on every analysed frame, one item per frame rather than per
-    /// activity, so it is refused at load (adr/0037).
+    /// activity, so it is refused at load (adr/0038).
     #[test]
     fn review_gap_is_at_least_one_second() {
         for (gap, ok) in [
@@ -2321,7 +2323,7 @@ mod tests {
         });
     }
 
-    /// adr/0037: a zone's object filters and a camera's masks parse from the
+    /// adr/0038: a zone's object filters and a camera's masks parse from the
     /// documented shape, and absent filters count everything.
     #[test]
     fn zone_filters_and_masks_parse() {
@@ -2363,7 +2365,7 @@ mod tests {
         });
     }
 
-    /// adr/0037: out-of-range filters and broken masks are load errors
+    /// adr/0038: out-of-range filters and broken masks are load errors
     /// naming the zone or mask.
     #[test]
     fn invalid_zone_filters_and_masks_are_load_errors() {

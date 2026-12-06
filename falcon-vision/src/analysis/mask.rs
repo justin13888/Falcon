@@ -1,4 +1,4 @@
-//! Analysis masks (adr/0037): the pixels of a camera's frame analysis never
+//! Analysis masks (adr/0038): the pixels of a camera's frame analysis never
 //! sees.
 //!
 //! Every decoded frame passes through the camera's [`FrameMask`] before
@@ -146,7 +146,7 @@ mod tests {
     }
 
     proptest! {
-        /// adr/0037: no pixel a mask covers survives into what inference
+        /// adr/0038: no pixel a mask covers survives into what inference
         /// sees, whatever the frame's content, size or the mask's shape.
         #[test]
         fn masked_pixels_never_reach_a_crop(

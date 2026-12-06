@@ -1,6 +1,6 @@
 //! What analysis reports: persisting and publishing detection and face
 //! events, and persisting review items, through the `falcon-core` ports
-//! (adr/0029-crate-topology.pkl, adr/0037).
+//! (adr/0029-crate-topology.pkl, adr/0038).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -24,7 +24,7 @@ use crate::face::FaceMatch;
 #[derive(Clone)]
 pub struct AnalysisOutputs {
     pub sink: Arc<dyn DetectionSink>,
-    /// Where review items are written (adr/0037).
+    /// Where review items are written (adr/0038).
     pub reviews: Arc<dyn ReviewSink>,
     pub gallery: Arc<dyn FaceGallery>,
     pub event_bus: Arc<dyn EventBus>,
