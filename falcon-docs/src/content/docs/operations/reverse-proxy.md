@@ -53,7 +53,7 @@ do and ships the compose one literally.
 **The listing below is the normative copy and the file ships it
 byte-identically**; a change to one is a change to both, doc first.
 
-```caddyfile
+```text
 # Falcon's compose edge (adr/0016): Caddy terminates TLS, with automatic
 # HTTPS, and proxies plain HTTP to Falcon on the compose network. The
 # normative copy of this file is the listing in
