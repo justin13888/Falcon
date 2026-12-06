@@ -25,6 +25,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use falcon_core::ExecutionProvider;
+
 use crate::error::CvError;
 
 /// The library name `ort` dlopens on Linux when `ORT_DYLIB_PATH` is unset,
@@ -197,6 +199,118 @@ pub(crate) fn ort_environment() -> Result<&'static ort::environment::Environment
     Ok(ENVIRONMENT.get_or_init(|| environment))
 }
 
+/// How a detector session runs (adr/0012-inference-runtime-models.pkl).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionTuning {
+    pub provider: ExecutionProvider,
+    /// OpenVINO `device_type`: `CPU`, `GPU`, `AUTO`.
+    pub openvino_device: String,
+    /// ONNX Runtime intra-op threads: the inference pool's core budget.
+    pub intra_threads: usize,
+}
+
+impl Default for SessionTuning {
+    fn default() -> Self {
+        Self {
+            provider: ExecutionProvider::Auto,
+            openvino_device: "AUTO".to_string(),
+            intra_threads: 1,
+        }
+    }
+}
+
+/// The execution provider a session was built on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderChoice {
+    OpenVino,
+    Cpu,
+}
+
+impl ProviderChoice {
+    /// Stable name for logs and metric labels.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::OpenVino => "openvino",
+            Self::Cpu => "cpu",
+        }
+    }
+}
+
+/// Which provider to try first, given whether the loaded runtime offers
+/// OpenVINO.
+///
+/// # Errors
+///
+/// [`CvError::ProviderUnavailable`] when OpenVINO is required and absent.
+pub(crate) fn resolve_provider(
+    requested: ExecutionProvider,
+    openvino_available: bool,
+) -> Result<ProviderChoice, CvError> {
+    match (requested, openvino_available) {
+        (ExecutionProvider::Cpu, _) | (ExecutionProvider::Auto, false) => Ok(ProviderChoice::Cpu),
+        (ExecutionProvider::Auto | ExecutionProvider::Openvino, true) => {
+            Ok(ProviderChoice::OpenVino)
+        }
+        (ExecutionProvider::Openvino, false) => Err(CvError::ProviderUnavailable(
+            "detection.execution_provider = \"openvino\", but the loaded ONNX Runtime was built \
+             without the OpenVINO execution provider; install an OpenVINO-enabled onnxruntime or \
+             set it to \"auto\" or \"cpu\""
+                .into(),
+        )),
+    }
+}
+
+/// Build a session for `path` on the provider `tuning` selects, with the
+/// CPU provider's threads set to the pool's budget. Under `auto`, an
+/// OpenVINO registration that fails falls back to the CPU provider.
+///
+/// # Errors
+///
+/// [`CvError::Ort`] when ONNX Runtime cannot build the session, and
+/// [`CvError::ProviderUnavailable`] when OpenVINO is required and absent.
+pub(crate) fn tuned_session(
+    path: &Path,
+    tuning: &SessionTuning,
+) -> Result<(ort::session::Session, ProviderChoice), CvError> {
+    use ort::ep::ExecutionProvider as _;
+    use ort::session::Session;
+    use ort::session::builder::GraphOptimizationLevel;
+
+    let environment = ort_environment()?;
+    let builder = || -> Result<ort::session::builder::SessionBuilder, CvError> {
+        Ok(Session::builder(environment)?
+            .with_optimization_level(GraphOptimizationLevel::Level3)
+            .map_err(ort::Error::from)?
+            .with_intra_threads(tuning.intra_threads.max(1))
+            .map_err(ort::Error::from)?)
+    };
+    let openvino_available = ort::ep::OpenVINO::is_available().unwrap_or(false);
+    match resolve_provider(tuning.provider, openvino_available)? {
+        ProviderChoice::OpenVino => {
+            let openvino = ort::ep::OpenVINO::default()
+                .with_device_type(&tuning.openvino_device)
+                .with_num_threads(tuning.intra_threads.max(1))
+                .build()
+                .error_on_failure();
+            let attempt = builder()?
+                .with_execution_providers([openvino])
+                .map_err(ort::Error::from)
+                .and_then(|mut b| b.commit_from_file(path));
+            match attempt {
+                Ok(session) => Ok((session, ProviderChoice::OpenVino)),
+                Err(e) if tuning.provider == ExecutionProvider::Auto => {
+                    tracing::warn!(error = %e,
+                        "OpenVINO execution provider failed to load the model; using the CPU provider");
+                    Ok((builder()?.commit_from_file(path)?, ProviderChoice::Cpu))
+                }
+                Err(e) => Err(e.into()),
+            }
+        }
+        ProviderChoice::Cpu => Ok((builder()?.commit_from_file(path)?, ProviderChoice::Cpu)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -294,5 +408,26 @@ mod tests {
         // pins that the default name is what gets searched for.
         let probe = OrtRuntimeProbe::with_paths(None, None, vec![]);
         assert_eq!(probe.requested(), PathBuf::from(DEFAULT_DYLIB_NAME));
+    }
+
+    /// adr/0012: OpenVINO when the runtime has it, the CPU provider
+    /// otherwise; `openvino` refuses to start without it; `cpu` never tries.
+    #[test]
+    fn provider_selection_follows_the_configuration() {
+        use ExecutionProvider::{Auto, Cpu, Openvino};
+        assert_eq!(
+            resolve_provider(Auto, true).unwrap(),
+            ProviderChoice::OpenVino
+        );
+        assert_eq!(resolve_provider(Auto, false).unwrap(), ProviderChoice::Cpu);
+        assert_eq!(resolve_provider(Cpu, true).unwrap(), ProviderChoice::Cpu);
+        assert_eq!(
+            resolve_provider(Openvino, true).unwrap(),
+            ProviderChoice::OpenVino
+        );
+        assert!(matches!(
+            resolve_provider(Openvino, false),
+            Err(CvError::ProviderUnavailable(_))
+        ));
     }
 }

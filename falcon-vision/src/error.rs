@@ -24,6 +24,10 @@ pub enum CvError {
     )]
     OrtRuntimeMissing { requested: String, searched: String },
 
+    /// The configured execution provider cannot run (adr/0012).
+    #[error("execution provider unavailable: {0}")]
+    ProviderUnavailable(String),
+
     #[error("ort runtime error: {0}")]
     Ort(#[from] ort::Error),
 

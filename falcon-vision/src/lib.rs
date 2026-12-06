@@ -54,7 +54,7 @@ pub use motion::{
 };
 pub use ort_arcface::{ArcFaceConfig, OrtArcFaceEmbedder};
 pub use ort_retinaface::{OrtRetinaFaceDetector, RetinaFaceConfig};
-pub use ort_runtime::{OrtRuntimeProbe, ensure_ort_runtime};
+pub use ort_runtime::{OrtRuntimeProbe, ProviderChoice, SessionTuning, ensure_ort_runtime};
 pub use ort_yamnet::{
     OrtYamnetClassifier, YAMNET_CLASS_COUNT, YAMNET_CLASS_GROUPS, YamnetConfig, map_yamnet_scores,
 };
