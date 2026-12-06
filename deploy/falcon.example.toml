@@ -134,6 +134,12 @@ audience = "falcon"
 # Subscribe to the camera's ONVIF pull-point events and gate recording on
 # the motion it reports (docs/stream/recording.md). Requires onvif_url.
 # onvif_events = true
+# What triggers analysis (docs/configuration.md): "luma" (default),
+# "onvif" (decode and infer only while the camera reports motion) or
+# "both". "onvif" and "both" require onvif_events.
+# motion_source = "luma"
+# onvif_motion_hold_seconds = 5.0
+# onvif_max_alarm_seconds = 300.0   # 0 = a camera alarm never expires
 # transport = "tcp"
 # segment_duration_seconds = 2.0
 # Serve this camera as Low-Latency HLS (docs/stream/hls.md D1). Off by
