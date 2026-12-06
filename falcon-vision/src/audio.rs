@@ -249,6 +249,9 @@ pub struct AudioAnalyzer {
     /// name their footage ([core/recording-cursor]). `None` leaves them
     /// unlinked, which is legal and was the only prior behaviour.
     cursors: Option<RecordingCursors>,
+    /// Most buffers classifying at once; [`MAX_BUFFERS_IN_FLIGHT`] outside
+    /// tests, which lower it to reach the backpressure path cheaply.
+    max_in_flight: usize,
 }
 
 /// Cause key for consecutive audio-decode failures on `cv:camera:{id}`.
@@ -285,6 +288,7 @@ impl AudioAnalyzer {
             deferred: None,
             decode_failures: Mutex::new(HashMap::new()),
             cursors: None,
+            max_in_flight: MAX_BUFFERS_IN_FLIGHT,
         }
     }
 
@@ -435,7 +439,7 @@ impl AudioAnalyzer {
                             // Backpressure: a classifier that falls behind
                             // stops frame intake here instead of growing
                             // the in-flight set without bound.
-                            while in_flight.len() >= MAX_BUFFERS_IN_FLIGHT {
+                            while in_flight.len() >= self.max_in_flight.max(1) {
                                 if let Some(done) = in_flight.next().await {
                                     self.finish_classification(done).await;
                                 }
@@ -1179,6 +1183,61 @@ mod tests {
         let mut expected = vec![a, b];
         expected.sort_unstable();
         assert_eq!(cameras, expected, "each camera's buffer emits once");
+    }
+
+    /// Records the most classifications ever running at once; each one
+    /// holds for a while so that, unbounded, every ready frame would be in
+    /// flight together.
+    #[derive(Default)]
+    struct PeakClassifier {
+        active: std::sync::atomic::AtomicUsize,
+        peak: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait]
+    impl AudioClassifier for PeakClassifier {
+        async fn classify(
+            &self,
+            _camera_id: CameraId,
+            _pcm: &[f32],
+        ) -> Result<Vec<SoundEvent>, CvError> {
+            use std::sync::atomic::Ordering::SeqCst;
+            let now = self.active.fetch_add(1, SeqCst) + 1;
+            self.peak.fetch_max(now, SeqCst);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            self.active.fetch_sub(1, SeqCst);
+            Ok(vec![sound(AudioClass::Alarm, 0.9)])
+        }
+        fn classes(&self) -> &[AudioClass] {
+            &AudioClass::ALL
+        }
+        fn name(&self) -> &'static str {
+            "peak"
+        }
+    }
+
+    /// Backpressure: once `max_in_flight` buffers are classifying, frame
+    /// intake waits for one to finish instead of growing the in-flight set,
+    /// and every buffer still emits.
+    #[tokio::test]
+    async fn intake_waits_once_the_in_flight_limit_is_reached() {
+        let classifier = Arc::new(PeakClassifier::default());
+        let (mut analyzer, repo, _bus) =
+            analyzer_with(classifier.clone(), AudioAnalyzerConfig::default()).await;
+        analyzer.max_in_flight = 2;
+        let cameras: Vec<CameraId> = (0..6).map(|_| CameraId::new()).collect();
+        let frames = stream::iter(cameras.iter().map(|c| g711_frame(*c)).collect::<Vec<_>>());
+        analyzer
+            .run(frames, CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(
+            classifier.peak.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "the limit is reached and never exceeded"
+        );
+        let rows = repo.list(&AudioFilter::default(), 10, 0).await.unwrap();
+        assert_eq!(rows.len(), cameras.len(), "no buffer is lost by waiting");
     }
 
     /// The analyzer drains classifications still in flight when the frame
