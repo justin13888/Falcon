@@ -112,9 +112,78 @@ async fn regions_use_the_cameras_luma_threshold() {
     let rig = test_rig(Arc::new(NoDetector), &infra.repos, &infra.bus);
     let mut cfg = testkit::synthetic_camera_config(CameraId::new());
     cfg.motion_luma_threshold = 40;
-    assert_eq!(rig.analyzer_config(&cfg).regions.luma_threshold, 40);
+    assert_eq!(rig.analyzer_config(&cfg, None).regions.luma_threshold, 40);
     cfg.motion_luma_threshold = 7;
-    assert_eq!(rig.analyzer_config(&cfg).regions.luma_threshold, 7);
+    assert_eq!(rig.analyzer_config(&cfg, None).regions.luma_threshold, 7);
+}
+
+fn onvif_camera(source: falcon_core::MotionSource) -> CameraConfig {
+    let mut cfg = testkit::synthetic_camera_config(CameraId::new());
+    cfg.onvif_url = Some(url::Url::parse("http://cam.lan/onvif/device_service").unwrap());
+    cfg.onvif_events = true;
+    cfg.motion_source = source;
+    cfg
+}
+
+/// adr/0035: only a device motion source gets a device trigger, and its
+/// timing comes from the camera's keys, with a zero maximum never
+/// expiring.
+#[test]
+fn a_device_motion_source_gets_a_trigger_with_the_cameras_timing() {
+    use falcon_core::MotionSource;
+    assert!(device_motion(&onvif_camera(MotionSource::Luma)).is_none());
+    let mut no_events = onvif_camera(MotionSource::Onvif);
+    no_events.onvif_events = false;
+    assert!(device_motion(&no_events).is_none());
+
+    let mut cfg = onvif_camera(MotionSource::Onvif);
+    cfg.onvif_motion_hold_seconds = 0.0;
+    cfg.onvif_max_alarm_seconds = 2.0;
+    let device = device_motion(&cfg).unwrap();
+    let t0 = std::time::Instant::now();
+    device.record_at(true, t0);
+    let at = |s: u64| t0 + std::time::Duration::from_secs(s);
+    assert_eq!(
+        device.verdict_at(at(1)),
+        falcon_vision::DeviceVerdict::Motion
+    );
+    assert_eq!(
+        device.verdict_at(at(2)),
+        falcon_vision::DeviceVerdict::Still
+    );
+
+    cfg.onvif_max_alarm_seconds = 0.0;
+    let device = device_motion(&cfg).unwrap();
+    device.record_at(true, t0);
+    assert_eq!(
+        device.verdict_at(at(86_400)),
+        falcon_vision::DeviceVerdict::Motion
+    );
+}
+
+/// The analyzer follows the trigger it is handed, and a luma camera
+/// ignores one.
+#[tokio::test]
+async fn the_analyzer_follows_the_cameras_motion_source() {
+    use falcon_core::MotionSource;
+    let infra = testkit::TestInfra::new().await.unwrap();
+    let rig = test_rig(Arc::new(NoDetector), &infra.repos, &infra.bus);
+    let cfg = onvif_camera(MotionSource::Onvif);
+    assert!(matches!(
+        rig.analyzer_config(&cfg, device_motion(&cfg)).motion,
+        AnalysisMotion::Onvif(_)
+    ));
+    let cfg = onvif_camera(MotionSource::Both);
+    assert!(matches!(
+        rig.analyzer_config(&cfg, device_motion(&cfg)).motion,
+        AnalysisMotion::Both(_)
+    ));
+    let cfg = onvif_camera(MotionSource::Luma);
+    assert!(matches!(
+        rig.analyzer_config(&cfg, device_motion(&onvif_camera(MotionSource::Onvif)))
+            .motion,
+        AnalysisMotion::Luma
+    ));
 }
 
 /// The analysis queue degrades `cv:persistence` under its own cause, never

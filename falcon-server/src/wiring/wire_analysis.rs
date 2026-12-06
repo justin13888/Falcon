@@ -15,9 +15,10 @@ use falcon_ingest::{
 };
 use falcon_media::{FrameKind, MediaFrame, VideoCodec};
 use falcon_vision::{
-    AnalysisAccessUnit, AnalysisFeed, AnalysisOutputs, BatchDetector, CameraAnalyzer,
-    CameraAnalyzerConfig, CvError, DeferredWriteQueue, FaceStack, InferenceScheduler,
-    InferenceSchedulerConfig, KeyframeCodec, MotionRegionConfig, TrackerConfig,
+    AnalysisAccessUnit, AnalysisFeed, AnalysisMotion, AnalysisOutputs, BatchDetector,
+    CameraAnalyzer, CameraAnalyzerConfig, CvError, DeferredWriteQueue, DeviceMotion,
+    DeviceMotionConfig, FaceStack, InferenceScheduler, InferenceSchedulerConfig, KeyframeCodec,
+    MotionRegionConfig, TrackerConfig,
 };
 use futures::StreamExt as _;
 use futures::future::BoxFuture;
@@ -173,8 +174,13 @@ impl AnalysisRig {
         self.scheduler.forget(camera);
     }
 
-    /// The analyzer configuration for one camera.
-    pub(crate) fn analyzer_config(&self, cfg: &CameraConfig) -> CameraAnalyzerConfig {
+    /// The analyzer configuration for one camera, following `device` when
+    /// its motion source reads the camera's own detector (adr/0035).
+    pub(crate) fn analyzer_config(
+        &self,
+        cfg: &CameraConfig,
+        device: Option<Arc<DeviceMotion>>,
+    ) -> CameraAnalyzerConfig {
         CameraAnalyzerConfig {
             analysis_fps: self.detection.analysis_fps,
             regions: MotionRegionConfig {
@@ -187,19 +193,21 @@ impl AnalysisRig {
             faces: self.faces.clone().filter(|_| cfg.face_enabled),
             max_face_attempts: MAX_FACE_ATTEMPTS,
             decode_failure_threshold: self.detection.decode_failure_threshold,
-            motion: falcon_vision::AnalysisMotion::Luma,
+            motion: AnalysisMotion::new(cfg.motion_source, device),
         }
     }
 
     /// The tasks analysing `cfg`, each named for supervision: the analyzer,
     /// and the task feeding it, from the substream when the camera has one
     /// and from the main stream's `keyframes` otherwise. Empty when the
-    /// camera opted out of detection.
+    /// camera opted out of detection. `device` is the camera's
+    /// [`device_motion`], which its ONVIF event driver delivers into.
     pub(crate) fn camera_tasks(
         &self,
         cfg: &CameraConfig,
         substream: Option<Arc<dyn CameraIngest>>,
         keyframes: Option<KeyframeStream>,
+        device: Option<Arc<DeviceMotion>>,
         cancel: &CancellationToken,
     ) -> Vec<(&'static str, BoxFuture<'static, ()>)> {
         if !cfg.detection_enabled {
@@ -208,7 +216,7 @@ impl AnalysisRig {
         let (mut feed, rx) = AnalysisFeed::channel(cfg.id, ANALYSIS_FEED_CAPACITY);
         let analyzer = CameraAnalyzer::new(
             cfg.id,
-            self.analyzer_config(cfg),
+            self.analyzer_config(cfg, device),
             self.scheduler.clone(),
             self.outputs.clone(),
             &self.health,
@@ -257,6 +265,22 @@ impl AnalysisRig {
         }
         tasks
     }
+}
+
+/// The device-motion state an analysed camera's analyzer follows, for its
+/// ONVIF event driver to deliver into (adr/0035); `None` when its motion
+/// source is luma or it has no event subscription.
+pub(crate) fn device_motion(cfg: &CameraConfig) -> Option<Arc<DeviceMotion>> {
+    (cfg.motion_source.uses_onvif() && cfg.onvif_events).then(|| {
+        Arc::new(DeviceMotion::new(
+            cfg.id,
+            DeviceMotionConfig {
+                hold: std::time::Duration::from_secs_f64(cfg.onvif_motion_hold_seconds),
+                max_alarm: (cfg.onvif_max_alarm_seconds > 0.0)
+                    .then(|| std::time::Duration::from_secs_f64(cfg.onvif_max_alarm_seconds)),
+            },
+        ))
+    })
 }
 
 fn codec(codec: VideoCodec) -> KeyframeCodec {

@@ -21,7 +21,7 @@ use super::wire_db::record_health_events;
 use super::wire_models::{analyzer_audio_frame, build_audio_rig};
 use super::wire_motion::{
     MotionGateDirectory, analysis_capability_from_decoder, build_onvif_motion_source,
-    resolve_motion_zones, select_motion_gate,
+    onvif_motion_sink, resolve_motion_zones, select_motion_gate,
 };
 
 /// S43: a `SystemHealth` bus event lands as a `system_events` row with
@@ -234,9 +234,6 @@ fn onvif_events_with_motion_gating_selects_the_composite() {
     let cfg = falcon_core::CameraConfig {
         motion_gating: true,
         onvif_events: true,
-        motion_source: falcon_core::MotionSource::Luma,
-        onvif_motion_hold_seconds: 5.0,
-        onvif_max_alarm_seconds: 300.0,
         onvif_url: Some(url::Url::parse("http://cam.lan/onvif/device_service").unwrap()),
         ..cfg
     };
@@ -245,7 +242,7 @@ fn onvif_events_with_motion_gating_selects_the_composite() {
     assert!(selected.luma.is_some());
     assert!(selected.onvif.is_some());
     assert!(
-        build_onvif_motion_source(&cfg, &selected).is_some(),
+        build_onvif_motion_source(&cfg, &selected, None).is_some(),
         "an opted-in camera with an endpoint must get a driver"
     );
 }
@@ -259,9 +256,6 @@ fn onvif_events_without_motion_gating_selects_the_onvif_gate() {
     let cfg = falcon_core::CameraConfig {
         motion_gating: false,
         onvif_events: true,
-        motion_source: falcon_core::MotionSource::Luma,
-        onvif_motion_hold_seconds: 5.0,
-        onvif_max_alarm_seconds: 300.0,
         onvif_url: Some(url::Url::parse("http://cam.lan/onvif/device_service").unwrap()),
         ..cfg
     };
@@ -271,12 +265,35 @@ fn onvif_events_without_motion_gating_selects_the_onvif_gate() {
     assert!(selected.onvif.is_some());
 }
 
+/// adr/0035: one subscription serves the recording gates and the analysis
+/// trigger, so a device motion edge reaches all of them.
+#[test]
+fn the_onvif_subscription_also_drives_the_analysis_trigger() {
+    let cfg = testkit::synthetic_camera_config(falcon_core::CameraId::new());
+    let cfg = falcon_core::CameraConfig {
+        motion_gating: false,
+        onvif_events: true,
+        motion_source: falcon_core::MotionSource::Onvif,
+        onvif_url: Some(url::Url::parse("http://cam.lan/onvif/device_service").unwrap()),
+        ..cfg
+    };
+    let selected = select_motion_gate(&cfg, &cpu_capability());
+    let device = super::device_motion(&cfg).expect("an onvif motion source gets a trigger");
+    let sink = onvif_motion_sink(&cfg, &selected, Some(device.clone())).unwrap();
+    assert_eq!(device.verdict(), falcon_vision::DeviceVerdict::Unknown);
+    sink.motion(true);
+    assert_eq!(device.verdict(), falcon_vision::DeviceVerdict::Motion);
+    sink.feed_lost();
+    assert_eq!(device.verdict(), falcon_vision::DeviceVerdict::Unknown);
+    assert!(build_onvif_motion_source(&cfg, &selected, Some(device)).is_some());
+}
+
 /// No opt-in, no driver — the subscription is never opened speculatively.
 #[test]
 fn no_onvif_events_means_no_driver() {
     let cfg = testkit::synthetic_camera_config(falcon_core::CameraId::new());
     let selected = select_motion_gate(&cfg, &cpu_capability());
-    assert!(build_onvif_motion_source(&cfg, &selected).is_none());
+    assert!(build_onvif_motion_source(&cfg, &selected, None).is_none());
 }
 
 /// S65: `cameras.<label>.zones` reach the gate with each zone's

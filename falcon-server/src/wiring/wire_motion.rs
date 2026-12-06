@@ -109,33 +109,49 @@ impl falcon_vision::OnvifMotionSink for LumaForceOpen {
 }
 
 /// Build the ONVIF client and sink for one camera's pull-point driver, or
-/// `None` when the camera has not opted in.
-///
-/// The sink fans out when both sensors exist: the notification forces the
-/// visual gate open *and* updates the device-backed gate that will take over
-/// if the visual one goes blind.
+/// `None` when the camera has not opted in. `analysis` is the camera's
+/// analysis trigger (adr/0035), when its motion source reads the device.
 pub(crate) fn build_onvif_motion_source(
     cfg: &CameraConfig,
     selected: &SelectedMotion,
+    analysis: Option<Arc<falcon_vision::DeviceMotion>>,
 ) -> Option<falcon_vision::OnvifMotionSource> {
-    let onvif_gate = selected.onvif.clone()?;
+    let sink = onvif_motion_sink(cfg, selected, analysis)?;
     let url = cfg.onvif_url.clone()?;
     let mut client = falcon_ingest::OnvifClient::new(url);
     if let (Some(username), Some(password_env)) = (&cfg.username, &cfg.password_env) {
         client = client.with_credentials(username.clone(), password_env.clone());
     }
-
-    let sink: Arc<dyn falcon_vision::OnvifMotionSink> = match &selected.luma {
-        Some(luma) => Arc::new(falcon_vision::OnvifMotionFanout::new(vec![
-            Arc::new(LumaForceOpen {
-                gate: luma.clone(),
-                cooldown: std::time::Duration::from_secs_f64(cfg.motion_cooldown_seconds),
-            }),
-            onvif_gate,
-        ])),
-        None => onvif_gate,
-    };
     Some(falcon_vision::OnvifMotionSource::new(cfg.id, client, sink))
+}
+
+/// Where one camera's pull-point notifications go, or `None` when it has
+/// not opted in. One subscription serves every consumer: the notification
+/// forces the visual gate open when there is one, updates the device-backed
+/// gate that takes over if the visual one goes blind, and drives the
+/// analysis trigger when there is one.
+pub(crate) fn onvif_motion_sink(
+    cfg: &CameraConfig,
+    selected: &SelectedMotion,
+    analysis: Option<Arc<falcon_vision::DeviceMotion>>,
+) -> Option<Arc<dyn falcon_vision::OnvifMotionSink>> {
+    let onvif_gate: Arc<dyn falcon_vision::OnvifMotionSink> = selected.onvif.clone()?;
+    let mut sinks: Vec<Arc<dyn falcon_vision::OnvifMotionSink>> = Vec::new();
+    if let Some(luma) = &selected.luma {
+        sinks.push(Arc::new(LumaForceOpen {
+            gate: luma.clone(),
+            cooldown: std::time::Duration::from_secs_f64(cfg.motion_cooldown_seconds),
+        }));
+    }
+    sinks.push(onvif_gate);
+    if let Some(analysis) = analysis {
+        sinks.push(analysis);
+    }
+    if sinks.len() == 1 {
+        sinks.pop()
+    } else {
+        Some(Arc::new(falcon_vision::OnvifMotionFanout::new(sinks)))
+    }
 }
 
 /// Map the keyframe decoder's codec capability
