@@ -2295,8 +2295,9 @@ mod tests {
         });
     }
 
-    /// Defaults still apply to every key no layer sets once the defaults are
-    /// no longer a figment layer: an empty load equals `FalconConfig::default()`.
+    /// The defaults stay a figment layer, pruned only where a higher layer
+    /// switches a tagged enum's variant, so with no file and no env nothing
+    /// is pruned: an empty load equals `FalconConfig::default()`.
     #[test]
     fn an_empty_load_equals_the_defaults() {
         Jail::expect_with(|_jail| {
@@ -2305,6 +2306,57 @@ mod tests {
                 serde_json::to_value(&cfg).unwrap(),
                 serde_json::to_value(FalconConfig::default()).unwrap()
             );
+            Ok(())
+        });
+    }
+
+    /// A load error inside a replaced tagged-enum section still names the
+    /// TOML file: the S3 primary from the file is merged over a pruned
+    /// defaults layer, and its unknown field is attributed to the file.
+    #[test]
+    fn unknown_field_in_a_toml_s3_primary_names_the_file() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [storage.primary]
+                    kind = "s3"
+                    bucket = "falcon"
+                    region = "us-east-1"
+                    buckett = "typo"
+                "#,
+            )?;
+            let err = FalconConfig::load(Some(Path::new("config.toml"))).unwrap_err();
+            let msg = err.to_string();
+            assert!(msg.contains("buckett"), "{msg}");
+            assert!(msg.contains("config.toml"), "{msg}");
+            Ok(())
+        });
+    }
+
+    /// An error in a layer whose tagged-enum key was pruned still names that
+    /// layer: `Pruned` passes the file's metadata through, so a bad key the
+    /// file sets elsewhere is attributed to the TOML file.
+    #[test]
+    fn error_in_a_pruned_toml_layer_names_the_file() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [server]
+                    bind = ["not", "a", "string"]
+                    [storage.primary]
+                    kind = "filesystem"
+                    root = "/var/lib/falcon/segments"
+                "#,
+            )?;
+            jail.set_env("FALCON_STORAGE__PRIMARY__KIND", "s3");
+            jail.set_env("FALCON_STORAGE__PRIMARY__BUCKET", "falcon");
+            jail.set_env("FALCON_STORAGE__PRIMARY__REGION", "us-east-1");
+            let err = FalconConfig::load(Some(Path::new("config.toml"))).unwrap_err();
+            let msg = err.to_string();
+            assert!(msg.contains("server.bind"), "{msg}");
+            assert!(msg.contains("config.toml"), "{msg}");
             Ok(())
         });
     }
