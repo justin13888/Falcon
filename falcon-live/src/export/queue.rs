@@ -5,6 +5,8 @@
 //! with its laid-out clip when it succeeded, until [`QueueLimits::ttl`]
 //! after it finished, and at most [`QueueLimits::retained`] finished jobs
 //! are kept at once, the oldest forgotten first. Nothing survives a restart.
+//! A job keeps only the layout; each download opens its own reader, so the
+//! fragment a download caches is freed when it ends.
 //!
 //! Expiry is applied on every call rather than by a timer, so an idle queue
 //! costs nothing.
@@ -23,7 +25,7 @@ use parking_lot::Mutex;
 use tokio::sync::Notify;
 use tracing::{debug, error};
 
-use super::{Clip, Exporter};
+use super::{Clip, ClipFile, Exporter};
 
 /// How many jobs may wait, how many finished jobs are kept, and for how
 /// long.
@@ -50,7 +52,7 @@ impl Default for QueueLimits {
 #[derive(Debug)]
 struct Entry {
     job: ExportJob,
-    clip: Option<Arc<Clip>>,
+    clip: Option<Arc<ClipFile>>,
     cancelled: Arc<AtomicBool>,
 }
 
@@ -155,7 +157,7 @@ impl ExportQueue {
         let (job_state, label) = match outcome {
             Ok(Some(clip)) => {
                 let size_bytes = clip.len();
-                entry.clip = Some(Arc::new(clip));
+                entry.clip = Some(Arc::clone(clip.file()));
                 (ExportState::Ready { size_bytes }, "ready")
             }
             Ok(None) => (
@@ -236,8 +238,8 @@ impl ClipExporter for ExportQueue {
     }
 
     fn download(&self, id: ExportId) -> Option<Arc<dyn ClipBody>> {
-        let clip = self.pruned().jobs.get(&id)?.clip.clone()?;
-        Some(clip)
+        let file = self.pruned().jobs.get(&id)?.clip.clone()?;
+        Some(Arc::new(Clip::open(file)))
     }
 
     fn remove(&self, id: ExportId) -> Option<ExportJob> {

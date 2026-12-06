@@ -24,6 +24,7 @@ decision {
 }
 consequences {
   "An export costs no disk and about 24 bytes of memory per sample, about 8 MB for 6 hours of 15 fps video, but reads its footage twice."
+  "A download in progress also holds the one opened fragment it is reading, freed when the download ends; a retained job holds only its layout, never fragment bytes."
   "A clip starts up to one fragment before `from` and ends up to one after `to`."
   "Footage that retention deletes between the scan and the download fails the download mid-body."
   "A restart forgets every job; its client submits it again."

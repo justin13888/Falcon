@@ -337,7 +337,7 @@ async fn the_etag_names_the_footage_and_the_filename_the_range() {
 async fn footage_deleted_after_the_scan_fails_the_read_not_the_header() {
     let rig = rig(&two_recordings(), 2).await;
     let clip = rig.scan(0, 60).await.unwrap();
-    let header = clip.layout.header.len() as u64;
+    let header = clip.file.layout.header.len() as u64;
     for key in &rig.keys {
         rig.media
             .delete(&StorageKey::new(key.clone()).unwrap())
@@ -386,7 +386,7 @@ async fn a_retained_clip_holds_no_fragment_a_download_read() {
     let job = queue.submit("user:a".into(), rig.range(0, 60)).unwrap();
     queue.run_next().await;
     // The job's layout is the scan's: the payload starts after its header.
-    let payload = rig.scan(0, 60).await.unwrap().layout.header.len() as u64;
+    let payload = rig.scan(0, 60).await.unwrap().file.layout.header.len() as u64;
     // Reading the first payload byte caches its fragment for that
     // download only.
     let first = queue.download(job.id).unwrap();
