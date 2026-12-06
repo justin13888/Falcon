@@ -143,14 +143,17 @@ or the contents of the key file — must be present and non-empty.
 
 | Key | Default | Validation |
 |---|---|---|
-| `url` | `"sqlite://data/falcon.sqlite?mode=rwc"` | length ≥ 1 |
+| `url` | `"sqlite://data/falcon.sqlite?mode=rwc"` | length ≥ 1; scheme `sqlite:`, `postgres://` or `postgresql://`, else boot fails with `UnsupportedUrl` |
 | `max_connections` | `16` | `[1, 256]` |
 | `auto_migrate` | `true` | — |
 | `wal_autocheckpoint_pages` | `1000` | `≤ 1000000`; `0` disables auto-checkpointing |
 | `journal_size_limit_bytes` | `67108864` | `≤ 68719476736` (64 GiB) |
 | `checkpoint_on_shutdown` | `true` | — |
 
-The last three are the WAL checkpoint policy
+The URL's scheme picks the backend (adr/0006): SQLite for a single node,
+PostgreSQL (`postgres://user:password@host/db`, TLS through `sslmode`) for
+HA. The last three keys are SQLite's WAL checkpoint policy and do nothing on
+PostgreSQL. They are the WAL checkpoint policy
 ([db/repositories](db/repositories.md) D9). Defaults reproduce SQLite's own
 behaviour except for `journal_size_limit_bytes`, which caps a `-wal` file
 that would otherwise stay at its high-water mark forever, and the

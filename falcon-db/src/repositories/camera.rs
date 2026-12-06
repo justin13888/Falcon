@@ -3,12 +3,12 @@
 use async_trait::async_trait;
 use falcon_core::{CameraId, CameraState, ZoneConfig};
 use jiff::Timestamp;
-use sqlx::Row;
 use tracing::instrument;
 use uuid::Uuid;
 
 use crate::error::DbError;
-use crate::pool::Pool;
+use crate::pool::{Pool, on_pool};
+use crate::row::DbRow;
 use crate::time::SqlTimestamp;
 use crate::types::{Camera, camera_state_as_db_str, parse_camera_db_state};
 
@@ -56,10 +56,10 @@ impl SqlxCameraRepo {
 impl CameraRepo for SqlxCameraRepo {
     #[instrument(skip(self), fields(camera_id = %camera.id))]
     async fn create(&self, camera: &Camera) -> Result<(), DbError> {
-        sqlx::query(
+        on_pool!(self.pool, |p| sqlx::query(
             "INSERT INTO cameras
              (id, name, url, transport, state, state_detail, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
         )
         .bind(camera.id.to_string())
         .bind(&camera.name)
@@ -69,18 +69,18 @@ impl CameraRepo for SqlxCameraRepo {
         .bind(camera.state_detail.as_deref())
         .bind(SqlTimestamp(camera.created_at))
         .bind(SqlTimestamp(camera.updated_at))
-        .execute(self.pool.inner())
+        .execute(p)
         .await
-        .map_err(|e| DbError::from_sqlx("camera", camera.id.to_string(), e))?;
-        Ok(())
+        .map(|_| ()))
+        .map_err(|e| DbError::from_sqlx("camera", camera.id.to_string(), e))
     }
 
     #[instrument(skip(self), fields(camera_id = %camera.id))]
     async fn update(&self, camera: &Camera) -> Result<(), DbError> {
         let now = Timestamp::now();
-        let res = sqlx::query(
-            "UPDATE cameras SET name = ?, url = ?, transport = ?, state = ?,
-             state_detail = ?, updated_at = ? WHERE id = ?",
+        let affected = on_pool!(self.pool, |p| sqlx::query(
+            "UPDATE cameras SET name = $1, url = $2, transport = $3, state = $4,
+             state_detail = $5, updated_at = $6 WHERE id = $7",
         )
         .bind(&camera.name)
         .bind(&camera.url)
@@ -89,9 +89,10 @@ impl CameraRepo for SqlxCameraRepo {
         .bind(camera.state_detail.as_deref())
         .bind(SqlTimestamp(now))
         .bind(camera.id.to_string())
-        .execute(self.pool.inner())
-        .await?;
-        if res.rows_affected() == 0 {
+        .execute(p)
+        .await?
+        .rows_affected());
+        if affected == 0 {
             return Err(DbError::NotFound {
                 entity: "camera",
                 id: camera.id.to_string(),
@@ -102,36 +103,43 @@ impl CameraRepo for SqlxCameraRepo {
 
     #[instrument(skip(self), fields(camera_id = %id))]
     async fn delete(&self, id: CameraId) -> Result<(), DbError> {
-        sqlx::query("DELETE FROM cameras WHERE id = ?")
-            .bind(id.to_string())
-            .execute(self.pool.inner())
-            .await?;
+        on_pool!(self.pool, |p| sqlx::query(
+            "DELETE FROM cameras WHERE id = $1"
+        )
+        .bind(id.to_string())
+        .execute(p)
+        .await?
+        .rows_affected());
         Ok(())
     }
 
     #[instrument(skip(self), fields(camera_id = %id))]
     async fn get(&self, id: CameraId) -> Result<Option<Camera>, DbError> {
-        let row = sqlx::query(
+        on_pool!(self.pool, |p| sqlx::query(
             "SELECT id, name, url, transport, state, state_detail, created_at, updated_at
-             FROM cameras WHERE id = ?",
+             FROM cameras WHERE id = $1",
         )
         .bind(id.to_string())
-        .fetch_optional(self.pool.inner())
-        .await?;
-        row.map(row_to_camera).transpose()
+        .fetch_optional(p)
+        .await?
+        .as_ref()
+        .map(row_to_camera)
+        .transpose())
     }
 
     #[instrument(skip(self), fields(limit, offset))]
     async fn list(&self, limit: u32, offset: u32) -> Result<Vec<Camera>, DbError> {
-        let rows = sqlx::query(
+        on_pool!(self.pool, |p| sqlx::query(
             "SELECT id, name, url, transport, state, state_detail, created_at, updated_at
-             FROM cameras ORDER BY name ASC LIMIT ? OFFSET ?",
+             FROM cameras ORDER BY name ASC LIMIT $1 OFFSET $2",
         )
-        .bind(limit)
-        .bind(offset)
-        .fetch_all(self.pool.inner())
-        .await?;
-        rows.into_iter().map(row_to_camera).collect()
+        .bind(i64::from(limit))
+        .bind(i64::from(offset))
+        .fetch_all(p)
+        .await?
+        .iter()
+        .map(row_to_camera)
+        .collect())
     }
 
     #[instrument(skip(self), fields(camera_id = %id, state = camera_state_as_db_str(state)))]
@@ -142,16 +150,17 @@ impl CameraRepo for SqlxCameraRepo {
         detail: Option<String>,
     ) -> Result<(), DbError> {
         let now = Timestamp::now();
-        let res = sqlx::query(
-            "UPDATE cameras SET state = ?, state_detail = ?, updated_at = ? WHERE id = ?",
+        let affected = on_pool!(self.pool, |p| sqlx::query(
+            "UPDATE cameras SET state = $1, state_detail = $2, updated_at = $3 WHERE id = $4",
         )
         .bind(camera_state_as_db_str(state))
         .bind(detail.as_deref())
         .bind(SqlTimestamp(now))
         .bind(id.to_string())
-        .execute(self.pool.inner())
-        .await?;
-        if res.rows_affected() == 0 {
+        .execute(p)
+        .await?
+        .rows_affected());
+        if affected == 0 {
             return Err(DbError::NotFound {
                 entity: "camera",
                 id: id.to_string(),
@@ -162,17 +171,21 @@ impl CameraRepo for SqlxCameraRepo {
 
     #[instrument(skip(self), fields(camera_id = %id))]
     async fn get_zones(&self, id: CameraId) -> Result<Option<Vec<ZoneConfig>>, DbError> {
-        let row = sqlx::query("SELECT zones_json FROM cameras WHERE id = ?")
-            .bind(id.to_string())
-            .fetch_optional(self.pool.inner())
-            .await?;
-        let Some(row) = row else {
+        // Outer `None`: no such camera. Inner `None`: the column is NULL.
+        let raw: Option<Option<String>> = on_pool!(self.pool, |p| sqlx::query(
+            "SELECT zones_json FROM cameras WHERE id = $1"
+        )
+        .bind(id.to_string())
+        .fetch_optional(p)
+        .await?
+        .map(|row| row.column("zones_json"))
+        .transpose()?);
+        let Some(raw) = raw else {
             return Err(DbError::NotFound {
                 entity: "camera",
                 id: id.to_string(),
             });
         };
-        let raw: Option<String> = row.try_get("zones_json")?;
         raw.map(|json| {
             serde_json::from_str(&json).map_err(|e| DbError::InvalidRow {
                 entity: "camera",
@@ -192,13 +205,17 @@ impl CameraRepo for SqlxCameraRepo {
                 })
             })
             .transpose()?;
-        let res = sqlx::query("UPDATE cameras SET zones_json = ?, updated_at = ? WHERE id = ?")
-            .bind(json)
-            .bind(SqlTimestamp(Timestamp::now()))
-            .bind(id.to_string())
-            .execute(self.pool.inner())
-            .await?;
-        if res.rows_affected() == 0 {
+        let now = SqlTimestamp(Timestamp::now());
+        let affected = on_pool!(self.pool, |p| sqlx::query(
+            "UPDATE cameras SET zones_json = $1, updated_at = $2 WHERE id = $3"
+        )
+        .bind(json)
+        .bind(now)
+        .bind(id.to_string())
+        .execute(p)
+        .await?
+        .rows_affected());
+        if affected == 0 {
             return Err(DbError::NotFound {
                 entity: "camera",
                 id: id.to_string(),
@@ -208,26 +225,26 @@ impl CameraRepo for SqlxCameraRepo {
     }
 }
 
-fn row_to_camera(row: sqlx::sqlite::SqliteRow) -> Result<Camera, DbError> {
-    let id_str: String = row.try_get("id")?;
+fn row_to_camera(row: &impl DbRow) -> Result<Camera, DbError> {
+    let id_str: String = row.column("id")?;
     let id = Uuid::parse_str(&id_str).map_err(|e| DbError::InvalidRow {
         entity: "camera",
         source: format!("invalid camera.id {id_str:?}: {e}").into(),
     })?;
-    let state_str: String = row.try_get("state")?;
+    let state_str: String = row.column("state")?;
     let state = parse_camera_db_state(&state_str).ok_or_else(|| DbError::InvalidRow {
         entity: "camera",
         source: format!("invalid camera.state {state_str:?}").into(),
     })?;
     Ok(Camera {
         id: CameraId::from_uuid(id),
-        name: row.try_get("name")?,
-        url: row.try_get("url")?,
-        transport: row.try_get("transport")?,
+        name: row.column("name")?,
+        url: row.column("url")?,
+        transport: row.column("transport")?,
         state,
-        state_detail: row.try_get("state_detail")?,
-        created_at: row.try_get::<SqlTimestamp, _>("created_at")?.0,
-        updated_at: row.try_get::<SqlTimestamp, _>("updated_at")?.0,
+        state_detail: row.column("state_detail")?,
+        created_at: row.column::<SqlTimestamp>("created_at")?.0,
+        updated_at: row.column::<SqlTimestamp>("updated_at")?.0,
     })
 }
 
@@ -413,7 +430,7 @@ mod tests {
         repo.create(&cam).await.unwrap();
         sqlx::query("UPDATE cameras SET zones_json = 'not json' WHERE id = ?")
             .bind(cam.id.to_string())
-            .execute(pool.inner())
+            .execute(pool.sqlite())
             .await
             .unwrap();
         assert!(matches!(

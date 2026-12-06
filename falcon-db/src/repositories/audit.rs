@@ -3,12 +3,13 @@
 use async_trait::async_trait;
 use falcon_core::EventId;
 use jiff::Timestamp;
-use sqlx::Row;
+use sqlx::QueryBuilder;
 use tracing::instrument;
 use uuid::Uuid;
 
 use crate::error::DbError;
-use crate::pool::Pool;
+use crate::pool::{Pool, on_pool};
+use crate::row::DbRow;
 use crate::time::SqlTimestamp;
 use crate::types::AuditLogEntry;
 
@@ -51,10 +52,10 @@ impl AuditRepo for SqlxAuditRepo {
                 })
             })
             .transpose()?;
-        sqlx::query(
+        on_pool!(self.pool, |p| sqlx::query(
             "INSERT INTO audit_log
              (id, occurred_at, actor, action, resource, resource_id, details_json)
-             VALUES (?, ?, ?, ?, ?, ?, ?)",
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
         )
         .bind(entry.id.to_string())
         .bind(SqlTimestamp(entry.occurred_at))
@@ -63,8 +64,9 @@ impl AuditRepo for SqlxAuditRepo {
         .bind(&entry.resource)
         .bind(entry.resource_id.as_deref())
         .bind(details)
-        .execute(self.pool.inner())
-        .await?;
+        .execute(p)
+        .await?
+        .rows_affected());
         Ok(())
     }
 
@@ -76,33 +78,39 @@ impl AuditRepo for SqlxAuditRepo {
         limit: u32,
         offset: u32,
     ) -> Result<Vec<AuditLogEntry>, DbError> {
-        let mut q = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
-            "SELECT id, occurred_at, actor, action, resource, resource_id, details_json
-             FROM audit_log WHERE 1=1",
-        );
-        if let Some(since) = since {
-            q.push(" AND occurred_at >= ")
-                .push_bind(SqlTimestamp(since));
-        }
-        if let Some(resource) = resource {
-            q.push(" AND resource = ").push_bind(resource);
-        }
-        q.push(" ORDER BY occurred_at DESC LIMIT ")
-            .push_bind(limit)
-            .push(" OFFSET ")
-            .push_bind(offset);
-        let rows = q.build().fetch_all(self.pool.inner()).await?;
-        rows.into_iter().map(row_to_entry).collect()
+        on_pool!(self.pool, |p| {
+            let mut q = QueryBuilder::new(
+                "SELECT id, occurred_at, actor, action, resource, resource_id, details_json
+                 FROM audit_log WHERE 1=1",
+            );
+            if let Some(since) = since {
+                q.push(" AND occurred_at >= ")
+                    .push_bind(SqlTimestamp(since));
+            }
+            if let Some(resource) = resource {
+                q.push(" AND resource = ").push_bind(resource);
+            }
+            q.push(" ORDER BY occurred_at DESC LIMIT ")
+                .push_bind(i64::from(limit))
+                .push(" OFFSET ")
+                .push_bind(i64::from(offset));
+            q.build()
+                .fetch_all(p)
+                .await?
+                .iter()
+                .map(row_to_entry)
+                .collect()
+        })
     }
 }
 
-fn row_to_entry(row: sqlx::sqlite::SqliteRow) -> Result<AuditLogEntry, DbError> {
-    let id_str: String = row.try_get("id")?;
+fn row_to_entry(row: &impl DbRow) -> Result<AuditLogEntry, DbError> {
+    let id_str: String = row.column("id")?;
     let id = Uuid::parse_str(&id_str).map_err(|e| DbError::InvalidRow {
         entity: "audit_log",
         source: format!("invalid id {id_str:?}: {e}").into(),
     })?;
-    let details_str: Option<String> = row.try_get("details_json")?;
+    let details_str: Option<String> = row.column("details_json")?;
     let details = details_str
         .as_deref()
         .map(serde_json::from_str)
@@ -113,11 +121,11 @@ fn row_to_entry(row: sqlx::sqlite::SqliteRow) -> Result<AuditLogEntry, DbError> 
         })?;
     Ok(AuditLogEntry {
         id: EventId::from_uuid(id),
-        occurred_at: row.try_get::<SqlTimestamp, _>("occurred_at")?.0,
-        actor: row.try_get("actor")?,
-        action: row.try_get("action")?,
-        resource: row.try_get("resource")?,
-        resource_id: row.try_get("resource_id")?,
+        occurred_at: row.column::<SqlTimestamp>("occurred_at")?.0,
+        actor: row.column("actor")?,
+        action: row.column("action")?,
+        resource: row.column("resource")?,
+        resource_id: row.column("resource_id")?,
         details,
     })
 }

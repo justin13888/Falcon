@@ -8,12 +8,15 @@
 use async_trait::async_trait;
 use falcon_core::{CameraId, EventId, RecordingId, SegmentId};
 use jiff::Timestamp;
-use sqlx::Row;
+use sqlx::encode::Encode;
+use sqlx::types::Type;
+use sqlx::{Database, QueryBuilder};
 use tracing::instrument;
 use uuid::Uuid;
 
 use crate::error::DbError;
-use crate::pool::Pool;
+use crate::pool::{Pool, on_pool};
+use crate::row::DbRow;
 use crate::time::SqlTimestamp;
 use crate::types::AudioEventRow;
 
@@ -55,8 +58,13 @@ impl SqlxAudioRepo {
     }
 }
 
-/// Append the shared `AudioFilter` predicates to a query builder.
-fn push_filter(q: &mut sqlx::QueryBuilder<sqlx::Sqlite>, filter: &AudioFilter) {
+/// Append the shared `AudioFilter` predicates to a query of either backend.
+fn push_filter<DB>(q: &mut QueryBuilder<DB>, filter: &AudioFilter)
+where
+    DB: Database,
+    String: for<'t> Encode<'t, DB> + Type<DB>,
+    SqlTimestamp: for<'t> Encode<'t, DB> + Type<DB>,
+{
     if let Some(cid) = filter.camera_id {
         q.push(" AND camera_id = ").push_bind(cid.to_string());
     }
@@ -79,11 +87,11 @@ fn push_filter(q: &mut sqlx::QueryBuilder<sqlx::Sqlite>, filter: &AudioFilter) {
 impl AudioRepo for SqlxAudioRepo {
     #[instrument(skip(self), fields(event_id = %event.id))]
     async fn insert(&self, event: &AudioEventRow) -> Result<(), DbError> {
-        sqlx::query(
+        on_pool!(self.pool, |p| sqlx::query(
             "INSERT INTO audio_events
              (id, camera_id, recording_id, segment_id, occurred_at, label, confidence,
               acknowledged_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
         )
         .bind(event.id.to_string())
         .bind(event.camera_id.to_string())
@@ -93,19 +101,23 @@ impl AudioRepo for SqlxAudioRepo {
         .bind(&event.label)
         .bind(event.confidence)
         .bind(event.acknowledged_at.map(SqlTimestamp))
-        .execute(self.pool.inner())
-        .await?;
+        .execute(p)
+        .await?
+        .rows_affected());
         Ok(())
     }
 
     #[instrument(skip(self), fields(event_id = %id))]
     async fn acknowledge(&self, id: EventId, at: Timestamp) -> Result<(), DbError> {
-        let res = sqlx::query("UPDATE audio_events SET acknowledged_at = ? WHERE id = ?")
-            .bind(SqlTimestamp(at))
-            .bind(id.to_string())
-            .execute(self.pool.inner())
-            .await?;
-        if res.rows_affected() == 0 {
+        let affected = on_pool!(self.pool, |p| sqlx::query(
+            "UPDATE audio_events SET acknowledged_at = $1 WHERE id = $2"
+        )
+        .bind(SqlTimestamp(at))
+        .bind(id.to_string())
+        .execute(p)
+        .await?
+        .rows_affected());
+        if affected == 0 {
             return Err(DbError::NotFound {
                 entity: "audio_event",
                 id: id.to_string(),
@@ -121,35 +133,41 @@ impl AudioRepo for SqlxAudioRepo {
         limit: u32,
         offset: u32,
     ) -> Result<Vec<AudioEventRow>, DbError> {
-        let mut q = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
-            "SELECT id, camera_id, recording_id, segment_id, occurred_at, label, confidence,
-                    acknowledged_at
-             FROM audio_events WHERE 1=1",
-        );
-        push_filter(&mut q, filter);
-        q.push(" ORDER BY occurred_at DESC LIMIT ").push_bind(limit);
-        q.push(" OFFSET ").push_bind(offset);
-
-        let rows = q.build().fetch_all(self.pool.inner()).await?;
-        rows.into_iter().map(row_to_audio_event).collect()
+        on_pool!(self.pool, |p| {
+            let mut q = QueryBuilder::new(
+                "SELECT id, camera_id, recording_id, segment_id, occurred_at, label, confidence,
+                        acknowledged_at
+                 FROM audio_events WHERE 1=1",
+            );
+            push_filter(&mut q, filter);
+            q.push(" ORDER BY occurred_at DESC LIMIT ")
+                .push_bind(i64::from(limit));
+            q.push(" OFFSET ").push_bind(i64::from(offset));
+            q.build()
+                .fetch_all(p)
+                .await?
+                .iter()
+                .map(row_to_audio_event)
+                .collect()
+        })
     }
 
     #[instrument(skip(self, filter))]
     async fn count(&self, filter: &AudioFilter) -> Result<u64, DbError> {
-        let mut q =
-            sqlx::QueryBuilder::<sqlx::Sqlite>::new("SELECT COUNT(*) FROM audio_events WHERE 1=1");
-        push_filter(&mut q, filter);
-        let row = q.build().fetch_one(self.pool.inner()).await?;
-        let count: i64 = row.try_get(0)?;
+        let count: i64 = on_pool!(self.pool, |p| {
+            let mut q = QueryBuilder::new("SELECT COUNT(*) FROM audio_events WHERE 1=1");
+            push_filter(&mut q, filter);
+            q.build_query_scalar().fetch_one(p).await?
+        });
         Ok(u64::try_from(count).unwrap_or(0))
     }
 }
 
-fn row_to_audio_event(row: sqlx::sqlite::SqliteRow) -> Result<AudioEventRow, DbError> {
-    let id_str: String = row.try_get("id")?;
-    let cid_str: String = row.try_get("camera_id")?;
-    let rid_str: Option<String> = row.try_get("recording_id")?;
-    let sid_str: Option<String> = row.try_get("segment_id")?;
+fn row_to_audio_event(row: &impl DbRow) -> Result<AudioEventRow, DbError> {
+    let id_str: String = row.column("id")?;
+    let cid_str: String = row.column("camera_id")?;
+    let rid_str: Option<String> = row.column("recording_id")?;
+    let sid_str: Option<String> = row.column("segment_id")?;
     let id = Uuid::parse_str(&id_str).map_err(|e| DbError::InvalidRow {
         entity: "audio_event",
         source: format!("invalid id {id_str:?}: {e}").into(),
@@ -177,11 +195,11 @@ fn row_to_audio_event(row: sqlx::sqlite::SqliteRow) -> Result<AudioEventRow, DbE
         camera_id: CameraId::from_uuid(cid),
         recording_id: rid,
         segment_id: sid,
-        occurred_at: row.try_get::<SqlTimestamp, _>("occurred_at")?.0,
-        label: row.try_get("label")?,
-        confidence: row.try_get("confidence")?,
+        occurred_at: row.column::<SqlTimestamp>("occurred_at")?.0,
+        label: row.column("label")?,
+        confidence: row.column("confidence")?,
         acknowledged_at: row
-            .try_get::<Option<SqlTimestamp>, _>("acknowledged_at")?
+            .column::<Option<SqlTimestamp>>("acknowledged_at")?
             .map(|t| t.0),
     })
 }

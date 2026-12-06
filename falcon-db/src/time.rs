@@ -1,23 +1,30 @@
-//! Timestamps as SQLite `TEXT`, in one fixed-width form.
+//! Timestamps as `TEXT`, in one fixed-width form, on both backends.
 //!
 //! Every timestamp column is `TEXT`, and the repositories filter and sort on
-//! them with plain string comparison (`occurred_at >= ?`, `ORDER BY
+//! them with plain string comparison (`occurred_at >= $1`, `ORDER BY
 //! started_at`). That is only correct if every stored value has the same
 //! width, so the string order is the time order. jiff's `Display` prints
 //! the shortest exact fraction (`…:00Z`, `…:00.5Z`), and `Z` sorts after
 //! the digits, so `…:00Z` would compare later than `…:00.5Z`. [`SqlTimestamp`]
 //! always writes nine fractional digits instead (see [`SqlTimestamp::to_text`]):
 //! `2026-11-22T10:00:00.123456789Z`.
+//!
+//! PostgreSQL stores the same text rather than `timestamptz` (adr/0036):
+//! `timestamptz` keeps microseconds, so a nanosecond `Timestamp` would not
+//! round-trip, and the two backends would order ties differently. Its
+//! timestamp columns are `COLLATE "C"`, so they compare byte by byte as
+//! SQLite's do, whatever the database's default collation.
 
 use jiff::Timestamp;
-use sqlx::Sqlite;
 use sqlx::decode::Decode;
 use sqlx::encode::{Encode, IsNull};
 use sqlx::error::BoxDynError;
+use sqlx::postgres::{PgArgumentBuffer, PgTypeInfo, PgValueRef};
 use sqlx::sqlite::{SqliteArgumentsBuffer, SqliteTypeInfo, SqliteValueRef};
 use sqlx::types::Type;
+use sqlx::{Postgres, Sqlite};
 
-/// A [`Timestamp`] bound to or read from a SQLite `TEXT` column.
+/// A [`Timestamp`] bound to or read from a `TEXT` column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct SqlTimestamp(pub(crate) Timestamp);
 
@@ -54,6 +61,29 @@ impl Encode<'_, Sqlite> for SqlTimestamp {
 impl<'r> Decode<'r, Sqlite> for SqlTimestamp {
     fn decode(value: SqliteValueRef<'r>) -> Result<Self, BoxDynError> {
         let text = <&str as Decode<Sqlite>>::decode(value)?;
+        Ok(Self(text.parse::<Timestamp>()?))
+    }
+}
+
+impl Type<Postgres> for SqlTimestamp {
+    fn type_info() -> PgTypeInfo {
+        <str as Type<Postgres>>::type_info()
+    }
+
+    fn compatible(ty: &PgTypeInfo) -> bool {
+        <str as Type<Postgres>>::compatible(ty)
+    }
+}
+
+impl Encode<'_, Postgres> for SqlTimestamp {
+    fn encode_by_ref(&self, buf: &mut PgArgumentBuffer) -> Result<IsNull, BoxDynError> {
+        Encode::<Postgres>::encode(self.to_text(), buf)
+    }
+}
+
+impl<'r> Decode<'r, Postgres> for SqlTimestamp {
+    fn decode(value: PgValueRef<'r>) -> Result<Self, BoxDynError> {
+        let text = <&str as Decode<Postgres>>::decode(value)?;
         Ok(Self(text.parse::<Timestamp>()?))
     }
 }

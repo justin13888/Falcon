@@ -8,11 +8,10 @@
 use async_trait::async_trait;
 use falcon_core::Event;
 use jiff::Timestamp;
-use sqlx::Row;
 use tracing::{instrument, warn};
 
 use crate::error::DbError;
-use crate::pool::Pool;
+use crate::pool::{Backend, Inner, Pool, on_pool};
 use crate::time::SqlTimestamp;
 
 /// One journaled event and the position it was appended at.
@@ -80,7 +79,7 @@ fn invalid(source: String) -> DbError {
     }
 }
 
-/// SQLite hands `INTEGER` back as `i64`; a `seq` is AUTOINCREMENT from 1, so
+/// Both backends hand `seq` back as `i64`; it is assigned upward from 1, so
 /// a negative one is a corrupt row, not a value to wrap.
 fn seq_from_db(raw: i64) -> Result<u64, DbError> {
     u64::try_from(raw).map_err(|_| invalid(format!("negative seq {raw}")))
@@ -98,47 +97,50 @@ impl EventJournalRepo for SqlxEventJournalRepo {
     async fn append(&self, event: &Event) -> Result<u64, DbError> {
         let payload = serde_json::to_string(event)
             .map_err(|e| invalid(format!("failed to serialize event: {e}")))?;
-        let inserted: Option<i64> = sqlx::query_scalar(
+        // On PostgreSQL a conflicting insert still draws a value from the
+        // identity sequence, so `seq` can skip numbers there; it never
+        // repeats or decreases on either backend, which is all a resuming
+        // reader relies on.
+        let inserted: Option<i64> = on_pool!(self.pool, |p| sqlx::query_scalar(
             "INSERT INTO event_journal (event_id, occurred_at, payload_json)
-             VALUES (?, ?, ?)
-             ON CONFLICT(event_id) DO NOTHING
+             VALUES ($1, $2, $3)
+             ON CONFLICT (event_id) DO NOTHING
              RETURNING seq",
         )
         .bind(event.id.to_string())
         .bind(SqlTimestamp(event.at))
-        .bind(payload)
-        .fetch_optional(self.pool.inner())
-        .await?;
+        .bind(&payload)
+        .fetch_optional(p)
+        .await?);
         let raw = match inserted {
             Some(seq) => seq,
-            None => {
-                sqlx::query_scalar("SELECT seq FROM event_journal WHERE event_id = ?")
-                    .bind(event.id.to_string())
-                    .fetch_one(self.pool.inner())
-                    .await?
-            }
+            None => on_pool!(self.pool, |p| sqlx::query_scalar(
+                "SELECT seq FROM event_journal WHERE event_id = $1"
+            )
+            .bind(event.id.to_string())
+            .fetch_one(p)
+            .await?),
         };
         seq_from_db(raw)
     }
 
     #[instrument(skip(self))]
     async fn list_after(&self, after: u64, limit: u32) -> Result<JournalPage, DbError> {
-        let rows = sqlx::query(
+        let rows: Vec<(i64, String)> = on_pool!(self.pool, |p| sqlx::query_as(
             "SELECT seq, payload_json FROM event_journal
-             WHERE seq > ? ORDER BY seq ASC LIMIT ?",
+             WHERE seq > $1 ORDER BY seq ASC LIMIT $2",
         )
         .bind(seq_to_db(after))
-        .bind(limit)
-        .fetch_all(self.pool.inner())
-        .await?;
+        .bind(i64::from(limit))
+        .fetch_all(p)
+        .await?);
         let mut page = JournalPage {
             entries: Vec::with_capacity(rows.len()),
             rows: 0,
             scanned_to: after,
         };
-        for row in rows {
-            let seq = seq_from_db(row.try_get("seq")?)?;
-            let payload: String = row.try_get("payload_json")?;
+        for (seq, payload) in rows {
+            let seq = seq_from_db(seq)?;
             page.rows = page.rows.saturating_add(1);
             page.scanned_to = seq;
             match serde_json::from_str(&payload) {
@@ -153,22 +155,56 @@ impl EventJournalRepo for SqlxEventJournalRepo {
     }
 
     async fn latest_seq(&self) -> Result<u64, DbError> {
-        // `sqlite_sequence` keeps AUTOINCREMENT's high-water mark, which a
-        // prune of the newest rows does not lower; `MAX(seq)` would.
-        let raw: Option<i64> =
-            sqlx::query_scalar("SELECT seq FROM sqlite_sequence WHERE name = 'event_journal'")
-                .fetch_optional(self.pool.inner())
-                .await?;
+        // A prune of the newest rows must not lower the high-water mark, so
+        // neither backend reads it as `MAX(seq)` alone. SQLite's
+        // `sqlite_sequence` keeps AUTOINCREMENT's mark. PostgreSQL's identity
+        // sequence would count a value an in-flight or conflicting insert
+        // drew and never committed, so it takes the committed maximum and the
+        // mark `prune_before` recorded (migrations/postgres/0009).
+        let sql = match self.pool.backend() {
+            Backend::Sqlite => "SELECT seq FROM sqlite_sequence WHERE name = 'event_journal'",
+            Backend::Postgres => {
+                "SELECT GREATEST(
+                     (SELECT COALESCE(MAX(seq), 0) FROM event_journal),
+                     (SELECT pruned_seq FROM event_journal_high_water))"
+            }
+        };
+        let raw: Option<i64> = on_pool!(self.pool, |p| sqlx::query_scalar(sql)
+            .fetch_optional(p)
+            .await?);
         raw.map_or(Ok(0), seq_from_db)
     }
 
     #[instrument(skip(self))]
     async fn prune_before(&self, before: Timestamp) -> Result<u64, DbError> {
-        let result = sqlx::query("DELETE FROM event_journal WHERE occurred_at < ?")
-            .bind(SqlTimestamp(before))
-            .execute(self.pool.inner())
-            .await?;
-        Ok(result.rows_affected())
+        let before = SqlTimestamp(before);
+        let pruned = match self.pool.inner() {
+            Inner::Sqlite(p) => sqlx::query("DELETE FROM event_journal WHERE occurred_at < $1")
+                .bind(before)
+                .execute(p)
+                .await?
+                .rows_affected(),
+            // One statement, so the delete and the mark `latest_seq` reads
+            // commit together: a reader never sees the newest rows gone with
+            // the mark not yet raised.
+            Inner::Postgres(p) => {
+                let count: i64 = sqlx::query_scalar(
+                    "WITH pruned AS (
+                         DELETE FROM event_journal WHERE occurred_at < $1 RETURNING seq
+                     ), mark AS (
+                         UPDATE event_journal_high_water
+                         SET pruned_seq = GREATEST(
+                             pruned_seq, (SELECT COALESCE(MAX(seq), 0) FROM pruned))
+                     )
+                     SELECT COUNT(*) FROM pruned",
+                )
+                .bind(before)
+                .fetch_one(p)
+                .await?;
+                u64::try_from(count).unwrap_or(0)
+            }
+        };
+        Ok(pruned)
     }
 }
 
@@ -270,7 +306,7 @@ mod tests {
         .bind(EventId::new().to_string())
         .bind(SqlTimestamp(at))
         .bind(r#"{"id":"not-an-event","payload":{"type":"from_the_future"}}"#)
-        .execute(repo.pool.inner())
+        .execute(repo.pool.sqlite())
         .await
         .unwrap();
     }

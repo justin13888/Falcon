@@ -3,12 +3,13 @@ title: "Database schema"
 status: draft
 ---
 
-**Owns:** `falcon-db/migrations/sqlite/*.sql`, `falcon-db/src/types.rs`
+**Owns:** `falcon-db/migrations/sqlite/*.sql`, `falcon-db/migrations/postgres/*.sql`, `falcon-db/src/types.rs`
 **Related:** [repositories.md](repositories.md) (how rows are read/written), [../storage/interface.md](../storage/interface.md) (the `storage_key` namespace), [../stream/hls.md](../stream/hls.md) (consumer of `init_storage_key`), [../core/event-bus.md](../core/event-bus.md) (the `CameraState` enum), [../cv/audio.md](../cv/audio.md) (writer of `audio_events`).
 
 ## Purpose
 
-SQLite is Falcon's metadata plane: cameras and their lifecycle, recording
+The database (SQLite on a single node, PostgreSQL for HA; adr/0006) is
+Falcon's metadata plane: cameras and their lifecycle, recording
 sessions, segment rows (the index into object storage), CV events, face
 identities, and the audit trail. This document pins the schema — six
 migrations, all shipped (0005 audio events landed after 0006 camera zones;
@@ -27,6 +28,28 @@ the numbers stay in pinned order) — and the Rust row types and codecs in
 | Bounding boxes | Four `REAL` columns `bbox_xmin/ymin/xmax/ymax`, surfaced in Rust as `bbox: [f32; 4]` (`types.rs:115`, `types.rs:146`). |
 | Enum columns | Plain `TEXT`; legal values are enforced by the Rust `parse` functions, not `CHECK` constraints (`types.rs:44-53`, `types.rs:82-89`, `types.rs:177-184`). |
 | JSON payloads | `details_json TEXT`, serialized/deserialized as `serde_json::Value` by the repositories. |
+
+### PostgreSQL
+
+`falcon-db/migrations/postgres/` holds one twin per SQLite migration, with
+the same number and the same resulting tables, columns and indexes
+(adr/0036). Every value keeps its SQLite storage form so one repository
+implementation serves both:
+
+| SQLite | PostgreSQL |
+|---|---|
+| `TEXT` id | `TEXT` |
+| `TEXT` timestamp | `TEXT COLLATE "C"`, byte order as in SQLite whatever the database collation |
+| `TEXT` name a list sorts by (`cameras.name`, `face_identities.name`) | `TEXT COLLATE "C"` |
+| `INTEGER` | `BIGINT` |
+| `INTEGER` 0/1 boolean | `BOOLEAN` |
+| `REAL` holding an `f64` (`duration_seconds`) | `DOUBLE PRECISION` |
+| `REAL` holding an `f32` (confidence, bbox, similarity) | `REAL` |
+| `BLOB` | `BYTEA` |
+| `INTEGER PRIMARY KEY AUTOINCREMENT` (`event_journal.seq`) | `BIGINT GENERATED ALWAYS AS IDENTITY`; may skip values, never repeats |
+| `sqlite_sequence` row for `event_journal` | `event_journal_high_water.pruned_seq` |
+
+A new migration adds both files under the same number.
 
 ### Migration 0001 — cameras, recordings, segments, events
 

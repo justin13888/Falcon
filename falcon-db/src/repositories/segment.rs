@@ -3,12 +3,12 @@
 use async_trait::async_trait;
 use falcon_core::{CameraId, RecordingId, SegmentId};
 use jiff::Timestamp;
-use sqlx::Row;
 use tracing::instrument;
 use uuid::Uuid;
 
 use crate::error::DbError;
-use crate::pool::Pool;
+use crate::pool::{Pool, on_pool};
+use crate::row::DbRow;
 use crate::time::SqlTimestamp;
 use crate::types::Segment;
 
@@ -98,11 +98,11 @@ impl SqlxSegmentRepo {
 impl SegmentRepo for SqlxSegmentRepo {
     #[instrument(skip(self), fields(segment_id = %segment.id))]
     async fn insert(&self, segment: &Segment) -> Result<(), DbError> {
-        sqlx::query(
+        on_pool!(self.pool, |p| sqlx::query(
             "INSERT INTO segments
              (id, recording_id, camera_id, sequence, started_at, duration_seconds,
               size_bytes, storage_key, content_type, is_keyframe_aligned)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
         )
         .bind(segment.id.to_string())
         .bind(segment.recording_id.to_string())
@@ -113,55 +113,65 @@ impl SegmentRepo for SqlxSegmentRepo {
         .bind(i64::try_from(segment.size_bytes).unwrap_or(i64::MAX))
         .bind(&segment.storage_key)
         .bind(&segment.content_type)
-        .bind(i64::from(segment.is_keyframe_aligned))
-        .execute(self.pool.inner())
+        .bind(segment.is_keyframe_aligned)
+        .execute(p)
         .await
-        .map_err(|e| DbError::from_sqlx("segment", segment.storage_key.clone(), e))?;
-        Ok(())
+        .map(|_| ()))
+        .map_err(|e| DbError::from_sqlx("segment", segment.storage_key.clone(), e))
     }
 
     #[instrument(skip(self), fields(segment_id = %id))]
     async fn delete(&self, id: SegmentId) -> Result<(), DbError> {
-        sqlx::query("DELETE FROM segments WHERE id = ?")
-            .bind(id.to_string())
-            .execute(self.pool.inner())
-            .await?;
+        on_pool!(self.pool, |p| sqlx::query(
+            "DELETE FROM segments WHERE id = $1"
+        )
+        .bind(id.to_string())
+        .execute(p)
+        .await?
+        .rows_affected());
         Ok(())
     }
 
     #[instrument(skip(self), fields(key))]
     async fn delete_by_storage_key(&self, key: &str) -> Result<(), DbError> {
-        sqlx::query("DELETE FROM segments WHERE storage_key = ?")
-            .bind(key)
-            .execute(self.pool.inner())
-            .await?;
+        on_pool!(self.pool, |p| sqlx::query(
+            "DELETE FROM segments WHERE storage_key = $1"
+        )
+        .bind(key)
+        .execute(p)
+        .await?
+        .rows_affected());
         Ok(())
     }
 
     #[instrument(skip(self), fields(segment_id = %id))]
     async fn get(&self, id: SegmentId) -> Result<Option<Segment>, DbError> {
-        let row = sqlx::query(
+        on_pool!(self.pool, |p| sqlx::query(
             "SELECT id, recording_id, camera_id, sequence, started_at, duration_seconds,
                     size_bytes, storage_key, content_type, is_keyframe_aligned
-             FROM segments WHERE id = ?",
+             FROM segments WHERE id = $1",
         )
         .bind(id.to_string())
-        .fetch_optional(self.pool.inner())
-        .await?;
-        row.map(row_to_segment).transpose()
+        .fetch_optional(p)
+        .await?
+        .as_ref()
+        .map(row_to_segment)
+        .transpose())
     }
 
     #[instrument(skip(self), fields(key))]
     async fn get_by_storage_key(&self, key: &str) -> Result<Option<Segment>, DbError> {
-        let row = sqlx::query(
+        on_pool!(self.pool, |p| sqlx::query(
             "SELECT id, recording_id, camera_id, sequence, started_at, duration_seconds,
                     size_bytes, storage_key, content_type, is_keyframe_aligned
-             FROM segments WHERE storage_key = ?",
+             FROM segments WHERE storage_key = $1",
         )
         .bind(key)
-        .fetch_optional(self.pool.inner())
-        .await?;
-        row.map(row_to_segment).transpose()
+        .fetch_optional(p)
+        .await?
+        .as_ref()
+        .map(row_to_segment)
+        .transpose())
     }
 
     #[instrument(skip(self), fields(recording_id = %recording_id, sequence))]
@@ -170,33 +180,37 @@ impl SegmentRepo for SqlxSegmentRepo {
         recording_id: RecordingId,
         sequence: u64,
     ) -> Result<Option<Segment>, DbError> {
-        let row = sqlx::query(
+        on_pool!(self.pool, |p| sqlx::query(
             "SELECT id, recording_id, camera_id, sequence, started_at, duration_seconds,
                     size_bytes, storage_key, content_type, is_keyframe_aligned
-             FROM segments WHERE recording_id = ? AND sequence = ?",
+             FROM segments WHERE recording_id = $1 AND sequence = $2",
         )
         .bind(recording_id.to_string())
         .bind(i64::try_from(sequence).unwrap_or(i64::MAX))
-        .fetch_optional(self.pool.inner())
-        .await?;
-        row.map(row_to_segment).transpose()
+        .fetch_optional(p)
+        .await?
+        .as_ref()
+        .map(row_to_segment)
+        .transpose())
     }
 
     #[instrument(skip(self), fields(limit))]
     async fn list_oldest_ended(&self, limit: u32) -> Result<Vec<Segment>, DbError> {
-        let rows = sqlx::query(
+        on_pool!(self.pool, |p| sqlx::query(
             "SELECT s.id, s.recording_id, s.camera_id, s.sequence, s.started_at,
                     s.duration_seconds, s.size_bytes, s.storage_key, s.content_type,
                     s.is_keyframe_aligned
              FROM segments s
              JOIN recordings r ON r.id = s.recording_id
              WHERE r.status != 'active'
-             ORDER BY s.started_at ASC LIMIT ?",
+             ORDER BY s.started_at ASC LIMIT $1",
         )
-        .bind(limit)
-        .fetch_all(self.pool.inner())
-        .await?;
-        rows.into_iter().map(row_to_segment).collect()
+        .bind(i64::from(limit))
+        .fetch_all(p)
+        .await?
+        .iter()
+        .map(row_to_segment)
+        .collect())
     }
 
     #[instrument(skip(self), fields(recording_id = %recording_id, limit, offset))]
@@ -206,17 +220,19 @@ impl SegmentRepo for SqlxSegmentRepo {
         limit: u32,
         offset: u32,
     ) -> Result<Vec<Segment>, DbError> {
-        let rows = sqlx::query(
+        on_pool!(self.pool, |p| sqlx::query(
             "SELECT id, recording_id, camera_id, sequence, started_at, duration_seconds,
                     size_bytes, storage_key, content_type, is_keyframe_aligned
-             FROM segments WHERE recording_id = ? ORDER BY sequence ASC LIMIT ? OFFSET ?",
+             FROM segments WHERE recording_id = $1 ORDER BY sequence ASC LIMIT $2 OFFSET $3",
         )
         .bind(recording_id.to_string())
-        .bind(limit)
-        .bind(offset)
-        .fetch_all(self.pool.inner())
-        .await?;
-        rows.into_iter().map(row_to_segment).collect()
+        .bind(i64::from(limit))
+        .bind(i64::from(offset))
+        .fetch_all(p)
+        .await?
+        .iter()
+        .map(row_to_segment)
+        .collect())
     }
 
     #[instrument(skip(self), fields(camera_id = %camera_id))]
@@ -227,34 +243,38 @@ impl SegmentRepo for SqlxSegmentRepo {
         limit: u32,
         offset: u32,
     ) -> Result<Vec<Segment>, DbError> {
-        let rows = sqlx::query(
+        on_pool!(self.pool, |p| sqlx::query(
             "SELECT id, recording_id, camera_id, sequence, started_at, duration_seconds,
                     size_bytes, storage_key, content_type, is_keyframe_aligned
-             FROM segments WHERE camera_id = ? AND started_at >= ? AND started_at < ?
-             ORDER BY started_at ASC LIMIT ? OFFSET ?",
+             FROM segments WHERE camera_id = $1 AND started_at >= $2 AND started_at < $3
+             ORDER BY started_at ASC LIMIT $4 OFFSET $5",
         )
         .bind(camera_id.to_string())
         .bind(SqlTimestamp(window.from))
         .bind(SqlTimestamp(window.to))
-        .bind(limit)
-        .bind(offset)
-        .fetch_all(self.pool.inner())
-        .await?;
-        rows.into_iter().map(row_to_segment).collect()
+        .bind(i64::from(limit))
+        .bind(i64::from(offset))
+        .fetch_all(p)
+        .await?
+        .iter()
+        .map(row_to_segment)
+        .collect())
     }
 
     #[instrument(skip(self))]
     async fn list_expired(&self, cutoff: Timestamp, limit: u32) -> Result<Vec<Segment>, DbError> {
-        let rows = sqlx::query(
+        on_pool!(self.pool, |p| sqlx::query(
             "SELECT id, recording_id, camera_id, sequence, started_at, duration_seconds,
                     size_bytes, storage_key, content_type, is_keyframe_aligned
-             FROM segments WHERE started_at < ? ORDER BY started_at ASC LIMIT ?",
+             FROM segments WHERE started_at < $1 ORDER BY started_at ASC LIMIT $2",
         )
         .bind(SqlTimestamp(cutoff))
-        .bind(limit)
-        .fetch_all(self.pool.inner())
-        .await?;
-        rows.into_iter().map(row_to_segment).collect()
+        .bind(i64::from(limit))
+        .fetch_all(p)
+        .await?
+        .iter()
+        .map(row_to_segment)
+        .collect())
     }
 
     #[instrument(skip(self), fields(camera_id = %camera_id, limit))]
@@ -264,17 +284,20 @@ impl SegmentRepo for SqlxSegmentRepo {
         cutoff: Timestamp,
         limit: u32,
     ) -> Result<Vec<Segment>, DbError> {
-        let rows = sqlx::query(
+        on_pool!(self.pool, |p| sqlx::query(
             "SELECT id, recording_id, camera_id, sequence, started_at, duration_seconds,
                     size_bytes, storage_key, content_type, is_keyframe_aligned
-             FROM segments WHERE camera_id = ? AND started_at < ? ORDER BY started_at ASC LIMIT ?",
+             FROM segments WHERE camera_id = $1 AND started_at < $2
+             ORDER BY started_at ASC LIMIT $3",
         )
         .bind(camera_id.to_string())
         .bind(SqlTimestamp(cutoff))
-        .bind(limit)
-        .fetch_all(self.pool.inner())
-        .await?;
-        rows.into_iter().map(row_to_segment).collect()
+        .bind(i64::from(limit))
+        .fetch_all(p)
+        .await?
+        .iter()
+        .map(row_to_segment)
+        .collect())
     }
 
     #[instrument(skip(self), fields(camera_id = %camera_id, limit))]
@@ -283,23 +306,25 @@ impl SegmentRepo for SqlxSegmentRepo {
         camera_id: CameraId,
         limit: u32,
     ) -> Result<Vec<Segment>, DbError> {
-        let rows = sqlx::query(
+        on_pool!(self.pool, |p| sqlx::query(
             "SELECT id, recording_id, camera_id, sequence, started_at, duration_seconds,
                     size_bytes, storage_key, content_type, is_keyframe_aligned
-             FROM segments WHERE camera_id = ? ORDER BY started_at DESC LIMIT ?",
+             FROM segments WHERE camera_id = $1 ORDER BY started_at DESC LIMIT $2",
         )
         .bind(camera_id.to_string())
-        .bind(limit)
-        .fetch_all(self.pool.inner())
-        .await?;
-        rows.into_iter().map(row_to_segment).collect()
+        .bind(i64::from(limit))
+        .fetch_all(p)
+        .await?
+        .iter()
+        .map(row_to_segment)
+        .collect())
     }
 }
 
-fn row_to_segment(row: sqlx::sqlite::SqliteRow) -> Result<Segment, DbError> {
-    let id_str: String = row.try_get("id")?;
-    let rid_str: String = row.try_get("recording_id")?;
-    let cid_str: String = row.try_get("camera_id")?;
+fn row_to_segment(row: &impl DbRow) -> Result<Segment, DbError> {
+    let id_str: String = row.column("id")?;
+    let rid_str: String = row.column("recording_id")?;
+    let cid_str: String = row.column("camera_id")?;
     let id = Uuid::parse_str(&id_str).map_err(|e| DbError::InvalidRow {
         entity: "segment",
         source: format!("invalid segment.id {id_str:?}: {e}").into(),
@@ -312,20 +337,21 @@ fn row_to_segment(row: sqlx::sqlite::SqliteRow) -> Result<Segment, DbError> {
         entity: "segment",
         source: format!("invalid segment.camera_id {cid_str:?}: {e}").into(),
     })?;
-    let sequence: i64 = row.try_get("sequence")?;
-    let size_bytes: i64 = row.try_get("size_bytes")?;
-    let aligned: i64 = row.try_get("is_keyframe_aligned")?;
+    let sequence: i64 = row.column("sequence")?;
+    let size_bytes: i64 = row.column("size_bytes")?;
     Ok(Segment {
         id: SegmentId::from_uuid(id),
         recording_id: RecordingId::from_uuid(rid),
         camera_id: CameraId::from_uuid(cid),
         sequence: u64::try_from(sequence).unwrap_or(0),
-        started_at: row.try_get::<SqlTimestamp, _>("started_at")?.0,
-        duration_seconds: row.try_get("duration_seconds")?,
+        started_at: row.column::<SqlTimestamp>("started_at")?.0,
+        duration_seconds: row.column("duration_seconds")?,
         size_bytes: u64::try_from(size_bytes).unwrap_or(0),
-        storage_key: row.try_get("storage_key")?,
-        content_type: row.try_get("content_type")?,
-        is_keyframe_aligned: aligned != 0,
+        storage_key: row.column("storage_key")?,
+        content_type: row.column("content_type")?,
+        // SQLite stores a boolean as INTEGER 0/1 and decodes any non-zero
+        // as true; PostgreSQL stores BOOLEAN.
+        is_keyframe_aligned: row.column("is_keyframe_aligned")?,
     })
 }
 

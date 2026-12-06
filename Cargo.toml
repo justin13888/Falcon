@@ -90,7 +90,15 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 ipnet = "2"
 
 # Persistence / storage
-sqlx = { version = "0.9", features = ["runtime-tokio", "sqlite", "uuid", "macros", "migrate"] }
+sqlx = { version = "0.9", features = [
+    "runtime-tokio",
+    "sqlite",
+    "postgres",
+    "tls-rustls-ring-native-roots",
+    "uuid",
+    "macros",
+    "migrate",
+] }
 opendal = { version = "0.59", features = ["services-s3", "services-fs", "services-memory"] }
 
 # ML / image / video
