@@ -474,10 +474,43 @@ mod tests {
             ),
             ("host=db password=s3?cret", "host=db"),
             ("host=db user=falcon", "host=db user=falcon"),
+            // `://` in a later value or in the password itself does not
+            // make the string a URL: no URL scheme holds `=` or whitespace.
+            (
+                "host=db password=s3cret application_name=a://b",
+                "host=db application_name=a://b",
+            ),
+            (
+                "host=db password=s3://cret user=falcon",
+                "host=db user=falcon",
+            ),
+            ("password=s3://cret host=db", "host=db"),
+            (
+                "host=db password='s3 ://cret' user=falcon",
+                "host=db user=falcon",
+            ),
         ] {
             let sanitized = sanitize_url(dsn);
             assert_eq!(sanitized, shown, "{dsn}");
             assert!(!sanitized.contains("s3"), "{dsn} -> {sanitized}");
+        }
+    }
+
+    proptest::proptest! {
+        /// Wherever `://` falls in a keyword/value string, before, inside,
+        /// or after the password, the password never reaches the output.
+        #[test]
+        fn no_key_value_string_leaks_its_password(
+            before in "[a-z_]{1,8}=[a-z0-9:/]{1,8}",
+            secret in "S[A-Z0-9:/]{0,12}",
+            after in "[a-z_]{1,8}=[a-z0-9:/]{0,8}",
+        ) {
+            let dsn = format!("{before} password={secret} {after}");
+            let sanitized = sanitize_url(&dsn);
+            proptest::prop_assert!(
+                !sanitized.contains(&secret),
+                "{} -> {}", dsn, sanitized
+            );
         }
     }
 
