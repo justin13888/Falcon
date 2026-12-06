@@ -438,6 +438,25 @@ mod tests {
     /// `ORT_ENABLE_LAYOUT` ("graph_optimization_level is not valid"), which
     /// ort maps `Level3` to; only `ORT_ENABLE_ALL` means full optimisation
     /// on every runtime ort's api-22 floor admits.
+    /// A tuned CPU session builds on the runtime `ORT_DYLIB_PATH` names,
+    /// which must be the version deploy/Dockerfile ships. ort's session
+    /// builder always sets an automatic EP selection policy, and ONNX
+    /// Runtime 1.22 lists no EP devices for it to select from: it aborts
+    /// the process (or, without assertions, reads past an empty vector).
+    #[test]
+    #[ignore = "requires ORT_DYLIB_PATH to name the shipped ONNX Runtime"]
+    fn a_tuned_session_builds_on_the_shipped_runtime() {
+        ensure_ort_runtime().unwrap();
+        let model = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/identity.onnx");
+        let tuning = SessionTuning {
+            provider: ExecutionProvider::Cpu,
+            ..SessionTuning::default()
+        };
+        let (session, provider) = tuned_session(&model, &tuning).unwrap();
+        assert_eq!(provider, ProviderChoice::Cpu);
+        assert_eq!(session.inputs().len(), 1);
+    }
+
     #[test]
     fn sessions_optimise_at_a_level_every_runtime_accepts() {
         assert_eq!(
