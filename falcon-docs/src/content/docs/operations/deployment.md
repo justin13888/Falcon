@@ -727,9 +727,3 @@ image.
   with one replica, or with no cameras, and treat the second replica as
   an API and playback server only. The kind e2e asserts no lease
   takeover until they land (issue #46).
-- **An S3 `[storage.primary]` does not load.** The config loader merges
-  the default filesystem `root` into it and the S3 backend refuses the
-  key, so `values-ha.yaml`, the compose `s3` profile and the HA phase of
-  `e2e:kind` fail to start Falcon until the loader replaces a configured
-  backend wholesale (issue #101). Until then the `e2e-kind` job, and so
-  `master-tier`, fails on master.
