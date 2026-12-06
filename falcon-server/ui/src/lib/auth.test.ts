@@ -286,7 +286,26 @@ describe("completeSetup", () => {
     expect(await completeSetup("tok", "root", "long enough")).toBe(
       "setup is complete: an account exists",
     );
-    expect(get(auth)).toEqual({ phase: "unauthenticated" });
+    // The setup screen unmounts, so the login form must carry the reason.
+    expect(get(auth)).toEqual({
+      phase: "unauthenticated",
+      detail: "setup is complete: an account exists",
+    });
+  });
+
+  it("carries a failed sign-in after setup into the login form", async () => {
+    await inSetup();
+    stubApi({
+      "POST /api/setup": { status: 201, body: { username: "root" } },
+      "POST /api/auth/login": {
+        status: 429,
+        body: problem("throttled"),
+        headers: { "retry-after": "30" },
+      },
+    });
+    const message = "Too many failed attempts; try again in 30 s.";
+    expect(await completeSetup("tok", "root", "long enough")).toBe(message);
+    expect(get(auth)).toEqual({ phase: "unauthenticated", detail: message });
   });
 });
 
