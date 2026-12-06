@@ -64,6 +64,7 @@ pub(crate) async fn list_detections(
         until: query.until,
         only_unacknowledged: query.only_unacknowledged.unwrap_or(false),
         review_item_id: None,
+        cameras: None,
     };
     let rows = api
         .repositories
@@ -104,6 +105,7 @@ pub(crate) async fn list_audio_events(
         since: query.since,
         until: query.until,
         only_unacknowledged: query.only_unacknowledged.unwrap_or(false),
+        cameras: None,
     };
     let rows = api
         .repositories

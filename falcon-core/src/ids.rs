@@ -122,9 +122,20 @@ define_id!(
     "FaceEnrollmentId"
 );
 define_id!(
-    /// Identifier for a user (typically the `sub` from OIDC).
+    /// Identifier for a Falcon account, local or linked to an OIDC subject
+    /// (adr/0005).
     UserId,
     "UserId"
+);
+define_id!(
+    /// Identifier for a server-side login session.
+    SessionId,
+    "SessionId"
+);
+define_id!(
+    /// Identifier for a scoped API token.
+    ApiTokenId,
+    "ApiTokenId"
 );
 
 #[cfg(test)]

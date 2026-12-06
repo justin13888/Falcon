@@ -30,6 +30,9 @@ pub struct AudioFilter {
     pub since: Option<Timestamp>,
     pub until: Option<Timestamp>,
     pub only_unacknowledged: bool,
+    /// Only these cameras' rows: the cameras a caller is granted
+    /// (adr/0005). `None` is every camera; an empty set matches nothing.
+    pub cameras: Option<Vec<CameraId>>,
 }
 
 #[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
@@ -67,6 +70,9 @@ where
 {
     if let Some(cid) = filter.camera_id {
         q.push(" AND camera_id = ").push_bind(cid.to_string());
+    }
+    if let Some(cameras) = &filter.cameras {
+        super::push_camera_set(q, cameras);
     }
     if let Some(label) = &filter.label {
         q.push(" AND label = ").push_bind(label.clone());
@@ -316,6 +322,16 @@ mod tests {
             .await
             .unwrap(),
             2
+        );
+        // A granted camera set (adr/0005) bounds the rows.
+        assert_eq!(
+            repo.count(&AudioFilter {
+                cameras: Some(vec![b]),
+                ..Default::default()
+            })
+            .await
+            .unwrap(),
+            1
         );
         // `until` is exclusive: an event exactly at `until` is excluded.
         let excl = repo

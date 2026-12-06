@@ -91,6 +91,7 @@ pub(crate) async fn list_review_items(
         acknowledged: query.acknowledged,
         bookmarked: query.bookmarked,
         false_positive: query.false_positive,
+        cameras: None,
     };
     let rows = api
         .repositories
