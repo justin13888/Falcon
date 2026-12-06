@@ -9,14 +9,24 @@
     "dev": "vite",
     "build": "vite build",
     "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
-    "test": "vitest run"
+    "test": "vitest run",
+    "gen:api": "openapi-typescript ../../falcon-api/openapi.json -o src/api/schema.ts"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "7.3.0",
+    "openapi-typescript": "7.13.0",
     "svelte": "5.56.9",
     "svelte-check": "4.7.6",
     "typescript": "6.0.3",
     "vite": "8.2.1",
     "vitest": "4.1.10"
+  },
+  "overrides": {
+    "openapi-typescript": {
+      "typescript": "$typescript"
+    }
+  },
+  "dependencies": {
+    "openapi-fetch": "0.17.0"
   }
 }

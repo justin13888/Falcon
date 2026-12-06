@@ -27,7 +27,9 @@ local biomeStyle =
 local biomeChecks = List("--assist-enabled=false", "--no-errors-on-unmatched")
 
 // The web frontend and the docs site: the only JavaScript-family trees.
-// The committed ops UI bundle and the npm lockfile are build output.
+// The committed ops UI bundle, its generated API types and the npm lockfile
+// are build output: formatting the types would make them differ from what
+// `mise run ui:gen-api:check` regenerates.
 local webGlob =
   List(
     "falcon-server/ui/**/*.{js,mjs,ts,svelte,css,json}",
@@ -36,6 +38,7 @@ local webGlob =
 local webExclude =
   List(
     "falcon-server/ui/dist/**",
+    "falcon-server/ui/src/api/schema.ts",
     "**/node_modules/**",
     "**/package-lock.json",
   )
