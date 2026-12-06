@@ -34,6 +34,8 @@ pub struct DetectionFilter {
 pub trait DetectionRepo: Send + Sync + 'static {
     async fn insert(&self, event: &DetectionEventRow) -> Result<(), DbError>;
     async fn acknowledge(&self, id: EventId, at: Timestamp) -> Result<(), DbError>;
+    /// One detection, to check its camera before acting on it.
+    async fn get(&self, id: EventId) -> Result<Option<DetectionEventRow>, DbError>;
     async fn list(
         &self,
         filter: &DetectionFilter,
@@ -101,6 +103,21 @@ impl DetectionRepo for SqlxDetectionRepo {
             });
         }
         Ok(())
+    }
+
+    #[instrument(skip(self), fields(event_id = %id))]
+    async fn get(&self, id: EventId) -> Result<Option<DetectionEventRow>, DbError> {
+        on_pool!(self.pool, |p| sqlx::query(
+            "SELECT id, camera_id, recording_id, segment_id, occurred_at, label, confidence,
+                    bbox_xmin, bbox_ymin, bbox_xmax, bbox_ymax, acknowledged_at, review_item_id
+             FROM detection_events WHERE id = $1",
+        )
+        .bind(id.to_string())
+        .fetch_optional(p)
+        .await?
+        .as_ref()
+        .map(row_to_detection)
+        .transpose())
     }
 
     #[instrument(skip(self, filter))]
@@ -320,6 +337,8 @@ mod tests {
         assert_eq!(list.len(), 2);
         // Newest first.
         assert_eq!(list[0].id, e2.id);
+        assert_eq!(repo.get(e1.id).await.unwrap(), Some(e1.clone()));
+        assert_eq!(repo.get(EventId::new()).await.unwrap(), None);
 
         repo.acknowledge(e1.id, Timestamp::now()).await.unwrap();
         let only_open = repo

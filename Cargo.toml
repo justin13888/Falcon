@@ -143,6 +143,9 @@ quick-xml = "0.42"
 sha1 = "0.11"
 
 # Crypto / encoding
+# Local account passwords (adr/0005): argon2id PHC strings. RustCrypto, pure
+# Rust; the default features are its PHC encoding and OS-random salts.
+argon2 = "0.6"
 chacha20poly1305 = "0.11"
 hkdf = "0.13"
 sha2 = "0.11"
@@ -235,6 +238,14 @@ incremental = true
 # workspace members keep the line tables set above (deployment.md D8).
 [profile.dev.package."*"]
 debug = false
+
+# argon2id is memory-hard by design: unoptimised, one password hash takes
+# seconds, and every sign-in test hashes several (adr/0039).
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
 
 [profile.test]
 opt-level = 1

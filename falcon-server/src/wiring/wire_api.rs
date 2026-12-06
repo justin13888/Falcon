@@ -7,13 +7,13 @@ use std::sync::Arc;
 use axum::Router;
 use eyre::Context as _;
 use falcon_api::{
-    Api, ApiContext, JournalFeed, NoAuthVerifier, OidcVerifier, OpsState, ReadinessProbe,
-    TokenVerifier, cors_layer, ops_router, readiness_probe, resolve_client_ip, run_journal_writer,
-    track_http_metrics, with_api,
+    Api, ApiContext, AuthSettings, Authn, JournalFeed, OidcVerifier, OpsState, ReadinessProbe,
+    TokenVerifier, cors_layer, ops_router, readiness_probe, require_stream_access,
+    resolve_client_ip, run_journal_writer, track_http_metrics, with_api,
 };
 use falcon_core::{
-    EventBus, FalconConfig, GracefulShutdown, MetricsHandle, ObservabilityGuard, ServerConfig,
-    spawn_supervised_unit,
+    AuthConfig, EventBus, FalconConfig, GracefulShutdown, MetricsHandle, ObservabilityGuard,
+    ServerConfig, spawn_supervised_unit,
 };
 use falcon_db::Repositories;
 use falcon_live::HlsRegistry;
@@ -57,6 +57,52 @@ pub(super) fn resolve_public_origin(server: &ServerConfig) -> Result<Url, Wiring
             server.bind
         ))
     })
+}
+
+/// The credential resolver over the account store (adr/0039): OIDC only
+/// when `auth.issuer` and `auth.audience` are set, local accounts always.
+pub(super) async fn authenticator(
+    auth: &AuthConfig,
+    server: &ServerConfig,
+    repos: Repositories,
+) -> eyre::Result<Authn> {
+    let oidc: Option<Arc<dyn TokenVerifier>> = if auth.enabled && auth.oidc_enabled() {
+        Some(Arc::new(
+            OidcVerifier::from_config(auth)
+                .await
+                .map_err(|e| eyre::eyre!("oidc verifier init: {e}"))?,
+        ))
+    } else {
+        None
+    };
+    // The cookie is `Secure` unless the configured origin is plain HTTP, so
+    // a loopback development setup can still sign in.
+    let cookie_secure = server
+        .public_origin
+        .as_ref()
+        .is_none_or(|origin| origin.scheme() == "https");
+    let settings = AuthSettings {
+        enforced: auth.enabled,
+        session_ttl: auth.session_ttl,
+        cookie_secure,
+        login_max_failures: auth.login_max_failures,
+        login_window: auth.login_window,
+    };
+    Ok(Authn::new(repos, settings, oidc))
+}
+
+/// With no account yet, log the one-time setup token once, loudly: it is
+/// the only way to create the first admin besides `falcon admin create`.
+pub(super) async fn announce_setup(authn: &Authn) {
+    match authn.issue_setup_token().await {
+        Ok(Some(token)) => warn!(
+            setup_token = %token,
+            "no account exists: create the first admin with POST /api/setup and this \
+             one-time token, or run `falcon admin create`"
+        ),
+        Ok(None) => {}
+        Err(e) => warn!(error = %e, "could not count accounts; first-run setup is closed"),
+    }
 }
 
 /// Journal every bus event, supervised, and return the feed the event
@@ -117,7 +163,17 @@ pub(super) async fn build_router(
     // repositories, object storage, disk watermark). Built before `repos` is
     // moved into the API context ([api/http] readiness Design).
     let readiness = readiness_probe(repos.clone(), storage.clone(), disk_monitor);
+    #[cfg(not(feature = "dev-noauth"))]
+    if !config.auth.enabled {
+        eyre::bail!(
+            "auth.enabled = false but the `dev-noauth` feature is not compiled in. \
+             Refusing to start without auth."
+        );
+    }
+    let authn = authenticator(&config.auth, &config.server, repos.clone()).await?;
+    announce_setup(&authn).await;
     let context = ApiContext {
+        auth: authn.clone(),
         repositories: repos,
         public_origin,
         matcher: face_matcher,
@@ -152,24 +208,8 @@ pub(super) async fn build_router(
         // graceful drain is not held by a connection that never finishes.
         shutdown: shutdown.child_token(),
     };
-    let verifier: Arc<dyn TokenVerifier> = if config.auth.enabled {
-        Arc::new(
-            OidcVerifier::from_config(&config.auth)
-                .await
-                .map_err(|e| eyre::eyre!("oidc verifier init: {e}"))?,
-        )
-    } else {
-        Arc::new(NoAuthVerifier)
-    };
-    #[cfg(not(feature = "dev-noauth"))]
-    if !config.auth.enabled {
-        eyre::bail!(
-            "auth.enabled = false but the `dev-noauth` feature is not compiled in. \
-             Refusing to start without auth."
-        );
-    }
-    let service = falcon_api::service(Api::new(context, verifier))
-        .map_err(|e| eyre::eyre!("api router: {e}"))?;
+    let service =
+        falcon_api::service(Api::new(context)).map_err(|e| eyre::eyre!("api router: {e}"))?;
     // With a split ops bind (`observability.metrics_bind`), `/metrics` exists
     // only on the ops listener, so the main listener's health routes are
     // built without a metrics handle ([api/http] route table).
@@ -186,7 +226,15 @@ pub(super) async fn build_router(
     // Middleware: an exact-origin CORS allowlist from `server.cors_allow_origins`
     // (empty ⇒ no CORS headers) and request tracing on every route
     // ([server/wiring] HTTP-middleware row, [api/http] CORS policy).
-    let mut router: Router = health.merge(hls_registry.clone().router());
+    // HLS takes the API's credentials and camera grants (adr/0039).
+    let hls = hls_registry
+        .clone()
+        .router()
+        .layer(axum::middleware::from_fn_with_state(
+            authn,
+            require_stream_access,
+        ));
+    let mut router: Router = health.merge(hls);
     // Ops UI mounted only when enabled — absent routes 404 (api/http.md D3).
     // The auth section feeds the shell's static PKCE configuration and the
     // issuer entries of the UI's Content-Security-Policy ([server/ops-ui]).

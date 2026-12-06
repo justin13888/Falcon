@@ -10,8 +10,8 @@ use super::Page;
 use crate::context::ApiContext;
 use crate::discovery::DiscoveryError;
 use crate::error::ApiError;
-use crate::security::{Admin, FalconToken};
-use crate::types::{AuditEntry, BuildIdentity, DiscoveredCamera, Me, SystemHealth};
+use crate::security::{Admin, Caller, View};
+use crate::types::{AuditEntry, BuildIdentity, DiscoveredCamera, SystemHealth};
 
 /// How long a discovery probe listens when the request does not say.
 /// WS-Discovery replies trickle in with no "that's everyone" signal, so the
@@ -27,12 +27,6 @@ pub(crate) struct DiscoveryQuery {
     pub timeout_seconds: Option<u32>,
 }
 
-/// The authenticated caller.
-#[kynos::get("/me")]
-pub(crate) async fn me(Auth(user): Auth<FalconToken>) -> Json<Me> {
-    Json(Me::from(user))
-}
-
 /// Probes the local network for ONVIF devices.
 ///
 /// Admin-only, because it makes the server send multicast traffic on the
@@ -42,7 +36,7 @@ pub(crate) async fn me(Auth(user): Auth<FalconToken>) -> Json<Me> {
 /// ONVIF password lives.
 #[kynos::post("/discovery")]
 pub(crate) async fn discover_cameras(
-    _caller: Scoped<FalconToken, Admin>,
+    _caller: Scoped<Caller, Admin>,
     Inject(api): Inject<Arc<ApiContext>>,
     Query(query): Query<DiscoveryQuery>,
 ) -> Result<Json<Vec<DiscoveredCamera>>, ApiError> {
@@ -68,7 +62,7 @@ pub(crate) async fn discover_cameras(
 /// Lists recorded health and operational messages, newest first.
 #[kynos::get("/system/health-events")]
 pub(crate) async fn system_health(
-    Auth(_user): Auth<FalconToken>,
+    _caller: Scoped<Caller, View>,
     Inject(api): Inject<Arc<ApiContext>>,
     Query(page): Query<Page>,
 ) -> Result<Json<Vec<SystemHealth>>, ApiError> {
@@ -83,7 +77,7 @@ pub(crate) async fn system_health(
 /// Lists administrative actions, newest first.
 #[kynos::get("/audit-log")]
 pub(crate) async fn audit_log(
-    _caller: Scoped<FalconToken, Admin>,
+    _caller: Scoped<Caller, Admin>,
     Inject(api): Inject<Arc<ApiContext>>,
     Query(page): Query<Page>,
 ) -> Result<Json<Vec<AuditEntry>>, ApiError> {

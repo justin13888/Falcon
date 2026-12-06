@@ -11,7 +11,7 @@ use falcon_core::{
 };
 use jiff::{SignedDuration, Timestamp};
 use serde_json::Value;
-use support::{Harness, VIEWER};
+use support::{Harness, OPERATOR, VIEWER};
 
 fn item(camera_id: CameraId, at: Timestamp, severity: ReviewSeverity) -> ReviewItemRow {
     ReviewItemRow {
@@ -140,7 +140,7 @@ async fn review_marks_set_clear_and_filter_independently() {
     let path = |mark: &str| format!("/api/review/{}/{mark}", first.id);
 
     for mark in ["acknowledged", "bookmarked", "false-positive"] {
-        let res = h.client.put(&path(mark)).bearer(VIEWER).send().await;
+        let res = h.client.put(&path(mark)).bearer(OPERATOR).send().await;
         res.assert_status(200);
         let body: Value = res.json();
         assert_eq!(body["id"], first.id.to_string());
@@ -165,7 +165,7 @@ async fn review_marks_set_clear_and_filter_independently() {
     let res = h
         .client
         .delete(&path("bookmarked"))
-        .bearer(VIEWER)
+        .bearer(OPERATOR)
         .send()
         .await;
     res.assert_status(200);
@@ -177,7 +177,7 @@ async fn review_marks_set_clear_and_filter_independently() {
     for mark in ["acknowledged", "false-positive"] {
         h.client
             .delete(&path(mark))
-            .bearer(VIEWER)
+            .bearer(OPERATOR)
             .send()
             .await
             .assert_status(200);
@@ -190,7 +190,7 @@ async fn review_marks_set_clear_and_filter_independently() {
     // The analyzer rewriting the item later never clears a reviewer's mark.
     h.client
         .put(&path("acknowledged"))
-        .bearer(VIEWER)
+        .bearer(OPERATOR)
         .send()
         .await
         .assert_status(200);
@@ -202,7 +202,7 @@ async fn review_marks_set_clear_and_filter_independently() {
     for mark in ["acknowledged", "bookmarked", "false-positive"] {
         h.client
             .put(&format!("/api/review/{ghost}/{mark}"))
-            .bearer(VIEWER)
+            .bearer(OPERATOR)
             .send()
             .await
             .assert_problem(404, &format!("{PROBLEM_BASE}not-found"));

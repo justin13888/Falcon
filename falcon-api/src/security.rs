@@ -1,99 +1,222 @@
-//! How an API request proves who sent it.
+//! How an API request proves who sent it (adr/0005, adr/0039).
 //!
-//! One scheme, a bearer token, declared once so the OpenAPI document and the
-//! check cannot disagree. The token's verification is the [`TokenVerifier`]
-//! the composition root chose: OIDC JWT validation, or the `dev-noauth`
-//! verifier that accepts any token as the synthetic admin. A token must be
-//! present either way, so the document's security requirement holds for
-//! every build.
+//! Two schemes, declared once so the OpenAPI document and the check cannot
+//! disagree, and every guarded operation accepts either ([`Caller`]):
 //!
-//! Roles are scopes: an operation guarded by `Scoped<FalconToken, Admin>`
-//! names `admin` in its security requirement and is answered with a 403 when
-//! the verified user lacks the role.
-
-use std::sync::Arc;
+//! - [`BearerAuth`]: `Authorization: Bearer` with a session token or a
+//!   scoped API token Falcon issued, or, when OIDC is configured, an access
+//!   token from the issuer. Apps and the CLI use it.
+//! - [`SessionCookie`]: the HttpOnly `falcon_session` cookie a web login
+//!   sets. An unsafe request (anything but `GET`, `HEAD` and `OPTIONS`)
+//!   carrying it must also send `X-Falcon-CSRF`, which a cross-site form
+//!   cannot.
+//!
+//! Permissions are scopes: `Scoped<Caller, Operate>` demands the `operate`
+//! permission and answers 403 without it. Per-camera grants are checked by
+//! the handlers, which know the camera a request names.
 
 use kynos::error::rejection::AuthRejection as Rejection;
+use kynos::http::{Method, Parts};
 use kynos::prelude::*;
 use kynos::security::auth::Scopes;
-use kynos::security::carrier::BearerToken;
-use kynos::security::{Authenticator, Authorizer, Scope};
+use kynos::security::carrier::{self, BearerToken, Carries, KeyLocation};
+use kynos::security::requirement::{AnyOf, Either2};
+use kynos::security::{Authenticator, Authorizer, SecurityScheme};
 
-use crate::auth::{AuthTransport, TokenVerifier, User, record_auth_failure};
+use crate::auth::{
+    AuthFailureReason, AuthRejection, AuthTransport, Authn, AuthnError, Permission, Principal,
+    record_auth_failure,
+};
 use crate::request::RequestMeta;
 
-/// An access token from the configured OIDC issuer.
-#[derive(Debug, SecurityScheme)]
-#[security(bearer(format = "JWT"))]
-#[security(
-    credential = User,
-    scope = Role,
-    description = "An access token (JWT) from the OIDC issuer named by `auth.issuer`"
-)]
-pub struct FalconToken;
+/// The session cookie's name.
+pub const SESSION_COOKIE: &str = "falcon_session";
+/// The header an unsafe cookie-authenticated request must carry.
+pub const CSRF_HEADER: &str = "x-falcon-csrf";
 
-/// A role a verified user can hold, used as the token's scope.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Role {
-    /// Configures cameras, faces and discovery, and reads the audit log.
-    Admin,
+/// A session or API token Falcon issued, or an OIDC access token.
+#[derive(Debug, SecurityScheme)]
+#[security(bearer)]
+#[security(
+    credential = Principal,
+    scope = Permission,
+    unavailable,
+    description = "A session token from `POST /api/auth/login`, a scoped API token, or, \
+                   when OIDC is configured, an access token from `auth.issuer`"
+)]
+pub struct BearerAuth;
+
+/// The web client's login session.
+#[derive(Debug, SecurityScheme)]
+#[security(api_key(in = "cookie", name = "falcon_session"))]
+#[security(
+    credential = Principal,
+    scope = Permission,
+    unavailable,
+    carrier = manual,
+    description = "The HttpOnly session cookie `POST /api/auth/login` sets. Requests other \
+                   than GET, HEAD and OPTIONS must also send an `X-Falcon-CSRF` header"
+)]
+pub struct SessionCookie;
+
+/// A session cookie as a request presented it.
+#[derive(Debug)]
+pub struct PresentedCookie {
+    secret: String,
+    /// A safe method, or an unsafe one carrying [`CSRF_HEADER`].
+    csrf_ok: bool,
 }
 
-impl Scope for Role {
-    fn name(&self) -> &'static str {
-        match self {
-            Self::Admin => "admin",
-        }
+impl Carries for SessionCookie {
+    type Presented = PresentedCookie;
+
+    fn present(parts: &Parts) -> Result<Option<PresentedCookie>, Rejection> {
+        let Some(key) = carrier::api_key(parts, KeyLocation::Cookie, SESSION_COOKIE)? else {
+            return Ok(None);
+        };
+        let safe = matches!(parts.method, Method::GET | Method::HEAD | Method::OPTIONS);
+        Ok(Some(PresentedCookie {
+            secret: key.into_inner(),
+            csrf_ok: safe || parts.headers.contains_key(CSRF_HEADER),
+        }))
     }
 }
 
-/// The scope set of an admin-only operation.
+/// What every guarded operation accepts: a bearer token, or the cookie.
+pub type Caller = AnyOf<(BearerAuth, SessionCookie)>;
+
+/// The principal whichever scheme authenticated.
+#[must_use]
+pub(crate) fn principal(credential: Either2<Principal, Principal>) -> Principal {
+    match credential {
+        Either2::First(p) | Either2::Second(p) => p,
+    }
+}
+
+/// The scope set of an operation any viewer may call.
+#[derive(Debug)]
+pub struct View;
+
+impl Scopes for View {
+    type Scope = Permission;
+    const REQUIRED: &'static [Permission] = &[Permission::View];
+}
+
+/// The scope set of an operation that marks events: operators and admins.
+#[derive(Debug)]
+pub struct Operate;
+
+impl Scopes for Operate {
+    type Scope = Permission;
+    const REQUIRED: &'static [Permission] = &[Permission::Operate];
+}
+
+/// The scope set of an administrative operation.
 #[derive(Debug)]
 pub struct Admin;
 
 impl Scopes for Admin {
-    type Scope = Role;
-    const REQUIRED: &'static [Role] = &[Role::Admin];
+    type Scope = Permission;
+    const REQUIRED: &'static [Permission] = &[Permission::Admin];
 }
 
-/// The [`TokenVerifier`] the API context authenticates with.
-#[derive(Clone)]
-pub struct Verifier(pub Arc<dyn TokenVerifier>);
-
-impl std::fmt::Debug for Verifier {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("Verifier").field(&self.0.name()).finish()
-    }
-}
-
-impl<C: Sync> Authenticator<FalconToken, C> for Verifier {
-    async fn authenticate(&self, presented: BearerToken, context: &C) -> Result<User, Rejection> {
-        let _ = context;
-        self.0
-            .verify(presented.as_str())
-            .await
-            .map_err(|rejection| {
-                // One WARN and one counter increment per rejected token, with no
-                // token material; the client gets the opaque 401 (api/auth.md D7).
-                let meta = RequestMeta::current();
-                record_auth_failure(
-                    &rejection,
-                    meta.client_ip,
-                    AuthTransport::Http,
-                    meta.path.as_deref().unwrap_or("unknown"),
-                );
+/// Log and count a rejection, then answer it: 401 for a bad credential,
+/// 403 for a missing CSRF header, 503 when the store could not be read.
+fn reject<S: SecurityScheme>(error: AuthnError, transport: AuthTransport) -> Rejection {
+    match error {
+        AuthnError::Rejected(rejection) => {
+            let meta = RequestMeta::current();
+            record_auth_failure(
+                &rejection,
+                meta.client_ip,
+                transport,
+                meta.path.as_deref().unwrap_or("unknown"),
+            );
+            if rejection.reason == AuthFailureReason::MissingCsrf {
+                Rejection::forbidden()
+            } else {
                 Rejection::unauthenticated()
-            })
+            }
+        }
+        AuthnError::Unavailable => Rejection::unavailable::<S>(),
     }
 }
 
-impl<C: Sync> Authorizer<FalconToken, C, Role> for Verifier {
-    async fn authorize(&self, user: &User, roles: &[Role], context: &C) -> Result<(), Rejection> {
+impl<C: Sync> Authenticator<BearerAuth, C> for Authn {
+    async fn authenticate(
+        &self,
+        presented: BearerToken,
+        context: &C,
+    ) -> Result<Principal, Rejection> {
         let _ = context;
-        if roles.iter().all(|role| user.has_role(role.name())) {
-            Ok(())
+        self.authenticate_bearer(presented.as_str())
+            .await
+            .map_err(|e| reject::<BearerAuth>(e, AuthTransport::Http))
+    }
+}
+
+impl<C: Sync> Authenticator<SessionCookie, C> for Authn {
+    async fn authenticate(
+        &self,
+        presented: PresentedCookie,
+        context: &C,
+    ) -> Result<Principal, Rejection> {
+        let _ = context;
+        let result = if presented.csrf_ok {
+            self.authenticate_cookie(&presented.secret).await
         } else {
-            Err(Rejection::forbidden())
-        }
+            Err(AuthnError::Rejected(AuthRejection::because(
+                AuthFailureReason::MissingCsrf,
+            )))
+        };
+        result.map_err(|e| reject::<SessionCookie>(e, AuthTransport::Cookie))
+    }
+}
+
+/// Every demanded permission must be one the credential carries.
+fn authorize(principal: &Principal, demanded: &[Permission]) -> Result<(), Rejection> {
+    if demanded.iter().all(|p| principal.has(*p)) {
+        Ok(())
+    } else {
+        Err(Rejection::forbidden())
+    }
+}
+
+impl<C: Sync> Authorizer<BearerAuth, C, Permission> for Authn {
+    async fn authorize(
+        &self,
+        principal: &Principal,
+        scopes: &[Permission],
+        context: &C,
+    ) -> Result<(), Rejection> {
+        let _ = context;
+        authorize(principal, scopes)
+    }
+}
+
+impl<C: Sync> Authorizer<SessionCookie, C, Permission> for Authn {
+    async fn authorize(
+        &self,
+        principal: &Principal,
+        scopes: &[Permission],
+        context: &C,
+    ) -> Result<(), Rejection> {
+        let _ = context;
+        authorize(principal, scopes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kynos::security::Scope;
+
+    use super::*;
+
+    #[test]
+    fn scope_names_are_the_permission_names() {
+        assert_eq!(Permission::View.name(), "view");
+        assert_eq!(Operate::REQUIRED, &[Permission::Operate]);
+        assert_eq!(Admin::REQUIRED, &[Permission::Admin]);
+        assert_eq!(View::REQUIRED, &[Permission::View]);
     }
 }

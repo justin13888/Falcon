@@ -9,7 +9,7 @@ use falcon_api::PROBLEM_BASE;
 use falcon_core::{AudioEventRow, CameraId, DetectionEventRow, EventId};
 use jiff::{SignedDuration, Timestamp};
 use serde_json::Value;
-use support::{Harness, VIEWER};
+use support::{Harness, OPERATOR, VIEWER};
 
 fn detection(camera_id: CameraId, label: &str, at: Timestamp) -> DetectionEventRow {
     DetectionEventRow {
@@ -91,7 +91,7 @@ async fn detections_filter_page_and_acknowledge() {
 
     h.client
         .post(&format!("/api/detections/{}/acknowledge", id(0)))
-        .bearer(VIEWER)
+        .bearer(OPERATOR)
         .send()
         .await
         .assert_status(204);
@@ -102,7 +102,7 @@ async fn detections_filter_page_and_acknowledge() {
 
     h.client
         .post(&format!("/api/detections/{}/acknowledge", EventId::new()))
-        .bearer(VIEWER)
+        .bearer(OPERATOR)
         .send()
         .await
         .assert_problem(404, &format!("{PROBLEM_BASE}not-found"));
@@ -144,7 +144,7 @@ async fn audio_events_filter_page_and_acknowledge() {
 
     h.client
         .post(&format!("/api/audio-events/{}/acknowledge", id(1)))
-        .bearer(VIEWER)
+        .bearer(OPERATOR)
         .send()
         .await
         .assert_status(204);
@@ -152,7 +152,7 @@ async fn audio_events_filter_page_and_acknowledge() {
     assert_eq!(ids(&open), [id(2), id(0)]);
     h.client
         .post(&format!("/api/audio-events/{}/acknowledge", EventId::new()))
-        .bearer(VIEWER)
+        .bearer(OPERATOR)
         .send()
         .await
         .assert_problem(404, &format!("{PROBLEM_BASE}not-found"));

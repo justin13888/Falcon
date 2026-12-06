@@ -13,9 +13,10 @@ use kynos::prelude::*;
 use uuid::Uuid;
 
 use super::{Page, record_audit};
+use crate::auth::CameraAccess;
 use crate::context::ApiContext;
 use crate::error::ApiError;
-use crate::security::{Admin, FalconToken};
+use crate::security::{Admin, Caller, View, principal};
 use crate::types::{EnrollFace, FaceIdentity, FaceMatch, RenameFaceIdentity};
 
 /// What `/faces/identities/{identity_id}` captures.
@@ -61,7 +62,7 @@ async fn identity(api: &ApiContext, id: FaceIdentityId) -> Result<FaceIdentity, 
 /// Lists face identities by name.
 #[kynos::get("/faces/identities")]
 pub(crate) async fn list_face_identities(
-    Auth(_user): Auth<FalconToken>,
+    _caller: Scoped<Caller, View>,
     Inject(api): Inject<Arc<ApiContext>>,
     Query(page): Query<Page>,
 ) -> Result<Json<Vec<FaceIdentity>>, ApiError> {
@@ -77,11 +78,11 @@ pub(crate) async fn list_face_identities(
 /// answers the identity it joined.
 #[kynos::post("/faces/enrollments")]
 pub(crate) async fn enroll_face(
-    caller: Scoped<FalconToken, Admin>,
+    caller: Scoped<Caller, Admin>,
     Inject(api): Inject<Arc<ApiContext>>,
     Json(input): Json<EnrollFace>,
 ) -> Result<Json<FaceIdentity>, ApiError> {
-    let user = caller.into_inner();
+    let user = principal(caller.into_inner());
     let now = Timestamp::now();
     let identity_id = match input.identity_id {
         Some(id) => {
@@ -127,12 +128,12 @@ pub(crate) async fn enroll_face(
 /// untouched, so matching is unaffected.
 #[kynos::patch("/faces/identities/{identity_id}")]
 pub(crate) async fn rename_face_identity(
-    caller: Scoped<FalconToken, Admin>,
+    caller: Scoped<Caller, Admin>,
     Inject(api): Inject<Arc<ApiContext>>,
     Path(path): Path<IdentityPath>,
     Json(input): Json<RenameFaceIdentity>,
 ) -> Result<Json<FaceIdentity>, ApiError> {
-    let user = caller.into_inner();
+    let user = principal(caller.into_inner());
     let id = FaceIdentityId::from(path.identity_id);
     let name = input.name.trim().to_owned();
     if name.is_empty() {
@@ -156,11 +157,11 @@ pub(crate) async fn rename_face_identity(
 /// Deletes a face identity with its enrollments and its match history.
 #[kynos::delete("/faces/identities/{identity_id}")]
 pub(crate) async fn delete_face_identity(
-    caller: Scoped<FalconToken, Admin>,
+    caller: Scoped<Caller, Admin>,
     Inject(api): Inject<Arc<ApiContext>>,
     Path(path): Path<IdentityPath>,
 ) -> Result<NoContent, ApiError> {
-    let user = caller.into_inner();
+    let user = principal(caller.into_inner());
     let id = FaceIdentityId::from(path.identity_id);
     api.repositories.faces.delete_identity(id).await?;
     refresh_matcher(&api, "delete_face_identity").await;
@@ -182,11 +183,11 @@ pub(crate) async fn delete_face_identity(
 /// longer exists. Erasing a person is deleting the identity.
 #[kynos::delete("/faces/enrollments/{enrollment_id}")]
 pub(crate) async fn delete_face_enrollment(
-    caller: Scoped<FalconToken, Admin>,
+    caller: Scoped<Caller, Admin>,
     Inject(api): Inject<Arc<ApiContext>>,
     Path(path): Path<EnrollmentPath>,
 ) -> Result<NoContent, ApiError> {
-    let user = caller.into_inner();
+    let user = principal(caller.into_inner());
     let id = FaceEnrollmentId::from(path.enrollment_id);
     api.repositories.faces.delete_enrollment(id).await?;
     refresh_matcher(&api, "delete_face_enrollment").await;
@@ -207,7 +208,7 @@ pub(crate) async fn delete_face_enrollment(
 /// scan of every match ever recorded is not offered.
 #[kynos::get("/faces/matches")]
 pub(crate) async fn list_face_matches(
-    Auth(_user): Auth<FalconToken>,
+    caller: Scoped<Caller, View>,
     Inject(api): Inject<Arc<ApiContext>>,
     Query(query): Query<MatchQuery>,
 ) -> Result<Json<Vec<FaceMatch>>, ApiError> {
@@ -216,14 +217,23 @@ pub(crate) async fn list_face_matches(
         offset: query.offset,
     };
     let (limit, offset) = (page.limit(), page.offset());
+    let caller = principal(caller.into_inner());
     let faces = &api.repositories.faces;
     let rows = match (query.camera_id, query.identity_id) {
         (Some(camera), None) => {
+            super::require_camera(&caller, camera.into())?;
             faces
                 .list_matches_for_camera(camera.into(), limit, offset)
                 .await?
         }
         (None, Some(identity)) => {
+            // An identity's matches span every camera: one page cannot be
+            // narrowed to some cameras and stay a full page.
+            if caller.cameras != CameraAccess::All {
+                return Err(ApiError::Forbidden(
+                    "listing by identity_id needs access to every camera; pass camera_id".into(),
+                ));
+            }
             faces
                 .list_matches_for_identity(identity.into(), limit, offset)
                 .await?

@@ -16,10 +16,10 @@ use kynos::security::Authenticates;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
-use crate::auth::TokenVerifier;
+use crate::auth::Authn;
 use crate::discovery::DiscoveryBackend;
 use crate::journal::JournalFeed;
-use crate::security::{FalconToken, Verifier};
+use crate::security::{BearerAuth, SessionCookie};
 
 /// A camera lifecycle hook failed: the DB write went through but the runtime
 /// chain could not be started, rebuilt or torn down. The message reaches the
@@ -103,6 +103,9 @@ pub struct ApiContext {
     /// Cancelled at shutdown; ends every open event stream so the host's
     /// graceful drain is not held open by a connection that never finishes.
     pub shutdown: CancellationToken,
+    /// Resolves credentials, and holds the login limiter and the first-run
+    /// setup token (adr/0005).
+    pub auth: Authn,
 }
 
 impl std::fmt::Debug for ApiContext {
@@ -117,15 +120,16 @@ impl std::fmt::Debug for ApiContext {
 #[derive(Clone, Debug)]
 pub struct Api {
     context: Arc<ApiContext>,
-    verifier: Verifier,
+    authn: Authn,
 }
 
 impl Api {
     #[must_use]
-    pub fn new(context: ApiContext, verifier: Arc<dyn TokenVerifier>) -> Self {
+    pub fn new(context: ApiContext) -> Self {
+        let authn = context.auth.clone();
         Self {
             context: Arc::new(context),
-            verifier: Verifier(verifier),
+            authn,
         }
     }
 
@@ -142,10 +146,18 @@ impl Provides<Arc<ApiContext>> for Api {
     }
 }
 
-impl Authenticates<FalconToken> for Api {
-    type Authenticator = Verifier;
+impl Authenticates<BearerAuth> for Api {
+    type Authenticator = Authn;
 
     fn authenticator(&self) -> &Self::Authenticator {
-        &self.verifier
+        &self.authn
+    }
+}
+
+impl Authenticates<SessionCookie> for Api {
+    type Authenticator = Authn;
+
+    fn authenticator(&self) -> &Self::Authenticator {
+        &self.authn
     }
 }
