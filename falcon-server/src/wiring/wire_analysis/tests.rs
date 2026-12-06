@@ -57,3 +57,40 @@ fn only_video_frames_become_units() {
     assert!(unit_from_frame(frame(FrameKind::Video(VideoCodec::H265))).is_some());
     assert!(unit_from_frame(frame(FrameKind::Audio(AudioCodec::Aac))).is_none());
 }
+
+/// Every combination: an analysed camera reads its substream when it has
+/// one and its main-stream keyframes otherwise, and a keyframe broadcaster
+/// exists exactly when keyframe analysis or the motion-gate pump reads it.
+#[test]
+fn each_chain_reads_analysis_from_the_right_stream() {
+    use AnalysisSource::{MainKeyframes, None, Substream};
+    for analysed in [false, true] {
+        for substream in [false, true] {
+            for pump in [false, true] {
+                let plan = chain_analysis(analysed, substream, pump);
+                let source = match (analysed, substream) {
+                    (false, _) => None,
+                    (true, true) => Substream,
+                    (true, false) => MainKeyframes,
+                };
+                assert_eq!(
+                    plan,
+                    ChainAnalysis {
+                        source,
+                        broadcaster: pump || source == MainKeyframes,
+                    },
+                    "analysed {analysed}, substream {substream}, pump {pump}"
+                );
+            }
+        }
+    }
+}
+
+/// The analysis queue degrades `cv:persistence` under its own cause, never
+/// the motion-gate pump's, so neither queue's drain recovers the other.
+#[test]
+fn the_analysis_queue_has_its_own_health_cause() {
+    use crate::wiring::wire_vision::{AUDIO_WRITES_CAUSE, PUMP_WRITES_CAUSE};
+    assert_ne!(ANALYSIS_WRITES_CAUSE, PUMP_WRITES_CAUSE);
+    assert_ne!(ANALYSIS_WRITES_CAUSE, AUDIO_WRITES_CAUSE);
+}

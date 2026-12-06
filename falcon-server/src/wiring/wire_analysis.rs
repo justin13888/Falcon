@@ -68,6 +68,43 @@ pub(crate) struct AnalysisRigParts<'a> {
     pub(crate) faces: Option<FaceStack>,
 }
 
+/// Where a camera's analysis frames come from (adr/0011).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AnalysisSource {
+    /// The camera is not analysed.
+    None,
+    /// Every access unit of the camera's substream.
+    Substream,
+    /// The main stream's keyframes, for a camera with no substream.
+    MainKeyframes,
+}
+
+/// How one camera chain is wired for analysis and the motion-gate pump.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ChainAnalysis {
+    pub(crate) source: AnalysisSource,
+    /// Whether the chain tees its main-stream keyframes into a
+    /// `KeyframeBroadcaster`: for main-keyframe analysis, for the
+    /// motion-gate pump, or both.
+    pub(crate) broadcaster: bool,
+}
+
+/// Plan a chain's analysis. `analysed`: a rig is running and the camera
+/// opted into detection. `substream`: the camera's substream ingest was
+/// built. `motion_pump`: the camera gates recording on motion and the
+/// decode pump runs.
+pub(crate) fn chain_analysis(analysed: bool, substream: bool, motion_pump: bool) -> ChainAnalysis {
+    let source = match (analysed, substream) {
+        (false, _) => AnalysisSource::None,
+        (true, true) => AnalysisSource::Substream,
+        (true, false) => AnalysisSource::MainKeyframes,
+    };
+    ChainAnalysis {
+        source,
+        broadcaster: motion_pump || source == AnalysisSource::MainKeyframes,
+    }
+}
+
 /// The tracker's thresholds for a detection configuration: a track is born
 /// and reported at `confidence_threshold`, and kept alive by detections
 /// down to the tracker's low threshold.
@@ -253,6 +290,34 @@ pub(crate) fn unit_from_keyframe(notice: &KeyframeNotice) -> AnalysisAccessUnit 
         keyframe: true,
         received_at: notice.received_at,
     }
+}
+
+/// A rig over `detector` with the default detection configuration, for
+/// tests that run real analyzers.
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+pub(crate) fn test_rig(
+    detector: Arc<dyn BatchDetector>,
+    repos: &Repositories,
+    event_bus: &Arc<dyn EventBus>,
+) -> AnalysisRig {
+    let clock: Arc<dyn Clock> = falcon_core::WallClock::shared();
+    let health = HealthRegistry::new(event_bus.clone());
+    let persistence = health.component("cv:persistence");
+    AnalysisRig::new(
+        detector,
+        AnalysisRigParts {
+            detection: &DetectionConfig::default(),
+            repos,
+            event_bus,
+            clock: &clock,
+            health: &health,
+            persistence_health: &persistence,
+            cursors: &RecordingCursors::new(),
+            faces: None,
+        },
+    )
+    .expect("start the inference pool")
 }
 
 #[cfg(test)]

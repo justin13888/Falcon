@@ -35,7 +35,8 @@ use url::Url;
 use falcon_ingest::{build_camera_ingest, build_substream_ingest};
 
 use crate::wiring::{
-    MotionGateDirectory, WiringError, build_onvif_motion_source, select_motion_gate,
+    AnalysisSource, MotionGateDirectory, WiringError, build_onvif_motion_source, chain_analysis,
+    select_motion_gate,
 };
 
 /// Per-camera keyframe ring capacity ([stream/keyframes] Design): at one
@@ -79,8 +80,10 @@ pub(crate) fn camera_config_from_row(row: &falcon_db::Camera) -> Result<CameraCo
         id: row.id,
         name: row.name.clone(),
         url,
-        // A camera row carries one URL; give it a substream through the
-        // config file (configuration.md `substream_url`).
+        // A camera row carries one URL, so a runtime camera is analysed on
+        // its main-stream keyframes; give it a substream through the config
+        // file (configuration.md `substream_url`) until camera settings
+        // move into the database.
         substream_url: None,
         username: None,
         password_env: None,
@@ -341,8 +344,8 @@ impl CameraRegistry {
             .cv_keyframes
             .as_ref()
             .filter(|_| cfg.motion_gating);
-        let keyframe_analysis = analysed && substream.is_none();
-        let broadcaster = (pump.is_some() || keyframe_analysis).then(|| {
+        let plan = chain_analysis(analysed, substream.is_some(), pump.is_some());
+        let broadcaster = plan.broadcaster.then(|| {
             Arc::new(
                 KeyframeBroadcaster::for_camera(cfg.id, KEYFRAME_RING_CAPACITY).with_health(
                     HealthSignal::new(
@@ -355,7 +358,7 @@ impl CameraRegistry {
         if let Some(rig) = &self.deps.analysis {
             let keyframes = broadcaster
                 .as_ref()
-                .filter(|_| keyframe_analysis)
+                .filter(|_| plan.source == AnalysisSource::MainKeyframes)
                 .map(|b| b.subscribe());
             for (name, task) in rig.camera_tasks(cfg, substream, keyframes, &token) {
                 tasks.push(spawn_chain_unit(
@@ -689,6 +692,14 @@ mod tests {
     }
 
     async fn registry_over(infra: &TestInfra, shutdown: &GracefulShutdown) -> Arc<CameraRegistry> {
+        registry_with(infra, shutdown, None)
+    }
+
+    fn registry_with(
+        infra: &TestInfra,
+        shutdown: &GracefulShutdown,
+        analysis: Option<Arc<crate::wiring::AnalysisRig>>,
+    ) -> Arc<CameraRegistry> {
         CameraRegistry::new(CameraRegistryDeps {
             repos: infra.repos.clone(),
             storage: infra.storage.clone(),
@@ -698,7 +709,7 @@ mod tests {
             ingest: IngestConfig::default(),
             shutdown: shutdown.clone(),
             cv_keyframes: None,
-            analysis: None,
+            analysis,
             motion_gates: Arc::new(MotionGateDirectory::default()),
             // Test chains run synthetic H.264 streams on the CPU backend's
             // capability, so no gate ever fails open for codec reasons.
@@ -1075,6 +1086,10 @@ mod tests {
         );
         assert_eq!(cfg.retention_days, 0, "runtime cameras keep forever");
         assert!(!cfg.motion_gating, "always record by default");
+        assert!(
+            cfg.substream_url.is_none(),
+            "a runtime camera is analysed on its main-stream keyframes"
+        );
         assert!(cfg.detection_enabled);
         assert!(cfg.face_enabled);
     }
@@ -1085,5 +1100,95 @@ mod tests {
         row.url = "not a url".into();
         let err = camera_config_from_row(&row).expect_err("must refuse");
         assert!(matches!(err, WiringError::InvalidCameraUrl { .. }));
+    }
+
+    /// Detects nothing: these chains never decode a real picture.
+    struct NoDetector;
+
+    impl falcon_vision::BatchDetector for NoDetector {
+        fn detect_batch(
+            &self,
+            crops: &[image::RgbImage],
+        ) -> Result<Vec<Vec<falcon_vision::Detection>>, falcon_vision::CvError> {
+            Ok(vec![Vec::new(); crops.len()])
+        }
+        fn input_size(&self) -> u32 {
+            320
+        }
+        fn name(&self) -> &'static str {
+            "none"
+        }
+    }
+
+    /// Start `cfg` under a registry running an analysis rig, and wait for
+    /// its analyzer to report on `cv:camera:{id}`. Synthetic access units
+    /// are not H.264 pictures, so an analyzer that receives them degrades
+    /// its decode health: the report proves the chain fed it.
+    async fn analyzer_reports(cfg: &CameraConfig, within: Duration) -> bool {
+        let infra = TestInfra::new().await.unwrap();
+        let shutdown = GracefulShutdown::new();
+        let rig = Arc::new(crate::wiring::test_rig(
+            Arc::new(NoDetector),
+            &infra.repos,
+            &infra.bus,
+        ));
+        let registry = registry_with(&infra, &shutdown, Some(rig));
+        infra
+            .insert_camera_row(&testkit::camera_row(cfg.id, &cfg.name))
+            .await
+            .unwrap();
+        let component = format!("cv:camera:{}", cfg.id);
+        let mut events = infra.bus.subscribe();
+        registry.start(cfg).await.unwrap();
+        let reported = tokio::time::timeout(within, async {
+            while let Some(evt) = events.next().await {
+                if let falcon_core::EventPayload::SystemHealth(h) = &evt.payload
+                    && h.component == component
+                {
+                    return true;
+                }
+            }
+            false
+        })
+        .await
+        .unwrap_or(false);
+        registry.stop(cfg.id).await;
+        assert!(!shutdown.is_shutting_down());
+        reported
+    }
+
+    /// A camera without a substream is analysed on its main stream's
+    /// keyframes: the chain creates a keyframe broadcaster for it even
+    /// though no motion-gate pump runs.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_camera_without_a_substream_is_analysed_on_its_keyframes() {
+        let cfg = fast_camera(CameraId::new(), "keyframes-only");
+        assert!(!cfg.motion_gating);
+        assert!(
+            analyzer_reports(&cfg, Duration::from_secs(10)).await,
+            "the analyzer was never fed"
+        );
+    }
+
+    /// A camera with a substream is analysed on it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_camera_with_a_substream_is_analysed_on_it() {
+        let mut cfg = fast_camera(CameraId::new(), "substream");
+        // One main-stream keyframe at most in the window: fewer than the
+        // decode-failure threshold, so only the substream can trip it.
+        cfg.url = Url::parse("synthetic://test/stream?fps=200&keyframe_every=100000").unwrap();
+        cfg.substream_url = Some(Url::parse("synthetic://test/sub?fps=200").unwrap());
+        assert!(
+            analyzer_reports(&cfg, Duration::from_secs(10)).await,
+            "the analyzer was never fed"
+        );
+    }
+
+    /// A camera that opted out of detection runs no analyzer.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_camera_without_detection_is_not_analysed() {
+        let mut cfg = fast_camera(CameraId::new(), "unanalysed");
+        cfg.detection_enabled = false;
+        assert!(!analyzer_reports(&cfg, Duration::from_secs(2)).await);
     }
 }

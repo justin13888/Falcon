@@ -28,7 +28,9 @@ use falcon_storage::StorageError;
 use falcon_vision::SchedulerKeyframe;
 use tracing::{instrument, warn};
 
-pub(crate) use wire_analysis::AnalysisRig;
+#[cfg(test)]
+pub(crate) use wire_analysis::test_rig;
+pub(crate) use wire_analysis::{AnalysisRig, AnalysisSource, chain_analysis};
 pub(crate) use wire_motion::{
     CameraCleanupHooks, MotionGateDirectory, build_onvif_motion_source, select_motion_gate,
 };
