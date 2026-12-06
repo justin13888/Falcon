@@ -44,6 +44,9 @@ parking_lot = { workspace = true }
 url = { workspace = true }
 ipnet = { workspace = true }
 mockall = { workspace = true, optional = true }
+# Camera passwords unsealed from the database are wiped from memory on drop
+# (config.rs `CameraPassword`, adr/0044).
+zeroize = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }

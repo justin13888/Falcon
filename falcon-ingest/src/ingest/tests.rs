@@ -81,6 +81,7 @@ fn camera_config(url: &str) -> CameraConfig {
         substream_url: None,
         username: None,
         password_env: None,
+        password: None,
         onvif_url: None,
         onvif_events: false,
         motion_source: falcon_core::MotionSource::Luma,
@@ -233,6 +234,22 @@ fn username_without_password_env_is_ingest_error() {
     let err = build_credentials(Some("admin"), None, |_| Some("x".to_string()))
         .expect_err("username without password_env must error");
     assert!(matches!(err, StreamError::Ingest(_)));
+}
+
+/// A password unsealed from the database (adr/0044) authenticates as is,
+/// with no environment lookup.
+#[test]
+fn an_unsealed_password_authenticates_without_an_env_var() {
+    let mut cfg = camera_config("rtsp://cam/db");
+    cfg.username = Some("admin".into());
+    cfg.password = Some(falcon_core::CameraPassword::new("from-the-db"));
+    let ingest = RetinaCameraIngest::new(CameraId::new(), &cfg);
+    let creds = ingest
+        .resolve_credentials()
+        .expect("ok")
+        .expect("credentials");
+    assert_eq!(creds.username, "admin");
+    assert_eq!(creds.password, "from-the-db");
 }
 
 #[test]

@@ -165,6 +165,7 @@ pub fn synthetic_camera_config(id: CameraId) -> CameraConfig {
         substream_url: None,
         username: None,
         password_env: None,
+        password: None,
         onvif_url: None,
         onvif_events: false,
         motion_source: falcon_core::MotionSource::Luma,

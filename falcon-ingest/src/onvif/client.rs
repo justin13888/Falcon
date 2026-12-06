@@ -201,6 +201,9 @@ pub struct OnvifClient {
     events_url: Url,
     username: Option<String>,
     password_env: Option<String>,
+    /// A password held in memory, unsealed from the database (adr/0044);
+    /// it takes precedence over `password_env`.
+    password: Option<falcon_core::CameraPassword>,
     timeout: Duration,
     /// How `password_env` is read. Production: `std::env::var`. Injectable
     /// so credential-bearing tests stay hermetic (edition 2024 makes
@@ -229,6 +232,7 @@ impl OnvifClient {
             device_url: device_service_url,
             username: None,
             password_env: None,
+            password: None,
             timeout: DEFAULT_TIMEOUT,
             env_lookup: |key| std::env::var(key).ok(),
         }
@@ -252,6 +256,21 @@ impl OnvifClient {
     ) -> Self {
         self.username = Some(username.into());
         self.password_env = Some(password_env.into());
+        self
+    }
+
+    /// Authenticate as `username` with a password held in memory: a
+    /// camera's credentials unsealed from the database (adr/0044).
+    /// Replaces any [`with_credentials`](Self::with_credentials) pair.
+    #[must_use]
+    pub fn with_password(
+        mut self,
+        username: impl Into<String>,
+        password: falcon_core::CameraPassword,
+    ) -> Self {
+        self.username = Some(username.into());
+        self.password_env = None;
+        self.password = Some(password);
         self
     }
 
@@ -471,6 +490,16 @@ impl OnvifClient {
     /// fresh `Created` timestamp, digest per the ONVIF construction.
     /// `Ok(None)` means anonymous (no credentials configured).
     fn security_header(&self) -> Result<Option<String>, OnvifError> {
+        if let (Some(username), Some(password)) = (&self.username, &self.password) {
+            let nonce: [u8; 16] = rand::random();
+            let created = format!("{:.3}", Timestamp::now());
+            return Ok(Some(soap::username_token_header(
+                username,
+                password.expose(),
+                &nonce,
+                &created,
+            )));
+        }
         let Some((username, password)) = resolve_credentials(
             self.username.as_deref(),
             self.password_env.as_deref(),
@@ -1068,6 +1097,27 @@ mod tests {
         let client = client_for(&server)
             .with_credentials("admin", "FALCON_TEST_ONVIF_PW")
             .with_env_lookup(|key| (key == "FALCON_TEST_ONVIF_PW").then(|| "userpassword".into()));
+        client.get_device_information().await.unwrap();
+    }
+
+    /// A password unsealed from the database (adr/0044) signs requests
+    /// with no environment lookup at all.
+    #[tokio::test]
+    async fn an_unsealed_password_signs_requests() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(body_string_contains("<wsse:Username>admin</wsse:Username>"))
+            .and(body_string_contains("#PasswordDigest"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_raw(DEVICE_INFO_RESPONSE, "application/soap+xml"),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = client_for(&server)
+            .with_password("admin", falcon_core::CameraPassword::new("userpassword"))
+            .with_env_lookup(|_| panic!("an unsealed password must not read the environment"));
         client.get_device_information().await.unwrap();
     }
 

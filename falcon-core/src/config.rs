@@ -28,6 +28,10 @@ use validator::{Validate, ValidationError, ValidationErrors};
 use crate::error::ConfigError;
 use crate::ids::CameraId;
 
+mod settings;
+
+pub use settings::{CameraIdentity, CameraSettings, RuntimeSettings};
+
 /// Root configuration; mirrors the on-disk TOML structure 1:1.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, Validate)]
 #[serde(deny_unknown_fields, default)]
@@ -743,7 +747,7 @@ impl Default for DatabaseConfig {
 /// These bound how long a camera session may sit in an undetectable-failure
 /// state: without them, a half-open TCP connection or a camera that stops
 /// sending frames would hang the session until the OS gave up.
-#[derive(Debug, Clone, Serialize, Deserialize, Validate)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Validate)]
 #[serde(deny_unknown_fields, default)]
 pub struct IngestConfig {
     /// Budget for *each* RTSP setup phase (DESCRIBE, SETUP, PLAY). On
@@ -786,7 +790,7 @@ pub enum ExecutionProvider {
     Cpu,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Validate)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Validate)]
 #[serde(deny_unknown_fields, default)]
 pub struct DetectionConfig {
     /// Master switch.
@@ -907,7 +911,7 @@ fn validate_input_size(size: u32) -> Result<(), ValidationError> {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Validate)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Validate)]
 #[serde(deny_unknown_fields, default)]
 pub struct FaceConfig {
     pub enabled: bool,
@@ -943,7 +947,7 @@ impl Default for FaceConfig {
 /// [configuration](../../docs/configuration.md)). The whole subsystem is
 /// **off by default** (cv/audio.md D7): with `enabled = false` nothing is
 /// demuxed, no model is loaded, and every other key in this section is inert.
-#[derive(Debug, Clone, Serialize, Deserialize, Validate)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Validate)]
 #[serde(deny_unknown_fields, default)]
 #[validate(schema(function = "validate_audio_config"))]
 pub struct AudioConfig {
@@ -1129,6 +1133,10 @@ pub struct CameraConfig {
     /// var named here so secrets never sit in the TOML.
     pub username: Option<String>,
     pub password_env: Option<String>,
+    /// The camera's password, unsealed from the database (adr/0044). Held
+    /// in memory only: it is never serialized, and its `Debug` is redacted.
+    #[serde(skip)]
+    pub password: Option<CameraPassword>,
     /// Optional ONVIF device-service endpoint for this camera
     /// (conventionally `http://<host>/onvif/device_service`), consumed by
     /// the pull-point event subscription (`onvif_events`, [stream/onvif]).
@@ -1238,6 +1246,30 @@ pub struct CameraConfig {
     pub face_enabled: bool,
 }
 
+/// A camera password held in memory: zeroized on drop, redacted in `Debug`
+/// (adr/0044). It reaches RTSP and ONVIF requests and nothing else.
+#[derive(Clone, PartialEq, Eq)]
+pub struct CameraPassword(zeroize::Zeroizing<String>);
+
+impl CameraPassword {
+    #[must_use]
+    pub fn new(password: impl Into<String>) -> Self {
+        Self(zeroize::Zeroizing::new(password.into()))
+    }
+
+    /// The password itself, for the request that authenticates with it.
+    #[must_use]
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for CameraPassword {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CameraPassword(<redacted>)")
+    }
+}
+
 /// One named zone: a polygon in normalized `[0, 1]` frame coordinates
 /// (origin top-left, resolution-independent) with an optional per-zone
 /// motion sensitivity override ([stream/recording] "Per-camera polygon
@@ -1336,7 +1368,7 @@ impl MotionSource {
 }
 
 fn validate_camera_config(camera: &CameraConfig) -> Result<(), ValidationError> {
-    if camera.username.is_some() && camera.password_env.is_none() {
+    if camera.username.is_some() && camera.password_env.is_none() && camera.password.is_none() {
         return Err(ValidationError::new(
             "camera.username requires camera.password_env",
         ));
@@ -1565,7 +1597,7 @@ fn validate_synthetic_url(url: &Url) -> Result<(), ValidationError> {
     Ok(())
 }
 
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RtspTransport {
     #[default]
@@ -1766,6 +1798,7 @@ mod tests {
             substream_url: None,
             username: None,
             password_env: None,
+            password: None,
             onvif_url: None,
             onvif_events: false,
             motion_source: MotionSource::Luma,
@@ -2921,6 +2954,7 @@ mod tests {
                 substream_url: None,
                 username: None,
                 password_env: None,
+                password: None,
                 onvif_url: None,
                 onvif_events: false,
                 motion_source: MotionSource::Luma,
@@ -3002,6 +3036,7 @@ mod tests {
             substream_url: None,
             username: None,
             password_env: None,
+            password: None,
             onvif_url: Some(Url::parse("rtsp://cam.lan/onvif").unwrap()),
             onvif_events: false,
             motion_source: MotionSource::Luma,

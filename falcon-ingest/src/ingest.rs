@@ -219,7 +219,9 @@ impl RetinaCameraIngest {
             url: config.url.clone(),
             username: config.username.clone(),
             password_env: config.password_env.clone(),
-            inline_password: None,
+            // A password unsealed from the database (adr/0044) is used as
+            // is; `password_env` remains for the file-declared camera.
+            inline_password: config.password.as_ref().map(|p| p.expose().to_owned()),
             transport: config.transport,
             ingest_cfg: IngestConfig::default(),
             audio_enabled: false,

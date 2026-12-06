@@ -86,6 +86,7 @@ pub(crate) fn camera_config_from_row(row: &falcon_db::Camera) -> Result<CameraCo
         substream_url: None,
         username: None,
         password_env: None,
+        password: None,
         // Runtime cameras have no ONVIF endpoint: pull-point events are
         // configured per camera in the config file only
         // (configuration.md `onvif_url`).
