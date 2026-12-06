@@ -30,7 +30,8 @@ pub use analysis::{
     CameraAnalyzer, CameraAnalyzerConfig, DeviceMotion, DeviceMotionConfig, DeviceVerdict,
     FaceStack, FrameMask, FrameSampler, InferenceError, InferenceOutcome, InferenceScheduler,
     InferenceSchedulerConfig, MotionRegionConfig, MotionRegionDetector, PixelRect, RegionCrop,
-    SubstreamDecoder, Track, TrackEvent, Tracker, TrackerConfig, YuvFrame,
+    ReviewFootage, ReviewGrouper, SeenObject, SubstreamDecoder, Track, TrackEvent, Tracker,
+    TrackerConfig, YuvFrame, ZoneEvaluator,
 };
 pub use audio::{
     AnalyzerAudioFrame, AudioAnalyzer, AudioAnalyzerConfig, AudioBatchConfig, AudioBatchError,

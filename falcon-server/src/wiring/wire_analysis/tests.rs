@@ -131,6 +131,27 @@ async fn the_cameras_masks_reach_its_analyzer() {
     assert_eq!(rig.analyzer_config(&cfg, None).masks, cfg.masks);
 }
 
+/// adr/0037: the camera's effective zones and the review gap reach its
+/// analyzer.
+#[tokio::test]
+async fn the_cameras_zones_and_the_review_gap_reach_its_analyzer() {
+    let infra = testkit::TestInfra::new().await.unwrap();
+    let rig = test_rig(Arc::new(NoDetector), &infra.repos, &infra.bus);
+    let mut cfg = testkit::synthetic_camera_config(CameraId::new());
+    cfg.zones = vec![falcon_core::ZoneConfig {
+        name: "porch".into(),
+        polygon: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]],
+        objects: vec!["person".into()],
+        ..falcon_core::ZoneConfig::default()
+    }];
+    let analyzer = rig.analyzer_config(&cfg, None);
+    assert_eq!(analyzer.zones, cfg.zones);
+    assert_eq!(
+        analyzer.review_gap,
+        falcon_core::DetectionConfig::default().review_gap
+    );
+}
+
 fn onvif_camera(source: falcon_core::MotionSource) -> CameraConfig {
     let mut cfg = testkit::synthetic_camera_config(CameraId::new());
     cfg.onvif_url = Some(url::Url::parse("http://cam.lan/onvif/device_service").unwrap());

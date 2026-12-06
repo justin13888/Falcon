@@ -1,5 +1,6 @@
 //! What analysis reports: persisting and publishing detection and face
-//! events through the `falcon-core` ports (adr/0029-crate-topology.pkl).
+//! events, and persisting review items, through the `falcon-core` ports
+//! (adr/0029-crate-topology.pkl, adr/0037).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -8,7 +9,7 @@ use std::time::{Duration, Instant};
 use falcon_core::{
     CameraId, Clock, DetectionEvent, DetectionEventRow, DetectionSink, Event, EventBus, EventId,
     EventPayload, FaceGallery, FaceMatchEvent, FaceMatchRow, RecordingCursors, RecordingId,
-    SegmentId,
+    ReviewItemId, ReviewSink, SegmentId,
 };
 use metrics::counter;
 use tracing::warn;
@@ -23,6 +24,8 @@ use crate::face::FaceMatch;
 #[derive(Clone)]
 pub struct AnalysisOutputs {
     pub sink: Arc<dyn DetectionSink>,
+    /// Where review items are written (adr/0037).
+    pub reviews: Arc<dyn ReviewSink>,
     pub gallery: Arc<dyn FaceGallery>,
     pub event_bus: Arc<dyn EventBus>,
     pub clock: Arc<dyn Clock>,
@@ -55,7 +58,10 @@ impl Emitter {
         }
     }
 
-    fn footage(&self, outputs: &AnalysisOutputs) -> (Option<RecordingId>, Option<SegmentId>) {
+    pub(crate) fn footage(
+        &self,
+        outputs: &AnalysisOutputs,
+    ) -> (Option<RecordingId>, Option<SegmentId>) {
         outputs
             .cursors
             .as_ref()
@@ -63,9 +69,9 @@ impl Emitter {
             .map_or((None, None), |p| (Some(p.recording_id), Some(p.segment_id)))
     }
 
-    /// Report a newly confirmed track as one detection event, unless the
-    /// same label was reported within the debounce. Returns whether it was
-    /// reported.
+    /// Report a newly confirmed track as one detection event under
+    /// `review_item_id`, unless the same label was reported within the
+    /// debounce. Returns whether it was reported.
     ///
     /// # Errors
     ///
@@ -75,6 +81,7 @@ impl Emitter {
         &mut self,
         outputs: &AnalysisOutputs,
         track: &Track,
+        review_item_id: Option<ReviewItemId>,
     ) -> Result<bool, CvError> {
         let now = Instant::now();
         if self
@@ -96,7 +103,7 @@ impl Emitter {
             confidence: track.confidence,
             bbox: track.bbox.as_array(),
             acknowledged_at: None,
-            review_item_id: None,
+            review_item_id,
         };
         if let Err(e) = outputs.sink.insert_detection(&row).await {
             match &outputs.deferred {

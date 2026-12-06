@@ -12,6 +12,12 @@
 //! per-frame detections into tracks, and a track becomes **one** detection
 //! event when it is confirmed, not one per frame.
 //!
+//! The tracked objects are grouped into one **review item** (adr/0037). The
+//! camera's `porch` zone counts only people standing in the lower half of
+//! the frame, so the item is an alert; drop the zone's `person` label and
+//! it stays a detection. A mask over the top-left corner blanks those
+//! pixels before motion detection and inference ever see them.
+//!
 //! Here the "camera" is a person-sized white square crossing a still
 //! scene, encoded in-process, and the detector is a stand-in that reports a
 //! `person` wherever a crop has white pixels, so the example needs no
@@ -26,7 +32,7 @@ use bytes::Bytes;
 use falcon_core::{
     AudioEventRow, BroadcastEventBus, CameraId, DetectionEventRow, DetectionSink, EventBus,
     FaceEnrollment, FaceGallery, FaceIdentity, FaceIdentityId, FaceMatchRow, HealthRegistry,
-    PortError, WallClock,
+    MaskConfig, PortError, ReviewItemRow, ReviewSink, WallClock, ZoneConfig,
 };
 use falcon_vision::{
     AnalysisAccessUnit, AnalysisOutputs, BatchDetector, BoundingBox, CameraAnalyzer,
@@ -90,6 +96,7 @@ impl BatchDetector for WhitePixelDetector {
 #[derive(Default)]
 struct PrintingSink {
     rows: Mutex<Vec<DetectionEventRow>>,
+    reviews: Mutex<Vec<ReviewItemRow>>,
 }
 
 #[async_trait]
@@ -106,6 +113,27 @@ impl DetectionSink for PrintingSink {
         Ok(())
     }
     async fn insert_sound_event(&self, _row: &AudioEventRow) -> Result<(), PortError> {
+        Ok(())
+    }
+}
+
+/// Review items are upserted as they open, grow and close (adr/0037).
+#[async_trait]
+impl ReviewSink for PrintingSink {
+    async fn upsert_review_item(&self, row: &ReviewItemRow) -> Result<(), PortError> {
+        let state = if row.ended_at.is_some() {
+            "closed"
+        } else {
+            "open"
+        };
+        println!(
+            "review item {state}: {} with {:?} in zones {:?}",
+            row.severity.as_str(),
+            row.labels,
+            row.zones
+        );
+        self.reviews.lock().retain(|r| r.id != row.id);
+        self.reviews.lock().push(row.clone());
         Ok(())
     }
 }
@@ -162,6 +190,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let sink = Arc::new(PrintingSink::default());
     let outputs = AnalysisOutputs {
         sink: sink.clone(),
+        reviews: sink.clone(),
         gallery: Arc::new(NoFaces),
         event_bus: bus.clone(),
         clock: WallClock::shared(),
@@ -177,7 +206,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         max_face_attempts: 0,
         decode_failure_threshold: 3,
         motion: falcon_vision::AnalysisMotion::Luma,
-        masks: Vec::new(),
+        masks: vec![MaskConfig {
+            name: "neighbour".into(),
+            polygon: vec![[0.0, 0.0], [0.25, 0.0], [0.25, 0.25], [0.0, 0.25]],
+        }],
+        zones: vec![ZoneConfig {
+            name: "porch".into(),
+            polygon: vec![[0.0, 0.5], [1.0, 0.5], [1.0, 1.0], [0.0, 1.0]],
+            objects: vec!["person".into()],
+            ..ZoneConfig::default()
+        }],
+        review_gap: Duration::from_secs(30),
     };
     let camera = CameraId::new();
     let analyzer = CameraAnalyzer::new(
@@ -210,5 +249,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let events = sink.rows.lock().len();
     println!("{events} detection event(s) for 11 frames of one person walking");
+    let items = sink.reviews.lock().len();
+    println!("{items} review item(s), closed when analysis stopped");
     Ok(())
 }

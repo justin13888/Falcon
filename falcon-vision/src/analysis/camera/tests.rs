@@ -5,7 +5,7 @@ use bytes::Bytes;
 use falcon_core::{
     AudioEventRow, BroadcastEventBus, DetectionEventRow, DetectionSink, EventBus, EventPayload,
     FaceEnrollment, FaceEnrollmentId, FaceGallery, FaceIdentity, FaceIdentityId, FaceMatchRow,
-    PortError, WallClock,
+    PortError, ReviewItemId, ReviewSeverity, ReviewSink, WallClock,
 };
 use futures::StreamExt as _;
 use image::RgbImage;
@@ -63,6 +63,27 @@ impl BatchDetector for BrightPersonDetector {
 struct MemorySink {
     detections: Mutex<Vec<DetectionEventRow>>,
     faces: Mutex<Vec<FaceMatchRow>>,
+    /// Review items by id, as the last upsert left them.
+    reviews: Mutex<Vec<ReviewItemRow>>,
+    /// Upserts to fail before the sink starts accepting them.
+    failing_review_writes: Mutex<u32>,
+}
+
+#[async_trait]
+impl ReviewSink for MemorySink {
+    async fn upsert_review_item(&self, row: &ReviewItemRow) -> Result<(), PortError> {
+        {
+            let mut failing = self.failing_review_writes.lock();
+            if *failing > 0 {
+                *failing -= 1;
+                return Err(PortError::new(std::io::Error::other("database down")));
+            }
+        }
+        let mut reviews = self.reviews.lock();
+        reviews.retain(|r| r.id != row.id);
+        reviews.push(row.clone());
+        Ok(())
+    }
 }
 
 #[async_trait]
@@ -164,7 +185,59 @@ async fn analyse_masked(
     motion: AnalysisMotion,
     masks: Vec<MaskConfig>,
 ) -> Rig {
-    let sink = Arc::new(MemorySink::default());
+    analyse_full(
+        units,
+        Setup {
+            faces,
+            motion,
+            masks,
+            ..Setup::default()
+        },
+    )
+    .await
+}
+
+/// Everything a test may vary about one analyzer.
+struct Setup {
+    faces: bool,
+    motion: AnalysisMotion,
+    masks: Vec<MaskConfig>,
+    zones: Vec<ZoneConfig>,
+    review_gap: Duration,
+    sink: Arc<MemorySink>,
+    /// Pause after each access unit, so its inference completes first.
+    pace: Duration,
+    /// A longer pause after the access unit at this index.
+    pause_after: Option<(usize, Duration)>,
+}
+
+impl Default for Setup {
+    fn default() -> Self {
+        Self {
+            faces: false,
+            motion: AnalysisMotion::Luma,
+            masks: Vec::new(),
+            zones: Vec::new(),
+            review_gap: Duration::from_secs(30),
+            sink: Arc::new(MemorySink::default()),
+            pace: Duration::from_millis(30),
+            pause_after: None,
+        }
+    }
+}
+
+/// Run one analyzer set up as `setup` over `units` to completion.
+async fn analyse_full(units: Vec<AnalysisAccessUnit>, setup: Setup) -> Rig {
+    let Setup {
+        faces,
+        motion,
+        masks,
+        zones,
+        review_gap,
+        sink,
+        pace,
+        pause_after,
+    } = setup;
     let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(256));
     let matcher = Arc::new(AlwaysMatcher::default());
     let detector = Arc::new(CountingDetector::default());
@@ -173,6 +246,7 @@ async fn analyse_masked(
     );
     let outputs = AnalysisOutputs {
         sink: sink.clone(),
+        reviews: sink.clone(),
         gallery: Arc::new(EmptyGallery),
         event_bus: bus.clone(),
         clock: WallClock::shared(),
@@ -204,6 +278,8 @@ async fn analyse_masked(
         decode_failure_threshold: 3,
         motion,
         masks,
+        zones,
+        review_gap,
     };
     let health = HealthRegistry::new(bus.clone());
     let camera = CameraId::new();
@@ -211,9 +287,14 @@ async fn analyse_masked(
     let (tx, rx) = mpsc::channel(units.len().max(1));
     let task = tokio::spawn(analyzer.run(rx, CancellationToken::new()));
     // Pace the feed so every inference completes before the next frame.
-    for unit in units {
+    for (i, unit) in units.into_iter().enumerate() {
         tx.send(unit).await.unwrap();
-        tokio::time::sleep(Duration::from_millis(30)).await;
+        tokio::time::sleep(pace).await;
+        if let Some((at, pause)) = pause_after
+            && at == i
+        {
+            tokio::time::sleep(pause).await;
+        }
     }
     drop(tx);
     task.await.unwrap();
@@ -425,6 +506,132 @@ async fn motion_under_a_mask_is_not_inferred() {
     assert_eq!(rig.sink.detections.lock().len(), 1);
 }
 
+fn zone(name: &str, polygon: &[[f64; 2]]) -> ZoneConfig {
+    ZoneConfig {
+        name: name.into(),
+        polygon: polygon.to_vec(),
+        ..ZoneConfig::default()
+    }
+}
+
+const WHOLE_FRAME: [[f64; 2]; 4] = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+const TOP_STRIP: [[f64; 2]; 4] = [[0.0, 0.0], [1.0, 0.0], [1.0, 0.3], [0.0, 0.3]];
+
+/// Run the moving person past a camera with `zones`; return its review
+/// items and detections.
+async fn review_person(zones: Vec<ZoneConfig>) -> (Vec<ReviewItemRow>, Vec<DetectionEventRow>) {
+    let rig = analyse_full(
+        moving_person(),
+        Setup {
+            zones,
+            ..Setup::default()
+        },
+    )
+    .await;
+    let reviews = rig.sink.reviews.lock().clone();
+    let detections = rig.sink.detections.lock().clone();
+    (reviews, detections)
+}
+
+/// adr/0037: a person crossing a zoneless camera is one review item, an
+/// alert, closed when analysis stops, and its detection names it.
+#[tokio::test]
+async fn a_tracked_person_is_one_review_item() {
+    let (reviews, detections) = review_person(Vec::new()).await;
+    assert_eq!(reviews.len(), 1, "{reviews:?}");
+    let item = &reviews[0];
+    assert_eq!(item.severity, ReviewSeverity::Alert, "no zones: alert");
+    assert_eq!(item.labels, vec!["person".to_string()]);
+    assert!(item.zones.is_empty());
+    let ended = item.ended_at.expect("closed when analysis stopped");
+    assert!(ended >= item.started_at);
+    assert_eq!(detections.len(), 1);
+    assert_eq!(detections[0].review_item_id, Some(item.id));
+}
+
+/// adr/0037: with zones, the item is an alert only when the person counts
+/// in one: standing in it, with a label it counts, after its wait.
+#[tokio::test]
+async fn zone_filters_decide_the_review_severity() {
+    let cases = [
+        (zone("yard", &WHOLE_FRAME), ReviewSeverity::Alert),
+        (zone("sky", &TOP_STRIP), ReviewSeverity::Detection),
+        (
+            ZoneConfig {
+                objects: vec!["car".into()],
+                ..zone("drive", &WHOLE_FRAME)
+            },
+            ReviewSeverity::Detection,
+        ),
+        (
+            ZoneConfig {
+                min_area: 0.5,
+                ..zone("big", &WHOLE_FRAME)
+            },
+            ReviewSeverity::Detection,
+        ),
+        (
+            ZoneConfig {
+                loitering_seconds: 60.0,
+                ..zone("linger", &WHOLE_FRAME)
+            },
+            ReviewSeverity::Detection,
+        ),
+    ];
+    for (zone, expected) in cases {
+        let name = zone.name.clone();
+        let (reviews, _) = review_person(vec![zone]).await;
+        assert_eq!(reviews.len(), 1, "{name}: {reviews:?}");
+        assert_eq!(reviews[0].severity, expected, "{name}");
+        let zones = if expected == ReviewSeverity::Alert {
+            vec![name.clone()]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(reviews[0].zones, zones, "{name}");
+    }
+}
+
+/// adr/0037: an item closes once nothing has been seen for the review gap,
+/// and the same person seen again after it starts a new item.
+#[tokio::test]
+async fn a_quiet_gap_closes_the_item_and_a_new_sighting_opens_another() {
+    let sink = Arc::new(MemorySink::default());
+    let _ = analyse_full(
+        moving_person(),
+        Setup {
+            review_gap: Duration::from_millis(100),
+            pause_after: Some((6, Duration::from_millis(1500))),
+            sink: sink.clone(),
+            ..Setup::default()
+        },
+    )
+    .await;
+    let reviews = sink.reviews.lock().clone();
+    assert_eq!(reviews.len(), 2, "{reviews:?}");
+    assert!(reviews.iter().all(|r| r.ended_at.is_some()));
+    assert!(reviews[0].ended_at.unwrap() < reviews[1].started_at);
+}
+
+/// A failed review write is retried, so the item still lands, closed.
+#[tokio::test]
+async fn a_failed_review_write_is_retried() {
+    let sink = Arc::new(MemorySink::default());
+    *sink.failing_review_writes.lock() = 1;
+    let _ = analyse_full(
+        moving_person(),
+        Setup {
+            sink: sink.clone(),
+            ..Setup::default()
+        },
+    )
+    .await;
+    let reviews = sink.reviews.lock().clone();
+    assert_eq!(reviews.len(), 1);
+    assert!(reviews[0].ended_at.is_some());
+    assert_eq!(*sink.failing_review_writes.lock(), 0);
+}
+
 #[tokio::test]
 async fn a_static_scene_reports_nothing() {
     let stream = moving_square_stream(320, 192, 10, 24, |_| None);
@@ -451,6 +658,7 @@ async fn detection_events_are_published_with_the_row_id() {
     let mut events = bus.subscribe();
     let outputs = AnalysisOutputs {
         sink: sink.clone(),
+        reviews: sink.clone(),
         gallery: Arc::new(EmptyGallery),
         event_bus: bus.clone(),
         clock: WallClock::shared(),
@@ -474,11 +682,23 @@ async fn detection_events_are_published_with_the_row_id() {
         first_seen: Duration::ZERO,
         last_seen: Duration::ZERO,
     };
-    assert!(emitter.track_confirmed(&outputs, &track).await.unwrap());
+    let item = ReviewItemId::new();
+    assert!(
+        emitter
+            .track_confirmed(&outputs, &track, Some(item))
+            .await
+            .unwrap()
+    );
     // Debounced: a second car within the window is not reported.
-    assert!(!emitter.track_confirmed(&outputs, &track).await.unwrap());
+    assert!(
+        !emitter
+            .track_confirmed(&outputs, &track, Some(item))
+            .await
+            .unwrap()
+    );
     let event = events.next().await.unwrap();
     assert_eq!(event.id, sink.detections.lock()[0].id);
+    assert_eq!(sink.detections.lock()[0].review_item_id, Some(item));
     assert!(matches!(event.payload, EventPayload::DetectionEvent(_)));
 }
 
