@@ -718,11 +718,13 @@ async fn a_failed_review_write_is_followed_by_a_sweep_once_writes_recover() {
     .await;
     assert_eq!(quiet.review_sweeps.lock().len(), 1, "one sweep at start");
 
+    let camera = CameraId::new();
     let failing = Arc::new(MemorySink::default());
     *failing.failing_review_writes.lock() = 1;
     let _ = analyse_full(
         moving_person(),
         Setup {
+            camera,
             sink: failing.clone(),
             ..Setup::default()
         },
@@ -737,6 +739,11 @@ async fn a_failed_review_write_is_followed_by_a_sweep_once_writes_recover() {
     let reviews = failing.reviews.lock().clone();
     assert_eq!(reviews.len(), 1);
     assert!(reviews[0].ended_at.is_some());
+    assert_eq!(
+        sweeps[1],
+        (Some(camera), Some(reviews[0].id)),
+        "the recovery sweep is scoped to this camera and spares its open item"
+    );
 }
 
 #[tokio::test]
