@@ -1,19 +1,24 @@
 <script lang="ts">
   // App shell: header (title, nav, readiness chips, auth state) + the routed
   // view. Data sections mount only once the auth store settles (`disabled`
-  // under dev-noauth, `authenticated` after PKCE) so their seed queries carry
-  // a token when one is required (ops-ui.md). Routing is the hand-rolled
-  // history router in lib/router.ts — every path resolves on hard reload via
-  // the server's SPA fallback.
-  import { auth, loginWithIssuer as login, logout } from "./lib/auth";
-  import { refreshMe } from "./lib/me";
+  // under dev-noauth, `authenticated` after a password sign-in or PKCE) so
+  // their seed requests carry a credential when one is required
+  // (ops-ui.md). Until then `main` shows first-run setup or the sign-in
+  // form in place of every route, so the URL the user opened is the one
+  // they land on once signed in. Routing is the hand-rolled history router
+  // in lib/router.ts — every path resolves on hard reload via the server's
+  // SPA fallback.
+  import { auth, logout, oidcConfigured } from "./lib/auth";
+  import { clearMe, refreshMe } from "./lib/me";
   import { link, route } from "./lib/router";
   import ReadinessStrip from "./components/ReadinessStrip.svelte";
   import CameraDetailView from "./views/CameraDetailView.svelte";
   import CamerasView from "./views/CamerasView.svelte";
   import DashboardView from "./views/DashboardView.svelte";
   import FacesView from "./views/FacesView.svelte";
+  import LoginView from "./views/LoginView.svelte";
   import PlaybackView from "./views/PlaybackView.svelte";
+  import SetupView from "./views/SetupView.svelte";
   import { loadConfig } from "./lib/config";
 
   // Build identity, injected into the shell so the AGPL-3.0 s13 source
@@ -26,8 +31,11 @@
 
   const ready = $derived($auth.phase === "authenticated" || $auth.phase === "disabled");
 
+  const oidc = oidcConfigured(build);
+
   $effect(() => {
     if (ready) void refreshMe();
+    else clearMe();
   });
 </script>
 
@@ -53,11 +61,10 @@
       <button onclick={() => void logout()}>Sign out</button>
     {:else if $auth.phase === "pending"}
       <span class="dim">signing in…</span>
-    {:else}
-      {#if $auth.phase === "error"}
-        <span class="error" title={$auth.detail}>login failed</span>
-      {/if}
-      <button onclick={() => void login()}>Sign in</button>
+    {:else if $auth.phase === "setup"}
+      <span class="dim">first-run setup</span>
+    {:else if $auth.phase === "error"}
+      <span class="error" title={$auth.detail}>sign-in failed</span>
     {/if}
   </div>
 </header>
@@ -75,8 +82,10 @@
     {:else if $route.view === "faces"}
       <FacesView />
     {/if}
-  {:else if $auth.phase === "unauthenticated"}
-    <p class="dim">Sign in with your identity provider to view cameras and events.</p>
+  {:else if $auth.phase === "setup"}
+    <SetupView />
+  {:else if $auth.phase === "unauthenticated" || $auth.phase === "error"}
+    <LoginView {oidc} />
   {/if}
 </main>
 
