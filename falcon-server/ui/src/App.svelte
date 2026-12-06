@@ -5,7 +5,7 @@
   // a token when one is required (ops-ui.md). Routing is the hand-rolled
   // history router in lib/router.ts — every path resolves on hard reload via
   // the server's SPA fallback.
-  import { auth, login, logout } from "./lib/auth";
+  import { auth, loginWithIssuer as login, logout } from "./lib/auth";
   import { refreshMe } from "./lib/me";
   import { link, route } from "./lib/router";
   import ReadinessStrip from "./components/ReadinessStrip.svelte";
@@ -21,9 +21,7 @@
   // including one who never authenticates and one whose requests all fail.
   const build = loadConfig();
   const buildLabel = $derived(
-    [build.version && `v${build.version}`, build.revision]
-      .filter(Boolean)
-      .join(" \u00b7 "),
+    [build.version && `v${build.version}`, build.revision].filter(Boolean).join(" \u00b7 "),
   );
 
   const ready = $derived($auth.phase === "authenticated" || $auth.phase === "disabled");
