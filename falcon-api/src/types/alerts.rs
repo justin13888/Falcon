@@ -165,8 +165,13 @@ pub struct AlertRule {
     pub id: Uuid,
     pub name: String,
     pub enabled: bool,
-    /// Only these cameras; empty is every camera the owner may see.
+    /// Only these cameras; empty is every camera the owner may see. Lists
+    /// only cameras the owner is granted now (adr/0039).
     pub cameras: Vec<Uuid>,
+    /// How many more cameras the rule names that its owner may no longer
+    /// see. They stay silent, so a rule whose cameras are all withheld
+    /// matches nothing; replacing the rule drops them.
+    pub withheld_cameras: u32,
     /// Only items that tracked one of these labels.
     pub labels: Vec<String>,
     /// Only items with an object counted in one of these zones.
@@ -183,13 +188,21 @@ pub struct AlertRule {
     pub updated_at: Timestamp,
 }
 
-impl From<falcon_core::AlertRule> for AlertRule {
-    fn from(r: falcon_core::AlertRule) -> Self {
+impl AlertRule {
+    /// `r` as its owner sees it: only the cameras `visible` allows are
+    /// named, the rest counted in `withheld_cameras`.
+    pub(crate) fn present(
+        r: falcon_core::AlertRule,
+        visible: impl Fn(falcon_core::CameraId) -> bool,
+    ) -> Self {
+        let (cameras, withheld): (Vec<_>, Vec<_>) =
+            r.cameras.into_iter().partition(|&c| visible(c));
         Self {
             id: r.id.as_uuid(),
             name: r.name,
             enabled: r.enabled,
-            cameras: r.cameras.into_iter().map(|c| c.as_uuid()).collect(),
+            cameras: cameras.into_iter().map(|c| c.as_uuid()).collect(),
+            withheld_cameras: u32::try_from(withheld.len()).unwrap_or(u32::MAX),
             labels: r.labels,
             zones: r.zones,
             severities: r.severities.into_iter().map(Into::into).collect(),

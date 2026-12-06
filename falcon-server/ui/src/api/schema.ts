@@ -1782,8 +1782,18 @@ export interface components {
             id: string;
             name: string;
             enabled: boolean;
-            /** @description Only these cameras; empty is every camera the owner may see. */
+            /**
+             * @description Only these cameras; empty is every camera the owner may see. Lists
+             *     only cameras the owner is granted now (adr/0039).
+             */
             cameras: string[];
+            /**
+             * Format: uint32
+             * @description How many more cameras the rule names that its owner may no longer
+             *     see. They stay silent, so a rule whose cameras are all withheld
+             *     matches nothing; replacing the rule drops them.
+             */
+            withheld_cameras: number;
             /** @description Only items that tracked one of these labels. */
             labels: string[];
             /** @description Only items with an object counted in one of these zones. */

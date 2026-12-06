@@ -25123,7 +25123,14 @@
               "format": "uuid"
             },
             "type": "array",
-            "description": "Only these cameras; empty is every camera the owner may see."
+            "description": "Only these cameras; empty is every camera the owner may see. Lists\nonly cameras the owner is granted now (adr/0039)."
+          },
+          "withheld_cameras": {
+            "type": "integer",
+            "maximum": 4294967295.0,
+            "minimum": 0.0,
+            "format": "uint32",
+            "description": "How many more cameras the rule names that its owner may no longer\nsee. They stay silent, so a rule whose cameras are all withheld\nmatches nothing; replacing the rule drops them."
           },
           "labels": {
             "items": {
@@ -25185,6 +25192,7 @@
           "name",
           "enabled",
           "cameras",
+          "withheld_cameras",
           "labels",
           "zones",
           "severities",

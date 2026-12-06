@@ -132,9 +132,21 @@ pub(crate) async fn list_alert_rules(
     caller: Scoped<Caller, View>,
     Inject(api): Inject<Arc<ApiContext>>,
 ) -> Result<Json<Vec<AlertRule>>, ApiError> {
-    let user = account(&principal(caller.into_inner()))?;
-    let rules = api.repositories.alert_rules.list_for_user(user).await?;
-    Ok(Json(rules.into_iter().map(AlertRule::from).collect()))
+    let caller = principal(caller.into_inner());
+    let rules = api
+        .repositories
+        .alert_rules
+        .list_for_user(account(&caller)?)
+        .await?;
+    Ok(Json(
+        rules.into_iter().map(|r| present(&caller, r)).collect(),
+    ))
+}
+
+/// `rule` as `caller` may see it: only the cameras they are granted now
+/// (adr/0039).
+fn present(caller: &Principal, rule: falcon_core::AlertRule) -> AlertRule {
+    AlertRule::present(rule, |c| caller.cameras.allows(c))
 }
 
 /// Creates an alert rule for the caller.
@@ -174,7 +186,7 @@ pub(crate) async fn create_alert_rule(
     )
     .parse::<http::Uri>()
     .map_err(|e| ApiError::internal("alert rule location", &e))?;
-    Ok(Created::at(location, Json(AlertRule::from(rule))))
+    Ok(Created::at(location, Json(present(&caller, rule))))
 }
 
 /// One of the caller's alert rules.
@@ -184,8 +196,9 @@ pub(crate) async fn get_alert_rule(
     Inject(api): Inject<Arc<ApiContext>>,
     Path(path): Path<RulePath>,
 ) -> Result<Json<AlertRule>, ApiError> {
-    let user = account(&principal(caller.into_inner()))?;
-    Ok(Json(owned(&api, user, path.rule_id).await?.into()))
+    let caller = principal(caller.into_inner());
+    let rule = owned(&api, account(&caller)?, path.rule_id).await?;
+    Ok(Json(present(&caller, rule)))
 }
 
 /// Replaces one of the caller's alert rules. Its cooldown carries on from
@@ -213,7 +226,7 @@ pub(crate) async fn update_alert_rule(
         Some(rule.id.to_string()),
     )
     .await;
-    Ok(Json(rule.into()))
+    Ok(Json(present(&caller, rule)))
 }
 
 /// Deletes one of the caller's alert rules. The notifications it raised

@@ -161,6 +161,7 @@ async fn a_rule_hides_cameras_whose_grant_was_revoked() {
     assert_eq!(listed[0]["cameras"], json!([kept.as_uuid()]));
     let got: Value = h.client.get(&path).bearer(&token).send().await.json();
     assert_eq!(got["cameras"], json!([kept.as_uuid()]));
+    assert_eq!(got["withheld_cameras"], 1);
 
     h.grant(user, &[kept, revoked]).await;
     let got: Value = h.client.get(&path).bearer(&token).send().await.json();

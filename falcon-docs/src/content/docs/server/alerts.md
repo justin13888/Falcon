@@ -85,7 +85,7 @@ receiver.
 
 | Route | Permission | |
 |---|---|---|
-| `GET`/`POST /api/alerts/rules`, `GET`/`PUT`/`DELETE /api/alerts/rules/{rule_id}` | `view` | own rules; ungranted cameras answer 404 |
+| `GET`/`POST /api/alerts/rules`, `GET`/`PUT`/`DELETE /api/alerts/rules/{rule_id}` | `view` | own rules; ungranted cameras answer 404; a revoked camera is left out of `cameras` and counted in `withheld_cameras` |
 | `GET`/`POST /api/alerts/channels`, `DELETE /api/alerts/channels/{channel_id}` | `view`; `admin` for a webhook | secret answered only on create |
 | `GET /api/alerts/notifications`, `GET /api/alerts/notifications/{notification_id}` | `view` | own, with each delivery's state |
 | `POST /api/alerts/test` | `view` | a test through every channel |
