@@ -3,6 +3,11 @@
 //! camera's open chunk (sealed per fragment when encryption is on, uploaded
 //! whole once full, adr/0008), indexes it, and emits `SegmentWritten`
 //! events.
+//!
+//! Every frame is recorded whatever the camera's recording mode: the motion
+//! gate's verdict only marks the chunk holding the frame as having motion,
+//! and retention keeps or discards the chunk on that mark later
+//! (adr/0043).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -110,6 +115,8 @@ struct OpenSegment {
     started_at: Timestamp,
     starts_on_keyframe: bool,
     parts: u32,
+    /// The gate saw motion in one of its frames.
+    motion: bool,
 }
 
 impl std::fmt::Debug for Recorder {
@@ -377,14 +384,17 @@ impl Recorder {
                             )
                             .await?;
                         }
-                        if matches!(self.motion.decide(&frame).await?, MotionDecision::Skip) {
-                            counter!("falcon_recorder_frames_skipped_total",
+                        // The verdict marks the frame's chunk; it never
+                        // drops the frame (adr/0043).
+                        let motion =
+                            matches!(self.motion.decide(&frame).await?, MotionDecision::Record);
+                        if !motion {
+                            counter!("falcon_recorder_frames_without_motion_total",
                                 "camera" => self.config.camera_id.to_string()).increment(1);
-                            continue;
                         }
                         counter!("falcon_recorder_frames_recorded_total",
                             "camera" => self.config.camera_id.to_string()).increment(1);
-                        if let Some(cut) = buffer.push(frame)
+                        if let Some(cut) = buffer.push(frame, motion)
                             && self
                                 .emit_part(*recording_id, *sequence, params, cut, open_segment)
                                 .await?
@@ -526,6 +536,7 @@ impl Recorder {
                 started_at,
                 starts_on_keyframe,
                 parts: 0,
+                motion: false,
             });
         }
         // A part with nothing open predates the recording's first segment
@@ -551,6 +562,7 @@ impl Recorder {
         }
         segment.body.extend_from_slice(&bytes);
         segment.parts += 1;
+        segment.motion |= cut.motion;
 
         let Some(segment_duration) = cut.closes else {
             return Ok(false);
@@ -578,7 +590,14 @@ impl Recorder {
         let started = std::time::Instant::now();
         let appended = self
             .chunk
-            .append(recording_id, sequence, segment.started_at, duration, body)
+            .append(
+                recording_id,
+                sequence,
+                segment.started_at,
+                duration,
+                body,
+                segment.motion,
+            )
             .await?;
         histogram!("falcon_recorder_segment_append_seconds",
             "muxer" => self.muxer.name())
@@ -687,6 +706,8 @@ struct SegmentBuffer<'a> {
     /// A segment is accumulating. Distinct from `frames.is_empty()`, which
     /// is momentarily true mid-segment right after a part boundary.
     segment_open: bool,
+    /// The gate saw motion in one of `frames`.
+    motion: bool,
 }
 
 /// One fragment the recorder muxes and appends to the open segment: the
@@ -707,6 +728,8 @@ struct PartCut {
     /// Set when this part closes its segment, carrying the segment's
     /// total media duration.
     closes: Option<Duration>,
+    /// The gate saw motion in one of its frames.
+    motion: bool,
 }
 
 /// The segment-level facts fixed at the moment its first part opens.
@@ -730,15 +753,15 @@ impl<'a> SegmentBuffer<'a> {
             max_interval: Duration::ZERO,
             last_interval: Duration::ZERO,
             segment_open: false,
+            motion: false,
         }
     }
 
     /// Buffer an audio frame alongside the open video segment. Audio is
-    /// carried by video segments; while no segment is open (motion-gated
-    /// idle, or before the first video frame of a recording) the frame is
-    /// dropped — there is nowhere durable for it, and buffering it would
-    /// grow without bound on a gated camera (stream/recording.md "Audio
-    /// track").
+    /// carried by video segments; while no segment is open (before the first
+    /// video frame of a recording, or after a stall closed one) the frame is
+    /// dropped — there is nowhere durable for it (stream/recording.md
+    /// "Audio track").
     fn push_audio(&mut self, frame: MediaFrame) {
         if !self.segment_open {
             return;
@@ -788,7 +811,25 @@ impl<'a> SegmentBuffer<'a> {
         })
     }
 
-    fn push(&mut self, frame: MediaFrame) -> Option<PartCut> {
+    /// Buffer a video frame the gate judged (`motion`). A cut never holds
+    /// the frame that triggers it, which opens the next part, so the cut
+    /// carries the motion of the frames before it.
+    fn push(&mut self, frame: MediaFrame, motion: bool) -> Option<PartCut> {
+        let before = self.motion;
+        match self.push_frame(frame) {
+            Some(mut cut) => {
+                cut.motion = before;
+                self.motion = motion;
+                Some(cut)
+            }
+            None => {
+                self.motion |= motion;
+                None
+            }
+        }
+    }
+
+    fn push_frame(&mut self, frame: MediaFrame) -> Option<PartCut> {
         if !self.segment_open {
             self.open_segment(&frame);
             self.frames.push(frame);
@@ -935,6 +976,7 @@ impl<'a> SegmentBuffer<'a> {
                     independent: self.part_independent,
                     opens: self.take_open(first_part),
                     closes: None,
+                    motion: false,
                 };
                 self.part_first_pts = Some(frame.pts);
                 self.part_independent = frame.is_keyframe;
@@ -974,6 +1016,7 @@ impl<'a> SegmentBuffer<'a> {
             independent: self.part_independent,
             opens: self.take_open(first_part),
             closes: Some(segment_elapsed),
+            motion: false,
         };
         self.segment_open = false;
         cut
@@ -1039,6 +1082,7 @@ impl<'a> SegmentBuffer<'a> {
             independent: self.part_independent,
             opens,
             closes: Some(segment_elapsed),
+            motion: std::mem::take(&mut self.motion),
         }
     }
 }
@@ -1092,7 +1136,7 @@ mod tests {
         let mut buffer = SegmentBuffer::new(&cfg);
         let mut cuts = Vec::new();
         for i in 0..15u64 {
-            if let Some(c) = buffer.push(video(i * 33, i == 0)) {
+            if let Some(c) = buffer.push_frame(video(i * 33, i == 0)) {
                 cuts.push(c);
             }
         }
@@ -1100,7 +1144,7 @@ mod tests {
         // so it reaches the gap branch rather than the segment-overrun path.
         for i in 0..60u64 {
             let pts = 3_000 + 15 * 33 + i * 33;
-            if let Some(c) = buffer.push(video(pts, false)) {
+            if let Some(c) = buffer.push_frame(video(pts, false)) {
                 cuts.push(c);
             }
         }
@@ -1124,16 +1168,16 @@ mod tests {
 
         // Two holes: the second must still be recognised as a hole.
         let mut buffer = SegmentBuffer::new(&cfg);
-        buffer.push(video(0, true));
+        buffer.push_frame(video(0, true));
         for i in 1..10u64 {
-            buffer.push(video(i * 33, false));
+            buffer.push_frame(video(i * 33, false));
         }
-        buffer.push(video(3_000, false));
+        buffer.push_frame(video(3_000, false));
         for i in 1..10u64 {
-            buffer.push(video(3_000 + i * 33, false));
+            buffer.push_frame(video(3_000 + i * 33, false));
         }
         let mut worst = Duration::ZERO;
-        if let Some(c) = buffer.push(video(20_000, false)) {
+        if let Some(c) = buffer.push_frame(video(20_000, false)) {
             worst = worst.max(c.duration);
         }
         assert!(
@@ -1163,9 +1207,9 @@ mod tests {
             ..RecorderConfig::defaults_for_camera(camera_id)
         };
         let mut buffer = SegmentBuffer::new(&cfg);
-        buffer.push(video(0, true));
+        buffer.push_frame(video(0, true));
         let cut = buffer
-            .push(video(300_000, false))
+            .push_frame(video(300_000, false))
             .expect("a 5-minute stall must close something");
         assert!(
             cut.duration < Duration::from_secs(5),
@@ -1199,11 +1243,11 @@ mod tests {
         let mut buffer = SegmentBuffer::new(&cfg);
         let mut cuts = Vec::new();
         for i in 0..4u64 {
-            if let Some(c) = buffer.push(video(i * 1000, i == 0)) {
+            if let Some(c) = buffer.push_frame(video(i * 1000, i == 0)) {
                 cuts.push(c);
             }
         }
-        if let Some(c) = buffer.push(video(304_000, false)) {
+        if let Some(c) = buffer.push_frame(video(304_000, false)) {
             cuts.push(c);
         }
         for c in &cuts {
@@ -1277,7 +1321,7 @@ mod tests {
                     }
                 }
                 let pts_ms = pts_us / 1000;
-                let Some(cut) = buffer.push(video(pts_ms, i % keyframe_every == 0)) else {
+                let Some(cut) = buffer.push_frame(video(pts_ms, i % keyframe_every == 0)) else {
                     continue;
                 };
                 // A contiguous stream never produces an empty part: one
@@ -1333,7 +1377,7 @@ mod tests {
             let mut parts_in_segment = 0usize;
             for i in 0..(fps as usize * 12) {
                 let pts_ms = (i as u64 * interval_us) / 1000;
-                let Some(cut) = buffer.push(video(pts_ms, i % gop == 0)) else {
+                let Some(cut) = buffer.push_frame(video(pts_ms, i % gop == 0)) else {
                     continue;
                 };
                 parts_in_segment += 1;
@@ -1393,7 +1437,7 @@ mod tests {
                         pts_us += hiccup_ms * 1000;
                     }
                 }
-                let Some(cut) = buffer.push(video(pts_us / 1000, i % 60 == 0)) else {
+                let Some(cut) = buffer.push_frame(video(pts_us / 1000, i % 60 == 0)) else {
                     continue;
                 };
                 parts += 1;
@@ -1465,7 +1509,7 @@ mod tests {
                     pts_ms += 1_500;
                 }
             }
-            if let Some(cut) = buffer.push(video(pts_ms, i % 2 == 0))
+            if let Some(cut) = buffer.push_frame(video(pts_ms, i % 2 == 0))
                 && let Some(segment) = cut.closes
             {
                 closed.push(segment);
@@ -1502,10 +1546,10 @@ mod tests {
         };
         let mut buffer = SegmentBuffer::new(&cfg);
         // Two frames, then the gate shuts for five minutes, then it reopens.
-        buffer.push(video(0, true));
-        buffer.push(video(100, false));
+        buffer.push_frame(video(0, true));
+        buffer.push_frame(video(100, false));
         let cut = buffer
-            .push(video(300_100, false))
+            .push_frame(video(300_100, false))
             .expect("the gap must close the open part");
         assert!(
             cut.duration <= cfg.part_duration.unwrap(),
@@ -2798,5 +2842,143 @@ mod tests {
         .await
         .unwrap()
         .unwrap();
+    }
+
+    /// A gate that sees motion only in frames whose PTS falls in `[from, to)`.
+    struct WindowGate {
+        from: Duration,
+        to: Duration,
+    }
+
+    #[async_trait::async_trait]
+    impl MotionGate for WindowGate {
+        async fn decide(
+            &self,
+            frame: &MediaFrame,
+        ) -> Result<MotionDecision, falcon_media::StreamError> {
+            Ok(if (self.from..self.to).contains(&frame.pts) {
+                MotionDecision::Record
+            } else {
+                MotionDecision::Skip
+            })
+        }
+        fn name(&self) -> &'static str {
+            "window"
+        }
+    }
+
+    /// adr/0043: the gate's verdict never drops a frame. Every frame is
+    /// recorded, and only the chunks holding frames with motion are sealed
+    /// as having motion, for retention to judge later.
+    #[tokio::test]
+    async fn the_gate_marks_chunks_and_drops_no_frame() {
+        let camera_id = CameraId::new();
+        let (pool, media) = setup(camera_id).await;
+        let cfg = RecorderConfig {
+            target_segment_duration: Duration::from_millis(40),
+            max_segment_duration: Duration::from_millis(200),
+            chunk_duration: Duration::from_millis(200),
+            ..RecorderConfig::defaults_for_camera(camera_id)
+        };
+        let segments: Arc<dyn SegmentRepo> = Arc::new(SqlxSegmentRepo::new(pool.clone()));
+        let chunks = chunk_repo(&pool);
+        let recorder = Recorder::new(
+            cfg,
+            media,
+            Arc::new(ConcatSegmentMuxer),
+            Arc::new(WindowGate {
+                from: Duration::from_millis(800),
+                to: Duration::from_millis(900),
+            }),
+            segments.clone(),
+            chunks.clone(),
+            Arc::new(SqlxRecordingRepo::new(pool.clone())),
+            Arc::new(BroadcastEventBus::new(64)),
+        );
+        // 2 s of media: 10 ms frames, a keyframe every 40 ms.
+        let ingest = SyntheticCameraIngest::new(camera_id)
+            .with_frame_interval(Duration::from_millis(10))
+            .with_keyframe_every(4)
+            .with_total_frames(200);
+        let (params, stream) = ingest.start().await.unwrap();
+        let rid = recorder
+            .run(params, stream, CancellationToken::new())
+            .await
+            .unwrap();
+
+        let segs = segments.list_for_recording(rid, u32::MAX, 0).await.unwrap();
+        let recorded: f64 = segs.iter().map(|s| s.duration_seconds).sum();
+        assert!(
+            recorded >= 1.95,
+            "every frame is recorded, motion or not: {recorded}s of 2s"
+        );
+
+        let mut keys: Vec<&str> = segs.iter().map(|s| s.storage_key.as_str()).collect();
+        keys.dedup();
+        let mut with_motion = Vec::new();
+        for key in &keys {
+            let chunk = chunks.get(key).await.unwrap().unwrap();
+            assert_eq!(chunk.state, ChunkState::Sealed);
+            if chunk.motion {
+                with_motion.push(chunk);
+            }
+        }
+        assert!(
+            !with_motion.is_empty() && with_motion.len() < keys.len(),
+            "only the chunks holding the motion are marked: {} of {}",
+            with_motion.len(),
+            keys.len()
+        );
+        // Every marked chunk holds a fragment of the motion window: 40 ms
+        // segments, so motion at 800-900 ms falls in segments 19 to 23
+        // whatever the stream's first PTS.
+        for chunk in &with_motion {
+            let held: Vec<_> = segs
+                .iter()
+                .filter(|s| s.storage_key == chunk.storage_key)
+                .collect();
+            let first = held.first().unwrap().sequence;
+            let last = held.last().unwrap().sequence;
+            assert!(
+                first <= 23 && last >= 19,
+                "{} holds segments {first}..={last}",
+                chunk.storage_key
+            );
+        }
+    }
+
+    /// A cut carries the motion of the frames it holds, never of the frame
+    /// that triggered it, which opens the next part.
+    #[test]
+    fn a_cut_carries_the_motion_of_its_own_frames() {
+        fn video(pts_ms: u64, is_keyframe: bool) -> MediaFrame {
+            MediaFrame {
+                payload: Bytes::from_static(b"x"),
+                kind: FrameKind::Video(VideoCodec::H264),
+                pts: Duration::from_millis(pts_ms),
+                dts: Duration::from_millis(pts_ms),
+                is_keyframe,
+                received_at: Timestamp::now(),
+            }
+        }
+        let cfg = RecorderConfig {
+            target_segment_duration: Duration::from_millis(40),
+            ..RecorderConfig::defaults_for_camera(CameraId::new())
+        };
+        let mut buffer = SegmentBuffer::new(&cfg);
+        // Segment 0: frames 0..40 ms, motion on the 20 ms frame.
+        for (pts, motion) in [(0, false), (10, false), (20, true), (30, false)] {
+            assert!(buffer.push(video(pts, pts == 0), motion).is_none());
+        }
+        // The 40 ms keyframe cuts segment 0 and opens segment 1 with motion.
+        let cut = buffer.push(video(40, true), true).unwrap();
+        assert!(cut.motion, "segment 0 held the 20 ms frame's motion");
+        for pts in [50, 60, 70] {
+            assert!(buffer.push(video(pts, false), false).is_none());
+        }
+        let cut = buffer.push(video(80, true), false).unwrap();
+        assert!(cut.motion, "segment 1 opened on the motion frame");
+        let tail = buffer.drain().unwrap();
+        assert!(!tail.motion, "segment 2 saw no motion");
     }
 }

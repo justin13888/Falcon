@@ -616,6 +616,7 @@ mod tests {
                 Timestamp::now(),
                 std::time::Duration::from_secs(2),
                 Bytes::from_static(b"fragment"),
+                false,
             )
             .await
             .unwrap();

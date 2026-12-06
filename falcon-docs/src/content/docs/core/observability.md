@@ -94,7 +94,7 @@ implementation names, `label` is a COCO class, `result` is the enum below.
 | `falcon_storage_disk_available_bytes` | gauge | `root` | `falcon-storage/src/disk.rs` (`sample_root`) |
 | `falcon_storage_disk_used_ratio` | gauge | `root` | `falcon-storage/src/disk.rs` (`sample_root`) |
 | `falcon_recorder_frames_recorded_total` | counter | `camera` | `falcon-stream/src/recorder.rs:146` |
-| `falcon_recorder_frames_skipped_total` | counter | `camera` | `falcon-stream/src/recorder.rs:142` |
+| `falcon_recorder_frames_without_motion_total` | counter | `camera` | `falcon-record/src/recorder.rs` (frames the motion gate saw no motion in; every frame is recorded, adr/0043) |
 | `falcon_recorder_segment_append_seconds` | histogram | `muxer` | `falcon-record/src/recorder.rs` (`finalize_segment` — one fragment into the open chunk's spool entry, adr/0008) |
 | `falcon_recorder_chunk_seal_seconds` | histogram | — | `falcon-record/src/chunking.rs` (upload of a full chunk: the one backend write per chunk) |
 | `falcon_recorder_chunks_sealed_total` | counter | `camera` | `falcon-record/src/chunking.rs` |

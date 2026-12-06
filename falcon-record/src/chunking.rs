@@ -34,6 +34,8 @@ struct OpenChunk {
     media: Duration,
     /// End of its last fragment.
     ended_at: Timestamp,
+    /// The motion gate saw motion in one of its fragments (adr/0043).
+    motion: bool,
 }
 
 /// Where a fragment landed.
@@ -84,6 +86,7 @@ impl ChunkWriter {
         started_at: Timestamp,
         duration: Duration,
         body: Bytes,
+        motion: bool,
     ) -> Result<Appended, RecordError> {
         let mut open = self.open.lock().await;
         if open
@@ -98,6 +101,7 @@ impl ChunkWriter {
         let chunk = open.as_mut().unwrap_or_else(|| unreachable!());
         let range = self.media.append(&chunk.key, body).await?;
         chunk.media = chunk.media.saturating_add(duration);
+        chunk.motion |= motion;
         chunk.ended_at = started_at
             .checked_add(SignedDuration::try_from(duration).unwrap_or(SignedDuration::ZERO))
             .unwrap_or(started_at);
@@ -166,6 +170,7 @@ impl ChunkWriter {
             recording_id,
             media: Duration::ZERO,
             ended_at: started_at,
+            motion: false,
         })
     }
 
@@ -179,7 +184,7 @@ impl ChunkWriter {
         // the seal ([`crate::retry_unowned_chunks`]).
         let size = self.media.seal(&chunk.key).await?;
         self.chunks
-            .seal(chunk.key.as_str(), chunk.ended_at, size, true)
+            .seal(chunk.key.as_str(), chunk.ended_at, size, chunk.motion)
             .await?;
         histogram!("falcon_recorder_chunk_seal_seconds").record(started.elapsed().as_secs_f64());
         counter!("falcon_recorder_chunks_sealed_total",
