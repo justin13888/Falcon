@@ -26,7 +26,10 @@ Each `Sqlx*` repository is **one** implementation for both (adr/0037). A
 method writes its SQL once with `$N` placeholders, which both drivers
 accept, and runs it through `on_pool!`, which compiles the body once per
 backend; rows decode through one function generic over `row::DbRow`. Only
-the event journal's high-water mark branches on the backend. PostgreSQL
+the event journal branches on the backend: its append (PostgreSQL takes an
+advisory lock so appends commit in `seq` order), its prune (PostgreSQL
+raises the high-water mark in the same statement), and its high-water mark
+read. PostgreSQL
 stores every value in SQLite's form (TEXT ids and timestamps, timestamps
 `COLLATE "C"`), so ordering and round-trips match; [schema.md](schema.md)
 has the column mapping.
