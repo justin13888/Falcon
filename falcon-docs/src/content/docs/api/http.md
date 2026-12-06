@@ -246,8 +246,8 @@ only 500-class leftovers like `ApiError::Internal` still convert through
   not to Falcon.** Falcon applies no request-rate limit, no connection cap,
   and no body-size limit of its own, and this is a boundary rather than a
   gap. Rationale, two parts. First, [philosophy](../philosophy.md) T1: a
-  component does one thing, and traffic shaping is a solved job that nginx
-  and Traefik already do well — reimplementing token buckets inside the
+  component does one thing, and traffic shaping is a solved job that edge
+  proxies already do well — reimplementing token buckets inside the
   application would be a worse version of software the operator is already
   running. Second and decisively, **the proxy sees traffic Falcon never
   should**: L3/L4 floods, slowloris, TLS-handshake abuse, and volumetric L7
@@ -255,11 +255,11 @@ only 500-class leftovers like `ApiError::Internal` still convert through
   an in-process limiter can only respond after Falcon has spent the
   accept, the TLS-terminated read, and a task to decide it is being
   attacked. A limiter that runs downstream of the resource it protects
-  does not protect it. Worked nginx and Traefik configurations —
-  `limit_req`/`limit_conn` and the Traefik `rateLimit`/`inFlightReq`
-  middlewares — are owned by
-  [operations/reverse-proxy](../operations/reverse-proxy.md), which is the
-  normative deployment guidance this decision points operators to.
+  does not protect it. The shipped edges (Caddy for compose, an Ingress
+  on Kubernetes) carry no request-rate limiter (adr/0041): the sign-in
+  throttle bounds credential guessing in-process (adr/0039), and
+  [operations/reverse-proxy](../operations/reverse-proxy.md) owns the
+  guidance for an operator who adds one at the edge.
   Consequence, stated plainly: **a Falcon exposed directly to the internet
   with no proxy in front of it is an unsupported deployment.** Rejected:
   `tower_governor` or a hand-rolled limiter layer (duplicates proxy
@@ -282,7 +282,7 @@ only 500-class leftovers like `ApiError::Internal` still convert through
   binds plain HTTP.
 - **A2** — `/metrics` and `/streams/*` are network-trusted: neither is
   authenticated, so the operator scopes them via network policy (the
-  compose stack's Prometheus relies on unauthenticated `/metrics`,
+  development stack's Prometheus relies on unauthenticated `/metrics`,
   [operations/deployment](../operations/deployment.md)).
 - **A3** — Request bodies are small (GraphQL documents), and no body-size
   or rate limiting is applied at this layer **by design, not by omission**
@@ -293,8 +293,7 @@ only 500-class leftovers like `ApiError::Internal` still convert through
 - **A4** — Exactly one reverse-proxy hop appends to `X-Forwarded-For` per
   trusted device, and the proxy is configured to append rather than replace
   it; the rightmost-untrusted-hop rule is correct only for append-style
-  chains, which is what nginx `proxy_set_header X-Forwarded-For
-  $proxy_add_x_forwarded_for` and Traefik's default both produce.
+  chains, which is what Caddy and ingress controllers produce by default.
 
 ## Current deviations
 

@@ -1,0 +1,81 @@
+# The HA e2e's backing services: PostgreSQL and an S3-compatible store
+# (the Versity S3 Gateway, as in deploy/compose.yaml's s3 profile), on
+# pod-local storage. Test fixtures, not a deployment. Their passwords come
+# from the `backing` Secret the e2e script creates.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: postgres}
+  template:
+    metadata:
+      labels: {app: postgres}
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:17-alpine
+          env:
+            - {name: POSTGRES_USER, value: falcon}
+            - {name: POSTGRES_DB, value: falcon}
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: backing, key: postgres-password}
+          ports:
+            - {name: postgres, containerPort: 5432}
+          readinessProbe:
+            exec:
+              command: [pg_isready, -U, falcon, -d, falcon]
+            periodSeconds: 2
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+spec:
+  selector: {app: postgres}
+  ports:
+    - {name: postgres, port: 5432, targetPort: postgres}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: s3
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: s3}
+  template:
+    metadata:
+      labels: {app: s3}
+    spec:
+      containers:
+        - name: s3
+          image: versity/versitygw:v1.9.0
+          command: [/bin/sh, -c, "mkdir -p /data/falcon && exec versitygw posix /data"]
+          env:
+            - {name: ROOT_ACCESS_KEY_ID, value: falcon}
+            - name: ROOT_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef: {name: backing, key: s3-secret}
+          ports:
+            - {name: s3, containerPort: 7070}
+          readinessProbe:
+            tcpSocket: {port: s3}
+            periodSeconds: 2
+          volumeMounts:
+            - {name: data, mountPath: /data}
+      volumes:
+        - name: data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: s3
+spec:
+  selector: {app: s3}
+  ports:
+    - {name: s3, port: 7070, targetPort: s3}

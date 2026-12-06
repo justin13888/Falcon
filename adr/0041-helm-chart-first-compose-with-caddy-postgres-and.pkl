@@ -1,0 +1,43 @@
+amends "Adr.pkl"
+
+id = 41
+title = "Helm chart first; compose with Caddy, postgres and s3 profiles"
+status = "accepted"
+date = "2026-12-06"
+context {
+  "ADR 0018 names a minio compose profile, but MinIO no longer publishes container images: its Docker Hub and Quay repositories refuse every pull."
+  "The stock Caddy image has no request-rate limiter, so the nginx and Traefik rate-limit examples ADR 0016 drops have no compose successor."
+  "A chart that templates every config key duplicates the configuration reference and drifts from it."
+}
+decision {
+  "A Helm chart in `deploy/helm/falcon`, published to GHCR as an OCI chart, covers single-node (SQLite, PVC, Recreate) and HA (PostgreSQL, S3, N replicas), with a ServiceMonitor, NetworkPolicy, PDB and the startup, readiness and liveness probes."
+  "The chart takes Falcon's configuration as one TOML document and sets only what it must agree with, as `FALCON_*` variables: the listeners, the public origin, trusted proxies and secrets."
+  "The chart refuses to render more than one replica on SQLite or on a ReadWriteOnce data volume."
+  "Compose is falcon plus Caddy, with optional `postgres` and `s3` profiles; `s3` is the Versity S3 Gateway serving a directory. The dev observability stack is `deploy/dev/`."
+  "Neither shipped edge carries a request-rate limiter; credential guessing is bounded by Falcon's sign-in throttle (ADR 0039)."
+}
+consequences {
+  "A kind end-to-end test installs both value sets on the master CI tier."
+  "Compose users get no bundled monitoring stack and no request-rate limiting; an operator who wants it adds a Caddy rate-limit module or an ingress controller's limits."
+  "An HA replica's chunk spool is pod-local scratch, so deleting a pod loses its unsealed chunks."
+}
+alternatives {
+  new {
+    option = "Keep a minio profile on a frozen third-party MinIO image"
+    rejectedBecause =
+      "A storage server that no longer receives security fixes is not something to ship as a default."
+  }
+  new {
+    option = "Template every configuration key as a structured Helm value"
+    rejectedBecause =
+      "Helm renders integers through float64, and a second schema for the configuration drifts from the first."
+  }
+  new {
+    option = "A custom Caddy image with a rate-limit module"
+    rejectedBecause =
+      "It makes the project build and patch an edge server image for a limit the sign-in throttle already covers where it matters."
+  }
+}
+supersedes = 18
+issues { 47 }
+tags { "deploy" }

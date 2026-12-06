@@ -1,0 +1,98 @@
+# Local development stack (adr/0018), not a deployment: the deployment is
+# ../compose.yaml or the Helm chart. Run from the repository root with
+# `docker compose -f deploy/dev/compose.yaml up --build`.
+#   - falcon: the surveillance server, built from this checkout, served
+#     directly at http://localhost:3000 with no proxy in front
+#   - mediamtx: an RTSP server you can point a real camera at (or stream
+#     a local file into via `ffmpeg -re -stream_loop -1 -i clip.mp4 -c copy
+#     -f rtsp rtsp://localhost:8554/cam`)
+#   - dex: OIDC provider (Falcon only verifies tokens; obtain them from dex
+#     out-of-band via the device flow — see dex.yaml)
+#   - prometheus: scrapes falcon's /metrics
+#   - otel-collector: receives OTLP traces from falcon and forwards them
+
+services:
+  falcon:
+    build:
+      context: ../..
+      dockerfile: deploy/Dockerfile
+    image: falcon:dev
+    container_name: falcon
+    ports:
+      # Plain HTTP, no proxy: the dev stack exercises Falcon, not an edge.
+      - "3000:3000"
+      # The ops listener (/metrics and the probes), loopback only: it is
+      # unauthenticated by design.
+      - "127.0.0.1:9464:9464"
+    environment:
+      # Log verbosity is config, not RUST_LOG (never read): set
+      # FALCON_OBSERVABILITY__LOG_FILTER to override observability.log_filter.
+      FALCON_CONFIG: "/etc/falcon/config.toml"
+      FALCON_MASTER_KEY: "${FALCON_MASTER_KEY:?run `falcon generate-key` and set this}"
+      # The example config's auth placeholders are overridden to the bundled
+      # dex; obtain tokens out-of-band via the device flow (see dex.yaml).
+      FALCON_AUTH__ISSUER: "http://dex:5556/dex"
+      FALCON_AUTH__AUDIENCE: "falcon-web"
+      # HLS playlists materialize absolute URLs from public_origin.
+      FALCON_SERVER__PUBLIC_ORIGIN: "http://localhost:3000"
+    volumes:
+      - falcon-data:/app/data
+      - ../falcon.example.toml:/etc/falcon/config.toml:ro
+    depends_on:
+      - mediamtx
+      - otel-collector
+      - dex
+    # OIDC discovery runs eagerly at boot; if dex isn't listening yet the
+    # first boot fails and compose retries until it is.
+    restart: unless-stopped
+    # Repeats the image HEALTHCHECK so compose overrides can't drop it.
+    # Probes /livez, never /readyz: readiness takes a replica out of
+    # rotation, it is not a reason to restart it (adr/0017).
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/falcon", "healthcheck"]
+      interval: 15s
+      timeout: 3s
+      start_period: 30s
+      retries: 3
+
+  mediamtx:
+    image: bluenviron/mediamtx:latest
+    container_name: mediamtx
+    ports:
+      - "8554:8554" # RTSP
+      - "1935:1935" # RTMP
+      - "8888:8888" # HLS
+
+  dex:
+    image: dexidp/dex:v2.40.0
+    container_name: dex
+    command: ["dex", "serve", "/etc/dex/dex.yaml"]
+    ports:
+      - "5556:5556"
+    volumes:
+      - ./dex.yaml:/etc/dex/dex.yaml:ro
+
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus.yaml:/etc/prometheus/prometheus.yml:ro
+      # Worked alerting rules (disk free space,
+      # docs/operations/host-setup.md); loaded via rule_files in
+      # prometheus.yaml.
+      - ./prometheus-rules.yaml:/etc/prometheus/falcon-rules.yaml:ro
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:latest
+    container_name: otel-collector
+    command: ["--config=/etc/otelcol/config.yaml"]
+    ports:
+      - "4317:4317" # OTLP/gRPC
+      - "4318:4318" # OTLP/HTTP
+    volumes:
+      - ./otel-collector.yaml:/etc/otelcol/config.yaml:ro
+
+volumes:
+  falcon-data:
