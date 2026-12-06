@@ -3,6 +3,7 @@
 //! (adr/0029-crate-topology.pkl).
 
 mod error;
+mod export;
 mod hls;
 
 #[cfg(test)]
