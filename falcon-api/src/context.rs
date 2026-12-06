@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use falcon_core::{CameraId, ClipExporter, MaskConfig, ZoneConfig};
+use falcon_core::{AlertNotifier, CameraId, ClipExporter, MaskConfig, ZoneConfig};
 use falcon_db::{Camera, Repositories};
 use falcon_vision::FaceMatcher;
 use kynos::di::Provides;
@@ -102,6 +102,8 @@ pub struct ApiContext {
     pub feed: JournalFeed,
     /// Clip export: inline clips and export jobs (adr/0042).
     pub exports: Arc<dyn ClipExporter>,
+    /// Sends test notifications through the alert engine (adr/0043).
+    pub alerts: Arc<dyn AlertNotifier>,
     /// Cancelled at shutdown; ends every open event stream so the host's
     /// graceful drain is not held open by a connection that never finishes.
     pub shutdown: CancellationToken,

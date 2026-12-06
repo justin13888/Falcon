@@ -67,6 +67,8 @@ falcon-record = { workspace = true }
 falcon-ingest = { workspace = true }
 falcon-media = { workspace = true }
 falcon-vision = { workspace = true, features = ["mocks"] }
+# The alert routes' tests send test notifications through the real engine.
+falcon-alerts = { workspace = true }
 testkit = { workspace = true }
 tracing-subscriber = { workspace = true }
 

@@ -7,8 +7,10 @@ use kynos::prelude::*;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use super::alerts::AlertNotification;
 use super::cameras::CameraState;
 use super::faces::FaceMatch;
+use super::review::ReviewItem;
 use super::system::HealthStatus;
 
 /// An object the detector found in a camera's frame.
@@ -150,6 +152,17 @@ pub enum StreamEvent {
         #[serde(flatten)]
         event: SystemHealth,
     },
+    /// A review item opened or changed (adr/0038).
+    ReviewItem {
+        #[serde(flatten)]
+        event: ReviewItem,
+    },
+    /// A notification for the caller (adr/0043). Every other user's is
+    /// withheld.
+    Alert {
+        #[serde(flatten)]
+        event: AlertNotification,
+    },
 }
 
 impl StreamEvent {
@@ -163,6 +176,17 @@ impl StreamEvent {
             Self::CameraState { .. } => "camera_state",
             Self::SegmentWritten { .. } => "segment_written",
             Self::SystemHealth { .. } => "system_health",
+            Self::ReviewItem { .. } => "review_item",
+            Self::Alert { .. } => "alert",
+        }
+    }
+
+    /// The user the event is for, when it is for one user only.
+    #[must_use]
+    pub fn user_id(&self) -> Option<Uuid> {
+        match self {
+            Self::Alert { event } => Some(event.user_id),
+            _ => None,
         }
     }
 
@@ -175,6 +199,8 @@ impl StreamEvent {
             Self::FaceMatch { event } => Some(event.camera_id),
             Self::CameraState { event } => Some(event.camera_id),
             Self::SegmentWritten { event } => Some(event.camera_id),
+            Self::ReviewItem { event } => Some(event.camera_id),
+            Self::Alert { event } => event.camera_id,
             Self::SystemHealth { .. } => None,
         }
     }
@@ -228,10 +254,9 @@ impl StreamEvent {
                     recorded_at: at,
                 },
             },
-            // Not streamed yet: the alert routes give them a wire form.
-            EventPayload::ReviewItem(_)
-            | EventPayload::AlertNotification(_)
-            | EventPayload::Lagged { .. } => return None,
+            EventPayload::ReviewItem(r) => Self::ReviewItem { event: r.into() },
+            EventPayload::AlertNotification(n) => Self::Alert { event: n.into() },
+            EventPayload::Lagged { .. } => return None,
         })
     }
 }

@@ -139,7 +139,7 @@ pub(crate) async fn run_server(
     // The alert engine subscribes before any camera starts, so it sees
     // every review item analysis publishes (adr/0043).
     let wire_alerts::Alerts {
-        engine: _alert_engine,
+        engine: alert_engine,
         handles: alert_handles,
     } = wire_alerts::spawn_alerts(&event_bus, &repos, &clock, &shutdown)?;
 
@@ -305,6 +305,7 @@ pub(crate) async fn run_server(
         camera_registry: &camera_registry,
         journal_feed,
         exports,
+        alerts: alert_engine,
         shutdown: &shutdown,
     })
     .await?;

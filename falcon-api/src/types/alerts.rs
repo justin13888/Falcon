@@ -1,0 +1,395 @@
+//! Alerts (adr/0004, adr/0043): a user's rules over review items, where
+//! their notifications go, the household's arming mode, and the
+//! notifications raised.
+//!
+//! A time of day is a minute after local midnight, `0` to `1439`, at a
+//! fixed UTC offset in minutes: the server keeps no time zone database
+//! (adr/0023), so a client moves the offset when daylight saving starts
+//! or ends.
+
+use jiff::Timestamp;
+use kynos::prelude::*;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use super::review::ReviewSeverity;
+
+/// Who is home, which decides the rules that fire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[serde(rename_all = "snake_case")]
+pub enum ArmingMode {
+    /// Someone is home: only rules that list `home` fire.
+    Home,
+    /// Nobody is home: only rules that list `away` fire.
+    Away,
+    /// Disarmed: no rule fires.
+    Off,
+}
+
+impl From<falcon_core::ArmingMode> for ArmingMode {
+    fn from(m: falcon_core::ArmingMode) -> Self {
+        match m {
+            falcon_core::ArmingMode::Home => Self::Home,
+            falcon_core::ArmingMode::Away => Self::Away,
+            falcon_core::ArmingMode::Off => Self::Off,
+        }
+    }
+}
+
+impl From<ArmingMode> for falcon_core::ArmingMode {
+    fn from(m: ArmingMode) -> Self {
+        match m {
+            ArmingMode::Home => Self::Home,
+            ArmingMode::Away => Self::Away,
+            ArmingMode::Off => Self::Off,
+        }
+    }
+}
+
+/// A day of the week, local to the schedule's offset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[serde(rename_all = "snake_case")]
+pub enum Weekday {
+    Monday,
+    Tuesday,
+    Wednesday,
+    Thursday,
+    Friday,
+    Saturday,
+    Sunday,
+}
+
+impl From<falcon_core::Weekday> for Weekday {
+    fn from(d: falcon_core::Weekday) -> Self {
+        match d {
+            falcon_core::Weekday::Monday => Self::Monday,
+            falcon_core::Weekday::Tuesday => Self::Tuesday,
+            falcon_core::Weekday::Wednesday => Self::Wednesday,
+            falcon_core::Weekday::Thursday => Self::Thursday,
+            falcon_core::Weekday::Friday => Self::Friday,
+            falcon_core::Weekday::Saturday => Self::Saturday,
+            falcon_core::Weekday::Sunday => Self::Sunday,
+        }
+    }
+}
+
+impl From<Weekday> for falcon_core::Weekday {
+    fn from(d: Weekday) -> Self {
+        match d {
+            Weekday::Monday => Self::Monday,
+            Weekday::Tuesday => Self::Tuesday,
+            Weekday::Wednesday => Self::Wednesday,
+            Weekday::Thursday => Self::Thursday,
+            Weekday::Friday => Self::Friday,
+            Weekday::Saturday => Self::Saturday,
+            Weekday::Sunday => Self::Sunday,
+        }
+    }
+}
+
+/// On each of `days`, at `minute`, the mode becomes `mode`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub struct ArmingTransition {
+    /// At least one.
+    pub days: Vec<Weekday>,
+    /// Minutes after local midnight, `0` to `1439`.
+    pub minute: u16,
+    pub mode: ArmingMode,
+}
+
+/// The household's arming: the mode set by hand, the schedule, and the
+/// mode in force now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub struct Arming {
+    /// The mode in force now: the latest scheduled transition when it came
+    /// after `mode` was set, else `mode`.
+    pub effective_mode: ArmingMode,
+    /// The mode last set by hand.
+    pub mode: ArmingMode,
+    /// When `mode` was set.
+    pub set_at: Timestamp,
+    /// The schedule's offset from UTC, in minutes.
+    pub utc_offset_minutes: i32,
+    pub schedule: Vec<ArmingTransition>,
+}
+
+/// Set the arming mode by hand, and replace the schedule.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub struct SetArming {
+    /// In force from now until the next scheduled transition.
+    pub mode: ArmingMode,
+    /// `-1080` to `1080`; absent keeps the current offset.
+    pub utc_offset_minutes: Option<i32>,
+    /// At most 32 transitions; absent keeps the current schedule, empty
+    /// clears it.
+    pub schedule: Option<Vec<ArmingTransition>>,
+}
+
+/// A daily window in which a rule's notifications are quiet: recorded,
+/// streamed and sent to webhooks, but not pushed to phones. A window whose
+/// end is before its start wraps midnight; equal ends make it empty.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub struct QuietHours {
+    /// Minutes after local midnight, `0` to `1439`.
+    pub start_minute: u16,
+    /// Minutes after local midnight, `0` to `1439`; not included.
+    pub end_minute: u16,
+    /// `-1080` to `1080`.
+    pub utc_offset_minutes: i32,
+}
+
+impl From<falcon_core::QuietHours> for QuietHours {
+    fn from(q: falcon_core::QuietHours) -> Self {
+        Self {
+            start_minute: q.start_minute,
+            end_minute: q.end_minute,
+            utc_offset_minutes: q.utc_offset_minutes,
+        }
+    }
+}
+
+impl From<QuietHours> for falcon_core::QuietHours {
+    fn from(q: QuietHours) -> Self {
+        Self {
+            start_minute: q.start_minute,
+            end_minute: q.end_minute,
+            utc_offset_minutes: q.utc_offset_minutes,
+        }
+    }
+}
+
+/// Which review items notify the rule's owner. Each list filters only when
+/// it is not empty, and matches when any of its values does.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub struct AlertRule {
+    pub id: Uuid,
+    pub name: String,
+    pub enabled: bool,
+    /// Only these cameras; empty is every camera the owner may see.
+    pub cameras: Vec<Uuid>,
+    /// Only items that tracked one of these labels.
+    pub labels: Vec<String>,
+    /// Only items with an object counted in one of these zones.
+    pub zones: Vec<String>,
+    /// Never empty.
+    pub severities: Vec<ReviewSeverity>,
+    /// The modes the rule fires in: `home`, `away` or both.
+    pub arming_modes: Vec<ArmingMode>,
+    /// After a notification, the same camera is silent under this rule for
+    /// this long.
+    pub cooldown_seconds: u32,
+    pub quiet_hours: Option<QuietHours>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+impl From<falcon_core::AlertRule> for AlertRule {
+    fn from(r: falcon_core::AlertRule) -> Self {
+        Self {
+            id: r.id.as_uuid(),
+            name: r.name,
+            enabled: r.enabled,
+            cameras: r.cameras.into_iter().map(|c| c.as_uuid()).collect(),
+            labels: r.labels,
+            zones: r.zones,
+            severities: r.severities.into_iter().map(Into::into).collect(),
+            arming_modes: r.arming_modes.into_iter().map(Into::into).collect(),
+            cooldown_seconds: r.cooldown_seconds,
+            quiet_hours: r.quiet_hours.map(Into::into),
+            created_at: r.created_at,
+            updated_at: r.updated_at,
+        }
+    }
+}
+
+/// A rule to create, or the whole of a rule to replace.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub struct AlertRuleInput {
+    /// 1 to 64 characters.
+    pub name: String,
+    /// Absent: enabled.
+    pub enabled: Option<bool>,
+    /// Absent or empty: every camera the owner may see. Each must be one
+    /// the owner is granted.
+    pub cameras: Option<Vec<Uuid>>,
+    /// At most 32, each 1 to 64 characters.
+    pub labels: Option<Vec<String>>,
+    /// At most 32, each 1 to 64 characters.
+    pub zones: Option<Vec<String>>,
+    /// Absent: `alert` only. Empty is refused.
+    pub severities: Option<Vec<ReviewSeverity>>,
+    /// Absent: `away` only. Empty or `off` is refused.
+    pub arming_modes: Option<Vec<ArmingMode>>,
+    /// At most 86400. Absent: 60.
+    pub cooldown_seconds: Option<u32>,
+    pub quiet_hours: Option<QuietHours>,
+}
+
+/// How a channel delivers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[serde(rename_all = "snake_case")]
+pub enum AlertChannelKind {
+    /// A JSON `POST` signed with the channel's secret
+    /// (`X-Falcon-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of
+    /// "<t>.<body>">`).
+    Webhook,
+    /// A UnifiedPush endpoint on a self-hosted distributor such as ntfy.
+    UnifiedPush,
+}
+
+impl From<falcon_core::AlertChannelKind> for AlertChannelKind {
+    fn from(k: falcon_core::AlertChannelKind) -> Self {
+        match k {
+            falcon_core::AlertChannelKind::Webhook => Self::Webhook,
+            falcon_core::AlertChannelKind::UnifiedPush => Self::UnifiedPush,
+        }
+    }
+}
+
+impl From<AlertChannelKind> for falcon_core::AlertChannelKind {
+    fn from(k: AlertChannelKind) -> Self {
+        match k {
+            AlertChannelKind::Webhook => Self::Webhook,
+            AlertChannelKind::UnifiedPush => Self::UnifiedPush,
+        }
+    }
+}
+
+/// Where a user's notifications are delivered. Its secret is never shown
+/// again after creation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub struct AlertChannel {
+    pub id: Uuid,
+    pub name: String,
+    pub kind: AlertChannelKind,
+    pub url: String,
+    pub created_at: Timestamp,
+}
+
+impl From<falcon_core::AlertChannel> for AlertChannel {
+    fn from(c: falcon_core::AlertChannel) -> Self {
+        Self {
+            id: c.id.as_uuid(),
+            name: c.name,
+            kind: c.kind.into(),
+            url: c.url,
+            created_at: c.created_at,
+        }
+    }
+}
+
+/// A channel to create.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub struct CreateAlertChannel {
+    /// 1 to 64 characters.
+    pub name: String,
+    /// A webhook needs the `admin` permission.
+    pub kind: AlertChannelKind,
+    /// An absolute `http` or `https` URL, at most 2048 characters.
+    pub url: String,
+}
+
+/// A channel just created. A webhook's `secret` signs its deliveries and is
+/// shown here once; a UnifiedPush channel has none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub struct CreatedAlertChannel {
+    pub channel: AlertChannel,
+    pub secret: Option<String>,
+}
+
+/// A notification an alert rule raised, or a test.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub struct AlertNotification {
+    pub id: Uuid,
+    /// Who it is for.
+    pub user_id: Uuid,
+    /// The rule that raised it; absent for a test.
+    pub rule_id: Option<Uuid>,
+    pub camera_id: Option<Uuid>,
+    pub review_item_id: Option<Uuid>,
+    pub title: String,
+    pub body: String,
+    pub labels: Vec<String>,
+    pub zones: Vec<String>,
+    /// Raised inside the rule's quiet hours: not pushed to phones.
+    pub quiet: bool,
+    /// Sent by `POST /api/alerts/test`.
+    pub test: bool,
+    pub created_at: Timestamp,
+}
+
+impl From<falcon_core::AlertNotification> for AlertNotification {
+    fn from(n: falcon_core::AlertNotification) -> Self {
+        Self {
+            id: n.id.as_uuid(),
+            user_id: n.user_id.as_uuid(),
+            rule_id: n.rule_id.map(|r| r.as_uuid()),
+            camera_id: n.camera_id.map(|c| c.as_uuid()),
+            review_item_id: n.review_item_id.map(|r| r.as_uuid()),
+            title: n.title,
+            body: n.body,
+            labels: n.labels,
+            zones: n.zones,
+            quiet: n.quiet,
+            test: n.test,
+            created_at: n.created_at,
+        }
+    }
+}
+
+/// Where a delivery stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveryState {
+    /// Not yet delivered; retried at `next_attempt_at`.
+    Pending,
+    Delivered,
+    /// Refused by the receiver, or out of attempts.
+    Failed,
+}
+
+impl From<falcon_core::DeliveryState> for DeliveryState {
+    fn from(s: falcon_core::DeliveryState) -> Self {
+        match s {
+            falcon_core::DeliveryState::Pending => Self::Pending,
+            falcon_core::DeliveryState::Delivered => Self::Delivered,
+            falcon_core::DeliveryState::Failed => Self::Failed,
+        }
+    }
+}
+
+/// One notification's delivery to one channel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub struct AlertDelivery {
+    pub id: Uuid,
+    pub channel_id: Uuid,
+    pub state: DeliveryState,
+    pub attempts: u32,
+    pub next_attempt_at: Timestamp,
+    /// Why the last attempt did not deliver.
+    pub last_error: Option<String>,
+    pub created_at: Timestamp,
+    pub delivered_at: Option<Timestamp>,
+}
+
+impl From<falcon_core::AlertDelivery> for AlertDelivery {
+    fn from(d: falcon_core::AlertDelivery) -> Self {
+        Self {
+            id: d.id.as_uuid(),
+            channel_id: d.channel_id.as_uuid(),
+            state: d.state.into(),
+            attempts: d.attempts,
+            next_attempt_at: d.next_attempt_at,
+            last_error: d.last_error,
+            created_at: d.created_at,
+            delivered_at: d.delivered_at,
+        }
+    }
+}
+
+/// A notification and how each of its deliveries stands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub struct AlertNotificationDetail {
+    pub notification: AlertNotification,
+    pub deliveries: Vec<AlertDelivery>,
+}
