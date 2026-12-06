@@ -700,8 +700,10 @@ pub struct DetectionConfig {
     pub event_debounce: Duration,
     /// How long a camera's review item stays open with none of its objects
     /// seen before it closes (adr/0037). Objects seen within it join the
-    /// same item.
+    /// same item. At least one second, the granularity at which an open
+    /// item is checked for having gone quiet.
     #[serde(with = "humantime_serde_compat")]
+    #[validate(custom(function = "validate_review_gap"))]
     pub review_gap: Duration,
     /// Consecutive keyframe-decode failures per camera before the
     /// `cv:camera:{id}` health component degrades (first success recovers).
@@ -749,6 +751,18 @@ impl DetectionConfig {
             0 => available_cores.saturating_sub(1).max(1),
             n => n as usize,
         }
+    }
+}
+
+/// Lower bound on `detection.review_gap`: a gap shorter than the
+/// one-second review tick would close the open item on every analysed frame,
+/// one review item per frame instead of per activity (adr/0037).
+fn validate_review_gap(gap: &Duration) -> Result<(), ValidationError> {
+    if *gap >= Duration::from_secs(1) {
+        Ok(())
+    } else {
+        Err(ValidationError::new("review_gap")
+            .with_message("detection.review_gap must be at least 1s".into()))
     }
 }
 

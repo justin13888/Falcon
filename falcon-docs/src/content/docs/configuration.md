@@ -192,7 +192,7 @@ load with an error naming the keys.
 | `model_sha256` | unset | — | lowercase-hex SHA-256, verified at startup |
 | `confidence_threshold` | `0.45` | `[0.0, 1.0]` | minimum confidence to publish |
 | `event_debounce` | `10s` | — | per (camera, label) debounce on new tracked objects |
-| `review_gap` | `30s` | — | how long a camera's review item stays open with none of its objects seen (adr/0037) |
+| `review_gap` | `30s` | `≥ 1s` | how long a camera's review item stays open with none of its objects seen (adr/0037) |
 | `decode_failure_threshold` | `10` | — | consecutive keyframe-decode failures per camera before `cv:camera:{id}` degrades ([cv/pipeline](cv/pipeline.md)); `0` disables the signal (failures still counted) |
 | `write_retry_capacity` | `512` | — | deferred-write queue capacity for detection/face rows whose insert failed; overflow drops oldest loudly ([cv/pipeline](cv/pipeline.md)) |
 | `write_retry_max_age` | `5m` | — | deferred rows older than this drop (loudly) instead of retrying forever |
