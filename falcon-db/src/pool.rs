@@ -393,9 +393,10 @@ fn without_password_pair(s: &str) -> String {
 }
 
 /// `s` with the userinfo password removed after every `://` in it. The
-/// authority runs to the next `/`, `?`, `#`, quote, or whitespace, and the
-/// userinfo to its last `@`; the user before the first `:` is kept, as the
-/// URL branch of [`sanitize_url`] keeps it.
+/// authority runs to the next `/` or `?` and the userinfo to its last `@`,
+/// and the user before the first `:` is kept, exactly as the URL branch of
+/// [`sanitize_url`] reads them, so a password holding `#`, a quote, or
+/// whitespace is dropped here as it is there.
 fn without_userinfo_password(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
@@ -403,7 +404,7 @@ fn without_userinfo_password(s: &str) -> String {
         let (head, tail) = rest.split_at(i + "://".len());
         out.push_str(head);
         let authority_len = tail
-            .find(|c: char| matches!(c, '/' | '?' | '#' | '\'') || c.is_whitespace())
+            .find(|c: char| matches!(c, '/' | '?'))
             .unwrap_or(tail.len());
         let authority = &tail[..authority_len];
         match authority.rsplit_once('@') {
@@ -595,6 +596,22 @@ mod tests {
             after in "[a-z_]{1,8}=[a-z0-9:/]{0,8}",
         ) {
             let dsn = format!("{before} password={secret} {after}");
+            let sanitized = sanitize_url(&dsn);
+            proptest::prop_assert!(
+                !sanitized.contains(&secret),
+                "{} -> {}", dsn, sanitized
+            );
+        }
+
+        /// A URL the scheme guard rejects loses its userinfo password
+        /// whatever the password holds short of the `/`, `?`, and `@` that
+        /// end it, as the URL branch reads it.
+        #[test]
+        fn no_rejected_url_leaks_its_userinfo_password(
+            prefix in "( |[a-z_]{1,8}=|[a-z_]{1,8}=')",
+            secret in "S[A-Z0-9:#' ]{0,12}",
+        ) {
+            let dsn = format!("{prefix}postgres://falcon:{secret}@db/falcon");
             let sanitized = sanitize_url(&dsn);
             proptest::prop_assert!(
                 !sanitized.contains(&secret),
