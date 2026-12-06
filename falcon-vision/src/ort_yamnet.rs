@@ -15,6 +15,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use falcon_core::CameraId;
 use ndarray::Array2;
 use ort::session::Session;
 use parking_lot::Mutex;
@@ -128,7 +129,11 @@ impl OrtYamnetClassifier {
 #[async_trait]
 impl AudioClassifier for OrtYamnetClassifier {
     #[instrument(skip(self, pcm), fields(samples = pcm.len()))]
-    async fn classify(&self, pcm: &[f32]) -> Result<Vec<SoundEvent>, CvError> {
+    async fn classify(
+        &self,
+        _camera_id: CameraId,
+        pcm: &[f32],
+    ) -> Result<Vec<SoundEvent>, CvError> {
         let pcm = pcm.to_vec();
         let session = self.session.clone();
         let config = self.config.clone();

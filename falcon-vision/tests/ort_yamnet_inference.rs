@@ -89,7 +89,7 @@ async fn ort_yamnet_runs_real_inference_and_returns_well_formed_events() {
     };
     let buffer = analysis_buffer();
     let events = classifier
-        .classify(&buffer)
+        .classify(falcon_core::CameraId::new(), &buffer)
         .await
         .expect("inference on a valid model must not error");
 
