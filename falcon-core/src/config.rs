@@ -6,6 +6,10 @@
 //! 3. Environment variables with the `FALCON_` prefix, using `__` to
 //!    separate nested keys, e.g. `FALCON_SERVER__BIND=0.0.0.0:3001`.
 //!
+//! Layers merge key by key, except a tagged enum (`storage.primary`'s
+//! `kind`, the key vault's `source`): a layer naming a different variant
+//! replaces the lower layers' value wholesale.
+//!
 //! Everything in this file is `serde::Deserialize` + `validator::Validate`
 //! so a single `cargo run -- config validate` catches bad configurations
 //! before any service starts.
@@ -14,8 +18,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use figment::Figment;
 use figment::providers::{Env, Format, Serialized, Toml};
+use figment::{Figment, Provider};
 use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -55,28 +59,39 @@ impl FalconConfig {
     /// Load configuration from defaults, optional TOML file, and `FALCON_*`
     /// environment variables, then validate the result.
     pub fn load(path: Option<&Path>) -> Result<Self, ConfigError> {
-        let mut figment = Figment::from(Serialized::defaults(FalconConfig::default()));
-        if let Some(path) = path {
+        let defaults = Serialized::defaults(FalconConfig::default());
+        let file = match path {
             // Verify the file exists with a friendly error instead of relying
             // on figment's generic "missing file" diagnostic.
-            if !path.exists() {
+            Some(path) if !path.exists() => {
                 return Err(ConfigError::Read {
                     path: path.to_path_buf(),
                     source: std::io::Error::from(std::io::ErrorKind::NotFound),
                 });
             }
-            figment = figment.merge(Toml::file(path));
-        }
+            Some(path) => Some(Toml::file(path)),
+            None => None,
+        };
         // `FALCON_CONFIG` (CLI config-file path) and `FALCON_MASTER_KEY` (the
         // default encryption key vault env var) share the config prefix but are
         // not config keys: without ignoring them here, `deny_unknown_fields`
         // rejects any process started with either set — including the documented
         // compose deployment.
-        figment = figment.merge(
-            Env::prefixed("FALCON_")
-                .ignore(&["CONFIG", "MASTER_KEY"])
-                .split("__"),
-        );
+        let env = Env::prefixed("FALCON_")
+            .ignore(&["CONFIG", "MASTER_KEY"])
+            .split("__");
+        // A layer's read error is surfaced by `extract` below; here it only
+        // means the layer names no variant.
+        let [defaults_stale, file_stale, _] = stale_tagged_keys(&[
+            defaults.data().ok(),
+            file.as_ref().and_then(|file| file.data().ok()),
+            env.data().ok(),
+        ]);
+        let mut figment = Figment::from(Pruned::new(defaults, defaults_stale));
+        if let Some(file) = file {
+            figment = figment.merge(Pruned::new(file, file_stale));
+        }
+        figment = figment.merge(env);
         let cfg: FalconConfig = figment.extract()?;
         cfg.validate()?;
         // Validate the encryption section: `enabled = true` requires a
@@ -182,6 +197,106 @@ impl FalconConfig {
             return Err(refuse(format!("the key file `{}`", path.display())));
         }
         Ok(())
+    }
+}
+
+/// Config keys holding an internally tagged enum, with their tag field.
+///
+/// Figment merges dictionaries key by key, so a layer that switches such a
+/// key to another variant would inherit the lower layers' fields for the old
+/// variant, which `deny_unknown_fields` refuses (issue #101). Lists such as
+/// `storage.fallbacks` are replaced whole by figment and need no entry.
+const TAGGED_ENUM_KEYS: &[(&str, &str)] = &[
+    ("storage.primary", "kind"),
+    ("storage.encryption.key_vault", "source"),
+];
+
+/// For each layer, lowest precedence first, the tagged-enum keys it must
+/// drop: those a higher layer switches to a different variant. A layer that
+/// names no tag, or the same tag, still merges key by key, so
+/// `FALCON_STORAGE__PRIMARY__ROOT` alone overrides the default root.
+fn stale_tagged_keys<const N: usize>(layers: &[Option<FigmentData>; N]) -> [Vec<&'static str>; N] {
+    let mut stale: [Vec<&'static str>; N] = std::array::from_fn(|_| Vec::new());
+    for &(key, tag) in TAGGED_ENUM_KEYS {
+        let mut current: Option<&str> = None;
+        for (index, layer) in layers.iter().enumerate() {
+            let Some(found) = layer.as_ref().and_then(|data| tag_in(data, key, tag)) else {
+                continue;
+            };
+            if current.is_some_and(|current| current != found) {
+                for lower in &mut stale[..index] {
+                    if !lower.contains(&key) {
+                        lower.push(key);
+                    }
+                }
+            }
+            current = Some(found);
+        }
+    }
+    stale
+}
+
+/// One provider's data: a dictionary per profile.
+type FigmentData = figment::value::Map<figment::Profile, figment::value::Dict>;
+
+/// The string tag a layer sets at `key.tag`, in any profile.
+fn tag_in<'a>(data: &'a FigmentData, key: &str, tag: &str) -> Option<&'a str> {
+    data.values().find_map(|dict| {
+        let mut segments = key.split('.');
+        let mut value = dict.get(segments.next()?)?;
+        for segment in segments {
+            value = value.as_dict()?.get(segment)?;
+        }
+        value.as_dict()?.get(tag)?.as_str()
+    })
+}
+
+/// A provider with some dotted keys removed from its data, so a higher
+/// layer's variant replaces them wholesale instead of merging into them.
+/// Metadata passes through, so errors still name the original source.
+struct Pruned<P> {
+    inner: P,
+    keys: Vec<&'static str>,
+}
+
+impl<P> Pruned<P> {
+    fn new(inner: P, keys: Vec<&'static str>) -> Self {
+        Self { inner, keys }
+    }
+}
+
+impl<P: Provider> Provider for Pruned<P> {
+    fn metadata(&self) -> figment::Metadata {
+        self.inner.metadata()
+    }
+
+    fn data(&self) -> Result<FigmentData, figment::Error> {
+        let mut data = self.inner.data()?;
+        for dict in data.values_mut() {
+            for key in &self.keys {
+                remove_dotted(dict, key);
+            }
+        }
+        Ok(data)
+    }
+
+    fn profile(&self) -> Option<figment::Profile> {
+        self.inner.profile()
+    }
+}
+
+/// Remove the dotted `key` from `dict`, if every parent along it is a
+/// dictionary.
+fn remove_dotted(dict: &mut figment::value::Dict, key: &str) {
+    match key.split_once('.') {
+        None => {
+            dict.remove(key);
+        }
+        Some((head, rest)) => {
+            if let Some(figment::value::Value::Dict(_, child)) = dict.get_mut(head) {
+                remove_dotted(child, rest);
+            }
+        }
     }
 }
 
@@ -2032,6 +2147,216 @@ mod tests {
             jail.set_env("FALCON_SERVER__BIND", "0.0.0.0:9090");
             let cfg = FalconConfig::load(Some(Path::new("config.toml"))).unwrap();
             assert_eq!(cfg.server.bind, "0.0.0.0:9090");
+            Ok(())
+        });
+    }
+
+    fn assert_s3_primary(cfg: &FalconConfig, want_bucket: &str) {
+        match &cfg.storage.primary {
+            StorageBackendConfig::S3 { bucket, region, .. } => {
+                assert_eq!(bucket, want_bucket);
+                assert_eq!(region, "us-east-1");
+            }
+            other => panic!("expected an S3 primary, got {other:?}"),
+        }
+    }
+
+    /// Issue #101: a tagged-enum backend from the file replaces the default
+    /// filesystem primary wholesale; the default `root` must not be merged
+    /// into the S3 variant (which `deny_unknown_fields` refuses).
+    #[test]
+    fn toml_s3_primary_replaces_the_default_backend() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [storage.primary]
+                    kind = "s3"
+                    bucket = "falcon"
+                    region = "us-east-1"
+                    access_key_id = "falcon"
+                    secret_key_env = "S3_SECRET_KEY"
+                "#,
+            )?;
+            let cfg = FalconConfig::load(Some(Path::new("config.toml")))
+                .expect("an S3 primary from TOML must load");
+            assert_s3_primary(&cfg, "falcon");
+            Ok(())
+        });
+    }
+
+    /// Issue #101, env layer: `FALCON_STORAGE__PRIMARY__KIND=s3` with no file
+    /// replaces the default filesystem primary wholesale.
+    #[test]
+    fn env_s3_primary_replaces_the_default_backend() {
+        Jail::expect_with(|jail| {
+            jail.set_env("FALCON_STORAGE__PRIMARY__KIND", "s3");
+            jail.set_env("FALCON_STORAGE__PRIMARY__BUCKET", "falcon");
+            jail.set_env("FALCON_STORAGE__PRIMARY__REGION", "us-east-1");
+            let cfg = FalconConfig::load(None).expect("an S3 primary from env must load");
+            assert_s3_primary(&cfg, "falcon");
+            Ok(())
+        });
+    }
+
+    /// A higher layer that names a different variant replaces the lower
+    /// layer's backend wholesale: env switching the file's filesystem primary
+    /// to S3 must not inherit the file's `root`.
+    #[test]
+    fn env_kind_switch_replaces_the_file_backend() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [storage.primary]
+                    kind = "filesystem"
+                    root = "/var/lib/falcon/segments"
+                "#,
+            )?;
+            jail.set_env("FALCON_STORAGE__PRIMARY__KIND", "s3");
+            jail.set_env("FALCON_STORAGE__PRIMARY__BUCKET", "falcon");
+            jail.set_env("FALCON_STORAGE__PRIMARY__REGION", "us-east-1");
+            let cfg = FalconConfig::load(Some(Path::new("config.toml")))
+                .expect("an env variant switch must load");
+            assert_s3_primary(&cfg, "falcon");
+            Ok(())
+        });
+    }
+
+    /// Without a variant switch, layers still merge key by key: env can
+    /// override one field of the file's S3 primary and keep the rest.
+    #[test]
+    fn env_field_override_keeps_the_file_variant_fields() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [storage.primary]
+                    kind = "s3"
+                    bucket = "falcon"
+                    region = "us-east-1"
+                    prefix = "site-a/"
+                "#,
+            )?;
+            jail.set_env("FALCON_STORAGE__PRIMARY__KIND", "s3");
+            jail.set_env("FALCON_STORAGE__PRIMARY__BUCKET", "other");
+            let cfg = FalconConfig::load(Some(Path::new("config.toml"))).unwrap();
+            assert_s3_primary(&cfg, "other");
+            match &cfg.storage.primary {
+                StorageBackendConfig::S3 { prefix, .. } => assert_eq!(prefix, "site-a/"),
+                other => panic!("expected an S3 primary, got {other:?}"),
+            }
+            Ok(())
+        });
+    }
+
+    /// A layer that names no variant still merges into the one below it:
+    /// overriding only the default filesystem primary's `root` keeps it a
+    /// filesystem primary.
+    #[test]
+    fn tagless_env_field_merges_into_the_default_backend() {
+        Jail::expect_with(|jail| {
+            jail.set_env("FALCON_STORAGE__PRIMARY__ROOT", "/srv/segments");
+            let cfg = FalconConfig::load(None).unwrap();
+            match &cfg.storage.primary {
+                StorageBackendConfig::Filesystem { root } => {
+                    assert_eq!(root, Path::new("/srv/segments"));
+                }
+                other => panic!("expected a filesystem primary, got {other:?}"),
+            }
+            Ok(())
+        });
+    }
+
+    /// The key vault is the other tagged enum with a non-empty default
+    /// (`source = "env"`, `var = "FALCON_MASTER_KEY"`): a file vault from
+    /// TOML must not inherit the default `var`.
+    #[test]
+    fn toml_file_key_vault_replaces_the_default_vault() {
+        Jail::expect_with(|jail| {
+            jail.create_file("master.key", "0123456789abcdef0123456789abcdef")?;
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [storage.encryption]
+                    enabled = true
+                    [storage.encryption.key_vault]
+                    source = "file"
+                    path = "master.key"
+                "#,
+            )?;
+            let cfg = FalconConfig::load(Some(Path::new("config.toml")))
+                .expect("a file key vault from TOML must load");
+            match &cfg.storage.encryption.key_vault {
+                KeyVaultConfig::File { path } => assert_eq!(path, Path::new("master.key")),
+                other => panic!("expected a file key vault, got {other:?}"),
+            }
+            Ok(())
+        });
+    }
+
+    /// The defaults stay a figment layer, pruned only where a higher layer
+    /// switches a tagged enum's variant, so with no file and no env nothing
+    /// is pruned: an empty load equals `FalconConfig::default()`.
+    #[test]
+    fn an_empty_load_equals_the_defaults() {
+        Jail::expect_with(|_jail| {
+            let cfg = FalconConfig::load(None).unwrap();
+            assert_eq!(
+                serde_json::to_value(&cfg).unwrap(),
+                serde_json::to_value(FalconConfig::default()).unwrap()
+            );
+            Ok(())
+        });
+    }
+
+    /// A load error inside a replaced tagged-enum section still names the
+    /// TOML file: the S3 primary from the file is merged over a pruned
+    /// defaults layer, and its unknown field is attributed to the file.
+    #[test]
+    fn unknown_field_in_a_toml_s3_primary_names_the_file() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [storage.primary]
+                    kind = "s3"
+                    bucket = "falcon"
+                    region = "us-east-1"
+                    buckett = "typo"
+                "#,
+            )?;
+            let err = FalconConfig::load(Some(Path::new("config.toml"))).unwrap_err();
+            let msg = err.to_string();
+            assert!(msg.contains("buckett"), "{msg}");
+            assert!(msg.contains("config.toml"), "{msg}");
+            Ok(())
+        });
+    }
+
+    /// An error in a layer whose tagged-enum key was pruned still names that
+    /// layer: `Pruned` passes the file's metadata through, so a bad key the
+    /// file sets elsewhere is attributed to the TOML file.
+    #[test]
+    fn error_in_a_pruned_toml_layer_names_the_file() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [server]
+                    bind = ["not", "a", "string"]
+                    [storage.primary]
+                    kind = "filesystem"
+                    root = "/var/lib/falcon/segments"
+                "#,
+            )?;
+            jail.set_env("FALCON_STORAGE__PRIMARY__KIND", "s3");
+            jail.set_env("FALCON_STORAGE__PRIMARY__BUCKET", "falcon");
+            jail.set_env("FALCON_STORAGE__PRIMARY__REGION", "us-east-1");
+            let err = FalconConfig::load(Some(Path::new("config.toml"))).unwrap_err();
+            let msg = err.to_string();
+            assert!(msg.contains("server.bind"), "{msg}");
+            assert!(msg.contains("config.toml"), "{msg}");
             Ok(())
         });
     }
