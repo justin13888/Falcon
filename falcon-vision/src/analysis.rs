@@ -5,7 +5,11 @@
 //! detector turns each sampled frame into regions, and only those regions
 //! reach the one global inference scheduler.
 
+mod camera;
 mod decode;
+mod emit;
+mod faces;
+mod feed;
 mod frame;
 mod inference;
 mod regions;
@@ -13,7 +17,11 @@ mod regions;
 mod test_stream;
 mod tracker;
 
+pub use camera::{CameraAnalyzer, CameraAnalyzerConfig};
 pub use decode::{FrameSampler, SubstreamDecoder};
+pub use emit::AnalysisOutputs;
+pub use faces::FaceStack;
+pub use feed::{AnalysisAccessUnit, AnalysisFeed};
 pub use frame::{PixelRect, YuvFrame};
 #[cfg(any(test, feature = "mocks"))]
 pub use inference::MockBatchDetector;

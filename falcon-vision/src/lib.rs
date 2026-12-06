@@ -26,9 +26,10 @@ mod pcm;
 mod scheduler;
 
 pub use analysis::{
-    BatchDetector, FrameSampler, InferenceError, InferenceOutcome, InferenceScheduler,
-    InferenceSchedulerConfig, MotionRegionConfig, MotionRegionDetector, PixelRect, RegionCrop,
-    SubstreamDecoder, Track, TrackEvent, Tracker, TrackerConfig, YuvFrame,
+    AnalysisAccessUnit, AnalysisFeed, AnalysisOutputs, BatchDetector, CameraAnalyzer,
+    CameraAnalyzerConfig, FaceStack, FrameSampler, InferenceError, InferenceOutcome,
+    InferenceScheduler, InferenceSchedulerConfig, MotionRegionConfig, MotionRegionDetector,
+    PixelRect, RegionCrop, SubstreamDecoder, Track, TrackEvent, Tracker, TrackerConfig, YuvFrame,
 };
 pub use audio::{
     AnalyzerAudioFrame, AudioAnalyzer, AudioAnalyzerConfig, AudioClass, AudioClassifier,

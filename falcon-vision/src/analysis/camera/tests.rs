@@ -1,0 +1,298 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+
+use async_trait::async_trait;
+use bytes::Bytes;
+use falcon_core::{
+    AudioEventRow, BroadcastEventBus, DetectionEventRow, DetectionSink, EventBus, EventPayload,
+    FaceEnrollment, FaceEnrollmentId, FaceGallery, FaceIdentity, FaceIdentityId, FaceMatchRow,
+    PortError, WallClock,
+};
+use futures::StreamExt as _;
+use image::RgbImage;
+use parking_lot::Mutex;
+
+use super::*;
+use crate::analysis::feed::AnalysisFeed;
+use crate::analysis::inference::{BatchDetector, InferenceSchedulerConfig};
+use crate::analysis::test_stream::moving_square_stream;
+use crate::detector::{BoundingBox, Detection};
+use crate::face::{FaceDetection, FaceMatch, FaceMatcher, StubFaceDetector, StubFaceEmbedder};
+
+/// "Detects" a person wherever a crop has near-white pixels.
+struct BrightPersonDetector;
+
+impl BatchDetector for BrightPersonDetector {
+    fn detect_batch(&self, crops: &[RgbImage]) -> Result<Vec<Vec<Detection>>, CvError> {
+        Ok(crops
+            .iter()
+            .map(|crop| {
+                let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
+                for (x, y, p) in crop.enumerate_pixels() {
+                    if p.0.iter().all(|c| *c > 220) {
+                        (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1));
+                    }
+                }
+                if x0 == u32::MAX {
+                    return Vec::new();
+                }
+                vec![Detection {
+                    label: "person".into(),
+                    confidence: 0.9,
+                    bbox: BoundingBox {
+                        xmin: x0 as f32,
+                        ymin: y0 as f32,
+                        xmax: x1 as f32,
+                        ymax: y1 as f32,
+                    },
+                }]
+            })
+            .collect())
+    }
+    fn input_size(&self) -> u32 {
+        160
+    }
+    fn name(&self) -> &'static str {
+        "bright"
+    }
+}
+
+#[derive(Default)]
+struct MemorySink {
+    detections: Mutex<Vec<DetectionEventRow>>,
+    faces: Mutex<Vec<FaceMatchRow>>,
+}
+
+#[async_trait]
+impl DetectionSink for MemorySink {
+    async fn insert_detection(&self, row: &DetectionEventRow) -> Result<(), PortError> {
+        self.detections.lock().push(row.clone());
+        Ok(())
+    }
+    async fn record_face_match(&self, row: &FaceMatchRow) -> Result<(), PortError> {
+        self.faces.lock().push(row.clone());
+        Ok(())
+    }
+    async fn insert_sound_event(&self, _row: &AudioEventRow) -> Result<(), PortError> {
+        Ok(())
+    }
+}
+
+struct EmptyGallery;
+
+#[async_trait]
+impl FaceGallery for EmptyGallery {
+    async fn list_enrollments(&self) -> Result<Vec<FaceEnrollment>, PortError> {
+        Ok(Vec::new())
+    }
+    async fn get_identity(&self, _id: FaceIdentityId) -> Result<Option<FaceIdentity>, PortError> {
+        Ok(None)
+    }
+}
+
+/// Matches every embedding to one identity and counts the calls.
+#[derive(Default)]
+struct AlwaysMatcher {
+    calls: Mutex<u32>,
+}
+
+#[async_trait]
+impl FaceMatcher for AlwaysMatcher {
+    async fn match_face(&self, _embedding: &[f32]) -> Result<Option<FaceMatch>, CvError> {
+        *self.calls.lock() += 1;
+        Ok(Some(FaceMatch {
+            identity_id: FaceIdentityId::new(),
+            enrollment_id: FaceEnrollmentId::new(),
+            similarity: 0.9,
+        }))
+    }
+    async fn refresh(&self) -> Result<(), CvError> {
+        Ok(())
+    }
+}
+
+struct Rig {
+    sink: Arc<MemorySink>,
+    bus: Arc<dyn EventBus>,
+    matcher: Arc<AlwaysMatcher>,
+}
+
+/// Run one analyzer over `units` to completion.
+async fn analyse(units: Vec<AnalysisAccessUnit>, faces: bool) -> Rig {
+    let sink = Arc::new(MemorySink::default());
+    let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(256));
+    let matcher = Arc::new(AlwaysMatcher::default());
+    let scheduler = Arc::new(
+        InferenceScheduler::start(
+            Arc::new(BrightPersonDetector),
+            InferenceSchedulerConfig::default(),
+        )
+        .unwrap(),
+    );
+    let outputs = AnalysisOutputs {
+        sink: sink.clone(),
+        gallery: Arc::new(EmptyGallery),
+        event_bus: bus.clone(),
+        clock: WallClock::shared(),
+        cursors: None,
+        deferred: None,
+    };
+    let config = CameraAnalyzerConfig {
+        analysis_fps: 100.0,
+        regions: MotionRegionConfig::default(),
+        tracker: TrackerConfig::default(),
+        event_debounce: Duration::from_secs(10),
+        faces: faces.then(|| FaceStack {
+            detector: Arc::new(StubFaceDetector {
+                faces: vec![FaceDetection {
+                    bbox: BoundingBox {
+                        xmin: 1.0,
+                        ymin: 1.0,
+                        xmax: 10.0,
+                        ymax: 10.0,
+                    },
+                    confidence: 0.9,
+                    landmarks: None,
+                }],
+            }),
+            embedder: Arc::new(StubFaceEmbedder::zeros(4)),
+            matcher: matcher.clone(),
+        }),
+        max_face_attempts: 3,
+        decode_failure_threshold: 3,
+    };
+    let health = HealthRegistry::new(bus.clone());
+    let camera = CameraId::new();
+    let analyzer = CameraAnalyzer::new(camera, config, scheduler, outputs, &health);
+    let (tx, rx) = mpsc::channel(units.len().max(1));
+    let task = tokio::spawn(analyzer.run(rx, CancellationToken::new()));
+    // Pace the feed so every inference completes before the next frame.
+    for unit in units {
+        tx.send(unit).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    drop(tx);
+    task.await.unwrap();
+    Rig { sink, bus, matcher }
+}
+
+fn units(stream: Vec<Vec<u8>>) -> Vec<AnalysisAccessUnit> {
+    stream
+        .into_iter()
+        .enumerate()
+        .map(|(i, au)| AnalysisAccessUnit {
+            codec: KeyframeCodec::H264,
+            payload: Bytes::from(au),
+            pts: Duration::from_millis(i as u64 * 100),
+            keyframe: i == 0,
+            received_at: Timestamp::now(),
+        })
+        .collect()
+}
+
+/// A person walking across the frame is one detection event, located where
+/// the person is, not one event per frame.
+#[tokio::test]
+async fn a_moving_person_is_reported_once() {
+    let stream = moving_square_stream(320, 192, 12, 24, |i| (i > 0).then(|| (20 + i * 3, 80)));
+    let rig = analyse(units(stream), false).await;
+    let rows = rig.sink.detections.lock().clone();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].label, "person");
+    let [x0, y0, x1, y1] = rows[0].bbox;
+    assert!(
+        y0 >= 70.0 && y1 <= 115.0 && x1 > x0,
+        "bbox {:?}",
+        rows[0].bbox
+    );
+}
+
+#[tokio::test]
+async fn a_static_scene_reports_nothing() {
+    let stream = moving_square_stream(320, 192, 10, 24, |_| None);
+    let rig = analyse(units(stream), false).await;
+    assert!(rig.sink.detections.lock().is_empty());
+}
+
+/// Faces are looked for only on confirmed people, and a matched person is
+/// not matched again.
+#[tokio::test]
+async fn a_tracked_person_is_face_matched_once() {
+    let stream = moving_square_stream(320, 192, 12, 24, |i| (i > 0).then(|| (20 + i * 3, 80)));
+    let rig = analyse(units(stream), true).await;
+    assert_eq!(*rig.matcher.calls.lock(), 1);
+    assert_eq!(rig.sink.faces.lock().len(), 1);
+    let _ = rig.bus;
+}
+
+/// The published envelope carries the persisted row's identity.
+#[tokio::test]
+async fn detection_events_are_published_with_the_row_id() {
+    let sink = Arc::new(MemorySink::default());
+    let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(16));
+    let mut events = bus.subscribe();
+    let outputs = AnalysisOutputs {
+        sink: sink.clone(),
+        gallery: Arc::new(EmptyGallery),
+        event_bus: bus.clone(),
+        clock: WallClock::shared(),
+        cursors: None,
+        deferred: None,
+    };
+    let mut emitter = Emitter::new(CameraId::new(), Duration::from_secs(10));
+    let track = Track {
+        id: 1,
+        label: "car".into(),
+        bbox: BoundingBox {
+            xmin: 0.0,
+            ymin: 0.0,
+            xmax: 5.0,
+            ymax: 5.0,
+        },
+        confidence: 0.8,
+        hits: 2,
+        misses: 0,
+        confirmed: true,
+        first_seen: Duration::ZERO,
+        last_seen: Duration::ZERO,
+    };
+    assert!(emitter.track_confirmed(&outputs, &track).await.unwrap());
+    // Debounced: a second car within the window is not reported.
+    assert!(!emitter.track_confirmed(&outputs, &track).await.unwrap());
+    let event = events.next().await.unwrap();
+    assert_eq!(event.id, sink.detections.lock()[0].id);
+    assert!(matches!(event.payload, EventPayload::DetectionEvent(_)));
+}
+
+/// A non-H.264 analysis stream degrades the camera once and decodes
+/// nothing.
+#[tokio::test]
+async fn an_h265_stream_is_excluded() {
+    let mut units = units(moving_square_stream(64, 48, 3, 8, |_| None));
+    for unit in &mut units {
+        unit.codec = KeyframeCodec::H265;
+    }
+    let rig = analyse(units, false).await;
+    assert!(rig.sink.detections.lock().is_empty());
+}
+
+#[test]
+fn a_full_feed_drops_until_the_next_keyframe() {
+    let camera = CameraId::new();
+    let (mut feed, mut rx) = AnalysisFeed::channel(camera, 1);
+    let unit = |keyframe| AnalysisAccessUnit {
+        codec: KeyframeCodec::H264,
+        payload: Bytes::new(),
+        pts: Duration::ZERO,
+        keyframe,
+        received_at: Timestamp::now(),
+    };
+    assert!(feed.push(unit(true)));
+    assert!(!feed.push(unit(false)), "queue full");
+    rx.try_recv().unwrap();
+    assert!(
+        !feed.push(unit(false)),
+        "a P-frame after a drop waits for a keyframe"
+    );
+    assert!(feed.push(unit(true)));
+    assert!(rx.try_recv().unwrap().keyframe);
+}
