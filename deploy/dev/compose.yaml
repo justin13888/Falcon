@@ -2,7 +2,7 @@
 #   - falcon: the surveillance server
 #   - proxy: nginx in front of falcon at http://localhost:8080 — the
 #     shipped copy of the canonical reverse-proxy configuration
-#     (./nginx/falcon.conf, docs/operations/reverse-proxy.md): rate
+#     (../nginx/falcon.conf, docs/operations/reverse-proxy.md): rate
 #     limiting in split API/HLS buckets, health exempt, WebSocket upgrade,
 #     unbuffered live playlists, X-Forwarded-For
 #   - mediamtx: an RTSP server you can point a real camera at (or stream
@@ -16,7 +16,7 @@
 services:
   falcon:
     build:
-      context: ..
+      context: ../..
       dockerfile: deploy/Dockerfile
     image: falcon:dev
     container_name: falcon
@@ -47,7 +47,7 @@ services:
       FALCON_SERVER__TRUSTED_PROXIES: '["172.28.0.0/16"]'
     volumes:
       - falcon-data:/app/data
-      - ./falcon.example.toml:/etc/falcon/config.toml:ro
+      - ../falcon.example.toml:/etc/falcon/config.toml:ro
     depends_on:
       - mediamtx
       - otel-collector
@@ -74,7 +74,7 @@ services:
       # Mounting the directory over conf.d also drops the image's
       # default.conf, whose `server_name localhost` vhost would otherwise
       # shadow ours for localhost requests.
-      - ./nginx:/etc/nginx/conf.d:ro
+      - ../nginx:/etc/nginx/conf.d:ro
     depends_on:
       - falcon
     # nginx resolves the upstream `falcon:3000` at startup; if the name is

@@ -3,7 +3,7 @@ global:
 
 # Worked alerting-rule example (disk free space, docs/operations/host-setup.md).
 # Prometheus only takes rules from separate files, so the rule lives in
-# deploy/prometheus-rules.yaml; compose mounts it at this path.
+# deploy/dev/prometheus-rules.yaml; compose mounts it at this path.
 rule_files:
   - /etc/prometheus/falcon-rules.yaml
 

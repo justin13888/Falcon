@@ -35,9 +35,9 @@ cargo run -p falcon-server --bin falcon --features dev-noauth -- serve
 ```bash
 # compose mounts deploy/falcon.example.toml as the config —
 # edit it in place (cameras, storage, auth), or point the
-# volume in deploy/compose.yaml at your own file
+# volume in deploy/dev/compose.yaml at your own file
 export FALCON_MASTER_KEY=$(cargo run -p falcon-server --bin falcon -- generate-key)
-docker compose -f deploy/compose.yaml up --build
+docker compose -f deploy/dev/compose.yaml up --build
 ```
 
 Then:

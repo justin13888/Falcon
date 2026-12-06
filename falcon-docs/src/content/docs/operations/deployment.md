@@ -3,7 +3,7 @@ title: "Deployment and build"
 status: draft
 ---
 
-**Owns:** `deploy/Dockerfile`, `deploy/compose.yaml`, `deploy/dex.yaml`, `deploy/prometheus.yaml`, `deploy/prometheus-rules.yaml`, `deploy/otel-collector.yaml`, root `Cargo.toml` (workspace deps/lints/profiles), `rust-toolchain.toml`, `.cargo/config.toml`, `.github/workflows/{ci,pr-title,master,release-pr,release}.yml`, `.github/ci/*`, `mise.toml` (`deploy/nginx/*` is owned by [reverse-proxy](reverse-proxy.md))
+**Owns:** `deploy/Dockerfile`, `deploy/dev/compose.yaml`, `deploy/dev/dex.yaml`, `deploy/dev/prometheus.yaml`, `deploy/dev/prometheus-rules.yaml`, `deploy/dev/otel-collector.yaml`, root `Cargo.toml` (workspace deps/lints/profiles), `rust-toolchain.toml`, `.cargo/config.toml`, `.github/workflows/{ci,pr-title,master,release-pr,release}.yml`, `.github/ci/*`, `mise.toml` (`deploy/nginx/*` is owned by [reverse-proxy](reverse-proxy.md))
 **Related:** [configuration](../configuration.md), [server/runtime](../server/runtime.md), [core/observability](../core/observability.md), [api/auth](../api/auth.md), [api/http](../api/http.md), [reverse-proxy](reverse-proxy.md), [host-setup](host-setup.md)
 
 ## Purpose
@@ -313,7 +313,7 @@ never read — `EnvFilter::try_new(config)` is used, not `from_env`
 no `RUST_LOG`; verbosity is overridden per-environment via
 `FALCON_OBSERVABILITY__LOG_FILTER`.
 
-### Compose stack (`deploy/compose.yaml`)
+### Compose stack (`deploy/dev/compose.yaml`)
 
 A dev/integration stack, not a production reference (D2):
 
@@ -328,15 +328,15 @@ A dev/integration stack, not a production reference (D2):
 
 The stack's default network pins its subnet to `172.28.0.0/16` so
 `server.trusted_proxies` can name the network the proxy connects from;
-the two values are kept in sync in `deploy/compose.yaml`.
+the two values are kept in sync in `deploy/dev/compose.yaml`.
 
 `FALCON_MASTER_KEY` is **required** — compose refuses to start without it
-(`${FALCON_MASTER_KEY:?…}`, `deploy/compose.yaml`); generate one with
+(`${FALCON_MASTER_KEY:?…}`, `deploy/dev/compose.yaml`); generate one with
 `falcon generate-key` ([server/runtime](../server/runtime.md)).
 
 ### Auxiliary configs
 
-- **dex** (`deploy/dex.yaml`): issuer `http://dex:5556/dex`, in-memory
+- **dex** (`deploy/dev/dex.yaml`): issuer `http://dex:5556/dex`, in-memory
   storage, static password `admin@falcon.local` / `admin`
   (`enablePasswordDB: true` — dex refuses to start with `staticPasswords`
   but without the flag). Client setup: Falcon is a pure resource server
@@ -348,11 +348,11 @@ the two values are kept in sync in `deploy/compose.yaml`.
   token exchange. For browser login from the host, `dex` must resolve to
   `127.0.0.1` (hosts-file entry; port 5556 is published) because the
   issuer URL is `http://dex:5556/dex` inside and outside the token.
-- **prometheus** (`deploy/prometheus.yaml`): global `scrape_interval:
+- **prometheus** (`deploy/dev/prometheus.yaml`): global `scrape_interval:
   15s`, one job `falcon`, target `falcon:9464` (the ops listener,
   `server.ops_bind`), `metrics_path: /metrics`
   (unauthenticated by design, [api/http](../api/http.md) A2), and
-  `rule_files` loading `deploy/prometheus-rules.yaml` — the worked
+  `rule_files` loading `deploy/dev/prometheus-rules.yaml` — the worked
   disk-free alerting rule (`FalconDiskFreeLow` on
   `falcon_storage_disk_available_bytes{root}`) that
   [host-setup](host-setup.md) tells operators to copy. Prometheus takes
@@ -363,7 +363,7 @@ the two values are kept in sync in `deploy/compose.yaml`.
   configuration, **owned by [reverse-proxy](reverse-proxy.md)** and kept
   byte-identical to that document's listing; mounted by the `proxy`
   service.
-- **otel-collector** (`deploy/otel-collector.yaml`): OTLP gRPC + HTTP
+- **otel-collector** (`deploy/dev/otel-collector.yaml`): OTLP gRPC + HTTP
   receivers, `debug` exporter (verbosity detailed), traces and metrics
   pipelines. Falcon only exports traces over OTLP (metrics go out via the
   Prometheus endpoint), so the metrics pipeline is headroom, not load.

@@ -364,7 +364,7 @@ side of that contract:
    Proxy on a container network: use that network's subnet — the shipped
    compose stack pins its network to `172.28.0.0/16` and sets
    `FALCON_SERVER__TRUSTED_PROXIES: '["172.28.0.0/16"]'` to match
-   (`deploy/compose.yaml`; figment parses the bracketed env value as a
+   (`deploy/dev/compose.yaml`; figment parses the bracketed env value as a
    list). A CIDR that fails to parse is a **startup** error, not a
    silently dropped rule.
 3. **Until step 2 is done, client IPs do not appear anywhere.**

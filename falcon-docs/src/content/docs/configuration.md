@@ -250,7 +250,7 @@ together or not at all, and load fails naming both when only one is.
 `session_ttl` and `login_window` are non-zero. The example config ships
 local accounts only; the compose stack turns OIDC on via
 `FALCON_AUTH__ISSUER`/`FALCON_AUTH__AUDIENCE` to point at its bundled dex
-(`deploy/falcon.example.toml`, `deploy/compose.yaml`). A drift-guard test
+(`deploy/falcon.example.toml`, `deploy/dev/compose.yaml`). A drift-guard test
 runs the example through `falcon config-validate`
 (`falcon-server/tests/example_config.rs`).
 
