@@ -294,5 +294,49 @@ pub(crate) fn merge_regions(
     regions
 }
 
+/// Square tiles covering the whole frame, for a frame with no motion
+/// regions of its own (adr/0035): the fewest tiles of the largest side
+/// that keeps the count within `max_regions`, each side at least
+/// `min_side` so no crop is upscaled. Tiles on the right and bottom edges
+/// shift inward and overlap rather than run off the frame; a frame
+/// smaller than a tile bounds it. An object in an overlap or across a
+/// seam is reported once: the scheduler folds its copies
+/// (`merge_across_regions`).
+pub(crate) fn full_frame_tiles(
+    width: u32,
+    height: u32,
+    min_side: u32,
+    max_regions: usize,
+) -> Vec<PixelRect> {
+    if width == 0 || height == 0 {
+        return Vec::new();
+    }
+    let count = |side: u32| width.div_ceil(side) as usize * height.div_ceil(side) as usize;
+    let longest = width.max(height);
+    let mut side = min_side.clamp(1, longest);
+    // Widen to the next side that removes a column or a row until the
+    // count fits; at `longest` the count is one.
+    while count(side) > max_regions.max(1) && side < longest {
+        let fewer_cols = width.div_ceil(width.div_ceil(side).saturating_sub(1).max(1));
+        let fewer_rows = height.div_ceil(height.div_ceil(side).saturating_sub(1).max(1));
+        let next = [fewer_cols, fewer_rows]
+            .into_iter()
+            .filter(|s| *s > side)
+            .min()
+            .unwrap_or(longest);
+        side = next.min(longest);
+    }
+    let (tw, th) = (side.min(width), side.min(height));
+    let mut tiles = Vec::with_capacity(count(side));
+    for row in 0..height.div_ceil(side) {
+        for col in 0..width.div_ceil(side) {
+            let x = (col * side).min(width - tw);
+            let y = (row * side).min(height - th);
+            tiles.push(PixelRect::new(x, y, tw, th));
+        }
+    }
+    tiles
+}
+
 #[cfg(test)]
 mod tests;

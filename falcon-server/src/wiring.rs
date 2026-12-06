@@ -31,9 +31,7 @@ use tracing::{instrument, warn};
 #[cfg(test)]
 pub(crate) use wire_analysis::test_rig;
 pub(crate) use wire_analysis::{AnalysisRig, AnalysisSource, chain_analysis};
-pub(crate) use wire_motion::{
-    CameraCleanupHooks, MotionGateDirectory, build_onvif_motion_source, select_motion_gate,
-};
+pub(crate) use wire_motion::{CameraCleanupHooks, MotionGateDirectory, camera_motion};
 
 use crate::signal;
 

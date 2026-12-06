@@ -25,9 +25,9 @@ pub use build_info::{BuildInfo, LICENSE, REVISION, SOURCE_URL, VERSION};
 pub use clock::{Clock, WallClock};
 pub use config::{
     AudioConfig, AuthConfig, CameraConfig, DatabaseConfig, DetectionConfig, EncryptionConfig,
-    ExecutionProvider, FaceConfig, FalconConfig, IngestConfig, KeyVaultConfig, ObservabilityConfig,
-    RtspTransport, ServerConfig, StorageBackendConfig, StorageConfig, ZoneConfig,
-    parse_trusted_proxies, validate_camera_zones,
+    ExecutionProvider, FaceConfig, FalconConfig, IngestConfig, KeyVaultConfig, MotionSource,
+    ObservabilityConfig, RtspTransport, ServerConfig, StorageBackendConfig, StorageConfig,
+    ZoneConfig, parse_trusted_proxies, validate_camera_zones,
 };
 pub use error::{ConfigError, ObservabilityError};
 pub use event_bus::{

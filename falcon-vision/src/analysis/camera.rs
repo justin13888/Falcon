@@ -11,6 +11,10 @@
 //! result updates the tracker; a newly confirmed track becomes one
 //! detection event, and a confirmed `person` track is handed to the face
 //! stack, cropped, until it is matched or out of attempts.
+//!
+//! A camera whose motion source is its own ONVIF detector (adr/0035)
+//! decodes only while that detector reports motion, resuming at a
+//! keyframe, and infers on whole-frame tiles instead of luma regions.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -23,16 +27,16 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
 
-use super::decode::{FrameSampler, SubstreamDecoder};
+use super::decode::{FrameSampler, SubstreamDecoder, decode_blocking};
+use super::device_motion::{AnalysisMotion, Resync, UnitPlan};
 use super::emit::{AnalysisOutputs, Emitter};
 use super::faces::FaceStack;
 use super::feed::AnalysisAccessUnit;
 use super::frame::YuvFrame;
 use super::inference::{InferenceError, InferenceOutcome, InferenceScheduler, RegionCrop};
-use super::regions::{MotionRegionConfig, MotionRegionDetector};
+use super::regions::{MotionRegionConfig, MotionRegionDetector, full_frame_tiles};
 use super::tracker::{Track, TrackEvent, Tracker, TrackerConfig};
 use crate::decoder::KeyframeCodec;
-use crate::error::CvError;
 
 /// Tuning for one camera's analysis.
 #[derive(Debug, Clone)]
@@ -49,6 +53,8 @@ pub struct CameraAnalyzerConfig {
     /// Consecutive decode failures before `cv:camera:{id}` degrades; `0`
     /// never degrades.
     pub decode_failure_threshold: u32,
+    /// What triggers inference (adr/0035).
+    pub motion: AnalysisMotion,
 }
 
 /// Cause keys on the shared `cv:camera:{id}` health component.
@@ -153,6 +159,11 @@ impl CameraAnalyzer {
             self.health
                 .recover_cause(CAUSE_CODEC, "analysis stream is H.264 again");
         }
+        let plan = self.config.motion.plan();
+        if !state.resync.admit(plan, unit.keyframe) {
+            state.luma_live = false;
+            return;
+        }
         let keep = state.sampler.admit(unit.pts);
         let Some(decoder) = state.decoder.take() else {
             return;
@@ -171,16 +182,34 @@ impl CameraAnalyzer {
             Ok(frame) => {
                 self.note_decode_success(state);
                 if let Some(frame) = frame {
-                    self.on_frame(state, frame, unit.received_at);
+                    self.on_frame(state, frame, unit.received_at, plan);
                 }
             }
             Err(_) => self.note_decode_failure(state),
         }
     }
 
-    fn on_frame(&self, state: &mut State, frame: YuvFrame, received_at: Timestamp) {
+    fn on_frame(&self, state: &mut State, frame: YuvFrame, received_at: Timestamp, plan: UnitPlan) {
         counter!("falcon_vision_frames_analysed_total").increment(1);
-        let regions = state.regions.detect(&frame);
+        // A background left stale while luma was not running would report
+        // the whole gap as motion, so it is re-learnt.
+        if plan.luma && !state.luma_live {
+            state.regions.reset();
+        }
+        state.luma_live = plan.luma;
+        let mut regions = if plan.luma {
+            state.regions.detect(&frame)
+        } else {
+            Vec::new()
+        };
+        if regions.is_empty() && plan.tiles {
+            regions = full_frame_tiles(
+                frame.width(),
+                frame.height(),
+                self.scheduler.input_size(),
+                self.config.regions.max_regions,
+            );
+        }
         if regions.is_empty() {
             return;
         }
@@ -300,54 +329,6 @@ impl CameraAnalyzer {
     }
 }
 
-/// What [`decode_blocking`] feeds access units to.
-pub(crate) trait AccessUnitDecoder: Send + 'static {
-    fn decode(
-        &mut self,
-        access_unit: &[u8],
-        pts: Duration,
-        keep: bool,
-    ) -> Result<Option<YuvFrame>, CvError>;
-}
-
-impl AccessUnitDecoder for SubstreamDecoder {
-    fn decode(
-        &mut self,
-        access_unit: &[u8],
-        pts: Duration,
-        keep: bool,
-    ) -> Result<Option<YuvFrame>, CvError> {
-        SubstreamDecoder::decode(self, access_unit, pts, keep)
-    }
-}
-
-/// Decode one access unit on a blocking thread, handing the decoder back.
-/// A decoder that panics is replaced by `rebuild`, so the camera resumes
-/// at its next keyframe instead of losing analysis; the access unit counts
-/// as a decode failure. Only where panics unwind: under `panic = "abort"`
-/// the process ends first.
-pub(crate) async fn decode_blocking<D: AccessUnitDecoder>(
-    camera_id: CameraId,
-    mut decoder: Box<D>,
-    access_unit: bytes::Bytes,
-    pts: Duration,
-    keep: bool,
-    rebuild: impl FnOnce() -> Option<Box<D>>,
-) -> (Option<Box<D>>, Result<Option<YuvFrame>, CvError>) {
-    let decoded = tokio::task::spawn_blocking(move || {
-        let out = decoder.decode(&access_unit, pts, keep);
-        (decoder, out)
-    })
-    .await;
-    match decoded {
-        Ok((decoder, out)) => (Some(decoder), out),
-        Err(e) => {
-            warn!(camera_id = %camera_id, error = %e, "substream decoder panicked; rebuilding");
-            (rebuild(), Err(CvError::NalDecode("decoder panicked")))
-        }
-    }
-}
-
 enum Step {
     Inferred(Result<Result<InferenceOutcome, InferenceError>, oneshot::error::RecvError>),
     Unit(AnalysisAccessUnit),
@@ -364,6 +345,9 @@ struct State {
     face_attempts: HashMap<u64, u32>,
     decode_failures: u32,
     codec_excluded: bool,
+    resync: Resync,
+    /// Whether the last analysed frame ran luma motion.
+    luma_live: bool,
 }
 
 impl State {
@@ -386,6 +370,8 @@ impl State {
             face_attempts: HashMap::new(),
             decode_failures: 0,
             codec_excluded: false,
+            resync: Resync::default(),
+            luma_live: true,
         }
     }
 }

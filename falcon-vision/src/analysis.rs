@@ -7,11 +7,13 @@
 
 mod camera;
 mod decode;
+mod device_motion;
 mod emit;
 mod faces;
 mod feed;
 mod frame;
 mod inference;
+mod merge;
 mod regions;
 #[cfg(test)]
 mod test_stream;
@@ -19,6 +21,7 @@ mod tracker;
 
 pub use camera::{CameraAnalyzer, CameraAnalyzerConfig};
 pub use decode::{FrameSampler, SubstreamDecoder};
+pub use device_motion::{AnalysisMotion, DeviceMotion, DeviceMotionConfig, DeviceVerdict};
 pub use emit::AnalysisOutputs;
 pub use faces::FaceStack;
 pub use feed::{AnalysisAccessUnit, AnalysisFeed};

@@ -28,7 +28,7 @@ Disposition: **v1** means filed against the `v1` milestone. **future** means fil
 | Model-sized square regions, clustering, median-score false-positive gate | Frigate | v1 #69 |
 | Stationary-object skip with periodic re-check | Frigate | covered #35 (tracking), refined #69 |
 | Shed analysis fps under CPU pressure, never recording | Agent DVR, ZM `AnalysisFPSLimit` | v1 #70 |
-| Camera-side ONVIF motion as a trigger | ZM, Agent DVR | v1 #71 |
+| Camera-side ONVIF motion as a trigger | ZM, Agent DVR | covered #71 |
 | One shared detector queue for all cameras | Frigate | covered #35 |
 | Faces only on person crops | Frigate, home_surveillance | covered #35 |
 | Enroll a face from a detected crop, open-set matching | home_surveillance | v1 #79 |

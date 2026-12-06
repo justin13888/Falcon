@@ -35,8 +35,7 @@ use url::Url;
 use falcon_ingest::{build_camera_ingest, build_substream_ingest};
 
 use crate::wiring::{
-    AnalysisSource, MotionGateDirectory, WiringError, build_onvif_motion_source, chain_analysis,
-    select_motion_gate,
+    AnalysisSource, MotionGateDirectory, WiringError, camera_motion, chain_analysis,
 };
 
 /// Per-camera keyframe ring capacity ([stream/keyframes] Design): at one
@@ -92,6 +91,9 @@ pub(crate) fn camera_config_from_row(row: &falcon_db::Camera) -> Result<CameraCo
         // (configuration.md `onvif_url`).
         onvif_url: None,
         onvif_events: false,
+        motion_source: falcon_core::MotionSource::Luma,
+        onvif_motion_hold_seconds: 5.0,
+        onvif_max_alarm_seconds: 300.0,
         transport: match row.transport.as_str() {
             "udp" => RtspTransport::Udp,
             _ => RtspTransport::Tcp,
@@ -210,6 +212,10 @@ impl CameraRegistry {
         } else {
             None
         };
+        // The analyzer and the ONVIF event driver share one device motion:
+        // the driver delivers the device's motion, the analyzer reads it
+        // (adr/0035).
+        let motion = camera_motion(cfg, &self.deps.analysis_capability, analysed);
 
         let mut chains = self.chains.lock().await;
         if chains.contains_key(&cfg.id) {
@@ -270,8 +276,7 @@ impl CameraRegistry {
         ));
 
         let muxer = Arc::new(Mp4SegmentMuxer::new());
-        let selected = select_motion_gate(cfg, &self.deps.analysis_capability);
-        if let Some(gate) = selected.luma.clone() {
+        if let Some(gate) = motion.selected.luma.clone() {
             // Wire the gate into the decoded-keyframe feed; the matching
             // `remove` lives in `stop`, so rebuilds re-register cleanly.
             self.deps.motion_gates.insert(cfg.id, gate);
@@ -279,7 +284,7 @@ impl CameraRegistry {
         // The pull-point driver rides the camera's own shutdown token, so a
         // runtime rebuild or removal tears the subscription down with the
         // rest of the chain rather than leaking one per rebuild.
-        if let Some(source) = build_onvif_motion_source(cfg, &selected) {
+        if let Some(source) = motion.onvif_source(cfg) {
             let events_cancel = token.clone();
             tasks.push(spawn_chain_unit(
                 "onvif-events",
@@ -288,7 +293,6 @@ impl CameraRegistry {
                 source.run(events_cancel),
             ));
         }
-        let motion = selected.gate;
         let recorder = Arc::new(
             Recorder::new(
                 RecorderConfig {
@@ -307,7 +311,7 @@ impl CameraRegistry {
                 },
                 self.deps.storage.clone(),
                 muxer,
-                motion,
+                motion.selected.gate.clone(),
                 self.deps.repos.segments.clone(),
                 self.deps.repos.recordings.clone(),
                 self.deps.event_bus.clone(),
@@ -360,7 +364,9 @@ impl CameraRegistry {
                 .as_ref()
                 .filter(|_| plan.source == AnalysisSource::MainKeyframes)
                 .map(|b| b.subscribe());
-            for (name, task) in rig.camera_tasks(cfg, substream, keyframes, &token) {
+            for (name, task) in
+                rig.camera_tasks(cfg, substream, keyframes, motion.device.clone(), &token)
+            {
                 tasks.push(spawn_chain_unit(
                     name,
                     self.deps.shutdown.clone(),

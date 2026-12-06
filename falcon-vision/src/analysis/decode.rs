@@ -12,6 +12,9 @@ use std::time::Duration;
 
 use openh264::formats::YUVSource as _;
 
+use falcon_core::CameraId;
+use tracing::warn;
+
 use super::frame::YuvFrame;
 use crate::error::CvError;
 
@@ -146,6 +149,54 @@ impl FrameSampler {
                 self.next_due = Some(pts + self.interval);
                 true
             }
+        }
+    }
+}
+
+/// What [`decode_blocking`] feeds access units to.
+pub(crate) trait AccessUnitDecoder: Send + 'static {
+    fn decode(
+        &mut self,
+        access_unit: &[u8],
+        pts: Duration,
+        keep: bool,
+    ) -> Result<Option<YuvFrame>, CvError>;
+}
+
+impl AccessUnitDecoder for SubstreamDecoder {
+    fn decode(
+        &mut self,
+        access_unit: &[u8],
+        pts: Duration,
+        keep: bool,
+    ) -> Result<Option<YuvFrame>, CvError> {
+        SubstreamDecoder::decode(self, access_unit, pts, keep)
+    }
+}
+
+/// Decode one access unit on a blocking thread, handing the decoder back.
+/// A decoder that panics is replaced by `rebuild`, so the camera resumes
+/// at its next keyframe instead of losing analysis; the access unit counts
+/// as a decode failure. Only where panics unwind: under `panic = "abort"`
+/// the process ends first.
+pub(crate) async fn decode_blocking<D: AccessUnitDecoder>(
+    camera_id: CameraId,
+    mut decoder: Box<D>,
+    access_unit: bytes::Bytes,
+    pts: Duration,
+    keep: bool,
+    rebuild: impl FnOnce() -> Option<Box<D>>,
+) -> (Option<Box<D>>, Result<Option<YuvFrame>, CvError>) {
+    let decoded = tokio::task::spawn_blocking(move || {
+        let out = decoder.decode(&access_unit, pts, keep);
+        (decoder, out)
+    })
+    .await;
+    match decoded {
+        Ok((decoder, out)) => (Some(decoder), out),
+        Err(e) => {
+            warn!(camera_id = %camera_id, error = %e, "substream decoder panicked; rebuilding");
+            (rebuild(), Err(CvError::NalDecode("decoder panicked")))
         }
     }
 }
