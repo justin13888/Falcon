@@ -579,6 +579,12 @@ mod tests {
                 "dbname=postgres://falcon:pa s3cret@db/falcon",
                 "dbname=postgres://falcon@db/falcon",
             ),
+            // A password holding ` password=`: the userinfo ends at its last
+            // `@`, so the pair inside it goes with it, as on the URL branch.
+            (
+                "dbname=postgres://falcon:s3cret password=1@db/falcon",
+                "dbname=postgres://falcon@db/falcon",
+            ),
         ] {
             let sanitized = sanitize_url(dsn);
             assert_eq!(sanitized, shown, "{dsn}");
@@ -605,13 +611,15 @@ mod tests {
 
         /// A URL the scheme guard rejects loses its userinfo password
         /// whatever the password holds short of the `/`, `?`, and `@` that
-        /// end it, as the URL branch reads it.
+        /// end it, as the URL branch reads it, a ` password=` pair included.
         #[test]
         fn no_rejected_url_leaks_its_userinfo_password(
             prefix in "( |[a-z_]{1,8}=|[a-z_]{1,8}=')",
             secret in "S[A-Z0-9:#' ]{0,12}",
+            pair in proptest::option::of("[A-Z0-9:#' ]{0,6}"),
         ) {
-            let dsn = format!("{prefix}postgres://falcon:{secret}@db/falcon");
+            let tail = pair.map(|v| format!(" password={v}")).unwrap_or_default();
+            let dsn = format!("{prefix}postgres://falcon:{secret}{tail}@db/falcon");
             let sanitized = sanitize_url(&dsn);
             proptest::prop_assert!(
                 !sanitized.contains(&secret),
