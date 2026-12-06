@@ -25,7 +25,9 @@ mod ort_yolo;
 mod pcm;
 mod scheduler;
 
-pub use analysis::{FrameSampler, PixelRect, SubstreamDecoder, YuvFrame};
+pub use analysis::{
+    FrameSampler, MotionRegionConfig, MotionRegionDetector, PixelRect, SubstreamDecoder, YuvFrame,
+};
 pub use audio::{
     AnalyzerAudioFrame, AudioAnalyzer, AudioAnalyzerConfig, AudioClass, AudioClassifier,
     AudioStreamSpec, RecordingTrigger, SoundEvent, StubAudioClassifier,

@@ -7,8 +7,10 @@
 
 mod decode;
 mod frame;
+mod regions;
 #[cfg(test)]
 mod test_stream;
 
 pub use decode::{FrameSampler, SubstreamDecoder};
 pub use frame::{PixelRect, YuvFrame};
+pub use regions::{MotionRegionConfig, MotionRegionDetector};
