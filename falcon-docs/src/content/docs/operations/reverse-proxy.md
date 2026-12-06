@@ -190,7 +190,7 @@ server {
 
     # Health probes: never rate-limited. A limiter that 429s the liveness
     # probe manufactures the outage it was installed to prevent.
-    location /health/ {
+    location ~ ^/(livez|readyz|startupz)$ {
         proxy_pass http://falcon_backend;
         proxy_http_version 1.1;
         proxy_set_header Connection "";
@@ -231,7 +231,7 @@ http:
       service: falcon
     # Health probes: no rate limit, no connection cap.
     falcon-health:
-      rule: "Host(`falcon.example.com`) && PathPrefix(`/health/`)"
+      rule: "Host(`falcon.example.com`) && (Path(`/livez`) || Path(`/readyz`) || Path(`/startupz`))"
       priority: 300
       entryPoints: [websecure]
       tls: {}
