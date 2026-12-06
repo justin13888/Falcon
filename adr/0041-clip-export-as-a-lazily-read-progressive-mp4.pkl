@@ -1,0 +1,54 @@
+amends "Adr.pkl"
+
+id = 41
+title = "Clip export as a lazily read progressive MP4"
+status = "accepted"
+date = "2026-12-06"
+context {
+  "Footage leaves Falcon only as an HLS VOD playlist of fMP4 fragments; a user who wants a file to keep or hand over has none (#40)."
+  "Fragments are sealed one by one (record 36), so a fragment's sample table is readable only after its whole fragment is read and opened."
+  "A progressive MP4 puts every sample's size and offset in `moov` before `mdat`, so nothing can be sent until every fragment in the range has been read once."
+  "Target hosts are old CPU-only machines with little disk to spare beside the footage they keep."
+  "Kynos `BinaryStream` has no complete length, so it cannot answer `Range`; `Served` over a `ByteSource` can, once the length is known."
+}
+decision {
+  "A clip is the progressive MP4 (`ftyp`, `moov`, `mdat`) of every fragment of the camera overlapping `[from, to)`, cut at fragment boundaries, which are keyframes: no decode, no re-encode."
+  "Exporting is two passes: a scan reads each fragment once and keeps only its sample table, building `ftyp` and `moov`; a download reads the fragments again and copies their sample bytes. No clip is written to disk."
+  "Downloads are `Served` over a `ByteSource` with a strong ETag, so `Range` and `If-Range` work and a download resumes; `BinaryStream` is not used."
+  "`GET /api/cameras/{camera_id}/clip?from&to` scans and serves inline, for spans up to 10 minutes; a longer span is a 400 that names the export jobs."
+  "`POST /api/cameras/{camera_id}/exports` queues a scan of up to 6 hours: one worker, at most 4 jobs waiting, a full queue a 503. A job reports queued, running with progress, ready, failed or cancelled."
+  "A ready job's layout is held in memory for 1 hour after it finishes, and at most 16 finished jobs are kept, oldest evicted first. Jobs do not survive a restart, and no table records them."
+  "A job is seen and downloaded only by its creator or an admin, and only while the caller is still granted its camera; anything else is a 404."
+  "Gaps and recording boundaries are closed up: samples play back to back. Tracks are the first recording's; at each recording boundary the shorter tracks' last samples are stretched so tracks stay aligned."
+}
+consequences {
+  "An export costs no disk and about 24 bytes of memory per sample, about 8 MB for 6 hours of 15 fps video, but reads its footage twice."
+  "A clip starts up to one fragment before `from` and ends up to one after `to`."
+  "Footage that retention deletes between the scan and the download fails the download mid-body."
+  "A restart forgets every job; its client submits it again."
+  "A clip's duration is its footage, not its wall-clock span, when the range holds gaps."
+}
+alternatives {
+  new {
+    option = "Stream with `BinaryStream`, `moov` written after `mdat`"
+    rejectedBecause =
+      "Neither `Range` nor resuming works, and a player cannot start until the whole file has arrived."
+  }
+  new {
+    option = "Write each job's MP4 to a file and serve the file"
+    rejectedBecause =
+      "It doubles the disk a long export uses on hosts that keep little free, for a file most clients download once."
+  }
+  new {
+    option = "Persist jobs in an `export_jobs` table"
+    rejectedBecause =
+      "The layout a job produces lives in memory, so a row surviving a restart would report a download that no longer exists."
+  }
+  new {
+    option = "Represent gaps with edit lists so the clip keeps wall-clock time"
+    rejectedBecause =
+      "Players honour empty edits unevenly, and a clip is evidence of what was recorded; the job and file name carry the wall-clock span."
+  }
+}
+issues { 40 }
+tags { "storage"; "api" }
