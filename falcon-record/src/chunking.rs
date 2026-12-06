@@ -1,0 +1,189 @@
+//! The recorder's chunk writer (adr/0008): each finished segment is one
+//! fragment appended to the camera's open chunk, and the chunk is sealed
+//! (uploaded whole) once it holds `chunk_duration` of media.
+//!
+//! Order per fragment: bytes into the spool, then the fragment's index row,
+//! then (when the chunk is full) the upload and the `sealed` mark. Every
+//! crash point between them is one that boot recovery reconciles
+//! ([`crate::recover_open_chunks`]).
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use bytes::Bytes;
+use falcon_core::{CameraId, RecordingId};
+use falcon_db::{Chunk, ChunkRepo, ChunkState};
+use falcon_storage::{ChunkStore, FragmentRange, StorageKey};
+use jiff::{SignedDuration, Timestamp};
+use metrics::{counter, histogram};
+use tokio::sync::Mutex;
+use tracing::debug;
+
+use crate::error::RecordError;
+
+/// The chunk being appended to.
+#[derive(Debug)]
+struct OpenChunk {
+    key: StorageKey,
+    recording_id: RecordingId,
+    /// Media held so far: the sum of its fragments' durations.
+    media: Duration,
+    /// End of its last fragment.
+    ended_at: Timestamp,
+}
+
+/// Where a fragment landed.
+#[derive(Debug, Clone)]
+pub(crate) struct Appended {
+    pub key: String,
+    pub range: FragmentRange,
+}
+
+/// One camera's chunk writer. The recorder is its only caller, so the lock
+/// is never contended; it exists so the recorder's `&self` methods can
+/// reach the open chunk.
+pub(crate) struct ChunkWriter {
+    camera_id: CameraId,
+    key_prefix: String,
+    target: Duration,
+    media: Arc<ChunkStore>,
+    chunks: Arc<dyn ChunkRepo>,
+    open: Mutex<Option<OpenChunk>>,
+}
+
+impl ChunkWriter {
+    pub(crate) fn new(
+        camera_id: CameraId,
+        key_prefix: String,
+        target: Duration,
+        media: Arc<ChunkStore>,
+        chunks: Arc<dyn ChunkRepo>,
+    ) -> Self {
+        Self {
+            camera_id,
+            key_prefix,
+            target,
+            media,
+            chunks,
+            open: Mutex::new(None),
+        }
+    }
+
+    /// Append one finished segment to the open chunk, opening one first
+    /// when none is open or the open one belongs to another recording
+    /// (which is sealed first: a chunk never spans recordings, whose init
+    /// segments differ).
+    pub(crate) async fn append(
+        &self,
+        recording_id: RecordingId,
+        sequence: u64,
+        started_at: Timestamp,
+        duration: Duration,
+        body: Bytes,
+    ) -> Result<Appended, RecordError> {
+        let mut open = self.open.lock().await;
+        if open
+            .as_ref()
+            .is_some_and(|chunk| chunk.recording_id != recording_id)
+        {
+            self.seal_locked(&mut open).await?;
+        }
+        if open.is_none() {
+            *open = Some(self.begin(recording_id, sequence, started_at).await?);
+        }
+        let chunk = open.as_mut().unwrap_or_else(|| unreachable!());
+        let range = self.media.append(&chunk.key, body).await?;
+        chunk.media = chunk.media.saturating_add(duration);
+        chunk.ended_at = started_at
+            .checked_add(SignedDuration::try_from(duration).unwrap_or(SignedDuration::ZERO))
+            .unwrap_or(started_at);
+        Ok(Appended {
+            key: chunk.key.as_str().to_string(),
+            range,
+        })
+    }
+
+    /// Seal the open chunk when it holds a full chunk's media. Called once
+    /// the fragment just appended is indexed, so the upload never carries a
+    /// fragment no row names.
+    pub(crate) async fn seal_if_full(&self) -> Result<(), RecordError> {
+        let mut open = self.open.lock().await;
+        if open
+            .as_ref()
+            .is_some_and(|chunk| chunk.media >= self.target)
+        {
+            self.seal_locked(&mut open).await?;
+        }
+        Ok(())
+    }
+
+    /// Seal the open chunk, if any: at the end of a recording.
+    pub(crate) async fn seal(&self) -> Result<(), RecordError> {
+        let mut open = self.open.lock().await;
+        self.seal_locked(&mut open).await
+    }
+
+    /// Open a chunk named after its first segment's sequence, which is
+    /// unique within the recording.
+    async fn begin(
+        &self,
+        recording_id: RecordingId,
+        sequence: u64,
+        started_at: Timestamp,
+    ) -> Result<OpenChunk, RecordError> {
+        let key = format!(
+            "{prefix}/recording-{recording_id}/chunk-{sequence:08}.chunk",
+            prefix = self.key_prefix
+        );
+        let storage_key = StorageKey::new(key.clone()).map_err(RecordError::Storage)?;
+        // Row first: a spool entry always has a row naming it, so recovery
+        // can attribute every spooled byte.
+        self.chunks
+            .open(&Chunk {
+                storage_key: key,
+                recording_id,
+                camera_id: self.camera_id,
+                started_at,
+                ended_at: started_at,
+                size_bytes: 0,
+                state: ChunkState::Open,
+            })
+            .await?;
+        self.media.begin(&storage_key).await?;
+        debug!(key = %storage_key, "chunk opened");
+        Ok(OpenChunk {
+            key: storage_key,
+            recording_id,
+            media: Duration::ZERO,
+            ended_at: started_at,
+        })
+    }
+
+    async fn seal_locked(&self, open: &mut Option<OpenChunk>) -> Result<(), RecordError> {
+        let Some(chunk) = open.take() else {
+            return Ok(());
+        };
+        let started = std::time::Instant::now();
+        // On failure the chunk stays open in the database and in the spool;
+        // boot recovery uploads it.
+        let size = self.media.seal(&chunk.key).await?;
+        self.chunks
+            .seal(chunk.key.as_str(), chunk.ended_at, size)
+            .await?;
+        histogram!("falcon_recorder_chunk_seal_seconds").record(started.elapsed().as_secs_f64());
+        counter!("falcon_recorder_chunks_sealed_total",
+            "camera" => self.camera_id.to_string())
+        .increment(1);
+        debug!(key = %chunk.key, size, media_secs = chunk.media.as_secs_f64(), "chunk sealed");
+        Ok(())
+    }
+}
+
+impl std::fmt::Debug for ChunkWriter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChunkWriter")
+            .field("camera_id", &self.camera_id)
+            .field("target", &self.target)
+            .finish_non_exhaustive()
+    }
+}

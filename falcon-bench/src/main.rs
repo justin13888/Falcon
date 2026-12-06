@@ -190,8 +190,10 @@ async fn record_and_search(args: &Args, data_dir: &Path) -> (serde_json::Value, 
     let segments = metric_sum(&metrics, "falcon_recorder_segments_total");
     let frames = metric_sum(&metrics, "falcon_recorder_frames_recorded_total");
     let frames_skipped = metric_sum(&metrics, "falcon_recorder_frames_skipped_total");
-    let upload_sum = metric_sum(&metrics, "falcon_recorder_segment_upload_seconds_sum");
-    let upload_count = metric_sum(&metrics, "falcon_recorder_segment_upload_seconds_count");
+    let append_sum = metric_sum(&metrics, "falcon_recorder_segment_append_seconds_sum");
+    let append_count = metric_sum(&metrics, "falcon_recorder_segment_append_seconds_count");
+    let seal_sum = metric_sum(&metrics, "falcon_recorder_chunk_seal_seconds_sum");
+    let chunks_sealed = metric_sum(&metrics, "falcon_recorder_chunk_seal_seconds_count");
 
     let ticks_per_sec = 100.0; // Linux USER_HZ
     let avg_cpu_percent = (cpu_ticks as f64 / ticks_per_sec) / elapsed * 100.0;
@@ -202,7 +204,10 @@ async fn record_and_search(args: &Args, data_dir: &Path) -> (serde_json::Value, 
         "frames_recorded": frames,
         "frames_skipped": frames_skipped,
         "frames_per_second": frames / elapsed,
-        "mean_segment_upload_seconds": if upload_count > 0.0 { upload_sum / upload_count } else { 0.0 },
+        "mean_segment_append_seconds": if append_count > 0.0 { append_sum / append_count } else { 0.0 },
+        // One backend write (one fsync on a filesystem backend) per chunk.
+        "chunks_sealed": chunks_sealed,
+        "mean_chunk_seal_seconds": if chunks_sealed > 0.0 { seal_sum / chunks_sealed } else { 0.0 },
         "avg_cpu_percent": avg_cpu_percent,
         "peak_rss_bytes": server.peak_rss_bytes(),
     });
@@ -413,10 +418,10 @@ async fn crash_recovery(args: &Args, data_dir: &Path) -> serde_json::Value {
         // Reconcile with the process down.
         let quick_check = quick_check_ok(&db_path).await;
         quick_check_failures += u64::from(!quick_check);
-        let db_keys = match segment_storage_keys(&db_path).await {
+        let db_keys = match sealed_chunk_keys(&db_path).await {
             Ok(keys) => keys,
             Err(e) => {
-                eprintln!("crash-recovery [{index}]: enumerating segment rows failed: {e}");
+                eprintln!("crash-recovery [{index}]: enumerating chunk rows failed: {e}");
                 HashSet::new()
             }
         };
@@ -531,12 +536,14 @@ async fn quick_check_rows(db_path: &Path) -> Result<Vec<String>, sqlx::Error> {
     Ok(rows.into_iter().map(|(row,)| row).collect())
 }
 
-/// Every `segments.storage_key` in the database.
-async fn segment_storage_keys(db_path: &Path) -> Result<HashSet<String>, sqlx::Error> {
+/// Every sealed chunk's `storage_key` in the database. An open chunk lives in
+/// the spool, not the backend, so it has no object to agree with.
+async fn sealed_chunk_keys(db_path: &Path) -> Result<HashSet<String>, sqlx::Error> {
     let mut conn = sqlite_connect(db_path).await?;
-    let rows: Vec<(String,)> = sqlx::query_as("SELECT storage_key FROM segments")
-        .fetch_all(&mut conn)
-        .await?;
+    let rows: Vec<(String,)> =
+        sqlx::query_as("SELECT storage_key FROM chunks WHERE state = 'sealed'")
+            .fetch_all(&mut conn)
+            .await?;
     let _ = sqlx::Connection::close(conn).await;
     Ok(rows.into_iter().map(|(key,)| key).collect())
 }
@@ -550,12 +557,12 @@ async fn sqlite_connect(db_path: &Path) -> Result<sqlx::SqliteConnection, sqlx::
         .await
 }
 
-/// Storage keys of every *media segment* object under the filesystem storage
-/// root: files named `*.m4s` excluding `init.m4s`. Init segments are
-/// per-recording objects carried by `recordings.init_storage_key`, not
-/// `segments` rows (the orphan sweeper makes the same distinction), and
-/// non-`.m4s` files (e.g. the `_falcon/readiness-probe` object) are not
-/// footage, so neither belongs in the row/object reconciliation.
+/// Storage keys of every *chunk* object under the filesystem storage root:
+/// files named `*.chunk` (adr/0008). Init segments are per-recording
+/// objects carried by `recordings.init_storage_key`, not `chunks` rows (the
+/// orphan sweeper makes the same distinction), and other files (e.g. the
+/// `_falcon/readiness-probe` object) are not footage, so neither belongs in
+/// the row/object reconciliation.
 fn media_object_keys(root: &Path) -> HashSet<String> {
     let mut keys = HashSet::new();
     collect_media_keys(root, root, &mut keys);
@@ -570,8 +577,7 @@ fn collect_media_keys(root: &Path, dir: &Path, keys: &mut HashSet<String>) {
         let path = entry.path();
         if path.is_dir() {
             collect_media_keys(root, &path, keys);
-        } else if path.extension().is_some_and(|ext| ext == "m4s")
-            && path.file_name().is_some_and(|name| name != "init.m4s")
+        } else if path.extension().is_some_and(|ext| ext == "chunk")
             && let Ok(rel) = path.strip_prefix(root)
         {
             // Storage keys are '/'-separated; the harness is Linux-only
@@ -581,8 +587,8 @@ fn collect_media_keys(root: &Path, dir: &Path, keys: &mut HashSet<String>) {
     }
 }
 
-/// Both divergence directions between the `segments` rows and the media
-/// objects on disk: (rows-without-bytes, bytes-without-rows).
+/// Both divergence directions between the sealed `chunks` rows and the
+/// chunk objects on disk: (rows-without-bytes, bytes-without-rows).
 fn divergence(db_keys: &HashSet<String>, disk_keys: &HashSet<String>) -> (u64, u64) {
     (
         db_keys.difference(disk_keys).count() as u64,
@@ -962,8 +968,9 @@ falcon_cv_detect_seconds_bucket{detector=\"b\",le=\"+Inf\"} 6
         assert_eq!(histogram_quantile(&buckets, 0.9), Some(0.1));
     }
 
-    /// Seed a SQLite file with a `segments`-shaped table holding `keys`.
-    async fn seed_segments_db(path: &Path, keys: &[String]) {
+    /// Seed a SQLite file with a `chunks`-shaped table holding `keys`, each
+    /// in the paired state.
+    async fn seed_chunks_db(path: &Path, keys: &[(String, &str)]) {
         use sqlx::ConnectOptions as _;
         let mut conn = sqlx::sqlite::SqliteConnectOptions::new()
             .filename(path)
@@ -971,13 +978,14 @@ falcon_cv_detect_seconds_bucket{detector=\"b\",le=\"+Inf\"} 6
             .connect()
             .await
             .expect("create seed db");
-        sqlx::query("CREATE TABLE segments (storage_key TEXT NOT NULL UNIQUE)")
+        sqlx::query("CREATE TABLE chunks (storage_key TEXT NOT NULL UNIQUE, state TEXT NOT NULL)")
             .execute(&mut conn)
             .await
             .expect("create table");
-        for key in keys {
-            sqlx::query("INSERT INTO segments (storage_key) VALUES (?)")
+        for (key, state) in keys {
+            sqlx::query("INSERT INTO chunks (storage_key, state) VALUES (?, ?)")
                 .bind(key)
+                .bind(state)
                 .execute(&mut conn)
                 .await
                 .expect("insert row");
@@ -991,10 +999,10 @@ falcon_cv_detect_seconds_bucket{detector=\"b\",le=\"+Inf\"} 6
         let db = dir.path().join("falcon.sqlite");
         // Enough rows that the b-tree spans several 4 KiB pages, so stomping
         // page 2 hits live structure, not free space.
-        let keys: Vec<String> = (0..256)
-            .map(|i| format!("{}/seg-{i:08}.m4s", "x".repeat(200)))
+        let keys: Vec<(String, &str)> = (0..256)
+            .map(|i| (format!("{}/chunk-{i:08}.chunk", "x".repeat(200)), "sealed"))
             .collect();
-        seed_segments_db(&db, &keys).await;
+        seed_chunks_db(&db, &keys).await;
         assert!(
             quick_check_ok(&db).await,
             "healthy db must pass quick_check"
@@ -1031,15 +1039,25 @@ falcon_cv_detect_seconds_bucket{detector=\"b\",le=\"+Inf\"} 6
         let dir = tempfile::tempdir().expect("temp dir");
         let db = dir.path().join("falcon.sqlite");
         let root = dir.path().join("segments");
-        let rowed = "cameras/a/segments/recording-r/seg-00000000.m4s";
-        let row_without_bytes = "cameras/a/segments/recording-r/seg-00000001.m4s";
-        seed_segments_db(&db, &[rowed.to_string(), row_without_bytes.to_string()]).await;
+        let rowed = "cameras/a/segments/recording-r/chunk-00000000.chunk";
+        let row_without_bytes = "cameras/a/segments/recording-r/chunk-00000030.chunk";
+        // Open: spooled, not uploaded, so its missing object is no divergence.
+        let open = "cameras/a/segments/recording-r/chunk-00000060.chunk";
+        seed_chunks_db(
+            &db,
+            &[
+                (rowed.to_string(), "sealed"),
+                (row_without_bytes.to_string(), "sealed"),
+                (open.to_string(), "open"),
+            ],
+        )
+        .await;
 
-        // On disk: the rowed segment, one orphan segment (bytes-without-row),
+        // On disk: the rowed chunk, one orphan chunk (bytes-without-row),
         // an init segment and a readiness probe (both excluded by design).
         for key in [
             rowed,
-            "cameras/a/segments/recording-ghost/seg-00000000.m4s",
+            "cameras/a/segments/recording-ghost/chunk-00000000.chunk",
             "cameras/a/segments/recording-r/init.m4s",
             "_falcon/readiness-probe",
         ] {
@@ -1048,13 +1066,14 @@ falcon_cv_detect_seconds_bucket{detector=\"b\",le=\"+Inf\"} 6
             std::fs::write(&path, b"bytes").expect("write object");
         }
 
-        let db_keys = segment_storage_keys(&db).await.expect("db keys");
+        let db_keys = sealed_chunk_keys(&db).await.expect("db keys");
         let disk_keys = media_object_keys(&root);
         assert_eq!(divergence(&db_keys, &disk_keys), (1, 1));
         assert!(disk_keys.contains(rowed));
+        assert!(!db_keys.contains(open), "an open chunk has no object yet");
         assert!(
             !disk_keys.contains("cameras/a/segments/recording-r/init.m4s"),
-            "init segments have no segments row and must not count as divergence"
+            "init segments have no chunks row and must not count as divergence"
         );
     }
 

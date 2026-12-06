@@ -1,0 +1,430 @@
+//! Boot-time chunk recovery (adr/0008, adr/0034).
+//!
+//! A chunk is `open` while its recorder appends to it. One still open at
+//! boot was left by a crash, and its spool entry, its uploaded object (if
+//! the crash fell after the upload) and its fragment index may disagree.
+//! Recovery keeps the fragments whose bytes survived whole, deletes the
+//! index rows past them, and seals what is left; a chunk with nothing left
+//! is deleted. Spool entries no open chunk names are dropped.
+//!
+//! It runs once, before any camera starts, so no recorder is appending to
+//! the chunks it reconciles.
+
+use falcon_db::{ChunkRepo, SegmentRepo};
+use falcon_storage::{ChunkStore, FragmentRange, RecoverySource, StorageKey};
+use jiff::{SignedDuration, Timestamp};
+use metrics::counter;
+use tracing::{info, instrument, warn};
+
+use crate::error::RecordError;
+
+/// Open chunks fetched per page. Recovery deletes or seals every chunk it
+/// fetches, so each page is a fresh one.
+const PAGE: u32 = 100;
+
+/// What one recovery pass did.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RecoveryReport {
+    /// Open chunks found and sealed with at least one fragment.
+    pub sealed: u64,
+    /// Open chunks with nothing left, deleted.
+    pub deleted: u64,
+    /// Index rows dropped because their bytes did not survive.
+    pub fragments_dropped: u64,
+    /// Spool entries no open chunk named, dropped.
+    pub spool_discarded: u64,
+}
+
+/// Reconcile every chunk a crash left open, then drop abandoned spool
+/// entries. A chunk that fails to recover is logged and left open for the
+/// next boot; recovery goes on with the others.
+#[instrument(skip_all)]
+pub async fn recover_open_chunks(
+    media: &ChunkStore,
+    chunks: &dyn ChunkRepo,
+    segments: &dyn SegmentRepo,
+) -> Result<RecoveryReport, RecordError> {
+    let mut report = RecoveryReport::default();
+    let mut failed = std::collections::HashSet::new();
+    loop {
+        let page = chunks.list_open(PAGE + failed.len() as u32).await?;
+        let pending: Vec<_> = page
+            .into_iter()
+            .filter(|chunk| !failed.contains(&chunk.storage_key))
+            .collect();
+        if pending.is_empty() {
+            break;
+        }
+        for chunk in pending {
+            if let Err(e) =
+                recover_one(media, chunks, segments, &chunk.storage_key, &mut report).await
+            {
+                counter!("falcon_recovery_chunk_failures_total").increment(1);
+                warn!(key = %chunk.storage_key, error = %e,
+                    "chunk recovery failed; it stays open for the next boot");
+                failed.insert(chunk.storage_key);
+            }
+        }
+    }
+
+    let open: std::collections::HashSet<String> = chunks
+        .list_open(u32::MAX)
+        .await?
+        .into_iter()
+        .map(|c| c.storage_key)
+        .collect();
+    for key in media.spooled().await? {
+        if !open.contains(key.as_str()) {
+            media.discard_spooled(&key).await?;
+            report.spool_discarded += 1;
+        }
+    }
+
+    if report != RecoveryReport::default() {
+        info!(
+            sealed = report.sealed,
+            deleted = report.deleted,
+            fragments_dropped = report.fragments_dropped,
+            spool_discarded = report.spool_discarded,
+            "recovered chunks left open by a crash"
+        );
+    }
+    Ok(report)
+}
+
+async fn recover_one(
+    media: &ChunkStore,
+    chunks: &dyn ChunkRepo,
+    segments: &dyn SegmentRepo,
+    key: &str,
+    report: &mut RecoveryReport,
+) -> Result<(), RecordError> {
+    let storage_key = StorageKey::new(key.to_string())?;
+    let index = segments.list_for_chunk(key).await?;
+    let ranges: Vec<FragmentRange> = index
+        .iter()
+        .map(|s| FragmentRange {
+            offset: s.byte_offset,
+            len: s.size_bytes,
+        })
+        .collect();
+    let recovered = media.recover(&storage_key, &ranges).await?;
+
+    if let Some(first_lost) = index.get(recovered.kept) {
+        let dropped = segments
+            .delete_for_chunk_from(key, first_lost.byte_offset)
+            .await?;
+        report.fragments_dropped += dropped;
+        counter!("falcon_recovery_fragments_dropped_total").increment(dropped);
+    }
+
+    let Some(last) = recovered.kept.checked_sub(1).and_then(|i| index.get(i)) else {
+        // Nothing survived: the chunk goes, with whatever bytes it has.
+        chunks.delete(key).await?;
+        media.delete(&storage_key).await?;
+        report.deleted += 1;
+        counter!("falcon_recovery_chunks_total", "outcome" => "deleted").increment(1);
+        return Ok(());
+    };
+
+    let size = match recovered.source {
+        RecoverySource::Spool => media.seal(&storage_key).await?,
+        RecoverySource::Stored | RecoverySource::Missing => recovered.size,
+    };
+    let ended_at = fragment_end(last.started_at, last.duration_seconds);
+    chunks.seal(key, ended_at, size).await?;
+    report.sealed += 1;
+    counter!("falcon_recovery_chunks_total", "outcome" => "sealed").increment(1);
+    Ok(())
+}
+
+fn fragment_end(started_at: Timestamp, duration_seconds: f64) -> Timestamp {
+    SignedDuration::try_from_secs_f64(duration_seconds)
+        .ok()
+        .and_then(|d| started_at.checked_add(d).ok())
+        .unwrap_or(started_at)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use std::sync::Arc;
+
+    use bytes::Bytes;
+    use falcon_core::{CameraId, RecordingId, SegmentId};
+    use falcon_db::{
+        Chunk, ChunkState, Pool, RecordingRepo, Segment, SqlxCameraRepo, SqlxChunkRepo,
+        SqlxRecordingRepo, SqlxSegmentRepo,
+    };
+    use falcon_storage::{ContentType, OpendalStorage, Spool, Storage};
+
+    use super::*;
+    use crate::test_helpers::insert_camera;
+
+    struct Fixture {
+        media: ChunkStore,
+        backend: Arc<dyn Storage>,
+        chunks: SqlxChunkRepo,
+        segments: SqlxSegmentRepo,
+        camera_id: CameraId,
+        recording_id: RecordingId,
+    }
+
+    impl Fixture {
+        async fn new() -> Self {
+            let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+            let camera_id = CameraId::new();
+            insert_camera(&SqlxCameraRepo::new(pool.clone()), camera_id).await;
+            let recording_id = SqlxRecordingRepo::new(pool.clone())
+                .start(camera_id, Timestamp::now())
+                .await
+                .unwrap()
+                .id;
+            let backend: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
+            Self {
+                media: ChunkStore::new(backend.clone(), Spool::memory()),
+                backend,
+                chunks: SqlxChunkRepo::new(pool.clone()),
+                segments: SqlxSegmentRepo::new(pool),
+                camera_id,
+                recording_id,
+            }
+        }
+
+        async fn recover(&self) -> RecoveryReport {
+            recover_open_chunks(&self.media, &self.chunks, &self.segments)
+                .await
+                .unwrap()
+        }
+
+        /// Open a chunk row and its spool entry.
+        async fn open(&self, name: &str) -> StorageKey {
+            let key = StorageKey::new(format!("c/{name}.chunk")).unwrap();
+            self.chunks
+                .open(&Chunk {
+                    storage_key: key.as_str().to_string(),
+                    recording_id: self.recording_id,
+                    camera_id: self.camera_id,
+                    started_at: Timestamp::now(),
+                    ended_at: Timestamp::now(),
+                    size_bytes: 0,
+                    state: ChunkState::Open,
+                })
+                .await
+                .unwrap();
+            self.media.begin(&key).await.unwrap();
+            key
+        }
+
+        /// Index fragment `sequence` of `key` at `range`.
+        async fn index(&self, key: &StorageKey, sequence: u64, range: FragmentRange) -> Segment {
+            let seg = Segment {
+                id: SegmentId::new(),
+                recording_id: self.recording_id,
+                camera_id: self.camera_id,
+                sequence,
+                started_at: Timestamp::from_second(1_700_000_000 + 2 * sequence as i64).unwrap(),
+                duration_seconds: 2.0,
+                size_bytes: range.len,
+                storage_key: key.as_str().to_string(),
+                byte_offset: range.offset,
+                content_type: "video/iso.segment".into(),
+                is_keyframe_aligned: true,
+            };
+            self.segments.insert(&seg).await.unwrap();
+            seg
+        }
+
+        /// Append and index a fragment of `len` bytes of `byte`.
+        async fn write(&self, key: &StorageKey, sequence: u64, byte: u8, len: usize) -> Segment {
+            let range = self
+                .media
+                .append(key, Bytes::from(vec![byte; len]))
+                .await
+                .unwrap();
+            self.index(key, sequence, range).await
+        }
+    }
+
+    /// A crash that lost the spool's tail (it is never fsynced) after the
+    /// index row naming it committed: the fragments that survived whole are
+    /// kept and uploaded, the row past them is dropped, and the chunk ends
+    /// sealed at the end of the last survivor.
+    #[tokio::test]
+    async fn a_lost_spool_tail_keeps_the_whole_fragments_and_seals() {
+        let f = Fixture::new().await;
+        let key = f.open("a").await;
+        let first = f.write(&key, 0, 1, 100).await;
+        let second = f.write(&key, 1, 2, 50).await;
+        // Indexed, but its bytes never reached the spool.
+        let lost = f
+            .index(
+                &key,
+                2,
+                FragmentRange {
+                    offset: 150,
+                    len: 70,
+                },
+            )
+            .await;
+
+        let report = f.recover().await;
+        assert_eq!(
+            report,
+            RecoveryReport {
+                sealed: 1,
+                fragments_dropped: 1,
+                ..RecoveryReport::default()
+            }
+        );
+        let chunk = f.chunks.get(key.as_str()).await.unwrap().unwrap();
+        assert_eq!(chunk.state, ChunkState::Sealed);
+        assert_eq!(chunk.size_bytes, 150);
+        assert_eq!(
+            chunk.ended_at,
+            second.started_at + SignedDuration::from_secs(2),
+            "the chunk ends where its last surviving fragment does"
+        );
+        let index = f.segments.list_for_chunk(key.as_str()).await.unwrap();
+        assert_eq!(
+            index.iter().map(|s| s.id).collect::<Vec<_>>(),
+            vec![first.id, second.id]
+        );
+        assert!(f.segments.get(lost.id).await.unwrap().is_none());
+        assert_eq!(f.backend.get(&key).await.unwrap().len(), 150);
+        assert_eq!(
+            f.media
+                .read_fragment(
+                    &key,
+                    FragmentRange {
+                        offset: 100,
+                        len: 50
+                    }
+                )
+                .await
+                .unwrap(),
+            Bytes::from(vec![2u8; 50])
+        );
+        assert!(f.media.spooled().await.unwrap().is_empty());
+    }
+
+    /// A crash between a fragment's spool append and its index row: the
+    /// unindexed bytes are cut, so the sealed chunk holds only what the
+    /// index names.
+    #[tokio::test]
+    async fn unindexed_spool_bytes_are_cut_before_the_upload() {
+        let f = Fixture::new().await;
+        let key = f.open("b").await;
+        f.write(&key, 0, 1, 64).await;
+        f.media
+            .append(&key, Bytes::from(vec![9u8; 32]))
+            .await
+            .unwrap();
+
+        let report = f.recover().await;
+        assert_eq!(report.sealed, 1);
+        assert_eq!(report.fragments_dropped, 0);
+        assert_eq!(
+            f.backend.get(&key).await.unwrap(),
+            Bytes::from(vec![1u8; 64])
+        );
+        let chunk = f.chunks.get(key.as_str()).await.unwrap().unwrap();
+        assert_eq!(chunk.size_bytes, 64);
+    }
+
+    /// A crash after the upload and spool removal, before the `sealed`
+    /// mark: the stored object is the chunk, and only the mark is missing.
+    #[tokio::test]
+    async fn an_uploaded_chunk_is_only_marked_sealed() {
+        let f = Fixture::new().await;
+        let key = f.open("c").await;
+        f.write(&key, 0, 1, 10).await;
+        f.write(&key, 1, 2, 10).await;
+        assert_eq!(f.media.seal(&key).await.unwrap(), 20);
+
+        let report = f.recover().await;
+        assert_eq!(report.sealed, 1);
+        let chunk = f.chunks.get(key.as_str()).await.unwrap().unwrap();
+        assert_eq!(chunk.state, ChunkState::Sealed);
+        assert_eq!(chunk.size_bytes, 20);
+        assert_eq!(
+            f.segments.list_for_chunk(key.as_str()).await.unwrap().len(),
+            2
+        );
+    }
+
+    /// A chunk opened just before the crash, with no fragment surviving,
+    /// is deleted with its rows; one that lost everything likewise.
+    #[tokio::test]
+    async fn a_chunk_with_nothing_left_is_deleted() {
+        let f = Fixture::new().await;
+        let empty = f.open("d").await;
+        let gone = f.open("e").await;
+        let lost = f
+            .index(&gone, 0, FragmentRange { offset: 0, len: 10 })
+            .await;
+        // Neither spool entry nor object survives for `gone`.
+        f.media.discard_spooled(&gone).await.unwrap();
+
+        let report = f.recover().await;
+        assert_eq!(
+            report,
+            RecoveryReport {
+                deleted: 2,
+                fragments_dropped: 1,
+                ..RecoveryReport::default()
+            }
+        );
+        for key in [&empty, &gone] {
+            assert!(f.chunks.get(key.as_str()).await.unwrap().is_none());
+        }
+        assert!(f.segments.get(lost.id).await.unwrap().is_none());
+        assert!(f.media.spooled().await.unwrap().is_empty());
+    }
+
+    /// A spool entry no open chunk names is dropped without touching the
+    /// sealed object of the same key; a sealed chunk is left alone.
+    #[tokio::test]
+    async fn abandoned_spool_entries_are_discarded() {
+        let f = Fixture::new().await;
+        let key = f.open("f").await;
+        f.write(&key, 0, 1, 8).await;
+        f.media.seal(&key).await.unwrap();
+        f.chunks
+            .seal(key.as_str(), Timestamp::now(), 8)
+            .await
+            .unwrap();
+        // The seal's spool removal was lost: the entry reappears.
+        f.media.begin(&key).await.unwrap();
+        f.media
+            .append(&key, Bytes::from_static(b"stale"))
+            .await
+            .unwrap();
+        // And one naming no chunk at all.
+        let stray = StorageKey::new("c/stray.chunk").unwrap();
+        f.media.begin(&stray).await.unwrap();
+
+        let report = f.recover().await;
+        assert_eq!(
+            report,
+            RecoveryReport {
+                spool_discarded: 2,
+                ..RecoveryReport::default()
+            }
+        );
+        assert!(f.media.spooled().await.unwrap().is_empty());
+        assert_eq!(
+            f.backend.get(&key).await.unwrap(),
+            Bytes::from(vec![1u8; 8])
+        );
+        assert_eq!(
+            f.chunks.get(key.as_str()).await.unwrap().unwrap().state,
+            ChunkState::Sealed
+        );
+        f.backend
+            .put(&stray, Bytes::new(), ContentType::octet_stream())
+            .await
+            .unwrap();
+        assert_eq!(f.recover().await, RecoveryReport::default());
+    }
+}

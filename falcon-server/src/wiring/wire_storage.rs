@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use falcon_core::{FalconConfig, GracefulShutdown, StorageBackendConfig, spawn_supervised_unit};
 use falcon_storage::{
-    ChaCha20Encryption, DiskMonitor, EncryptedStorage, OpendalStorage, RedundantStorage, Storage,
-    build_key_vault,
+    ChaCha20Encryption, ChunkStore, DiskMonitor, EncryptedStorage, OpendalStorage,
+    RedundantStorage, Spool, Storage, build_key_vault,
 };
 use tokio::task::JoinHandle;
 
@@ -19,7 +19,17 @@ const DISK_SAMPLE_INTERVAL: std::time::Duration = std::time::Duration::from_secs
 
 type SecretResolver = Box<dyn Fn(&str) -> Option<String>>;
 
-pub(super) async fn build_storage(config: &FalconConfig) -> Result<Arc<dyn Storage>, WiringError> {
+/// The storage stack, seen two ways.
+pub(super) struct StorageStack {
+    /// Whole objects (readiness probe, retention and orphan deletes and
+    /// listings), sealed whole when encryption is on.
+    pub storage: Arc<dyn Storage>,
+    /// Chunks and init segments: what recorders write and HLS reads
+    /// (adr/0008). Over the same backend, sealing per fragment.
+    pub media: Arc<ChunkStore>,
+}
+
+pub(super) async fn build_storage(config: &FalconConfig) -> Result<StorageStack, WiringError> {
     let resolver: SecretResolver = Box::new(|name: &str| std::env::var(name).ok());
     let fsync = config.storage.fsync_on_write;
     let primary = OpendalStorage::from_config(&config.storage.primary, resolver.as_ref(), fsync)?;
@@ -49,12 +59,29 @@ pub(super) async fn build_storage(config: &FalconConfig) -> Result<Arc<dyn Stora
             config.storage.fallback_budget,
         ))
     };
+    let media = ChunkStore::new(base.clone(), spool(config));
     if config.storage.encryption.enabled {
         let vault = build_key_vault(&config.storage.encryption.key_vault);
         let enc = Arc::new(ChaCha20Encryption::new(vault));
-        Ok(Arc::new(EncryptedStorage::new(base, enc)) as Arc<dyn Storage>)
+        Ok(StorageStack {
+            storage: Arc::new(EncryptedStorage::new(base, enc.clone())),
+            media: Arc::new(media.with_encryption(enc)),
+        })
     } else {
-        Ok(base)
+        Ok(StorageStack {
+            storage: base,
+            media: Arc::new(media),
+        })
+    }
+}
+
+/// Where open chunks accumulate: `storage.spool_dir`, or memory when the
+/// primary backend is memory too (nothing of it survives a restart, so
+/// neither need the spool).
+fn spool(config: &FalconConfig) -> Spool {
+    match config.storage.primary {
+        StorageBackendConfig::Memory => Spool::memory(),
+        _ => Spool::dir(config.storage.spool_dir.clone()),
     }
 }
 

@@ -95,7 +95,12 @@ implementation names, `label` is a COCO class, `result` is the enum below.
 | `falcon_storage_disk_used_ratio` | gauge | `root` | `falcon-storage/src/disk.rs` (`sample_root`) |
 | `falcon_recorder_frames_recorded_total` | counter | `camera` | `falcon-stream/src/recorder.rs:146` |
 | `falcon_recorder_frames_skipped_total` | counter | `camera` | `falcon-stream/src/recorder.rs:142` |
-| `falcon_recorder_segment_upload_seconds` | histogram | `muxer` | `falcon-stream/src/recorder.rs:222` |
+| `falcon_recorder_segment_append_seconds` | histogram | `muxer` | `falcon-record/src/recorder.rs` (`finalize_segment` — one fragment into the open chunk's spool entry, adr/0008) |
+| `falcon_recorder_chunk_seal_seconds` | histogram | — | `falcon-record/src/chunking.rs` (upload of a full chunk: the one backend write per chunk) |
+| `falcon_recorder_chunks_sealed_total` | counter | `camera` | `falcon-record/src/chunking.rs` |
+| `falcon_recovery_chunks_total` | counter | `outcome` ∈ {`sealed`, `deleted`} | `falcon-record/src/recovery.rs` (open chunks reconciled at boot) |
+| `falcon_recovery_fragments_dropped_total` | counter | — | `falcon-record/src/recovery.rs` (index rows whose bytes did not survive a crash) |
+| `falcon_recovery_chunk_failures_total` | counter | — | `falcon-record/src/recovery.rs` (chunks left open for the next boot) |
 | `falcon_recorder_segments_total` | counter | `camera` | `falcon-stream/src/recorder.rs:253` |
 | `falcon_recorder_param_rollovers_total` | counter | `camera` | `falcon-stream/src/recorder.rs` (`rollover_recording` — mid-stream SPS/PPS change rolled to a fresh recording, [stream/recording](../stream/recording.md)) |
 | `falcon_motion_state_transitions_total` | counter | `camera`, `to` ∈ {`active`, `idle`} | `falcon-stream/src/motion.rs` (`LumaDeltaGate::observe_keyframe` — gate armed / released, [stream/recording](../stream/recording.md) cooldown & hysteresis) |
@@ -109,7 +114,7 @@ implementation names, `label` is a COCO class, `result` is the enum below.
 | `falcon_orphans_deleted_total` | counter | — | `falcon-stream/src/orphan.rs` (orphan sweep collected an unreferenced object, [stream/retention](../stream/retention.md)) |
 | `falcon_orphan_sweep_failures_total` | counter | — | `falcon-stream/src/orphan.rs` (pass-level sweep failure; retried next interval) |
 | `falcon_storage_eviction_active` | gauge | — | `falcon-stream/src/retention.rs` (`evict_if_pressured` — 1 while emergency eviction is active, [stream/retention](../stream/retention.md)) |
-| `falcon_storage_evicted_segments_total` | counter | `camera` | `falcon-stream/src/retention.rs` (segments evicted under disk pressure, overriding `retention_days`) |
+| `falcon_storage_evicted_chunks_total` | counter | `camera` | `falcon-record/src/retention.rs` (sealed chunks evicted under disk pressure, overriding `retention_days`) |
 | `falcon_cv_detect_seconds` | histogram | `detector` | `falcon-cv/src/scheduler.rs:160` |
 | `falcon_cv_detection_events_total` | counter | `label` | `falcon-cv/src/scheduler.rs:218` |
 | `falcon_cv_face_matches_total` | counter | — | `falcon-cv/src/scheduler.rs:271` |

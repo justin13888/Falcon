@@ -1,6 +1,8 @@
 //! Recorder: consumes frames from a single camera, cuts them into segments
-//! on keyframe boundaries, hands segments to the muxer, encrypts (via the
-//! [`Storage`] layer), uploads, persists, and emits `SegmentWritten` events.
+//! on keyframe boundaries, hands segments to the muxer, appends each to the
+//! camera's open chunk (sealed per fragment when encryption is on, uploaded
+//! whole once full, adr/0008), indexes it, and emits `SegmentWritten`
+//! events.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,13 +12,14 @@ use falcon_core::{
     BroadcastEventBus, CameraId, Event, EventBus, EventPayload, RecordingCursors, RecordingId,
     SegmentId, SegmentWrittenEvent,
 };
-use falcon_db::{Recording, RecordingRepo, RecordingStatus, Segment, SegmentRepo};
-use falcon_storage::{ContentType, Storage, StorageKey};
+use falcon_db::{ChunkRepo, Recording, RecordingRepo, RecordingStatus, Segment, SegmentRepo};
+use falcon_storage::{ChunkStore, ContentType, StorageKey};
 use jiff::Timestamp;
 use metrics::{counter, histogram};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, instrument, warn};
 
+use crate::chunking::ChunkWriter;
 use crate::error::RecordError;
 use falcon_ingest::FrameStream;
 use falcon_media::SegmentMuxer;
@@ -53,9 +56,14 @@ pub struct RecorderConfig {
     /// early while the segment close also waits for a keyframe, so the part
     /// won and the stored object grew a second `moof`+`mdat`.
     pub part_duration: Option<Duration>,
-    /// Storage key prefix for this camera's segments. The recorder writes
-    /// each segment under `{key_prefix}/recording-{rid}/seg-{seq:08}.m4s`
-    /// (init at `{key_prefix}/recording-{rid}/init.m4s`); default below is
+    /// Media length of one chunk (adr/0008): segments are appended to the
+    /// open chunk until it holds at least this much, and the chunk is sealed
+    /// after the segment that reaches it (`storage.chunk_duration`).
+    pub chunk_duration: Duration,
+    /// Storage key prefix for this camera's footage. The recorder writes
+    /// each chunk under `{key_prefix}/recording-{rid}/chunk-{seq:08}.chunk`,
+    /// `seq` being its first segment's sequence (init at
+    /// `{key_prefix}/recording-{rid}/init.m4s`); default below is
     /// `cameras/{camera_id}/segments`.
     pub key_prefix: String,
 }
@@ -68,6 +76,7 @@ impl RecorderConfig {
             target_segment_duration: Duration::from_secs(2),
             max_segment_duration: Duration::from_secs(8),
             part_duration: None,
+            chunk_duration: Duration::from_secs(60),
             key_prefix: format!("cameras/{camera_id}/segments"),
         }
     }
@@ -76,7 +85,8 @@ impl RecorderConfig {
 /// Wraps the collaborators the recorder needs.
 pub struct Recorder {
     config: RecorderConfig,
-    storage: Arc<dyn Storage>,
+    media: Arc<ChunkStore>,
+    chunk: ChunkWriter,
     muxer: Arc<dyn SegmentMuxer>,
     motion: Arc<dyn MotionGate>,
     segments: Arc<dyn SegmentRepo>,
@@ -116,16 +126,25 @@ impl Recorder {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         config: RecorderConfig,
-        storage: Arc<dyn Storage>,
+        media: Arc<ChunkStore>,
         muxer: Arc<dyn SegmentMuxer>,
         motion: Arc<dyn MotionGate>,
         segments: Arc<dyn SegmentRepo>,
+        chunks: Arc<dyn ChunkRepo>,
         recordings: Arc<dyn RecordingRepo>,
         event_bus: Arc<dyn EventBus>,
     ) -> Self {
+        let chunk = ChunkWriter::new(
+            config.camera_id,
+            config.key_prefix.clone(),
+            config.chunk_duration,
+            media.clone(),
+            chunks,
+        );
         Self {
             config,
-            storage,
+            media,
+            chunk,
             muxer,
             motion,
             segments,
@@ -251,6 +270,17 @@ impl Recorder {
         {
             warn!(error = %e, "failed to flush final segment");
         }
+
+        // Seal the open chunk, uploading the recording's tail. A failure
+        // fails the recording; the chunk stays open in the database and the
+        // spool, and boot recovery uploads it.
+        let recording_result = match self.chunk.seal().await {
+            Ok(()) => recording_result,
+            Err(e) => {
+                warn!(error = %e, "failed to seal the final chunk; boot recovery will");
+                recording_result.and(Err(e))
+            }
+        };
 
         // A rollover that ended the old recording `Completed` but failed
         // before a successor row existed leaves nothing active to finalize:
@@ -404,6 +434,9 @@ impl Recorder {
         // A rollover that could not finalize leaves nothing to append to:
         // the new recording opens its own segment from its own first part.
         *open_segment = None;
+        // A chunk never spans recordings: the old one's tail is uploaded
+        // before the recording is ended.
+        self.chunk.seal().await?;
         self.recordings
             .end(*recording_id, Timestamp::now(), RecordingStatus::Completed)
             .await?;
@@ -454,8 +487,8 @@ impl Recorder {
             rid = recording_id
         );
         let key = StorageKey::new(key_str.clone()).map_err(RecordError::Storage)?;
-        self.storage
-            .put(&key, body, ContentType::new(self.muxer.content_type()))
+        self.media
+            .put_object(&key, body, ContentType::new(self.muxer.content_type()))
             .await?;
         debug!(%key, "uploaded init segment");
         // Record the init key on the recording row so HLS resolves it from
@@ -528,8 +561,9 @@ impl Recorder {
         Ok(true)
     }
 
-    /// Write the accumulated segment, insert its row, and publish the event
-    /// — bytes, then row, then event ([stream/recording] D1).
+    /// Append the accumulated segment to the open chunk, index it, publish
+    /// the event, and seal the chunk when it is full — bytes, then row, then
+    /// event ([stream/recording] D1), then upload.
     async fn finalize_segment(
         &self,
         recording_id: RecordingId,
@@ -537,26 +571,20 @@ impl Recorder {
         segment: OpenSegment,
         duration: Duration,
     ) -> Result<(), RecordError> {
-        let bytes_len = segment.body.len();
         let body = Bytes::from(segment.body);
         // Allocated when this segment started accumulating, so an analyzer
         // that already stamped an event with it names this exact row.
         let segment_id = self.next_segment_id(recording_id);
-        let key_str = format!(
-            "{prefix}/recording-{rid}/seg-{seq:08}.m4s",
-            prefix = self.config.key_prefix,
-            rid = recording_id,
-            seq = sequence
-        );
-        let key = StorageKey::new(key_str.clone()).map_err(RecordError::Storage)?;
         let started = std::time::Instant::now();
-        self.storage
-            .put(&key, body, ContentType::new(self.muxer.content_type()))
+        let appended = self
+            .chunk
+            .append(recording_id, sequence, segment.started_at, duration, body)
             .await?;
-        let upload_seconds = started.elapsed().as_secs_f64();
-        histogram!("falcon_recorder_segment_upload_seconds",
+        histogram!("falcon_recorder_segment_append_seconds",
             "muxer" => self.muxer.name())
-        .record(upload_seconds);
+        .record(started.elapsed().as_secs_f64());
+        let bytes_len = appended.range.len;
+        let key_str = appended.key;
 
         let row = Segment {
             id: segment_id,
@@ -565,8 +593,9 @@ impl Recorder {
             sequence,
             started_at: segment.started_at,
             duration_seconds: duration.as_secs_f64(),
-            size_bytes: bytes_len as u64,
+            size_bytes: bytes_len,
             storage_key: key_str.clone(),
+            byte_offset: appended.range.offset,
             content_type: self.muxer.content_type().to_string(),
             is_keyframe_aligned: segment.starts_on_keyframe,
         };
@@ -580,7 +609,7 @@ impl Recorder {
                     segment_id,
                     sequence,
                     duration_seconds: duration.as_secs_f64(),
-                    size_bytes: bytes_len as u64,
+                    size_bytes: bytes_len,
                     storage_key: key_str,
                 },
             )));
@@ -599,7 +628,7 @@ impl Recorder {
             bytes = bytes_len,
             "segment written"
         );
-        Ok(())
+        self.chunk.seal_if_full().await
     }
 }
 
@@ -1499,8 +1528,11 @@ mod tests {
     use std::time::Duration;
 
     use falcon_core::{BroadcastEventBus, RecordingCursors};
-    use falcon_db::{CameraRepo, Pool, SqlxCameraRepo, SqlxRecordingRepo, SqlxSegmentRepo};
-    use falcon_storage::OpendalStorage;
+    use falcon_db::{
+        CameraRepo, ChunkState, Pool, SqlxCameraRepo, SqlxChunkRepo, SqlxRecordingRepo,
+        SqlxSegmentRepo,
+    };
+    use falcon_storage::{FragmentRange, OpendalStorage, Spool, Storage};
     use tokio_util::sync::CancellationToken;
 
     use super::*;
@@ -1509,7 +1541,26 @@ mod tests {
     use falcon_media::VideoCodec;
     use falcon_media::{ConcatSegmentMuxer, Mp4SegmentMuxer};
 
-    async fn setup(camera_id: CameraId) -> (Pool, Arc<dyn Storage>) {
+    /// The chunk repository over `pool`.
+    fn chunk_repo(pool: &Pool) -> Arc<dyn ChunkRepo> {
+        Arc::new(SqlxChunkRepo::new(pool.clone()))
+    }
+
+    /// One fragment's bytes, read back through its index row.
+    async fn read_segment(media: &ChunkStore, seg: &Segment) -> Bytes {
+        media
+            .read_fragment(
+                &StorageKey::new(seg.storage_key.clone()).unwrap(),
+                FragmentRange {
+                    offset: seg.byte_offset,
+                    len: seg.size_bytes,
+                },
+            )
+            .await
+            .unwrap()
+    }
+
+    async fn setup(camera_id: CameraId) -> (Pool, Arc<ChunkStore>) {
         let pool = Pool::connect_in_memory_for_tests().await.unwrap();
         let cams = SqlxCameraRepo::new(pool.clone());
         let cam = falcon_db::Camera {
@@ -1524,7 +1575,7 @@ mod tests {
         };
         cams.create(&cam).await.unwrap();
         let storage: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
-        (pool, storage)
+        (pool, Arc::new(ChunkStore::new(storage, Spool::memory())))
     }
 
     /// The end-to-end guarantee the linkage rests on: the id an analyzer
@@ -1550,6 +1601,7 @@ mod tests {
             Arc::new(ConcatSegmentMuxer),
             Arc::new(AlwaysRecord),
             segments.clone(),
+            chunk_repo(&pool),
             recordings,
             Arc::new(BroadcastEventBus::new(32)),
         )
@@ -1621,6 +1673,7 @@ mod tests {
             Arc::new(ConcatSegmentMuxer),
             Arc::new(AlwaysRecord),
             Arc::new(SqlxSegmentRepo::new(pool.clone())),
+            chunk_repo(&pool),
             Arc::new(SqlxRecordingRepo::new(pool)),
             Arc::new(BroadcastEventBus::new(32)),
         )
@@ -1663,8 +1716,8 @@ mod tests {
     ///    published for it, so the live edge and a catch-up fetch decode the
     ///    same bytes; and
     /// 2. cutting a segment into parts adds **no** storage writes — one
-    ///    object per segment, exactly as before LL-HLS existed. This is what
-    ///    keeps the write budget an eMMC host is sized against unchanged.
+    ///    object per chunk, exactly as without LL-HLS. This is what keeps
+    ///    the write budget an eMMC host is sized against unchanged.
     #[tokio::test]
     async fn a_stored_segment_is_its_published_parts_concatenated_and_costs_one_write() {
         let camera_id = CameraId::new();
@@ -1684,6 +1737,7 @@ mod tests {
             Arc::new(Mp4SegmentMuxer::new()),
             Arc::new(AlwaysRecord),
             segments.clone(),
+            chunk_repo(&pool),
             Arc::new(SqlxRecordingRepo::new(pool.clone())),
             Arc::new(BroadcastEventBus::new(64)),
         )
@@ -1715,10 +1769,7 @@ mod tests {
         );
 
         for seg in &segs {
-            let stored = storage
-                .get(&StorageKey::new(seg.storage_key.clone()).unwrap())
-                .await
-                .unwrap();
+            let stored = read_segment(&storage, seg).await;
             let mut concatenated = Vec::new();
             let mut expected_index = 0;
             for part in published
@@ -1741,16 +1792,162 @@ mod tests {
             );
         }
 
-        // One object per segment plus the recording's init segment: parts add
+        // One object per chunk plus the recording's init segment: parts add
         // nothing to the write budget.
         let stored_keys = storage
+            .storage()
             .list(format!("cameras/{camera_id}/segments/"), None, usize::MAX)
             .await
             .unwrap();
+        let chunk_keys: std::collections::BTreeSet<_> =
+            segs.iter().map(|s| s.storage_key.as_str()).collect();
         assert_eq!(
             stored_keys.len(),
-            segs.len() + 1,
+            chunk_keys.len() + 1,
             "parts must never be written to storage"
+        );
+    }
+
+    /// A backend that counts writes: each `put` is one durability point (a
+    /// file fsync plus a directory fsync on the filesystem backend).
+    struct CountingStorage {
+        inner: OpendalStorage,
+        puts: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl Storage for CountingStorage {
+        fn name(&self) -> &str {
+            "counting"
+        }
+        async fn put(
+            &self,
+            key: &StorageKey,
+            body: Bytes,
+            content_type: falcon_storage::ContentType,
+        ) -> Result<(), falcon_storage::StorageError> {
+            self.puts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.inner.put(key, body, content_type).await
+        }
+        async fn get(&self, key: &StorageKey) -> Result<Bytes, falcon_storage::StorageError> {
+            self.inner.get(key).await
+        }
+        async fn get_range(
+            &self,
+            key: &StorageKey,
+            offset: u64,
+            len: u64,
+        ) -> Result<Bytes, falcon_storage::StorageError> {
+            self.inner.get_range(key, offset, len).await
+        }
+        async fn delete(&self, key: &StorageKey) -> Result<(), falcon_storage::StorageError> {
+            self.inner.delete(key).await
+        }
+        async fn head(
+            &self,
+            key: &StorageKey,
+        ) -> Result<Option<falcon_storage::ObjectMetadata>, falcon_storage::StorageError> {
+            self.inner.head(key).await
+        }
+        async fn list(
+            &self,
+            prefix: String,
+            after: Option<String>,
+            limit: usize,
+        ) -> Result<Vec<falcon_storage::ObjectMetadata>, falcon_storage::StorageError> {
+            self.inner.list(prefix, after, limit).await
+        }
+    }
+
+    /// The write budget adr/0034 records: a recording costs one backend
+    /// write per chunk (plus its init segment), not one per segment. At the
+    /// shipped 2 s segments and 60 s chunks that is 1 durable write per
+    /// minute of footage per camera where it was 30. Scaled down here to
+    /// 40 ms segments in 200 ms chunks, the ratio is the same shape: several
+    /// fragments per chunk, each chunk sealed once it holds a chunk's media,
+    /// and every fragment read back from its chunk by its index row.
+    #[tokio::test]
+    async fn a_recording_costs_one_write_per_chunk_not_per_segment() {
+        let camera_id = CameraId::new();
+        let (pool, _) = setup(camera_id).await;
+        let backend = Arc::new(CountingStorage {
+            inner: OpendalStorage::memory().unwrap(),
+            puts: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let media = Arc::new(ChunkStore::new(backend.clone(), Spool::memory()));
+        let chunk_duration = Duration::from_millis(200);
+        let cfg = RecorderConfig {
+            target_segment_duration: Duration::from_millis(40),
+            max_segment_duration: Duration::from_millis(200),
+            chunk_duration,
+            ..RecorderConfig::defaults_for_camera(camera_id)
+        };
+        let segments: Arc<dyn SegmentRepo> = Arc::new(SqlxSegmentRepo::new(pool.clone()));
+        let chunks = chunk_repo(&pool);
+        let recorder = Recorder::new(
+            cfg,
+            media.clone(),
+            Arc::new(ConcatSegmentMuxer),
+            Arc::new(AlwaysRecord),
+            segments.clone(),
+            chunks.clone(),
+            Arc::new(SqlxRecordingRepo::new(pool.clone())),
+            Arc::new(BroadcastEventBus::new(64)),
+        );
+        // 2 s of media: 10 ms frames, a keyframe every 40 ms.
+        let ingest = SyntheticCameraIngest::new(camera_id)
+            .with_frame_interval(Duration::from_millis(10))
+            .with_keyframe_every(4)
+            .with_total_frames(200);
+        let (params, stream) = ingest.start().await.unwrap();
+        let rid = recorder
+            .run(params, stream, CancellationToken::new())
+            .await
+            .unwrap();
+
+        let segs = segments.list_for_recording(rid, u32::MAX, 0).await.unwrap();
+        let mut by_chunk: std::collections::BTreeMap<String, Vec<&Segment>> =
+            std::collections::BTreeMap::new();
+        for s in &segs {
+            by_chunk.entry(s.storage_key.clone()).or_default().push(s);
+        }
+        assert!(by_chunk.len() >= 2, "{} chunks", by_chunk.len());
+        assert!(
+            segs.len() >= 2 * by_chunk.len(),
+            "{} segments in {} chunks: a chunk holds several fragments",
+            segs.len(),
+            by_chunk.len()
+        );
+        assert_eq!(
+            backend.puts.load(std::sync::atomic::Ordering::SeqCst),
+            by_chunk.len() + 1,
+            "one write per chunk plus the init segment"
+        );
+
+        let last = by_chunk.keys().next_back().cloned().unwrap();
+        for (key, fragments) in &by_chunk {
+            let chunk = chunks.get(key).await.unwrap().unwrap();
+            assert_eq!(chunk.state, ChunkState::Sealed);
+            // The fragments tile the sealed object, in order, from 0.
+            let mut offset = 0;
+            for s in fragments {
+                assert_eq!(s.byte_offset, offset, "{key} has a gap");
+                offset += s.size_bytes;
+                assert!(!read_segment(&media, s).await.is_empty());
+            }
+            assert_eq!(chunk.size_bytes, offset);
+            // Every chunk but the recording's tail holds a full chunk.
+            let held: f64 = fragments.iter().map(|s| s.duration_seconds).sum();
+            if *key != last {
+                assert!(
+                    held >= chunk_duration.as_secs_f64() - 1e-6,
+                    "{key} sealed early at {held}s"
+                );
+            }
+        }
+        assert!(
+            media.spooled().await.unwrap().is_empty(),
+            "a finished recording leaves nothing in the spool"
         );
     }
 
@@ -1773,6 +1970,7 @@ mod tests {
             Arc::new(Mp4SegmentMuxer::new()),
             Arc::new(AlwaysRecord),
             Arc::new(SqlxSegmentRepo::new(pool.clone())),
+            chunk_repo(&pool),
             Arc::new(SqlxRecordingRepo::new(pool.clone())),
             Arc::new(BroadcastEventBus::new(64)),
         )
@@ -1823,6 +2021,7 @@ mod tests {
             muxer.clone(),
             motion,
             segments.clone(),
+            chunk_repo(&pool),
             recordings,
             bus,
         );
@@ -1842,10 +2041,7 @@ mod tests {
         assert!(!segs.is_empty(), "should have written at least one segment");
         for s in &segs {
             // Each segment should be non-empty in the storage backend.
-            let got = storage
-                .get(&StorageKey::new(s.storage_key.clone()).unwrap())
-                .await
-                .unwrap();
+            let got = read_segment(&storage, s).await;
             assert!(!got.is_empty());
         }
     }
@@ -1923,6 +2119,7 @@ mod tests {
             Arc::new(Mp4SegmentMuxer::new()),
             Arc::new(AlwaysRecord),
             segments.clone(),
+            chunk_repo(&pool),
             recordings.clone(),
             bus,
         );
@@ -1946,23 +2143,31 @@ mod tests {
         assert_ne!(init_a, init_b);
         for key in [&init_a, &init_b] {
             let got = storage
-                .get(&StorageKey::new(key.clone()).unwrap())
+                .get_object(&StorageKey::new(key.clone()).unwrap())
                 .await
                 .unwrap();
             assert!(!got.is_empty(), "init {key} must have bytes");
         }
 
-        // Both recordings hold segments; sequences restart at 0.
+        // Both recordings hold segments; sequences restart at 0. A chunk
+        // never spans a rollover, and both recordings' chunks end sealed.
+        let chunks = chunk_repo(&pool);
+        let mut chunk_owner = std::collections::HashMap::new();
         for rid in [first.id, second.id] {
             let segs = segments.list_for_recording(rid, u32::MAX, 0).await.unwrap();
             assert!(!segs.is_empty(), "recording {rid} must have segments");
             assert_eq!(segs.iter().map(|s| s.sequence).min(), Some(0));
             for s in &segs {
-                let got = storage
-                    .get(&StorageKey::new(s.storage_key.clone()).unwrap())
-                    .await
-                    .unwrap();
+                let got = read_segment(&storage, s).await;
                 assert!(!got.is_empty());
+                assert_eq!(
+                    *chunk_owner.entry(s.storage_key.clone()).or_insert(rid),
+                    rid,
+                    "chunk {} spans a rollover",
+                    s.storage_key
+                );
+                let chunk = chunks.get(&s.storage_key).await.unwrap().unwrap();
+                assert_eq!(chunk.state, ChunkState::Sealed);
             }
         }
     }
@@ -2063,6 +2268,7 @@ mod tests {
             Arc::new(ConcatSegmentMuxer),
             Arc::new(AlwaysRecord),
             Arc::new(SqlxSegmentRepo::new(pool.clone())),
+            chunk_repo(&pool),
             Arc::new(recordings),
             Arc::new(BroadcastEventBus::new(32)),
         );
@@ -2159,6 +2365,7 @@ mod tests {
             Arc::new(ConcatSegmentMuxer),
             Arc::new(AlwaysRecord),
             segments.clone(),
+            chunk_repo(&pool),
             recordings.clone(),
             Arc::new(BroadcastEventBus::new(32)),
         );
@@ -2180,12 +2387,7 @@ mod tests {
             async move {
                 let mut bytes = Vec::new();
                 for s in segments.list_for_recording(rid, u32::MAX, 0).await.unwrap() {
-                    bytes.extend_from_slice(
-                        &storage
-                            .get(&StorageKey::new(s.storage_key.clone()).unwrap())
-                            .await
-                            .unwrap(),
-                    );
+                    bytes.extend_from_slice(&read_segment(&storage, &s).await);
                 }
                 bytes
             }
@@ -2283,6 +2485,7 @@ mod tests {
             Arc::new(Mp4SegmentMuxer::new()),
             Arc::new(AlwaysRecord),
             segments.clone(),
+            chunk_repo(&pool),
             recordings.clone(),
             bus,
         );
@@ -2309,7 +2512,7 @@ mod tests {
         assert_ne!(init_keys[0], init_keys[1]);
         for key in &init_keys {
             let got = storage
-                .get(&StorageKey::new(key.clone()).unwrap())
+                .get_object(&StorageKey::new(key.clone()).unwrap())
                 .await
                 .unwrap();
             assert!(!got.is_empty(), "init {key} must have bytes");
@@ -2404,6 +2607,7 @@ mod tests {
             Arc::new(Mp4SegmentMuxer::new()),
             Arc::new(AlwaysRecord),
             segments.clone(),
+            chunk_repo(&pool),
             recordings,
             Arc::new(BroadcastEventBus::new(32)),
         );
@@ -2417,10 +2621,7 @@ mod tests {
         let count_traf = |bytes: &[u8]| bytes.windows(4).filter(|w| w == b"traf").count();
         let mut audio_trafs = 0usize;
         for s in &segs {
-            let got = storage
-                .get(&StorageKey::new(s.storage_key.clone()).unwrap())
-                .await
-                .unwrap();
+            let got = read_segment(&storage, s).await;
             let trafs = count_traf(&got);
             assert!((1..=2).contains(&trafs), "1 or 2 trafs, got {trafs}");
             if trafs == 2 {
@@ -2468,6 +2669,7 @@ mod tests {
             Arc::new(ConcatSegmentMuxer),
             Arc::new(motion),
             segments,
+            chunk_repo(&pool),
             recordings.clone(),
             Arc::new(BroadcastEventBus::new(32)),
         );
@@ -2492,15 +2694,16 @@ mod tests {
         assert!(rec.ended_at.is_some(), "ended_at must be set");
     }
 
-    /// A storage `put` failure while emitting a segment must likewise end the
-    /// recording (`Failed`), not leak it `active`.
+    /// A storage `put` failure while sealing the recording's chunk must
+    /// likewise end the recording (`Failed`), not leak it `active`. The
+    /// chunk stays open, for boot recovery to upload.
     #[tokio::test]
     async fn storage_put_failure_ends_recording_as_failed() {
         use falcon_storage::MockStorage;
 
         let camera_id = CameraId::new();
         let (pool, _) = setup(camera_id).await;
-        // Init upload succeeds; every media-segment upload fails.
+        // Init upload succeeds; every chunk upload fails.
         let mut storage = MockStorage::new();
         storage.expect_put().returning(|key, _, _| {
             if key.as_str().ends_with("/init.m4s") {
@@ -2521,12 +2724,14 @@ mod tests {
         };
         let segments: Arc<dyn SegmentRepo> = Arc::new(SqlxSegmentRepo::new(pool.clone()));
         let recordings: Arc<dyn RecordingRepo> = Arc::new(SqlxRecordingRepo::new(pool.clone()));
+        let chunks = chunk_repo(&pool);
         let recorder = Recorder::new(
             cfg,
-            Arc::new(storage),
+            Arc::new(ChunkStore::new(Arc::new(storage), Spool::memory())),
             Arc::new(ConcatSegmentMuxer),
             Arc::new(AlwaysRecord),
             segments,
+            chunks.clone(),
             recordings.clone(),
             Arc::new(BroadcastEventBus::new(32)),
         );
@@ -2545,6 +2750,11 @@ mod tests {
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].status, falcon_db::RecordingStatus::Failed);
         assert!(all[0].ended_at.is_some());
+        assert_eq!(
+            chunks.list_open(10).await.unwrap().len(),
+            1,
+            "the unsealed chunk is left open for recovery"
+        );
     }
 
     #[tokio::test]
@@ -2557,7 +2767,16 @@ mod tests {
         let segments: Arc<dyn SegmentRepo> = Arc::new(SqlxSegmentRepo::new(pool.clone()));
         let recordings: Arc<dyn RecordingRepo> = Arc::new(SqlxRecordingRepo::new(pool.clone()));
         let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(32));
-        let recorder = Recorder::new(cfg, storage, muxer, motion, segments, recordings, bus);
+        let recorder = Recorder::new(
+            cfg,
+            storage,
+            muxer,
+            motion,
+            segments,
+            chunk_repo(&pool),
+            recordings,
+            bus,
+        );
         let ingest = SyntheticCameraIngest::new(camera_id)
             .with_frame_interval(Duration::from_millis(5))
             .with_total_frames(10_000);

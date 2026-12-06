@@ -248,6 +248,7 @@ mod tests {
             duration_seconds,
             size_bytes: 1,
             storage_key: "k".into(),
+            byte_offset: 0,
             content_type: "video/mp4".into(),
             is_keyframe_aligned: true,
         }

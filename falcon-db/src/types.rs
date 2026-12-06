@@ -94,6 +94,9 @@ impl RecordingStatus {
     }
 }
 
+/// One fragment of footage, about two seconds, and its entry in the
+/// fragment index: the bytes are `size_bytes` long at `byte_offset` inside
+/// the chunk `storage_key` names (migration 0010, adr/0008).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Segment {
     pub id: SegmentId,
@@ -102,10 +105,58 @@ pub struct Segment {
     pub sequence: u64,
     pub started_at: Timestamp,
     pub duration_seconds: f64,
+    /// Stored length in the chunk, which with encryption on includes the
+    /// seal's nonce and tag.
     pub size_bytes: u64,
+    /// The chunk holding this fragment, shared with its other fragments.
     pub storage_key: String,
+    /// Where the fragment's bytes start in its chunk.
+    pub byte_offset: u64,
     pub content_type: String,
     pub is_keyframe_aligned: bool,
+}
+
+/// A chunk: one stored object of about a minute holding consecutive
+/// fragments of one recording (migration 0010, adr/0008).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Chunk {
+    /// The object's key, and the chunk's identity.
+    pub storage_key: String,
+    pub recording_id: RecordingId,
+    pub camera_id: CameraId,
+    pub started_at: Timestamp,
+    /// End of the last fragment once sealed; `started_at` while open.
+    pub ended_at: Timestamp,
+    /// The uploaded object's size once sealed; 0 while open.
+    pub size_bytes: u64,
+    pub state: ChunkState,
+}
+
+/// Whether a chunk is still being appended to in the spool, or uploaded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChunkState {
+    Open,
+    Sealed,
+}
+
+impl ChunkState {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Sealed => "sealed",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "open" => Self::Open,
+            "sealed" => Self::Sealed,
+            _ => return None,
+        })
+    }
 }
 
 /// A face match together with the identity it matched, as returned by the

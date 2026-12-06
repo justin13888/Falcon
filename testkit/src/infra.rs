@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use falcon_core::{BroadcastEventBus, CameraId, EventBus};
 use falcon_db::{Camera, Pool, Repositories};
-use falcon_storage::{OpendalStorage, Storage};
+use falcon_storage::{ChunkStore, OpendalStorage, Spool, Storage};
 
 use crate::camera::camera_row;
 
@@ -20,6 +20,9 @@ pub struct TestInfra {
     pub repos: Repositories,
     /// Memory-backed object storage.
     pub storage: Arc<dyn Storage>,
+    /// The chunk store over [`storage`](Self::storage), spooling in memory:
+    /// what the recorder writes and HLS reads.
+    pub media: Arc<ChunkStore>,
     /// Process-internal broadcast event bus.
     pub bus: Arc<dyn EventBus>,
 }
@@ -44,11 +47,13 @@ impl TestInfra {
         let repos = Repositories::from_pool(pool.clone());
         let storage: Arc<dyn Storage> =
             Arc::new(OpendalStorage::memory().map_err(|e| InfraError(e.to_string()))?);
+        let media = Arc::new(ChunkStore::new(storage.clone(), Spool::memory()));
         let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(bus_capacity));
         Ok(Self {
             pool,
             repos,
             storage,
+            media,
             bus,
         })
     }

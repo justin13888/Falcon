@@ -214,6 +214,18 @@ fn validate_trusted_proxies(entries: &[String]) -> Result<(), ValidationError> {
     parse_trusted_proxies(entries).map(|_| ())
 }
 
+/// Bounds on `storage.chunk_duration`: a chunk must hold at least one 2 s
+/// fragment, and an hour already makes the spool hold an hour of footage
+/// per camera that no backend has yet.
+fn validate_chunk_duration(duration: &Duration) -> Result<(), ValidationError> {
+    if (Duration::from_secs(2)..=Duration::from_secs(3600)).contains(duration) {
+        Ok(())
+    } else {
+        Err(ValidationError::new("chunk_duration")
+            .with_message("storage.chunk_duration must be between 2s and 1h".into()))
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Validate)]
 #[serde(deny_unknown_fields, default)]
 pub struct ObservabilityConfig {
@@ -270,6 +282,18 @@ pub struct StorageConfig {
     /// At-rest encryption settings. Disabled by default; recommended for prod.
     #[validate(nested)]
     pub encryption: EncryptionConfig,
+    /// Media length of one chunk, the object footage is stored as (adr/0008):
+    /// about thirty 2 s fragments at the default 60 s. Longer chunks mean
+    /// fewer objects and uploads; shorter ones mean less footage held only in
+    /// the spool. Between 2 s and 1 h.
+    #[serde(with = "humantime_serde_compat")]
+    #[validate(custom(function = "validate_chunk_duration"))]
+    pub chunk_duration: Duration,
+    /// Local directory where a camera's open chunk accumulates before it is
+    /// sealed and uploaded. It holds at most one chunk per camera and is
+    /// reconciled at boot after a crash. Unused with the `memory` backend,
+    /// which spools in memory.
+    pub spool_dir: PathBuf,
     /// Readiness watermark for filesystem backends: `/health/ready` degrades
     /// (503) when any filesystem root has fewer free bytes than this, while
     /// recording continues best-effort. Ignored when no filesystem backend is
@@ -316,6 +340,8 @@ impl Default for StorageConfig {
             replicas: Vec::new(),
             fallback_budget: Duration::from_secs(10),
             encryption: EncryptionConfig::default(),
+            chunk_duration: Duration::from_secs(60),
+            spool_dir: PathBuf::from("data/spool"),
             disk_min_free_bytes: 1_073_741_824,
             fsync_on_write: true,
             orphan_sweep_enabled: true,
@@ -1309,6 +1335,34 @@ mod tests {
             assert_eq!(cam.name, "Front door");
             assert_eq!(cam.url.scheme(), "rtsp");
             assert_eq!(cam.retention_days, 30);
+            Ok(())
+        });
+    }
+
+    /// Chunks default to a minute spooled under `data/spool`; a length below
+    /// one 2 s fragment or above an hour is refused at load.
+    #[test]
+    fn chunk_duration_defaults_to_a_minute_and_is_bounded() {
+        let defaults = StorageConfig::default();
+        assert_eq!(defaults.chunk_duration, Duration::from_secs(60));
+        assert_eq!(defaults.spool_dir, PathBuf::from("data/spool"));
+        for (secs, ok) in [(1, false), (2, true), (3600, true), (3601, false)] {
+            let cfg = StorageConfig {
+                chunk_duration: Duration::from_secs(secs),
+                ..StorageConfig::default()
+            };
+            assert_eq!(cfg.validate().is_ok(), ok, "{secs}s");
+        }
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [storage]
+                    chunk_duration = "1s"
+                "#,
+            )?;
+            let err = FalconConfig::load(Some(Path::new("config.toml"))).unwrap_err();
+            assert!(err.to_string().contains("chunk_duration"), "{err}");
             Ok(())
         });
     }

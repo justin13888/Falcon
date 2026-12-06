@@ -1,10 +1,13 @@
-//! Falcon recording: the per-camera fMP4 recorder, the supervisor that
-//! keeps each camera's ingest-to-recorder chain alive, and the retention
-//! and orphan sweepers (adr/0029-crate-topology.pkl).
+//! Falcon recording: the per-camera fMP4 recorder and its chunk writer,
+//! boot-time chunk recovery, the supervisor that keeps each camera's
+//! ingest-to-recorder chain alive, and the retention and orphan sweepers
+//! (adr/0029-crate-topology.pkl, adr/0008).
 
+mod chunking;
 mod error;
 mod orphan;
 mod recorder;
+mod recovery;
 mod retention;
 mod supervisor;
 
@@ -14,5 +17,6 @@ mod test_helpers;
 pub use error::RecordError;
 pub use orphan::{OrphanConfig, OrphanSweeper};
 pub use recorder::{Recorder, RecorderConfig};
+pub use recovery::{RecoveryReport, recover_open_chunks};
 pub use retention::{CameraRetention, EvictionConfig, RetentionConfig, RetentionSweeper};
 pub use supervisor::{BackoffConfig, CameraSupervisor, SupervisorConfig};

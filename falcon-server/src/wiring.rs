@@ -82,7 +82,17 @@ pub(crate) async fn run_server(
     let (pool, repos, pool_metrics_handle) = wire_db::open(&config, &shutdown).await?;
 
     // Storage backends.
-    let storage = wire_storage::build_storage(&config).await?;
+    let wire_storage::StorageStack { storage, media } =
+        wire_storage::build_storage(&config).await?;
+    // Chunks a crash left open are reconciled before any recorder starts
+    // appending (adr/0034). A failure here is logged, not fatal: recording
+    // new footage outranks tidying old, and the next boot retries.
+    if let Err(e) =
+        falcon_record::recover_open_chunks(&media, repos.chunks.as_ref(), repos.segments.as_ref())
+            .await
+    {
+        tracing::error!(error = %e, "chunk recovery failed; retrying at next boot");
+    }
 
     // Event bus.
     let event_bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(2_048));
@@ -165,7 +175,8 @@ pub(crate) async fn run_server(
     let camera_registry =
         crate::camera_registry::CameraRegistry::new(crate::camera_registry::CameraRegistryDeps {
             repos: repos.clone(),
-            storage: storage.clone(),
+            media,
+            chunk_duration: config.storage.chunk_duration,
             event_bus: event_bus.clone(),
             hls_registry: hls_registry.clone(),
             clock: clock.clone(),

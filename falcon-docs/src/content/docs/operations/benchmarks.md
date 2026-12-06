@@ -44,7 +44,7 @@ Scenarios (`falcon-bench --scenario <name>`):
 
 | Scenario | Measures | Source |
 |---|---|---|
-| `record-throughput` | segments/s, frames recorded/skipped, upload latency over N cameras × T seconds | `/metrics` (`falcon_recorder_*` incl. `falcon_recorder_segment_upload_seconds`) |
+| `record-throughput` | segments/s, frames recorded/skipped, append latency, chunks sealed (one backend write each) and seal latency over N cameras × T seconds | `/metrics` (`falcon_recorder_*` incl. `falcon_recorder_segment_append_seconds`, `falcon_recorder_chunk_seal_seconds`) |
 | `api-search` | p50/p95/p99 of the cameras, recordings and detections lists over seeded rows | timed reqwest calls |
 | `boot-to-ready` | spawn → `/health/ready` 200 (cold + warm DB); SIGTERM → exit (drain) | wall clock |
 | `cv` | keyframes processed/s, detection events, mean + p50/p95/p99 of whole-keyframe pipeline latency and per-detector inference latency, over N cameras × T seconds with detection enabled | `/metrics` (`falcon_cv_keyframes_processed_total`, `falcon_cv_detection_events_total`, `falcon_cv_keyframe_errors_total`, histograms `falcon_cv_keyframe_total_seconds` + `falcon_cv_detect_seconds`) |
@@ -89,7 +89,7 @@ the harness still exits 0:
 |---|---|
 | `ready_seconds` after every kill | ≤ 30 s ([backup-restore.md](backup-restore.md)) |
 | `quick_check` | the single row `ok`, every iteration |
-| `rows_without_bytes` | ≤ N (one in-flight segment per camera) |
+| `rows_without_bytes` | ≤ N (sealed `chunks` rows vs `*.chunk` objects; one in-flight seal per camera) |
 | `bytes_without_rows` | ≤ N (same bound, other direction) |
 
 Both divergence directions are tolerated by design

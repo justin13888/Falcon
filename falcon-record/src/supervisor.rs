@@ -276,8 +276,8 @@ mod tests {
 
     use async_trait::async_trait;
     use falcon_core::{BroadcastEventBus, WallClock};
-    use falcon_db::{Pool, SqlxCameraRepo, SqlxRecordingRepo, SqlxSegmentRepo};
-    use falcon_storage::OpendalStorage;
+    use falcon_db::{Pool, SqlxCameraRepo, SqlxChunkRepo, SqlxRecordingRepo, SqlxSegmentRepo};
+    use falcon_storage::{ChunkStore, OpendalStorage, Spool};
     use tokio_util::sync::CancellationToken;
 
     use super::*;
@@ -317,7 +317,10 @@ mod tests {
         let cam_repo = SqlxCameraRepo::new(pool.clone());
         insert_camera(&cam_repo, camera_id).await;
 
-        let storage = Arc::new(OpendalStorage::memory().unwrap());
+        let storage = Arc::new(ChunkStore::new(
+            Arc::new(OpendalStorage::memory().unwrap()),
+            Spool::memory(),
+        ));
         let muxer = Arc::new(ConcatSegmentMuxer);
         let motion = Arc::new(AlwaysRecord);
         let segments = Arc::new(SqlxSegmentRepo::new(pool.clone()));
@@ -333,6 +336,7 @@ mod tests {
             muxer,
             motion,
             segments,
+            Arc::new(SqlxChunkRepo::new(pool.clone())),
             recordings,
             bus.clone(),
         ));
@@ -388,7 +392,10 @@ mod tests {
         let cam_repo = SqlxCameraRepo::new(pool.clone());
         insert_camera(&cam_repo, camera_id).await;
 
-        let storage = Arc::new(OpendalStorage::memory().unwrap());
+        let storage = Arc::new(ChunkStore::new(
+            Arc::new(OpendalStorage::memory().unwrap()),
+            Spool::memory(),
+        ));
         let segments = Arc::new(SqlxSegmentRepo::new(pool.clone()));
         let recordings = Arc::new(SqlxRecordingRepo::new(pool.clone()));
         let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(64));
@@ -403,6 +410,7 @@ mod tests {
             Arc::new(ConcatSegmentMuxer),
             Arc::new(AlwaysRecord),
             segments,
+            Arc::new(SqlxChunkRepo::new(pool.clone())),
             recordings,
             bus.clone(),
         ));
@@ -472,7 +480,10 @@ mod tests {
         let cam_repo = SqlxCameraRepo::new(pool.clone());
         insert_camera(&cam_repo, camera_id).await;
 
-        let storage = Arc::new(OpendalStorage::memory().unwrap());
+        let storage = Arc::new(ChunkStore::new(
+            Arc::new(OpendalStorage::memory().unwrap()),
+            Spool::memory(),
+        ));
         let muxer = Arc::new(ConcatSegmentMuxer);
         let motion = Arc::new(AlwaysRecord);
         let segments = Arc::new(SqlxSegmentRepo::new(pool.clone()));
@@ -488,6 +499,7 @@ mod tests {
             muxer,
             motion,
             segments,
+            Arc::new(SqlxChunkRepo::new(pool.clone())),
             recordings,
             bus.clone(),
         ));

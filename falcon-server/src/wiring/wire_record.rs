@@ -141,7 +141,7 @@ pub(super) fn spawn_retention_sweeper(
     let mut sweeper = RetentionSweeper::new(
         RetentionConfig::new(retention_cameras, std::time::Duration::from_secs(3600)),
         storage.clone(),
-        repos.segments.clone(),
+        repos.chunks.clone(),
     );
     match (&disk_monitor, config.storage.disk_evict_enabled) {
         (Some(monitor), true) => {
@@ -187,7 +187,7 @@ pub(super) fn spawn_orphan_sweeper(
                 max_delete_per_sweep: config.storage.orphan_max_delete_per_sweep,
             },
             storage.clone(),
-            repos.segments.clone(),
+            repos.chunks.clone(),
             repos.recordings.clone(),
         );
         let orphan_cancel = shutdown.child_token();

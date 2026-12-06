@@ -23,7 +23,7 @@ use falcon_ingest::KeyframeBroadcaster;
 use falcon_live::{HlsAssembler, HlsRegistry};
 use falcon_media::{Mp4SegmentMuxer, VideoCodec};
 use falcon_record::{CameraSupervisor, Recorder, RecorderConfig, SupervisorConfig};
-use falcon_storage::Storage;
+use falcon_storage::ChunkStore;
 use falcon_vision::{KeyframeCodec, SchedulerKeyframe};
 use futures::StreamExt as _;
 use tokio::sync::{Mutex, mpsc};
@@ -111,7 +111,10 @@ pub(crate) fn camera_config_from_row(row: &falcon_db::Camera) -> Result<CameraCo
 /// registry; the composition root fills it in during boot.
 pub(crate) struct CameraRegistryDeps {
     pub repos: Repositories,
-    pub storage: Arc<dyn Storage>,
+    /// Where recorders write chunks and HLS reads fragments (adr/0008).
+    pub media: Arc<ChunkStore>,
+    /// `storage.chunk_duration`, for every recorder.
+    pub chunk_duration: std::time::Duration,
     pub event_bus: Arc<dyn EventBus>,
     pub hls_registry: HlsRegistry,
     pub clock: Arc<dyn Clock>,
@@ -207,7 +210,7 @@ impl CameraRegistry {
 
         let mut built = HlsAssembler::new(
             cfg.id,
-            self.deps.storage.clone(),
+            self.deps.media.clone(),
             self.deps.repos.segments.clone(),
             self.deps.repos.recordings.clone(),
             cfg.segment_duration_seconds.ceil() as u32,
@@ -292,12 +295,14 @@ impl CameraRegistry {
                     part_duration: cfg
                         .llhls
                         .then(|| std::time::Duration::from_secs_f32(cfg.part_duration_seconds)),
+                    chunk_duration: self.deps.chunk_duration,
                     ..RecorderConfig::defaults_for_camera(cfg.id)
                 },
-                self.deps.storage.clone(),
+                self.deps.media.clone(),
                 muxer,
                 motion,
                 self.deps.repos.segments.clone(),
+                self.deps.repos.chunks.clone(),
                 self.deps.repos.recordings.clone(),
                 self.deps.event_bus.clone(),
             )
@@ -663,7 +668,8 @@ mod tests {
     async fn registry_over(infra: &TestInfra, shutdown: &GracefulShutdown) -> Arc<CameraRegistry> {
         CameraRegistry::new(CameraRegistryDeps {
             repos: infra.repos.clone(),
-            storage: infra.storage.clone(),
+            media: infra.media.clone(),
+            chunk_duration: std::time::Duration::from_secs(60),
             event_bus: infra.bus.clone(),
             hls_registry: HlsRegistry::new(),
             clock: WallClock::shared(),

@@ -23,7 +23,7 @@ async fn synthetic_camera_records_then_the_api_lists_its_segments() {
     let h = Harness::new().await;
     let infra = &h.infra;
     let repos = infra.repos.clone();
-    let storage = infra.storage.clone();
+    let media = infra.media.clone();
     let bus = infra.bus.clone();
 
     // -- register a camera --------------------------------------------------
@@ -42,12 +42,14 @@ async fn synthetic_camera_records_then_the_api_lists_its_segments() {
             target_segment_duration: Duration::from_millis(40),
             max_segment_duration: Duration::from_millis(200),
             part_duration: Some(Duration::from_millis(20)),
+            chunk_duration: Duration::from_secs(60),
             key_prefix: format!("cameras/{camera_id}/segments"),
         },
-        storage.clone(),
+        media.clone(),
         muxer.clone(),
         motion,
         repos.segments.clone(),
+        repos.chunks.clone(),
         repos.recordings.clone(),
         bus.clone(),
     );
@@ -66,7 +68,11 @@ async fn synthetic_camera_records_then_the_api_lists_its_segments() {
     assert!(!segments.is_empty(), "recorder produced no segments");
     for seg in &segments {
         let key = falcon_storage::StorageKey::new(seg.storage_key.clone()).unwrap();
-        let bytes = storage.get(&key).await.unwrap();
+        let range = falcon_storage::FragmentRange {
+            offset: seg.byte_offset,
+            len: seg.size_bytes,
+        };
+        let bytes = media.read_fragment(&key, range).await.unwrap();
         assert!(!bytes.is_empty());
     }
 
@@ -167,7 +173,7 @@ async fn supervised_camera_feeds_scheduler_and_persists_detections() {
 
     let infra = TestInfra::with_capacity(256).await.unwrap();
     let repos = infra.repos.clone();
-    let storage = infra.storage.clone();
+    let media = infra.media.clone();
     let bus = infra.bus.clone();
 
     // Register the camera the supervisor updates state on.
@@ -184,12 +190,14 @@ async fn supervised_camera_feeds_scheduler_and_persists_detections() {
             target_segment_duration: Duration::from_millis(40),
             max_segment_duration: Duration::from_millis(200),
             part_duration: Some(Duration::from_millis(20)),
+            chunk_duration: Duration::from_secs(60),
             key_prefix: format!("cameras/{camera_id}/segments"),
         },
-        storage.clone(),
+        media.clone(),
         Arc::new(ConcatSegmentMuxer),
         Arc::new(AlwaysRecord),
         repos.segments.clone(),
+        repos.chunks.clone(),
         repos.recordings.clone(),
         bus.clone(),
     ));

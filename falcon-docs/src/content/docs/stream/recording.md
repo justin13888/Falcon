@@ -127,28 +127,42 @@ is PTS delta, not wall clock**: `elapsed = frame.pts − first_pts`
 | `target_segment_duration` | 2 s (`recorder.rs:49`) — wiring overrides with `cameras.*.segment_duration_seconds` (`falcon-server/src/wiring.rs:543-549`) |
 | `max_segment_duration` | 8 s (`recorder.rs:50`) |
 | `key_prefix` | `cameras/{camera_id}/segments` (`recorder.rs:51`) |
+| `chunk_duration` | 60 s — wiring passes `storage.chunk_duration` |
 
 ### Segment emission ordering (pinned)
 
-`emit_segment` (`recorder.rs:316-383`) performs, strictly in order:
+A segment is stored as one **fragment** of the camera's open **chunk**
+(adr/0008, adr/0034; `falcon-record/src/chunking.rs`). `finalize_segment`
+performs, strictly in order:
 
 1. `muxer.build_segment(params, frames, duration)`;
-2. `storage.put` at `{key_prefix}/recording-{rid}/seg-{seq:08}.m4s`
-   (`recorder.rs:329-343`) — the key scheme is owned by
-   [../storage/interface.md](../storage/interface.md); recording
-   `falcon_recorder_segment_upload_seconds` (histogram, label `muxer`);
+2. `ChunkStore::append` to the open chunk's spool entry, opening one first
+   (row, then spool entry) at `{key_prefix}/recording-{rid}/chunk-{seq:08}.chunk`
+   when none is open or it belongs to another recording; recording
+   `falcon_recorder_segment_append_seconds` (histogram, label `muxer`);
 3. `SegmentRepo::insert` of the `Segment` row (sequence, `started_at`,
-   `duration_seconds`, `size_bytes`, `storage_key`, `content_type`,
-   `is_keyframe_aligned`) (`recorder.rs:345-357`);
-4. publish `EventPayload::SegmentWritten` on the bus (`recorder.rs:359-371`)
-   and increment `falcon_recorder_segments_total` (label `camera`).
+   `duration_seconds`, `size_bytes`, `storage_key` = the chunk,
+   `byte_offset`, `content_type`, `is_keyframe_aligned`);
+4. publish `EventPayload::SegmentWritten` on the bus and increment
+   `falcon_recorder_segments_total` (label `camera`);
+5. once the chunk holds `chunk_duration` of media: upload it whole
+   (`ChunkStore::seal`, the one backend write and fsync per chunk) and mark
+   it `sealed` — `falcon_recorder_chunk_seal_seconds`,
+   `falcon_recorder_chunks_sealed_total`.
+
+The open chunk is also sealed at a parameter rollover and when the
+recording ends; a chunk never spans recordings. A failed final seal fails
+the recording and leaves the chunk open for boot recovery
+(`falcon-record/src/recovery.rs`), which keeps the fragments whose bytes
+survived whole, drops the index rows past them, and seals the rest.
 
 **Bytes → row → event** is a decision (D1), not an accident.
 
 Metrics catalog entries: `falcon_recorder_frames_skipped_total`,
-`falcon_recorder_frames_recorded_total` (`recorder.rs:222, 226`),
-`falcon_recorder_segment_upload_seconds` (`recorder.rs:341-343`),
-`falcon_recorder_segments_total` (`recorder.rs:372-374`) — see
+`falcon_recorder_frames_recorded_total`,
+`falcon_recorder_segment_append_seconds`,
+`falcon_recorder_chunk_seal_seconds`, `falcon_recorder_chunks_sealed_total`,
+`falcon_recorder_segments_total` — see
 [../core/observability.md](../core/observability.md).
 
 ### Motion gating

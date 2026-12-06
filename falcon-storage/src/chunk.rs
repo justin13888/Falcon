@@ -313,6 +313,13 @@ impl ChunkStore {
     pub async fn spooled(&self) -> Result<Vec<StorageKey>, StorageError> {
         self.spool.keys().await.map_err(spool_error)
     }
+
+    /// Drop a spool entry and leave the backend alone: for an entry no open
+    /// chunk names, such as one whose removal after a successful seal was
+    /// lost to a crash.
+    pub async fn discard_spooled(&self, key: &StorageKey) -> Result<(), StorageError> {
+        self.spool.remove(key).await.map_err(spool_error)
+    }
 }
 
 /// A fragment's associated data: its chunk and its place in it.
