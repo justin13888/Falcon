@@ -419,6 +419,7 @@ pub(crate) mod tests {
         counts_track_accounts_and_active_admins,
         guarded_writes_keep_the_last_active_admin,
         concurrent_guarded_writes_leave_an_admin,
+        a_password_change_keeps_a_concurrent_disable,
     );
 
     async fn create_get_and_lookups_round_trip(pool: Pool) {
@@ -620,5 +621,38 @@ pub(crate) mod tests {
                 }
             }
         }
+    }
+
+    /// `PUT /me/password` reads the row, checks the current password, then
+    /// writes the new hash. An admin's disable and role change landing in
+    /// between must survive that write.
+    async fn a_password_change_keeps_a_concurrent_disable(pool: Pool) {
+        let repo = SqlxUserRepo::new(pool);
+        repo.create(&admin("root")).await.unwrap();
+        let alice = user("alice");
+        repo.create(&alice).await.unwrap();
+
+        let read_by_password_change = repo.get(alice.id).await.unwrap().unwrap();
+        let disabled = User {
+            role: Role::Operator,
+            disabled: true,
+            ..read_by_password_change.clone()
+        };
+        assert_eq!(
+            repo.update_keeping_an_admin(&disabled).await.unwrap(),
+            AdminGuarded::Written
+        );
+        let new_hash = "$argon2id$v=19$m=19456,t=2,p=1$bmV3$bmV3";
+        repo.update(&User {
+            password_hash: Some(new_hash.into()),
+            ..read_by_password_change
+        })
+        .await
+        .unwrap();
+
+        let stored = repo.get(alice.id).await.unwrap().unwrap();
+        assert!(stored.disabled, "the disable was undone");
+        assert_eq!(stored.role, Role::Operator, "the role change was undone");
+        assert_eq!(stored.password_hash.as_deref(), Some(new_hash));
     }
 }
