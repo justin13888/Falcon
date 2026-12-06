@@ -8,6 +8,12 @@
 //! A job keeps only the layout; each download opens its own reader, so the
 //! fragment a download caches is freed when it ends.
 //!
+//! Inline clips are scanned on the request, at most
+//! [`QueueLimits::inline`] at once; one more is refused. The last
+//! [`QueueLimits::recent`] inline layouts are kept for
+//! [`QueueLimits::recent_ttl`], so a player's Range requests for the same
+//! range reuse the first scan.
+//!
 //! Expiry is applied on every call rather than by a timer, so an idle queue
 //! costs nothing.
 
@@ -22,13 +28,14 @@ use falcon_core::{
 use jiff::{SignedDuration, Timestamp};
 use metrics::counter;
 use parking_lot::Mutex;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, Semaphore};
 use tracing::{debug, error};
 
 use super::{Clip, ClipFile, Exporter};
 
 /// How many jobs may wait, how many finished jobs are kept, and for how
-/// long.
+/// long; how many inline clips may be scanned at once, and how many are
+/// reused, for how long.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct QueueLimits {
     /// Jobs queued behind the running one; one more is refused.
@@ -37,6 +44,12 @@ pub struct QueueLimits {
     pub retained: usize,
     /// How long a finished job is kept after it finished.
     pub ttl: SignedDuration,
+    /// Inline clips scanned at once; one more is refused.
+    pub inline: usize,
+    /// Inline layouts kept for reuse; past it the oldest is forgotten.
+    pub recent: usize,
+    /// How long an inline layout is reused after its scan.
+    pub recent_ttl: SignedDuration,
 }
 
 impl Default for QueueLimits {
@@ -45,8 +58,19 @@ impl Default for QueueLimits {
             waiting: 4,
             retained: 16,
             ttl: SignedDuration::from_hours(1),
+            inline: 2,
+            recent: 4,
+            recent_ttl: SignedDuration::from_mins(10),
         }
     }
+}
+
+/// An inline clip's layout, kept for reuse.
+#[derive(Debug)]
+struct Recent {
+    range: ClipRange,
+    scanned_at: Timestamp,
+    file: Arc<ClipFile>,
 }
 
 #[derive(Debug)]
@@ -90,6 +114,10 @@ pub struct ExportQueue {
     limits: QueueLimits,
     state: Mutex<State>,
     wake: Notify,
+    /// One permit per inline scan that may run.
+    pub(super) inline: Semaphore,
+    /// Inline layouts, most recent last.
+    recent: Mutex<VecDeque<Recent>>,
 }
 
 impl ExportQueue {
@@ -100,7 +128,36 @@ impl ExportQueue {
             limits,
             state: Mutex::new(State::default()),
             wake: Notify::new(),
+            inline: Semaphore::new(limits.inline.min(Semaphore::MAX_PERMITS)),
+            recent: Mutex::new(VecDeque::new()),
         })
+    }
+
+    /// The kept layout of `range`, unless it expired.
+    fn recent(&self, range: ClipRange) -> Option<Arc<ClipFile>> {
+        let now = Timestamp::now();
+        let ttl = self.limits.recent_ttl;
+        let mut recent = self.recent.lock();
+        recent.retain(|r| r.scanned_at.checked_add(ttl).is_ok_and(|at| at > now));
+        recent
+            .iter()
+            .find(|r| r.range == range)
+            .map(|r| Arc::clone(&r.file))
+    }
+
+    /// Keep `file` as `range`'s layout, forgetting the oldest past the
+    /// limit.
+    fn keep_recent(&self, range: ClipRange, file: &Arc<ClipFile>) {
+        let mut recent = self.recent.lock();
+        recent.retain(|r| r.range != range);
+        recent.push_back(Recent {
+            range,
+            scanned_at: Timestamp::now(),
+            file: Arc::clone(file),
+        });
+        while recent.len() > self.limits.recent {
+            recent.pop_front();
+        }
     }
 
     /// The worker: runs queued jobs one at a time until `shutdown`
@@ -192,9 +249,21 @@ impl ExportQueue {
 #[async_trait::async_trait]
 impl ClipExporter for ExportQueue {
     async fn clip(&self, range: ClipRange) -> Result<Arc<dyn ClipBody>, ExportError> {
+        if let Some(file) = self.recent(range) {
+            counter!("falcon_export_inline_total", "outcome" => "reused").increment(1);
+            return Ok(Arc::new(Clip::open(file)));
+        }
+        let Ok(_permit) = self.inline.try_acquire() else {
+            counter!("falcon_export_inline_total", "outcome" => "refused").increment(1);
+            return Err(ExportError::Busy);
+        };
         let never = AtomicBool::new(false);
         match self.exporter.scan(range, &|_, _| {}, &never).await {
-            Ok(Some(clip)) => Ok(Arc::new(clip)),
+            Ok(Some(clip)) => {
+                counter!("falcon_export_inline_total", "outcome" => "scanned").increment(1);
+                self.keep_recent(range, clip.file());
+                Ok(Arc::new(clip))
+            }
             Ok(None) => Err(ExportError::NoFootage),
             Err(e) => Err(ExportError::Failed(PortError::new(e))),
         }

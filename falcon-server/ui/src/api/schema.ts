@@ -182,7 +182,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Downloads a camera's footage over `[from, to)` as one MP4, cut at the keyframes either side of the range: up to 10 minutes. Gaps are closed up. Answers `Range`, so a download resumes; a longer range is an export job. */
+        /** Downloads a camera's footage over `[from, to)` as one MP4, cut at the keyframes either side of the range: up to 10 minutes. Gaps are closed up. Answers `Range`, so a download resumes; a longer range is an export job. A repeated range reuses its recent scan; while the server scans as many clips as it may, a new range answers 503. */
         get: operations["camera_clip"];
         put?: never;
         post?: never;

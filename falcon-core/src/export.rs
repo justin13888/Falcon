@@ -107,6 +107,9 @@ pub enum ExportError {
     /// The job queue is full.
     #[error("the export queue is full")]
     QueueFull,
+    /// As many inline clips as may be are being scanned.
+    #[error("too many clips are being prepared")]
+    Busy,
     /// Reading or remuxing the footage failed.
     #[error(transparent)]
     Failed(#[from] PortError),
@@ -115,7 +118,13 @@ pub enum ExportError {
 /// Produces clips and runs export jobs.
 #[async_trait]
 pub trait ClipExporter: Send + Sync + 'static {
-    /// Scan `range` now and return its clip. The caller bounds the span.
+    /// Scan `range` now and return its clip, or reuse a recent scan of the
+    /// same range. The caller bounds the span.
+    ///
+    /// # Errors
+    ///
+    /// [`ExportError::Busy`] when as many inline scans run as may;
+    /// [`ExportError::NoFootage`] when the range holds none.
     async fn clip(&self, range: ClipRange) -> Result<Arc<dyn ClipBody>, ExportError>;
 
     /// Queue a scan of `range` for `owner`. The caller bounds the span.

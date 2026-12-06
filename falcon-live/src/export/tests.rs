@@ -298,6 +298,20 @@ async fn a_repeated_inline_clip_reuses_its_scan() {
     let first = queue.clip(rig.range(0, 60)).await.unwrap();
     // With every init segment gone, a new scan would find no footage; a
     // player's next Range request still gets the clip it started on.
+    delete_inits(&rig).await;
+    let again = queue.clip(rig.range(0, 60)).await.unwrap();
+    assert_eq!(again.etag(), first.etag());
+    assert_eq!(again.len(), first.len());
+    // Another range is scanned anew.
+    assert!(matches!(
+        queue.clip(rig.range(0, 5)).await,
+        Err(ExportError::NoFootage)
+    ));
+}
+
+/// Delete every recording's init segment, so a new scan finds no footage
+/// and only a reused layout still serves.
+async fn delete_inits(rig: &Rig) {
     for key in &rig.keys {
         let recording = key.rsplit_once('/').unwrap().0;
         let _ = rig
@@ -305,12 +319,73 @@ async fn a_repeated_inline_clip_reuses_its_scan() {
             .delete(&StorageKey::new(format!("{recording}/init.m4s")).unwrap())
             .await;
     }
-    let again = queue.clip(rig.range(0, 60)).await.unwrap();
-    assert_eq!(again.etag(), first.etag());
-    assert_eq!(again.len(), first.len());
-    // Another range is scanned anew.
+}
+
+#[tokio::test]
+async fn inline_scans_past_the_limit_are_refused_but_reuse_is_not() {
+    let rig = rig(&two_recordings(), 2).await;
+    let one = ExportQueue::new(
+        rig.exporter.clone(),
+        QueueLimits {
+            inline: 1,
+            ..QueueLimits::default()
+        },
+    );
+    // A finished scan gives its permit back.
+    one.clip(rig.range(0, 60)).await.unwrap();
+    one.clip(rig.range(0, 5)).await.unwrap();
+
+    let none = ExportQueue::new(
+        rig.exporter.clone(),
+        QueueLimits {
+            inline: 0,
+            ..QueueLimits::default()
+        },
+    );
     assert!(matches!(
-        queue.clip(rig.range(0, 5)).await,
+        none.clip(rig.range(0, 60)).await,
+        Err(ExportError::Busy)
+    ));
+    // A permit is taken only to scan: one held still lets reuse through.
+    let _held = one.inline.try_acquire().unwrap();
+    assert!(matches!(
+        one.clip(rig.range(0, 30)).await,
+        Err(ExportError::Busy)
+    ));
+    assert!(one.clip(rig.range(0, 60)).await.is_ok());
+}
+
+#[tokio::test]
+async fn reused_inline_layouts_are_bounded_and_expire() {
+    let rig = rig(&two_recordings(), 2).await;
+    let bounded = ExportQueue::new(
+        rig.exporter.clone(),
+        QueueLimits {
+            recent: 1,
+            ..QueueLimits::default()
+        },
+    );
+    let expiring = ExportQueue::new(
+        rig.exporter.clone(),
+        QueueLimits {
+            recent_ttl: SignedDuration::ZERO,
+            ..QueueLimits::default()
+        },
+    );
+    bounded.clip(rig.range(0, 60)).await.unwrap();
+    bounded.clip(rig.range(0, 5)).await.unwrap();
+    expiring.clip(rig.range(0, 60)).await.unwrap();
+    delete_inits(&rig).await;
+    assert!(bounded.clip(rig.range(0, 5)).await.is_ok(), "the latest");
+    assert!(
+        matches!(
+            bounded.clip(rig.range(0, 60)).await,
+            Err(ExportError::NoFootage)
+        ),
+        "the oldest past the bound is scanned anew"
+    );
+    assert!(matches!(
+        expiring.clip(rig.range(0, 60)).await,
         Err(ExportError::NoFootage)
     ));
 }

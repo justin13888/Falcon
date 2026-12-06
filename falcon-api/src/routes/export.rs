@@ -104,7 +104,8 @@ async fn deliver(
 /// Downloads a camera's footage over `[from, to)` as one MP4, cut at the
 /// keyframes either side of the range: up to 10 minutes. Gaps are closed
 /// up. Answers `Range`, so a download resumes; a longer range is an export
-/// job.
+/// job. A repeated range reuses its recent scan; while the server scans as
+/// many clips as it may, a new range answers 503.
 #[kynos::get("/cameras/{camera_id}/clip")]
 pub(crate) async fn camera_clip(
     caller: Scoped<Caller, View>,
@@ -135,6 +136,9 @@ fn export_error(e: ExportError) -> ApiError {
         ExportError::NoFootage => ApiError::NotFound("no footage in the range".into()),
         ExportError::QueueFull => {
             ApiError::Unavailable("the export queue is full; try again later".into())
+        }
+        ExportError::Busy => {
+            ApiError::Unavailable("too many clips are being prepared; try again later".into())
         }
         ExportError::Failed(e) => ApiError::internal("clip export", &e),
     }

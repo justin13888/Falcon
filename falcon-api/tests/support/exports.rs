@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -59,6 +60,8 @@ pub struct FakeExports {
     jobs: Mutex<BTreeMap<ExportId, ExportJob>>,
     /// Jobs that may be queued at once.
     pub capacity: usize,
+    /// Refuse inline clips as a host scanning its limit of them does.
+    busy: AtomicBool,
 }
 
 impl Default for FakeExports {
@@ -67,11 +70,17 @@ impl Default for FakeExports {
             footage: Mutex::default(),
             jobs: Mutex::default(),
             capacity: 4,
+            busy: AtomicBool::new(false),
         }
     }
 }
 
 impl FakeExports {
+    /// Refuse every inline clip from now on.
+    pub fn saturate(&self) {
+        self.busy.store(true, Ordering::Relaxed);
+    }
+
     /// Give `camera` footage.
     pub fn record(&self, camera: CameraId) {
         self.footage.lock().insert(camera);
@@ -108,6 +117,9 @@ impl FakeExports {
 #[async_trait]
 impl ClipExporter for FakeExports {
     async fn clip(&self, range: ClipRange) -> Result<Arc<dyn ClipBody>, ExportError> {
+        if self.busy.load(Ordering::Relaxed) {
+            return Err(ExportError::Busy);
+        }
         match self.clip_for(range) {
             Some(clip) => Ok(clip),
             None => Err(ExportError::NoFootage),

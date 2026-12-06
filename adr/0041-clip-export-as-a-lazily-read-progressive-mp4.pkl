@@ -16,6 +16,7 @@ decision {
   "Exporting is two passes: a scan reads each fragment once and keeps only its sample table, building `ftyp` and `moov`; a download reads the fragments again and copies their sample bytes. No clip is written to disk."
   "Downloads are `Served` over a `ByteSource` with a strong ETag, so `Range` and `If-Range` work and a download resumes; `BinaryStream` is not used."
   "`GET /api/cameras/{camera_id}/clip?from&to` scans and serves inline, for spans up to 10 minutes; a longer span is a 400 that names the export jobs."
+  "At most 2 inline scans run at once; one more is a 503. The last 4 inline layouts are reused for 10 minutes by exact range, so a player's Range requests and a resumed download cost one scan."
   "`POST /api/cameras/{camera_id}/exports` queues a scan of up to 6 hours: one worker, at most 4 jobs waiting, a full queue a 503. A job reports queued, running with progress, ready or failed; deleting it cancels it."
   "A ready job's layout is held in memory for 1 hour after it finishes, and at most 16 finished jobs are kept, oldest evicted first. Jobs do not survive a restart, and no table records them."
   "A job is seen and downloaded only by its creator or an admin, and only while the caller is still granted its camera; anything else is a 404."
@@ -24,6 +25,8 @@ decision {
 }
 consequences {
   "An export costs no disk and about 24 bytes of memory per sample, about 8 MB for 6 hours of 15 fps video, but reads its footage twice."
+  "An inline scan reads and opens up to 10 minutes of fragments; bounding them at 2 and reusing layouts caps that CPU on a CPU-only host whatever the number of viewers."
+  "A reused inline layout misses footage recorded into its range after its scan, for up to 10 minutes; its ETag stays stable meanwhile, so a resumed download stays consistent."
   "A download in progress also holds the one opened fragment it is reading, freed when the download ends; a retained job holds only its layout, never fragment bytes."
   "A clip starts up to one fragment before `from` and ends up to one after `to`."
   "Footage that retention deletes between the scan and the download fails the download mid-body."
@@ -40,6 +43,11 @@ alternatives {
     option = "Write each job's MP4 to a file and serve the file"
     rejectedBecause =
       "It doubles the disk a long export uses on hosts that keep little free, for a file most clients download once."
+  }
+  new {
+    option = "Queue inline clips behind the job worker, or let them wait for a scan slot"
+    rejectedBecause =
+      "A waiting request holds its connection while a 10-minute scan runs ahead of it; refusing at once with a 503 lets the client retry or submit a job."
   }
   new {
     option = "Persist jobs in an `export_jobs` table"

@@ -265,6 +265,25 @@ async fn an_export_is_at_most_six_hours() {
 }
 
 #[tokio::test]
+async fn an_inline_clip_past_the_scan_limit_is_unavailable() {
+    let (h, camera) = with_footage().await;
+    h.exports.saturate();
+    let res = h
+        .client
+        .get(&clip_path(camera, FROM, TEN_MIN))
+        .bearer(VIEWER)
+        .send()
+        .await;
+    res.assert_problem(503, &format!("{PROBLEM_BASE}unavailable"));
+    assert!(
+        res.problem()
+            .detail
+            .unwrap()
+            .contains("too many clips are being prepared")
+    );
+}
+
+#[tokio::test]
 async fn a_full_queue_is_unavailable() {
     let (h, camera) = with_footage().await;
     for _ in 0..4 {
