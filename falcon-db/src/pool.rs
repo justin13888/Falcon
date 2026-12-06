@@ -338,7 +338,9 @@ fn sanitize_url(url: &str) -> String {
         .split_once("://")
         .filter(|(scheme, _)| is_url_scheme(scheme))
     else {
-        let kept = without_userinfo_password(&without_password_pair(url));
+        // Userinfo first: a password pair inside a userinfo password would
+        // otherwise be dropped alone and take the userinfo's `@` with it.
+        let kept = without_password_pair(&without_userinfo_password(url));
         return kept.split('?').next().unwrap_or(&kept).to_owned();
     };
     let rest = rest.split('?').next().unwrap_or(rest);
