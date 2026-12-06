@@ -725,3 +725,8 @@ image.
   recording chain for every configured camera. Until they land, run HA
   with one replica, or with no cameras, and treat the second replica as
   an API and playback server only.
+- **An S3 `[storage.primary]` does not load.** The config loader merges
+  the default filesystem `root` into it and the S3 backend refuses the
+  key, so `values-ha.yaml`, the compose `s3` profile and the HA phase of
+  `e2e:kind` fail to start Falcon until the loader replaces a configured
+  backend wholesale (issue #101).
