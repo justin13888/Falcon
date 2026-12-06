@@ -295,7 +295,7 @@ fn annexb(header: u8, body: &[u8]) -> Bytes {
     buf.freeze()
 }
 
-fn params(sps_tail: u8, audio: bool) -> StreamParameters {
+fn params(sps_tail: u8, audio: bool, sample_rate: u32) -> StreamParameters {
     StreamParameters {
         video_codec: Some(VideoCodec::H264),
         sps: vec![annexb(0x67, &[0x42, 0x00, 0x1f, sps_tail])],
@@ -306,7 +306,7 @@ fn params(sps_tail: u8, audio: bool) -> StreamParameters {
         framerate: Some(30.0),
         audio: audio.then(|| AudioParameters {
             codec: AudioCodec::Pcm,
-            sample_rate: 8000,
+            sample_rate,
             channels: 1,
             audio_specific_config: Bytes::new(),
             frame_length: None,
@@ -317,7 +317,7 @@ fn params(sps_tail: u8, audio: bool) -> StreamParameters {
 
 /// One fragment's worth of footage: video frames at 30 fps, each `sizes`
 /// long, a keyframe first; and, with audio, 20 ms of G.711 per 20 ms of
-/// the first `audio_ms`.
+/// the first `audio_ms`, at the recording's `audio_rate`.
 #[derive(Debug, Clone)]
 pub(crate) struct Fragment {
     sizes: Vec<usize>,
@@ -329,6 +329,8 @@ pub(crate) struct Fragment {
 pub(crate) struct Recording {
     sps_tail: u8,
     audio: bool,
+    /// The audio sample rate, which is the audio track's timescale.
+    audio_rate: u32,
     fragments: Vec<Fragment>,
 }
 
@@ -365,7 +367,7 @@ pub(crate) async fn recorded(recordings: &[Recording]) -> Footage {
     let mut expected = Expected::default();
     let mut frame_no = 0u64;
     for (r, rec) in recordings.iter().enumerate() {
-        let p = params(rec.sps_tail, rec.audio);
+        let p = params(rec.sps_tail, rec.audio, rec.audio_rate);
         inits.push(muxer.init_segment(&p).await.unwrap());
         // Each recording restarts its clock, as a new ingest session does.
         let mut t = 0u64;
@@ -398,7 +400,9 @@ pub(crate) async fn recorded(recordings: &[Recording]) -> Footage {
             if rec.audio {
                 let mut a = 0;
                 while a < frag.audio_ms {
-                    let payload: Bytes = vec![(a / 20) as u8; 160].into();
+                    // One byte per sample: 20 ms is a fiftieth of the rate.
+                    let len = usize::try_from(rec.audio_rate / 50).unwrap();
+                    let payload: Bytes = vec![(a / 20) as u8; len].into();
                     expected.audio.push(payload.to_vec());
                     let at = Duration::from_millis(start_ms + a);
                     frames.push(MediaFrame {
@@ -468,6 +472,7 @@ pub(crate) fn video_only(fragments: &[&[usize]]) -> Recording {
     Recording {
         sps_tail: 0,
         audio: false,
+        audio_rate: 8000,
         fragments: fragments
             .iter()
             .map(|sizes| Fragment {
@@ -532,6 +537,7 @@ fn fragments_play_back_to_back_and_every_keyframe_is_a_sync_sample() {
     let rec = Recording {
         sps_tail: 0,
         audio: false,
+        audio_rate: 8000,
         fragments: vec![
             Fragment {
                 sizes: vec![30, 5, 5],
@@ -584,6 +590,7 @@ fn audio_is_kept_and_realigned_at_each_recording_boundary() {
     let rec = |audio_ms| Recording {
         sps_tail: 0,
         audio: true,
+        audio_rate: 8000,
         fragments: vec![Fragment {
             sizes: vec![20, 4, 4],
             audio_ms,
@@ -604,6 +611,42 @@ fn audio_is_kept_and_realigned_at_each_recording_boundary() {
     let first_video: u64 = v.samples[..3].iter().map(|s| u64::from(s.duration)).sum();
     assert_eq!(first_video * 8000 / 90_000, first_audio);
     assert_eq!(a.empty_edit, 0);
+}
+
+#[test]
+fn a_later_recording_at_another_sample_rate_is_rescaled_to_the_tracks_timescale() {
+    // The muxer sets the audio timescale to the sample rate, so the second
+    // recording's 20 ms samples are 320 ticks of a 16 kHz clock.
+    let rec = |audio_rate| Recording {
+        sps_tail: 0,
+        audio: true,
+        audio_rate,
+        fragments: vec![Fragment {
+            sizes: vec![20, 4, 4],
+            audio_ms: 100,
+        }],
+    };
+    let footage = record(&[rec(8000), rec(16_000)]);
+    let d = demux(&export(&footage));
+    let a = audio(&d).expect("audio track");
+    assert_eq!(a.timescale, 8000, "the first recording's timescale");
+    assert_eq!(
+        a.samples.iter().map(|s| s.data.clone()).collect::<Vec<_>>(),
+        footage.expected.audio
+    );
+    // Each recording's own sample entry, so a decoder sees its rate.
+    assert_eq!(a.entries.len(), 2);
+    let later = &a.samples[5..];
+    assert_eq!(later.len(), 5);
+    for s in later {
+        assert_eq!(s.entry, 2);
+        assert_eq!(s.duration, 160, "20 ms in the track's 8 kHz clock");
+    }
+    // The second recording's audio starts where its video does.
+    let v = video(&d);
+    let first_video: u64 = v.samples[..3].iter().map(|s| u64::from(s.duration)).sum();
+    let first_audio: u64 = a.samples[..5].iter().map(|s| u64::from(s.duration)).sum();
+    assert_eq!(first_video * 8000 / 90_000, first_audio);
 }
 
 #[test]
@@ -700,15 +743,17 @@ fn recording_strategy() -> impl Strategy<Value = Recording> {
     (
         0u8..3,
         any::<bool>(),
+        prop_oneof![Just(8000u32), Just(16_000u32)],
         prop::collection::vec(
             (prop::collection::vec(1usize..64, 1..8), 0u64..300)
                 .prop_map(|(sizes, audio_ms)| Fragment { sizes, audio_ms }),
             1..4,
         ),
     )
-        .prop_map(|(sps_tail, audio, fragments)| Recording {
+        .prop_map(|(sps_tail, audio, audio_rate, fragments)| Recording {
             sps_tail,
             audio,
+            audio_rate,
             fragments,
         })
 }
