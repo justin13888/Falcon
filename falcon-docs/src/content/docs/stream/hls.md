@@ -474,19 +474,20 @@ which owns exposing segment time ranges and gaps to the frontend and is
 ### Segment fetch and the DB fallback
 
 `segment_bytes(recording_id, sequence)` resolves the exact
-`(recording_id, sequence)` pair to a storage key — first from the live
-window, then, on a miss, by a **point read on the pair's unique index**
-(`SegmentRepo::get_by_recording_and_sequence`,
-[../db/repositories.md](../db/repositories.md)). The point read replaced
-the earlier 1024-row window scan when the VOD route landed: it is strictly
-cheaper (one indexed row, not a scan), and it must resolve pairs at any
-depth because VOD playlists reference segments far older than any live
-window (D6). D3's bounded-query property is preserved — the cost is one
-unique-index lookup regardless of retention depth. A pair belonging to a
-**different camera** than the route names is a 404 (the row's `camera_id`
-is checked), so one camera's URL space cannot serve another camera's
-bytes. No match on the pair → 404; there is no bare-sequence resolution
-(D8). `StorageError::NotFound` maps to 404.
+`(recording_id, sequence)` pair by a **point read on the pair's unique
+index** (`SegmentRepo::get_by_recording_and_sequence`,
+[../db/repositories.md](../db/repositories.md)) to its chunk key and byte
+range (adr/0008), then reads that one fragment with
+`ChunkStore::read_fragment`: from the spool while the chunk is open (the
+live edge), with a ranged read once it is sealed. The point read runs for
+every fetch, live window or not, because only the row knows the range. It
+must resolve pairs at any depth because VOD playlists reference segments
+far older than any live window (D6). D3's bounded-query property is
+preserved — the cost is one unique-index lookup regardless of retention
+depth. A pair belonging to a **different camera** than the route names is
+a 404 (the row's `camera_id` is checked), so one camera's URL space cannot
+serve another camera's bytes. No match on the pair → 404; there is no
+bare-sequence resolution (D8). `StorageError::NotFound` maps to 404.
 
 ### Init segment resolution
 
@@ -534,7 +535,7 @@ Catalogued in [../core/observability.md](../core/observability.md).
 
   **Off by default.** Disk is not what justifies the switch — there is no
   disk cost: parts are held in memory and never written to storage, so a
-  camera writes exactly one object per segment either way
+  camera writes exactly one object per chunk either way
   ([../operations/host-setup.md](../operations/host-setup.md) "Write
   budget"). What justifies it is that turning it on changes the *on-disk
   shape* of every segment the camera writes, from one `moof`+`mdat` to a run

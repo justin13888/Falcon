@@ -330,12 +330,27 @@ dangle instead of taking the match with it. SQLite cannot drop a foreign key
 in place, so the table is rebuilt and its three indexes recreated; nothing
 references `face_matches`, so the drop and rename touch nothing else.
 
+### Migration 0010 — chunks and the fragment byte-range index
+
+`0010_chunked_storage.sql` (adr/0008, adr/0036) adds `chunks` (primary key
+`storage_key`; `recording_id` → `recordings` cascade; `camera_id`,
+`started_at`, `ended_at`, `size_bytes`, `state` ∈ {`open`, `sealed`}) with
+partial indexes for retention (sealed, by camera and `ended_at`), eviction
+(sealed, by `ended_at`) and boot recovery (open). `segments` is rebuilt: a
+row is one fragment, `storage_key` is its chunk's key (FK → `chunks`,
+`ON DELETE CASCADE`) and no longer unique, and the new `byte_offset` plus
+`size_bytes` locate its bytes; `UNIQUE (storage_key, byte_offset)`. Every
+legacy segment becomes a sealed one-fragment chunk at offset 0 (its
+`ended_at` approximated by its start). Retention deletes `chunks` rows; the
+fragments follow.
+
 ### FK / cascade map
 
 | Table | FK | On camera delete… |
 |---|---|---|
 | `recordings.camera_id` → `cameras` | `ON DELETE CASCADE` | recordings rows go |
-| `segments.recording_id` → `recordings` | `ON DELETE CASCADE` | …and their segment rows go (transitively) |
+| `chunks.recording_id` → `recordings` | `ON DELETE CASCADE` | …and their chunk rows go (transitively) |
+| `segments.recording_id` → `recordings`, `segments.storage_key` → `chunks` | `ON DELETE CASCADE` | …and their segment (fragment) rows go (transitively) |
 | `segments.camera_id` | **no FK** (denormalized query column) | — |
 | `detection_events` | **no FKs at all** (`camera_id`, `recording_id`, `segment_id` are plain TEXT) | detection events **survive** |
 | `face_matches.recording_id` / `.segment_id` | **no FK** (0007, plain TEXT) | face matches **survive**, keeping a now-dangling reference |
@@ -385,8 +400,9 @@ pipeline), not by the column or the codec (D7).
   without conversion.
 - **D3 — Bbox as four REAL columns.** Filterable/indexable without JSON
   functions; the shape is fixed forever at 4 floats.
-- **D4 — Dual uniqueness on `segments`.** `storage_key` UNIQUE makes the
-  object-plane join injective; `(recording_id, sequence)` UNIQUE makes
+- **D4 — Dual uniqueness on `segments`.** `(storage_key, byte_offset)`
+  UNIQUE (since 0010; `storage_key` alone before) makes the object-plane
+  join injective; `(recording_id, sequence)` UNIQUE makes
   recorder crash-replays of the same sequence a detectable conflict rather
   than a silent duplicate.
 - **D5 — Enum validity lives in Rust, not `CHECK`.** One source of truth

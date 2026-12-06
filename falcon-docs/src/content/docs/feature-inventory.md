@@ -128,7 +128,7 @@ The review covers the repository as of 2026-09-01.
 | Automated tests | **Implemented** | Unit/property tests, shared testkit, API/OIDC/pagination/end-to-end tests, ffprobe validation, optional real-model inference tests, and server smoke tests ([testing](operations/testing.md)). |
 | CI automation | **Implemented** | Tiered GitHub Actions CI: PR (`.github/workflows/ci.yml`, `.github/workflows/pr-title.yml`), master (`.github/workflows/master.yml`), release PR (`.github/workflows/release-pr.yml`), and an informational nightly benchmark workflow (`.github/workflows/nightly.yml`); helper scripts in `.github/ci/` ([deployment](operations/deployment.md)). |
 | Capacity planning | **Partial** | Criterion micro-benches and an end-to-end harness driving the release binary with baselines exist (`falcon-bench/`; [benchmarks](operations/benchmarks.md)), but no published CPU/RAM/GPU/disk sizing or camera-density table; architecture assumes units to low tens of cameras. |
-| Reliability targets | **Implemented** | Numeric targets are pinned and measured: the `falcon-bench` `crash-recovery` scenario SIGKILLs the server under recording load and asserts crash-to-ready (measured far under the 30 s target) and the one-in-flight-segment loss bound against a committed baseline, and the power-loss side of the bound is closed by design with `synchronous=FULL` ([backup/restore](operations/backup-restore.md), [benchmarks](operations/benchmarks.md)). |
+| Reliability targets | **Implemented** | Numeric targets are pinned and measured: the `falcon-bench` `crash-recovery` scenario SIGKILLs the server under recording load and asserts crash-to-ready (measured far under the 30 s target) and the one-in-flight-segment loss bound against a committed baseline, and the power-loss side is bounded by design to the open chunk by boot chunk recovery under `synchronous=NORMAL` (adr/0036) ([backup/restore](operations/backup-restore.md), [benchmarks](operations/benchmarks.md)). |
 | Camera compatibility program | **Partial** | The tooling shipped: `falcon camera-test` probes RTSP + ONVIF and emits the pinned `falcon-camera-report/v1` JSON (serials hashed, `--verify` validator), and submissions are open ([server/runtime](server/runtime.md), [operations/camera-compatibility](operations/camera-compatibility.md)). The tested-camera table itself still has no real entries — the residual is community hardware evidence, not code ([tested cameras](cameras/tested.md)). |
 
 ## Explicitly planned items
@@ -163,7 +163,7 @@ non-goals, as is notification delivery.
   **Implemented** in the tables above.
 - The capability program carried by SLICES.md Phases 7–9 (S54–S77) has
   landed in full: hardening (healthcheck, reliability measurement,
-  `synchronous=FULL`, trusted proxies, auth-failure telemetry, rate-limit
+  the SQLite durability policy (since `synchronous=NORMAL`, adr/0036), trusted proxies, auth-failure telemetry, rate-limit
   proxy), H.265 ingest/remux/streaming, audio recording and sound-event
   classification, motion gating v2 with polygon zones, historical
   playback, runtime camera lifecycle, the first-party web frontend with

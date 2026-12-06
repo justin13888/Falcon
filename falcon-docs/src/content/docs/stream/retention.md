@@ -50,25 +50,26 @@ cameras, honoring each camera's own window against a shared per-pass
    shared `budget` reaches 0.
 2. `cutoff = Timestamp::now() − retention_days(camera)` — computed fresh per
    camera, per pass.
-3. `SegmentRepo::list_expired_for_camera(camera_id, cutoff, budget)` —
-   that camera's segments whose `started_at` predates its cutoff, capped
-   at the remaining shared budget
-   (`falcon-db/src/repositories/segment.rs`). Every row fetched decrements
-   `budget`, so total load per pass stays bounded across the fleet.
-4. Per segment, `delete_one`: **storage delete first, then DB row delete**.
-   Any failure logs a `warn!` and moves on — the segment still matches
-   `list_expired_for_camera` next sweep and is retried.
+3. `ChunkRepo::list_expired_for_camera(camera_id, cutoff, budget)` —
+   that camera's **sealed** chunks whose `ended_at` predates its cutoff,
+   oldest first, capped at the remaining shared budget
+   (`falcon-db/src/repositories/chunk.rs`). Every row fetched decrements
+   `budget`, so total load per pass stays bounded across the fleet. An
+   open chunk is never retention's: its recorder is still appending.
+4. Per chunk, `delete_one`: **object delete first, then the chunk row**,
+   whose fragment rows go with it (`ON DELETE CASCADE`, migration 0010).
+   Retention deletes whole chunks only (adr/0008). Any failure logs a
+   `warn!` and moves on — the chunk still matches next sweep.
 5. Each success increments **`falcon_retention_deleted_total`**.
 
-Backlogs drain at ≤ 200 segments/hour total per sweeper at the pinned
-wiring interval; that is accepted for the target camera scale (A2).
+Backlogs drain at ≤ 200 chunks/hour total per sweeper at the pinned
+wiring interval (a chunk is about a minute of one camera).
 
 ### Orphan reconciliation — `OrphanSweeper` (`orphan.rs`)
 
-The converse of D1's tolerance: the recorder's bytes-before-row order
-means a crash between `storage.put` and `SegmentRepo::insert` leaves an
-object no row references — garbage, never corruption, but previously
-immortal. A supervised `orphan-sweeper` task (gated on
+An object no row references — a chunk whose row retention deleted but
+whose object delete was lost, an init segment whose recording row is
+gone — is garbage, never corruption, but otherwise immortal. A supervised `orphan-sweeper` task (gated on
 `storage.orphan_sweep_enabled`, default on) runs one pass ~60 s after
 boot, then every `storage.orphan_sweep_interval` (default 6 h):
 
@@ -83,8 +84,8 @@ boot, then every `storage.orphan_sweep_interval` (default 6 h):
    `head` stat; still-unknown age ⇒ skip, never delete.
 3. **Reference check:** `…/init.m4s` keys resolve through their
    `recording-{rid}` path component to the recording row (migration
-   0004); every other key through
-   `SegmentRepo::get_by_storage_key`. Unparseable keys are treated as
+   0004); every other key through its chunk row,
+   `ChunkRepo::get`. Unparseable keys are treated as
    referenced — the sweep deletes only what it positively identifies.
 4. Orphans are deleted (counted via **`falcon_orphans_deleted_total`**,
    `info!` with key + age) up to
@@ -112,16 +113,18 @@ the `DiskPressure` view of the `DiskMonitor`
 - **Action:** the `storage:disk` health component degrades
   (edge-triggered, detail naming both config keys), the
   `falcon_storage_eviction_active` gauge goes to 1, and the loop deletes
-  the **oldest ended** segments — `SegmentRepo::list_oldest_ended`, which
-  excludes active recordings by construction — in batches of 50 through
-  the same storage-first `delete_one` as retention, counting
-  `falcon_storage_evicted_segments_total{camera}` and re-sampling
-  pressure between batches.
+  the **oldest sealed** chunks — `ChunkRepo::list_oldest_sealed`, by
+  `ended_at`, whatever their recording's status: a recording that runs
+  for weeks is evictable too, while an open chunk never is — in batches
+  of 2 chunks (`EVICTION_BATCH`, about two minutes of footage) through
+  the same object-first `delete_one` as retention, counting
+  `falcon_storage_evicted_chunks_total{camera}` and re-sampling pressure
+  between batches.
 - **Stop:** at `watermark + storage.disk_evict_hysteresis_bytes`
   (recover + gauge 0), when candidates run out (`error!` — the disk is
   full of non-evictable data), when pressure becomes unmeasurable, or at
-  a hard per-pass cap of 500 (`EVICTION_PASS_CAP`; still-degraded state
-  continues next tick).
+  a hard per-pass cap of 16 chunks (`EVICTION_PASS_CAP`, about 16 minutes
+  of footage; still-degraded state continues next tick).
 
 Disabled (`storage.disk_evict_enabled = false`): below-watermark pressure
 degrades readiness only, as before; the composition root logs the choice

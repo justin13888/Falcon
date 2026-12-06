@@ -2,6 +2,11 @@
 //! `get`. The `aad` is the storage key string itself, so opening a payload
 //! requires both the encryption key AND the original key path -- a renamed
 //! file fails authentication.
+//!
+//! The whole object is one seal, so a ranged read opens all of it and slices
+//! the plaintext (the [`Storage::get_range`] default). Chunks, which are read
+//! one fragment at a time, are sealed per fragment by the chunk store
+//! instead.
 
 use std::sync::Arc;
 
@@ -113,6 +118,10 @@ mod tests {
         // Get through the adapter recovers plaintext.
         let opened = store.get(&key).await.unwrap();
         assert_eq!(opened, plaintext);
+        // A whole-object seal cannot be opened in part, so a ranged read
+        // (the trait's default) opens the object and slices the plaintext.
+        let range = store.get_range(&key, 4, 8).await.unwrap();
+        assert_eq!(&range[..], b"original");
     }
 
     #[tokio::test]

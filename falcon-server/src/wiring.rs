@@ -84,7 +84,17 @@ pub(crate) async fn run_server(
     let (pool, repos, pool_metrics_handle) = wire_db::open(&config, &shutdown).await?;
 
     // Storage backends.
-    let storage = wire_storage::build_storage(&config).await?;
+    let wire_storage::StorageStack { storage, media } =
+        wire_storage::build_storage(&config).await?;
+    // Chunks a crash left open are reconciled before any recorder starts
+    // appending (adr/0036). A failure here is logged, not fatal: recording
+    // new footage outranks tidying old, and the next boot retries.
+    if let Err(e) =
+        falcon_record::recover_open_chunks(&media, repos.chunks.as_ref(), repos.segments.as_ref())
+            .await
+    {
+        tracing::error!(error = %e, "chunk recovery failed; retrying at next boot");
+    }
 
     // Event bus.
     let event_bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(2_048));
@@ -181,7 +191,8 @@ pub(crate) async fn run_server(
     let camera_registry =
         crate::camera_registry::CameraRegistry::new(crate::camera_registry::CameraRegistryDeps {
             repos: repos.clone(),
-            storage: storage.clone(),
+            media: media.clone(),
+            chunk_duration: config.storage.chunk_duration,
             event_bus: event_bus.clone(),
             hls_registry: hls_registry.clone(),
             clock: clock.clone(),
@@ -213,6 +224,7 @@ pub(crate) async fn run_server(
         &shutdown,
     );
     let orphan_handle = wire_record::spawn_orphan_sweeper(&config, &storage, &repos, &shutdown);
+    let chunk_sweep_handle = wire_record::spawn_chunk_sweeper(&media, &repos, &shutdown);
 
     let cv_shared = wire_vision::CvShared {
         config: &config,
@@ -270,6 +282,7 @@ pub(crate) async fn run_server(
     // aborted — the container runtime's SIGKILL is the hard deadline.
     let mut handles = camera_registry.drain_handles().await;
     handles.push(sweep_handle);
+    handles.push(chunk_sweep_handle);
     if let Some(orphan_handle) = orphan_handle {
         handles.push(orphan_handle);
     }
@@ -305,8 +318,9 @@ pub(crate) async fn run_server(
     // `TRUNCATE` checkpoint takes the writer lock uncontended and the next
     // boot's `quick_check` reads the main database file alone. Best-effort —
     // `Pool::shutdown` logs and counts a failure rather than propagating it,
-    // because every committed transaction is already durable in the WAL
-    // (`synchronous=FULL`, D1) and a shutdown must not fail on tidying.
+    // because every committed transaction is already in the WAL, which a
+    // clean exit keeps under `synchronous=NORMAL` (adr/0036), and a
+    // shutdown must not fail on tidying.
     pool.shutdown(config.database.checkpoint_on_shutdown).await;
 
     drop(guard);

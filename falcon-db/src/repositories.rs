@@ -10,6 +10,7 @@
 mod audio;
 mod audit;
 mod camera;
+mod chunk;
 mod detection;
 mod face;
 mod journal;
@@ -23,6 +24,7 @@ use crate::Pool;
 pub use audio::{AudioFilter, AudioRepo, SqlxAudioRepo};
 pub use audit::{AuditRepo, SqlxAuditRepo};
 pub use camera::{CameraRepo, SqlxCameraRepo};
+pub use chunk::{ChunkRepo, SqlxChunkRepo};
 pub use detection::{DetectionFilter, DetectionRepo, SqlxDetectionRepo};
 pub use face::{FaceRepo, SqlxFaceRepo};
 pub use journal::{EventJournalRepo, JournalEntry, JournalPage, SqlxEventJournalRepo};
@@ -36,6 +38,8 @@ pub use audio::MockAudioRepo;
 pub use audit::MockAuditRepo;
 #[cfg(any(test, feature = "mocks"))]
 pub use camera::MockCameraRepo;
+#[cfg(any(test, feature = "mocks"))]
+pub use chunk::MockChunkRepo;
 #[cfg(any(test, feature = "mocks"))]
 pub use detection::MockDetectionRepo;
 #[cfg(any(test, feature = "mocks"))]
@@ -55,6 +59,7 @@ pub use system_event::MockSystemEventRepo;
 pub struct Repositories {
     pub cameras: Arc<dyn CameraRepo>,
     pub recordings: Arc<dyn RecordingRepo>,
+    pub chunks: Arc<dyn ChunkRepo>,
     pub segments: Arc<dyn SegmentRepo>,
     pub detections: Arc<dyn DetectionRepo>,
     pub audio: Arc<dyn AudioRepo>,
@@ -71,6 +76,7 @@ impl Repositories {
         Self {
             cameras: Arc::new(SqlxCameraRepo::new(pool.clone())),
             recordings: Arc::new(SqlxRecordingRepo::new(pool.clone())),
+            chunks: Arc::new(SqlxChunkRepo::new(pool.clone())),
             segments: Arc::new(SqlxSegmentRepo::new(pool.clone())),
             detections: Arc::new(SqlxDetectionRepo::new(pool.clone())),
             audio: Arc::new(SqlxAudioRepo::new(pool.clone())),

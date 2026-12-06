@@ -195,22 +195,21 @@ erase-block rewrite — is the failure mechanism that ends them. Two of
 Falcon's defaults are worth reading with that in mind:
 
 - `storage.fsync_on_write` (default `true`,
-  [../storage/backends.md](../storage/backends.md) D7) fsyncs each segment
-  file and its parent directory on close. On a 2-second segment that is one
-  fsync pair per camera every two seconds — negligible against the segment
-  bytes themselves on any medium, because the data being flushed is
-  megabytes, not a few hundred bytes. **Leave it on**, and if the segment
-  store genuinely is on flash you care about, the answer is to move the
-  segment store, not to disable the durability guarantee.
-- The metadata plane is the one that writes small and often: one committed
-  row per segment, each fsyncing the WAL (`synchronous=FULL`,
-  [../db/repositories.md](../db/repositories.md) D1). At ~0.5 rows/s per
-  camera that is ~6 commits/s at 50 cameras — small writes at a steady
-  cadence, which is precisely the profile flash wear levelling handles
-  worst. `database.wal_autocheckpoint_pages` and
-  `database.journal_size_limit_bytes` (D9) bound how much the WAL rewrites
-  behind those commits; raising the page threshold trades a longer WAL
-  replay after an unclean stop for fewer checkpoint rewrites.
+  [../storage/backends.md](../storage/backends.md) D7) fsyncs each sealed
+  chunk and its parent directory on upload: one fsync pair per camera per
+  `storage.chunk_duration` (60 s by default), not per 2 s segment
+  (adr/0036). The open chunk accumulates in the never-fsynced spool
+  (`storage.spool_dir`). **Leave it on**, and if the chunk store
+  genuinely is on flash you care about, the answer is to move the chunk
+  store, not to disable the durability guarantee.
+- The metadata plane is the one that writes small and often: one
+  committed fragment-index row per segment, about 0.5 rows/s per camera,
+  ~4 commits/s for eight cameras. SQLite runs `synchronous=NORMAL` in WAL
+  ([../db/repositories.md](../db/repositories.md) D1), so a commit does
+  not fsync; the WAL is synced at checkpoints. `database.wal_autocheckpoint_pages`
+  and `database.journal_size_limit_bytes` (D9) bound how much the WAL
+  rewrites and how often it syncs; raising the page threshold trades a
+  longer WAL replay after an unclean stop for fewer checkpoint rewrites.
 
 The honest summary for an edge box: put SQLite on the best flash in the
 machine — an NVMe or SATA SSD if one exists — and the segments wherever the

@@ -60,7 +60,9 @@ recording row:
    Steps 2–3 funnel through `record_frames`, so **every** exit path —
    including motion-gate (D5), muxer, storage, DB, and rollover failures —
    reaches steps 4–5; a recording row can never be leaked `active`
-   (an active row is invisible to retention's `list_oldest_ended`).
+   (a leaked row would claim the camera is recording forever, and its
+   last chunk would wait for the chunk sweep instead of the recording's
+   end to be sealed).
 
 ### Parameter rollover (`rollover_recording`)
 
@@ -127,28 +129,49 @@ is PTS delta, not wall clock**: `elapsed = frame.pts − first_pts`
 | `target_segment_duration` | 2 s (`recorder.rs:49`) — wiring overrides with `cameras.*.segment_duration_seconds` (`falcon-server/src/wiring.rs:543-549`) |
 | `max_segment_duration` | 8 s (`recorder.rs:50`) |
 | `key_prefix` | `cameras/{camera_id}/segments` (`recorder.rs:51`) |
+| `chunk_duration` | 60 s — wiring passes `storage.chunk_duration` |
 
 ### Segment emission ordering (pinned)
 
-`emit_segment` (`recorder.rs:316-383`) performs, strictly in order:
+A segment is stored as one **fragment** of the camera's open **chunk**
+(adr/0008, adr/0036; `falcon-record/src/chunking.rs`). `finalize_segment`
+performs, strictly in order:
 
 1. `muxer.build_segment(params, frames, duration)`;
-2. `storage.put` at `{key_prefix}/recording-{rid}/seg-{seq:08}.m4s`
-   (`recorder.rs:329-343`) — the key scheme is owned by
-   [../storage/interface.md](../storage/interface.md); recording
-   `falcon_recorder_segment_upload_seconds` (histogram, label `muxer`);
+2. `ChunkStore::append` to the open chunk's spool entry, opening one first
+   (row, then spool entry) at `{key_prefix}/recording-{rid}/chunk-{seq:08}.chunk`
+   when none is open or it belongs to another recording; recording
+   `falcon_recorder_segment_append_seconds` (histogram, label `muxer`);
 3. `SegmentRepo::insert` of the `Segment` row (sequence, `started_at`,
-   `duration_seconds`, `size_bytes`, `storage_key`, `content_type`,
-   `is_keyframe_aligned`) (`recorder.rs:345-357`);
-4. publish `EventPayload::SegmentWritten` on the bus (`recorder.rs:359-371`)
-   and increment `falcon_recorder_segments_total` (label `camera`).
+   `duration_seconds`, `size_bytes`, `storage_key` = the chunk,
+   `byte_offset`, `content_type`, `is_keyframe_aligned`);
+4. publish `EventPayload::SegmentWritten` on the bus and increment
+   `falcon_recorder_segments_total` (label `camera`);
+5. once the chunk holds `chunk_duration` of media: upload it whole
+   (`ChunkStore::seal`, the one backend write and fsync per chunk) and mark
+   it `sealed` — `falcon_recorder_chunk_seal_seconds`,
+   `falcon_recorder_chunks_sealed_total`.
+
+The open chunk is also sealed at a parameter rollover and when the
+recording ends; a chunk never spans recordings. A writer claims its chunk
+(`ChunkStore::claim`) before writing the row; a failed seal (a backend or
+S3 outage) drops the claim and leaves the chunk open in the spool. The
+server's `chunk-sweeper` task reconciles every open chunk no writer
+claims each minute (`retry_unowned_chunks`), and boot recovery does the
+same for every open chunk before any camera starts
+(`falcon-record/src/recovery.rs`): both keep the fragments whose bytes
+survived whole, drop the index rows past them, and seal the rest. The
+`falcon_chunks_unsealed` gauge counts the chunks a pass could not seal.
+Spool entries live under `{spool_dir}/open-chunks/`, the only part boot
+recovery lists and prunes.
 
 **Bytes → row → event** is a decision (D1), not an accident.
 
 Metrics catalog entries: `falcon_recorder_frames_skipped_total`,
-`falcon_recorder_frames_recorded_total` (`recorder.rs:222, 226`),
-`falcon_recorder_segment_upload_seconds` (`recorder.rs:341-343`),
-`falcon_recorder_segments_total` (`recorder.rs:372-374`) — see
+`falcon_recorder_frames_recorded_total`,
+`falcon_recorder_segment_append_seconds`,
+`falcon_recorder_chunk_seal_seconds`, `falcon_recorder_chunks_sealed_total`,
+`falcon_recorder_segments_total` — see
 [../core/observability.md](../core/observability.md).
 
 ### Motion gating
