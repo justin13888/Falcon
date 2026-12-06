@@ -16,7 +16,7 @@ use falcon_core::{
     AudioEventRow, CameraId, DetectionEventRow, EventId, RecordingId, ReviewItemId, ReviewItemRow,
     ReviewSeverity,
 };
-use falcon_db::Role;
+use falcon_db::{Role, UserChanges};
 use jiff::Timestamp;
 use serde_json::{Value, json};
 use support::{ADMIN, Harness, OPERATOR, Options, PASSWORD, VIEWER};
@@ -118,9 +118,16 @@ async fn login_by_bearer_and_by_cookie() {
 async fn failed_logins_are_uniform() {
     let h = Harness::new().await;
     let (id, _) = h.account("dora", Role::Viewer).await;
-    let mut dora = h.infra.repos.users.get(id).await.unwrap().unwrap();
-    dora.disabled = true;
-    h.infra.repos.users.update(&dora).await.unwrap();
+    let disable = UserChanges {
+        disabled: Some(true),
+        ..UserChanges::default()
+    };
+    h.infra
+        .repos
+        .users
+        .update(id, &disable, Timestamp::now())
+        .await
+        .unwrap();
     for (user, pw) in [
         ("victor", "wrong password"),
         ("nobody", PASSWORD),

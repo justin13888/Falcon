@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 use falcon_core::{CameraId, UserId};
-use falcon_db::{AdminGuarded, User};
+use falcon_db::{AdminGuarded, User, UserChanges};
 use jiff::Timestamp;
 use kynos::prelude::*;
 use uuid::Uuid;
@@ -126,38 +126,40 @@ pub(crate) async fn update_user(
     Json(body): Json<UpdateAccount>,
 ) -> Result<Json<Account>, ApiError> {
     let caller = principal(caller.into_inner());
-    let before = load(&api, path.user_id.into()).await?;
-    let mut user = before.clone();
-    if let Some(name) = body.display_name {
-        user.display_name = Some(name).filter(|n| !n.trim().is_empty());
-    }
-    if let Some(role) = body.role {
-        user.role = role.into();
-    }
-    if let Some(all) = body.all_cameras {
-        user.all_cameras = all;
-    }
-    if let Some(disabled) = body.disabled {
-        user.disabled = disabled;
-    }
-    let password_changed = body.password.is_some();
-    if let Some(password) = body.password {
-        user.password_hash = Some(new_password_hash(password).await?);
-    }
-    user.updated_at = Timestamp::now();
-    if api
+    // A missing account is a 404 before the body is judged.
+    let id = load(&api, path.user_id.into()).await?.id;
+    // Only the fields the body names are written, so a concurrent change
+    // to any other one (the owner's password, another admin's disable)
+    // survives this update.
+    let changes = UserChanges {
+        display_name: body
+            .display_name
+            .map(|name| Some(name).filter(|n| !n.trim().is_empty())),
+        password_hash: match body.password {
+            Some(password) => Some(new_password_hash(password).await?),
+            None => None,
+        },
+        role: body.role.map(Into::into),
+        all_cameras: body.all_cameras,
+        disabled: body.disabled,
+    };
+    let user = match api
         .repositories
         .users
-        .update_keeping_an_admin(&user)
+        .update_keeping_an_admin(id, &changes, Timestamp::now())
         .await?
-        == AdminGuarded::LastAdmin
     {
-        return Err(ApiError::Conflict(
-            "the last active admin cannot be demoted or disabled".into(),
-        ));
-    }
-    if password_changed || (user.disabled && !before.disabled) {
-        api.repositories.sessions.delete_for_user(user.id).await?;
+        AdminGuarded::Written(user) => user,
+        AdminGuarded::LastAdmin => {
+            return Err(ApiError::Conflict(
+                "the last active admin cannot be demoted or disabled".into(),
+            ));
+        }
+    };
+    // Revoked on every disable, not only a transition from enabled read
+    // earlier: that read may be stale, and revoking twice is harmless.
+    if changes.password_hash.is_some() || changes.disabled == Some(true) {
+        api.repositories.sessions.delete_for_user(id).await?;
     }
     record_audit(
         &api,
