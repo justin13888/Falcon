@@ -7,7 +7,7 @@ use tracing::instrument;
 use uuid::Uuid;
 
 use crate::error::DbError;
-use crate::pool::{Pool, on_pool};
+use crate::pool::{Inner, Pool, on_pool};
 use crate::row::DbRow;
 use crate::time::SqlTimestamp;
 use crate::types::{OidcLink, Role, User};
@@ -18,6 +18,37 @@ macro_rules! columns {
     () => {
         "id, username, display_name, password_hash, role, all_cameras, disabled, \
          oidc_issuer, oidc_subject, created_at, updated_at"
+    };
+}
+
+/// What a write that must keep an active admin did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdminGuarded {
+    /// The row was written.
+    Written,
+    /// Refused: the row is the only active admin and the write would leave
+    /// none. Nothing was written.
+    LastAdmin,
+}
+
+/// `pg_advisory_xact_lock` key that serializes writes which must keep an
+/// active admin: "fadmins" as a big-endian integer.
+const LAST_ADMIN_LOCK: i64 = i64::from_be_bytes(*b"\0fadmins");
+
+/// The condition a guarded write adds to `WHERE id = <id>`: the row is not
+/// an active admin now, or stays one (`keeps`), or another active admin
+/// exists. `$id` and `$keeps` are the placeholders the caller binds.
+macro_rules! keeps_an_admin {
+    ($id:literal, $keeps:literal) => {
+        concat!(
+            " AND (",
+            $keeps,
+            " OR NOT (role = 'admin' AND disabled = FALSE)",
+            " OR EXISTS (SELECT 1 FROM users other WHERE other.role = 'admin'",
+            " AND other.disabled = FALSE AND other.id <> ",
+            $id,
+            "))"
+        )
     };
 }
 
@@ -43,6 +74,13 @@ pub trait UserRepo: Send + Sync + 'static {
     async fn count(&self) -> Result<u64, DbError>;
     /// Admins that are not disabled: the system must never drop to zero.
     async fn count_active_admins(&self) -> Result<u64, DbError>;
+    /// [`Self::update`], unless the row is the only active admin and `user`
+    /// is not one. The check and the write are one atomic step, so
+    /// concurrent guarded writes cannot together remove every admin.
+    async fn update_keeping_an_admin(&self, user: &User) -> Result<AdminGuarded, DbError>;
+    /// [`Self::delete`], unless the row is the only active admin; atomic as
+    /// [`Self::update_keeping_an_admin`] is.
+    async fn delete_keeping_an_admin(&self, id: UserId) -> Result<AdminGuarded, DbError>;
 }
 
 #[derive(Debug, Clone)]
@@ -211,6 +249,108 @@ impl UserRepo for SqlxUserRepo {
         .await?);
         Ok(u64::try_from(n).unwrap_or(0))
     }
+
+    #[instrument(skip(self, user), fields(user_id = %user.id))]
+    async fn update_keeping_an_admin(&self, user: &User) -> Result<AdminGuarded, DbError> {
+        const SQL: &str = concat!(
+            "UPDATE users SET username = $1, display_name = $2, password_hash = $3, role = $4,
+                    all_cameras = $5, disabled = $6, oidc_issuer = $7, oidc_subject = $8,
+                    updated_at = $9
+             WHERE id = $10",
+            keeps_an_admin!("$10", "$11")
+        );
+        let keeps = user.role == Role::Admin && !user.disabled;
+        macro_rules! bound {
+            () => {
+                sqlx::query(SQL)
+                    .bind(&user.username)
+                    .bind(user.display_name.as_deref())
+                    .bind(user.password_hash.as_deref())
+                    .bind(user.role.as_str())
+                    .bind(user.all_cameras)
+                    .bind(user.disabled)
+                    .bind(user.oidc.as_ref().map(|o| o.issuer.as_str()))
+                    .bind(user.oidc.as_ref().map(|o| o.subject.as_str()))
+                    .bind(SqlTimestamp(user.updated_at))
+                    .bind(user.id.to_string())
+                    .bind(keeps)
+            };
+        }
+        let conflict = |e| DbError::from_sqlx("user", &user.username, e);
+        let affected = match self.pool.inner() {
+            // One writer at a time: the statement's check and write are
+            // already atomic.
+            Inner::Sqlite(p) => bound!().execute(p).await.map_err(conflict)?.rows_affected(),
+            // Read committed: without the lock, two statements could each
+            // see the other's admin before either commits.
+            Inner::Postgres(p) => {
+                let mut tx = p.begin().await?;
+                lock_admins(&mut tx).await?;
+                let n = bound!()
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(conflict)?
+                    .rows_affected();
+                tx.commit().await?;
+                n
+            }
+        };
+        self.guarded_outcome(affected, user.id).await
+    }
+
+    #[instrument(skip(self), fields(user_id = %id))]
+    async fn delete_keeping_an_admin(&self, id: UserId) -> Result<AdminGuarded, DbError> {
+        const SQL: &str = concat!(
+            "DELETE FROM users WHERE id = $1",
+            keeps_an_admin!("$1", "$2")
+        );
+        let affected = match self.pool.inner() {
+            Inner::Sqlite(p) => sqlx::query(SQL)
+                .bind(id.to_string())
+                .bind(false)
+                .execute(p)
+                .await?
+                .rows_affected(),
+            Inner::Postgres(p) => {
+                let mut tx = p.begin().await?;
+                lock_admins(&mut tx).await?;
+                let n = sqlx::query(SQL)
+                    .bind(id.to_string())
+                    .bind(false)
+                    .execute(&mut *tx)
+                    .await?
+                    .rows_affected();
+                tx.commit().await?;
+                n
+            }
+        };
+        self.guarded_outcome(affected, id).await
+    }
+}
+
+impl SqlxUserRepo {
+    /// A guarded write that touched no row was refused if the row exists.
+    async fn guarded_outcome(&self, affected: u64, id: UserId) -> Result<AdminGuarded, DbError> {
+        if affected > 0 {
+            return Ok(AdminGuarded::Written);
+        }
+        match self.get(id).await? {
+            Some(_) => Ok(AdminGuarded::LastAdmin),
+            None => Err(DbError::NotFound {
+                entity: "user",
+                id: id.to_string(),
+            }),
+        }
+    }
+}
+
+/// Serialize PostgreSQL writes that must keep an admin, until `tx` ends.
+async fn lock_admins(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> Result<(), DbError> {
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(LAST_ADMIN_LOCK)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
 }
 
 fn invalid(what: &str, e: impl std::fmt::Display) -> DbError {
@@ -277,6 +417,8 @@ pub(crate) mod tests {
         update_rewrites_and_missing_is_not_found,
         delete_removes_and_missing_is_not_found,
         counts_track_accounts_and_active_admins,
+        guarded_writes_keep_the_last_active_admin,
+        concurrent_guarded_writes_leave_an_admin,
     );
 
     async fn create_get_and_lookups_round_trip(pool: Pool) {
@@ -376,5 +518,107 @@ pub(crate) mod tests {
         repo.create(&user("viewer")).await.unwrap();
         assert_eq!(repo.count().await.unwrap(), 3);
         assert_eq!(repo.count_active_admins().await.unwrap(), 1);
+    }
+
+    fn admin(username: &str) -> User {
+        User {
+            role: Role::Admin,
+            ..user(username)
+        }
+    }
+
+    async fn guarded_writes_keep_the_last_active_admin(pool: Pool) {
+        let repo = SqlxUserRepo::new(pool);
+        let root = admin("root");
+        repo.create(&root).await.unwrap();
+        let mut off = admin("old");
+        off.disabled = true;
+        repo.create(&off).await.unwrap();
+        let viewer = user("viewer");
+        repo.create(&viewer).await.unwrap();
+
+        // A disabled admin does not count as the other admin.
+        for change in [
+            User {
+                role: Role::Operator,
+                ..root.clone()
+            },
+            User {
+                disabled: true,
+                ..root.clone()
+            },
+        ] {
+            assert_eq!(
+                repo.update_keeping_an_admin(&change).await.unwrap(),
+                AdminGuarded::LastAdmin
+            );
+        }
+        assert_eq!(
+            repo.delete_keeping_an_admin(root.id).await.unwrap(),
+            AdminGuarded::LastAdmin
+        );
+        assert_eq!(repo.get(root.id).await.unwrap().as_ref(), Some(&root));
+
+        // Writes that keep it an admin, or touch another row, go through.
+        let renamed = User {
+            display_name: Some("Root".into()),
+            ..root.clone()
+        };
+        assert_eq!(
+            repo.update_keeping_an_admin(&renamed).await.unwrap(),
+            AdminGuarded::Written
+        );
+        assert_eq!(
+            repo.delete_keeping_an_admin(off.id).await.unwrap(),
+            AdminGuarded::Written
+        );
+        assert_eq!(
+            repo.delete_keeping_an_admin(viewer.id).await.unwrap(),
+            AdminGuarded::Written
+        );
+
+        // With a second active admin either may go.
+        let second = admin("second");
+        repo.create(&second).await.unwrap();
+        assert_eq!(
+            repo.delete_keeping_an_admin(root.id).await.unwrap(),
+            AdminGuarded::Written
+        );
+        assert_matches!(
+            repo.delete_keeping_an_admin(root.id).await,
+            Err(DbError::NotFound { entity: "user", .. })
+        );
+        assert_matches!(
+            repo.update_keeping_an_admin(&user("ghost")).await,
+            Err(DbError::NotFound { entity: "user", .. })
+        );
+        assert_eq!(repo.count_active_admins().await.unwrap(), 1);
+    }
+
+    async fn concurrent_guarded_writes_leave_an_admin(pool: Pool) {
+        let repo = SqlxUserRepo::new(pool);
+        for round in 0..8 {
+            let (a, b) = (admin(&format!("a{round}")), admin(&format!("b{round}")));
+            repo.create(&a).await.unwrap();
+            repo.create(&b).await.unwrap();
+            let demoted = User {
+                role: Role::Viewer,
+                ..b.clone()
+            };
+            let (ra, rb) = tokio::join!(
+                repo.delete_keeping_an_admin(a.id),
+                repo.update_keeping_an_admin(&demoted)
+            );
+            let mut outcomes = [ra.unwrap(), rb.unwrap()];
+            outcomes.sort_by_key(|o| *o == AdminGuarded::LastAdmin);
+            assert_eq!(outcomes, [AdminGuarded::Written, AdminGuarded::LastAdmin]);
+            assert_eq!(repo.count_active_admins().await.unwrap(), 1);
+            // Leave no admin behind for the next round.
+            for id in [a.id, b.id] {
+                if repo.get(id).await.unwrap().is_some() {
+                    repo.delete(id).await.unwrap();
+                }
+            }
+        }
     }
 }

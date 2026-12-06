@@ -241,7 +241,7 @@ every camera, an empty set matches no row.
 
 | Repo | Contract |
 |---|---|
-| `UserRepo` | `create` (taken username or linked OIDC subject → `Conflict("user")`), `get`, `get_by_username` (the caller lowercases), `get_by_oidc(issuer, subject)`, `list` (`ORDER BY username`), `update` (every mutable column; 0 rows → `NotFound`), `delete` (cascades grants, sessions and tokens; 0 rows → `NotFound`), `count` (zero means first run), `count_active_admins`. |
+| `UserRepo` | `create` (taken username or linked OIDC subject → `Conflict("user")`), `get`, `get_by_username` (the caller lowercases), `get_by_oidc(issuer, subject)`, `list` (`ORDER BY username`), `update` (every mutable column; 0 rows → `NotFound`), `delete` (cascades grants, sessions and tokens; 0 rows → `NotFound`), `count` (zero means first run), `count_active_admins`, `update_keeping_an_admin` and `delete_keeping_an_admin` (`AdminGuarded::LastAdmin` instead of leaving no active admin; one statement on SQLite, under a transaction-scoped advisory lock on PostgreSQL). |
 | `GrantRepo` | `list_for_user` (`ORDER BY camera_id`) and `replace(user, cameras)`, one transaction; duplicates collapse, an unknown camera → `NotFound("camera")` and nothing changes. |
 | `SessionRepo` | `create`, `get_by_token_hash` (expired rows too: the caller judges expiry), `list_for_user` (newest first), `delete` (0 rows → `NotFound`), `delete_for_user`, `delete_expired(now)`. |
 | `ApiTokenRepo` | `create`, `get_by_token_hash`, `get`, `list_for_user` (newest first), `delete` (0 rows → `NotFound`). |

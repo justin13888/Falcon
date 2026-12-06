@@ -14,13 +14,13 @@ mod types;
 pub use error::DbError;
 pub use pool::{Backend, Pool};
 pub use repositories::{
-    ApiTokenRepo, AudioFilter, AudioRepo, AuditRepo, CameraRepo, ChunkRepo, DetectionFilter,
-    DetectionRepo, EventJournalRepo, FaceRepo, GrantRepo, JournalEntry, JournalPage, RecordingRepo,
-    Repositories, ReviewFilter, ReviewMark, ReviewRepo, SegmentRepo, SegmentWindow, SessionRepo,
-    SqlxApiTokenRepo, SqlxAudioRepo, SqlxAuditRepo, SqlxCameraRepo, SqlxChunkRepo,
-    SqlxDetectionRepo, SqlxEventJournalRepo, SqlxFaceRepo, SqlxGrantRepo, SqlxRecordingRepo,
-    SqlxReviewRepo, SqlxSegmentRepo, SqlxSessionRepo, SqlxSystemEventRepo, SqlxUserRepo,
-    SystemEventRepo, UserRepo,
+    AdminGuarded, ApiTokenRepo, AudioFilter, AudioRepo, AuditRepo, CameraRepo, ChunkRepo,
+    DetectionFilter, DetectionRepo, EventJournalRepo, FaceRepo, GrantRepo, JournalEntry,
+    JournalPage, RecordingRepo, Repositories, ReviewFilter, ReviewMark, ReviewRepo, SegmentRepo,
+    SegmentWindow, SessionRepo, SqlxApiTokenRepo, SqlxAudioRepo, SqlxAuditRepo, SqlxCameraRepo,
+    SqlxChunkRepo, SqlxDetectionRepo, SqlxEventJournalRepo, SqlxFaceRepo, SqlxGrantRepo,
+    SqlxRecordingRepo, SqlxReviewRepo, SqlxSegmentRepo, SqlxSessionRepo, SqlxSystemEventRepo,
+    SqlxUserRepo, SystemEventRepo, UserRepo,
 };
 pub use types::{
     ApiToken, AudioEventRow, AuditLogEntry, Camera, Chunk, ChunkState, DetectionEventRow,

@@ -40,7 +40,7 @@ pub use review::{ReviewFilter, ReviewMark, ReviewRepo, SqlxReviewRepo};
 pub use segment::{SegmentRepo, SegmentWindow, SqlxSegmentRepo};
 pub use session::{SessionRepo, SqlxSessionRepo};
 pub use system_event::{SqlxSystemEventRepo, SystemEventRepo};
-pub use user::{SqlxUserRepo, UserRepo};
+pub use user::{AdminGuarded, SqlxUserRepo, UserRepo};
 
 #[cfg(any(test, feature = "mocks"))]
 pub use api_token::MockApiTokenRepo;

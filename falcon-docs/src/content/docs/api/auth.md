@@ -96,7 +96,8 @@ OIDC tokens get 403.
 ## Accounts
 
 Admins manage accounts under `/api/users`. The last active admin cannot be
-demoted, disabled or deleted (409). Disabling an account or setting its
+demoted, disabled or deleted (409), even by two admins removing each
+other at once: the check and the write are one step. Disabling an account or setting its
 password ends its sessions; `DELETE /api/users/{id}/sessions` does so
 explicitly. A caller manages its own sessions and tokens under `/api/me`.
 

@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 use falcon_core::{CameraId, UserId};
-use falcon_db::{Role, User};
+use falcon_db::{AdminGuarded, User};
 use jiff::Timestamp;
 use kynos::prelude::*;
 use uuid::Uuid;
@@ -53,17 +53,6 @@ pub(crate) async fn new_password_hash(password: String) -> Result<String, ApiErr
     hash_password(password)
         .await
         .map_err(|e| ApiError::internal("hashing a password", &e))
-}
-
-/// Whether `before` becoming `after` would leave no active admin.
-async fn removes_last_admin(
-    api: &ApiContext,
-    before: &User,
-    after: Option<&User>,
-) -> Result<bool, ApiError> {
-    let was_active_admin = before.role == Role::Admin && !before.disabled;
-    let stays = after.is_some_and(|u| u.role == Role::Admin && !u.disabled);
-    Ok(was_active_admin && !stays && api.repositories.users.count_active_admins().await? <= 1)
 }
 
 /// Lists accounts, ordered by username.
@@ -155,13 +144,18 @@ pub(crate) async fn update_user(
     if let Some(password) = body.password {
         user.password_hash = Some(new_password_hash(password).await?);
     }
-    if removes_last_admin(&api, &before, Some(&user)).await? {
+    user.updated_at = Timestamp::now();
+    if api
+        .repositories
+        .users
+        .update_keeping_an_admin(&user)
+        .await?
+        == AdminGuarded::LastAdmin
+    {
         return Err(ApiError::Conflict(
             "the last active admin cannot be demoted or disabled".into(),
         ));
     }
-    user.updated_at = Timestamp::now();
-    api.repositories.users.update(&user).await?;
     if password_changed || (user.disabled && !before.disabled) {
         api.repositories.sessions.delete_for_user(user.id).await?;
     }
@@ -185,12 +179,17 @@ pub(crate) async fn delete_user(
 ) -> Result<NoContent, ApiError> {
     let caller = principal(caller.into_inner());
     let user = load(&api, path.user_id.into()).await?;
-    if removes_last_admin(&api, &user, None).await? {
+    if api
+        .repositories
+        .users
+        .delete_keeping_an_admin(user.id)
+        .await?
+        == AdminGuarded::LastAdmin
+    {
         return Err(ApiError::Conflict(
             "the last active admin cannot be deleted".into(),
         ));
     }
-    api.repositories.users.delete(user.id).await?;
     record_audit(
         &api,
         &caller,
