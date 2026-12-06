@@ -364,7 +364,7 @@ Names follow [core/observability.md](../core/observability.md) conventions
 | `falcon_cv_audio_batch_failures_total` | counter | — | a batched run failed |
 | `falcon_cv_audio_buffers_shed_total` | counter | — | a buffer dropped: its camera had too many pending |
 
-All four must be added to the workspace catalog in
+All eight must be added to the workspace catalog in
 [core/observability.md](../core/observability.md) — that table is
 authoritative, and a metric absent from it does not ship (observability D4).
 
