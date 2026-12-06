@@ -39,7 +39,10 @@ export type AuthVia = "session" | "oidc";
 
 export interface AuthSnapshot {
   phase: AuthPhase;
-  /** Human-readable detail for the error phase. */
+  /**
+   * Human-readable detail for the error phase, or the reason first-run
+   * setup ended on the login form instead of signed in.
+   */
   detail?: string;
   /** Username, or subject/email decoded from the OIDC token, for the header chip. */
   who?: string;
@@ -203,14 +206,19 @@ export async function completeSetup(
   } catch (e) {
     return `Cannot reach the server: ${String(e)}`;
   }
-  if (resp.status === 409) {
-    store.set({ phase: "unauthenticated" });
-    return failureOf(resp);
-  }
+  if (resp.status === 409) return toLoginForm(await failureOf(resp));
   if (!resp.ok) return failureOf(resp);
   const failed = await signIn(username, password);
-  if (failed !== null) store.set({ phase: "unauthenticated" });
-  return failed;
+  return failed === null ? null : toLoginForm(failed);
+}
+
+/**
+ * Leave setup for the login form. The setup screen unmounts with the
+ * phase change, so the reason rides along as `detail` for the form.
+ */
+function toLoginForm(reason: string): string {
+  store.set({ phase: "unauthenticated", detail: reason });
+  return reason;
 }
 
 /**

@@ -2,8 +2,9 @@
   // Password sign-in for local accounts (adr/0005): posts to
   // `POST /api/auth/login`, which sets the HttpOnly session cookie. The
   // server answers every bad credential with the same message, so the form
-  // shows that message as it is. Deployments with OIDC configured also get
-  // the identity-provider button.
+  // shows that message as it is. Until the first attempt it shows the auth
+  // store's detail: why setup or OIDC sign-in ended here. Deployments with
+  // OIDC configured also get the identity-provider button.
   import { auth, loginWithIssuer, signIn } from "../lib/auth";
 
   let { oidc }: { oidc: boolean } = $props();
@@ -51,7 +52,7 @@
     <button type="submit" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button>
     {#if failure !== null}
       <p class="error" role="alert">{failure}</p>
-    {:else if $auth.phase === "error" && $auth.detail}
+    {:else if $auth.detail}
       <p class="error" role="alert">{$auth.detail}</p>
     {/if}
   </form>
