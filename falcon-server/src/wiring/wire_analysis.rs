@@ -30,6 +30,16 @@ const ANALYSIS_FEED_CAPACITY: usize = 64;
 /// Face attempts per tracked person before giving up on it.
 const MAX_FACE_ATTEMPTS: u32 = 5;
 
+/// How often the analysis pipeline's deferred detection and face rows are
+/// retried: the cadence of the other deferred-write queues.
+const DEFERRED_FLUSH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The analysis queue's cause on the shared `cv:persistence` signal,
+/// distinct from the motion-gate pump's `detection-writes` and the audio
+/// analyzer's `audio-writes`, so one queue draining never recovers
+/// another's episode.
+pub(crate) const ANALYSIS_WRITES_CAUSE: &str = "analysis-writes";
+
 /// The process-wide analysis state every camera's analyzer shares.
 pub(crate) struct AnalysisRig {
     scheduler: Arc<InferenceScheduler>,
@@ -37,6 +47,7 @@ pub(crate) struct AnalysisRig {
     health: Arc<HealthRegistry>,
     detection: DetectionConfig,
     faces: Option<FaceStack>,
+    deferred: Arc<DeferredWriteQueue>,
 }
 
 impl std::fmt::Debug for AnalysisRig {
@@ -91,7 +102,7 @@ impl AnalysisRig {
             parts.detection.write_retry_max_age,
             parts.clock.clone(),
             parts.persistence_health.clone(),
-            "detection-writes",
+            ANALYSIS_WRITES_CAUSE,
         ));
         Ok(Self {
             scheduler,
@@ -101,12 +112,23 @@ impl AnalysisRig {
                 event_bus: parts.event_bus.clone(),
                 clock: parts.clock.clone(),
                 cursors: Some(parts.cursors.clone()),
-                deferred: Some(deferred),
+                deferred: Some(deferred.clone()),
             },
             health: parts.health.clone(),
             detection: parts.detection.clone(),
             faces: parts.faces,
+            deferred,
         })
+    }
+
+    /// The task retrying the detection and face rows every camera's
+    /// analyzer deferred during a database outage, until `cancel` fires.
+    pub(crate) fn deferred_flusher(&self, cancel: CancellationToken) -> BoxFuture<'static, ()> {
+        Box::pin(self.deferred.clone().run_flusher(
+            self.outputs.sink.clone(),
+            DEFERRED_FLUSH_INTERVAL,
+            cancel,
+        ))
     }
 
     /// Drop a removed camera's queued inference.

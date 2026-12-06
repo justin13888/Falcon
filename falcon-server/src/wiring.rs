@@ -135,7 +135,8 @@ pub(crate) async fn run_server(
     // audio analyzer share this registry, so overlapping writers of a
     // `cv:camera:{id}` component degrade the same instance under distinct
     // causes, and the `cv:persistence` component is one shared signal
-    // across both deferred-write queues.
+    // across every deferred-write queue (motion-gate pump, analysis, audio),
+    // each under its own cause.
     let cv_health = falcon_core::HealthRegistry::new(event_bus.clone());
     // One recording-cursor map for the process: recorders publish their
     // position into it (via the camera registry), the CV scheduler and audio
@@ -226,10 +227,15 @@ pub(crate) async fn run_server(
         &cv_shared,
     );
     let audio_handle = wire_vision::spawn_audio_analyzer(audio_rig, &cv_shared);
-    if let Some(analysis) = &analysis {
-        let analysis = analysis.clone();
-        cv_cleanup.register(move |camera_id| analysis.forget(camera_id));
-    }
+    let analysis_flush_handle = analysis.as_ref().map(|analysis| {
+        let forget = analysis.clone();
+        cv_cleanup.register(move |camera_id| forget.forget(camera_id));
+        falcon_core::spawn_supervised_unit(
+            "analysis-deferred-writes",
+            shutdown.clone(),
+            analysis.deferred_flusher(shutdown.child_token()),
+        )
+    });
     wire_vision::register_health_cleanup(&cv_health, &cv_cleanup);
     let refresh_handle = wire_vision::spawn_face_refresh(&face_matcher, &shutdown);
     let disk_handle = wire_storage::spawn_disk_monitor(&disk_monitor, &shutdown);
@@ -267,6 +273,9 @@ pub(crate) async fn run_server(
     }
     if let Some(audio_handle) = audio_handle {
         handles.push(audio_handle);
+    }
+    if let Some(analysis_flush_handle) = analysis_flush_handle {
+        handles.push(analysis_flush_handle);
     }
     handles.push(refresh_handle);
     if let Some(ops_handle) = ops_handle {

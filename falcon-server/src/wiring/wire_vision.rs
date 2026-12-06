@@ -34,6 +34,11 @@ const FACE_MATCHER_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::
 /// preserving per-camera loss accounting (`cv:keyframes:{id}`).
 pub(super) const CV_KEYFRAME_QUEUE_CAPACITY: usize = 16;
 
+/// The motion-gate pump's and the audio analyzer's causes on the shared
+/// `cv:persistence` signal.
+pub(super) const PUMP_WRITES_CAUSE: &str = "detection-writes";
+pub(super) const AUDIO_WRITES_CAUSE: &str = "audio-writes";
+
 /// What the analysis tasks share: the process-wide handles every CV
 /// component is built against.
 #[derive(Clone, Copy)]
@@ -101,7 +106,7 @@ pub(super) fn spawn_detection_scheduler(
             // The shared `cv:persistence` signal — the audio queue holds the
             // same instance under its own cause (core/event-bus.md).
             cv_persistence_health.clone(),
-            "detection-writes",
+            PUMP_WRITES_CAUSE,
         ));
         let scheduler = Arc::new(
             DetectionScheduler::new(
@@ -208,7 +213,7 @@ pub(super) fn spawn_audio_analyzer(
             // Same `cv:persistence` instance as the CV queue, own cause
             // (core/event-bus.md `HealthSignal`).
             cv_persistence_health.clone(),
-            "audio-writes",
+            AUDIO_WRITES_CAUSE,
         ));
         let mut analyzer = AudioAnalyzer::new(
             AudioAnalyzerConfig {
