@@ -383,6 +383,7 @@ impl CameraAnalyzer {
                 warn!(camera_id = %self.camera_id, review_item_id = %row.id, error = %e,
                     "review item not recorded; retrying");
                 counter!("falcon_vision_review_write_failures_total").increment(1);
+                state.review_sweep = true;
                 break;
             }
             if row.ended_at.is_some() {
@@ -397,6 +398,31 @@ impl CameraAnalyzer {
             warn!(camera_id = %self.camera_id, dropped = excess,
                 "review item writes kept failing; dropping the oldest");
             state.review_pending.drain(..excess);
+        }
+        // Once nothing is pending, close what an earlier analyzer of this
+        // camera, or a write this one lost, left open: at start, and after
+        // any failed write, since a dropped closing row cannot be retried.
+        if state.review_sweep && state.review_pending.is_empty() {
+            match self
+                .outputs
+                .reviews
+                .close_open_review_items(Some(self.camera_id), state.review.current())
+                .await
+            {
+                Ok(closed) => {
+                    state.review_sweep = false;
+                    if closed > 0 {
+                        warn!(camera_id = %self.camera_id, closed,
+                            "closed review items left open by a lost write");
+                        counter!("falcon_vision_review_items_reclosed_total").increment(closed);
+                    }
+                }
+                Err(e) => {
+                    warn!(camera_id = %self.camera_id, error = %e,
+                        "leftover review items not closed; retrying");
+                    counter!("falcon_vision_review_write_failures_total").increment(1);
+                }
+            }
         }
     }
 
@@ -441,6 +467,9 @@ struct State {
     zones: ZoneEvaluator,
     review: ReviewGrouper,
     review_pending: Vec<ReviewItemRow>,
+    /// Whether this camera's leftover open review items are to be closed
+    /// once nothing is pending.
+    review_sweep: bool,
     emitter: Emitter,
     inflight: Option<Inflight>,
     face_attempts: HashMap<u64, u32>,
@@ -474,6 +503,7 @@ impl State {
                 !analyzer.config.zones.is_empty(),
             ),
             review_pending: Vec::new(),
+            review_sweep: true,
             emitter: Emitter::new(analyzer.camera_id, analyzer.config.event_debounce),
             inflight: None,
             face_attempts: HashMap::new(),

@@ -140,10 +140,25 @@ impl ReviewRepo for SqlxReviewRepo {
     #[instrument(skip(self))]
     async fn close_open(
         &self,
-        _camera_id: Option<CameraId>,
-        _keep: Option<ReviewItemId>,
+        camera_id: Option<CameraId>,
+        keep: Option<ReviewItemId>,
     ) -> Result<u64, DbError> {
-        Ok(0)
+        // Fixed-width timestamps (crate::time) make MAX the latest instant.
+        let mut q = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+            "UPDATE review_items SET ended_at = MAX(started_at, COALESCE(
+               (SELECT MAX(d.occurred_at) FROM detection_events d
+                WHERE d.review_item_id = review_items.id),
+               started_at))
+             WHERE ended_at IS NULL",
+        );
+        if let Some(cid) = camera_id {
+            q.push(" AND camera_id = ").push_bind(cid.to_string());
+        }
+        if let Some(keep) = keep {
+            q.push(" AND id != ").push_bind(keep.to_string());
+        }
+        let res = q.build().execute(self.pool.inner()).await?;
+        Ok(res.rows_affected())
     }
 
     #[instrument(skip(self), fields(review_item_id = %id))]

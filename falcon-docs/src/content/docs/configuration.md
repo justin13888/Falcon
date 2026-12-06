@@ -312,7 +312,9 @@ into one review item until none is seen for `detection.review_gap`. An
 object counts in a zone when the bottom centre of its box is inside it and
 it passes the zone's `objects`, `min_area` and `loitering_seconds`; an item
 with such an object is an `alert`, otherwise a `detection`. A camera
-without zones makes every item an alert.
+without zones makes every item an alert. An item whose closing write was
+lost (a crash, or a write that kept failing) is closed at boot, when its
+camera's analysis restarts and once failing writes recover, ending at its last reported detection.
 
 Cross-field rules live in `validate_camera_config`
 (`falcon-core/src/config.rs`). Per-camera validation errors carry the

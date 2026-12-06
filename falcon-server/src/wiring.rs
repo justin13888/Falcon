@@ -95,6 +95,14 @@ pub(crate) async fn run_server(
     {
         tracing::error!(error = %e, "chunk recovery failed; retrying at next boot");
     }
+    // Review items a crash or a lost write left open, of every camera,
+    // including ones since removed, are closed before analysis starts
+    // (adr/0037). Each analyzer also sweeps its own camera as it starts.
+    match repos.reviews.close_open(None, None).await {
+        Ok(0) => {}
+        Ok(closed) => tracing::warn!(closed, "closed review items left open at shutdown"),
+        Err(e) => tracing::error!(error = %e, "review item recovery failed; retrying at next boot"),
+    }
 
     // Event bus.
     let event_bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(2_048));
