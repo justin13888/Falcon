@@ -21,6 +21,7 @@ import {
   onUnauthorized,
   selectBearer,
   signIn,
+  silentRenew,
 } from "./auth";
 import type { FalconUiConfig } from "./config";
 
@@ -160,6 +161,40 @@ describe("initAuth", () => {
     await initAuth(LOCAL);
     expect(get(auth).phase).toBe("error");
     expect(get(auth).detail).toContain("network down");
+  });
+});
+
+describe("a 401 during OIDC silent renewal", () => {
+  const OIDC: FalconUiConfig = { ...LOCAL, issuer: "https://idp.test" };
+
+  it("is left to the renewal in flight, which runs once", async () => {
+    stubApi({
+      "GET /api/setup": { status: 200, body: { required: false } },
+      "GET /api/me": { status: 401 },
+    });
+    const api = globalThis.fetch;
+    // Hold issuer discovery open so the boot-time renewal stays in flight.
+    const discoveries: ((e: Error) => void)[] = [];
+    vi.stubGlobal("fetch", (path: string, init?: RequestInit) =>
+      path.startsWith("https://idp.test/")
+        ? new Promise((_, reject) => discoveries.push(reject))
+        : api(path, init),
+    );
+    const booting = initAuth(OIDC);
+    await vi.waitFor(() => expect(discoveries).toHaveLength(1));
+    expect(get(auth)).toEqual({ phase: "pending" });
+
+    // Concurrent 401s and a second renewal request join the one in flight.
+    onUnauthorized();
+    onUnauthorized();
+    expect(get(auth)).toEqual({ phase: "pending" });
+    const again = silentRenew();
+
+    for (const fail of discoveries) fail(new Error("issuer down"));
+    await booting;
+    expect(await again).toBe(false);
+    expect(discoveries).toHaveLength(1);
+    expect(get(auth).phase).toBe("error");
   });
 });
 
