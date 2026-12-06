@@ -63,8 +63,10 @@ All three SHA-256 keys default to `None` (verification skipped — see D1).
 root resolves every ONNX path: for each enabled model, wiring calls `ensure`
 with the configured path + optional hash, and only a returned `ModelHandle`
 is passed to the corresponding ORT constructor. If `ensure` fails with
-`ModelNotFound` the wiring falls back to the stub implementation with a loud
-startup warning; if it fails with `IntegrityFailed` startup aborts. That
+`ModelNotFound` the wiring runs without that model, with a loud startup
+warning: a missing object detector means no camera is analysed, and a
+missing face or audio model falls back to its stub; if it fails with
+`IntegrityFailed` startup aborts. That
 selection policy is owned by [server/wiring.md](../server/wiring.md); the
 contract owned here is that no ORT session is ever built from a path that
 did not pass through `ensure`.
@@ -113,7 +115,7 @@ did not pass through `ensure`.
   `falcon_cv::ensure_ort_runtime` first, converting that panic into a
   `CvError::OrtRuntimeMissing` startup abort that names the search path.
   The check is deliberately scoped to model-present paths only — a
-  deployment with no models runs stub implementations and must not be made
+  deployment with no models runs no ORT session and must not be made
   to depend on a runtime it never touches. Provisioning the runtime is an
   operations concern like A1
   ([operations/deployment.md](../operations/deployment.md)).
