@@ -27,6 +27,7 @@ use validator::{Validate, ValidationError, ValidationErrors};
 
 use crate::error::ConfigError;
 use crate::ids::CameraId;
+use crate::recording::{RecordingSettings, validate_recording_settings};
 
 /// Root configuration; mirrors the on-disk TOML structure 1:1.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, Validate)]
@@ -534,7 +535,7 @@ pub struct StorageConfig {
     pub orphan_max_delete_per_sweep: u32,
     /// Emergency disk-pressure eviction: when free space on a filesystem
     /// root falls below `disk_min_free_bytes`, evict the oldest ended
-    /// segments — ignoring `retention_days` — until free space clears the
+    /// segments — ignoring the recording settings' day windows — until free space clears the
     /// watermark plus `disk_evict_hysteresis_bytes`. Loud: degrades the
     /// `storage:disk` health component and counts every evicted segment.
     /// An NVR that stops recording is worse than one trimming its oldest
@@ -1142,9 +1143,9 @@ pub struct CameraConfig {
     /// -triggered force-open"). Requires `onvif_url`: capability is declared,
     /// never guessed from the RTSP host ([stream/onvif] D7).
     ///
-    /// With `motion_gating = true` the device's motion reinforces Falcon's
-    /// own visual gate and takes over if that analysis turns out to be
-    /// impossible for the camera's codec; with `motion_gating = false` it
+    /// When the recording settings use `motion` mode the device's motion
+    /// reinforces Falcon's own visual gate and takes over if that analysis
+    /// turns out to be impossible for the camera's codec; otherwise it
     /// becomes the gate outright.
     #[serde(default)]
     pub onvif_events: bool,
@@ -1200,11 +1201,12 @@ pub struct CameraConfig {
     #[serde(default = "default_part_duration_seconds")]
     #[validate(range(min = 0.1, max = 4.0))]
     pub part_duration_seconds: f32,
-    /// Keep at most this many days of recordings. 0 = forever.
-    #[validate(range(min = 0, max = 3650))]
-    pub retention_days: u32,
-    /// Run motion gating before recording? Off = always record.
-    pub motion_gating: bool,
+    /// Recording mode, schedule and retention tiers (adr/0043). The recorder
+    /// writes every frame; retention keeps what these settings say. A
+    /// motion gate marking chunks runs whenever the mode, or any schedule
+    /// window's mode, is `motion`.
+    #[serde(default)]
+    pub recording: RecordingSettings,
     /// Fraction of the analysis pixels that must change before the gate
     /// fires ([stream/recording] `LumaDeltaGate`). Per-zone overrides arrive
     /// with motion zones; today this is the whole-frame sensitivity.
@@ -1348,6 +1350,7 @@ fn validate_camera_config(camera: &CameraConfig) -> Result<(), ValidationError> 
     }
     validate_camera_zones(&camera.zones)?;
     validate_camera_masks(&camera.masks)?;
+    validate_recording_settings(&camera.recording)?;
     if camera.onvif_events && camera.onvif_url.is_none() {
         return Err(ValidationError::new(
             "camera.onvif_events requires camera.onvif_url",
@@ -1738,8 +1741,6 @@ mod tests {
                     id = "11111111-1111-1111-1111-111111111111"
                     name = "front"
                     url = "rtsp://example/stream"
-                    retention_days = 7
-                    motion_gating = false
                     segment_duration_seconds = 2.0
                     detection_enabled = false
                     face_enabled = false
@@ -1775,8 +1776,7 @@ mod tests {
             segment_duration_seconds: 2.0,
             llhls: false,
             part_duration_seconds: 0.5,
-            retention_days: 1,
-            motion_gating: false,
+            recording: RecordingSettings::default(),
             motion_sensitivity: 0.02,
             motion_luma_threshold: 12,
             motion_cooldown_seconds: 10.0,
@@ -1807,6 +1807,17 @@ mod tests {
         assert!(
             validate_camera_config(&events_without_url).is_err(),
             "onvif_events without onvif_url must be refused"
+        );
+
+        let mut bad_recording = base.clone();
+        bad_recording.recording.event_days = 3651;
+        assert_eq!(
+            validate_camera_config(&bad_recording)
+                .unwrap_err()
+                .code
+                .as_ref(),
+            "recording_days_out_of_range",
+            "a camera's recording settings are validated with it"
         );
 
         assert!(validate_camera_config(&base).is_ok());
@@ -2025,8 +2036,7 @@ mod tests {
                     name = "Front door"
                     url = "rtsp://cam-1.lan:554/h264/main"
                     segment_duration_seconds = 2.0
-                    retention_days = 30
-                    motion_gating = false
+                    recording = { continuous_days = 30 }
                     detection_enabled = true
                     face_enabled = true
                 "#,
@@ -2040,7 +2050,7 @@ mod tests {
             let cam = &cfg.cameras["front_door"];
             assert_eq!(cam.name, "Front door");
             assert_eq!(cam.url.scheme(), "rtsp");
-            assert_eq!(cam.retention_days, 30);
+            assert_eq!(cam.recording.continuous_days, 30);
             Ok(())
         });
     }
@@ -2397,8 +2407,6 @@ mod tests {
                     name = "x"
                     url = "ftp://nope/"
                     segment_duration_seconds = 2.0
-                    retention_days = 1
-                    motion_gating = false
                     detection_enabled = false
                     face_enabled = false
                 "#,
@@ -2426,8 +2434,7 @@ mod tests {
                     name = "cam"
                     url = "synthetic://test/stream"
                     segment_duration_seconds = 2.0
-                    retention_days = 1
-                    motion_gating = true
+                    recording = { mode = "motion" }
                     detection_enabled = false
                     face_enabled = false
                 "#,
@@ -2462,8 +2469,6 @@ mod tests {
                     url = "synthetic://test/stream"
                     onvif_url = "http://cam.lan/onvif/device_service"
                     segment_duration_seconds = 2.0
-                    retention_days = 1
-                    motion_gating = false
                     detection_enabled = true
                     face_enabled = false
                     {extra}
@@ -2525,8 +2530,7 @@ mod tests {
                     name = "cam"
                     url = "synthetic://test/stream"
                     segment_duration_seconds = 2.0
-                    retention_days = 1
-                    motion_gating = true
+                    recording = { mode = "motion" }
                     motion_sensitivity = 0.0
                     detection_enabled = false
                     face_enabled = false
@@ -2538,7 +2542,7 @@ mod tests {
         });
     }
 
-    /// A camera used by the zone tests below; `motion_gating = true` with two
+    /// A camera used by the zone tests below; `motion` mode with two
     /// documented-shape zones ([configuration] `cameras.<label>.zones`).
     fn zoned_camera_toml(zones: &str) -> String {
         format!(
@@ -2551,8 +2555,7 @@ mod tests {
                 name = "Driveway"
                 url = "synthetic://test/stream"
                 segment_duration_seconds = 2.0
-                retention_days = 1
-                motion_gating = true
+                recording = {{ mode = "motion" }}
                 detection_enabled = false
                 face_enabled = false
                 {zones}
@@ -2861,8 +2864,6 @@ mod tests {
                     name = "x"
                     url = "https://cam.example/mjpeg"
                     segment_duration_seconds = 2.0
-                    retention_days = 1
-                    motion_gating = false
                     detection_enabled = false
                     face_enabled = false
                 "#,
@@ -2892,8 +2893,6 @@ mod tests {
                     name = "bench"
                     url = "synthetic://cam/stream?fps=12&keyframe_every=24"
                     segment_duration_seconds = 2.0
-                    retention_days = 1
-                    motion_gating = false
                     detection_enabled = false
                     face_enabled = false
                 "#,
@@ -2930,8 +2929,7 @@ mod tests {
                 segment_duration_seconds: 2.0,
                 llhls: false,
                 part_duration_seconds: 0.5,
-                retention_days: 1,
-                motion_gating: false,
+                recording: RecordingSettings::default(),
                 motion_sensitivity: 0.02,
                 motion_luma_threshold: 12,
                 motion_cooldown_seconds: 10.0,
@@ -2962,8 +2960,6 @@ mod tests {
                     url = "rtsp://cam.lan/main"
                     onvif_url = "http://cam.lan/onvif/device_service"
                     segment_duration_seconds = 2.0
-                    retention_days = 1
-                    motion_gating = false
                     detection_enabled = false
                     face_enabled = false
 
@@ -2972,8 +2968,6 @@ mod tests {
                     name = "Back"
                     url = "rtsp://cam2.lan/main"
                     segment_duration_seconds = 2.0
-                    retention_days = 1
-                    motion_gating = false
                     detection_enabled = false
                     face_enabled = false
                 "#,
@@ -3011,8 +3005,7 @@ mod tests {
             segment_duration_seconds: 2.0,
             llhls: false,
             part_duration_seconds: 0.5,
-            retention_days: 1,
-            motion_gating: false,
+            recording: RecordingSettings::default(),
             motion_sensitivity: 0.02,
             motion_luma_threshold: 12,
             motion_cooldown_seconds: 10.0,

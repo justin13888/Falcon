@@ -11,8 +11,8 @@
 //!   forces it open for a cooldown, exactly as a qualifying sound event does
 //!   ([cv/audio.md] "Audio-triggered recording"). Visual analysis stays in
 //!   charge; the device only ever adds recording, never removes it.
-//! - **As the gate.** Where no decoding gate can run — `motion_gating` is
-//!   off, or the camera's codec is undecodable on the selected backend, the
+//! - **As the gate.** Where no decoding gate can run — the camera is not in
+//!   motion mode, or the camera's codec is undecodable on the selected backend, the
 //!   case that today latches `LumaDeltaGate` fail-open and records
 //!   continuously ([stream/recording.md] D11) — [`OnvifMotionGate`] *is* the
 //!   gate. An H.265 camera on a CPU-only host goes from "records 24/7" to
@@ -271,7 +271,7 @@ impl OnvifMotionSink for OnvifMotionGate {
             "MOTION GATE FAIL-OPEN: the ONVIF event subscription this camera gates on is not \
              delivering, so the gate can never receive a verdict. Recording continuously until \
              it returns (stream/recording.md D11). Remedy: check the camera's event service and \
-             `cameras.*.onvif_url`, or set `motion_gating = true` with a decodable codec to gate \
+             `cameras.*.onvif_url`, or use motion mode with a decodable codec to gate \
              on Falcon's own analysis instead"
         );
     }

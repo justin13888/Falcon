@@ -126,18 +126,18 @@ pub(super) fn spawn_retention_sweeper(
     shutdown: &GracefulShutdown,
 ) -> JoinHandle<()> {
     // Retention sweeper: one supervised task iterating every configured
-    // camera each tick, honoring that camera's own `retention_days`
+    // camera each tick, honoring that camera's own `continuous_days`
     // (0 = keep forever). Disabled outright when every camera opts out
     // ([stream/retention](../../docs/stream/retention.md) Design). When
     // `storage.disk_evict_enabled` and a disk monitor exists, the same task
     // also runs the emergency disk-pressure eviction loop (oldest-first,
-    // ignoring retention_days, `storage:disk` health component).
+    // ignoring the day windows, `storage:disk` health component).
     let retention_cameras: Vec<CameraRetention> = config
         .cameras
         .values()
         .map(|c| CameraRetention {
             camera_id: c.id,
-            retention_days: c.retention_days,
+            retention_days: c.recording.continuous_days,
         })
         .collect();
     let mut sweeper = RetentionSweeper::new(

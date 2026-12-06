@@ -156,22 +156,20 @@ pub(crate) async fn run_server(
 
     // Motion-gate keyframe feed: one bounded channel from the per-camera
     // forwarders into the decode pump, created up front so cameras added at
-    // runtime can join it ([server/wiring] runtime lifecycle). `None` when
-    // no camera gates recording on motion. Detection and faces do not use
-    // it: each camera's analyzer has its own feed (adr/0011).
-    let cv_active = config.cameras.values().any(|c| c.motion_gating);
-    let (cv_tx, cv_rx) = if cv_active {
+    // runtime, or switched to motion mode through the API (adr/0043), can
+    // join it ([server/wiring] runtime lifecycle). It idles while no camera
+    // uses motion mode. Detection and faces do not use it: each camera's
+    // analyzer has its own feed (adr/0011).
+    let (cv_tx, cv_rx) = {
         let (tx, rx) = tokio::sync::mpsc::channel::<SchedulerKeyframe>(
             wire_vision::CV_KEYFRAME_QUEUE_CAPACITY,
         );
         (Some(tx), Some(rx))
-    } else {
-        (None, None)
     };
 
     // Per-camera motion gates, bridged to the CV scheduler's decoded-keyframe
     // feed ([stream/recording] D8): the registry populates it per
-    // `motion_gating = true` chain, the scheduler feeds it via
+    // chain whose recording settings use motion mode, the scheduler feeds it via
     // `with_motion_sink` below.
     let motion_gates = Arc::new(wire_motion::MotionGateDirectory::default());
 

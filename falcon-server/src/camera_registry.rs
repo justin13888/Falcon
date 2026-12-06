@@ -57,9 +57,9 @@ const CHAIN_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(
 /// cameras never use these — the config file is their source of truth.
 ///
 /// - segment duration 2 s (the testkit/dev default),
-/// - `retention_days = 0` (keep forever — a runtime camera is never silently
-///   deleted; declare it in config to opt into retention),
-/// - motion gating off (always record — the safe default),
+/// - continuous recording kept forever (a runtime camera is never silently
+///   deleted; set its recording settings through the API to opt into
+///   retention, adr/0043),
 /// - detection and face opted **in** (still gated on the global
 ///   `detection.enabled` / `face.enabled` switches).
 pub(crate) const RUNTIME_CAMERA_SEGMENT_DURATION_SECONDS: f32 = 2.0;
@@ -101,14 +101,13 @@ pub(crate) fn camera_config_from_row(row: &falcon_db::Camera) -> Result<CameraCo
         segment_duration_seconds: RUNTIME_CAMERA_SEGMENT_DURATION_SECONDS,
         llhls: false,
         part_duration_seconds: RUNTIME_CAMERA_PART_DURATION_SECONDS,
-        retention_days: 0,
-        motion_gating: false,
+        recording: falcon_core::RecordingSettings::keep_forever(),
         motion_sensitivity: 0.02,
         motion_luma_threshold: 12,
         motion_cooldown_seconds: 10.0,
         // `addCamera` carries no zones: a runtime camera runs zoneless (the
-        // implicit whole-frame zone — moot while `motion_gating` is pinned
-        // off). Declare the camera in config to give it zones. Masks set
+        // implicit whole-frame zone — moot unless its recording settings
+        // use motion mode). Declare the camera in config to give it zones. Masks set
         // through the API apply at start like zone overrides.
         zones: Vec::new(),
         masks: Vec::new(),
@@ -139,7 +138,7 @@ pub(crate) struct CameraRegistryDeps {
     /// Per-camera `LumaDeltaGate` map bridging the CV scheduler's
     /// decoded-keyframe feed to the recorders' gates ([server/wiring]
     /// `MotionGateDirectory`); `start` registers a gate per
-    /// `motion_gating = true` chain, `stop` removes it.
+    /// chain whose recording settings use motion mode, `stop` removes it.
     pub motion_gates: Arc<MotionGateDirectory>,
     /// The keyframe decoder's codec capability, handed to every
     /// `LumaDeltaGate` so a camera whose stream codec the backend cannot
@@ -354,7 +353,7 @@ impl CameraRegistry {
             .deps
             .cv_keyframes
             .as_ref()
-            .filter(|_| cfg.motion_gating);
+            .filter(|_| cfg.recording.uses_motion());
         let plan = chain_analysis(analysed, substream.is_some(), pump.is_some());
         let broadcaster = plan.broadcaster.then(|| {
             Arc::new(
@@ -1170,8 +1169,11 @@ mod tests {
             cfg.segment_duration_seconds,
             RUNTIME_CAMERA_SEGMENT_DURATION_SECONDS
         );
-        assert_eq!(cfg.retention_days, 0, "runtime cameras keep forever");
-        assert!(!cfg.motion_gating, "always record by default");
+        assert_eq!(
+            cfg.recording,
+            falcon_core::RecordingSettings::keep_forever(),
+            "runtime cameras record continuously and keep forever"
+        );
         assert!(
             cfg.substream_url.is_none(),
             "a runtime camera is analysed on its main-stream keyframes"
@@ -1249,7 +1251,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_camera_without_a_substream_is_analysed_on_its_keyframes() {
         let cfg = fast_camera(CameraId::new(), "keyframes-only");
-        assert!(!cfg.motion_gating);
+        assert!(!cfg.recording.uses_motion());
         assert!(
             analyzer_reports(&cfg, Duration::from_secs(10)).await,
             "the analyzer was never fed"
