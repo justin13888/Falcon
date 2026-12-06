@@ -564,6 +564,20 @@ mod tests {
                 "application_name=a://falcon@db host=db",
                 "application_name=a://falcon@db host=db",
             ),
+            // A password holding `#`, a quote, or whitespace: the URL branch
+            // ends the authority only at `/` or `?`, so neither does this.
+            (
+                " postgres://falcon:pa#s3cret@db/falcon",
+                "postgres://falcon@db/falcon",
+            ),
+            (
+                " postgres://falcon:pa's3cret@db/falcon",
+                "postgres://falcon@db/falcon",
+            ),
+            (
+                "dbname=postgres://falcon:pa s3cret@db/falcon",
+                "dbname=postgres://falcon@db/falcon",
+            ),
         ] {
             let sanitized = sanitize_url(dsn);
             assert_eq!(sanitized, shown, "{dsn}");
