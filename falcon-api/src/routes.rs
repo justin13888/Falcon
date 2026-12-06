@@ -8,6 +8,7 @@
 //! must not demand one, and sign-in and first-run setup, which issue one.
 
 mod auth;
+mod camera_recording;
 mod cameras;
 mod events;
 mod export;
@@ -88,6 +89,11 @@ pub(crate) fn router() -> Router<Api> {
                     cameras::set_camera_masks,
                     cameras::clear_camera_masks,
                     cameras::live_stream,
+                ])
+                .mount(kynos::routes![
+                    camera_recording::get_camera_recording,
+                    camera_recording::set_camera_recording,
+                    camera_recording::clear_camera_recording,
                 ])
                 .mount(kynos::routes![
                     recordings::list_recordings,

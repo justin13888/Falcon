@@ -475,6 +475,10 @@ impl CameraRegistry {
     /// means an out-of-band edit, and a zone that could never fire must
     /// abort the chain build rather than silently never record. The
     /// `masks_json` override (adr/0038) replaces the base masks the same way.
+    /// The `recording_json` override (adr/0043) replaces the base recording
+    /// settings, which choose the motion gate; one that does not parse is
+    /// logged and the base settings kept, because the recorder writes every
+    /// frame whatever the mode and must not stop over a marking choice.
     async fn config_with_zone_override(
         &self,
         base_cfg: &CameraConfig,
@@ -490,6 +494,16 @@ impl CameraRegistry {
         let masks = match self.deps.repos.cameras.get_masks(base_cfg.id).await {
             Ok(masks) => masks,
             Err(falcon_db::DbError::NotFound { .. }) => None,
+            Err(e) => return Err(WiringError::Database(e)),
+        };
+        let recording = match self.deps.repos.cameras.get_recording(base_cfg.id).await {
+            Ok(recording) => recording,
+            Err(falcon_db::DbError::NotFound { .. }) => None,
+            Err(e @ falcon_db::DbError::InvalidRow { .. }) => {
+                warn!(camera_id = %base_cfg.id, error = %e,
+                    "unreadable recording settings override; keeping the config file's");
+                None
+            }
             Err(e) => return Err(WiringError::Database(e)),
         };
         let invalid = |reason: String| WiringError::InvalidCameraZones {
@@ -516,6 +530,9 @@ impl CameraRegistry {
                 )
             })?;
             cfg.masks = masks;
+        }
+        if let Some(recording) = recording {
+            cfg.recording = recording;
         }
         Ok(cfg)
     }
@@ -697,6 +714,19 @@ impl CameraLifecycle for RegistryCameraLifecycle {
         // Rebuild from the stored base config; `start` re-reads the
         // committed `zones_json`. A camera with no running chain is a no-op
         // — the persisted zones apply at its next start.
+        self.registry
+            .rebuild_current(camera_id)
+            .await
+            .map(|_| ())
+            .map_err(|e| CameraLifecycleError(e.to_string()))
+    }
+
+    async fn camera_recording_changed(
+        &self,
+        camera_id: CameraId,
+    ) -> Result<(), CameraLifecycleError> {
+        // `start` re-reads the committed `recording_json`, so the rebuilt
+        // chain's motion gate follows the new mode (adr/0043).
         self.registry
             .rebuild_current(camera_id)
             .await
@@ -1053,6 +1083,38 @@ mod tests {
             registry.config_with_zone_override(&base).await.unwrap_err(),
             WiringError::InvalidCameraZones { .. }
         ));
+    }
+
+    /// The `recording_json` override replaces the config file's recording
+    /// settings for the chain (so the motion gate follows its mode), and
+    /// clearing it restores them.
+    #[tokio::test]
+    async fn db_recording_override_wins_and_clearing_restores_config() {
+        let infra = TestInfra::new().await.unwrap();
+        let shutdown = falcon_core::GracefulShutdown::new();
+        let registry = registry_over(&infra, &shutdown).await;
+        let id = CameraId::new();
+        infra
+            .insert_camera_row(&testkit::camera_row(id, "scheduled"))
+            .await
+            .unwrap();
+        let base = fast_camera(id, "scheduled");
+        let events = falcon_core::RecordingSettings {
+            mode: falcon_core::RecordingMode::Events,
+            ..falcon_core::RecordingSettings::default()
+        };
+
+        let cameras = &infra.repos.cameras;
+        cameras
+            .set_recording(id, Some(events.clone()))
+            .await
+            .unwrap();
+        let effective = registry.config_with_zone_override(&base).await.unwrap();
+        assert_eq!(effective.recording, events);
+
+        cameras.set_recording(id, None).await.unwrap();
+        let effective = registry.config_with_zone_override(&base).await.unwrap();
+        assert_eq!(effective.recording, base.recording);
     }
 
     /// An out-of-band `zones_json` override that fails the config loader's

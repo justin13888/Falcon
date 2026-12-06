@@ -4,6 +4,7 @@
 //! UTC strings. Each type converts from the repository row or bus event it
 //! presents; none is stored.
 
+mod camera_recording;
 mod cameras;
 mod events;
 mod export;
@@ -13,6 +14,9 @@ mod playback;
 mod review;
 mod system;
 
+pub use camera_recording::{
+    CameraRecording, RecordingMode, RecordingSchedule, RecordingSettings, ScheduleWindow, Weekday,
+};
 pub use cameras::{
     AddCamera, Camera, CameraMask, CameraRegions, CameraState, CameraZone, LiveStream, SetMasks,
     SetZones, UpdateCamera, ZoneSource,
