@@ -375,10 +375,11 @@ after the pod is deleted the replacement is ready, recording, and still
 has the account created before), then HA on in-cluster PostgreSQL and
 the Versity S3 Gateway (`e2e/backing.yaml`: two ready replicas with the
 database and storage checks ok, a PDB allowing one disruption, and the
-Service answering `/readyz` throughout the deletion of a replica). Both
-run on the master tier (`master.yml`'s `helm` job). Lease takeover
-between replicas is not asserted until per-camera leases exist
-(adr/0007).
+Service answering `/readyz` throughout the deletion of a replica). It
+runs on the master tier as `master.yml`'s `e2e-kind` job, which waits
+for `container` so its image build reuses that job's layer cache; the
+lint is the `helm` job. Lease takeover between replicas is not asserted
+until per-camera leases exist (adr/0007, issue #46).
 
 ### Compose (`deploy/compose.yaml`)
 
@@ -472,7 +473,7 @@ each ending in one aggregate job that is the check to require:
 | Tier | Workflow | Runs on | Adds | Aggregate |
 |---|---|---|---|---|
 | PR | `ci.yml`, `pr-title.yml` | pull requests | `mise run check`'s gates, path-filtered; PR-title lint; OpenAPI drift slot | `pr-tier` |
-| Master | `master.yml` | pushes to `master` | the PR tier unfiltered, plus `features`, `coverage`, `container`, `deny`, `helm` (`helm:lint`, `e2e:kind`) | `master-tier` |
+| Master | `master.yml` | pushes to `master` | the PR tier unfiltered, plus `features`, `coverage`, `container`, `deny`, `helm` (`helm:lint`), `e2e-kind` (`e2e:kind`, after `container`) | `master-tier` |
 | Release PR | `release-pr.yml` | same-repository `release-plz-*` pull requests | the master tier, plus amd64/arm64 image builds, CPU-budget and mediamtx e2e slots | `release-pr-tier` |
 | Nightly | `nightly.yml` | schedule, `workflow_dispatch` | the benchmarks ([benchmarks](benchmarks.md)) | none |
 

@@ -165,18 +165,12 @@ jobs:
           # The sibling providers LD_LIBRARY_PATH exists to resolve.
           test -s /tmp/ortlib/libonnxruntime_providers_shared.so
 
-  # The Helm chart lint and its kind e2e. The e2e runs against the image of
-  # this commit, built here from the `container` job's layer cache and
-  # handed to the task as FALCON_E2E_IMAGE.
+  # The Helm chart lint.
   helm:
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        task: ["helm:lint", "e2e:kind"]
     env:
       MISE_TASK_RUN_AUTO_INSTALL: "false"
-      TASK: ${{ matrix.task }}
+      TASK: helm:lint
     steps:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v2
@@ -187,12 +181,36 @@ jobs:
       - if: steps.slot.outputs.active == 'true'
         name: Install the task's tools
         run: bash .github/ci/slot.sh tools "$TASK" | xargs -r mise install
-      - if: steps.slot.outputs.active == 'true' && matrix.task == 'e2e:kind'
+      - if: steps.slot.outputs.active == 'true'
+        name: helm:lint
+        run: mise run "$TASK"
+
+  # The chart's kind e2e, against the image of this commit handed to the
+  # task as FALCON_E2E_IMAGE. It needs `container` so the image build here
+  # starts after that job has written this commit's layers to the gha
+  # cache, and reuses them instead of compiling the release binary again.
+  e2e-kind:
+    needs: container
+    runs-on: ubuntu-latest
+    env:
+      MISE_TASK_RUN_AUTO_INSTALL: "false"
+      TASK: e2e:kind
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+        with:
+          install: false
+      - id: slot
+        run: bash .github/ci/slot.sh "$TASK"
+      - if: steps.slot.outputs.active == 'true'
+        name: Install the task's tools
+        run: bash .github/ci/slot.sh tools "$TASK" | xargs -r mise install
+      - if: steps.slot.outputs.active == 'true'
         name: Free runner disk space
         run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
-      - if: steps.slot.outputs.active == 'true' && matrix.task == 'e2e:kind'
+      - if: steps.slot.outputs.active == 'true'
         uses: docker/setup-buildx-action@v3
-      - if: steps.slot.outputs.active == 'true' && matrix.task == 'e2e:kind'
+      - if: steps.slot.outputs.active == 'true'
         name: Build the image under test
         uses: docker/build-push-action@v6
         with:
@@ -204,9 +222,9 @@ jobs:
           tags: falcon:e2e
           cache-from: type=gha
       - if: steps.slot.outputs.active == 'true'
-        name: ${{ matrix.task }}
+        name: e2e:kind
         env:
-          FALCON_E2E_IMAGE: ${{ matrix.task == 'e2e:kind' && 'falcon:e2e' || '' }}
+          FALCON_E2E_IMAGE: falcon:e2e
         run: mise run "$TASK"
 
   # `mise run deny` (deny.toml): advisories, licenses, bans and sources.
@@ -228,7 +246,7 @@ jobs:
 
   # The tier's one required check, as in ci.yml.
   master-tier:
-    needs: [pr-tier, features, coverage, container, helm, deny]
+    needs: [pr-tier, features, coverage, container, helm, e2e-kind, deny]
     if: always()
     runs-on: ubuntu-latest
     steps:
