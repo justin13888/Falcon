@@ -25,6 +25,10 @@ pub async fn require_stream_access(
     req: Request,
     next: Next,
 ) -> Response {
+    // `dev-noauth` keeps HLS open, as it was before accounts existed.
+    if !authn.settings().enforced {
+        return next.run(req).await;
+    }
     let Some(camera) = stream_camera(req.uri().path()) else {
         return next.run(req).await;
     };
