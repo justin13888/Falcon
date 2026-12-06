@@ -42,8 +42,10 @@ pub async fn require_stream_access(
     }
 }
 
-/// The camera a `/streams/{camera_id}/...` path names. A malformed id is
-/// left to the route, which refuses it.
+/// The camera a `/streams/{camera_id}/...` path names, read from the raw
+/// path. An id this cannot parse is refused, never left to the route: axum
+/// percent-decodes the path before `Path<CameraId>` reads it, so a raw
+/// segment the guard cannot parse (`%30...`) may still decode to a camera.
 fn stream_camera(path: &str) -> Option<Result<CameraId, ()>> {
     let rest = path.strip_prefix("/streams/")?;
     let id = rest.split('/').next().unwrap_or_default();
@@ -83,8 +85,8 @@ async fn authorize(
         return Err(StatusCode::FORBIDDEN);
     }
     match camera {
-        Ok(id) if !principal.cameras.allows(id) => Err(StatusCode::NOT_FOUND),
-        _ => Ok(()),
+        Ok(id) if principal.cameras.allows(id) => Ok(()),
+        _ => Err(StatusCode::NOT_FOUND),
     }
 }
 
