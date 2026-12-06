@@ -608,6 +608,47 @@ async fn the_quota_ranks_a_promoted_chunk_with_the_events_by_age() {
     assert!(f.exists(&c[1]).await, "the newer event stays");
 }
 
+/// Re-listing after each promotion stays within the per-sweep budget: each
+/// promotion costs one unit, so a backlog of late events is promoted a
+/// budget at a time and the quota then evicts them oldest first.
+#[tokio::test]
+async fn quota_promotions_spend_the_budget_and_make_progress() {
+    let f = Fixture::new().await;
+    let cam = f.camera().await;
+    let mut c = Vec::new();
+    for i in 0..5u64 {
+        c.push(f.sealed(cam, i, now() - days(1) + mins(i as i64 * 2)).await);
+    }
+    let s = settings(RecordingMode::Continuous, 0, 0);
+    f.sweeper(vec![(cam.0, s.clone())])
+        .sweep_at(now())
+        .await
+        .unwrap();
+    // Every chunk gains an event after it was tiered continuous.
+    for chunk in &c {
+        f.review(cam.0, chunk.0.started_at, Some(chunk.0.ended_at))
+            .await;
+    }
+    let sweeper = f.sweeper_with(
+        vec![(
+            cam.0,
+            RecordingSettings {
+                quota_bytes: 250,
+                ..s
+            },
+        )],
+        3,
+    );
+    let first = sweeper.sweep_at(now()).await.unwrap();
+    assert_eq!((first.promoted, first.deleted), (3, 0), "{first:?}");
+    let second = sweeper.sweep_at(now()).await.unwrap();
+    assert_eq!((second.promoted, second.deleted), (2, 1), "{second:?}");
+    let third = sweeper.sweep_at(now()).await.unwrap();
+    assert_eq!((third.promoted, third.deleted), (0, 2), "{third:?}");
+    let kept: Vec<bool> = futures::future::join_all(c.iter().map(|s| f.exists(s))).await;
+    assert_eq!(kept, [false, false, false, true, true], "oldest events go");
+}
+
 /// One camera's backlog cannot starve the cameras after it: a sweep that
 /// exhausts its budget on a camera starts the next sweep at the camera
 /// after it.

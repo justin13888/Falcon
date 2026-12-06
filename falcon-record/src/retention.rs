@@ -454,7 +454,13 @@ impl RetentionSweeper {
     /// neither counted nor deleted: the review items that decide it may not
     /// be reported yet, so it waits for tiering like any other. A non-event
     /// chunk a review item reported since its tiering overlaps is promoted
-    /// to `event` instead, as at expiry (adr/0044).
+    /// to `event` instead, as at expiry (adr/0044), and the candidates are
+    /// listed again so it ranks with the other events by age.
+    ///
+    /// The budget is spent per chunk visited, not per chunk listed, so a
+    /// promotion that abandons the rest of its batch costs one unit. Every
+    /// pass of the outer loop visits at least one chunk, and a promoted
+    /// chunk is never promoted again, so the loop ends within the budget.
     async fn enforce_quota(
         &self,
         camera_id: CameraId,
@@ -472,18 +478,19 @@ impl RetentionSweeper {
             if batch.is_empty() {
                 return Ok(());
             }
-            spend(budget, batch.len());
             for chunk in batch {
                 if used <= quota {
                     return Ok(());
                 }
+                spend(budget, 1);
                 if chunk.tier != ChunkTier::Event && self.overlaps_event(&chunk, settings).await? {
-                    // Now ranked with the events; still counted.
+                    // Now an event: list again so it ranks with the events
+                    // by age; still counted.
                     self.chunks
                         .set_tier(&chunk.storage_key, ChunkTier::Event)
                         .await?;
                     report.promoted += 1;
-                    continue;
+                    break;
                 }
                 if !self.delete_logged(&chunk).await {
                     // It would be listed first again; the next sweep
