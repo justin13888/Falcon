@@ -154,8 +154,12 @@ trigger_cooldown = "30s"
 
 [auth]
 enabled = true
+session_ttl = "720h"
+login_max_failures = 5
+login_window = "15m"
 issuer = "https://auth.example.com/realms/falcon"
 audience = "falcon"
+roles_claim = "roles"
 jwks_cache_ttl = "10m"
 clock_skew = "30s"
 browser_client_id = "falcon-web"

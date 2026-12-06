@@ -103,20 +103,14 @@ impl FalconConfig {
             );
             return Err(ConfigError::Validation(wrapped));
         }
-        // Load-time auth rule: `auth.enabled = true` cannot start without an
-        // issuer and audience — otherwise the failure surfaces much later in
-        // `OidcVerifier::from_config`. Fail here with a message naming the exact
-        // keys and the escape hatch.
-        if cfg.auth.enabled && (cfg.auth.issuer.is_none() || cfg.auth.audience.is_none()) {
+        // Load-time auth rule: OIDC is optional (adr/0005), but half of it is
+        // a typo, not a choice — an issuer without an audience would verify
+        // tokens minted for any client. Fail here naming both keys.
+        if let Some(message) = cfg.auth.load_time_violation() {
             let mut wrapped = ValidationErrors::new();
             wrapped.add(
                 "auth",
-                ValidationError::new("auth_incomplete").with_message(
-                    "auth.enabled = true requires auth.issuer and auth.audience to be set; \
-                     set both, or set auth.enabled = false (with the dev-noauth feature) to \
-                     skip JWT verification"
-                        .into(),
-                ),
+                ValidationError::new("auth_incomplete").with_message(message.into()),
             );
             return Err(ConfigError::Validation(wrapped));
         }
@@ -891,13 +885,31 @@ fn validate_audio_config(cfg: &AudioConfig) -> Result<(), ValidationError> {
 #[serde(deny_unknown_fields, default)]
 pub struct AuthConfig {
     /// Master switch. When `false` (and `dev-noauth` feature is compiled in),
-    /// the server skips JWT verification entirely. Refuses to start in
-    /// release builds.
+    /// every presented credential is the synthetic admin. A build without
+    /// the feature refuses to start.
     pub enabled: bool,
+    /// How long a login session lives from sign-in; it is not extended by
+    /// use (adr/0039). Default 30 days.
+    #[serde(with = "humantime_serde_compat")]
+    pub session_ttl: Duration,
+    /// Failed sign-ins within `login_window` that lock a username or a
+    /// client address out until the window passes. Default 5.
+    #[validate(range(min = 1))]
+    pub login_max_failures: u32,
+    /// The window failed sign-ins are counted over. Default 15 minutes.
+    #[serde(with = "humantime_serde_compat")]
+    pub login_window: Duration,
     /// OIDC issuer URL (the one used in the `iss` claim and for discovery).
+    /// OIDC is optional: unset, only local accounts sign in. Set together
+    /// with `audience`.
     pub issuer: Option<Url>,
-    /// Expected `aud` claim.
+    /// Expected `aud` claim. Set together with `issuer`.
     pub audience: Option<String>,
+    /// The token claim whose values name the Falcon role an OIDC account
+    /// holds (`viewer`, `operator` or `admin`; the highest wins). When the
+    /// claim names none, the account keeps the role it has. Default
+    /// `"roles"`.
+    pub roles_claim: String,
     /// How long to cache the JWKS document before refetching.
     #[serde(with = "humantime_serde_compat")]
     pub jwks_cache_ttl: Duration,
@@ -914,12 +926,41 @@ pub struct AuthConfig {
     pub browser_client_id: Option<String>,
 }
 
+impl AuthConfig {
+    /// Whether OIDC sign-in is configured.
+    #[must_use]
+    pub fn oidc_enabled(&self) -> bool {
+        self.issuer.is_some()
+    }
+
+    /// The load-time auth rules; `Some(message)` names the first broken one.
+    /// `issuer` and `audience` are set together, and the session and login
+    /// windows are non-zero.
+    #[must_use]
+    pub fn load_time_violation(&self) -> Option<&'static str> {
+        if self.issuer.is_some() != self.audience.is_some() {
+            return Some(
+                "auth.issuer and auth.audience enable OIDC together: set both, or neither \
+                 for local accounts only",
+            );
+        }
+        if self.session_ttl.is_zero() || self.login_window.is_zero() {
+            return Some("auth.session_ttl and auth.login_window must be non-zero durations");
+        }
+        None
+    }
+}
+
 impl Default for AuthConfig {
     fn default() -> Self {
         Self {
             enabled: true,
+            session_ttl: Duration::from_secs(30 * 24 * 60 * 60),
+            login_max_failures: 5,
+            login_window: Duration::from_secs(15 * 60),
             issuer: None,
             audience: None,
+            roles_claim: "roles".to_string(),
             jwks_cache_ttl: Duration::from_secs(600),
             clock_skew: Duration::from_secs(30),
             browser_client_id: Some("falcon-web".to_string()),
@@ -2811,11 +2852,11 @@ mod tests {
         });
     }
 
+    /// Half an OIDC configuration is refused at load, naming both keys:
+    /// an issuer without an audience would accept any client's token.
     #[test]
-    fn auth_enabled_without_issuer_errors_at_load() {
+    fn oidc_audience_without_issuer_errors_at_load() {
         Jail::expect_with(|jail| {
-            // `auth.enabled` defaults to true with no issuer/audience; a
-            // from-defaults start must fail at load with an actionable message.
             jail.create_file(
                 "config.toml",
                 r#"
@@ -2832,12 +2873,38 @@ mod tests {
             let msg = err.to_string();
             assert!(
                 msg.contains(
-                    "auth.enabled = true requires auth.issuer and auth.audience to be set; \
-                     set both, or set auth.enabled = false (with the dev-noauth feature) to \
-                     skip JWT verification"
+                    "auth.issuer and auth.audience enable OIDC together: set both, or neither \
+                     for local accounts only"
                 ),
-                "auth error must name both keys and the escape hatch, got: {msg}"
+                "auth error must name both keys, got: {msg}"
             );
+            Ok(())
+        });
+    }
+
+    /// Local accounts need no identity provider (adr/0005): a default
+    /// config with auth enabled loads, with OIDC off and the pinned session
+    /// and login-limit defaults.
+    #[test]
+    fn auth_enabled_without_oidc_loads_with_local_defaults() {
+        Jail::expect_with(|jail| {
+            jail.create_file("config.toml", "[auth]\nenabled = true\n")?;
+            let cfg = FalconConfig::load(Some(Path::new("config.toml"))).unwrap();
+            assert!(cfg.auth.enabled && !cfg.auth.oidc_enabled());
+            assert_eq!(cfg.auth.session_ttl, Duration::from_secs(30 * 86_400));
+            assert_eq!(cfg.auth.login_max_failures, 5);
+            assert_eq!(cfg.auth.login_window, Duration::from_secs(900));
+            assert_eq!(cfg.auth.roles_claim, "roles");
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn zero_session_ttl_errors_at_load() {
+        Jail::expect_with(|jail| {
+            jail.create_file("config.toml", "[auth]\nsession_ttl = \"0s\"\n")?;
+            let err = FalconConfig::load(Some(Path::new("config.toml"))).unwrap_err();
+            assert!(err.to_string().contains("auth.session_ttl"), "{err}");
             Ok(())
         });
     }

@@ -39,7 +39,7 @@ explicitly validates each `cameras.*` entry (because `#[validate(nested)]`
 does not descend into map values), surfacing the first failure with the
 offending camera key (`falcon-core/src/config.rs:67-81`). `load` also
 validates the encryption section via `EncryptionConfig::check()` and enforces
-the `auth.enabled ⇒ issuer + audience` rule below.
+the `[auth]` rules below.
 `cargo run -- config-validate` exercises exactly this path
 (`falcon-server/src/main.rs:63-71`).
 
@@ -234,19 +234,21 @@ loaded, and every other key in the section is inert.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `enabled` | `true` | `false` skips JWT verification; refused unless the `dev-noauth` feature is compiled in (`falcon-server/src/wiring.rs:245-251`) |
-| `issuer` | unset | OIDC issuer URL (`iss` claim + discovery) |
+| `enabled` | `true` | `false` makes every presented credential the synthetic admin; refused unless the `dev-noauth` feature is compiled in |
+| `session_ttl` | `720h` (30 days) | how long a login session lives from sign-in; use does not extend it |
+| `login_max_failures` | `5` | failed sign-ins within `login_window` that lock a username, or a client address, out; `>= 1` |
+| `login_window` | `15m` | the window failed sign-ins are counted over, and the longest a lockout lasts |
+| `issuer` | unset | OIDC issuer URL (`iss` claim + discovery); unset, only local accounts sign in |
 | `audience` | unset | expected `aud` claim |
+| `roles_claim` | `"roles"` | token claim whose values (`viewer`, `operator`, `admin`; highest wins) set an OIDC account's role; naming none keeps its role |
 | `jwks_cache_ttl` | `600s` | JWKS document cache TTL |
 | `clock_skew` | `30s` | leeway for `iat`/`exp` validation |
 | `browser_client_id` | `"falcon-web"` | the public OIDC client id the first-party web frontend uses for its browser PKCE login flow ([api/auth](api/auth.md)); served to the frontend as static config, not a secret |
 
-**Rule: `enabled = true` requires `issuer` and `audience`.** Validation
-enforces this at load time with an error naming the missing keys — a
-from-defaults start fails with a message that says exactly what to set and
-names the `auth.enabled = false` + `dev-noauth` escape hatch. The example
-config ships production-shaped `enabled = true` with placeholder
-issuer/audience; the compose stack overrides both via
+**Rules.** OIDC is optional (adr/0005): `issuer` and `audience` are set
+together or not at all, and load fails naming both when only one is.
+`session_ttl` and `login_window` are non-zero. The example config ships
+local accounts only; the compose stack turns OIDC on via
 `FALCON_AUTH__ISSUER`/`FALCON_AUTH__AUDIENCE` to point at its bundled dex
 (`deploy/falcon.example.toml`, `deploy/compose.yaml`). A drift-guard test
 runs the example through `falcon config-validate`
