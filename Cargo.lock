@@ -1456,6 +1456,27 @@ dependencies = [
 [[package]]
 name = "falcon-alerts"
 version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "falcon-core",
+ "falcon-db",
+ "futures",
+ "hex",
+ "hmac",
+ "jiff 1.0.2",
+ "metrics",
+ "proptest",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "thiserror",
+ "tokio",
+ "tokio-stream",
+ "tokio-util",
+ "tracing",
+ "wiremock",
+]
 
 [[package]]
 name = "falcon-api"
