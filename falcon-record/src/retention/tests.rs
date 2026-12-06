@@ -608,9 +608,9 @@ async fn the_quota_ranks_a_promoted_chunk_with_the_events_by_age() {
     assert!(f.exists(&c[1]).await, "the newer event stays");
 }
 
-/// Re-listing after each promotion stays within the per-sweep budget: each
-/// promotion costs one unit, so a backlog of late events is promoted a
-/// budget at a time and the quota then evicts them oldest first.
+/// Promotions stay within the per-sweep budget: each listed chunk costs one
+/// unit, so a backlog of late events is promoted a budget at a time and the
+/// quota then evicts them oldest first.
 #[tokio::test]
 async fn quota_promotions_spend_the_budget_and_make_progress() {
     let f = Fixture::new().await;
@@ -761,6 +761,115 @@ async fn quota_promotions_rank_within_the_listed_batch() {
     assert_eq!(chunks.quota_lists.load(Ordering::SeqCst), 1, "one listing");
     let kept: Vec<bool> = futures::future::join_all(c.iter().map(|s| f.exists(s))).await;
     assert_eq!(kept, [false, false, false, true, true], "oldest events go");
+}
+
+mod requeue {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    /// A tiered candidate that ended `minute` minutes into the day.
+    fn candidate(event: bool, minute: i64) -> Chunk {
+        let ended_at = now() - days(1) + mins(minute);
+        Chunk {
+            storage_key: format!("chunk-{minute}"),
+            recording_id: RecordingId::new(),
+            camera_id: CameraId::new(),
+            started_at: ended_at - mins(1),
+            ended_at,
+            size_bytes: 100,
+            state: ChunkState::Sealed,
+            motion: false,
+            tier: if event {
+                ChunkTier::Event
+            } else {
+                ChunkTier::Continuous
+            },
+        }
+    }
+
+    /// `list_quota_candidates`' order: non-event before event, then by end.
+    fn ranked(set: &[Chunk]) -> Vec<String> {
+        let mut set = set.to_vec();
+        set.sort_by_key(|c| (c.tier == ChunkTier::Event, c.ended_at));
+        set.into_iter().map(|c| c.storage_key).collect()
+    }
+
+    fn keys(queue: &VecDeque<Chunk>) -> Vec<String> {
+        queue.iter().map(|c| c.storage_key.clone()).collect()
+    }
+
+    #[test]
+    fn a_promoted_chunk_goes_before_the_first_later_event() {
+        let mut queue =
+            VecDeque::from([candidate(false, 1), candidate(true, 2), candidate(true, 6)]);
+        let mut promoted = candidate(false, 4);
+        promoted.tier = ChunkTier::Event;
+        requeue_promoted(&mut queue, promoted, false);
+        assert_eq!(keys(&queue), ["chunk-1", "chunk-2", "chunk-4", "chunk-6"]);
+    }
+
+    #[test]
+    fn a_promoted_chunk_past_every_listed_event_waits_for_the_next_listing() {
+        let mut queue = VecDeque::from([candidate(false, 1), candidate(true, 2)]);
+        let mut promoted = candidate(false, 4);
+        promoted.tier = ChunkTier::Event;
+        requeue_promoted(&mut queue, promoted.clone(), false);
+        assert_eq!(
+            keys(&queue),
+            ["chunk-1", "chunk-2"],
+            "an unlisted event may precede it"
+        );
+        requeue_promoted(&mut queue, promoted, true);
+        assert_eq!(
+            keys(&queue),
+            ["chunk-1", "chunk-2", "chunk-4"],
+            "every candidate was listed"
+        );
+    }
+
+    proptest! {
+        /// Whatever the quota promotes or deletes, what is left of its batch
+        /// is always a prefix of what `list_quota_candidates` would list
+        /// now, so the in-batch re-rank deletes in exactly the order a
+        /// re-listing after every promotion would.
+        #[test]
+        fn the_queue_stays_a_prefix_of_the_listing(
+            events in proptest::collection::vec(any::<bool>(), 0..24),
+            limit in 1usize..8,
+            promote in proptest::collection::vec(any::<bool>(), 64),
+        ) {
+            let mut set: Vec<Chunk> = events
+                .iter()
+                .enumerate()
+                .map(|(i, &e)| candidate(e, i64::try_from(i).unwrap()))
+                .collect();
+            let mut queue = VecDeque::new();
+            let mut complete = false;
+            for &promote in &promote {
+                if queue.is_empty() {
+                    let listed = ranked(&set);
+                    complete = listed.len() < limit;
+                    queue = listed
+                        .iter()
+                        .take(limit)
+                        .map(|k| set.iter().find(|c| &c.storage_key == k).unwrap().clone())
+                        .collect();
+                }
+                let Some(mut chunk) = queue.pop_front() else { break };
+                let at = set.iter().position(|c| c.storage_key == chunk.storage_key).unwrap();
+                if promote && chunk.tier != ChunkTier::Event {
+                    chunk.tier = ChunkTier::Event;
+                    set[at].tier = ChunkTier::Event;
+                    requeue_promoted(&mut queue, chunk, complete);
+                } else {
+                    set.remove(at);
+                }
+                let listing = ranked(&set);
+                prop_assert_eq!(&keys(&queue)[..], &listing[..queue.len()]);
+            }
+        }
+    }
 }
 
 /// One camera's backlog cannot starve the cameras after it: a sweep that

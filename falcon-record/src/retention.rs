@@ -9,6 +9,7 @@ mod policies;
 #[cfg(test)]
 mod tests;
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
@@ -154,6 +155,23 @@ fn widened(chunk: &Chunk, settings: &RecordingSettings) -> (Timestamp, Timestamp
             Duration::from_secs(u64::from(settings.pre_roll_seconds)),
         ),
     )
+}
+
+/// Put a chunk the quota just promoted to `event` back into the rest of
+/// its batch where `list_quota_candidates` would now rank it: before the
+/// first listed event that ended after it. The batch is a prefix of that
+/// order, so where no listed event ended after it, it belongs at the end
+/// only if the batch held every candidate (`complete`); otherwise an
+/// unlisted event may precede it, and it is left for the next listing.
+fn requeue_promoted(queue: &mut VecDeque<Chunk>, promoted: Chunk, complete: bool) {
+    let after = queue
+        .iter()
+        .position(|c| c.tier == ChunkTier::Event && c.ended_at > promoted.ended_at);
+    match after {
+        Some(i) => queue.insert(i, promoted),
+        None if complete => queue.push_back(promoted),
+        None => {}
+    }
 }
 
 /// Take `n` from the sweep's budget.
@@ -454,13 +472,13 @@ impl RetentionSweeper {
     /// neither counted nor deleted: the review items that decide it may not
     /// be reported yet, so it waits for tiering like any other. A non-event
     /// chunk a review item reported since its tiering overlaps is promoted
-    /// to `event` instead, as at expiry (adr/0044), and the candidates are
-    /// listed again so it ranks with the other events by age.
+    /// to `event` instead, as at expiry (adr/0044), and re-ranked with the
+    /// other events by age within the batch already listed
+    /// ([`requeue_promoted`]), so promotions cost no extra listing.
     ///
-    /// The budget is spent per chunk visited, not per chunk listed, so a
-    /// promotion that abandons the rest of its batch costs one unit. Every
-    /// pass of the outer loop visits at least one chunk, and a promoted
-    /// chunk is never promoted again, so the loop ends within the budget.
+    /// The budget is spent per chunk listed, as at expiry: a promoted chunk
+    /// may be visited twice in its batch, so a sweep visits at most twice
+    /// its budget and reads at most its budget in rows.
     async fn enforce_quota(
         &self,
         camera_id: CameraId,
@@ -471,26 +489,27 @@ impl RetentionSweeper {
         let quota = settings.quota_bytes;
         let mut used = self.chunks.tiered_bytes(camera_id).await?;
         while used > quota && *budget > 0 {
-            let batch = self
-                .chunks
-                .list_quota_candidates(camera_id, QUOTA_BATCH.min(*budget))
-                .await?;
+            let limit = QUOTA_BATCH.min(*budget);
+            let batch = self.chunks.list_quota_candidates(camera_id, limit).await?;
             if batch.is_empty() {
                 return Ok(());
             }
-            for chunk in batch {
+            let complete = batch.len() < usize::try_from(limit).unwrap_or(usize::MAX);
+            spend(budget, batch.len());
+            let mut queue = VecDeque::from(batch);
+            while let Some(mut chunk) = queue.pop_front() {
                 if used <= quota {
                     return Ok(());
                 }
-                spend(budget, 1);
                 if chunk.tier != ChunkTier::Event && self.overlaps_event(&chunk, settings).await? {
-                    // Now an event: list again so it ranks with the events
-                    // by age; still counted.
+                    // Now ranked with the events; still counted.
                     self.chunks
                         .set_tier(&chunk.storage_key, ChunkTier::Event)
                         .await?;
                     report.promoted += 1;
-                    break;
+                    chunk.tier = ChunkTier::Event;
+                    requeue_promoted(&mut queue, chunk, complete);
+                    continue;
                 }
                 if !self.delete_logged(&chunk).await {
                     // It would be listed first again; the next sweep
