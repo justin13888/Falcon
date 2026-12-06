@@ -1,0 +1,14 @@
+//! The CPU-first analysis pipeline (adr/0011-cpu-only-analysis.pkl).
+//!
+//! Each camera's substream is decoded continuously by one persistent
+//! decoder and sampled at `detection.analysis_fps`; a Y-plane motion
+//! detector turns each sampled frame into regions, and only those regions
+//! reach the one global inference scheduler.
+
+mod decode;
+mod frame;
+#[cfg(test)]
+mod test_stream;
+
+pub use decode::{FrameSampler, SubstreamDecoder};
+pub use frame::{PixelRect, YuvFrame};

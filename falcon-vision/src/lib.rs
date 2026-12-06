@@ -5,6 +5,7 @@
 //! Findings leave through the `falcon-core` ports, never the database
 //! (adr/0029-crate-topology.pkl).
 
+mod analysis;
 mod audio;
 mod coco;
 mod decoder;
@@ -24,6 +25,7 @@ mod ort_yolo;
 mod pcm;
 mod scheduler;
 
+pub use analysis::{FrameSampler, PixelRect, SubstreamDecoder, YuvFrame};
 pub use audio::{
     AnalyzerAudioFrame, AudioAnalyzer, AudioAnalyzerConfig, AudioClass, AudioClassifier,
     AudioStreamSpec, RecordingTrigger, SoundEvent, StubAudioClassifier,
