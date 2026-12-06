@@ -6,6 +6,10 @@
 //! 3. Environment variables with the `FALCON_` prefix, using `__` to
 //!    separate nested keys, e.g. `FALCON_SERVER__BIND=0.0.0.0:3001`.
 //!
+//! Layers merge key by key, except a tagged enum (`storage.primary`'s
+//! `kind`, the key vault's `source`): a layer naming a different variant
+//! replaces the lower layers' value wholesale.
+//!
 //! Everything in this file is `serde::Deserialize` + `validator::Validate`
 //! so a single `cargo run -- config validate` catches bad configurations
 //! before any service starts.
@@ -14,8 +18,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use figment::Figment;
 use figment::providers::{Env, Format, Serialized, Toml};
+use figment::{Figment, Provider};
 use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -55,28 +59,39 @@ impl FalconConfig {
     /// Load configuration from defaults, optional TOML file, and `FALCON_*`
     /// environment variables, then validate the result.
     pub fn load(path: Option<&Path>) -> Result<Self, ConfigError> {
-        let mut figment = Figment::from(Serialized::defaults(FalconConfig::default()));
-        if let Some(path) = path {
+        let defaults = Serialized::defaults(FalconConfig::default());
+        let file = match path {
             // Verify the file exists with a friendly error instead of relying
             // on figment's generic "missing file" diagnostic.
-            if !path.exists() {
+            Some(path) if !path.exists() => {
                 return Err(ConfigError::Read {
                     path: path.to_path_buf(),
                     source: std::io::Error::from(std::io::ErrorKind::NotFound),
                 });
             }
-            figment = figment.merge(Toml::file(path));
-        }
+            Some(path) => Some(Toml::file(path)),
+            None => None,
+        };
         // `FALCON_CONFIG` (CLI config-file path) and `FALCON_MASTER_KEY` (the
         // default encryption key vault env var) share the config prefix but are
         // not config keys: without ignoring them here, `deny_unknown_fields`
         // rejects any process started with either set — including the documented
         // compose deployment.
-        figment = figment.merge(
-            Env::prefixed("FALCON_")
-                .ignore(&["CONFIG", "MASTER_KEY"])
-                .split("__"),
-        );
+        let env = Env::prefixed("FALCON_")
+            .ignore(&["CONFIG", "MASTER_KEY"])
+            .split("__");
+        // A layer's read error is surfaced by `extract` below; here it only
+        // means the layer names no variant.
+        let [defaults_stale, file_stale, _] = stale_tagged_keys(&[
+            defaults.data().ok(),
+            file.as_ref().and_then(|file| file.data().ok()),
+            env.data().ok(),
+        ]);
+        let mut figment = Figment::from(Pruned::new(defaults, defaults_stale));
+        if let Some(file) = file {
+            figment = figment.merge(Pruned::new(file, file_stale));
+        }
+        figment = figment.merge(env);
         let cfg: FalconConfig = figment.extract()?;
         cfg.validate()?;
         // Validate the encryption section: `enabled = true` requires a
@@ -182,6 +197,106 @@ impl FalconConfig {
             return Err(refuse(format!("the key file `{}`", path.display())));
         }
         Ok(())
+    }
+}
+
+/// Config keys holding an internally tagged enum, with their tag field.
+///
+/// Figment merges dictionaries key by key, so a layer that switches such a
+/// key to another variant would inherit the lower layers' fields for the old
+/// variant, which `deny_unknown_fields` refuses (issue #101). Lists such as
+/// `storage.fallbacks` are replaced whole by figment and need no entry.
+const TAGGED_ENUM_KEYS: &[(&str, &str)] = &[
+    ("storage.primary", "kind"),
+    ("storage.encryption.key_vault", "source"),
+];
+
+/// For each layer, lowest precedence first, the tagged-enum keys it must
+/// drop: those a higher layer switches to a different variant. A layer that
+/// names no tag, or the same tag, still merges key by key, so
+/// `FALCON_STORAGE__PRIMARY__ROOT` alone overrides the default root.
+fn stale_tagged_keys<const N: usize>(layers: &[Option<FigmentData>; N]) -> [Vec<&'static str>; N] {
+    let mut stale: [Vec<&'static str>; N] = std::array::from_fn(|_| Vec::new());
+    for &(key, tag) in TAGGED_ENUM_KEYS {
+        let mut current: Option<&str> = None;
+        for (index, layer) in layers.iter().enumerate() {
+            let Some(found) = layer.as_ref().and_then(|data| tag_in(data, key, tag)) else {
+                continue;
+            };
+            if current.is_some_and(|current| current != found) {
+                for lower in &mut stale[..index] {
+                    if !lower.contains(&key) {
+                        lower.push(key);
+                    }
+                }
+            }
+            current = Some(found);
+        }
+    }
+    stale
+}
+
+/// One provider's data: a dictionary per profile.
+type FigmentData = figment::value::Map<figment::Profile, figment::value::Dict>;
+
+/// The string tag a layer sets at `key.tag`, in any profile.
+fn tag_in<'a>(data: &'a FigmentData, key: &str, tag: &str) -> Option<&'a str> {
+    data.values().find_map(|dict| {
+        let mut segments = key.split('.');
+        let mut value = dict.get(segments.next()?)?;
+        for segment in segments {
+            value = value.as_dict()?.get(segment)?;
+        }
+        value.as_dict()?.get(tag)?.as_str()
+    })
+}
+
+/// A provider with some dotted keys removed from its data, so a higher
+/// layer's variant replaces them wholesale instead of merging into them.
+/// Metadata passes through, so errors still name the original source.
+struct Pruned<P> {
+    inner: P,
+    keys: Vec<&'static str>,
+}
+
+impl<P> Pruned<P> {
+    fn new(inner: P, keys: Vec<&'static str>) -> Self {
+        Self { inner, keys }
+    }
+}
+
+impl<P: Provider> Provider for Pruned<P> {
+    fn metadata(&self) -> figment::Metadata {
+        self.inner.metadata()
+    }
+
+    fn data(&self) -> Result<FigmentData, figment::Error> {
+        let mut data = self.inner.data()?;
+        for dict in data.values_mut() {
+            for key in &self.keys {
+                remove_dotted(dict, key);
+            }
+        }
+        Ok(data)
+    }
+
+    fn profile(&self) -> Option<figment::Profile> {
+        self.inner.profile()
+    }
+}
+
+/// Remove the dotted `key` from `dict`, if every parent along it is a
+/// dictionary.
+fn remove_dotted(dict: &mut figment::value::Dict, key: &str) {
+    match key.split_once('.') {
+        None => {
+            dict.remove(key);
+        }
+        Some((head, rest)) => {
+            if let Some(figment::value::Value::Dict(_, child)) = dict.get_mut(head) {
+                remove_dotted(child, rest);
+            }
+        }
     }
 }
 
@@ -2130,6 +2245,24 @@ mod tests {
             match &cfg.storage.primary {
                 StorageBackendConfig::S3 { prefix, .. } => assert_eq!(prefix, "site-a/"),
                 other => panic!("expected an S3 primary, got {other:?}"),
+            }
+            Ok(())
+        });
+    }
+
+    /// A layer that names no variant still merges into the one below it:
+    /// overriding only the default filesystem primary's `root` keeps it a
+    /// filesystem primary.
+    #[test]
+    fn tagless_env_field_merges_into_the_default_backend() {
+        Jail::expect_with(|jail| {
+            jail.set_env("FALCON_STORAGE__PRIMARY__ROOT", "/srv/segments");
+            let cfg = FalconConfig::load(None).unwrap();
+            match &cfg.storage.primary {
+                StorageBackendConfig::Filesystem { root } => {
+                    assert_eq!(root, Path::new("/srv/segments"));
+                }
+                other => panic!("expected a filesystem primary, got {other:?}"),
             }
             Ok(())
         });
