@@ -772,7 +772,7 @@ proptest! {
         let frag = &footage.fragments[0].1;
         let cut = cut.min(frag.len());
         let init = Init::parse(&footage.inits[0]).unwrap();
-        if let Ok(runs) = parse::parse_fragment(&frag[..cut], &init.defaults) {
+        if let Ok(runs) = fragment::parse_fragment(&frag[..cut], &init.defaults) {
             for r in runs {
                 prop_assert!(r.offset + r.len <= cut as u64);
             }
