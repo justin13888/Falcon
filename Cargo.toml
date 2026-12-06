@@ -10,6 +10,7 @@ members = [
     "falcon-alerts",
     "falcon-live",
     "falcon-api",
+    "falcon-client",
     "falcon-server",
     "falcon-cli",
     "testkit",
@@ -88,6 +89,16 @@ url = { version = "2", features = ["serde"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 # Trusted-proxy allowlist CIDRs (`server.trusted_proxies`, api/http.md).
 ipnet = "2"
+
+# Client generation (adr/0002): `falcon-client`'s build script generates the
+# typed client from falcon-api/openapi.json. Build-time only; nothing of
+# spargen itself reaches the runtime dependency tree.
+spargen = "0.8"
+# The generated client's runtime contract, as spargen's dependency audit
+# (E023) names it.
+http-body = "1"
+futures-core = "0.3"
+secrecy = "0.10"
 
 # Persistence / storage
 # Both drivers are always on: database.url picks the backend at runtime
