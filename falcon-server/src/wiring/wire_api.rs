@@ -1,23 +1,22 @@
 //! HTTP wiring: the REST API, HLS and UI on one router with its middleware,
-//! the event journal the API's stream replays from, the split ops listener,
-//! and the main listener.
+//! the event journal the API's stream replays from, the ops listener with
+//! the probes, and the main listener.
 
 use std::sync::Arc;
 
 use axum::Router;
 use eyre::Context as _;
 use falcon_api::{
-    Api, ApiContext, JournalFeed, NoAuthVerifier, OidcVerifier, OpsState, ReadinessProbe,
-    TokenVerifier, cors_layer, ops_router, readiness_probe, resolve_client_ip, run_journal_writer,
-    track_http_metrics, with_api,
+    Api, ApiContext, CameraOwnership, JournalFeed, NoAuthVerifier, OidcVerifier, OpsState,
+    OwnershipProbe, Probes, TokenVerifier, cors_layer, ops_router, readiness_probe,
+    resolve_client_ip, run_journal_writer, track_http_metrics, with_api,
 };
 use falcon_core::{
-    EventBus, FalconConfig, GracefulShutdown, MetricsHandle, ObservabilityGuard, ServerConfig,
-    spawn_supervised_unit,
+    EventBus, FalconConfig, GracefulShutdown, MetricsHandle, ServerConfig, spawn_supervised_unit,
 };
 use falcon_db::Repositories;
 use falcon_live::HlsRegistry;
-use falcon_storage::{DiskMonitor, Storage};
+use falcon_storage::Storage;
 use falcon_vision::FaceMatcher;
 use tokio::task::JoinHandle;
 use tower_http::trace::TraceLayer;
@@ -84,10 +83,9 @@ pub(super) fn spawn_event_journal(
 /// ownership of the repositories and the face matcher.
 pub(super) struct RouterParts<'a> {
     pub(super) config: &'a FalconConfig,
-    pub(super) guard: &'a ObservabilityGuard,
+    pub(super) probes: &'a Probes,
     pub(super) repos: Repositories,
     pub(super) storage: &'a Arc<dyn Storage>,
-    pub(super) disk_monitor: Option<Arc<DiskMonitor>>,
     pub(super) hls_registry: &'a HlsRegistry,
     pub(super) face_matcher: Arc<dyn FaceMatcher>,
     pub(super) camera_registry: &'a Arc<CameraRegistry>,
@@ -95,17 +93,40 @@ pub(super) struct RouterParts<'a> {
     pub(super) shutdown: &'a GracefulShutdown,
 }
 
-/// Build the main router, returning it with the metrics handle and the
-/// readiness probe the ops listener reuses.
-pub(super) async fn build_router(
-    parts: RouterParts<'_>,
-) -> eyre::Result<(Router, MetricsHandle, ReadinessProbe)> {
+/// This process's camera ownership: until per-camera leases exist
+/// (adr/0007), it owns every camera it runs a chain for, and a camera row
+/// is a camera that needs an owner.
+pub(super) fn camera_ownership(
+    repos: &Repositories,
+    camera_registry: &Arc<CameraRegistry>,
+) -> OwnershipProbe {
+    let cameras = repos.cameras.clone();
+    let registry = camera_registry.clone();
+    Arc::new(move || {
+        let cameras = cameras.clone();
+        let registry = registry.clone();
+        Box::pin(async move {
+            let any_expected = !cameras
+                .list(1, 0)
+                .await
+                .map_err(|e| e.to_string())?
+                .is_empty();
+            Ok(CameraOwnership {
+                owned: registry.running_count().await,
+                any_expected,
+            })
+        })
+    })
+}
+
+/// Build the main router and install the readiness probe both listeners'
+/// `/readyz` answers from.
+pub(super) async fn build_router(parts: RouterParts<'_>) -> eyre::Result<Router> {
     let RouterParts {
         config,
-        guard,
+        probes,
         repos,
         storage,
-        disk_monitor,
         hls_registry,
         face_matcher,
         camera_registry,
@@ -113,10 +134,14 @@ pub(super) async fn build_router(
         shutdown,
     } = parts;
     let public_origin = resolve_public_origin(&config.server)?;
-    // Readiness probe over the live dependency handles (pool via the
-    // repositories, object storage, disk watermark). Built before `repos` is
-    // moved into the API context ([api/http] readiness Design).
-    let readiness = readiness_probe(repos.clone(), storage.clone(), disk_monitor);
+    // Readiness over the live dependency handles: the pool via the
+    // repositories, object storage, and camera ownership; never the disk
+    // (adr/0017). Built before `repos` is moved into the API context.
+    probes.set_readiness(readiness_probe(
+        repos.clone(),
+        storage.clone(),
+        camera_ownership(&repos, camera_registry),
+    ));
     let context = ApiContext {
         repositories: repos,
         public_origin,
@@ -170,12 +195,12 @@ pub(super) async fn build_router(
     }
     let service = falcon_api::service(Api::new(context, verifier))
         .map_err(|e| eyre::eyre!("api router: {e}"))?;
-    // `/metrics` exists only on the ops listener (adr/0017), so the main
-    // listener's health routes are built without a metrics handle.
-    let metrics = MetricsHandle::new(guard.metrics_handle());
+    // The probes answer on the main listener too (the ops UI reads `/readyz`
+    // same-origin), but `/metrics` exists only on the ops listener
+    // (adr/0017), so these routes get no metrics handle.
     let health = ops_router(OpsState {
+        probes: probes.clone(),
         metrics: None,
-        readiness: Some(readiness.clone()),
     });
     // Middleware: an exact-origin CORS allowlist from `server.cors_allow_origins`
     // (empty ⇒ no CORS headers) and request tracing on every route
@@ -209,29 +234,30 @@ pub(super) async fn build_router(
             resolve_client_ip,
         ))
         .layer(TraceLayer::new_for_http());
-    Ok((router, metrics, readiness))
+    Ok(router)
 }
 
 /// Start the `ops-http` listener on `server.ops_bind`: `/metrics`, served
-/// nowhere else, and the health probes (adr/0017).
+/// nowhere else, and the probes (adr/0017). Started first, before anything
+/// else is wired, so `/startupz` and `/livez` answer through a slow boot.
 pub(super) async fn spawn_ops_listener(
     config: &FalconConfig,
     metrics: MetricsHandle,
-    readiness: ReadinessProbe,
+    probes: Probes,
     shutdown: &GracefulShutdown,
 ) -> eyre::Result<JoinHandle<()>> {
     // Supervised like every other long-running task, so its death trips
     // process-wide shutdown.
     let ops_bind = &config.server.ops_bind;
     let ops_router = ops_router(OpsState {
+        probes,
         metrics: Some(metrics),
-        readiness: Some(readiness),
     })
     .layer(TraceLayer::new_for_http());
     let ops_listener = tokio::net::TcpListener::bind(ops_bind)
         .await
         .with_context(|| format!("bind {ops_bind} (server.ops_bind)"))?;
-    info!(bind = %ops_bind, "starting ops server (/metrics, /health)");
+    info!(bind = %ops_bind, "starting ops server (/metrics, /livez, /readyz, /startupz)");
     let ops_shutdown = shutdown.clone();
     Ok(spawn_supervised_unit(
         "ops-http",

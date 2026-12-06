@@ -70,7 +70,7 @@ adds the out-of-process boot smoke tests — see below.)
 | | `supervised_camera_feeds_scheduler_and_persists_detections` | the analysis path end-to-end: supervised chain → keyframe tee → `KeyframeBroadcaster` → `DetectionScheduler` → detection rows |
 | | `detection_subscription_id_matches_row_and_acknowledges` | the `detectionEvents` subscription delivers the persisted row's id, usable with `acknowledgeDetection` |
 | `pagination.rs` | `cameras_defaults_to_50_and_clamps_to_500`, `cameras_offset_pages_the_result`, `segments_paginate_by_recording`, `system_health_defaults_to_50_not_the_old_fixed_32` | the pinned pagination policy (default 50, clamp 500, offset paging) across list fields |
-| `health_cors.rs` | `ready_returns_200_with_live_deps`, `ready_returns_503_below_disk_watermark`, `ready_returns_503_when_storage_unavailable`, `cors_preflight_allowed_origin_is_echoed`, `cors_preflight_disallowed_origin_gets_no_acao`, `cors_empty_allowlist_emits_no_cors_headers` | `/health/ready` dependency checks (DB, storage, disk watermark) and the `server.cors_allow_origins` exact-origin allowlist, over a real ephemeral-port server |
+| `host.rs` | `ready_is_200_with_live_dependencies`, `ready_is_503_when_storage_is_unavailable`, `ready_is_503_when_the_database_is_unavailable`, `ready_requires_an_owned_camera_when_cameras_are_expected`, the CORS cases | `/readyz` dependency checks (database, storage, camera ownership; never disk) and the `server.cors_allow_origins` exact-origin allowlist, over a real ephemeral-port server. `/livez` heartbeat staleness and `/startupz` steps are unit-tested in `falcon-api/src/host/probes/tests.rs` |
 | `auth.rs` | `viewer_role_is_forbidden_on_every_admin_gated_field`, `viewer_role_can_read_non_admin_fields`, `missing_user_is_unauthenticated_on_require_user_fields`, `missing_user_is_unauthenticated_on_admin_gated_fields`, `anonymous_http_request_is_401_before_schema_execution`, `malformed_authorization_header_is_401` | authorization negatives: `FORBIDDEN` on all six admin-gated fields, `UNAUTHENTICATED` without a user, and the pre-execution HTTP 401 |
 | `oidc.rs` | discovery + RSA/EC round-trips, aud/iss/exp/skew/kid rejection, JWKS cache + refetch, discovery-failure, key rotation | `OidcVerifier` against a `wiremock`-served issuer (`testkit::MockIssuer` + a bespoke `wiremock` server for rotation) |
 
@@ -83,14 +83,15 @@ exercised separately in `oidc.rs`, and the denied paths in `auth.rs`.
 `smoke.rs` spawns the compiled `falcon` binary (`CARGO_BIN_EXE_falcon`)
 with a `testkit::ConfigBuilder`-generated TOML config (in-memory storage,
 temp-file SQLite, auth on against a `testkit::MockIssuer`), polls
-`/health/live` until it answers `200`, then sends SIGTERM and asserts a
-clean exit (`server_boots_serves_health_live_and_shuts_down`). A second
+`/livez` until it answers `200`, asserts `/startupz` and `/readyz` on the
+ops listener, then sends SIGTERM and asserts a clean exit
+(`server_boots_serves_livez_and_shuts_down`). A second
 variant (`metrics_are_served_only_on_the_ops_bind`) boots with an
 explicit `server.ops_bind` and asserts `/metrics` exists only on the ops listener.
 Reaching a binary crate's wiring this way — out of process
 over its HTTP surface — needs no `pub`/lib-target changes to
 `falcon-server`. Auth is on because the default (`dev-noauth`-less) build
-refuses to start with auth disabled; `/health/live` is unauthenticated.
+refuses to start with auth disabled; the probes are unauthenticated.
 
 `example_config.rs` is a drift guard: it runs the binary's
 `config-validate` against `deploy/falcon.example.toml` (the file the

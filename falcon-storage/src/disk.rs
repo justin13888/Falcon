@@ -2,12 +2,11 @@
 //!
 //! A [`DiskMonitor`] samples `statvfs` for every configured filesystem
 //! backend root, publishes the `falcon_storage_disk_available_bytes` /
-//! `falcon_storage_disk_used_ratio` gauges, and answers the readiness
-//! `disk` check against the `storage.disk_min_free_bytes` watermark
-//! ([storage/interface](../../docs/storage/interface.md),
-//! [api/http](../../docs/api/http.md) readiness). Falling below the
-//! watermark degrades readiness — the alert channel — while recording
-//! continues best-effort; the monitor never blocks or fails a write.
+//! `falcon_storage_disk_used_ratio` gauges, and reports pressure against the
+//! `storage.disk_min_free_bytes` watermark to the retention sweeper
+//! ([storage/interface](../../docs/storage/interface.md)). The gauges are the
+//! alert channel; `/readyz` never checks disk (adr/0017). The monitor never
+//! blocks or fails a write.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -61,7 +60,7 @@ impl DiskMonitor {
         }
     }
 
-    /// Readiness check: `Err(detail)` when any root is below the watermark or
+    /// Watermark check: `Err(detail)` when any root is below the watermark or
     /// could not be sampled at all.
     pub fn check(&self) -> Result<(), String> {
         let state = self

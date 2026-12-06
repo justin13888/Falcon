@@ -307,7 +307,7 @@ What is *not* tunable is the shape:
   forces a choice between a limit so high it protects nothing and a limit
   so low it breaks playback — and the failure is silent video stalls, not
   a visible error.
-- **Health endpoints are exempt.** 429ing `/health/live` makes the
+- **Health endpoints are exempt.** 429ing `/livez` makes the
   container healthcheck fail ([deployment.md](deployment.md) D5) and
   restarts a perfectly healthy server. Do not put a limiter in front of a
   probe whose failure triggers a restart.

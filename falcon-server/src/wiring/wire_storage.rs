@@ -5,7 +5,7 @@ use std::sync::Arc;
 use falcon_core::{FalconConfig, GracefulShutdown, StorageBackendConfig, spawn_supervised_unit};
 use falcon_storage::{
     ChaCha20Encryption, ChunkStore, DiskMonitor, EncryptedStorage, OpendalStorage,
-    RedundantStorage, Spool, Storage, build_key_vault,
+    RedundantStorage, Spool, Storage, StorageError, build_key_vault,
 };
 use tokio::task::JoinHandle;
 
@@ -21,7 +21,7 @@ type SecretResolver = Box<dyn Fn(&str) -> Option<String>>;
 
 /// The storage stack, seen two ways.
 pub(super) struct StorageStack {
-    /// Whole objects (readiness probe, retention and orphan deletes and
+    /// Whole objects (`/readyz`, retention and orphan deletes and
     /// listings), sealed whole when encryption is on.
     pub storage: Arc<dyn Storage>,
     /// Chunks and init segments: what recorders write and HLS reads
@@ -62,6 +62,10 @@ pub(super) async fn build_storage(config: &FalconConfig) -> Result<StorageStack,
     let media = ChunkStore::new(base.clone(), spool(config));
     if config.storage.encryption.enabled {
         let vault = build_key_vault(&config.storage.encryption.key_vault);
+        // Unwrap the master key once at boot, so an unreadable or malformed
+        // key fails startup instead of the first recording, and `/startupz`
+        // can report the key ready (adr/0017).
+        vault.current_key().await.map_err(StorageError::from)?;
         let enc = Arc::new(ChaCha20Encryption::new(vault));
         Ok(StorageStack {
             storage: Arc::new(EncryptedStorage::new(base, enc.clone())),
@@ -88,9 +92,9 @@ fn spool(config: &FalconConfig) -> Spool {
 /// The disk monitor over every filesystem backend root, if any exists.
 pub(super) fn disk_monitor(config: &FalconConfig) -> Option<Arc<DiskMonitor>> {
     // Disk monitor over every filesystem backend root ([storage/interface]):
-    // publishes the disk gauges, feeds the readiness `disk` check against
-    // `storage.disk_min_free_bytes`, and (as `DiskPressure`) drives the
-    // retention sweeper's emergency eviction. Only built when a filesystem
+    // publishes the disk gauges and (as `DiskPressure`) drives the retention
+    // sweeper's emergency eviction below `storage.disk_min_free_bytes`. It
+    // never feeds `/readyz` (adr/0017). Only built when a filesystem
     // backend exists — S3/memory have no local medium to watch.
     let fs_roots: Vec<std::path::PathBuf> = std::iter::once(&config.storage.primary)
         .chain(config.storage.fallbacks.iter())

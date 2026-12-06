@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Readiness chips: /health/ready every 5 s, one chip per check, failure
+  // Readiness chips: /readyz every 5 s, one chip per check, failure
   // detail in the tooltip (ops-ui.md "Live camera grid"). Unauthenticated by
   // design (api/http.md A2).
   import { onMount } from "svelte";
@@ -9,7 +9,7 @@
 
   async function poll() {
     try {
-      const resp = await fetch("/health/ready");
+      const resp = await fetch("/readyz");
       const body = (await resp.json()) as { checks: Record<string, string> };
       checks = Object.entries(body.checks);
       unreachable = null;
@@ -25,7 +25,7 @@
   });
 </script>
 
-<div class="checks" title="/health/ready">
+<div class="checks" title="/readyz">
   {#if unreachable !== null}
     <span class="check bad" title={unreachable}>unreachable</span>
   {:else}

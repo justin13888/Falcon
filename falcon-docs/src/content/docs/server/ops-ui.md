@@ -41,8 +41,8 @@ the app shell with `200`, so client-side routes (`/ui/cameras`,
 hand-rolled history-API router in `src/lib/router.ts` — a five-entry route
 table needs no dependency; unknown paths under `/ui` render the dashboard
 rather than a blank page. The fallback covers `/ui`
-and below only — it never shadows `/graphql`, `/streams/*`, `/health/*`, or
-`/metrics`.
+and below only — it never shadows `/graphql`, `/streams/*`, or the probes
+(`/livez`, `/readyz`, `/startupz`).
 
 The router is merged by the composition root only when `server.enable_ui`
 (default `true`); disabled means the routes are not mounted at all — 404,
@@ -139,7 +139,7 @@ reverse proxy, A1). Cameras in a non-`streaming` state render their
 `stateDetail` in place of a player rather than an endlessly retrying
 element; each tile links to the camera's detail and playback views. A
 readiness strip polls every 5 s and renders one chip per check —
-`database`, `storage`, `disk` from `/health/ready` — failure detail in the
+`cameras`, `database`, `storage` from `/readyz` — failure detail in the
 tooltip.
 
 A live **event feed** seeds with `{ detectionEvents(limit: 20) { … } }` and
@@ -350,7 +350,7 @@ access tokens (dex does), else the ID token — whichever JWT carries the
 configured audience.
 
 Under `dev-noauth` (`auth.enabled = false`) the login flow is skipped
-entirely and every request goes out unauthenticated. `/health/ready` and
+entirely and every request goes out unauthenticated. `/readyz` and
 `/streams/*` need no token by design ([../api/http.md](../api/http.md) A2).
 
 ## Decisions

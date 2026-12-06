@@ -400,10 +400,10 @@ pub struct StorageConfig {
     /// database or key file, is refused at load. Unused with the `memory`
     /// backend, which spools in memory.
     pub spool_dir: PathBuf,
-    /// Readiness watermark for filesystem backends: `/health/ready` degrades
-    /// (503) when any filesystem root has fewer free bytes than this, while
-    /// recording continues best-effort. Ignored when no filesystem backend is
-    /// configured. Default 1 GiB.
+    /// Free-space watermark for filesystem backends: below it on any root,
+    /// the retention sweeper evicts oldest-first (`disk_evict_enabled`) while
+    /// recording continues. It never affects `/readyz` (adr/0017). Ignored
+    /// when no filesystem backend is configured. Default 1 GiB.
     pub disk_min_free_bytes: u64,
     /// Fsync filesystem segment writes (file + parent dir) after close so a
     /// completed write survives power loss. Default `true`; `false` opts out

@@ -125,6 +125,29 @@ fn storage_failure_maps_to_wiring_error_without_fabricated_path() {
     assert!(!msg.contains("read configuration file"), "{msg}");
 }
 
+/// The master key is unwrapped while the storage stack is built, so a key
+/// that cannot be used fails boot before `/startupz` reports `keys` done
+/// (adr/0017), instead of failing the first recording.
+#[tokio::test]
+async fn storage_build_unwraps_the_master_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = dir.path().join("master.key");
+    let mut config = testkit::ConfigBuilder::in_memory().build();
+    config.storage.encryption = falcon_core::EncryptionConfig {
+        enabled: true,
+        key_vault: falcon_core::KeyVaultConfig::File { path: key.clone() },
+    };
+
+    std::fs::write(&key, [7u8; 31]).unwrap();
+    let Err(err) = super::wire_storage::build_storage(&config).await else {
+        panic!("a 31-byte key must fail the storage build");
+    };
+    assert!(matches!(err, WiringError::Storage(_)), "{err}");
+
+    std::fs::write(&key, [7u8; 32]).unwrap();
+    assert!(super::wire_storage::build_storage(&config).await.is_ok());
+}
+
 fn server_config(bind: &str, public_origin: Option<&str>) -> ServerConfig {
     ServerConfig {
         bind: bind.to_string(),

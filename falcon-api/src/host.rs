@@ -1,12 +1,12 @@
 //! The axum listener the API is served from (adr/0033).
 //!
-//! axum still owns the socket, the health probes, `/metrics`, the HLS
+//! axum still owns the socket, the Kubernetes probes, `/metrics`, the HLS
 //! routes and the ops UI; the REST API is a Kynos [`Service`] that receives
 //! every request no axum route matched. The host's middleware (client-IP
 //! resolution, CORS, metrics, tracing) wraps both.
 
 mod client_ip;
-mod health;
+mod probes;
 
 use std::sync::Arc;
 
@@ -20,8 +20,10 @@ use tower_http::cors::CorsLayer;
 use url::Url;
 
 pub use client_ip::{ClientIp, client_ip, resolve_client_ip};
-pub use health::{
-    CheckStatus, OpsState, ReadinessProbe, ReadinessReport, ops_router, readiness_probe,
+pub use probes::{
+    CameraOwnership, CheckStatus, HEARTBEAT_INTERVAL, Heartbeat, LIVENESS_STALL, OpsState,
+    OwnershipProbe, ProbeFuture, Probes, ReadinessProbe, ReadinessReport, Startup, StartupStep,
+    ops_router, readiness_probe,
 };
 
 use crate::context::Api;

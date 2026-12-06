@@ -43,7 +43,8 @@ defects ([philosophy](docs/philosophy.md) T1, [api/http](docs/api/http.md)):
 - **The ops bind (`server.ops_bind`, the only listener serving
   `/metrics`) is unauthenticated by design** and is scoped by network
   policy.
-- **`GET /version` and `/health/*` are unauthenticated by design.** The
+- **`GET /version`, `/livez`, `/readyz` and `/startupz` are
+  unauthenticated by design.** The
   first is an AGPL section 13 obligation; the health probes serve
   orchestrators.
 - **The `dev-noauth` build feature disables authentication**, which is its

@@ -52,8 +52,8 @@ Key → config → database → objects → start → verify:
 4. Restore the object store root/bucket.
 5. Start Falcon. Boot runs migrations and `quick_check`; a corrupt
    snapshot fails here, loudly.
-6. `curl /health/ready` — `database`, `storage` (and `disk`) checks must
-   all be `ok`.
+6. `curl :9464/readyz` — the `cameras`, `database` and `storage` checks
+   must all be `ok`.
 
 ### Consistency after a partial restore
 
@@ -81,7 +81,7 @@ never resurrects deleted footage.
 | Process crash / panic | **Falcon + orchestrator** | `panic = "abort"` (release profile); any supervised task death trips whole-process shutdown ([../architecture.md](../architecture.md) D5); the orchestrator restarts (`restart: unless-stopped`); boot is crash-safe (migrations + `quick_check`) |
 | Camera flaps | **Falcon** | supervisor reconnect loop with exponential backoff ([../stream/supervision.md](../stream/supervision.md)) |
 | Primary storage backend failure | **Falcon** | synchronous fallbacks within the `fallback_budget`, async replicas ([../storage/redundancy.md](../storage/redundancy.md)) |
-| Disk filling up | **Falcon (signal) + operator (action)** | disk gauges + readiness `disk` watermark ([../storage/interface.md](../storage/interface.md)); readiness is the alert channel, recording continues best-effort ([../api/http.md](../api/http.md) D5); freeing space / retention tuning is the operator's move |
+| Disk filling up | **Falcon (signal) + operator (action)** | disk gauges and below-watermark eviction ([../storage/interface.md](../storage/interface.md)); the gauges are the alert channel, `/readyz` never checks disk (adr/0017), recording continues best-effort; freeing space / retention tuning is the operator's move |
 | Filesystem remounted read-only / ENOSPC on write | **Falcon (signal)** | classified as `MediaCondition` → `falcon_storage_media_condition_total` + warn; writes fail over to fallbacks if configured, else the camera chain retries with backoff |
 | SQLite file corruption | **Falcon (detect) + operator (restore)** | boot `quick_check` refuses to start and names this runbook; restore the DB snapshot — segment bytes are unaffected |
 | Corrupted/tampered segment bytes | **Falcon (detect)** | with encryption on, every read is Poly1305-authenticated — corrupt bytes fail loudly (`OpenFailed`), never play garbage ([../storage/encryption.md](../storage/encryption.md)) |
@@ -102,7 +102,7 @@ the committed baseline is
 
 | Target | Value | Measured (baseline above: 5 × SIGKILL under load, 4 cams @ 30 fps, NVMe) |
 |---|---|---|
-| Crash-to-ready | **≤ 30 s** from process exit to `/health/ready` 200 | max **0.052 s**, mean 0.052 s over 5 post-kill restarts; `quick_check` ok 5/5 |
+| Crash-to-ready | **≤ 30 s** from process exit to `/readyz` 200 | max **0.052 s**, mean 0.052 s over 5 post-kill restarts; `quick_check` ok 5/5 |
 | Bounded footage loss per crash | **at most the one in-flight segment per camera** — ≤ `max_segment_duration` = **8 s** ([../stream/recording.md](../stream/recording.md)) | rows-without-bytes and bytes-without-rows both **0** in every iteration (bound: ≤ 1 per camera); the in-flight segment buffer dies whole — bytes and row together — so the loss is exactly the unsealed tail |
 | Recording availability | **≥ 99.9 %** of wall-clock time per camera per 30-day window, excluding planned restarts and camera-side outages | the gap query below; no 30-day production window has been recorded against it yet |
 

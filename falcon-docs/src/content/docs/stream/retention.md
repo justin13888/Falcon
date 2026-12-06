@@ -127,7 +127,8 @@ the `DiskPressure` view of the `DiskMonitor`
   of footage; still-degraded state continues next tick).
 
 Disabled (`storage.disk_evict_enabled = false`): below-watermark pressure
-degrades readiness only, as before; the composition root logs the choice
+shows only in the disk gauges (`/readyz` never checks disk, adr/0017); the
+composition root logs the choice
 at boot naming the flag.
 
 ## Decisions

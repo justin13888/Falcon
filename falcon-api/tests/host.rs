@@ -11,21 +11,28 @@ use std::sync::Arc;
 
 use axum::Router;
 use falcon_api::{
-    MAX_API_BODY, OpsState, ReadinessProbe, cors_layer, ops_router, readiness_probe,
-    resolve_client_ip, with_api,
+    CameraOwnership, MAX_API_BODY, OpsState, OwnershipProbe, Probes, ReadinessProbe, StartupStep,
+    cors_layer, ops_router, readiness_probe, resolve_client_ip, with_api,
 };
-use falcon_storage::{DiskMonitor, MockStorage, OpendalStorage, Storage, StorageError};
+use falcon_storage::{MockStorage, OpendalStorage, Storage, StorageError};
 use ipnet::IpNet;
 use support::{ADMIN, Harness};
 use url::Url;
 
-/// The server's composition, minus the HLS and UI routes: health on axum,
-/// everything else through the bridge, CORS and client-IP resolution over
-/// both.
+/// The server's composition, minus the HLS and UI routes: the probes on
+/// axum, everything else through the bridge, CORS and client-IP resolution
+/// over both. A `readiness` probe comes with a finished startup.
 fn host(h: &Harness, readiness: Option<ReadinessProbe>, origins: &[Url]) -> Router {
+    let probes = Probes::new();
+    if let Some(readiness) = readiness {
+        for step in StartupStep::ALL {
+            probes.startup().complete(step);
+        }
+        probes.set_readiness(readiness);
+    }
     let ops = ops_router(OpsState {
+        probes,
         metrics: None,
-        readiness,
     });
     let trusted: Arc<Vec<IpNet>> = Arc::new(vec!["127.0.0.1/32".parse().unwrap()]);
     with_api(ops, falcon_api::service(h.api.clone()).unwrap())
@@ -51,46 +58,49 @@ async fn serve(router: Router) -> String {
     format!("http://{addr}")
 }
 
+/// An ownership probe answering `ownership` verbatim.
+fn owning(ownership: Result<CameraOwnership, String>) -> OwnershipProbe {
+    Arc::new(move || {
+        let ownership = ownership.clone();
+        Box::pin(async move { ownership })
+    })
+}
+
+const NO_CAMERAS: CameraOwnership = CameraOwnership {
+    owned: 0,
+    any_expected: false,
+};
+
 async fn ready(
     h: &Harness,
     storage: Arc<dyn Storage>,
-    disk: Option<Arc<DiskMonitor>>,
+    ownership: Result<CameraOwnership, String>,
 ) -> reqwest::Response {
-    let probe = readiness_probe(h.infra.repos.clone(), storage, disk);
+    let probe = readiness_probe(h.infra.repos.clone(), storage, owning(ownership));
     let base = serve(host(h, Some(probe), &[])).await;
-    reqwest::get(format!("{base}/health/ready")).await.unwrap()
+    reqwest::get(format!("{base}/readyz")).await.unwrap()
 }
 
+/// The checks are exactly the database, storage and camera ownership: the
+/// disk is never a readiness input (adr/0017).
 #[tokio::test]
 async fn ready_is_200_with_live_dependencies() {
     let h = Harness::new().await;
-    let resp = ready(&h, Arc::new(OpendalStorage::memory().unwrap()), None).await;
-    assert_eq!(resp.status().as_u16(), 200);
-    let body: serde_json::Value = resp.json().await.unwrap();
-    assert_eq!(body["status"], "ready");
-    assert_eq!(body["checks"]["database"], "ok");
-    assert_eq!(body["checks"]["storage"], "ok");
-}
-
-/// Readiness is the alert channel, not a kill switch: a disk below the
-/// watermark degrades it while recording continues best-effort.
-#[tokio::test]
-async fn ready_is_503_below_the_disk_watermark() {
-    let h = Harness::new().await;
-    let tmp = tempfile::tempdir().unwrap();
-    let monitor = Arc::new(DiskMonitor::new(vec![tmp.path().to_path_buf()], u64::MAX));
     let resp = ready(
         &h,
         Arc::new(OpendalStorage::memory().unwrap()),
-        Some(monitor),
+        Ok(NO_CAMERAS),
     )
     .await;
-    assert_eq!(resp.status().as_u16(), 503);
+    assert_eq!(resp.status().as_u16(), 200);
     let body: serde_json::Value = resp.json().await.unwrap();
-    assert_eq!(body["status"], "degraded");
-    assert_eq!(body["checks"]["database"], "ok");
-    let disk = body["checks"]["disk"].as_str().unwrap();
-    assert!(disk.contains("disk_min_free_bytes"), "{disk}");
+    assert_eq!(
+        body,
+        serde_json::json!({
+            "status": "ready",
+            "checks": { "cameras": "ok", "database": "ok", "storage": "ok" },
+        })
+    );
 }
 
 #[tokio::test]
@@ -103,11 +113,67 @@ async fn ready_is_503_when_storage_is_unavailable() {
             reason: "injected probe failure",
         })
     });
-    let resp = ready(&h, Arc::new(mock), None).await;
+    let resp = ready(&h, Arc::new(mock), Ok(NO_CAMERAS)).await;
     assert_eq!(resp.status().as_u16(), 503);
     let body: serde_json::Value = resp.json().await.unwrap();
     assert_eq!(body["checks"]["database"], "ok");
     assert_ne!(body["checks"]["storage"], "ok");
+}
+
+#[tokio::test]
+async fn ready_is_503_when_the_database_is_unavailable() {
+    let h = Harness::new().await;
+    h.infra.pool.shutdown(false).await;
+    let resp = ready(
+        &h,
+        Arc::new(OpendalStorage::memory().unwrap()),
+        Ok(NO_CAMERAS),
+    )
+    .await;
+    assert_eq!(resp.status().as_u16(), 503);
+    let body: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(body["status"], "degraded");
+    assert_ne!(body["checks"]["database"], "ok");
+    assert_eq!(body["checks"]["storage"], "ok");
+}
+
+/// Configured cameras with none owned is not ready; one owned camera, or
+/// none expected, is.
+#[tokio::test]
+async fn ready_requires_an_owned_camera_when_cameras_are_expected() {
+    let h = Harness::new().await;
+    let storage = || Arc::new(OpendalStorage::memory().unwrap()) as Arc<dyn Storage>;
+    let unowned = CameraOwnership {
+        owned: 0,
+        any_expected: true,
+    };
+    let resp = ready(&h, storage(), Ok(unowned)).await;
+    assert_eq!(resp.status().as_u16(), 503);
+    let body: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(body["status"], "degraded");
+    assert_ne!(body["checks"]["cameras"], "ok");
+
+    let owned = CameraOwnership {
+        owned: 1,
+        any_expected: true,
+    };
+    assert_eq!(ready(&h, storage(), Ok(owned)).await.status().as_u16(), 200);
+
+    let resp = ready(&h, storage(), Err("lease table unreachable".into())).await;
+    assert_eq!(resp.status().as_u16(), 503);
+    let body: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(body["checks"]["cameras"], "lease table unreachable");
+}
+
+/// The old `/health/*` paths are gone, not aliased.
+#[tokio::test]
+async fn the_old_health_paths_are_not_served() {
+    let h = Harness::new().await;
+    let base = serve(host(&h, None, &[])).await;
+    for path in ["/health/live", "/health/ready"] {
+        let resp = reqwest::get(format!("{base}{path}")).await.unwrap();
+        assert_eq!(resp.status().as_u16(), 404, "{path}");
+    }
 }
 
 async fn preflight(base: &str, origin: &str, method: &str) -> reqwest::Response {

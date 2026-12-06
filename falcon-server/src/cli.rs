@@ -37,13 +37,14 @@ pub(crate) enum Command {
     /// Print a base64-encoded random 32-byte master key to stdout. Use this
     /// to bootstrap the at-rest encryption key.
     GenerateKey,
-    /// Probe the server's own liveness endpoint (`/health/live`) and exit `0`
-    /// when it answers 200, nonzero otherwise. Written for exec-form container
-    /// `HEALTHCHECK` invocation: the distroless image has no shell and no
-    /// curl, so the binary probes itself. Prints nothing on success.
+    /// Probe the server's own liveness endpoint (`/livez` on the ops
+    /// listener) and exit `0` when it answers 200, nonzero otherwise. Written
+    /// for exec-form container `HEALTHCHECK` invocation: the distroless image
+    /// has no shell and no curl, so the binary probes itself. Prints nothing
+    /// on success.
     Healthcheck {
-        /// Absolute URL to probe; overrides derivation from `server.bind` for
-        /// split binds, reverse-proxied setups, or diagnostics.
+        /// Absolute URL to probe; overrides derivation from `server.ops_bind`
+        /// for remapped ports, reverse-proxied setups, or diagnostics.
         #[arg(long)]
         url: Option<String>,
         /// Combined connect + read deadline in seconds; exceeding it is a

@@ -30,9 +30,10 @@ pub use context::{Api, ApiContext, CameraLifecycle, CameraLifecycleError, NoopCa
 pub use discovery::{DiscoveredDeviceInfo, DiscoveryBackend, DiscoveryError, NoDiscovery};
 pub use error::{ApiError, PROBLEM_BASE};
 pub use host::{
-    ApiMetrics, CheckStatus, ClientIp, MAX_API_BODY, OpsState, ReadinessProbe, ReadinessReport,
-    client_ip, cors_layer, ops_router, readiness_probe, resolve_client_ip, track_http_metrics,
-    with_api,
+    ApiMetrics, CameraOwnership, CheckStatus, ClientIp, HEARTBEAT_INTERVAL, Heartbeat,
+    LIVENESS_STALL, MAX_API_BODY, OpsState, OwnershipProbe, ProbeFuture, Probes, ReadinessProbe,
+    ReadinessReport, Startup, StartupStep, client_ip, cors_layer, ops_router, readiness_probe,
+    resolve_client_ip, track_http_metrics, with_api,
 };
 pub use journal::{FEED_CAPACITY, JOURNAL_RETENTION, JournalFeed, run_journal_writer};
 pub use request::RequestMeta;

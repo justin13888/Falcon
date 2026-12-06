@@ -34,7 +34,7 @@ Subcommands (`cli.rs:24-49`; clap renders variants kebab-case):
 | `generate-key` | print a base64 (standard alphabet) random 32-byte master key to stdout (`main.rs:73-78`); pairs with the `env` key vault ([storage/encryption](../storage/encryption.md)) | none | none |
 | `discover` | WS-Discovery multicast probe for ONVIF devices; prints a listing, or `[cameras.<label>]` TOML with `--toml` (below) | **multi-thread** | none |
 | `camera-test` | probe one camera and print a structured JSON compatibility report to stdout (below) | **current-thread** | `init_minimal_stderr(&cfg.observability.log_filter)` — logs to **stderr** so the stdout report pipes cleanly (A3) |
-| `healthcheck` | HTTP GET the server's own `/health/live`; exit `0` when live, nonzero otherwise (below, `main.rs:87-123`) | **current-thread** (`main.rs:113-115`) | none |
+| `healthcheck` | HTTP GET the server's own `/livez` on the ops listener; exit `0` when live, nonzero otherwise (below, `main.rs:87-123`) | **current-thread** (`main.rs:113-115`) | none |
 
 Process-wide setup: `color_eyre::install()` runs first for all commands
 (`main.rs:21`). Exit status is nonzero on any `eyre::Result` error.
@@ -177,7 +177,7 @@ database, and starts no server: the probe is entirely outbound.
 
 The runtime image is distroless — no shell, no curl
 ([operations/deployment](../operations/deployment.md)) — so a container
-`HEALTHCHECK` cannot be a shell probe against `/health/live`. The binary
+`HEALTHCHECK` cannot be a shell probe against `/livez`. The binary
 probes itself instead: `healthcheck` issues one HTTP GET, prints nothing
 on success, and exits `0` if the response status is `200`, nonzero
 otherwise. It is written for exec-form invocation
@@ -185,19 +185,20 @@ otherwise. It is written for exec-form invocation
 interpreter in the path.
 
 ```
-falcon [-c /etc/falcon/config.toml] healthcheck [--url http://127.0.0.1:3000/health/live]
+falcon [-c /etc/falcon/config.toml] healthcheck [--url http://127.0.0.1:9464/livez]
 ```
 
 | Argument / flag | Default | Meaning |
 |---|---|---|
-| `--url <url>` | derived from `server.bind` (below) | absolute URL to probe; overrides derivation for split binds, reverse-proxied setups, or diagnostics |
+| `--url <url>` | derived from `server.ops_bind` (below) | absolute URL to probe; overrides derivation for remapped ports, reverse-proxied setups, or diagnostics |
 | `--timeout <seconds>` | `2` | combined connect + read deadline; exceeding it is a failure |
 
 **URL derivation.** With no arguments the subcommand loads config through
 the same global `--config` path and `FALCON_*` overlay the running process
-used, takes `server.bind` ([configuration](../configuration.md)), and
-probes `http://{host}:{port}/health/live` — no new config key, and no
-argument the operator must keep in sync with the bind. A wildcard bind
+used, takes `server.ops_bind` ([configuration](../configuration.md)), and
+probes `http://{host}:{port}/livez` — no argument the operator must keep
+in sync with the bind. The ops listener binds before anything else is
+wired, so the probe answers through a slow boot. A wildcard bind
 host (`0.0.0.0`, `::`, or empty) is not a connectable address, so it is
 rewritten to loopback (`127.0.0.1`, `::1`); the port is used verbatim.
 This is what makes the probe work inside the container with zero extra
@@ -211,17 +212,15 @@ to catch. Two seconds bounds connect and read together; a liveness
 handler that cannot answer a static `200` inside that window is not live
 in any operationally useful sense.
 
-**It probes liveness, not readiness — deliberately.** `/health/ready`
-performs real dependency checks and degrades to 503 when the disk
-watermark trips, but readiness is an alert channel and explicitly **not**
-a kill switch ([api/http](../api/http.md) D5): recording continues
-best-effort while a monitor raises the condition. Wiring a container
-healthcheck to readiness would convert that warning into a restart loop
-exactly when the operator needs the process up to triage a full disk — the
-server would be killed, restarted, fail readiness again, and be killed
-again, while still holding the recordings the operator is trying to prune.
-`/health/live` answers process liveness only, which is the restart signal.
-Do not "fix" this by pointing the probe at `/health/ready`.
+**It probes liveness, not readiness — deliberately.** `/readyz` performs
+real dependency checks and degrades to 503 when the database or storage is
+unreachable, but readiness takes a replica out of rotation and is
+explicitly **not** a kill switch ([api/http](../api/http.md) D5,
+adr/0017): recording continues best-effort. Wiring a container healthcheck
+to readiness would turn an unreachable bucket into a restart loop exactly
+when the operator needs the process up to triage it. `/livez` answers
+process liveness only, which is the restart signal. Do not "fix" this by
+pointing the probe at `/readyz`.
 
 Like `migrate`, `healthcheck` runs on the **current-thread** runtime (D2):
 one short outbound HTTP request has no concurrency to exploit, and
@@ -234,7 +233,7 @@ Exit codes:
 
 | Code | Meaning |
 |---|---|
-| `0` | `200` from `/health/live` — the process is live |
+| `0` | `200` from `/livez` — the process is live |
 | `1` | usage or configuration error (unreadable config, malformed `--url`) |
 | `2` | probe failed: connection refused, timeout, or a non-`200` status |
 

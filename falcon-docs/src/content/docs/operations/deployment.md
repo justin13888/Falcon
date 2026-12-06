@@ -271,17 +271,17 @@ HEALTHCHECK --interval=15s --timeout=3s --start-period=30s --retries=3 \
 
 Three properties are load-bearing.
 
-**It probes `/health/live`, never `/health/ready` (D5).** This is the
-correctness point of the whole section and it must not be "fixed" later.
-Readiness is an alert channel, not a kill switch
-([api/http](../api/http.md) D5): a full disk fails the `disk` check and
-degrades `/health/ready` to 503 *while recording continues best-effort*.
-A healthcheck pointed at readiness would therefore mark the container
-unhealthy and hand it to the restart policy exactly when a disk is
-filling — converting an operator-actionable warning into a crash loop, and
-destroying the running process the operator needs alive to triage. Disk
-pressure, a flapping S3 endpoint, and a slow database are all conditions
-where the correct action is *keep the server up and page a human*.
+**It probes `/livez`, never `/readyz` (D5).** This is the correctness
+point of the whole section and it must not be "fixed" later. Readiness
+takes a replica out of rotation, it is not a kill switch
+([api/http](../api/http.md) D5, adr/0017): an unreachable bucket fails
+the `storage` check and degrades `/readyz` to 503 *while recording
+continues best-effort*. A healthcheck pointed at readiness would mark the
+container unhealthy and hand it to the restart policy exactly then —
+converting an operator-actionable warning into a crash loop. A flapping
+S3 endpoint, a slow database and a filling disk (which `/readyz` never
+checks) are all conditions where the correct action is *keep the server
+up and page a human*.
 Liveness answers the only question a restart can fix: is this process
 still able to serve HTTP at all.
 
@@ -290,7 +290,7 @@ still able to serve HTTP at all.
 `wget`. The exec-form `CMD` above therefore invokes the one executable in
 the image, so the probe is a **`falcon healthcheck` subcommand**: it reads
 the same config the server does, derives the local probe URL from
-`server.bind`, issues `GET /health/live`, and exits `0` on 200 / non-zero
+`server.ops_bind`, issues `GET /livez`, and exits `0` on 200 / non-zero
 otherwise. It builds no Tokio multi-thread runtime and initializes no
 observability ([server/runtime](../server/runtime.md) D2 class:
 short-lived verb). Rejected alternatives: adding a shell or busybox to the
@@ -512,15 +512,15 @@ image.
 - **D4 — Strict lint wall at the workspace root.** Every crate inherits
   `[workspace.lints]` via `[lints] workspace = true`; `unsafe_code` is
   forbidden outright, panicking constructs warn so they surface in review.
-- **D5 — The container healthcheck probes `/health/live`, and this is not
-  negotiable.** Readiness is an alert channel, not a kill switch
-  ([api/http](../api/http.md) D5). Wiring the healthcheck to
-  `/health/ready` would make a full disk, a briefly unreachable S3
-  endpoint, or a slow database restart the container — a restart that
+- **D5 — The container healthcheck probes `/livez`, and this is not
+  negotiable.** Readiness is not a kill switch
+  ([api/http](../api/http.md) D5, adr/0017). Wiring the healthcheck to
+  `/readyz` would make a briefly unreachable S3 endpoint or a slow
+  database restart the container — a restart that
   fixes none of those conditions, loses the in-flight recording buffers,
   and repeats forever while an operator is trying to triage. Availability
   during degradation is the entire point of a surveillance recorder.
-  Rejected: `/health/ready` as the probe target (crash loop on degraded
+  Rejected: `/readyz` as the probe target (crash loop on degraded
   dependencies), and no healthcheck at all (a wedged process that still
   holds its listener is then invisible to the orchestrator).
 - **D6 — Liveness probe + orchestrator restart policy is the whole
