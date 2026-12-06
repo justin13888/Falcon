@@ -34,6 +34,14 @@ figment sources, later wins:
    `FALCON_CONFIG` (the CLI config-file path) and `FALCON_MASTER_KEY` (the
    default encryption key vault variable).
 
+Layers merge key by key, with one exception: a tagged enum
+(`storage.primary` by `kind`, `storage.encryption.key_vault` by `source`).
+A layer naming a different variant from a lower layer replaces the lower
+layers' value wholesale, so `kind = "s3"` does not inherit the default
+filesystem `root`. A layer naming the same variant, or no tag (e.g.
+`FALCON_STORAGE__PRIMARY__ROOT` alone), still merges key by key. Errors
+still name the layer (file or env) a bad value came from.
+
 After extraction, `load` runs `validator::Validate` on the tree, then
 explicitly validates each `cameras.*` entry (because `#[validate(nested)]`
 does not descend into map values), surfacing the first failure with the
@@ -354,7 +362,10 @@ parameters the cadence is one keyframe per target segment duration
 
 - **D1 — Figment layering (defaults → TOML → env).** One extraction point,
   one precedence rule, and `Serialized::defaults` guarantees the defaults
-  and the serde model can never diverge. Rejected: hand-rolled
+  and the serde model can never diverge. A tagged enum switched to
+  another variant by a higher layer replaces the lower layers' value
+  instead of merging into it (issue #101); the defaults stay a layer,
+  pruned per key, so tag-less field overrides keep working. Rejected: hand-rolled
   `env::var` overrides (scattered precedence) and clap-only config (no
   file story for 20+ keys).
 - **D2 — `deny_unknown_fields` everywhere.** A typo'd key must be a startup
