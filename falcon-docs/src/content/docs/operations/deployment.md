@@ -349,7 +349,8 @@ the two values are kept in sync in `deploy/compose.yaml`.
   `127.0.0.1` (hosts-file entry; port 5556 is published) because the
   issuer URL is `http://dex:5556/dex` inside and outside the token.
 - **prometheus** (`deploy/prometheus.yaml`): global `scrape_interval:
-  15s`, one job `falcon`, target `falcon:3000`, `metrics_path: /metrics`
+  15s`, one job `falcon`, target `falcon:9464` (the ops listener,
+  `server.ops_bind`), `metrics_path: /metrics`
   (unauthenticated by design, [api/http](../api/http.md) A2), and
   `rule_files` loading `deploy/prometheus-rules.yaml` — the worked
   disk-free alerting rule (`FalconDiskFreeLow` on

@@ -73,6 +73,7 @@ Duration-typed keys: `storage.fallback_budget`, `storage.orphan_grace`,
 | Key | Default | Validation | Meaning |
 |---|---|---|---|
 | `bind` | `"0.0.0.0:3000"` | length ≥ 3 | `host:port` for the HTTP/GraphQL/HLS server |
+| `ops_bind` | `"0.0.0.0:9464"` | length ≥ 3; differs from `bind` unless the port is `0` | `host:port` of the ops listener: `/metrics`, served **only** here, and the probes (adr/0017). Unauthenticated: keep it off the public edge |
 | `public_origin` | unset | valid URL | origin used to materialize absolute URLs (HLS `liveStream`); falls back to `http://{bind}` (`falcon-server/src/wiring.rs:222`) |
 | `cors_allow_origins` | `[]` | valid URLs | CORS origins; empty = same-origin only |
 | `enable_ui` | `true` | — | expose the ops UI at `/ui` ([server/ops-ui](server/ops-ui.md)); disabled ⇒ routes not mounted (404) |
@@ -94,7 +95,6 @@ the proxies that actually front the process
 | `otlp_endpoint` | unset | valid URL | OTLP gRPC endpoint; unset = no trace export |
 | `service_name` | `"falcon"` | length ≥ 1 | `service.name` resource attribute |
 | `trace_sample_ratio` | `1.0` | `[0.0, 1.0]` | span sample fraction |
-| `metrics_bind` | unset | length ≥ 3 | optional second `host:port` for the ops surface (`/metrics` + `/health/*`). When set, `/metrics` is served **only** there, so the unauthenticated scrape target can sit behind its own firewall policy ([api/http](api/http.md) route table). Unset = single listener on `server.bind` |
 
 ### `[storage]` (`falcon-core/src/config.rs:212-286`)
 

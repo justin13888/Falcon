@@ -304,9 +304,7 @@ pub(crate) async fn run_server(
         handles.push(analysis_flush_handle);
     }
     handles.push(refresh_handle);
-    if let Some(ops_handle) = ops_handle {
-        handles.push(ops_handle);
-    }
+    handles.push(ops_handle);
     if let Some(disk_handle) = disk_handle {
         handles.push(disk_handle);
     }

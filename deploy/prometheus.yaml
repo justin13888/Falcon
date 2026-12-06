@@ -10,5 +10,6 @@ rule_files:
 scrape_configs:
   - job_name: falcon
     static_configs:
-      - targets: ["falcon:3000"]
+      # The ops listener (server.ops_bind): /metrics is served nowhere else.
+      - targets: ["falcon:9464"]
     metrics_path: /metrics

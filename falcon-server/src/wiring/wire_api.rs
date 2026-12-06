@@ -170,17 +170,11 @@ pub(super) async fn build_router(
     }
     let service = falcon_api::service(Api::new(context, verifier))
         .map_err(|e| eyre::eyre!("api router: {e}"))?;
-    // With a split ops bind (`observability.metrics_bind`), `/metrics` exists
-    // only on the ops listener, so the main listener's health routes are
-    // built without a metrics handle ([api/http] route table).
+    // `/metrics` exists only on the ops listener (adr/0017), so the main
+    // listener's health routes are built without a metrics handle.
     let metrics = MetricsHandle::new(guard.metrics_handle());
-    let split_ops = config.observability.metrics_bind.is_some();
     let health = ops_router(OpsState {
-        metrics: if split_ops {
-            None
-        } else {
-            Some(metrics.clone())
-        },
+        metrics: None,
         readiness: Some(readiness.clone()),
     });
     // Middleware: an exact-origin CORS allowlist from `server.cors_allow_origins`
@@ -218,44 +212,39 @@ pub(super) async fn build_router(
     Ok((router, metrics, readiness))
 }
 
-/// Start the `ops-http` listener when `observability.metrics_bind` splits
-/// `/metrics` and `/health/*` onto their own bind.
+/// Start the `ops-http` listener on `server.ops_bind`: `/metrics`, served
+/// nowhere else, and the health probes (adr/0017).
 pub(super) async fn spawn_ops_listener(
     config: &FalconConfig,
     metrics: MetricsHandle,
     readiness: ReadinessProbe,
     shutdown: &GracefulShutdown,
-) -> eyre::Result<Option<JoinHandle<()>>> {
-    // Ops listener: `/metrics` + `/health/*` on their own bind, supervised like
-    // every other long-running task so its death trips process-wide shutdown.
-    Ok(
-        if let Some(ops_bind) = config.observability.metrics_bind.clone() {
-            let ops_router = ops_router(OpsState {
-                metrics: Some(metrics),
-                readiness: Some(readiness),
-            })
-            .layer(TraceLayer::new_for_http());
-            let ops_listener = tokio::net::TcpListener::bind(&ops_bind)
+) -> eyre::Result<JoinHandle<()>> {
+    // Supervised like every other long-running task, so its death trips
+    // process-wide shutdown.
+    let ops_bind = &config.server.ops_bind;
+    let ops_router = ops_router(OpsState {
+        metrics: Some(metrics),
+        readiness: Some(readiness),
+    })
+    .layer(TraceLayer::new_for_http());
+    let ops_listener = tokio::net::TcpListener::bind(ops_bind)
+        .await
+        .with_context(|| format!("bind {ops_bind} (server.ops_bind)"))?;
+    info!(bind = %ops_bind, "starting ops server (/metrics, /health)");
+    let ops_shutdown = shutdown.clone();
+    Ok(spawn_supervised_unit(
+        "ops-http",
+        shutdown.clone(),
+        async move {
+            if let Err(e) = axum::serve(ops_listener, ops_router)
+                .with_graceful_shutdown(async move { ops_shutdown.wait().await })
                 .await
-                .with_context(|| format!("bind {ops_bind} (observability.metrics_bind)"))?;
-            info!(bind = %ops_bind, "starting ops server (/metrics, /health)");
-            let ops_shutdown = shutdown.clone();
-            Some(spawn_supervised_unit(
-                "ops-http",
-                shutdown.clone(),
-                async move {
-                    if let Err(e) = axum::serve(ops_listener, ops_router)
-                        .with_graceful_shutdown(async move { ops_shutdown.wait().await })
-                        .await
-                    {
-                        warn!(error = %e, "ops server exited with error");
-                    }
-                },
-            ))
-        } else {
-            None
+            {
+                warn!(error = %e, "ops server exited with error");
+            }
         },
-    )
+    ))
 }
 
 /// Serve `router` on `server.bind` until the shutdown root fires.

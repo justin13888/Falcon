@@ -25,6 +25,9 @@ services:
       # the proxy at localhost:8080; anything measuring the rate-limit or
       # client-IP behavior must go through it.
       - "3000:3000"
+      # The ops listener (/metrics and the probes), loopback only: it is
+      # unauthenticated by design.
+      - "127.0.0.1:9464:9464"
     environment:
       # Log verbosity is config, not RUST_LOG (never read): set
       # FALCON_OBSERVABILITY__LOG_FILTER to override observability.log_filter.

@@ -3,6 +3,7 @@
 
 [server]
 bind = "0.0.0.0:3000"
+ops_bind = "0.0.0.0:9464"               # /metrics and /livez, /readyz, /startupz (adr/0017)
 public_origin = "http://localhost:3000"
 enable_ui = true                        # ops UI at /ui (docs/server/ops-ui.md)
 
@@ -12,8 +13,6 @@ log_json = false
 service_name = "falcon"
 trace_sample_ratio = 1.0
 # otlp_endpoint = "http://otel-collector:4317"
-# Serve /metrics (+ /health/*) from a second, firewall-separable listener:
-# metrics_bind = "127.0.0.1:9464"
 
 [database]
 url = "sqlite:///app/data/falcon.sqlite?mode=rwc"

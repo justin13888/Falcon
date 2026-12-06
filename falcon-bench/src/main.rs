@@ -672,7 +672,7 @@ impl Server {
 
         let mut builder = ConfigBuilder::in_memory()
             .bind(&bind)
-            .metrics_bind(&ops_bind)
+            .ops_bind(&ops_bind)
             .enable_ui(false)
             .public_origin(url::Url::parse(&format!("http://{bind}")).expect("origin"))
             .database_url(format!(

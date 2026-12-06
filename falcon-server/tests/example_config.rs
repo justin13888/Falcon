@@ -55,6 +55,7 @@ fn example_config_passes_config_validate() {
 const LIVE_FIXTURE: &str = r#"
 [server]
 bind = "0.0.0.0:3000"
+ops_bind = "0.0.0.0:9464"
 public_origin = "http://localhost:3000"
 cors_allow_origins = ["http://localhost:5173"]
 enable_ui = true
@@ -66,7 +67,6 @@ log_json = true
 otlp_endpoint = "http://otel-collector:4317"
 service_name = "falcon"
 trace_sample_ratio = 0.5
-metrics_bind = "127.0.0.1:9464"
 
 [database]
 url = "sqlite://data/falcon.sqlite?mode=rwc"

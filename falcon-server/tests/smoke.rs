@@ -313,11 +313,10 @@ fn healthcheck_exit_codes_against_dead_port_and_bad_url() {
     assert!(out.stdout.is_empty(), "no stdout on usage error");
 }
 
-/// With `observability.metrics_bind` set, `/metrics` exists **only** on the
-/// ops listener (404 on the main bind) while `/health/ready` answers on both
-/// ([api/http] route table, [server/wiring] ops listener).
+/// `/metrics` exists **only** on the ops listener at `server.ops_bind` (404
+/// on the main bind) while `/health/ready` answers on both (adr/0017).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn split_metrics_bind_moves_scrape_target_off_main_bind() {
+async fn metrics_are_served_only_on_the_ops_bind() {
     let issuer = MockIssuer::start().await;
     let bind = format!("127.0.0.1:{}", free_port());
     let ops_bind = format!("127.0.0.1:{}", free_port());
@@ -329,7 +328,7 @@ async fn split_metrics_bind_moves_scrape_target_off_main_bind() {
     ConfigBuilder::in_memory()
         .with_auth(issuer_url, "falcon")
         .bind(&bind)
-        .metrics_bind(&ops_bind)
+        .ops_bind(&ops_bind)
         .enable_ui(false)
         .public_origin(url::Url::parse(&format!("http://{bind}")).unwrap())
         .database_url(format!("sqlite://{}?mode=rwc", db_path.display()))

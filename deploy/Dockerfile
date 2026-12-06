@@ -182,7 +182,9 @@ ENV FALCON_CONFIG=/etc/falcon/config.toml \
     ORT_DYLIB_PATH=/usr/local/lib/onnxruntime/libonnxruntime.so \
     LD_LIBRARY_PATH=/usr/local/lib/onnxruntime
 
-EXPOSE 3000
+# 3000: the API, HLS and the ops UI. 9464: the ops listener (/metrics and
+# the probes, server.ops_bind), unauthenticated and kept off the public edge.
+EXPOSE 3000 9464
 USER 65532:65532
 
 # Liveness self-probe: distroless has no shell and no curl, so the binary

@@ -4,7 +4,7 @@ status: draft
 ---
 
 **Owns:** `deploy/nginx/*` (the shipped canonical nginx configuration) + operator guidance for fronting Falcon with a reverse proxy
-**Related:** [../api/http.md](../api/http.md) (TLS assumption A1, unauthenticated surfaces A2, CORS), [../configuration.md](../configuration.md) (`server.public_origin`, `server.cors_allow_origins`, `observability.metrics_bind`), [../stream/hls.md](../stream/hls.md) (playlist/segment cache semantics), [deployment.md](deployment.md)
+**Related:** [../api/http.md](../api/http.md) (TLS assumption A1, unauthenticated surfaces A2, CORS), [../configuration.md](../configuration.md) (`server.public_origin`, `server.cors_allow_origins`, `server.ops_bind`), [../stream/hls.md](../stream/hls.md) (playlist/segment cache semantics), [deployment.md](deployment.md)
 
 ## Purpose
 
@@ -37,10 +37,9 @@ network policy for the unauthenticated surfaces.
 5. **Network policy for unauthenticated surfaces**: `/metrics` and
    `/streams/*` are unauthenticated by design
    ([../api/http.md](../api/http.md) A2). Expose `/streams/*` only if the
-   deployment accepts network-trusted stream access; keep `/metrics` off
-   the public origin — with `observability.metrics_bind` set, `/metrics`
-   is not even mounted on the public bind, and the ops port is simply not
-   proxied.
+   deployment accepts network-trusted stream access. `/metrics` is served
+   only on the ops listener (`server.ops_bind`), never on the public bind;
+   the ops port is simply not proxied.
 6. **Rate limiting and connection caps are configured here, not in
    Falcon** ([../api/http.md](../api/http.md) D6). Falcon applies none, so
    an unfronted deployment has no flood protection at all. Worked

@@ -112,12 +112,11 @@ heart of it — the implementation-selection matrix.
     `ApiState`, router = API merged with the HLS router, plus the ops-UI
     router when `server.enable_ui`
     ([server/ops-ui](ops-ui.md); `wiring.rs`).
-14. Ops listener, only when `observability.metrics_bind` is set: bind it,
-    serve `ops_router(OpsState { metrics, readiness })` from a supervised
-    task with the same graceful-shutdown token. The metrics handle then goes
-    **only** to the ops router — `ApiState.metrics = None`, so `/metrics`
-    is absent (404) from the main bind
-    ([api/http](../api/http.md) route table).
+14. Ops listener on `server.ops_bind`: bind it, serve
+    `ops_router(OpsState { metrics, readiness })` from a supervised task
+    with the same graceful-shutdown token. The metrics handle goes **only**
+    to the ops router, so `/metrics` is absent (404) from the main bind
+    (adr/0017, [api/http](../api/http.md) route table).
 15. Bind `server.bind` and serve with graceful shutdown on the root token.
 16. Drain: join supervised tasks with a bounded timeout
     (`await_with_timeout`, 30s, [core/shutdown](../core/shutdown.md)), then
