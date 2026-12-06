@@ -1,0 +1,65 @@
+amends "Adr.pkl"
+
+id = 44
+title = "Runtime configuration in the database"
+status = "accepted"
+date = "2026-12-06"
+context {
+  "Cameras and analysis settings lived in the TOML file, read once at boot: a camera added through the API got pinned defaults and no substream, and changing any setting meant editing a file and restarting."
+  "Camera passwords sat in environment variables named by the file, out of reach of the API that manages cameras."
+  "The process must log and reach its database before it can read anything from that database, and the API that edits settings must authenticate whoever edits them."
+  "Replicas share one database (record 37), and a change written by one of them, or by a CLI, must reach the others."
+  "The key-ID'd envelope of DEKs under a KEK has not landed; the master key from the key vault, used through HKDF, is what exists."
+}
+decision {
+  "The file is bootstrap only: `server` (the listeners), `database`, `storage` with its encryption key vault (the keys), `auth` (the trust root of the API that edits the rest) and `observability` (needed before the database answers). Any other section is refused at load."
+  "Global runtime settings are one document of `ingest`, `detection`, `face` and `audio` in a single-row `settings` table with a revision. `GET` and `PUT /api/settings` read and replace it whole; a `PUT` naming a stale revision is a 409. Both need admin."
+  "A camera is its row: name, URL and transport columns, `settings_json` for its per-camera settings (NULL is the defaults), `zones_json`, `masks_json`, sealed credentials, and a `config_revision` every configuration write bumps."
+  "A camera's default settings are 2 s segments, keep forever, motion gating off, detection and faces on, luma motion, no LL-HLS. A camera added through the API carries every setting, its substream included."
+  "One reconciler applies cameras: an API write calls it for that camera after committing, and it polls every 10 s, comparing each row's `config_revision` with the running chain's, so a change from a CLI or another replica applies without a restart."
+  "A camera whose chain cannot be built is logged and marked unhealthy, and retried only once its revision changes; boot no longer aborts on one bad camera, since only a running server can fix it."
+  "A settings change rebuilds, inside the running process, what settings feed: models, the inference scheduler, the audio analyzer, the camera registry with every chain, and the API router. The pool, storage, listeners, event bus, journal, alert engine and sweepers persist."
+  "The main listener stays bound through a rebuild and answers 503 with `Retry-After: 1` until the new router is in place."
+  "A rebuild that fails falls back to the last settings that built; a `PUT` that caused it writes the previous document back and answers 422. Stored settings that fail at boot fall back to the defaults and degrade the `settings` health component."
+  "A camera's username and password are sealed together: XChaCha20-Poly1305 under a key HKDF-SHA256 derives from the master key with a fresh 24-byte nonce as salt, the camera id as AAD, and a leading format version byte so a later envelope can re-wrap them."
+  "Credentials need the key vault whether or not footage is encrypted; a write carrying them without a readable key is refused. Responses carry only `has_credentials`, and a camera URL holding userinfo is refused, so no password lands in a plaintext column."
+  "`password_env` is gone: RTSP and ONVIF take the decrypted password. `falcon config import FILE` reads the old sections (`ingest`, `detection`, `face`, `audio`, `cameras.<label>` with `password_env` read then), skips bootstrap ones, and writes the database."
+  "Retention reads each camera's `retention_days` from the database at every sweep, and the motion-gate keyframe feed always exists, so a camera that gains either at runtime is served."
+}
+consequences {
+  "Everything an operator tunes is editable over REST, and an old single-file configuration migrates with one `falcon config import`."
+  "A settings change interrupts every camera's recording for a moment and ends open event streams, like the restart it replaces, but the process, its listeners and its sessions survive."
+  "Out-of-band writes apply within one poll, about 10 s; API writes apply before the request answers."
+  "Losing the master key loses every camera's credentials as well as encrypted footage; they are re-entered through the API."
+  "Infrastructure-as-code seeds cameras and settings with `falcon config import` rather than the TOML it renders, and a Helm values file holds bootstrap keys only."
+  "Two sources of camera truth, file and database, and the precedence rules between them are gone, along with `zones_source` and `masks_source` in the API."
+}
+alternatives {
+  new {
+    option = "Move every section, auth and observability included, into the database"
+    rejectedBecause =
+      "Logging must work before the database answers, and an auth setting written through the API it protects could lock every operator out with nothing left to sign in with."
+  }
+  new {
+    option = "Hot-apply each settings section on its own subsystem"
+    rejectedBecause =
+      "Models, the face matcher the API holds and the audio demux every chain carries are built once; one rebuild covers every section and every future one with a single path to test."
+  }
+  new {
+    option = "Restart the process to apply settings, as Frigate does"
+    rejectedBecause =
+      "It drops the listeners and every session, needs a supervisor outside the process, and is what the issue asked to remove."
+  }
+  new {
+    option = "Store each camera's whole configuration as one JSON column"
+    rejectedBecause =
+      "Name, URL and state are listed, sorted and joined on, and zones and masks already have their own columns and routes."
+  }
+  new {
+    option = "Keep passwords in environment variables the database names"
+    rejectedBecause =
+      "The API could add a camera but never its password, and a Kubernetes or compose operator would edit a Secret and restart for every camera."
+  }
+}
+issues { 44 }
+tags { "config"; "api"; "security"; "db" }
