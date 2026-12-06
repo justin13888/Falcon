@@ -1676,6 +1676,37 @@ mod tests {
         }
     }
 
+    /// A review gap below the one-second review tick would close the open
+    /// item on every analysed frame, one item per frame rather than per
+    /// activity, so it is refused at load (adr/0037).
+    #[test]
+    fn review_gap_is_at_least_one_second() {
+        for (gap, ok) in [
+            (Duration::ZERO, false),
+            (Duration::from_millis(999), false),
+            (Duration::from_secs(1), true),
+            (Duration::from_secs(30), true),
+        ] {
+            let cfg = DetectionConfig {
+                review_gap: gap,
+                ..DetectionConfig::default()
+            };
+            assert_eq!(cfg.validate().is_ok(), ok, "{gap:?}");
+        }
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [detection]
+                    review_gap = "0s"
+                "#,
+            )?;
+            let err = FalconConfig::load(Some(Path::new("config.toml"))).unwrap_err();
+            assert!(err.to_string().contains("review_gap"), "{err}");
+            Ok(())
+        });
+    }
+
     #[test]
     fn execution_provider_parses_lowercase() {
         Jail::expect_with(|jail| {
