@@ -11,7 +11,8 @@
 //! fragments are closed up. At each recording boundary every track that is
 //! behind the longest is stretched by its last sample's duration, so audio
 //! and video stay aligned across recordings that carried different amounts
-//! of each.
+//! of each. A later recording on another timescale is rescaled into the
+//! clip track's.
 
 mod fragment;
 mod parse;
@@ -102,11 +103,61 @@ impl Track {
     }
 }
 
+/// Converts a later recording's ticks into its output track's timescale.
+///
+/// Durations carry the remainder: the running total is always the exact
+/// total floored, so a long recording never drifts by more than a tick.
+#[derive(Debug, Clone, Copy)]
+struct Rescale {
+    from: u32,
+    to: u32,
+    /// Ticks seen so far, in `from`.
+    seen: u128,
+    /// Ticks given out so far, in `to`.
+    given: u128,
+}
+
+impl Rescale {
+    fn new(from: u32, to: u32) -> Self {
+        Self {
+            from,
+            to,
+            seen: 0,
+            given: 0,
+        }
+    }
+
+    /// The next sample's duration, `ticks` in `from`, in `to`.
+    fn duration(&mut self, ticks: u32) -> u32 {
+        self.seen += u128::from(ticks);
+        let total = self.seen * u128::from(self.to) / u128::from(self.from).max(1);
+        let out = total.saturating_sub(self.given);
+        self.given = total;
+        u32::try_from(out).unwrap_or(u32::MAX)
+    }
+
+    /// A composition offset, rounded toward zero.
+    fn offset(&self, cto: i32) -> i32 {
+        let scaled = i128::from(cto) * i128::from(self.to) / i128::from(self.from).max(1);
+        i32::try_from(scaled).unwrap_or(if cto < 0 { i32::MIN } else { i32::MAX })
+    }
+}
+
+/// How one track of the current recording feeds an output track.
+#[derive(Debug)]
+struct TrackMap {
+    out: usize,
+    /// This init's entry index → output entry.
+    entries: Vec<u32>,
+    /// Set when this recording's timescale is not the output track's.
+    rescale: Option<Rescale>,
+}
+
 /// The current recording's mapping onto the output tracks.
 #[derive(Debug, Default)]
 struct RecordingMap {
-    /// Track id → (output track, this init's entry index → output entry).
-    tracks: HashMap<u32, (usize, Vec<u32>)>,
+    /// Track id → how it feeds an output track.
+    tracks: HashMap<u32, TrackMap>,
     defaults: HashMap<u32, parse::TrackDefaults>,
 }
 
@@ -128,6 +179,8 @@ impl ClipBuilder {
     /// Start a recording whose fragments follow. The first recording's
     /// tracks are the clip's tracks; a later recording contributes to a
     /// track with the same id and handler, and its other tracks are dropped.
+    /// A contributing track on another timescale (audio whose sample rate
+    /// changed) has its durations and offsets rescaled to the clip track's.
     pub(crate) fn begin_recording(&mut self, init: &Init) {
         self.align();
         let first = self.tracks.is_empty() && self.current.is_none();
@@ -169,7 +222,16 @@ impl ClipBuilder {
                     u32::try_from(at + 1).unwrap_or(u32::MAX)
                 })
                 .collect();
-            map.tracks.insert(t.id, (out, indices));
+            let rescale = (t.timescale != track.init.timescale)
+                .then(|| Rescale::new(t.timescale, track.init.timescale));
+            map.tracks.insert(
+                t.id,
+                TrackMap {
+                    out,
+                    entries: indices,
+                    rescale,
+                },
+            );
         }
         self.current = Some(map);
     }
@@ -200,23 +262,29 @@ impl ClipBuilder {
     /// When no recording was begun, or `data` is not a fragment of it. A
     /// refused fragment adds nothing.
     pub(crate) fn add_fragment(&mut self, fragment: usize, data: &[u8]) -> Result<(), RemuxError> {
-        let map = self.current.as_ref().ok_or(RemuxError::NoInit)?;
+        let map = self.current.as_mut().ok_or(RemuxError::NoInit)?;
         let runs = parse_fragment(data, &map.defaults)?;
         // Resolve every run before adding any, so a refused fragment leaves
         // the tables as they were.
         for run in &runs {
-            if let Some((_, indices)) = map.tracks.get(&run.track_id) {
-                entry_of(indices, run.description_index)?;
+            if let Some(t) = map.tracks.get(&run.track_id) {
+                entry_of(&t.entries, run.description_index)?;
             }
         }
-        for run in runs {
-            let Some((out, indices)) = map.tracks.get(&run.track_id) else {
+        for mut run in runs {
+            let Some(t) = map.tracks.get_mut(&run.track_id) else {
                 continue;
             };
-            let entry = entry_of(indices, run.description_index)?;
-            let Some(track) = self.tracks.get_mut(*out) else {
+            let entry = entry_of(&t.entries, run.description_index)?;
+            let Some(track) = self.tracks.get_mut(t.out) else {
                 continue;
             };
+            if let Some(scale) = &mut t.rescale {
+                for s in &mut run.samples {
+                    s.duration = scale.duration(s.duration);
+                    s.cto = scale.offset(s.cto);
+                }
+            }
             track.start_ns.get_or_insert(self.recording_start_ns);
             let count = u32::try_from(run.samples.len()).unwrap_or(u32::MAX);
             track.chunks.push((self.chunks.len(), count, entry));

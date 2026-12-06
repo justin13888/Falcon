@@ -650,6 +650,20 @@ fn a_later_recording_at_another_sample_rate_is_rescaled_to_the_tracks_timescale(
 }
 
 #[test]
+fn rescaling_carries_the_remainder_so_no_time_is_lost() {
+    // 3 ticks of a 7 Hz clock each, into 5 Hz: 15/7 ticks a sample. Each
+    // rounds down, but the running total never drifts by a whole tick.
+    let mut scale = Rescale::new(7, 5);
+    let mut total = 0u64;
+    for n in 1..=70u64 {
+        total += u64::from(scale.duration(3));
+        assert_eq!(total, n * 3 * 5 / 7);
+    }
+    assert_eq!(Rescale::new(7, 5).offset(7), 5);
+    assert_eq!(Rescale::new(7, 5).offset(-7), -5);
+}
+
+#[test]
 fn a_track_that_starts_in_a_later_recording_is_dropped() {
     let mut second = one(&[20, 4]);
     second.audio = true;

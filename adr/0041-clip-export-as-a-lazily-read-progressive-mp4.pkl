@@ -20,6 +20,7 @@ decision {
   "A ready job's layout is held in memory for 1 hour after it finishes, and at most 16 finished jobs are kept, oldest evicted first. Jobs do not survive a restart, and no table records them."
   "A job is seen and downloaded only by its creator or an admin, and only while the caller is still granted its camera; anything else is a 404."
   "Gaps and recording boundaries are closed up: samples play back to back. Tracks are the first recording's; at each recording boundary the shorter tracks' last samples are stretched so tracks stay aligned."
+  "A later recording's track on another timescale (audio whose sample rate changed) is rescaled into the clip track's timescale, carrying the remainder so no time drifts."
 }
 consequences {
   "An export costs no disk and about 24 bytes of memory per sample, about 8 MB for 6 hours of 15 fps video, but reads its footage twice."
