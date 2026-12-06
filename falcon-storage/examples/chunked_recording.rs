@@ -22,7 +22,8 @@ use falcon_storage::{ChunkStore, OpendalStorage, Spool, Storage, StorageKey};
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let spool_dir = tempfile::tempdir()?;
     let backend: Arc<dyn Storage> = Arc::new(OpendalStorage::memory()?);
-    let store = ChunkStore::new(backend.clone(), Spool::dir(spool_dir.path()));
+    let spool = Spool::dir(spool_dir.path());
+    let store = ChunkStore::new(backend.clone(), spool.clone());
 
     // An open chunk: fragments land in the spool and are readable at once,
     // which is how the live edge is served before the chunk is uploaded.
@@ -57,7 +58,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     std::fs::OpenOptions::new()
         .write(true)
-        .open(spool_dir.path().join(crashed.as_str()))?
+        .open(
+            spool
+                .entry_path(&crashed)
+                .ok_or("a directory spool has entry paths")?,
+        )?
         .set_len(1_200)?;
     let recovered = store.recover(&crashed, &crashed_index).await?;
     println!(

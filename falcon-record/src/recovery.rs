@@ -172,6 +172,10 @@ mod tests {
 
     impl Fixture {
         async fn new() -> Self {
+            Self::with_spool(Spool::memory()).await
+        }
+
+        async fn with_spool(spool: Spool) -> Self {
             let pool = Pool::connect_in_memory_for_tests().await.unwrap();
             let camera_id = CameraId::new();
             insert_camera(&SqlxCameraRepo::new(pool.clone()), camera_id).await;
@@ -182,7 +186,7 @@ mod tests {
                 .id;
             let backend: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
             Self {
-                media: ChunkStore::new(backend.clone(), Spool::memory()),
+                media: ChunkStore::new(backend.clone(), spool),
                 backend,
                 chunks: SqlxChunkRepo::new(pool.clone()),
                 segments: SqlxSegmentRepo::new(pool),
@@ -426,5 +430,45 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(f.recover().await, RecoveryReport::default());
+    }
+
+    /// A spool directory shared with the database, a filesystem storage
+    /// root and the key file (a misconfiguration such as `spool_dir =
+    /// "data"`): recovery drops only the stray entry the spool wrote, and
+    /// every other file under the directory survives.
+    #[tokio::test]
+    async fn recovery_never_touches_files_the_spool_did_not_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = Fixture::with_spool(Spool::dir(dir.path())).await;
+        let foreign = [
+            "falcon.sqlite",
+            "falcon.sqlite-wal",
+            "master.key",
+            "segments/cameras/c/segments/recording-r/chunk-00000000.chunk",
+            "c/stray.chunk",
+        ];
+        for name in foreign {
+            let path = dir.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"not the spool's").unwrap();
+        }
+        let stray = StorageKey::new("c/stray.chunk").unwrap();
+        f.media.begin(&stray).await.unwrap();
+
+        let report = f.recover().await;
+        assert_eq!(
+            report,
+            RecoveryReport {
+                spool_discarded: 1,
+                ..RecoveryReport::default()
+            }
+        );
+        for name in foreign {
+            assert_eq!(
+                std::fs::read(dir.path().join(name)).unwrap(),
+                b"not the spool's",
+                "{name} must survive recovery"
+            );
+        }
     }
 }

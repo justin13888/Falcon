@@ -25,6 +25,12 @@ fn lock(map: &MemoryEntries) -> MutexGuard<'_, HashMap<String, Vec<u8>>> {
     map.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The subdirectory of the configured spool directory that the spool owns.
+/// Entries live only here and [`Spool::keys`] walks only here, so a spool
+/// directory shared with anything else (the database, a storage root, the
+/// key file) never has those files listed, let alone removed.
+pub const OWNED_SUBDIR: &str = "open-chunks";
+
 /// Where open chunks accumulate: a directory on local disk, or memory for
 /// the in-process backend and tests.
 #[derive(Clone)]
@@ -49,11 +55,22 @@ impl std::fmt::Debug for Spool {
 
 impl Spool {
     /// A spool under `root`, created on first append. A chunk keyed
-    /// `a/b/c.chunk` is the file `root/a/b/c.chunk`.
+    /// `a/b/c.chunk` is the file `root/open-chunks/a/b/c.chunk`
+    /// ([`OWNED_SUBDIR`]).
     #[must_use]
     pub fn dir(root: impl Into<PathBuf>) -> Self {
         Self {
-            inner: SpoolInner::Dir(Arc::new(root.into())),
+            inner: SpoolInner::Dir(Arc::new(root.into().join(OWNED_SUBDIR))),
+        }
+    }
+
+    /// The file holding `key`'s entry, for a directory spool; `None` for a
+    /// memory spool.
+    #[must_use]
+    pub fn entry_path(&self, key: &StorageKey) -> Option<PathBuf> {
+        match &self.inner {
+            SpoolInner::Dir(root) => Some(Self::path(root, key)),
+            SpoolInner::Memory(_) => None,
         }
     }
 
@@ -259,7 +276,7 @@ impl Spool {
     }
 
     /// Every entry's key, sorted. Recovery uses it to find spool files no
-    /// open chunk names.
+    /// open chunk names. A directory spool lists only its [`OWNED_SUBDIR`].
     pub(crate) async fn keys(&self) -> io::Result<Vec<StorageKey>> {
         let mut keys = match &self.inner {
             SpoolInner::Dir(root) => {

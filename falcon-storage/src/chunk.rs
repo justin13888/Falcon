@@ -26,7 +26,7 @@ use std::sync::Arc;
 use bytes::Bytes;
 use tracing::{debug, instrument};
 
-pub use spool::Spool;
+pub use spool::{OWNED_SUBDIR as SPOOL_SUBDIR, Spool};
 
 use crate::encrypted::EncryptedStorage;
 use crate::encryption::SegmentEncryption;

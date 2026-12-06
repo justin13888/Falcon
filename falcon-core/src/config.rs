@@ -83,6 +83,7 @@ impl FalconConfig {
         // reachable key vault (non-empty env var / key file). `?` converts the
         // returned `ValidationErrors` into `ConfigError::Validation`.
         cfg.storage.encryption.check()?;
+        cfg.check_spool_dir()?;
         // Load-time ingest rule: the timeouts bound failure detection, so
         // zero would mean "every attempt instantly times out" (a footgun,
         // not a disable switch) and a zero invalid-frame budget would tear
@@ -137,6 +138,85 @@ impl FalconConfig {
         }
         Ok(cfg)
     }
+
+    /// Refuse a `storage.spool_dir` that overlaps another path Falcon owns:
+    /// one that equals, contains or sits inside a filesystem storage root,
+    /// or that contains the SQLite database or the key file. The spool
+    /// already keeps to its own subdirectory, so this is a loud refusal of
+    /// a misconfiguration rather than the only guard. Paths are compared
+    /// lexically, after making them absolute against the working directory.
+    /// A memory primary spools in memory and is not checked.
+    pub fn check_spool_dir(&self) -> Result<(), ValidationErrors> {
+        if matches!(self.storage.primary, StorageBackendConfig::Memory) {
+            return Ok(());
+        }
+        let spool = lexical_absolute(&self.storage.spool_dir);
+        let refuse = |what: String| {
+            let mut errors = ValidationErrors::new();
+            errors.add(
+                "storage",
+                ValidationError::new("spool_dir_overlap").with_message(
+                    format!(
+                        "storage.spool_dir `{}` overlaps {what}; give the spool a directory \
+                         of its own, such as `data/spool`",
+                        self.storage.spool_dir.display()
+                    )
+                    .into(),
+                ),
+            );
+            errors
+        };
+        let backends = std::iter::once(&self.storage.primary)
+            .chain(&self.storage.fallbacks)
+            .chain(&self.storage.replicas);
+        for backend in backends {
+            if let StorageBackendConfig::Filesystem { root } = backend {
+                let root_abs = lexical_absolute(root);
+                if spool.starts_with(&root_abs) || root_abs.starts_with(&spool) {
+                    return Err(refuse(format!("the storage root `{}`", root.display())));
+                }
+            }
+        }
+        if let Some(db) = sqlite_path(&self.database.url)
+            && lexical_absolute(&db).starts_with(&spool)
+        {
+            return Err(refuse(format!("the database `{}`", db.display())));
+        }
+        if let KeyVaultConfig::File { path } = &self.storage.encryption.key_vault
+            && lexical_absolute(path).starts_with(&spool)
+        {
+            return Err(refuse(format!("the key file `{}`", path.display())));
+        }
+        Ok(())
+    }
+}
+
+/// `path` made absolute against the working directory, with `.` dropped and
+/// `..` applied lexically: symlinks are not resolved, so two spellings of
+/// one directory compare equal without the directory having to exist.
+fn lexical_absolute(path: &Path) -> PathBuf {
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut out = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// The file a `sqlite:` URL names, or `None` for an in-memory database or
+/// another scheme.
+fn sqlite_path(url: &str) -> Option<PathBuf> {
+    let rest = url
+        .strip_prefix("sqlite://")
+        .or_else(|| url.strip_prefix("sqlite:"))?;
+    let path = rest.split('?').next().unwrap_or_default();
+    (!path.is_empty() && path != ":memory:").then(|| PathBuf::from(path))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Validate)]
@@ -291,8 +371,11 @@ pub struct StorageConfig {
     pub chunk_duration: Duration,
     /// Local directory where a camera's open chunk accumulates before it is
     /// sealed and uploaded. It holds at most one chunk per camera and is
-    /// reconciled at boot after a crash. Unused with the `memory` backend,
-    /// which spools in memory.
+    /// reconciled at boot after a crash. Entries live in its `open-chunks`
+    /// subdirectory, the only part boot recovery lists and prunes; a
+    /// `spool_dir` overlapping a filesystem storage root, or holding the
+    /// database or key file, is refused at load. Unused with the `memory`
+    /// backend, which spools in memory.
     pub spool_dir: PathBuf,
     /// Readiness watermark for filesystem backends: `/health/ready` degrades
     /// (503) when any filesystem root has fewer free bytes than this, while
@@ -1625,6 +1708,64 @@ mod tests {
             )?;
             let err = FalconConfig::load(Some(Path::new("config.toml"))).unwrap_err();
             assert!(err.to_string().contains("chunk_duration"), "{err}");
+            Ok(())
+        });
+    }
+
+    /// A spool directory that equals, contains or sits inside a filesystem
+    /// storage root, or that contains the database or the key file, is
+    /// refused at load; the defaults and a sibling directory are accepted.
+    #[test]
+    fn spool_dir_must_not_overlap_storage_the_database_or_the_key() {
+        let with = |spool: &str, edit: &dyn Fn(&mut FalconConfig)| {
+            let mut cfg = FalconConfig::default();
+            cfg.storage.spool_dir = PathBuf::from(spool);
+            edit(&mut cfg);
+            cfg.check_spool_dir()
+        };
+        let none = |_: &mut FalconConfig| {};
+        assert!(FalconConfig::default().check_spool_dir().is_ok());
+        assert!(with("data/other", &none).is_ok());
+        for spool in [
+            "data/segments",
+            "./data/segments/",
+            "data/segments/spool",
+            "data",
+            "data/x/../segments",
+        ] {
+            let err = with(spool, &none).expect_err(spool);
+            assert!(err.to_string().contains("spool_dir"), "{spool}: {err}");
+        }
+        let replica = |cfg: &mut FalconConfig| {
+            cfg.storage.primary = StorageBackendConfig::Filesystem {
+                root: PathBuf::from("/srv/primary"),
+            };
+            cfg.storage.replicas.push(StorageBackendConfig::Filesystem {
+                root: PathBuf::from("/srv/replica"),
+            });
+            cfg.database.url = "sqlite:///srv/db/falcon.sqlite?mode=rwc".into();
+        };
+        assert!(with("/srv/spool", &replica).is_ok());
+        assert!(with("/srv/replica/open", &replica).is_err());
+        assert!(with("/srv/db", &replica).is_err(), "contains the database");
+        let key_file = |cfg: &mut FalconConfig| {
+            cfg.storage.encryption.key_vault = KeyVaultConfig::File {
+                path: PathBuf::from("data/spool/master.key"),
+            };
+        };
+        assert!(with("data/spool", &key_file).is_err(), "contains the key");
+        let memory = |cfg: &mut FalconConfig| cfg.storage.primary = StorageBackendConfig::Memory;
+        assert!(with("data", &memory).is_ok(), "a memory spool uses no dir");
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [storage]
+                    spool_dir = "data"
+                "#,
+            )?;
+            let err = FalconConfig::load(Some(Path::new("config.toml"))).unwrap_err();
+            assert!(err.to_string().contains("spool_dir"), "{err}");
             Ok(())
         });
     }

@@ -15,7 +15,9 @@ mod redundant;
 mod storage;
 
 pub use backend::OpendalStorage;
-pub use chunk::{ChunkStore, FragmentRange, Recovered, RecoverySource, Spool, surviving_prefix};
+pub use chunk::{
+    ChunkStore, FragmentRange, Recovered, RecoverySource, SPOOL_SUBDIR, Spool, surviving_prefix,
+};
 pub use disk::{DiskMonitor, DiskPressure};
 pub use encrypted::EncryptedStorage;
 pub use encryption::{ChaCha20Encryption, SegmentEncryption};

@@ -144,7 +144,7 @@ proptest! {
             let cut = cut.index(usize::try_from(total).unwrap() + 1) as u64;
             std::fs::OpenOptions::new()
                 .write(true)
-                .open(dir.path().join(KEY))
+                .open(dir.path().join(SPOOL_SUBDIR).join(KEY))
                 .unwrap()
                 .set_len(cut)
                 .unwrap();
@@ -156,7 +156,7 @@ proptest! {
             let kept_end = whole.checked_sub(1).map_or(0, |i| index[i].end());
             prop_assert_eq!(recovered.size, kept_end);
             prop_assert_eq!(
-                std::fs::metadata(dir.path().join(KEY)).unwrap().len(),
+                std::fs::metadata(dir.path().join(SPOOL_SUBDIR).join(KEY)).unwrap().len(),
                 kept_end
             );
             for (range, fragment) in index.iter().zip(&fragments).take(whole) {
@@ -212,7 +212,7 @@ async fn recovery_cuts_an_encrypted_fragment_that_does_not_open() {
     let (store, _backend) = store(dir.path(), true);
     let fragments = vec![vec![1u8; 32], vec![2u8; 32], vec![3u8; 32]];
     let index = write_chunk(&store, &fragments).await;
-    let path = dir.path().join(KEY);
+    let path = dir.path().join(SPOOL_SUBDIR).join(KEY);
     let mut bytes = std::fs::read(&path).unwrap();
     for b in &mut bytes[index[1].offset as usize..index[1].end() as usize] {
         *b = 0;
@@ -257,7 +257,7 @@ async fn a_fragment_does_not_open_at_another_offset() {
     let dir = tempfile::tempdir().unwrap();
     let (store, _backend) = store(dir.path(), true);
     let index = write_chunk(&store, &[vec![1u8; 16], vec![2u8; 16]]).await;
-    let path = dir.path().join(KEY);
+    let path = dir.path().join(SPOOL_SUBDIR).join(KEY);
     let bytes = std::fs::read(&path).unwrap();
     let (first, second) = bytes.split_at(index[0].len as usize);
     std::fs::write(&path, [second, first].concat()).unwrap();
