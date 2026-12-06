@@ -30,6 +30,9 @@ pub struct AudioFilter {
     pub since: Option<Timestamp>,
     pub until: Option<Timestamp>,
     pub only_unacknowledged: bool,
+    /// Only these cameras' rows: the cameras a caller is granted
+    /// (adr/0005). `None` is every camera; an empty set matches nothing.
+    pub cameras: Option<Vec<CameraId>>,
 }
 
 #[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
@@ -37,6 +40,8 @@ pub struct AudioFilter {
 pub trait AudioRepo: Send + Sync + 'static {
     async fn insert(&self, event: &AudioEventRow) -> Result<(), DbError>;
     async fn acknowledge(&self, id: EventId, at: Timestamp) -> Result<(), DbError>;
+    /// One event, to check its camera before acting on it.
+    async fn get(&self, id: EventId) -> Result<Option<AudioEventRow>, DbError>;
     async fn list(
         &self,
         filter: &AudioFilter,
@@ -67,6 +72,9 @@ where
 {
     if let Some(cid) = filter.camera_id {
         q.push(" AND camera_id = ").push_bind(cid.to_string());
+    }
+    if let Some(cameras) = &filter.cameras {
+        super::push_camera_set(q, cameras);
     }
     if let Some(label) = &filter.label {
         q.push(" AND label = ").push_bind(label.clone());
@@ -124,6 +132,21 @@ impl AudioRepo for SqlxAudioRepo {
             });
         }
         Ok(())
+    }
+
+    #[instrument(skip(self), fields(event_id = %id))]
+    async fn get(&self, id: EventId) -> Result<Option<AudioEventRow>, DbError> {
+        on_pool!(self.pool, |p| sqlx::query(
+            "SELECT id, camera_id, recording_id, segment_id, occurred_at, label, confidence,
+                    acknowledged_at
+             FROM audio_events WHERE id = $1",
+        )
+        .bind(id.to_string())
+        .fetch_optional(p)
+        .await?
+        .as_ref()
+        .map(row_to_audio_event)
+        .transpose())
     }
 
     #[instrument(skip(self, filter))]
@@ -246,6 +269,8 @@ mod tests {
         let list = repo.list(&AudioFilter::default(), 10, 0).await.unwrap();
         assert_eq!(list.len(), 2);
         assert_eq!(list[0].id, e2.id, "newest first");
+        assert_eq!(repo.get(e1.id).await.unwrap(), Some(e1.clone()));
+        assert_eq!(repo.get(EventId::new()).await.unwrap(), None);
 
         repo.acknowledge(e1.id, Timestamp::now()).await.unwrap();
         let open = repo
@@ -316,6 +341,16 @@ mod tests {
             .await
             .unwrap(),
             2
+        );
+        // A granted camera set (adr/0005) bounds the rows.
+        assert_eq!(
+            repo.count(&AudioFilter {
+                cameras: Some(vec![b]),
+                ..Default::default()
+            })
+            .await
+            .unwrap(),
+            1
         );
         // `until` is exclusive: an event exactly at `until` is excluded.
         let excl = repo

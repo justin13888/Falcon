@@ -106,18 +106,25 @@ trigger_recording = true                                  # a qualifying sound f
 trigger_classes = ["sharp_sound", "alarm", "glass_break"] # ...for these classes (never speech by default)
 trigger_cooldown = "30s"
 
-# Falcon is a pure OIDC resource server (docs/api/auth.md): it verifies
-# bearer JWTs from YOUR identity provider. Replace the placeholders below.
-# The compose stack overrides these via FALCON_AUTH__ISSUER/__AUDIENCE to
-# point at its bundled dex.
+# Falcon keeps its own accounts (docs/api/auth.md): create the first admin
+# with `falcon admin create`, or with the one-time setup token the server
+# logs on a first start with no accounts. OIDC sign-in is optional: set
+# `issuer` and `audience` together to accept tokens from YOUR identity
+# provider as well. The compose stack sets both via
+# FALCON_AUTH__ISSUER/__AUDIENCE to point at its bundled dex.
 #
-# Dev-only escape hatch: `enabled = false` skips JWT verification entirely,
-# but only boots on binaries built with `--features dev-noauth` — the
-# release image is NOT, and refuses to start with auth disabled.
+# Dev-only escape hatch: `enabled = false` makes every credential the
+# synthetic admin, but only boots on binaries built with
+# `--features dev-noauth` — the release image is NOT, and refuses to start
+# with auth disabled.
 [auth]
 enabled = true
-issuer = "https://auth.example.com/realms/falcon"
-audience = "falcon"
+session_ttl = "720h"   # a sign-in lasts 30 days
+login_max_failures = 5 # failed sign-ins per window before a lockout...
+login_window = "15m"   # ...counted per username and per client address
+# issuer = "https://auth.example.com/realms/falcon"
+# audience = "falcon"
+# roles_claim = "roles"     # claim naming viewer / operator / admin
 # Public OIDC client id for the web frontend's browser PKCE login
 # (docs/api/auth.md). Not a secret; register it at the IdP as a public
 # client with PKCE required and {public_origin}/ui/auth/callback as an

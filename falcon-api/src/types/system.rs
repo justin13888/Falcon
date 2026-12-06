@@ -6,7 +6,6 @@ use kynos::prelude::*;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::auth::User;
 use crate::discovery::DiscoveredDeviceInfo;
 
 /// A component's health.
@@ -24,26 +23,6 @@ impl From<falcon_core::HealthStatus> for HealthStatus {
             falcon_core::HealthStatus::Up => Self::Up,
             falcon_core::HealthStatus::Degraded => Self::Degraded,
             falcon_core::HealthStatus::Down => Self::Down,
-        }
-    }
-}
-
-/// The authenticated caller, as its token describes it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
-pub struct Me {
-    pub sub: String,
-    pub email: Option<String>,
-    pub name: Option<String>,
-    pub roles: Vec<String>,
-}
-
-impl From<User> for Me {
-    fn from(u: User) -> Self {
-        Self {
-            sub: u.sub,
-            email: u.email,
-            name: u.name,
-            roles: u.roles,
         }
     }
 }

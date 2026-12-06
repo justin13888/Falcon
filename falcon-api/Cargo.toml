@@ -31,8 +31,13 @@ bytes = { workspace = true }
 http = { workspace = true }
 url = { workspace = true }
 ipnet = { workspace = true }
-kynos = { workspace = true }
+# `cookie`: the session cookie a login sets (adr/0005); no new dependency.
+kynos = { workspace = true, features = ["cookie"] }
 axum = { workspace = true }
+argon2 = { workspace = true }
+rand = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
 tower-http = { workspace = true }
 tokio-util = { workspace = true }
 uuid = { workspace = true }
@@ -53,6 +58,7 @@ wiremock = { workspace = true }
 tempfile = { workspace = true }
 assert_matches = { workspace = true }
 mockall = { workspace = true }
+proptest = { workspace = true }
 serde_json = { workspace = true }
 falcon-storage = { workspace = true, features = ["mocks"] }
 falcon-record = { workspace = true }

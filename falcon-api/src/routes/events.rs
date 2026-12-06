@@ -12,7 +12,7 @@ use uuid::Uuid;
 use crate::context::ApiContext;
 use crate::error::ApiError;
 use crate::routes::Page;
-use crate::security::FalconToken;
+use crate::security::{Caller, Operate, View, principal};
 use crate::types::{AudioEvent, DetectionEvent};
 
 /// Which events to list. Every filter is optional; none lists everything.
@@ -52,10 +52,11 @@ pub(crate) struct EventPath {
 /// Lists detections, newest first.
 #[kynos::get("/detections")]
 pub(crate) async fn list_detections(
-    Auth(_user): Auth<FalconToken>,
+    caller: Scoped<Caller, View>,
     Inject(api): Inject<Arc<ApiContext>>,
     Query(query): Query<EventQuery>,
 ) -> Result<Json<Vec<DetectionEvent>>, ApiError> {
+    let caller = principal(caller.into_inner());
     let page = query.page();
     let filter = DetectionFilter {
         camera_id: query.camera_id.map(Into::into),
@@ -64,6 +65,7 @@ pub(crate) async fn list_detections(
         until: query.until,
         only_unacknowledged: query.only_unacknowledged.unwrap_or(false),
         review_item_id: None,
+        cameras: caller.cameras.filter(),
     };
     let rows = api
         .repositories
@@ -79,13 +81,19 @@ pub(crate) async fn list_detections(
 /// unavailable; acknowledging it then is a 404.
 #[kynos::post("/detections/{event_id}/acknowledge")]
 pub(crate) async fn acknowledge_detection(
-    Auth(_user): Auth<FalconToken>,
+    caller: Scoped<Caller, Operate>,
     Inject(api): Inject<Arc<ApiContext>>,
     Path(path): Path<EventPath>,
 ) -> Result<NoContent, ApiError> {
+    let caller = principal(caller.into_inner());
+    let id = EventId::from(path.event_id);
+    let event = api.repositories.detections.get(id).await?;
+    if !event.is_some_and(|e| caller.cameras.allows(e.camera_id)) {
+        return Err(ApiError::NotFound("detection not found".into()));
+    }
     api.repositories
         .detections
-        .acknowledge(EventId::from(path.event_id), Timestamp::now())
+        .acknowledge(id, Timestamp::now())
         .await?;
     Ok(NoContent)
 }
@@ -93,10 +101,11 @@ pub(crate) async fn acknowledge_detection(
 /// Lists sound events, newest first.
 #[kynos::get("/audio-events")]
 pub(crate) async fn list_audio_events(
-    Auth(_user): Auth<FalconToken>,
+    caller: Scoped<Caller, View>,
     Inject(api): Inject<Arc<ApiContext>>,
     Query(query): Query<EventQuery>,
 ) -> Result<Json<Vec<AudioEvent>>, ApiError> {
+    let caller = principal(caller.into_inner());
     let page = query.page();
     let filter = AudioFilter {
         camera_id: query.camera_id.map(Into::into),
@@ -104,6 +113,7 @@ pub(crate) async fn list_audio_events(
         since: query.since,
         until: query.until,
         only_unacknowledged: query.only_unacknowledged.unwrap_or(false),
+        cameras: caller.cameras.filter(),
     };
     let rows = api
         .repositories
@@ -116,13 +126,19 @@ pub(crate) async fn list_audio_events(
 /// Marks a sound event acknowledged now.
 #[kynos::post("/audio-events/{event_id}/acknowledge")]
 pub(crate) async fn acknowledge_audio_event(
-    Auth(_user): Auth<FalconToken>,
+    caller: Scoped<Caller, Operate>,
     Inject(api): Inject<Arc<ApiContext>>,
     Path(path): Path<EventPath>,
 ) -> Result<NoContent, ApiError> {
+    let caller = principal(caller.into_inner());
+    let id = EventId::from(path.event_id);
+    let event = api.repositories.audio.get(id).await?;
+    if !event.is_some_and(|e| caller.cameras.allows(e.camera_id)) {
+        return Err(ApiError::NotFound("audio event not found".into()));
+    }
     api.repositories
         .audio
-        .acknowledge(EventId::from(path.event_id), Timestamp::now())
+        .acknowledge(id, Timestamp::now())
         .await?;
     Ok(NoContent)
 }

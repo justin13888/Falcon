@@ -26,6 +26,14 @@ pub enum ApiError {
     #[problem(status = 400, title = "Invalid request")]
     BadRequest(String),
 
+    /// The caller is authenticated and holds the permission, but not for
+    /// this request: an identity's matches across cameras it is not
+    /// granted, or a credential that cannot do this (an API token minting
+    /// tokens).
+    #[error("{0}")]
+    #[problem(status = 403, title = "Forbidden")]
+    Forbidden(String),
+
     /// The named resource does not exist.
     #[error("{0}")]
     #[problem(status = 404, title = "Not found")]

@@ -9,11 +9,12 @@ use jiff::{SignedDuration, Timestamp};
 use kynos::prelude::*;
 use uuid::Uuid;
 
-use super::Page;
 use super::cameras::CameraPath;
+use super::{Page, require_camera};
+use crate::auth::{CameraAccess, Principal};
 use crate::context::ApiContext;
 use crate::error::ApiError;
-use crate::security::FalconToken;
+use crate::security::{Caller, View, principal};
 use crate::types::{
     PlaybackGap, PlaybackRecording, PlaybackSegment, PlaybackTimeline, Recording, Segment,
 };
@@ -112,11 +113,12 @@ fn compute_gaps(
 /// Lists a camera's recordings, newest first.
 #[kynos::get("/cameras/{camera_id}/recordings")]
 pub(crate) async fn list_recordings(
-    Auth(_user): Auth<FalconToken>,
+    caller: Scoped<Caller, View>,
     Inject(api): Inject<Arc<ApiContext>>,
     Path(path): Path<CameraPath>,
     Query(page): Query<Page>,
 ) -> Result<Json<Vec<Recording>>, ApiError> {
+    require_camera(&principal(caller.into_inner()), path.camera_id.into())?;
     let rows = api
         .repositories
         .recordings
@@ -128,26 +130,41 @@ pub(crate) async fn list_recordings(
 /// Reads one recording.
 #[kynos::get("/recordings/{recording_id}")]
 pub(crate) async fn get_recording(
-    Auth(_user): Auth<FalconToken>,
+    caller: Scoped<Caller, View>,
     Inject(api): Inject<Arc<ApiContext>>,
     Path(path): Path<RecordingPath>,
 ) -> Result<Json<Recording>, ApiError> {
+    let caller = principal(caller.into_inner());
+    let recording = load_visible(&api, &caller, path.recording_id.into()).await?;
+    Ok(Json(Recording::from(recording)))
+}
+
+/// A recording of a camera the caller may see; any other is a 404.
+async fn load_visible(
+    api: &ApiContext,
+    caller: &Principal,
+    id: RecordingId,
+) -> Result<falcon_db::Recording, ApiError> {
     api.repositories
         .recordings
-        .get(path.recording_id.into())
+        .get(id)
         .await?
-        .map(|r| Json(Recording::from(r)))
+        .filter(|r| caller.cameras.allows(r.camera_id))
         .ok_or_else(|| ApiError::NotFound("recording not found".into()))
 }
 
 /// Lists a recording's segments in sequence order.
 #[kynos::get("/recordings/{recording_id}/segments")]
 pub(crate) async fn list_segments(
-    Auth(_user): Auth<FalconToken>,
+    caller: Scoped<Caller, View>,
     Inject(api): Inject<Arc<ApiContext>>,
     Path(path): Path<RecordingPath>,
     Query(page): Query<Page>,
 ) -> Result<Json<Vec<Segment>>, ApiError> {
+    let caller = principal(caller.into_inner());
+    if caller.cameras != CameraAccess::All {
+        load_visible(&api, &caller, path.recording_id.into()).await?;
+    }
     let rows = api
         .repositories
         .segments
@@ -160,11 +177,12 @@ pub(crate) async fn list_segments(
 /// timing and the gaps, read left to right and paged by segment.
 #[kynos::get("/cameras/{camera_id}/timeline")]
 pub(crate) async fn playback_timeline(
-    Auth(_user): Auth<FalconToken>,
+    caller: Scoped<Caller, View>,
     Inject(api): Inject<Arc<ApiContext>>,
     Path(path): Path<CameraPath>,
     Query(query): Query<TimelineQuery>,
 ) -> Result<Json<PlaybackTimeline>, ApiError> {
+    require_camera(&principal(caller.into_inner()), path.camera_id.into())?;
     let TimelineQuery { from, to, .. } = query;
     if from >= to {
         return Err(ApiError::BadRequest(

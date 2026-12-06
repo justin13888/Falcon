@@ -24,6 +24,9 @@ pub struct DetectionFilter {
     pub only_unacknowledged: bool,
     /// Only the detections reported under this review item.
     pub review_item_id: Option<ReviewItemId>,
+    /// Only these cameras' rows: the cameras a caller is granted
+    /// (adr/0005). `None` is every camera; an empty set matches nothing.
+    pub cameras: Option<Vec<CameraId>>,
 }
 
 #[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
@@ -31,6 +34,8 @@ pub struct DetectionFilter {
 pub trait DetectionRepo: Send + Sync + 'static {
     async fn insert(&self, event: &DetectionEventRow) -> Result<(), DbError>;
     async fn acknowledge(&self, id: EventId, at: Timestamp) -> Result<(), DbError>;
+    /// One detection, to check its camera before acting on it.
+    async fn get(&self, id: EventId) -> Result<Option<DetectionEventRow>, DbError>;
     async fn list(
         &self,
         filter: &DetectionFilter,
@@ -100,6 +105,21 @@ impl DetectionRepo for SqlxDetectionRepo {
         Ok(())
     }
 
+    #[instrument(skip(self), fields(event_id = %id))]
+    async fn get(&self, id: EventId) -> Result<Option<DetectionEventRow>, DbError> {
+        on_pool!(self.pool, |p| sqlx::query(
+            "SELECT id, camera_id, recording_id, segment_id, occurred_at, label, confidence,
+                    bbox_xmin, bbox_ymin, bbox_xmax, bbox_ymax, acknowledged_at, review_item_id
+             FROM detection_events WHERE id = $1",
+        )
+        .bind(id.to_string())
+        .fetch_optional(p)
+        .await?
+        .as_ref()
+        .map(row_to_detection)
+        .transpose())
+    }
+
     #[instrument(skip(self, filter))]
     async fn list(
         &self,
@@ -146,6 +166,9 @@ where
 {
     if let Some(cid) = filter.camera_id {
         q.push(" AND camera_id = ").push_bind(cid.to_string());
+    }
+    if let Some(cameras) = &filter.cameras {
+        super::push_camera_set(q, cameras);
     }
     if let Some(label) = &filter.label {
         q.push(" AND label = ").push_bind(label.clone());
@@ -232,7 +255,37 @@ mod tests {
         insert_list_acknowledge,
         filter_by_label_and_time,
         review_item_link_round_trips_and_filters,
+        camera_set_filters_to_granted_cameras,
     );
+
+    /// A caller's granted cameras (adr/0005) bound list and count; an empty
+    /// grant set sees nothing.
+    async fn camera_set_filters_to_granted_cameras(pool: Pool) {
+        let repo = SqlxDetectionRepo::new(pool);
+        let (a, b, c) = (CameraId::new(), CameraId::new(), CameraId::new());
+        let now = Timestamp::now();
+        for cam in [a, b, c] {
+            repo.insert(&make_event(cam, "person", now)).await.unwrap();
+        }
+        let only = |cameras: Vec<CameraId>| DetectionFilter {
+            cameras: Some(cameras),
+            ..Default::default()
+        };
+        let mut seen: Vec<_> = repo
+            .list(&only(vec![a, c]), 10, 0)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|e| e.camera_id)
+            .collect();
+        seen.sort();
+        let mut want = vec![a, c];
+        want.sort();
+        assert_eq!(seen, want);
+        assert_eq!(repo.count(&only(vec![b])).await.unwrap(), 1);
+        assert!(repo.list(&only(vec![]), 10, 0).await.unwrap().is_empty());
+        assert_eq!(repo.count(&only(vec![])).await.unwrap(), 0);
+    }
 
     fn make_event(cid: CameraId, label: &str, at: Timestamp) -> DetectionEventRow {
         DetectionEventRow {
@@ -284,6 +337,8 @@ mod tests {
         assert_eq!(list.len(), 2);
         // Newest first.
         assert_eq!(list[0].id, e2.id);
+        assert_eq!(repo.get(e1.id).await.unwrap(), Some(e1.clone()));
+        assert_eq!(repo.get(EventId::new()).await.unwrap(), None);
 
         repo.acknowledge(e1.id, Timestamp::now()).await.unwrap();
         let only_open = repo

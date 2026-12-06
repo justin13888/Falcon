@@ -28,6 +28,9 @@ pub struct ReviewFilter {
     pub acknowledged: Option<bool>,
     pub bookmarked: Option<bool>,
     pub false_positive: Option<bool>,
+    /// Only these cameras' rows: the cameras a caller is granted
+    /// (adr/0005). `None` is every camera; an empty set matches nothing.
+    pub cameras: Option<Vec<CameraId>>,
 }
 
 /// A reviewer's mark on a review item.
@@ -243,6 +246,9 @@ where
 {
     if let Some(cid) = filter.camera_id {
         q.push(" AND camera_id = ").push_bind(cid.to_string());
+    }
+    if let Some(cameras) = &filter.cameras {
+        super::push_camera_set(q, cameras);
     }
     if let Some(severity) = filter.severity {
         q.push(" AND severity = ")
@@ -514,6 +520,22 @@ mod tests {
             })
             .await,
             vec![new.id, old.id]
+        );
+        assert_eq!(
+            list(ReviewFilter {
+                cameras: Some(vec![a]),
+                ..Default::default()
+            })
+            .await,
+            vec![new.id, old.id]
+        );
+        assert_eq!(
+            list(ReviewFilter {
+                cameras: Some(vec![]),
+                ..Default::default()
+            })
+            .await,
+            Vec::<ReviewItemId>::new()
         );
         assert_eq!(
             list(ReviewFilter {

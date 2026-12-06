@@ -23,13 +23,19 @@ fn the_description_is_openapi_3_2_at_the_contract_version() {
     assert_eq!(doc["openapi"], "3.2.0");
     assert_eq!(doc["info"]["version"], falcon_api::API_VERSION);
     assert_eq!(doc["info"]["license"]["identifier"], "AGPL-3.0-only");
-    // Every operation but the source offer is behind the bearer scheme.
+    // Every operation is behind a credential but the source offer and the
+    // two that issue one: sign-in and first-run setup.
+    let open = ["/version", "/api/auth/login", "/api/setup"];
     for (path, item) in doc["paths"].as_object().unwrap() {
         for (method, op) in item.as_object().unwrap() {
             let secured = op
                 .get("security")
                 .is_some_and(|s| !s.as_array().unwrap().is_empty());
-            assert_eq!(secured, path != "/version", "{method} {path}");
+            assert_eq!(secured, !open.contains(&path.as_str()), "{method} {path}");
         }
     }
+    let schemes = doc["components"]["securitySchemes"].as_object().unwrap();
+    assert_eq!(schemes["BearerAuth"]["scheme"], "bearer");
+    assert_eq!(schemes["SessionCookie"]["in"], "cookie");
+    assert_eq!(schemes["SessionCookie"]["name"], "falcon_session");
 }

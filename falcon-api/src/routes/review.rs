@@ -13,10 +13,11 @@ use jiff::Timestamp;
 use kynos::prelude::*;
 use uuid::Uuid;
 
+use crate::auth::Principal;
 use crate::context::ApiContext;
 use crate::error::ApiError;
 use crate::routes::{MAX_LIMIT, Page};
-use crate::security::FalconToken;
+use crate::security::{Caller, Operate, View, principal};
 use crate::types::{DetectionEvent, ReviewItem, ReviewSeverity};
 
 /// Which review items to list. Every filter is optional; none lists all.
@@ -48,11 +49,17 @@ pub(crate) struct ReviewPath {
     pub review_item_id: Uuid,
 }
 
-async fn load(api: &ApiContext, id: ReviewItemId) -> Result<ReviewItem, ApiError> {
+/// A review item of a camera the caller may see; any other is a 404.
+async fn load(
+    api: &ApiContext,
+    caller: &Principal,
+    id: ReviewItemId,
+) -> Result<ReviewItem, ApiError> {
     api.repositories
         .reviews
         .get(id)
         .await?
+        .filter(|row| caller.cameras.allows(row.camera_id))
         .map(ReviewItem::from)
         .ok_or_else(|| ApiError::NotFound("review item not found".into()))
 }
@@ -60,22 +67,25 @@ async fn load(api: &ApiContext, id: ReviewItemId) -> Result<ReviewItem, ApiError
 /// Set or clear one mark, then answer the item as it now stands.
 async fn mark(
     api: &ApiContext,
+    caller: Scoped<Caller, Operate>,
     id: Uuid,
     mark: ReviewMark,
     set: bool,
 ) -> Result<Json<ReviewItem>, ApiError> {
+    let caller = principal(caller.into_inner());
     let id = ReviewItemId::from_uuid(id);
+    load(api, &caller, id).await?;
     api.repositories
         .reviews
         .set_mark(id, mark, set.then(Timestamp::now))
         .await?;
-    Ok(Json(load(api, id).await?))
+    Ok(Json(load(api, &caller, id).await?))
 }
 
 /// Lists review items, newest first.
 #[kynos::get("/review")]
 pub(crate) async fn list_review_items(
-    Auth(_user): Auth<FalconToken>,
+    caller: Scoped<Caller, View>,
     Inject(api): Inject<Arc<ApiContext>>,
     Query(query): Query<ReviewQuery>,
 ) -> Result<Json<Vec<ReviewItem>>, ApiError> {
@@ -91,6 +101,7 @@ pub(crate) async fn list_review_items(
         acknowledged: query.acknowledged,
         bookmarked: query.bookmarked,
         false_positive: query.false_positive,
+        cameras: principal(caller.into_inner()).cameras.filter(),
     };
     let rows = api
         .repositories
@@ -103,12 +114,13 @@ pub(crate) async fn list_review_items(
 /// One review item.
 #[kynos::get("/review/{review_item_id}")]
 pub(crate) async fn get_review_item(
-    Auth(_user): Auth<FalconToken>,
+    caller: Scoped<Caller, View>,
     Inject(api): Inject<Arc<ApiContext>>,
     Path(path): Path<ReviewPath>,
 ) -> Result<Json<ReviewItem>, ApiError> {
+    let caller = principal(caller.into_inner());
     Ok(Json(
-        load(&api, ReviewItemId::from_uuid(path.review_item_id)).await?,
+        load(&api, &caller, ReviewItemId::from_uuid(path.review_item_id)).await?,
     ))
 }
 
@@ -117,12 +129,13 @@ pub(crate) async fn get_review_item(
 /// tracked.
 #[kynos::get("/review/{review_item_id}/detections")]
 pub(crate) async fn list_review_item_detections(
-    Auth(_user): Auth<FalconToken>,
+    caller: Scoped<Caller, View>,
     Inject(api): Inject<Arc<ApiContext>>,
     Path(path): Path<ReviewPath>,
 ) -> Result<Json<Vec<DetectionEvent>>, ApiError> {
+    let caller = principal(caller.into_inner());
     let id = ReviewItemId::from_uuid(path.review_item_id);
-    load(&api, id).await?;
+    load(&api, &caller, id).await?;
     let filter = DetectionFilter {
         review_item_id: Some(id),
         ..DetectionFilter::default()
@@ -138,59 +151,101 @@ pub(crate) async fn list_review_item_detections(
 /// Marks a review item acknowledged now.
 #[kynos::put("/review/{review_item_id}/acknowledged")]
 pub(crate) async fn acknowledge_review_item(
-    Auth(_user): Auth<FalconToken>,
+    caller: Scoped<Caller, Operate>,
     Inject(api): Inject<Arc<ApiContext>>,
     Path(path): Path<ReviewPath>,
 ) -> Result<Json<ReviewItem>, ApiError> {
-    mark(&api, path.review_item_id, ReviewMark::Acknowledged, true).await
+    mark(
+        &api,
+        caller,
+        path.review_item_id,
+        ReviewMark::Acknowledged,
+        true,
+    )
+    .await
 }
 
 /// Clears a review item's acknowledgement.
 #[kynos::delete("/review/{review_item_id}/acknowledged")]
 pub(crate) async fn unacknowledge_review_item(
-    Auth(_user): Auth<FalconToken>,
+    caller: Scoped<Caller, Operate>,
     Inject(api): Inject<Arc<ApiContext>>,
     Path(path): Path<ReviewPath>,
 ) -> Result<Json<ReviewItem>, ApiError> {
-    mark(&api, path.review_item_id, ReviewMark::Acknowledged, false).await
+    mark(
+        &api,
+        caller,
+        path.review_item_id,
+        ReviewMark::Acknowledged,
+        false,
+    )
+    .await
 }
 
 /// Bookmarks a review item.
 #[kynos::put("/review/{review_item_id}/bookmarked")]
 pub(crate) async fn bookmark_review_item(
-    Auth(_user): Auth<FalconToken>,
+    caller: Scoped<Caller, Operate>,
     Inject(api): Inject<Arc<ApiContext>>,
     Path(path): Path<ReviewPath>,
 ) -> Result<Json<ReviewItem>, ApiError> {
-    mark(&api, path.review_item_id, ReviewMark::Bookmarked, true).await
+    mark(
+        &api,
+        caller,
+        path.review_item_id,
+        ReviewMark::Bookmarked,
+        true,
+    )
+    .await
 }
 
 /// Removes a review item's bookmark.
 #[kynos::delete("/review/{review_item_id}/bookmarked")]
 pub(crate) async fn unbookmark_review_item(
-    Auth(_user): Auth<FalconToken>,
+    caller: Scoped<Caller, Operate>,
     Inject(api): Inject<Arc<ApiContext>>,
     Path(path): Path<ReviewPath>,
 ) -> Result<Json<ReviewItem>, ApiError> {
-    mark(&api, path.review_item_id, ReviewMark::Bookmarked, false).await
+    mark(
+        &api,
+        caller,
+        path.review_item_id,
+        ReviewMark::Bookmarked,
+        false,
+    )
+    .await
 }
 
 /// Marks a review item a false positive.
 #[kynos::put("/review/{review_item_id}/false-positive")]
 pub(crate) async fn mark_review_item_false_positive(
-    Auth(_user): Auth<FalconToken>,
+    caller: Scoped<Caller, Operate>,
     Inject(api): Inject<Arc<ApiContext>>,
     Path(path): Path<ReviewPath>,
 ) -> Result<Json<ReviewItem>, ApiError> {
-    mark(&api, path.review_item_id, ReviewMark::FalsePositive, true).await
+    mark(
+        &api,
+        caller,
+        path.review_item_id,
+        ReviewMark::FalsePositive,
+        true,
+    )
+    .await
 }
 
 /// Clears a review item's false-positive mark.
 #[kynos::delete("/review/{review_item_id}/false-positive")]
 pub(crate) async fn clear_review_item_false_positive(
-    Auth(_user): Auth<FalconToken>,
+    caller: Scoped<Caller, Operate>,
     Inject(api): Inject<Arc<ApiContext>>,
     Path(path): Path<ReviewPath>,
 ) -> Result<Json<ReviewItem>, ApiError> {
-    mark(&api, path.review_item_id, ReviewMark::FalsePositive, false).await
+    mark(
+        &api,
+        caller,
+        path.review_item_id,
+        ReviewMark::FalsePositive,
+        false,
+    )
+    .await
 }

@@ -19,9 +19,10 @@ use tokio::sync::broadcast::{self, error::RecvError};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use crate::auth::CameraAccess;
 use crate::context::ApiContext;
 use crate::error::ApiError;
-use crate::security::FalconToken;
+use crate::security::{Caller, View, principal};
 use crate::types::StreamEvent;
 
 /// Journal entries read per replay query.
@@ -70,6 +71,8 @@ struct Tail {
     /// The journal holds entries after `cursor` the backlog does not.
     fill: bool,
     camera: Option<Uuid>,
+    /// The caller's cameras: events about any other are never sent.
+    access: CameraAccess,
     advised: bool,
     shutdown: CancellationToken,
 }
@@ -131,8 +134,9 @@ impl Tail {
         }
         self.cursor = entry.seq;
         let event = StreamEvent::from_bus(entry.event)?;
-        if let (Some(wanted), Some(camera)) = (self.camera, event.camera_id())
-            && wanted != camera
+        if let Some(camera) = event.camera_id()
+            && (self.camera.is_some_and(|wanted| wanted != camera)
+                || !self.access.allows(camera.into()))
         {
             return None;
         }
@@ -155,7 +159,7 @@ impl Tail {
 /// serves next.
 #[kynos::get("/events/stream")]
 pub(crate) async fn event_stream(
-    Auth(_user): Auth<FalconToken>,
+    caller: Scoped<Caller, View>,
     Inject(api): Inject<Arc<ApiContext>>,
     LastEventId(resume): LastEventId,
     Query(query): Query<StreamQuery>,
@@ -172,6 +176,7 @@ pub(crate) async fn event_stream(
         cursor,
         fill,
         query.camera_id,
+        principal(caller.into_inner()).cameras,
         api.shutdown.clone(),
     );
     Ok(Sse::new(events).keep_alive(KeepAlive::new().interval(KEEP_ALIVE)))
@@ -185,6 +190,7 @@ fn feed(
     cursor: u64,
     fill: bool,
     camera: Option<Uuid>,
+    access: CameraAccess,
     shutdown: CancellationToken,
 ) -> impl Stream<Item = Result<Event<StreamEvent>, DbError>> + Send + 'static {
     let tail = Tail {
@@ -195,6 +201,7 @@ fn feed(
         scanned: cursor,
         fill,
         camera,
+        access,
         advised: false,
         shutdown,
     };
@@ -269,7 +276,16 @@ mod tests {
         tx.send(four).unwrap();
         drop(two);
         shutdown.cancel();
-        let got = ids(feed(journal, live, 0, true, None, shutdown)).await;
+        let got = ids(feed(
+            journal,
+            live,
+            0,
+            true,
+            None,
+            CameraAccess::All,
+            shutdown,
+        ))
+        .await;
         assert_eq!(got, ["1", "2", "3", "4"]);
     }
 
@@ -285,7 +301,16 @@ mod tests {
         let three = append(&*journal, health()).await;
         tx.send(three).unwrap();
         shutdown.cancel();
-        let got = ids(feed(journal, live, 1, false, None, shutdown)).await;
+        let got = ids(feed(
+            journal,
+            live,
+            1,
+            false,
+            None,
+            CameraAccess::All,
+            shutdown,
+        ))
+        .await;
         assert_eq!(got, ["2", "3"]);
     }
 
@@ -301,10 +326,18 @@ mod tests {
         append(&*journal, detection(mine)).await;
         append(&*journal, health()).await;
         shutdown.cancel();
-        let events: Vec<_> = feed(journal, live, 0, true, Some(mine.as_uuid()), shutdown)
-            .map(Result::unwrap)
-            .collect()
-            .await;
+        let events: Vec<_> = feed(
+            journal,
+            live,
+            0,
+            true,
+            Some(mine.as_uuid()),
+            CameraAccess::All,
+            shutdown,
+        )
+        .map(Result::unwrap)
+        .collect()
+        .await;
         let got: Vec<_> = events
             .iter()
             .map(|e| (e.id.as_deref().unwrap(), e.event.as_deref().unwrap()))
@@ -313,6 +346,23 @@ mod tests {
         // Reconnection advice rides on the first event only.
         assert_eq!(events[0].retry, Some(RETRY));
         assert_eq!(events[1].retry, None);
+    }
+
+    /// A caller's grants filter the stream even when it asks for no camera,
+    /// and camera-less events still reach it.
+    #[tokio::test]
+    async fn ungranted_cameras_never_stream() {
+        let journal = journal().await;
+        let (_tx, live) = broadcast::channel(8);
+        let shutdown = CancellationToken::new();
+        let (mine, other) = (CameraId::new(), CameraId::new());
+        append(&*journal, detection(other)).await;
+        append(&*journal, detection(mine)).await;
+        append(&*journal, health()).await;
+        shutdown.cancel();
+        let access = CameraAccess::Only([mine].into_iter().collect());
+        let got = ids(feed(journal, live, 0, true, None, access, shutdown)).await;
+        assert_eq!(got, ["2", "3"]);
     }
 
     /// A journal whose rows are `None` where the stored payload no longer
@@ -375,7 +425,16 @@ mod tests {
         .unwrap();
         shutdown.cancel();
         let journal: Arc<dyn EventJournalRepo> = Arc::new(Undecodable(rows));
-        let got = ids(feed(journal, live, 0, true, None, shutdown)).await;
+        let got = ids(feed(
+            journal,
+            live,
+            0,
+            true,
+            None,
+            CameraAccess::All,
+            shutdown,
+        ))
+        .await;
         assert_eq!(got, ["1".to_owned(), good.to_string(), next.to_string()]);
     }
 

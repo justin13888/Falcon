@@ -20,8 +20,15 @@ async fn me_is_the_verified_caller() {
     let res = h.client.get("/api/me").bearer(ADMIN).send().await;
     res.assert_status(200);
     let me: Value = res.json();
-    assert_eq!(me["sub"], "alice");
-    assert_eq!(me["roles"], serde_json::json!(["admin"]));
+    assert_eq!(me["id"], h.admin_id.unwrap().to_string());
+    assert_eq!(me["username"], "alice");
+    assert_eq!(me["role"], "admin");
+    assert_eq!(
+        me["permissions"],
+        serde_json::json!(["view", "operate", "admin"])
+    );
+    assert_eq!(me["all_cameras"], true);
+    assert_eq!(me["credential"], "session");
     h.client.get("/api/me").send().await.assert_status(401);
     h.client.assert_conformance();
 }
@@ -171,7 +178,7 @@ async fn audit_log_is_admin_only() {
     res.assert_status(200);
     let entries: Vec<Value> = res.json();
     assert_eq!(entries.len(), 1);
-    assert_eq!(entries[0]["actor"], "user:alice");
+    assert_eq!(entries[0]["actor"], format!("user:{}", h.admin_id.unwrap()));
     assert_eq!(entries[0]["action"], "camera.delete");
     h.client.assert_conformance();
 }

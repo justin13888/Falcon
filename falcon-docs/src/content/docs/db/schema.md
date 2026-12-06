@@ -380,6 +380,20 @@ override with the same precedence as `zones_json` (0006).
 by `started_at` and `(camera_id, started_at)`. `detection_events` gains an
 indexed `review_item_id`, `NULL` for detections no item grouped.
 
+### Migration 0013 — identity
+
+`0013_identity.sql` (adr/0005, adr/0039) adds accounts and what hangs off
+them. `users`: `username` lowercased and `UNIQUE` (so uniqueness is
+case-insensitive), `password_hash` (argon2id PHC string, `NULL` for an
+OIDC-only account), `role` ∈ {`viewer`, `operator`, `admin`},
+`all_cameras`, `disabled`, and an optional (`oidc_issuer`, `oidc_subject`)
+link, `UNIQUE` as a pair. `camera_grants` (`user_id`, `camera_id`) is the
+per-camera grant set. `sessions` (`transport` ∈ {`cookie`, `bearer`},
+`expires_at`) and `api_tokens` (`name`, space-separated `scopes`, optional
+`expires_at`) store only the hex SHA-256 of their secret (`token_hash`,
+`UNIQUE`): the secret is 256 random bits, so a fast hash is enough and a
+leaked table holds nothing a client can present.
+
 ### FK / cascade map
 
 | Table | FK | On camera delete… |
@@ -396,6 +410,8 @@ indexed `review_item_id`, `NULL` for detections no item grouped.
 | `face_matches.identity_id` → `face_identities` | `ON DELETE CASCADE` | (identity delete) match history goes |
 | `face_matches.enrollment_id` | **no FK** (0008, plain TEXT) | (enrollment delete) matches **survive**, keeping a now-dangling reference |
 | `face_matches.camera_id` | **no FK** | face matches survive camera deletion |
+| `camera_grants.camera_id` → `cameras`, `.user_id` → `users` | `ON DELETE CASCADE` | the grant goes with either |
+| `sessions.user_id`, `api_tokens.user_id` → `users` | `ON DELETE CASCADE` | (account delete) its sessions and tokens go |
 | `system_events`, `audit_log` | none | survive everything |
 
 Consequences, deliberate (D6): deleting a camera erases its recording and

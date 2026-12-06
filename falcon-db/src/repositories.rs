@@ -7,33 +7,43 @@
 //! The `Repositories` bundle below groups them so server wiring can pass
 //! one struct around.
 
+mod api_token;
 mod audio;
 mod audit;
 mod camera;
 mod chunk;
 mod detection;
 mod face;
+mod grant;
 mod journal;
 mod recording;
 mod review;
 mod segment;
+mod session;
 mod system_event;
+mod user;
 
 use std::sync::Arc;
 
 use crate::Pool;
+pub use api_token::{ApiTokenRepo, SqlxApiTokenRepo};
 pub use audio::{AudioFilter, AudioRepo, SqlxAudioRepo};
 pub use audit::{AuditRepo, SqlxAuditRepo};
 pub use camera::{CameraRepo, SqlxCameraRepo};
 pub use chunk::{ChunkRepo, SqlxChunkRepo};
 pub use detection::{DetectionFilter, DetectionRepo, SqlxDetectionRepo};
 pub use face::{FaceRepo, SqlxFaceRepo};
+pub use grant::{GrantRepo, SqlxGrantRepo};
 pub use journal::{EventJournalRepo, JournalEntry, JournalPage, SqlxEventJournalRepo};
 pub use recording::{RecordingRepo, SqlxRecordingRepo};
 pub use review::{ReviewFilter, ReviewMark, ReviewRepo, SqlxReviewRepo};
 pub use segment::{SegmentRepo, SegmentWindow, SqlxSegmentRepo};
+pub use session::{SessionRepo, SqlxSessionRepo};
 pub use system_event::{SqlxSystemEventRepo, SystemEventRepo};
+pub use user::{AdminGuarded, SqlxUserRepo, UserRepo};
 
+#[cfg(any(test, feature = "mocks"))]
+pub use api_token::MockApiTokenRepo;
 #[cfg(any(test, feature = "mocks"))]
 pub use audio::MockAudioRepo;
 #[cfg(any(test, feature = "mocks"))]
@@ -47,6 +57,8 @@ pub use detection::MockDetectionRepo;
 #[cfg(any(test, feature = "mocks"))]
 pub use face::MockFaceRepo;
 #[cfg(any(test, feature = "mocks"))]
+pub use grant::MockGrantRepo;
+#[cfg(any(test, feature = "mocks"))]
 pub use journal::MockEventJournalRepo;
 #[cfg(any(test, feature = "mocks"))]
 pub use recording::MockRecordingRepo;
@@ -55,7 +67,30 @@ pub use review::MockReviewRepo;
 #[cfg(any(test, feature = "mocks"))]
 pub use segment::MockSegmentRepo;
 #[cfg(any(test, feature = "mocks"))]
+pub use session::MockSessionRepo;
+#[cfg(any(test, feature = "mocks"))]
 pub use system_event::MockSystemEventRepo;
+#[cfg(any(test, feature = "mocks"))]
+pub use user::MockUserRepo;
+
+/// Append ` AND camera_id IN (...)` for `cameras` to a query of either
+/// backend; an empty set appends a predicate no row satisfies.
+pub(crate) fn push_camera_set<DB>(q: &mut sqlx::QueryBuilder<DB>, cameras: &[falcon_core::CameraId])
+where
+    DB: sqlx::Database,
+    String: for<'t> sqlx::Encode<'t, DB> + sqlx::Type<DB>,
+{
+    if cameras.is_empty() {
+        q.push(" AND 1 = 0");
+        return;
+    }
+    q.push(" AND camera_id IN (");
+    let mut list = q.separated(", ");
+    for camera in cameras {
+        list.push_bind(camera.to_string());
+    }
+    q.push(")");
+}
 
 /// Bundle of all repositories. Use this in app code to avoid threading a
 /// bag of `Arc<dyn XRepo>` arguments through every constructor.
@@ -72,6 +107,10 @@ pub struct Repositories {
     pub audit: Arc<dyn AuditRepo>,
     pub journal: Arc<dyn EventJournalRepo>,
     pub reviews: Arc<dyn ReviewRepo>,
+    pub users: Arc<dyn UserRepo>,
+    pub grants: Arc<dyn GrantRepo>,
+    pub sessions: Arc<dyn SessionRepo>,
+    pub api_tokens: Arc<dyn ApiTokenRepo>,
 }
 
 impl Repositories {
@@ -89,7 +128,11 @@ impl Repositories {
             system_events: Arc::new(SqlxSystemEventRepo::new(pool.clone())),
             audit: Arc::new(SqlxAuditRepo::new(pool.clone())),
             journal: Arc::new(SqlxEventJournalRepo::new(pool.clone())),
-            reviews: Arc::new(SqlxReviewRepo::new(pool)),
+            reviews: Arc::new(SqlxReviewRepo::new(pool.clone())),
+            users: Arc::new(SqlxUserRepo::new(pool.clone())),
+            grants: Arc::new(SqlxGrantRepo::new(pool.clone())),
+            sessions: Arc::new(SqlxSessionRepo::new(pool.clone())),
+            api_tokens: Arc::new(SqlxApiTokenRepo::new(pool)),
         }
     }
 }
