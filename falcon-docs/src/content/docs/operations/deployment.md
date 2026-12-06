@@ -3,15 +3,14 @@ title: "Deployment and build"
 status: draft
 ---
 
-**Owns:** `deploy/Dockerfile`, `deploy/dev/compose.yaml`, `deploy/dev/dex.yaml`, `deploy/dev/prometheus.yaml`, `deploy/dev/prometheus-rules.yaml`, `deploy/dev/otel-collector.yaml`, root `Cargo.toml` (workspace deps/lints/profiles), `rust-toolchain.toml`, `.cargo/config.toml`, `.github/workflows/{ci,pr-title,master,release-pr,release}.yml`, `.github/ci/*`, `mise.toml` (`deploy/nginx/*` is owned by [reverse-proxy](reverse-proxy.md))
+**Owns:** `deploy/Dockerfile`, `deploy/compose.yaml`, `deploy/dev/*`, root `Cargo.toml` (workspace deps/lints/profiles), `rust-toolchain.toml`, `.cargo/config.toml`, `.github/workflows/{ci,pr-title,master,release-pr,release}.yml`, `.github/ci/*`, `mise.toml` (`deploy/Caddyfile` is owned by [reverse-proxy](reverse-proxy.md))
 **Related:** [configuration](../configuration.md), [server/runtime](../server/runtime.md), [core/observability](../core/observability.md), [api/auth](../api/auth.md), [api/http](../api/http.md), [reverse-proxy](reverse-proxy.md), [host-setup](host-setup.md)
 
 ## Purpose
 
 Everything between `git clone` and a running container: the workspace
 build contract (toolchain, lints, profiles, shared dependency versions),
-the container image, and the local compose stack used for development and
-integration testing.
+the container image, the compose deployment, and the development stack.
 
 ## Design
 
@@ -313,28 +312,60 @@ never read — `EnvFilter::try_new(config)` is used, not `from_env`
 no `RUST_LOG`; verbosity is overridden per-environment via
 `FALCON_OBSERVABILITY__LOG_FILTER`.
 
-### Compose stack (`deploy/dev/compose.yaml`)
+### Compose (`deploy/compose.yaml`)
 
-A dev/integration stack, not a production reference (D2):
+The single-host alternative to the Helm chart (adr/0041): Falcon behind
+Caddy, which terminates TLS with automatic HTTPS
+([reverse-proxy](reverse-proxy.md)). Settings come from the environment or
+a `.env` beside the file:
+
+```bash
+cd deploy
+echo "FALCON_MASTER_KEY=$(docker run --rm ghcr.io/justin13888/falcon generate-key)" >> .env
+echo "FALCON_DOMAIN=falcon.example.com" >> .env   # default localhost
+docker compose up -d
+```
+
+| Service | Image | Purpose |
+|---|---|---|
+| `falcon` | `${FALCON_IMAGE:-ghcr.io/justin13888/falcon:latest}` | the server; `${FALCON_CONFIG_FILE:-./falcon.example.toml}` mounted read-only at `/etc/falcon/config.toml`, data on the `falcon-data` volume at `/app/data`; the ops listener published on `127.0.0.1:9464` only |
+| `caddy` | `caddy:2.10-alpine` | the edge on 80, 443 and 443/udp; certificates on the `caddy-data` volume |
+| `postgres` (profile `postgres`) | `postgres:17-alpine` | the database; enable with `--profile postgres`, `POSTGRES_PASSWORD`, and `FALCON_DATABASE_URL=postgres://falcon:PASSWORD@postgres/falcon` |
+| `s3` (profile `s3`) | `versity/versitygw:v1.9.0` | S3-compatible object storage on the `s3-data` volume, bucket `falcon` created at start; enable with `--profile s3`, `S3_SECRET_KEY`, and the example config's commented s3 `[storage.primary]` block |
+
+Compose owns four settings as `FALCON_*` variables, which override the
+config file: `server.public_origin` (`https://${FALCON_DOMAIN}`),
+`server.trusted_proxies` (the pinned `172.29.0.0/16` network Caddy
+connects from), `database.url` (`FALCON_DATABASE_URL`, default SQLite on
+the data volume) and the S3 secret (`FALCON_S3_SECRET_KEY`, named by the
+s3 block's `secret_key_env`). `FALCON_MASTER_KEY` is **required**: compose
+refuses to start without it. A profile's service is waited for only when
+the profile is enabled (`depends_on` with `required: false`, Compose
+2.20 or later). The profiles' passwords use `:-`, not `:?`, because
+compose interpolates every service whether or not its profile is on; the
+services refuse an empty one themselves. MinIO is not offered: it no
+longer publishes container images (adr/0041).
+
+The image creates `/app/data` owned by the server's user (65532), so a
+named volume mounted there is writable on first use.
+
+### Development stack (`deploy/dev/compose.yaml`)
+
+A development stack, not a deployment (D2), started from the repository
+root with `docker compose -f deploy/dev/compose.yaml up --build`:
 
 | Service | Image | Ports | Purpose |
 |---|---|---|---|
-| `falcon` | built from `deploy/Dockerfile` | 3000 (direct dev bypass — no rate limiting; the fronted path is the `proxy`) | the server; config bind-mounted from `deploy/falcon.example.toml` to `/etc/falcon/config.toml` (ro), data on the `falcon-data` volume; auth pointed at dex via `FALCON_AUTH__ISSUER`/`FALCON_AUTH__AUDIENCE` env overrides (the release image has no `dev-noauth`, so auth must be on); `FALCON_SERVER__PUBLIC_ORIGIN=http://localhost:8080` so HLS playlists route playback through the proxy; `FALCON_SERVER__TRUSTED_PROXIES='["172.28.0.0/16"]'` naming the pinned compose subnet so client IPs survive the proxy hop ([reverse-proxy](reverse-proxy.md)); `restart: unless-stopped` because OIDC discovery runs eagerly at boot and may race dex's startup |
-| `proxy` | `nginx:1.27-alpine` | 8080 → 80 | the fronted entry point: the canonical reverse-proxy configuration (`deploy/nginx/falcon.conf`, owned by [reverse-proxy](reverse-proxy.md)) mounted over `/etc/nginx/conf.d/` — split API/HLS rate-limit buckets, health exempt, WebSocket upgrade, unbuffered live playlists, `X-Forwarded-For`; `restart: unless-stopped` because nginx resolves the upstream name at startup |
+| `falcon` | built from `deploy/Dockerfile` | 3000 (plain HTTP, no proxy), 127.0.0.1:9464 (ops) | the server; config bind-mounted from `deploy/falcon.example.toml` to `/etc/falcon/config.toml` (ro), data on the `falcon-data` volume; auth pointed at dex via `FALCON_AUTH__ISSUER`/`FALCON_AUTH__AUDIENCE` env overrides (the release image has no `dev-noauth`, so auth must be on); `FALCON_SERVER__PUBLIC_ORIGIN=http://localhost:3000`; `restart: unless-stopped` because OIDC discovery runs eagerly at boot and may race dex's startup |
 | `mediamtx` | `bluenviron/mediamtx:latest` | 8554 (RTSP), 1935 (RTMP), 8888 (HLS) | RTSP source to point cameras/ffmpeg at |
 | `dex` | `dexidp/dex:v2.40.0` | 5556 | OIDC provider |
 | `prometheus` | `prom/prometheus:latest` | 9090 | scrapes falcon `/metrics`; loads the worked alerting rules |
 | `otel-collector` | `otel/opentelemetry-collector-contrib:latest` | 4317 (gRPC), 4318 (HTTP) | OTLP sink |
 
-The stack's default network pins its subnet to `172.28.0.0/16` so
-`server.trusted_proxies` can name the network the proxy connects from;
-the two values are kept in sync in `deploy/dev/compose.yaml`.
-
-`FALCON_MASTER_KEY` is **required** — compose refuses to start without it
-(`${FALCON_MASTER_KEY:?…}`, `deploy/dev/compose.yaml`); generate one with
+`FALCON_MASTER_KEY` is **required** here too; generate one with
 `falcon generate-key` ([server/runtime](../server/runtime.md)).
 
-### Auxiliary configs
+### Development stack configs (`deploy/dev/`)
 
 - **dex** (`deploy/dev/dex.yaml`): issuer `http://dex:5556/dex`, in-memory
   storage, static password `admin@falcon.local` / `admin`
@@ -359,10 +390,6 @@ the two values are kept in sync in `deploy/dev/compose.yaml`.
   rules only from separate files, hence the second YAML; the stack runs
   no Alertmanager, so firing rules surface on the Prometheus `/alerts`
   page.
-- **nginx** (`deploy/nginx/falcon.conf`): the canonical reverse-proxy
-  configuration, **owned by [reverse-proxy](reverse-proxy.md)** and kept
-  byte-identical to that document's listing; mounted by the `proxy`
-  service.
 - **otel-collector** (`deploy/dev/otel-collector.yaml`): OTLP gRPC + HTTP
   receivers, `debug` exporter (verbosity detailed), traces and metrics
   pipelines. Falcon only exports traces over OTLP (metrics go out via the
@@ -499,11 +526,12 @@ image.
   runtime with the one C library the binary needs, running nonroot.
   Rejected: alpine/musl (ONNX Runtime and `ort` load-dynamic are
   glibc-oriented), full debian runtime (attack surface).
-- **D2 — Compose is a dev stack.** In-memory dex, static passwords, debug
-  OTLP exporter, `latest` tags for infra images: all acceptable because
-  this stack exists to exercise integration paths locally, not to be
-  copied to production. Production guidance is config + orchestrator
-  restart policy ([configuration](../configuration.md) A3).
+- **D2 — The development stack is not a deployment.** In-memory dex,
+  static passwords, debug OTLP exporter, `latest` tags for infra images:
+  all acceptable in `deploy/dev/` because it exists to exercise
+  integration paths locally. The deployments are `deploy/compose.yaml`
+  and the Helm chart (adr/0041), which pin their infrastructure images to
+  a release line and ship no development services.
 - **D3 — Stable toolchain, single pin.** `rust-version` (manifest),
   `rust-toolchain.toml`, and the Dockerfile `RUST_VERSION` must name the
   same stable release, bumped together in one PR. No nightly features are

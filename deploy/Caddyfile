@@ -1,0 +1,24 @@
+# Falcon's compose edge (adr/0016): Caddy terminates TLS, with automatic
+# HTTPS, and proxies plain HTTP to Falcon on the compose network. The
+# normative copy of this file is the listing in
+# docs/operations/reverse-proxy.md; a change to one is a change to both.
+#
+# FALCON_DOMAIN names the site. A public DNS name gets a certificate from
+# Let's Encrypt (ports 80 and 443 must reach this host); `localhost`, the
+# default, gets one from Caddy's own local CA, which browsers do not trust
+# until it is installed.
+{$FALCON_DOMAIN:localhost} {
+	# Falcon serves the ops UI, the REST API, the SSE event stream and HLS
+	# on its main listener. /metrics lives only on the ops listener, which
+	# is never proxied (api/http.md A2).
+	reverse_proxy falcon:3000 {
+		# Flush every write at once: the SSE event stream and LL-HLS
+		# blocking playlist reloads are long-held responses whose bytes
+		# must reach the player the instant Falcon writes them.
+		flush_interval -1
+	}
+	# Caddy sets X-Forwarded-For to the connecting client and ignores one
+	# the client sent (no `trusted_proxies` here), so Falcon sees a
+	# one-entry chain it can trust from this hop alone.
+	# No CORS headers and no response caching: Falcon owns both.
+}

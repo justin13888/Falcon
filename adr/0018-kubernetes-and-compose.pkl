@@ -2,8 +2,9 @@ amends "Adr.pkl"
 
 id = 18
 title = "A Helm chart first, with a barebones compose alternative"
-status = "accepted"
-date = "2026-11-21"
+status = "superseded"
+date = "2026-12-06"
+supersededBy = 41
 context {
   "There are no Kubernetes manifests, and Kubernetes is now first-class."
   "The compose setup mixes the product with a development observability stack."
