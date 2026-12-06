@@ -509,6 +509,39 @@ mod tests {
         }
     }
 
+    /// A string the scheme guard does not read as a URL can still hold one,
+    /// as a bare word or inside a value; its userinfo password is dropped
+    /// there too, as the URL branch drops it.
+    #[test]
+    fn urls_inside_key_value_strings_hold_no_password() {
+        for (dsn, shown) in [
+            (
+                " postgres://falcon:s3cret@db/falcon",
+                "postgres://falcon@db/falcon",
+            ),
+            (
+                "dbname=postgresql://falcon:s3cret@db/falcon",
+                "dbname=postgresql://falcon@db/falcon",
+            ),
+            (
+                "host=db dbname='postgresql://falcon:s3cret@db/falcon' user=falcon",
+                "host=db dbname='postgresql://falcon@db/falcon' user=falcon",
+            ),
+            (
+                "dbname=postgresql://falcon:s3:c@ret@db/falcon",
+                "dbname=postgresql://falcon@db/falcon",
+            ),
+            (
+                "application_name=a://falcon@db host=db",
+                "application_name=a://falcon@db host=db",
+            ),
+        ] {
+            let sanitized = sanitize_url(dsn);
+            assert_eq!(sanitized, shown, "{dsn}");
+            assert!(!sanitized.contains("s3"), "{dsn} -> {sanitized}");
+        }
+    }
+
     proptest::proptest! {
         /// Wherever `://` falls in a keyword/value string, before, inside,
         /// or after the password, the password never reaches the output.
