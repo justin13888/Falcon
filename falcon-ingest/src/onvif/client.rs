@@ -1,5 +1,5 @@
 //! The ONVIF client: one HTTP/SOAP request cycle shared by the Device,
-//! Media, and PTZ services (stream/onvif.md).
+//! Media, and Events services (stream/onvif.md).
 
 use std::net::IpAddr;
 use std::time::Duration;
@@ -12,7 +12,6 @@ use super::device::{self, Capabilities, DeviceInformation};
 use super::error::OnvifError;
 use super::events::{self, MotionNotification, PullPointSubscription};
 use super::media::{self, MediaProfile};
-use super::ptz::{self, PtzPreset, PtzVector};
 use super::soap::{self, XmlNode};
 
 /// Default per-request timeout budget.
@@ -27,7 +26,6 @@ const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 enum Service {
     Device,
     Media,
-    Ptz,
 }
 
 /// Screen a URL the *device* supplied before Falcon sends anything to it.
@@ -191,7 +189,7 @@ fn blocked_error(url: &Url, what: &str, ip: IpAddr) -> OnvifError {
 /// environment per request, and every authenticated request carries a fresh
 /// WS-UsernameToken digest header (stream/onvif.md D3).
 ///
-/// Media and PTZ requests default to the device-service URL; call
+/// Media and Events requests default to the device-service URL; call
 /// [`resolve_service_endpoints`](Self::resolve_service_endpoints) (or the
 /// `with_*_url` setters) to address the per-service XAddrs a device
 /// advertises via `GetCapabilities`.
@@ -200,7 +198,6 @@ pub struct OnvifClient {
     http: reqwest::Client,
     device_url: Url,
     media_url: Url,
-    ptz_url: Url,
     events_url: Url,
     username: Option<String>,
     password_env: Option<String>,
@@ -228,7 +225,6 @@ impl OnvifClient {
                 .build()
                 .expect("reqwest client with a redirect policy and no other configuration"),
             media_url: device_service_url.clone(),
-            ptz_url: device_service_url.clone(),
             events_url: device_service_url.clone(),
             device_url: device_service_url,
             username: None,
@@ -266,13 +262,6 @@ impl OnvifClient {
         self
     }
 
-    /// Address PTZ-service requests to this URL instead of the device URL.
-    #[must_use]
-    pub fn with_ptz_url(mut self, url: Url) -> Self {
-        self.ptz_url = url;
-        self
-    }
-
     /// Address Events-service requests to this URL instead of the device URL.
     #[must_use]
     pub fn with_events_url(mut self, url: Url) -> Self {
@@ -299,12 +288,6 @@ impl OnvifClient {
         &self.media_url
     }
 
-    /// The PTZ-service URL this client addresses.
-    #[must_use]
-    pub fn ptz_service_url(&self) -> &Url {
-        &self.ptz_url
-    }
-
     /// The Events-service URL this client addresses.
     #[must_use]
     pub fn events_service_url(&self) -> &Url {
@@ -323,7 +306,7 @@ impl OnvifClient {
     }
 
     /// ONVIF Device `GetCapabilities`: the per-service XAddrs the device
-    /// advertises (Media, PTZ, Events when present).
+    /// advertises (Media and Events when present).
     pub async fn get_capabilities(&self) -> Result<Capabilities, OnvifError> {
         let doc = self.call(Service::Device, device::GET_CAPABILITIES).await?;
         device::parse_capabilities(&doc)
@@ -339,9 +322,10 @@ impl OnvifClient {
         device::parse_scopes(&doc)
     }
 
-    /// Fetch `GetCapabilities` and retarget this client's Media/PTZ requests
-    /// at the advertised XAddrs. Returns the capabilities for inspection
-    /// (e.g. `ptz_xaddr: None` means the device has no PTZ service).
+    /// Fetch `GetCapabilities` and retarget this client's Media/Events
+    /// requests at the advertised XAddrs. Returns the capabilities for
+    /// inspection (e.g. `events_xaddr: None` means the device has no Events
+    /// service).
     pub async fn resolve_service_endpoints(&mut self) -> Result<Capabilities, OnvifError> {
         let caps = self.get_capabilities().await?;
         let device_url = self.device_url.clone();
@@ -355,7 +339,6 @@ impl OnvifClient {
                 caps.media_xaddr.as_ref(),
                 "media XAddr",
             ),
-            (&mut self.ptz_url, caps.ptz_xaddr.as_ref(), "ptz XAddr"),
             (
                 &mut self.events_url,
                 caps.events_xaddr.as_ref(),
@@ -386,79 +369,6 @@ impl OnvifClient {
         let body = media::get_stream_uri_body(profile_token);
         let doc = self.call(Service::Media, &body).await?;
         media::parse_stream_uri(&doc)
-    }
-
-    // -- PTZ service --------------------------------------------------------
-
-    /// ONVIF PTZ `ContinuousMove`: start moving at `velocity` until
-    /// [`stop`](Self::stop) or the device-enforced `timeout` elapses
-    /// (`None` = the device's default deadman).
-    pub async fn continuous_move(
-        &self,
-        profile_token: &str,
-        velocity: PtzVector,
-        timeout: Option<Duration>,
-    ) -> Result<(), OnvifError> {
-        let body = ptz::continuous_move_body(profile_token, velocity, timeout);
-        let doc = self.call(Service::Ptz, &body).await?;
-        expect_response(&doc, "ContinuousMoveResponse")
-    }
-
-    /// ONVIF PTZ `Stop`: halt pan/tilt and/or zoom motion.
-    pub async fn stop(
-        &self,
-        profile_token: &str,
-        pan_tilt: bool,
-        zoom: bool,
-    ) -> Result<(), OnvifError> {
-        let body = ptz::stop_body(profile_token, pan_tilt, zoom);
-        let doc = self.call(Service::Ptz, &body).await?;
-        expect_response(&doc, "StopResponse")
-    }
-
-    /// ONVIF PTZ `AbsoluteMove`: move to `position` in the device's
-    /// normalized coordinate space, optionally at `speed`.
-    pub async fn absolute_move(
-        &self,
-        profile_token: &str,
-        position: PtzVector,
-        speed: Option<PtzVector>,
-    ) -> Result<(), OnvifError> {
-        let body = ptz::absolute_move_body(profile_token, position, speed);
-        let doc = self.call(Service::Ptz, &body).await?;
-        expect_response(&doc, "AbsoluteMoveResponse")
-    }
-
-    /// ONVIF PTZ `RelativeMove`: move by `translation` from the current
-    /// position, optionally at `speed`.
-    pub async fn relative_move(
-        &self,
-        profile_token: &str,
-        translation: PtzVector,
-        speed: Option<PtzVector>,
-    ) -> Result<(), OnvifError> {
-        let body = ptz::relative_move_body(profile_token, translation, speed);
-        let doc = self.call(Service::Ptz, &body).await?;
-        expect_response(&doc, "RelativeMoveResponse")
-    }
-
-    /// ONVIF PTZ `GotoPreset`: recall a preset by its device-side token
-    /// (enumerated by [`get_presets`](Self::get_presets)).
-    pub async fn goto_preset(
-        &self,
-        profile_token: &str,
-        preset_token: &str,
-    ) -> Result<(), OnvifError> {
-        let body = ptz::goto_preset_body(profile_token, preset_token);
-        let doc = self.call(Service::Ptz, &body).await?;
-        expect_response(&doc, "GotoPresetResponse")
-    }
-
-    /// ONVIF PTZ `GetPresets`: the device's stored presets for one profile.
-    pub async fn get_presets(&self, profile_token: &str) -> Result<Vec<PtzPreset>, OnvifError> {
-        let body = ptz::get_presets_body(profile_token);
-        let doc = self.call(Service::Ptz, &body).await?;
-        ptz::parse_presets(&doc)
     }
 
     // -- Events service -----------------------------------------------------
@@ -583,7 +493,6 @@ impl OnvifClient {
         let url = match service {
             Service::Device => &self.device_url,
             Service::Media => &self.media_url,
-            Service::Ptz => &self.ptz_url,
         };
         self.call_raw(url.clone(), None, None, body)
             .await
@@ -1291,14 +1200,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn resolve_service_endpoints_retargets_media_and_ptz() {
+    async fn resolve_service_endpoints_retargets_media_and_events() {
         let server = MockServer::start().await;
         let caps = format!(
             r#"<Envelope xmlns="http://www.w3.org/2003/05/soap-envelope"><Body>
               <GetCapabilitiesResponse xmlns="http://www.onvif.org/ver10/device/wsdl">
                 <Capabilities xmlns="http://www.onvif.org/ver10/schema">
                   <Media><XAddr>{0}/onvif/media</XAddr></Media>
-                  <PTZ><XAddr>{0}/onvif/ptz</XAddr></PTZ>
+                  <Events><XAddr>{0}/onvif/events</XAddr></Events>
                 </Capabilities>
               </GetCapabilitiesResponse></Body></Envelope>"#,
             server.uri()
@@ -1311,11 +1220,11 @@ mod tests {
 
         let mut client = client_for(&server);
         let caps = client.resolve_service_endpoints().await.unwrap();
-        assert!(caps.ptz_xaddr.is_some());
+        assert!(caps.events_xaddr.is_some());
         assert_eq!(client.media_service_url().path(), "/onvif/media");
-        assert_eq!(client.ptz_service_url().path(), "/onvif/ptz");
+        assert_eq!(client.events_service_url().path(), "/onvif/events");
 
-        // A device with no PTZ XAddr leaves the default untouched and
+        // A device with no Events XAddr leaves the default untouched and
         // reports the absence to the caller.
         let server2 = MockServer::start().await;
         let caps2 = r#"<Envelope><Body><GetCapabilitiesResponse>
@@ -1327,8 +1236,8 @@ mod tests {
             .await;
         let mut client2 = client_for(&server2);
         let resolved = client2.resolve_service_endpoints().await.unwrap();
-        assert!(resolved.ptz_xaddr.is_none());
-        assert_eq!(client2.ptz_service_url().path(), "/onvif/device_service");
+        assert!(resolved.events_xaddr.is_none());
+        assert_eq!(client2.events_service_url().path(), "/onvif/device_service");
     }
 
     #[test]

@@ -104,9 +104,6 @@ pub(super) async fn build_router(
         camera_lifecycle: Arc::new(crate::camera_registry::RegistryCameraLifecycle::new(
             camera_registry.clone(),
         )),
-        // PTZ over the ONVIF client, endpoint-mapped from
-        // `cameras.*.onvif_url` (api/graphql.md PTZ, stream/onvif.md D7).
-        ptz: Arc::new(crate::ptz::OnvifPtzBackend::from_config(config)),
         // WS-Discovery behind the admin-gated `discoverCameras` query
         // (api/graphql.md discovery, stream/onvif.md).
         discovery: Arc::new(crate::discovery_backend::OnvifDiscoveryBackend),
@@ -153,7 +150,6 @@ pub(super) async fn build_router(
         } else {
             Some(metrics.clone())
         },
-        enable_playground: config.server.enable_playground,
         dev_noauth,
         readiness: Some(readiness.clone()),
     };

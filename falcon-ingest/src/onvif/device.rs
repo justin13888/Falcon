@@ -37,13 +37,12 @@ pub struct DeviceInformation {
 }
 
 /// The service XAddrs a device advertises via `GetCapabilities`. `None`
-/// means the device did not advertise that service (e.g. no PTZ support).
+/// means the device did not advertise that service (e.g. no Events
+/// support).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Capabilities {
     /// `Capabilities/Media/XAddr`.
     pub media_xaddr: Option<Url>,
-    /// `Capabilities/PTZ/XAddr`.
-    pub ptz_xaddr: Option<Url>,
     /// `Capabilities/Events/XAddr` (pull-point events are future scope,
     /// stream/onvif.md D6; the XAddr is surfaced so a later slice can
     /// consume it without re-fetching capabilities).
@@ -64,14 +63,13 @@ pub(crate) fn parse_device_information(doc: &XmlNode) -> Result<DeviceInformatio
 }
 
 /// Parse a `GetCapabilitiesResponse`, tolerating absent service sections
-/// (a fixed camera legitimately has no PTZ block). An XAddr that is present
+/// (a basic camera legitimately has no Events block). An XAddr that is present
 /// but not a valid URL is malformed — a typed error, not a silent `None`.
 pub(crate) fn parse_capabilities(doc: &XmlNode) -> Result<Capabilities, OnvifError> {
     let response = doc.require("GetCapabilitiesResponse")?;
     let caps = response.require("Capabilities")?;
     Ok(Capabilities {
         media_xaddr: service_xaddr(caps, "Media")?,
-        ptz_xaddr: service_xaddr(caps, "PTZ")?,
         events_xaddr: service_xaddr(caps, "Events")?,
     })
 }
@@ -216,19 +214,17 @@ mod tests {
         let doc = parse_response(
             br#"<Envelope><Body><GetCapabilitiesResponse><Capabilities>
               <Media><XAddr>http://10.0.0.5/onvif/media</XAddr></Media>
-              <PTZ><XAddr>http://10.0.0.5/onvif/ptz</XAddr></PTZ>
               <Events><XAddr>http://10.0.0.5/onvif/events</XAddr></Events>
             </Capabilities></GetCapabilitiesResponse></Body></Envelope>"#,
         )
         .unwrap();
         let caps = parse_capabilities(&doc).unwrap();
         assert_eq!(caps.media_xaddr.unwrap().path(), "/onvif/media");
-        assert_eq!(caps.ptz_xaddr.unwrap().path(), "/onvif/ptz");
         assert_eq!(caps.events_xaddr.unwrap().path(), "/onvif/events");
     }
 
     #[test]
-    fn absent_ptz_section_reports_none_not_error() {
+    fn absent_events_section_reports_none_not_error() {
         let doc = parse_response(
             br#"<Envelope><Body><GetCapabilitiesResponse><Capabilities>
               <Media><XAddr>http://10.0.0.5/onvif/media</XAddr></Media>
@@ -237,7 +233,6 @@ mod tests {
         .unwrap();
         let caps = parse_capabilities(&doc).unwrap();
         assert!(caps.media_xaddr.is_some());
-        assert_eq!(caps.ptz_xaddr, None);
         assert_eq!(caps.events_xaddr, None);
     }
 

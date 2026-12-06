@@ -39,7 +39,7 @@ body:
     attributes:
       label: What can you do today instead?
       description: >
-        Including with a composable neighbour — Home Assistant, a reverse
+        Including with a composable neighbour — a webhook receiver, a reverse
         proxy, your OIDC issuer, the filesystem. If something already
         covers it, say how well.
   - type: textarea

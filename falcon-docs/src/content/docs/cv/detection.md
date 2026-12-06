@@ -145,8 +145,7 @@ and fails with `CvError` (never panics) on a bad model.
 - **D6 — ONNX Runtime (`ort`) as the inference engine.** ONNX is the
   framework-agnostic interchange format, so users drop in any standard
   export (YOLO, RetinaFace, ArcFace and successors) without Falcon caring
-  what trained it; `ort` gives CPU-first inference with an optional CUDA
-  execution provider behind one cargo feature and no code changes (A2).
+  what trained it; `ort` gives CPU-first inference (A2).
   Rejected: `tract`/`candle` (pure Rust, but narrower operator coverage and
   no GPU story matching `ort`); libtorch/TensorFlow bindings (heavyweight
   C++ runtimes, framework lock-in for models Falcon doesn't train).
@@ -172,9 +171,8 @@ and fails with `CvError` (never panics) on a bad model.
   classes: 84 attributes = 4 box coords + 80 scores, box coords in
   letterboxed 640-px space, no objectness column. Other head layouts require
   a new detector impl, not config.
-- **A2** — Inference runs on CPU by default; the optional `cuda` cargo
-  feature (`falcon-cv/Cargo.toml:14`) forwards to `ort/cuda` without code
-  changes.
+- **A2** — Inference runs on the CPU execution provider; there is no GPU
+  feature (adr/0013).
 
 ## Current deviations
 

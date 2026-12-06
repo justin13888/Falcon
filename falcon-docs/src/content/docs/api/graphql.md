@@ -3,7 +3,7 @@ title: "GraphQL schema"
 status: draft
 ---
 
-**Owns:** `falcon-api/src/schema.rs`, `falcon-api/src/types.rs`, `falcon-api/src/scalars.rs`, `falcon-api/src/context.rs`, `falcon-api/src/ptz.rs`
+**Owns:** `falcon-api/src/schema.rs`, `falcon-api/src/types.rs`, `falcon-api/src/scalars.rs`, `falcon-api/src/context.rs`
 **Related:** [api/http](http.md), [api/auth](auth.md), [core/event-bus](../core/event-bus.md), [db/repositories](../db/repositories.md), [stream/hls](../stream/hls.md), [stream/recording](../stream/recording.md), [server/wiring](../server/wiring.md), [cv/pipeline](../cv/pipeline.md), [cv/audio](../cv/audio.md)
 
 ## Purpose
@@ -11,7 +11,7 @@ status: draft
 The GraphQL schema is Falcon's single client-facing API: queries over
 cameras, recordings, segments, detections, [audio](../cv/audio.md) events,
 faces, playback timelines, health, and audit; mutations for camera,
-motion-zone, face-identity, and PTZ control; and realtime
+motion-zone, and face-identity administration; and realtime
 subscriptions fed by the [event bus](../core/event-bus.md). This document
 pins every field, its auth requirement, its pagination behaviour, and the
 type inventory.
@@ -33,10 +33,7 @@ see [cv/face](../cv/face.md)),
 bridge to the server's runtime camera registry, called after each
 mutation's DB write commits so cameras start, rebuild, and stop live
 ([server/wiring](../server/wiring.md) runtime lifecycle; tests use
-`NoopCameraLifecycle`) — `ptz: Arc<dyn PtzBackend>`
-(`falcon-api/src/ptz.rs`) — the PTZ surface's bridge to the ONVIF client,
-implemented by the server's `OnvifPtzBackend`
-(`falcon-server/src/ptz.rs`; tests use `NoPtzBackend` or a stub) — and
+`NoopCameraLifecycle`) — and
 `config_zones: Arc<HashMap<CameraId, Vec<ZoneConfig>>>` — the config
 file's per-camera zone lists, snapshotted at boot (configuration is
 process-immutable), the fallback `Camera.zones` reports when no
@@ -66,7 +63,7 @@ request: …` never appears on the wire). The shared helpers in
 | `code` | Built by | Used for |
 |---|---|---|
 | `UNAUTHENTICATED` / `FORBIDDEN` | auth guards (above) | missing user / missing role |
-| `BAD_REQUEST` | `bad_request(msg)` | every refused input: zone validation, PTZ ranges, `playbackTimeline`'s span check, camera-URL schemes, and the `parse_*_id` scalar helpers |
+| `BAD_REQUEST` | `bad_request(msg)` | every refused input: zone validation, `playbackTimeline`'s span check, camera-URL schemes, and the `parse_*_id` scalar helpers |
 | `NOT_FOUND` | `not_found(msg)` | every missing-entity path, including repo `DbError::NotFound` |
 | `CONFLICT` | repo mapping | `DbError::Conflict` (duplicate entity) |
 
@@ -78,8 +75,7 @@ entity), but every internal-class variant (`Sqlx`, `Connect`,
 no extensions — raw sqlx text (SQL fragments, database file paths) must
 never reach an authenticated client. The full detail is logged
 server-side at `error` level instead. Lifecycle-hook failures
-(`camera chain failed to …`) and PTZ device rejections
-(`ApiError::Internal`) remain uncoded 500-class field errors.
+(`camera chain failed to …`) remain uncoded 500-class field errors.
 
 ### Pagination policy
 
@@ -114,7 +110,6 @@ segment rows through the same two helpers (see below).
 | `liveStream` | `cameraId: ID!` | user | `LiveStream!` | URLs `{public_origin}/streams/{cameraId}/master.m3u8` and `…/playlist.m3u8` (`schema.rs:147-157`); no existence check on the camera |
 | `playbackTimeline` | `cameraId: ID!`, `from: DateTime!`, `to: DateTime!`, limit, offset | user | `PlaybackTimeline!` | default 50/0, clamped to 500 over the window's segment rows; historical playback, below |
 | `discoverCameras` | `timeoutSeconds: Int` | **admin** | `[DiscoveredCamera!]!` | WS-Discovery multicast probe ([../stream/onvif.md](../stream/onvif.md)). Admin-gated because it makes the server emit traffic on the operator's network on request — a query any authenticated user could fire is a multicast amplifier aimed at the camera VLAN. `timeoutSeconds` defaults to 4 and is clamped to 30: the probe holds the request open for its whole duration. Results are **unenriched** — no identity, no stream URI — because that needs ONVIF credentials this path has no safe way to hold; `falcon discover --toml` resolves them locally ([../server/runtime.md](../server/runtime.md)) |
-| `ptzPresets` | `cameraId: ID!` | user | `[PtzPreset!]!` | presets read from the camera over ONVIF; not paginated (the device returns a fixed small set) |
 | `systemHealth` | limit, offset | user | `[SystemHealth!]!` | default 50/0, clamped to 500; reads `system_events`, populated by the server's `health-recorder` task from `SystemHealth` bus events ([server/wiring](../server/wiring.md)) |
 | `auditLog` | limit, offset | **admin** | `[AuditEntry!]!` | default 50/0, clamped to 500 |
 
@@ -222,11 +217,6 @@ than flattening every segment into one list.
 | `deleteFaceEnrollment` | `id: ID!` | admin | `face.enrollment.delete` | The narrower counterpart to `deleteFaceIdentity`: one bad enrollment poisoning an identity's matches should not force deleting the person and re-enrolling them. Refreshes the matcher index — a removed embedding must stop matching immediately ([../cv/face.md](../cv/face.md) freshness contract) |
 | `acknowledgeDetection` | `eventId: ID!` | user | — | sets `acknowledged_at = now` (`schema.rs:324-337`); no audit entry; may transiently return `NOT_FOUND` for an event whose row is deferred during a DB outage ([cv/pipeline](../cv/pipeline.md) deferred writes) |
 | `acknowledgeAudioEvent` | `eventId: ID!` | user | — | the `audio_events` twin of `acknowledgeDetection`: sets `acknowledged_at = now`, no audit entry, same deferred-write `NOT_FOUND` caveat |
-| `ptzContinuousMove` | `input: PtzContinuousMoveInput!` | **admin** | `ptz.move` | starts motion; see PTZ below |
-| `ptzStop` | `input: PtzStopInput!` | **admin** | `ptz.stop` | halts pan/tilt and/or zoom |
-| `ptzAbsoluteMove` | `input: PtzAbsoluteMoveInput!` | **admin** | `ptz.move` | moves to a position in the normalized space |
-| `ptzRelativeMove` | `input: PtzRelativeMoveInput!` | **admin** | `ptz.move` | moves by a translation from the current position |
-| `ptzGotoPreset` | `cameraId: ID!`, `presetToken: String!` | **admin** | `ptz.preset` | recalls a preset enumerated by `ptzPresets` |
 | `setCameraZones` | `input: SetCameraZonesInput!` | **admin** | `camera.zones` | replaces the camera's motion zones (the `zones_json` override); validation = the config loader's pinned zone rules; missing camera → `NOT_FOUND`; after the write commits the running chain is rebuilt via `camera_zones_changed` (a recording boundary) — see "Zone administration" below |
 | `clearCameraZones` | `cameraId: ID!` | **admin** | `camera.zones` | clears the override: zones return to config-managed; same rebuild hook |
 
@@ -254,67 +244,6 @@ proxy). This does **not** change D2: the audit log stays warn-only and is
 still a forensics aid, not a compliance ledger — the IP makes the aid
 usable when correlating an admin action with the auth-failure log
 ([api/auth](auth.md)), nothing more.
-
-### PTZ
-
-PTZ is the GraphQL contract the ONVIF Profile S backend satisfies
-([architecture](../architecture.md) D7; the resolvers translate onto
-`GraphQLContext.ptz`). The schema is written against
-ONVIF's coordinate model so the backend is a translation layer, not an
-adapter with its own semantics:
-
-- **Velocity and position space is normalized.** `pan` and `tilt` are
-  `Float` in `[-1.0, 1.0]`, `zoom` is `Float` in `[-1.0, 1.0]` for velocity
-  and `[0.0, 1.0]` for absolute position. Out-of-range values are the
-  `BAD_REQUEST` field error `ptz: <field> out of range`, not clamped —
-  silently reinterpreting a camera-control command is worse than refusing
-  it.
-- **Every mutation returns `Boolean!`** (`true` on the device accepting the
-  command). PTZ commands are fire-and-forget against the device; the schema
-  does not model motion completion.
-- **Every mutation is admin-gated** via `require_role(ctx, "admin")`.
-  Moving a camera changes what the system can see, so it sits with camera
-  configuration, not with viewing.
-- An unknown `cameraId`, a camera with no ONVIF endpoint configured, or a
-  device that reports no PTZ service is `NOT_FOUND`; a device that rejects
-  the command surfaces as `ApiError::Internal` (500-class field error).
-- **Pan and tilt travel together** — ONVIF's `PanTilt` is one element — so
-  supplying exactly one of them is the `BAD_REQUEST` error
-  `ptz: pan and tilt must be supplied together`,
-  and a move with no axis at all is
-  `ptz: at least one of pan, tilt, zoom must be set`. `speed` must be in
-  `(0.0, 1.0]` and is spread over exactly the
-  axes the move touches; `timeoutSeconds` must be in `(0.0, 3600.0]`. Both
-  refuse out-of-range values with the same `BAD_REQUEST`
-  `ptz: <field> out of range` shape as the axes.
-- **The ONVIF endpoint comes from configuration**:
-  `cameras.<label>.onvif_url` ([configuration](../configuration.md)),
-  mapped camera→endpoint by the server's `OnvifPtzBackend`
-  (`falcon-server/src/ptz.rs`), which resolves the device's capabilities
-  and its **first PTZ-capable media profile** once per camera and caches
-  the outcome for the process — definitive no-PTZ refusals included;
-  transient transport failures retry on the next command
-  ([stream/onvif](../stream/onvif.md) D7). Cameras without the key —
-  every runtime-`addCamera` camera included — refuse PTZ **without any
-  network I/O**, so a non-ONVIF camera fails typed, never by timeout.
-- **`Camera.ptzSupported: Boolean!`** reports the capability: `true` iff an
-  ONVIF endpoint is configured for the camera. Deliberately config-derived,
-  not a live device probe — listing cameras must never fan out SOAP calls;
-  a configured device that turns out to have no PTZ service still refuses
-  the mutations with `NOT_FOUND`.
-
-Inputs:
-
-| Input | Fields |
-|---|---|
-| `PtzContinuousMoveInput` | `cameraId: ID!`, `pan: Float`, `tilt: Float`, `zoom: Float`, `timeoutSeconds: Float` (device-enforced deadman; absent = the device default) |
-| `PtzStopInput` | `cameraId: ID!`, `panTilt: Boolean` (default `true`), `zoom: Boolean` (default `true`) |
-| `PtzAbsoluteMoveInput` | `cameraId: ID!`, `pan: Float`, `tilt: Float`, `zoom: Float`, `speed: Float` |
-| `PtzRelativeMoveInput` | `cameraId: ID!`, `pan: Float`, `tilt: Float`, `zoom: Float`, `speed: Float` |
-
-`PtzPreset { token: String!, name: String? }` — `token` is the device's
-opaque preset handle, passed back verbatim to `ptzGotoPreset`; Falcon
-stores no preset state of its own.
 
 ### Zone administration
 
@@ -362,8 +291,7 @@ with the S77 backend (D8 records why it waited). The shape, pinned:
   camera persists but is inert until gating is enabled.
 
 Camera administration through GraphQL remains what the mutation table
-lists: `addCamera`, `updateCamera`, `removeCamera`, the zone mutations,
-plus the PTZ surface above.
+lists: `addCamera`, `updateCamera`, `removeCamera`, and the zone mutations.
 
 ### Subscription
 
@@ -405,14 +333,13 @@ Events with no persisted row (camera-state, system-health) keep
 
 | GraphQL type | Source | Built from |
 |---|---|---|
-| `Camera` | `types.rs` | `falcon_db::Camera`; complex fields `ptzSupported` (through `GraphQLContext.ptz`, PTZ section above) and `zones`/`zonesSource` (the effective-zone resolution, "Zone administration" above) |
+| `Camera` | `types.rs` | `falcon_db::Camera`; complex fields `zones`/`zonesSource` (the effective-zone resolution, "Zone administration" above) |
 | `CameraZone`, `ZoneSource` | `types.rs` | `From<&falcon_core::ZoneConfig>`; see "Zone administration" |
 | `Recording` | `types.rs:97-104` | `falcon_db::Recording` (`types.rs:106-116`) |
 | `Segment` | `types.rs:118-129` | `falcon_db::Segment` (`types.rs:131-145`) |
 | `DetectionEventOut` | `types.rs:147-158` | `From<DetectionEventRow>` (`types.rs:160-174`) **and** `from_event(id, occurred_at, payload)` off the bus envelope (`types.rs:176-193`) |
 | `AudioEventOut` | `types.rs` | `From<AudioEventRow>` **and** `from_event(id, occurred_at, payload)` off the bus envelope — fields `id`, `cameraId`, `recordingId?`, `segmentId?`, `occurredAt`, `label`, `confidence`, `acknowledgedAt?` (the row's columns 1:1, [db/schema](../db/schema.md)); the envelope-built form has `acknowledgedAt = null` |
 | `PlaybackTimeline`, `PlaybackRecording`, `PlaybackSegment`, `PlaybackGap` | `types.rs` | assembled by the `playbackTimeline` resolver from `Segment`/`Recording` rows (`PlaybackSegment: From<&DbSegment>`) |
-| `PtzPreset` | `types.rs` (`PtzPresetOut`) | `From<falcon_stream::PtzPreset>` — the ONVIF preset list, passed through |
 | `FaceIdentity` | `types.rs:192-199` | `falcon_db::FaceIdentity` (`types.rs:201-211`) |
 | `FaceMatch` | `types.rs` | `from_event(id, occurred_at, payload)` off the bus envelope (the subscription path) **and** `From<FaceMatchWithIdentity>` off a joined row (the `faceMatches` query path). Carries `recordingId`/`segmentId`, matching `DetectionEventOut` and `AudioEventOut` |
 | `SystemHealth` | `types.rs:272-278` | `from_event(recorded_at, payload)` off the envelope (`types.rs:280-288`) / `from_row` (`types.rs:290-302`, severity→status: Info→Up, Warn→Degraded, Error→Down) |
@@ -434,7 +361,7 @@ onlyUnacknowledged? }` (`types.rs:404-411`), `EnrollFaceInput
 { identityId?, name, embedding: [Float!]! }` (`types.rs:413-418`),
 `AudioFilterInput { cameraId?, label?, since?, until?, onlyUnacknowledged? }`
 (field-for-field the same shape as `DetectionFilterInput`, mapped onto
-`AudioFilter` in the repo layer), the four `Ptz*Input` types above, and
+`AudioFilter` in the repo layer), and
 `SetCameraZonesInput { cameraId, zones: [ZoneInput!]! }` with
 `ZoneInput { name, polygon: [[Float!]!]!, sensitivity? }` ("Zone
 administration" above).
@@ -513,14 +440,8 @@ error `invalid <Type>: …` on malformed input.
   separate zones table (a one-column override needs no joins); writing
   zones back into the config file (the process would need write access to
   its own config, and A1 pins config as immutable per process).
-- **D9 — PTZ is admin-gated, normalized, and stateless in Falcon.** The
-  mutation surface mirrors ONVIF Profile S coordinates so the backend
-  translates rather than reinterprets, presets stay device-side as opaque
-  tokens, and out-of-range inputs are refused rather than clamped. Camera
-  motion is a physical change to coverage, so it requires `"admin"` like
-  camera configuration does. Rejected: storing presets in Falcon's database
-  (a second source of truth that drifts from the device), and modelling
-  move completion (ONVIF gives no reliable completion signal for Profile S).
+- **D9 — PTZ.** *(Withdrawn.)* The PTZ surface is removed (adr/0019);
+  number retired, never reused.
 
 ## Assumptions
 
@@ -535,9 +456,6 @@ error `invalid <Type>: …` on malformed input.
 - **A4** — A playback client requests windows whose segment count fits a
   handful of pages; `playbackTimeline` is not a bulk-export interface and
   applies the same 500-row cap as every other list field.
-- **A5** — Cameras that expose PTZ do so over ONVIF Profile S; devices with
-  vendor-proprietary PTZ-only control are out of scope
-  ([architecture](../architecture.md) D7).
 
 ## Current deviations
 

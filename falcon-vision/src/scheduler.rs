@@ -325,16 +325,14 @@ impl DetectionScheduler {
              codec. The camera still records and streams (passthrough is codec-agnostic), but \
              it will produce no detections or face matches; a motion-gated camera's gate, \
              starved of analysis, fails open and records continuously rather than never \
-             (stream/recording.md D11 fail-open latch). Remedy: an NVDEC-capable GPU — run \
-             the CUDA image and set `decode.backend` (cv/pipeline.md D7); a backend change \
-             requires a restart"
+             (stream/recording.md D11 fail-open latch). Remedy: configure the camera's stream \
+             as H.264, the only codec analysis decodes (adr/0013)"
         );
         self.camera_health(camera_id).degrade_cause(
             CAUSE_CODEC,
             format!(
                 "keyframe codec {codec} is unsupported by decode backend `{backend}`; camera \
-                 excluded from CV analysis — an NVDEC-capable GPU is required for {codec} \
-                 (decode.backend, cv/pipeline.md D7)"
+                 excluded from CV analysis — analysis needs an H.264 stream (adr/0013)"
             ),
         );
     }

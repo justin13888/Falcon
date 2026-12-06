@@ -371,7 +371,7 @@ inventing a parallel variant.
   the standing inference choice ([detection.md](detection.md) D6, philosophy
   T3) rather than opening a second runtime: one session-management pattern
   (`Mutex<Session>` + `spawn_blocking`), one integrity gate (`ModelStore`), one
-  optional CUDA feature flag, one set of failure modes. A second inference
+  set of failure modes. A second inference
   runtime for one model would be the exact relitigation T3 forbids. Rejected:
   a dedicated audio DSP/ML crate (new runtime, new failure modes, no reuse of
   the `ModelHandle` contract); hand-rolled DSP heuristics such as an energy

@@ -86,9 +86,7 @@ temp-file SQLite, auth on against a `testkit::MockIssuer`), polls
 `/health/live` until it answers `200`, then sends SIGTERM and asserts a
 clean exit (`server_boots_serves_health_live_and_shuts_down`). A second
 variant (`split_metrics_bind_moves_scrape_target_off_main_bind`) boots
-with `observability.metrics_bind` set — and `mqtt.broker` pointed at a
-dead port, pinning that an unreachable broker never affects boot, health,
-or shutdown — and asserts `/metrics` exists only on the ops listener.
+with `observability.metrics_bind` set and asserts `/metrics` exists only on the ops listener.
 Reaching a binary crate's wiring this way — out of process
 over its HTTP surface — needs no `pub`/lib-target changes to
 `falcon-server`. Auth is on because the default (`dev-noauth`-less) build
@@ -157,8 +155,8 @@ surprised by this", not API coverage.
 ## Assumptions
 
 - **A0** — The pre-handoff gate is `mise run check`, and it covers **both**
-  language planes: the cargo gates — including the CUDA-less feature-union
-  compile the `cuda`/`nvdec` dlopen invariant rests on — plus the ops UI's
+  language planes: the cargo gates — including the feature-union compile — plus
+  the ops UI's
   typecheck, vitest run, and committed-bundle drift guard
   ([deployment](deployment.md) "Task interface"). It is the whole of CI's
   `check` and `ui` jobs. The other two are separate on purpose: `features`

@@ -86,7 +86,6 @@ async fn setup(
             0.9,
         )),
         camera_lifecycle: lifecycle,
-        ptz: Arc::new(falcon_api::NoPtzBackend),
         discovery: Arc::new(falcon_api::NoDiscovery),
         config_zones: Arc::new(config_zones),
     };

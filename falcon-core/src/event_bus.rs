@@ -142,7 +142,7 @@ impl AudioClass {
     ];
 
     /// The snake_case name that persists (`audio_events.label`) and
-    /// publishes (serde form, MQTT payloads, metric labels).
+    /// publishes (serde form, event payloads, metric labels).
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {

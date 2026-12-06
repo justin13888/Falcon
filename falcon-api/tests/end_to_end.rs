@@ -81,7 +81,6 @@ async fn synthetic_camera_records_then_graphql_observes_segments() {
             0.9,
         )),
         camera_lifecycle: Arc::new(falcon_api::NoopCameraLifecycle),
-        ptz: Arc::new(falcon_api::NoPtzBackend),
         discovery: Arc::new(falcon_api::NoDiscovery),
         config_zones: Arc::new(std::collections::HashMap::new()),
     };
@@ -93,7 +92,6 @@ async fn synthetic_camera_records_then_graphql_observes_segments() {
         schema: schema.clone(),
         verifier: Arc::new(falcon_api::NoAuthVerifier),
         metrics: None,
-        enable_playground: false,
         dev_noauth: true,
         readiness: None,
     };
@@ -169,7 +167,6 @@ async fn face_enrollment_via_graphql_is_matchable_without_restart() {
         public_origin: Url::parse("http://localhost:3000").unwrap(),
         matcher: matcher.clone(),
         camera_lifecycle: Arc::new(falcon_api::NoopCameraLifecycle),
-        ptz: Arc::new(falcon_api::NoPtzBackend),
         discovery: Arc::new(falcon_api::NoDiscovery),
         config_zones: Arc::new(std::collections::HashMap::new()),
     };
@@ -417,7 +414,6 @@ async fn detection_subscription_id_matches_row_and_acknowledges() {
             0.9,
         )),
         camera_lifecycle: Arc::new(falcon_api::NoopCameraLifecycle),
-        ptz: Arc::new(falcon_api::NoPtzBackend),
         discovery: Arc::new(falcon_api::NoDiscovery),
         config_zones: Arc::new(std::collections::HashMap::new()),
     };

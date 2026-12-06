@@ -1,21 +1,21 @@
-//! Vision wiring: decode-backend selection, and the detection scheduler,
-//! audio analyzer and face-matcher refresh tasks.
+//! Vision wiring: the keyframe decoder, and the detection scheduler, audio
+//! analyzer and face-matcher refresh tasks.
 
 use std::sync::Arc;
 
 use falcon_core::{
-    Clock, DecodeBackend, EventBus, FalconConfig, GracefulShutdown, HealthRegistry, HealthSignal,
+    Clock, EventBus, FalconConfig, GracefulShutdown, HealthRegistry, HealthSignal,
     RecordingCursors, spawn_supervised, spawn_supervised_unit,
 };
 use falcon_db::Repositories;
 use falcon_vision::{
-    AudioAnalyzer, AudioAnalyzerConfig, AudioClass, DecodeBackendSelection, DetectionScheduler,
-    FaceDetector, FaceEmbedder, FaceMatcher, ObjectDetector, RuntimeNvdecProbe, SchedulerConfig,
-    SchedulerKeyframe, StubObjectDetector, select_decode_backend,
+    AudioAnalyzer, AudioAnalyzerConfig, AudioClass, DetectionScheduler, FaceDetector, FaceEmbedder,
+    FaceMatcher, KeyframeDecoder, ObjectDetector, OpenH264Decoder, SchedulerConfig,
+    SchedulerKeyframe, StubObjectDetector, TimedDecoder,
 };
 use futures::StreamExt as _;
 use tokio::task::JoinHandle;
-use tracing::{info, warn};
+use tracing::warn;
 
 use super::wire_models::{AudioRig, analyzer_audio_frame};
 use super::wire_motion::{CameraCleanupHooks, MotionGateDirectory};
@@ -50,45 +50,11 @@ pub(super) struct CvShared<'a> {
     pub(super) cv_cleanup: &'a Arc<CameraCleanupHooks>,
 }
 
-/// Probe and select the keyframe decode backend, once, before any CV or
-/// motion-gate construction.
-pub(super) async fn select_decode(
-    config: &FalconConfig,
-    event_bus: &Arc<dyn EventBus>,
-) -> eyre::Result<DecodeBackendSelection> {
-    // 7a. Decode backend probe + selection ([server/wiring] step 7a,
-    // [cv/pipeline] D6): resolve `decode.backend` once, before any CV or
-    // motion-gate construction. `nvdec` aborts startup on a failed probe;
-    // `auto` falls back to the CPU backend with a loud WARN and a standing
-    // `cv:decode` degradation; `cpu` runs no probe. The probe may initialize
-    // the CUDA driver — driver init can stall — so it runs on spawn_blocking.
-    let requested_backend = config.decode.backend;
-    let decode_selection = tokio::task::spawn_blocking(move || {
-        select_decode_backend(requested_backend, &RuntimeNvdecProbe::default())
-    })
-    .await
-    .map_err(|e| eyre::eyre!("decode backend probe task panicked: {e}"))?
-    .map_err(|e| eyre::eyre!("{e}"))?;
-    match &decode_selection.fallback_reason {
-        Some(reason) => warn!(
-            requested = requested_backend.as_str(),
-            selected = decode_selection.backend,
-            rejected = "nvdec",
-            reason = %reason,
-            "DECODE BACKEND FALLBACK: NVDEC is unavailable, CV keyframe decode runs on the CPU. \
-             On a large camera set this is a performance cliff (~10-20% of a core per analyzed \
-             camera vs ~1-2% on NVDEC; the ~50-camera target assumes NVDEC — \
-             docs/operations/host-setup.md). The selection is fixed for the process lifetime \
-             and cv:decode stays degraded until a restart with a working GPU."
-        ),
-        None => info!(
-            requested = requested_backend.as_str(),
-            backend = decode_selection.backend,
-            "decode backend selected"
-        ),
-    }
-    publish_decode_backend_health(requested_backend, &decode_selection, event_bus);
-    Ok(decode_selection)
+/// The keyframe decoder every CV consumer shares: the CPU OpenH264 backend
+/// wrapped in [`TimedDecoder`] for `falcon_cv_decode_seconds`. There is no
+/// hardware decode to select (adr/0013).
+pub(super) fn keyframe_decoder() -> Arc<dyn KeyframeDecoder> {
+    Arc::new(TimedDecoder::new(Arc::new(OpenH264Decoder::new())))
 }
 
 /// The detection scheduler's inputs beyond [`CvShared`].
@@ -98,7 +64,7 @@ pub(super) struct SchedulerParts {
     pub(super) face_detector: Option<Arc<dyn FaceDetector>>,
     pub(super) face_embedder: Option<Arc<dyn FaceEmbedder>>,
     pub(super) scheduler_face_matcher: Option<Arc<dyn FaceMatcher>>,
-    pub(super) decode_selection: DecodeBackendSelection,
+    pub(super) decoder: Arc<dyn KeyframeDecoder>,
 }
 
 /// Start the `detection-scheduler` task when anything consumes decoded
@@ -113,7 +79,7 @@ pub(super) fn spawn_detection_scheduler(
         face_detector,
         face_embedder,
         scheduler_face_matcher,
-        decode_selection,
+        decoder,
     } = parts;
     let CvShared {
         config,
@@ -164,10 +130,9 @@ pub(super) fn spawn_detection_scheduler(
                     max_faces_per_frame: 8,
                     decode_failure_threshold: config.detection.decode_failure_threshold,
                 },
-                // The decoder the step-7a backend selection produced —
-                // NVDEC or CPU, never re-decided here ([server/wiring]
-                // matrix, Keyframe decoder row).
-                decode_selection.decoder.clone(),
+                // The one shared keyframe decoder ([server/wiring] matrix,
+                // Keyframe decoder row).
+                decoder,
                 detector,
                 face_detector,
                 face_embedder,
@@ -358,44 +323,4 @@ pub(super) fn spawn_face_refresh(
             }
         }
     })
-}
-
-/// Publish the `cv:decode` health outcome of startup decode-backend
-/// selection ([server/wiring] step 7a, [cv/pipeline] "Observability of
-/// backend state", [core/event-bus] component table).
-///
-/// - An `auto` fallback **degrades** `cv:decode` with the probe-failure
-///   reason as the detail. The degradation never recovers in-process:
-///   selection runs once at startup, so it is a standing statement of
-///   reduced decode capacity, cleared only by a restart on a fixed host.
-/// - Any non-fallback outcome publishes an `Up` event naming the selected
-///   backend, so the running backend is visible through `systemHealth`, the
-///   `system_events` row, and MQTT — not just a boot log line.
-pub(super) fn publish_decode_backend_health(
-    requested: DecodeBackend,
-    selection: &DecodeBackendSelection,
-    bus: &Arc<dyn EventBus>,
-) {
-    match &selection.fallback_reason {
-        Some(reason) => {
-            falcon_core::HealthSignal::new("cv:decode", bus.clone()).degrade(format!(
-                "decode backend fell back to {} ({}): {reason}; fixed until restart",
-                selection.backend,
-                requested.as_str(),
-            ));
-        }
-        None => {
-            bus.publish(falcon_core::Event::new(
-                falcon_core::EventPayload::SystemHealth(falcon_core::SystemHealthEvent {
-                    component: "cv:decode".to_owned(),
-                    status: falcon_core::HealthStatus::Up,
-                    detail: Some(format!(
-                        "decode backend {} selected (decode.backend = {})",
-                        selection.backend,
-                        requested.as_str(),
-                    )),
-                }),
-            ));
-        }
-    }
 }

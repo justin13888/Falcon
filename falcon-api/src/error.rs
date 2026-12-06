@@ -150,8 +150,8 @@ mod tests {
     /// prefix — plus their pinned `extensions.code`.
     #[test]
     fn coded_helpers_pin_code_and_verbatim_message() {
-        let err = bad_request("ptz: pan out of range");
-        assert_eq!(err.message, "ptz: pan out of range");
+        let err = bad_request("zones: polygon out of range");
+        assert_eq!(err.message, "zones: polygon out of range");
         assert_eq!(code(&err).as_deref(), Some("BAD_REQUEST"));
 
         let err = not_found("camera not found");

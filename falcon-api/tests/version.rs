@@ -30,7 +30,6 @@ async fn auth_enforcing_state() -> ApiState {
             0.9,
         )),
         camera_lifecycle: Arc::new(falcon_api::NoopCameraLifecycle),
-        ptz: Arc::new(falcon_api::NoPtzBackend),
         discovery: Arc::new(falcon_api::NoDiscovery),
         config_zones: Arc::new(std::collections::HashMap::new()),
     };
@@ -39,7 +38,6 @@ async fn auth_enforcing_state() -> ApiState {
         schema,
         verifier: Arc::new(falcon_api::NoAuthVerifier),
         metrics: None,
-        enable_playground: false,
         dev_noauth: false,
         readiness: None,
     }

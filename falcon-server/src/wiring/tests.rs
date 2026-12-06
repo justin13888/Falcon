@@ -3,15 +3,14 @@
 use std::sync::Arc;
 
 use falcon_core::{
-    BroadcastEventBus, DecodeBackend, EventBus, GracefulShutdown, ServerConfig, await_with_timeout,
+    BroadcastEventBus, EventBus, GracefulShutdown, ServerConfig, await_with_timeout,
     spawn_supervised, spawn_supervised_unit,
 };
 use falcon_db::{DbError, Pool, Repositories, SystemEventSeverity};
 use falcon_media::VideoCodec;
 use falcon_storage::StorageError;
 use falcon_vision::{
-    AnalysisCapability, AudioStreamSpec, CvError, DecodeBackendSelection, G711Law, LumaDeltaConfig,
-    LumaDeltaGate,
+    AnalysisCapability, AudioStreamSpec, CvError, G711Law, LumaDeltaConfig, LumaDeltaGate,
 };
 use futures::StreamExt as _;
 use url::Url;
@@ -24,7 +23,6 @@ use super::wire_motion::{
     MotionGateDirectory, analysis_capability_from_decoder, build_onvif_motion_source,
     resolve_motion_zones, select_motion_gate,
 };
-use super::wire_vision::publish_decode_backend_health;
 
 /// S43: a `SystemHealth` bus event lands as a `system_events` row with
 /// the pinned severity mapping, making the GraphQL `systemHealth` query
@@ -170,71 +168,18 @@ fn explicit_public_origin_always_wins_even_for_wildcard_bind() {
     assert_eq!(origin.as_str(), "https://falcon.example.com/");
 }
 
-/// S62: an `auto` fallback degrades `cv:decode` with the probe reason as
-/// the detail — the standing, never-recovering degradation pinned in
-/// [core/event-bus] and [cv/pipeline] "Observability of backend state".
-#[tokio::test]
-async fn decode_fallback_degrades_cv_decode_with_reason() {
-    use falcon_core::{EventPayload, HealthStatus};
-
-    let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(16));
-    let mut sub = bus.subscribe();
-
-    let probe_reason = "nvdec probe failed at stage `kernel-driver`: no NVIDIA kernel driver";
-    let selection = DecodeBackendSelection {
-        decoder: Arc::new(falcon_vision::OpenH264Decoder::new()),
-        backend: "openh264",
-        fallback_reason: Some(probe_reason.to_owned()),
-    };
-    publish_decode_backend_health(DecodeBackend::Auto, &selection, &bus);
-
-    let evt = tokio::time::timeout(std::time::Duration::from_secs(2), sub.next())
-        .await
-        .expect("event within deadline")
-        .expect("bus open");
-    let EventPayload::SystemHealth(h) = &evt.payload else {
-        panic!("expected SystemHealth, got {:?}", evt.payload);
-    };
-    assert_eq!(h.component, "cv:decode");
-    assert_eq!(h.status, HealthStatus::Degraded);
-    let detail = h.detail.as_deref().expect("degradation carries a detail");
-    assert!(detail.contains(probe_reason), "{detail}");
-    assert!(detail.contains("openh264"), "{detail}");
-    assert!(detail.contains("until restart"), "{detail}");
+/// The shared keyframe decoder is the timed CPU backend: H.264 only, so
+/// an H.265 camera's motion gate fails open (adr/0013).
+#[test]
+fn keyframe_decoder_is_timed_openh264_with_h264_only_capability() {
+    let decoder = super::wire_vision::keyframe_decoder();
+    assert_eq!(decoder.name(), "openh264");
+    let capability = analysis_capability_from_decoder(&decoder);
+    assert_eq!(capability.backend, "openh264");
+    assert_eq!(capability.codecs, vec![VideoCodec::H264]);
 }
 
-/// S62: a non-fallback selection publishes `cv:decode` Up naming the
-/// backend, so the selected backend is admin-visible beyond boot logs
-/// ([server/wiring] step 7a "either outcome publishes").
-#[tokio::test]
-async fn decode_selection_without_fallback_publishes_up() {
-    use falcon_core::{EventPayload, HealthStatus};
-
-    let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(16));
-    let mut sub = bus.subscribe();
-
-    let selection = DecodeBackendSelection {
-        decoder: Arc::new(falcon_vision::OpenH264Decoder::new()),
-        backend: "openh264",
-        fallback_reason: None,
-    };
-    publish_decode_backend_health(DecodeBackend::Cpu, &selection, &bus);
-
-    let evt = tokio::time::timeout(std::time::Duration::from_secs(2), sub.next())
-        .await
-        .expect("event within deadline")
-        .expect("bus open");
-    let EventPayload::SystemHealth(h) = &evt.payload else {
-        panic!("expected SystemHealth, got {:?}", evt.payload);
-    };
-    assert_eq!(h.component, "cv:decode");
-    assert_eq!(h.status, HealthStatus::Up);
-    let detail = h.detail.as_deref().expect("selection detail");
-    assert!(detail.contains("openh264"), "{detail}");
-    assert!(detail.contains("decode.backend = cpu"), "{detail}");
-}
-
-/// Stand-in for the step-7a selection in gate-selection tests: the CPU
+/// Stand-in for the keyframe decoder in gate-selection tests: the CPU
 /// backend's capability (H.264 only, cv/pipeline.md D7).
 fn cpu_capability() -> AnalysisCapability {
     AnalysisCapability {

@@ -21,7 +21,7 @@ use falcon_vision::{AnalysisCapability, LumaDeltaConfig, LumaDeltaGate};
 /// decoded-keyframe feed ([`MotionGateDirectory`]); `None` for
 /// `AlwaysRecord`, which consumes no frames.
 ///
-/// `analysis` is the step-7a decode backend's codec capability
+/// `analysis` is the keyframe decoder's codec capability
 /// ([`analysis_capability_from_decoder`]): the gate uses it to fail open on
 /// the first frame of a stream whose codec the backend cannot decode at all
 /// — the camera's codec is only known post-connect, so the check lives in
@@ -138,7 +138,7 @@ pub(crate) fn build_onvif_motion_source(
     Some(falcon_vision::OnvifMotionSource::new(cfg.id, client, sink))
 }
 
-/// Map the selected decode backend's codec capability
+/// Map the keyframe decoder's codec capability
 /// (`KeyframeDecoder::supports`, cv/pipeline.md "Codec capability" / D7)
 /// into the stream-side vocabulary the motion gates consult
 /// ([stream/recording] D11 fail-open latch). The match is exhaustive both

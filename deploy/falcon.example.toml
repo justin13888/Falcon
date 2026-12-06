@@ -4,7 +4,6 @@
 [server]
 bind = "0.0.0.0:3000"
 public_origin = "http://localhost:3000"
-enable_playground = true
 enable_ui = true # ops UI at /ui (docs/server/ops-ui.md)
 
 [observability]
@@ -66,17 +65,6 @@ var = "FALCON_MASTER_KEY"
 # read_timeout = "30s"
 # max_consecutive_invalid_frames = 30
 
-# Keyframe decode backend for CV analysis (docs/cv/pipeline.md D6). No
-# decoded pixel is ever re-encoded; recording stays pure passthrough.
-#   auto  = probe NVDEC once at startup; fall back to CPU with a loud WARN
-#           and a standing cv:decode degradation if unusable (default)
-#   nvdec = require NVDEC — a failed probe aborts startup, never falls back
-#   cpu   = CPU decode unconditionally; no probe, no warning
-# NVDEC needs the falcon:*-cuda image plus GPU passthrough with the `video`
-# capability (docs/operations/deployment.md).
-[decode]
-backend = "auto"
-
 [detection]
 enabled = true
 interval = "500ms"
@@ -125,18 +113,11 @@ audience = "falcon"
 # allowed redirect URI. Default:
 # browser_client_id = "falcon-web"
 
-# MQTT publisher for Home Assistant / automation (docs/server/mqtt.md).
-# Absent section = disabled. Compose ships a dev broker: `--profile mqtt`.
-# [mqtt]
-# broker = "mosquitto:1883"
-# topic_prefix = "falcon"
-# ha_discovery = true
-
 # [cameras.front_door]
 # id = "0192f7b8-7c80-7000-8000-000000000001"
 # name = "Front door"
 # url = "rtsp://mediamtx:8554/cam"   # or synthetic://test?fps=30 for dev
-# onvif_url = "http://mediamtx/onvif/device_service"  # opt-in: enables PTZ (docs/configuration.md)
+# onvif_url = "http://mediamtx/onvif/device_service"  # opt-in: enables ONVIF (docs/configuration.md)
 # Subscribe to the camera's ONVIF pull-point events and gate recording on
 # the motion it reports (docs/stream/recording.md). Requires onvif_url.
 # onvif_events = true

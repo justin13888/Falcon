@@ -320,17 +320,12 @@ const PROFILES_WITH_AUDIO: &str = r#"<Envelope><Body><GetProfilesResponse>
   </Profiles>
 </GetProfilesResponse></Body></Envelope>"#;
 
-/// Capabilities advertising Media (and optionally PTZ) XAddrs on the mock
-/// server itself, so retargeted calls still hit the fixture.
-fn capabilities_body(server_uri: &str, with_ptz: bool) -> String {
-    let ptz = if with_ptz {
-        format!("<PTZ><XAddr>{server_uri}/onvif/ptz</XAddr></PTZ>")
-    } else {
-        String::new()
-    };
+/// Capabilities advertising a Media XAddr on the mock server itself, so
+/// retargeted calls still hit the fixture.
+fn capabilities_body(server_uri: &str) -> String {
     format!(
         "<Envelope><Body><GetCapabilitiesResponse><Capabilities>\
-         <Media><XAddr>{server_uri}/onvif/media</XAddr></Media>{ptz}\
+         <Media><XAddr>{server_uri}/onvif/media</XAddr></Media>\
          </Capabilities></GetCapabilitiesResponse></Body></Envelope>"
     )
 }
@@ -355,7 +350,7 @@ async fn onvif_probe_full_happy_path() {
     mount(
         &server,
         "GetCapabilities",
-        &capabilities_body(&server.uri(), true),
+        &capabilities_body(&server.uri()),
     )
     .await;
     mount(&server, "GetScopes", SCOPES).await;
@@ -367,7 +362,6 @@ async fn onvif_probe_full_happy_path() {
     assert_eq!(obs.device.manufacturer, "ExampleCorp");
     assert_eq!(obs.device.serial_number, "EC2K-00042");
     assert_eq!(obs.profiles, vec!["S".to_string(), "T".to_string()]);
-    assert!(obs.ptz);
     assert!(obs.audio);
     assert_eq!(obs.audio_codec.as_deref(), Some("aac"));
     assert!(obs.warnings.is_empty());
@@ -404,7 +398,6 @@ async fn onvif_auxiliary_failures_degrade_to_warnings() {
     let obs = probe_onvif(&mut client).await.unwrap();
 
     assert_eq!(obs.device.model, "EC-2000");
-    assert!(!obs.ptz);
     assert!(!obs.audio);
     assert_eq!(obs.audio_codec, None);
     assert!(obs.profiles.is_empty());

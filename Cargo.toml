@@ -69,7 +69,9 @@ metrics-util = "0.20"
 axum = { version = "0.8", features = ["tracing", "http2", "macros", "ws"] }
 tower = "0.5"
 tower-http = { version = "0.7", features = ["cors", "timeout", "trace", "compression-gzip", "fs"] }
-async-graphql = { version = "7", features = ["uuid", "dataloader"] }
+# Default features off: they carry the Playground and GraphiQL IDEs, which
+# Falcon does not serve.
+async-graphql = { version = "7", default-features = false, features = ["uuid", "dataloader"] }
 async-graphql-axum = "7"
 jsonwebtoken = { version = "12", features = ["aws_lc_rs"] }
 http = "1"
@@ -106,14 +108,6 @@ openh264 = { version = "0.9.10", default-features = false, features = ["source"]
 symphonia = { version = "0.6", default-features = false, features = ["aac", "opt-simd"] }
 rubato = { version = "5.1", default-features = false }
 
-# Safe CUDA driver wrapper for the NVDEC startup probe (cv/pipeline.md D8).
-# `dynamic-loading` dlopens libcuda at *runtime* — no link-time CUDA
-# dependency, so the workspace compiles and tests on CUDA-less machines; the
-# pinned `cuda-12060` bindings match the CUDA image's 12.6 runtime
-# (operations/deployment.md). Consumed only behind falcon-vision's `nvdec`
-# feature (default off).
-cudarc = { version = "0.19", default-features = false, features = ["std", "driver", "dynamic-loading", "cuda-12060"] }
-
 # ONVIF SOAP client (stream/onvif.md). All three were already in the
 # dependency graph transitively; promoting them to direct deps adds zero new
 # code to the tree (philosophy.md T2). quick-xml parses SOAP responses (XML
@@ -135,9 +129,6 @@ hex = "0.4"
 # statvfs for the disk-space monitor: safe syscall wrapper (no unsafe glue,
 # `unsafe_code = "forbid"` workspace-wide rules out raw libc).
 rustix = { version = "1", features = ["fs"] }
-
-# MQTT (optional integration surface: Home Assistant / automation)
-rumqttc = "0.25"
 
 # Config / CLI
 figment = { version = "0.10", features = ["toml", "env"] }
@@ -161,7 +152,6 @@ falcon-storage = { path = "falcon-storage" }
 falcon-db = { path = "falcon-db" }
 falcon-record = { path = "falcon-record" }
 falcon-vision = { path = "falcon-vision" }
-falcon-alerts = { path = "falcon-alerts" }
 falcon-live = { path = "falcon-live" }
 falcon-api = { path = "falcon-api" }
 falcon-cli = { path = "falcon-cli" }

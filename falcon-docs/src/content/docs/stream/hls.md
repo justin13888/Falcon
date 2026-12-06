@@ -588,7 +588,7 @@ Catalogued in [../core/observability.md](../core/observability.md).
 - **D5 — HTTP-delivered HLS is the only live transport; WebRTC and LL-DASH
   rejected.** Live streaming stays on plain HTTP objects so the reverse
   proxy, TLS, caching, and network-policy story is identical to every other
-  Falcon surface, and every target client (Safari, hls.js, Home Assistant)
+  Falcon surface, and every target client (Safari, hls.js, media players)
   plays it natively. Rejected: WebRTC/WHEP (sub-second latency, but an
   ICE/STUN/DTLS-SRTP stack with per-viewer stateful sessions contradicts
   the single-binary minimal-dependency philosophy and breaks the

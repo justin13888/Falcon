@@ -15,13 +15,10 @@ use jiff::{SignedDuration, Timestamp};
 use tokio_stream::StreamExt as _;
 use tracing::{info, instrument};
 
-use falcon_ingest::{PanTilt, PtzVector};
-
 use crate::auth::User;
 use crate::context::{GraphQLContext, require_role, require_user};
 use crate::discovery::DiscoveryError;
 use crate::error::{ApiError, bad_request, graphql_db_error, not_found};
-use crate::ptz::PtzCommandError;
 use crate::routes::ClientIp;
 use crate::scalars::{
     DateTime, IntoId, parse_camera_id, parse_event_id, parse_face_enrollment_id,
@@ -31,9 +28,8 @@ use crate::types::{
     AddCameraInput, AudioEventOut, AudioFilterInput, AuditEntry, Camera, CameraStateChange,
     DetectionEventOut, DetectionFilterInput, DiscoveredCamera, EnrollFaceInput, FaceIdentity,
     FaceMatch, LiveStream, MeOut, PlaybackGap, PlaybackRecording, PlaybackSegment,
-    PlaybackTimeline, PtzAbsoluteMoveInput, PtzContinuousMoveInput, PtzPresetOut,
-    PtzRelativeMoveInput, PtzStopInput, Recording, Segment, SegmentWritten, SetCameraZonesInput,
-    SystemHealth, UpdateCameraInput, ZoneInput,
+    PlaybackTimeline, Recording, Segment, SegmentWritten, SetCameraZonesInput, SystemHealth,
+    UpdateCameraInput, ZoneInput,
 };
 
 pub type FalconSchema = Schema<Query, Mutation, SubscriptionRoot>;
@@ -206,115 +202,6 @@ fn validate_zone_write(zones: &[ZoneConfig]) -> Result<(), async_graphql::Error>
             .map_or_else(|| e.code.to_string(), std::string::ToString::to_string);
         bad_request(message)
     })
-}
-
-// ---------------------------------------------------------------------------
-// PTZ helpers (api/graphql.md "PTZ", D9)
-// ---------------------------------------------------------------------------
-
-/// Validate one optional PTZ axis value against its pinned range
-/// (api/graphql.md PTZ): out-of-range — NaN included — is the
-/// `BAD_REQUEST`-coded `"ptz: <field> out of range"`, never clamped.
-#[allow(clippy::cast_possible_truncation)]
-fn ptz_axis(
-    field: &'static str,
-    value: Option<f64>,
-    min: f64,
-    max: f64,
-) -> Result<Option<f32>, async_graphql::Error> {
-    match value {
-        None => Ok(None),
-        Some(v) if v >= min && v <= max => Ok(Some(v as f32)),
-        Some(_) => Err(bad_request(format!("ptz: {field} out of range"))),
-    }
-}
-
-/// Pan and tilt travel together as ONVIF's one `PanTilt` element, so they
-/// must be supplied together or not at all (api/graphql.md PTZ) — defaulting
-/// the missing one would reinterpret a camera-control command.
-fn ptz_pan_tilt(
-    pan: Option<f32>,
-    tilt: Option<f32>,
-) -> Result<Option<PanTilt>, async_graphql::Error> {
-    match (pan, tilt) {
-        (None, None) => Ok(None),
-        (Some(x), Some(y)) => Ok(Some(PanTilt { x, y })),
-        _ => Err(bad_request("ptz: pan and tilt must be supplied together")),
-    }
-}
-
-/// A move with no axis at all is refused before it reaches the device
-/// (api/graphql.md PTZ).
-fn ptz_require_axis(vector: &PtzVector) -> Result<(), async_graphql::Error> {
-    if vector.is_empty() {
-        return Err(bad_request(
-            "ptz: at least one of pan, tilt, zoom must be set",
-        ));
-    }
-    Ok(())
-}
-
-/// Validate the scalar `speed` argument (`(0.0, 1.0]`) and spread it over
-/// exactly the axes the move touches, as ONVIF's optional `Speed` vector.
-#[allow(clippy::cast_possible_truncation)]
-fn ptz_speed(
-    speed: Option<f64>,
-    vector: &PtzVector,
-) -> Result<Option<PtzVector>, async_graphql::Error> {
-    match speed {
-        None => Ok(None),
-        Some(v) if v > 0.0 && v <= 1.0 => {
-            let s = v as f32;
-            Ok(Some(PtzVector {
-                pan_tilt: vector.pan_tilt.map(|_| PanTilt { x: s, y: s }),
-                zoom: vector.zoom.map(|_| s),
-            }))
-        }
-        Some(_) => Err(bad_request("ptz: speed out of range")),
-    }
-}
-
-/// Validate `timeoutSeconds` (the continuous-move deadman): positive, finite,
-/// at most an hour — a deadman measured in hours is a typo, not a request.
-fn ptz_timeout(
-    timeout_seconds: Option<f64>,
-) -> Result<Option<std::time::Duration>, async_graphql::Error> {
-    match timeout_seconds {
-        None => Ok(None),
-        Some(v) if v > 0.0 && v <= 3600.0 => Ok(Some(std::time::Duration::from_secs_f64(v))),
-        Some(_) => Err(bad_request("ptz: timeoutSeconds out of range")),
-    }
-}
-
-/// Map a backend refusal onto the pinned error contract (api/graphql.md
-/// PTZ): no-PTZ-capability is `NOT_FOUND`, a device (or transport) rejection
-/// is a 500-class `ApiError::Internal`.
-fn map_ptz_error(e: PtzCommandError) -> async_graphql::Error {
-    match e {
-        PtzCommandError::NotSupported(_) => not_found(e.to_string()),
-        PtzCommandError::Device(_) => ApiError::Internal(Box::new(e)).into(),
-    }
-}
-
-/// Parse the camera id and require the row to exist: an unknown `cameraId`
-/// is `NOT_FOUND` (api/graphql.md PTZ), indistinguishable in code from a
-/// camera without PTZ only in its message.
-async fn resolve_ptz_camera(
-    gctx: &GraphQLContext,
-    camera_id: &ID,
-) -> Result<CameraId, async_graphql::Error> {
-    let cid = parse_camera_id(camera_id)?;
-    if gctx
-        .repositories
-        .cameras
-        .get(cid)
-        .await
-        .map_err(graphql_db_error)?
-        .is_none()
-    {
-        return Err(not_found("camera not found"));
-    }
-    Ok(cid)
 }
 
 // ---------------------------------------------------------------------------
@@ -690,21 +577,6 @@ impl Query {
             has_more,
             vod_playlist_url,
         })
-    }
-
-    /// The camera's device-side PTZ presets, read over ONVIF (api/graphql.md
-    /// PTZ). Not paginated: the device returns a fixed small set. Unknown
-    /// camera, no ONVIF endpoint, or no PTZ service is `NOT_FOUND`.
-    async fn ptz_presets<'a>(
-        &self,
-        ctx: &Context<'a>,
-        camera_id: ID,
-    ) -> FieldResult<Vec<PtzPresetOut>> {
-        require_user(ctx)?;
-        let gctx = ctx.data_unchecked::<GraphQLContext>();
-        let cid = resolve_ptz_camera(gctx, &camera_id).await?;
-        let presets = gctx.ptz.presets(cid).await.map_err(map_ptz_error)?;
-        Ok(presets.into_iter().map(PtzPresetOut::from).collect())
     }
 
     async fn system_health<'a>(
@@ -1154,134 +1026,6 @@ impl Mutation {
             .map_err(graphql_db_error)?
             .ok_or_else(|| not_found("camera not found"))?;
         Ok(cam.into())
-    }
-
-    // -- PTZ (api/graphql.md "PTZ", D9) -------------------------------------
-    //
-    // Every mutation is admin-gated (camera motion changes what the system
-    // can see), fire-and-forget against the device (`true` = the device
-    // accepted the command), and audit-logged. Inputs are normalized ONVIF
-    // coordinates; out-of-range values are refused, never clamped.
-
-    /// Start continuous motion at the given normalized velocities until
-    /// `ptzStop` or the device-enforced deadman.
-    async fn ptz_continuous_move<'a>(
-        &self,
-        ctx: &Context<'a>,
-        input: PtzContinuousMoveInput,
-    ) -> FieldResult<bool> {
-        require_role(ctx, "admin")?;
-        let user = require_user(ctx)?;
-        let gctx = ctx.data_unchecked::<GraphQLContext>();
-        let cid = resolve_ptz_camera(gctx, &input.camera_id).await?;
-        let velocity = PtzVector {
-            pan_tilt: ptz_pan_tilt(
-                ptz_axis("pan", input.pan, -1.0, 1.0)?,
-                ptz_axis("tilt", input.tilt, -1.0, 1.0)?,
-            )?,
-            zoom: ptz_axis("zoom", input.zoom, -1.0, 1.0)?,
-        };
-        ptz_require_axis(&velocity)?;
-        let timeout = ptz_timeout(input.timeout_seconds)?;
-        gctx.ptz
-            .continuous_move(cid, velocity, timeout)
-            .await
-            .map_err(map_ptz_error)?;
-        record_audit(ctx, user, "ptz.move", "camera", Some(cid.to_string())).await;
-        Ok(true)
-    }
-
-    /// Halt pan/tilt and/or zoom motion (both by default).
-    async fn ptz_stop<'a>(&self, ctx: &Context<'a>, input: PtzStopInput) -> FieldResult<bool> {
-        require_role(ctx, "admin")?;
-        let user = require_user(ctx)?;
-        let gctx = ctx.data_unchecked::<GraphQLContext>();
-        let cid = resolve_ptz_camera(gctx, &input.camera_id).await?;
-        gctx.ptz
-            .stop(
-                cid,
-                input.pan_tilt.unwrap_or(true),
-                input.zoom.unwrap_or(true),
-            )
-            .await
-            .map_err(map_ptz_error)?;
-        record_audit(ctx, user, "ptz.stop", "camera", Some(cid.to_string())).await;
-        Ok(true)
-    }
-
-    /// Move to a position in the device's normalized space (zoom position in
-    /// `[0.0, 1.0]`).
-    async fn ptz_absolute_move<'a>(
-        &self,
-        ctx: &Context<'a>,
-        input: PtzAbsoluteMoveInput,
-    ) -> FieldResult<bool> {
-        require_role(ctx, "admin")?;
-        let user = require_user(ctx)?;
-        let gctx = ctx.data_unchecked::<GraphQLContext>();
-        let cid = resolve_ptz_camera(gctx, &input.camera_id).await?;
-        let position = PtzVector {
-            pan_tilt: ptz_pan_tilt(
-                ptz_axis("pan", input.pan, -1.0, 1.0)?,
-                ptz_axis("tilt", input.tilt, -1.0, 1.0)?,
-            )?,
-            zoom: ptz_axis("zoom", input.zoom, 0.0, 1.0)?,
-        };
-        ptz_require_axis(&position)?;
-        let speed = ptz_speed(input.speed, &position)?;
-        gctx.ptz
-            .absolute_move(cid, position, speed)
-            .await
-            .map_err(map_ptz_error)?;
-        record_audit(ctx, user, "ptz.move", "camera", Some(cid.to_string())).await;
-        Ok(true)
-    }
-
-    /// Move by a normalized translation from the current position.
-    async fn ptz_relative_move<'a>(
-        &self,
-        ctx: &Context<'a>,
-        input: PtzRelativeMoveInput,
-    ) -> FieldResult<bool> {
-        require_role(ctx, "admin")?;
-        let user = require_user(ctx)?;
-        let gctx = ctx.data_unchecked::<GraphQLContext>();
-        let cid = resolve_ptz_camera(gctx, &input.camera_id).await?;
-        let translation = PtzVector {
-            pan_tilt: ptz_pan_tilt(
-                ptz_axis("pan", input.pan, -1.0, 1.0)?,
-                ptz_axis("tilt", input.tilt, -1.0, 1.0)?,
-            )?,
-            zoom: ptz_axis("zoom", input.zoom, -1.0, 1.0)?,
-        };
-        ptz_require_axis(&translation)?;
-        let speed = ptz_speed(input.speed, &translation)?;
-        gctx.ptz
-            .relative_move(cid, translation, speed)
-            .await
-            .map_err(map_ptz_error)?;
-        record_audit(ctx, user, "ptz.move", "camera", Some(cid.to_string())).await;
-        Ok(true)
-    }
-
-    /// Recall a preset enumerated by `ptzPresets`, by its opaque device
-    /// token.
-    async fn ptz_goto_preset<'a>(
-        &self,
-        ctx: &Context<'a>,
-        camera_id: ID,
-        preset_token: String,
-    ) -> FieldResult<bool> {
-        require_role(ctx, "admin")?;
-        let user = require_user(ctx)?;
-        let gctx = ctx.data_unchecked::<GraphQLContext>();
-        let cid = resolve_ptz_camera(gctx, &camera_id).await?;
-        gctx.ptz
-            .goto_preset(cid, &preset_token)
-            .await
-            .map_err(map_ptz_error)?;
-        record_audit(ctx, user, "ptz.preset", "camera", Some(cid.to_string())).await;
-        Ok(true)
     }
 
     async fn acknowledge_detection<'a>(

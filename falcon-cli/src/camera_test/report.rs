@@ -82,7 +82,6 @@ pub(crate) struct OnvifBlock {
     /// default; null when ONVIF was skipped or never reached.
     pub device_service: Option<String>,
     pub profiles: Vec<String>,
-    pub ptz: Option<bool>,
     pub audio: Option<bool>,
     pub audio_codec: Option<String>,
 }
@@ -208,9 +207,10 @@ pub(crate) fn build_report(
     }
     if stream.codec == falcon_media::VideoCodec::H264 && stream.profile.as_deref() == Some("High10")
     {
-        // High10 decodes on CPU only — no NVDEC generation handles it
-        // (cv/pipeline.md, host-setup.md).
-        warnings.push("h264_high10_no_hardware_decode".to_string());
+        // Analysis decodes on the CPU with openh264, which handles 8-bit
+        // H.264 only, and there is no hardware decoder to fall back on
+        // (adr/0013): a High10 stream is recorded but never analysed.
+        warnings.push("h264_high10_not_analysed".to_string());
     }
 
     let onvif_block = match onvif {
@@ -224,7 +224,6 @@ pub(crate) fn build_report(
                     obs.device_service.to_string()
                 }),
                 profiles: obs.profiles.clone(),
-                ptz: Some(obs.ptz),
                 audio: Some(obs.audio),
                 audio_codec: obs.audio_codec.clone(),
             }
@@ -242,7 +241,6 @@ pub(crate) fn build_report(
                 reachable: false,
                 device_service: None,
                 profiles: Vec::new(),
-                ptz: None,
                 audio: None,
                 audio_codec: None,
             }

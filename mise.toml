@@ -61,13 +61,11 @@ run = "cargo llvm-cov nextest --workspace"
 env = { CARGO_INCREMENTAL = "0" }
 
 [tasks."all-features"]
-# The CI `check` job's `cargo check --workspace --all-features`. Its point is
-# the CUDA-less invariant: the `cuda`/`nvdec` features must stay compilable on
-# a machine with no CUDA SDK, because that integration is runtime-dlopen only
-# and never link-time (docs/cv/pipeline.md D8). Without this task `mise run
-# check` could not predict that CI job, which is the drift ci.yml's header
-# says must not exist.
-description = "Compile the feature union (the CUDA-less dlopen invariant)"
+# The CI `check` job's `cargo check --workspace --all-features`: every
+# feature must compile together. Without this task `mise run check` could not
+# predict that CI job, which is the drift ci.yml's header says must not
+# exist.
+description = "Compile the feature union"
 run = "cargo check --workspace --all-features"
 env = { CARGO_INCREMENTAL = "0" }
 

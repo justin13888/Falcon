@@ -1,5 +1,5 @@
-//! HTTP router: GraphQL endpoint, subscription WebSocket, GraphQL Playground,
-//! `/health/live`, `/health/ready`, `/metrics`.
+//! HTTP router: GraphQL endpoint, subscription WebSocket, `/health/live`,
+//! `/health/ready`, `/metrics`.
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -7,14 +7,13 @@ use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
 
-use async_graphql::http::{GraphQLPlaygroundConfig, playground_source};
 use async_graphql_axum::{GraphQLProtocol, GraphQLRequest, GraphQLResponse, GraphQLWebSocket};
 use axum::Json;
 use axum::Router;
 use axum::extract::{ConnectInfo, Extension, MatchedPath, Request, State, WebSocketUpgrade};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
-use axum::response::{Html, IntoResponse, Response};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use falcon_core::{BuildInfo, MetricsHandle};
 use falcon_db::Repositories;
@@ -34,7 +33,6 @@ pub struct ApiState {
     pub schema: FalconSchema,
     pub verifier: Arc<dyn TokenVerifier>,
     pub metrics: Option<MetricsHandle>,
-    pub enable_playground: bool,
     pub dev_noauth: bool,
     /// Composition-root-provided probe for `/health/ready`. `None` disables
     /// dependency checks (readiness collapses to liveness) — used by tests and
@@ -252,7 +250,6 @@ impl std::fmt::Debug for ApiState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ApiState")
             .field("verifier", &self.verifier.name())
-            .field("enable_playground", &self.enable_playground)
             .field("dev_noauth", &self.dev_noauth)
             .finish()
     }
@@ -272,9 +269,6 @@ pub fn api_router(state: ApiState) -> Router {
         .route("/health/live", get(health_live))
         .route("/health/ready", get(health_ready))
         .route("/version", get(version));
-    if state.enable_playground {
-        r = r.route("/playground", get(playground));
-    }
     if state.metrics.is_some() {
         r = r.route("/metrics", get(metrics_handler));
     }
@@ -523,12 +517,6 @@ async fn resolve_user(
         .ok_or_else(|| AuthRejection::new(AuthFailureReason::Malformed, None))?;
     let user = state.verifier.verify_classified(token).await?;
     Ok(Some(user))
-}
-
-async fn playground() -> impl IntoResponse {
-    Html(playground_source(
-        GraphQLPlaygroundConfig::new("/graphql").subscription_endpoint("/graphql"),
-    ))
 }
 
 async fn health_live() -> impl IntoResponse {

@@ -56,7 +56,6 @@ body:
       label: How is it running?
       options:
         - Container (falcon:… image)
-        - Container (falcon:…-cuda image)
         - Built from source
         - Other
     validations:

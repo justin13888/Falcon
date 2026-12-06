@@ -36,23 +36,22 @@ const ALLOWED: &[(&str, &[&str])] = &[
         "falcon-vision",
         &["falcon-core", "falcon-ingest", "falcon-media"],
     ),
-    ("falcon-alerts", &["falcon-core"]),
+    // Empty until the alert-rule engine lands (adr/0004); its MQTT
+    // publisher was removed (adr/0003), and with it every edge.
+    ("falcon-alerts", &[]),
     (
         "falcon-live",
         &["falcon-core", "falcon-db", "falcon-media", "falcon-storage"],
     ),
     (
         "falcon-api",
-        // Three edges beyond the issue's list (adr/0029), each carried over
-        // from the moved code rather than added: falcon-ingest for the PTZ
-        // types the GraphQL schema exposes (gone with PTZ, #27),
-        // falcon-media for `StreamError` in `ApiError`, and falcon-storage
-        // for the segment routes' `Storage`/`StorageKey` and the
-        // `DiskMonitor` health report.
+        // Two edges beyond the issue's list (adr/0029), each carried over
+        // from the moved code rather than added: falcon-media for
+        // `StreamError` in `ApiError`, and falcon-storage for the segment
+        // routes' `Storage`/`StorageKey` and the `DiskMonitor` health report.
         &[
             "falcon-core",
             "falcon-db",
-            "falcon-ingest",
             "falcon-live",
             "falcon-media",
             "falcon-storage",
@@ -66,7 +65,6 @@ const ALLOWED: &[(&str, &[&str])] = &[
     (
         "falcon-server",
         &[
-            "falcon-alerts",
             "falcon-api",
             "falcon-cli",
             "falcon-core",

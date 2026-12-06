@@ -5,7 +5,6 @@
 mod camera_registry;
 mod cli;
 mod discovery_backend;
-mod ptz;
 mod signal;
 mod ui;
 mod wiring;

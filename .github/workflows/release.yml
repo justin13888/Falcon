@@ -1,7 +1,7 @@
 # Falcon releases (adr/0027-release-model.pkl). A `vX.Y.Z` tag publishes:
 #
 #   - the CPU image for linux/amd64 and linux/arm64 as one multi-arch tag,
-#     plus the amd64-only `-cuda` image, on GHCR;
+#     on GHCR;
 #   - static musl `falcon` binaries for x86_64 and aarch64;
 #   - the Helm chart as an OCI artefact on GHCR, once deploy/helm/falcon exists;
 #   - the docs site to a per-minor Cloudflare Pages alias, once falcon-docs/
@@ -287,38 +287,6 @@ jobs:
           docker buildx imagetools create "${tags[@]}" "${refs[@]}"
           docker buildx imagetools inspect "$REGISTRY/$REPO:$VERSION"
 
-  # amd64 only: its ONNX Runtime and CUDA base exist only for x86_64.
-  image-cuda:
-    needs: meta
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.RELEASE_REF }}
-      - name: Free runner disk space
-        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
-        with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - name: CUDA image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: deploy/Dockerfile
-          target: runtime-cuda
-          platforms: linux/amd64
-          build-args: FALCON_GIT_SHA=${{ needs.meta.outputs.revision }}
-          push: true
-          tags: ${{ env.REGISTRY }}/${{ needs.meta.outputs.repo }}:${{ needs.meta.outputs.version }}-cuda
-          cache-from: type=gha,scope=release-cuda
-          cache-to: type=gha,scope=release-cuda,mode=max
-
   # Static musl binaries of `falcon`, for its command-line uses (camera
   # testing, discovery, key generation, config validation, healthcheck).
   # Built natively per architecture with zig as the C/C++ toolchain, because
@@ -467,7 +435,7 @@ jobs:
           bunx wrangler pages deploy dist --project-name "$PAGES_PROJECT" --branch "$ALIAS"
 
   release:
-    needs: [meta, manifest, image-cuda, binaries, helm, docs]
+    needs: [meta, manifest, binaries, helm, docs]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -504,9 +472,6 @@ jobs:
             echo "### Artefacts"
             echo
             echo "- \`ghcr.io/$REPO:$VERSION\`: CPU image, distroless, linux/amd64 and linux/arm64"
-            echo "- \`ghcr.io/$REPO:$VERSION-cuda\`: CUDA runtime image, linux/amd64; hardware"
-            echo "  decode is not functional yet (docs/cv/pipeline.md V4), so prefer the CPU image"
-            echo "  unless you specifically want the CUDA ONNX Runtime execution provider"
             echo "- \`falcon-$TAG-<target>.tar.gz\`: static musl \`falcon\` binaries for its"
             echo "  command-line uses; ONNX Runtime analysis needs the image"
             if [ -f deploy/helm/falcon/Chart.yaml ]; then

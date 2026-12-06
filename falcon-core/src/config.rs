@@ -39,8 +39,6 @@ pub struct FalconConfig {
     #[validate(nested)]
     pub ingest: IngestConfig,
     #[validate(nested)]
-    pub decode: DecodeConfig,
-    #[validate(nested)]
     pub detection: DetectionConfig,
     #[validate(nested)]
     pub face: FaceConfig,
@@ -48,10 +46,6 @@ pub struct FalconConfig {
     pub audio: AudioConfig,
     #[validate(nested)]
     pub auth: AuthConfig,
-    /// Optional MQTT publisher (Home Assistant / automation integration).
-    /// Absent section = MQTT disabled.
-    #[validate(nested)]
-    pub mqtt: Option<MqttConfig>,
     /// Per-camera configuration. The key is a stable human label; the
     /// embedded `id` is the UUID that appears in the database.
     pub cameras: BTreeMap<String, CameraConfig>,
@@ -157,8 +151,6 @@ pub struct ServerConfig {
     pub public_origin: Option<Url>,
     /// Comma-separated CORS origins; empty means same-origin only.
     pub cors_allow_origins: Vec<Url>,
-    /// Whether to expose the GraphQL Playground at `/playground`.
-    pub enable_playground: bool,
     /// Whether to expose the ops UI at `/ui` (status, live view,
     /// diagnostics — docs/server/ops-ui.md). Disabled ⇒ 404.
     pub enable_ui: bool,
@@ -188,7 +180,6 @@ impl Default for ServerConfig {
             bind: "0.0.0.0:3000".to_string(),
             public_origin: None,
             cors_allow_origins: Vec::new(),
-            enable_playground: true,
             enable_ui: true,
             trusted_proxies: Vec::new(),
         }
@@ -537,49 +528,6 @@ impl Default for IngestConfig {
     }
 }
 
-/// `[decode]` — keyframe decode backend selection for CV analysis
-/// ([cv/pipeline](../../docs/cv/pipeline.md) D6). Decode is for *analysis
-/// only* — detection, face recognition, and the luma motion gate; no decoded
-/// pixel is ever re-encoded.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, Validate)]
-#[serde(deny_unknown_fields, default)]
-pub struct DecodeConfig {
-    /// Which production `KeyframeDecoder` the composition root selects.
-    /// Selection happens once at startup and never re-runs per keyframe.
-    pub backend: DecodeBackend,
-}
-
-/// `decode.backend` values ([cv/pipeline](../../docs/cv/pipeline.md) D6):
-///
-/// - `auto` (default): probe for a usable NVDEC device once at startup; on
-///   success use the NVDEC backend, otherwise fall back to the CPU backend
-///   with a loud `WARN` naming the probe-failure reason and a degraded
-///   `cv:decode` health component.
-/// - `nvdec`: require NVDEC — a failed probe is a **startup abort**, never a
-///   silent fallback.
-/// - `cpu`: use the CPU backend unconditionally; no probe is run.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DecodeBackend {
-    #[default]
-    Auto,
-    Nvdec,
-    Cpu,
-}
-
-impl DecodeBackend {
-    /// The config-file spelling of the variant (`auto` / `nvdec` / `cpu`),
-    /// for logs and health-event details.
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Auto => "auto",
-            Self::Nvdec => "nvdec",
-            Self::Cpu => "cpu",
-        }
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, Validate)]
 #[serde(deny_unknown_fields, default)]
 pub struct DetectionConfig {
@@ -774,58 +722,6 @@ impl Default for AuthConfig {
     }
 }
 
-/// `[mqtt]` — the optional MQTT publisher ([server/mqtt](../../docs/server/mqtt.md)).
-/// Presence of the section enables it.
-#[derive(Debug, Clone, Serialize, Deserialize, Validate)]
-#[serde(deny_unknown_fields, default)]
-#[validate(schema(function = "validate_mqtt_config"))]
-pub struct MqttConfig {
-    /// Broker address as `host:port` (plain TCP).
-    #[validate(length(min = 3))]
-    pub broker: String,
-    /// MQTT client identifier.
-    #[validate(length(min = 1))]
-    pub client_id: String,
-    /// Topic prefix for everything Falcon publishes.
-    #[validate(length(min = 1))]
-    pub topic_prefix: String,
-    /// Optional credentials; the password is read from the env var named by
-    /// `password_env` (secrets never sit in TOML, D5).
-    pub username: Option<String>,
-    pub password_env: Option<String>,
-    /// Publish Home Assistant MQTT-discovery configs on connect.
-    pub ha_discovery: bool,
-    /// Home Assistant discovery topic prefix.
-    #[validate(length(min = 1))]
-    pub ha_discovery_prefix: String,
-}
-
-impl Default for MqttConfig {
-    fn default() -> Self {
-        Self {
-            broker: "localhost:1883".to_string(),
-            client_id: "falcon".to_string(),
-            topic_prefix: "falcon".to_string(),
-            username: None,
-            password_env: None,
-            ha_discovery: true,
-            ha_discovery_prefix: "homeassistant".to_string(),
-        }
-    }
-}
-
-fn validate_mqtt_config(mqtt: &MqttConfig) -> Result<(), ValidationError> {
-    if mqtt.username.is_some() && mqtt.password_env.is_none() {
-        return Err(ValidationError::new(
-            "mqtt.username requires mqtt.password_env",
-        ));
-    }
-    if !mqtt.broker.contains(':') {
-        return Err(ValidationError::new("mqtt.broker must be host:port"));
-    }
-    Ok(())
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 #[validate(schema(function = "validate_camera_config"))]
@@ -845,11 +741,9 @@ pub struct CameraConfig {
     pub password_env: Option<String>,
     /// Optional ONVIF device-service endpoint for this camera
     /// (conventionally `http://<host>/onvif/device_service`), consumed by
-    /// the PTZ mutation backend ([api/graphql] PTZ, [stream/onvif] D7).
-    /// **PTZ is opt-in per camera**: absent means the camera advertises no
-    /// PTZ capability and the PTZ surface refuses commands with a typed
-    /// error instead of timing out against a host that never spoke ONVIF.
-    /// ONVIF requests authenticate with the same `username`/`password_env`
+    /// the pull-point event subscription (`onvif_events`, [stream/onvif]).
+    /// **ONVIF is opt-in per camera**: absent means Falcon never speaks
+    /// ONVIF to it. ONVIF requests authenticate with the same `username`/`password_env`
     /// pair as RTSP (stream/onvif.md D3).
     #[serde(default)]
     pub onvif_url: Option<Url>,
@@ -1376,7 +1270,7 @@ mod tests {
                 r#"
                     [server]
                     bind = "127.0.0.1:8081"
-                    enable_playground = false
+                    enable_ui = false
 
                     [auth]
                     enabled = false
@@ -1407,7 +1301,7 @@ mod tests {
             )?;
             let cfg = FalconConfig::load(Some(Path::new("config.toml"))).unwrap();
             assert_eq!(cfg.server.bind, "127.0.0.1:8081");
-            assert!(!cfg.server.enable_playground);
+            assert!(!cfg.server.enable_ui);
             assert_eq!(cfg.storage.fallback_budget, Duration::from_secs(8));
             assert!(cfg.storage.encryption.enabled);
             assert_eq!(cfg.cameras.len(), 1);
@@ -1836,7 +1730,7 @@ mod tests {
 
     /// S75 (configuration.md `cameras.<label>.onvif_url`): the optional
     /// ONVIF device-service endpoint parses from TOML and defaults to
-    /// absent — PTZ is opt-in per camera.
+    /// absent — ONVIF is opt-in per camera.
     #[test]
     fn onvif_url_parses_and_defaults_to_absent() {
         Jail::expect_with(|jail| {
@@ -1875,7 +1769,7 @@ mod tests {
             );
             assert!(
                 cfg.cameras["back"].onvif_url.is_none(),
-                "absent onvif_url means no PTZ capability"
+                "absent onvif_url means no ONVIF endpoint"
             );
             Ok(())
         });
@@ -1939,89 +1833,10 @@ mod tests {
         });
     }
 
-    /// `decode.backend` defaults to `auto` ([cv/pipeline] D6: the common
-    /// deployment has no GPU and must keep working, while GPU deployments
-    /// should not need opt-in to benefit).
+    /// `[decode]` is gone with hardware decode (adr/0013): a config that
+    /// still carries it is a load error, never a silently ignored section.
     #[test]
-    fn decode_backend_defaults_to_auto() {
-        Jail::expect_with(|_| {
-            let cfg = FalconConfig::default();
-            assert_eq!(cfg.decode.backend, DecodeBackend::Auto);
-            assert_eq!(cfg.decode.backend.as_str(), "auto");
-            Ok(())
-        });
-    }
-
-    #[test]
-    fn decode_backend_parses_all_documented_values() {
-        for (raw, expected) in [
-            ("auto", DecodeBackend::Auto),
-            ("nvdec", DecodeBackend::Nvdec),
-            ("cpu", DecodeBackend::Cpu),
-        ] {
-            Jail::expect_with(|jail| {
-                jail.create_file(
-                    "config.toml",
-                    &format!(
-                        r#"
-                            [auth]
-                            enabled = false
-
-                            [decode]
-                            backend = "{raw}"
-                        "#
-                    ),
-                )?;
-                let cfg = FalconConfig::load(Some(Path::new("config.toml"))).unwrap();
-                assert_eq!(cfg.decode.backend, expected, "{raw}");
-                assert_eq!(cfg.decode.backend.as_str(), raw);
-                Ok(())
-            });
-        }
-    }
-
-    /// An unknown backend value is a load error, not a silent default — the
-    /// same `deny_unknown_fields` spirit as every other key (D2).
-    #[test]
-    fn decode_backend_rejects_unknown_value() {
-        Jail::expect_with(|jail| {
-            jail.create_file(
-                "config.toml",
-                r#"
-                    [auth]
-                    enabled = false
-
-                    [decode]
-                    backend = "vaapi"
-                "#,
-            )?;
-            let err = FalconConfig::load(Some(Path::new("config.toml"))).unwrap_err();
-            assert!(matches!(err, ConfigError::Parse(_)), "got {err:?}");
-            Ok(())
-        });
-    }
-
-    /// A typo'd key inside `[decode]` must fail load (`deny_unknown_fields`).
-    #[test]
-    fn decode_section_rejects_unknown_keys() {
-        Jail::expect_with(|jail| {
-            jail.create_file(
-                "config.toml",
-                r#"
-                    [auth]
-                    enabled = false
-
-                    [decode]
-                    backned = "auto"
-                "#,
-            )?;
-            assert!(FalconConfig::load(Some(Path::new("config.toml"))).is_err());
-            Ok(())
-        });
-    }
-
-    #[test]
-    fn decode_backend_env_override_wins() {
+    fn removed_decode_section_is_a_load_error() {
         Jail::expect_with(|jail| {
             jail.create_file(
                 "config.toml",
@@ -2033,9 +1848,51 @@ mod tests {
                     backend = "cpu"
                 "#,
             )?;
-            jail.set_env("FALCON_DECODE__BACKEND", "nvdec");
-            let cfg = FalconConfig::load(Some(Path::new("config.toml"))).unwrap();
-            assert_eq!(cfg.decode.backend, DecodeBackend::Nvdec);
+            let err = FalconConfig::load(Some(Path::new("config.toml"))).unwrap_err();
+            assert!(matches!(err, ConfigError::Parse(_)), "got {err:?}");
+            Ok(())
+        });
+    }
+
+    /// `[mqtt]` is gone with the Home Assistant publisher (adr/0003): a
+    /// config that still carries it is a load error, never ignored.
+    #[test]
+    fn removed_mqtt_section_is_a_load_error() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [auth]
+                    enabled = false
+
+                    [mqtt]
+                    enabled = true
+                    host = "broker.local"
+                "#,
+            )?;
+            let err = FalconConfig::load(Some(Path::new("config.toml"))).unwrap_err();
+            assert!(matches!(err, ConfigError::Parse(_)), "got {err:?}");
+            Ok(())
+        });
+    }
+
+    /// `server.enable_playground` is gone with the GraphQL Playground: a
+    /// config that still sets it is a load error, never ignored.
+    #[test]
+    fn removed_enable_playground_key_is_a_load_error() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [auth]
+                    enabled = false
+
+                    [server]
+                    enable_playground = true
+                "#,
+            )?;
+            let err = FalconConfig::load(Some(Path::new("config.toml"))).unwrap_err();
+            assert!(matches!(err, ConfigError::Parse(_)), "got {err:?}");
             Ok(())
         });
     }

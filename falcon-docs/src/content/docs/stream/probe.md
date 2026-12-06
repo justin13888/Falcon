@@ -52,7 +52,7 @@ to the SDP evidence rather than over-claim.
 because without it no `device.*` report field can be populated
 ([../operations/camera-compatibility.md](../operations/camera-compatibility.md)
 anti-fraud rule 2). The auxiliary calls degrade to absent data plus a
-machine warning each: `GetCapabilities` (PTZ presence,
+machine warning each: `GetCapabilities` (service endpoints,
 `onvif_capabilities_unavailable`), `GetScopes` (profile letters,
 `onvif_scopes_unavailable`), `GetProfiles` (audio encoder presence and
 codec, `onvif_media_profiles_unavailable`).
@@ -74,8 +74,8 @@ answered for, nothing inferred.
   above); ambiguity degrades toward the weaker claim. A wrong `in_band`
   label would tell an operator a mid-stream join is safe when it is not.
 - **D3 — `GetDeviceInformation` is the only mandatory ONVIF call.** The
-  report's anti-fraud story rests on machine-read device identity; PTZ,
-  scopes, and audio are enrichment. Failing the whole probe on a missing
+  report's anti-fraud story rests on machine-read device identity;
+  capabilities, scopes, and audio are enrichment. Failing the whole probe on a missing
   optional service would reject exactly the quirky-but-working devices
   the compatibility list exists to record.
 

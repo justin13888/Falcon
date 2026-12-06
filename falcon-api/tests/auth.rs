@@ -33,7 +33,6 @@ async fn schema_with_user(user: Option<User>) -> FalconSchema {
             0.9,
         )),
         camera_lifecycle: Arc::new(falcon_api::NoopCameraLifecycle),
-        ptz: Arc::new(falcon_api::NoPtzBackend),
         discovery: Arc::new(falcon_api::NoDiscovery),
         config_zones: Arc::new(std::collections::HashMap::new()),
     };
@@ -150,7 +149,6 @@ async fn anonymous_http_request_is_401_before_schema_execution() {
         schema,
         verifier: Arc::new(NoAuthVerifier),
         metrics: None,
-        enable_playground: false,
         dev_noauth: false,
         readiness: None,
     };
@@ -183,7 +181,6 @@ async fn malformed_authorization_header_is_401() {
         schema,
         verifier: Arc::new(NoAuthVerifier),
         metrics: None,
-        enable_playground: false,
         dev_noauth: false,
         readiness: None,
     };

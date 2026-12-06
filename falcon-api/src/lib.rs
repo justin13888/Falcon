@@ -5,7 +5,6 @@ mod auth;
 mod context;
 mod discovery;
 mod error;
-mod ptz;
 mod routes;
 mod scalars;
 mod schema;
@@ -23,7 +22,6 @@ pub use context::{
 };
 pub use discovery::{DiscoveredDeviceInfo, DiscoveryBackend, DiscoveryError, NoDiscovery};
 pub use error::ApiError;
-pub use ptz::{NoPtzBackend, PtzBackend, PtzCommandError};
 pub use routes::{
     ApiState, CheckStatus, ClientIp, OpsState, ReadinessProbe, ReadinessReport, api_router,
     client_ip, cors_layer, ops_router, readiness_probe, resolve_client_ip, track_http_metrics,

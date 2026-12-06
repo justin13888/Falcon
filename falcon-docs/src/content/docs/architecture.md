@@ -31,7 +31,7 @@ Subsystem crates, one binary ([ADR 0029](https://github.com/justin13888/Falcon/b
 | `falcon-db` | SQLite pool, migrations, repositories; the adapter for the vision ports |
 | `falcon-record` | Recorder, per-camera chain supervision, retention and orphan sweeps |
 | `falcon-vision` | Motion gates, keyframe decode, detection scheduler, faces, audio classification |
-| `falcon-alerts` | Event delivery to external consumers (MQTT today) |
+| `falcon-alerts` | Alert rules and event delivery to external consumers; empty, with no edges, until the alert engine lands (adr/0004) |
 | `falcon-live` | HLS / LL-HLS assembly for live edges and playback |
 | `falcon-api` | HTTP surface, auth |
 | `falcon-cli` | Operator subcommands: discovery, camera-compatibility probe |
@@ -52,14 +52,14 @@ flowchart LR
   api[falcon-api]
   cli[falcon-cli]
   server[falcon-server]
-  core --> media & storage & db & alerts
+  core --> media & storage & db
   media --> ingest & record & live & vision
   ingest --> record & vision & cli
   storage --> record & live & api
   db --> record & live & api
   vision -. DetectionSink / FaceGallery ports .-> db
-  record & vision & alerts & live & cli --> server
-  media & ingest & live & vision --> api --> server
+  record & vision & live & cli --> server
+  media & live & vision --> api --> server
 ```
 
 Rules:
@@ -71,8 +71,8 @@ Rules:
   on `falcon-db`, `falcon-ingest`, `falcon-media` and `falcon-storage`;
   `falcon-vision` on `falcon-ingest` and `falcon-media`; `falcon-live` on
   `falcon-db`, `falcon-media` and `falcon-storage`; `falcon-api` on
-  `falcon-db`, `falcon-ingest`, `falcon-live`, `falcon-media`,
-  `falcon-storage` and `falcon-vision`. Any other work it needs from a
+  `falcon-db`, `falcon-live`, `falcon-media`, `falcon-storage` and
+  `falcon-vision`. Any other work it needs from a
   subsystem goes through a trait instead of that subsystem's crate:
   `falcon-vision` writes detections, face matches and sound events through
   `DetectionSink` and reads enrollments through `FaceGallery`, both in
@@ -130,7 +130,7 @@ subscriptions are pure consumers of those events.
 
 ```
 KeyframeBroadcaster ──(KeyframeNotice)──▶ DetectionScheduler
-                                              │ decode (NVDEC ▸ CPU fallback)
+                                              │ decode (CPU, H.264 only)
                                               ├──▶ MotionGate (luma/SSIM, zones) ──▶ recorder
                                               │ then sample-throttle inference
                                               ▼
@@ -192,7 +192,6 @@ component-name table, triple visibility) is pinned in
 | CV scheduler | one decode per keyframe, then `detection.interval` sampling gates *inference* only, one keyframe in flight ([cv/pipeline.md](cv/pipeline.md)) | excess keyframes shed upstream (tee ring) | `falcon_cv_decode_failures_total` + `cv:camera:{id}` on chronic decode failure |
 | CV → DB rows | deferred-write queue: 512 entries / 5 m max age ([cv/pipeline.md](cv/pipeline.md)) | drop-oldest / drop-expired, loudly | `falcon_cv_deferred_dropped_total` + `cv:persistence` |
 | event bus fan-out | per-subscriber ring, capacity pinned in [core/event-bus.md](core/event-bus.md) | drop-oldest + in-stream `Lagged{lost}` marker | `falcon_event_bus_lagged_events_total` |
-| MQTT publisher | rumqttc request channel, capacity 64 ([server/mqtt.md](server/mqtt.md)) | publish awaits channel space inside the MQTT task only; broker flaps absorbed by in-task reconnect | connection errors logged; bus consumption continues |
 | disk (fs storage) | `storage.disk_min_free_bytes` watermark ([stream/retention.md](stream/retention.md)) | emergency oldest-first eviction to watermark + hysteresis (default on) | readiness `disk` degradation + `storage:disk` + eviction gauge/counter |
 
 The design intent across every row: **recording never waits for analysis
@@ -200,7 +199,7 @@ or delivery** (loss is pushed toward the lossy, observable side channels),
 and **any non-recoverable deficit is admin-visible** through the same
 three mechanisms — a `falcon_*` metric, a structured log naming the tuning
 key, and a persisted `SystemHealth` transition surfaced by GraphQL
-`systemHealth` and MQTT.
+`systemHealth`.
 
 ### Process model and failure philosophy
 
@@ -272,11 +271,12 @@ doc owning it.
   and prevents dependency cycles; it is the vocabulary crate.
 - **D7 — ONVIF Profile S is the camera-integration boundary.** Cameras are
   integrated through open protocols only: RTSP URLs today, plus ONVIF
-  Profile S (WS-Discovery, GetStreamUri/profiles, PTZ, pull-point events)
-  tracked as [#1](https://github.com/justin13888/Falcon/issues/1). The
-  client half of that boundary is implemented in
-  `falcon-ingest/src/onvif/` ([stream/onvif.md](stream/onvif.md)) —
-  discovery, media, device information, PTZ calls, and pull-point events,
+  Profile S (WS-Discovery, GetStreamUri/profiles, pull-point events)
+  tracked as [#1](https://github.com/justin13888/Falcon/issues/1); camera
+  control (PTZ) is out of scope (adr/0019). The client half of that
+  boundary is implemented in `falcon-ingest/src/onvif/`
+  ([stream/onvif.md](stream/onvif.md)) — discovery, media, device
+  information, and pull-point events,
   the last of which feeds device-side motion into recording
   ([stream/recording.md](stream/recording.md) "ONVIF-triggered
   force-open"). The boundary is now implemented in full. Falcon
@@ -284,30 +284,20 @@ doc owning it.
   brand-specific integrations are an unbounded, untestable support matrix,
   and firmware management is a security liability that belongs to vendor
   tools. Rejected: per-brand "optimized" API clients, automatic firmware
-  updates. Two surfaces now depend on this boundary being implemented: the
-  PTZ mutations designed in [api/graphql.md](api/graphql.md), and the
-  `falcon camera-test` compatibility program
+  updates. The `falcon camera-test` compatibility program
   ([operations/camera-compatibility.md](operations/camera-compatibility.md)),
-  which uses ONVIF `GetDeviceInformation` to make community compatibility
-  reports verifiable rather than self-asserted.
-- **D9 — Notification delivery is not Falcon's job.** Falcon emits events
-  over MQTT and GraphQL subscriptions; Home Assistant and other automation
-  consumers turn them into email, push, and SMS. They already own the
-  user's notification preferences, quiet hours, and device registry, none of
-  which Falcon has any business modelling. Rejected: a built-in SMTP client
-  and mobile push integration (owning delivery retries, bounce handling, and
-  per-user notification state is precisely the adjacent-job growth
-  [philosophy.md](philosophy.md) T1 forbids); outbound webhooks as a
-  *notification* feature (see [server/mqtt.md](server/mqtt.md)). The honest
-  cost: an operator with no automation platform gets less out of Falcon than
-  a comparable all-in-one NVR gives them. That is accepted, not overlooked.
+  depends on it: it uses ONVIF `GetDeviceInformation` to make community
+  compatibility reports verifiable rather than self-asserted.
+- **D9 — Notification delivery.** *(Superseded.)* The MQTT / Home
+  Assistant publisher is removed (adr/0003); Falcon delivers alerts itself
+  over SSE, UnifiedPush and signed webhooks (adr/0004).
 - **D8 — Client surface: a first-party web frontend, and no native apps.**
   *(Revised. This decision previously pinned a deliberately minimal ops UI
   and rejected a bundled SPA outright; the SPA rejection is withdrawn. The
   rest of the boundary stands unchanged.)* The binary serves and embeds one
   first-party **web** NVR frontend — live grid, playback timeline with
-  export, camera administration, face management, motion-zone editing, PTZ
-  controls, browser PKCE login — described in
+  export, camera administration, face management, motion-zone editing,
+  browser PKCE login — described in
   [server/ops-ui.md](server/ops-ui.md). The withdrawn rejection was argued
   on "a second product to maintain," which is true and is the accepted
   cost: an NVR whose only first-party surface is a diagnostics page pushes
@@ -318,9 +308,8 @@ doc owning it.
   the frontend is a client of the same public surface third parties use,
   granted no private endpoint, so a third-party client can always reach
   feature parity. **There are no first-party native mobile or desktop
-  apps**; the web frontend is the whole first-party client story, and
-  Home Assistant (MQTT discovery + HLS, S40/S41) remains a first-class
-  consumer rather than a fallback. Rejected: native apps (a per-platform
+  apps**; the web frontend is the whole first-party client story.
+  Rejected: native apps (a per-platform
   release, notification, and store-review burden with no capability the
   browser lacks here); a backend-for-frontend tier serving the UI privileged
   endpoints (it would make the first-party client structurally better than
@@ -329,12 +318,11 @@ doc owning it.
 ## Assumptions
 
 - **A1** — Deployment target is a single host (container or bare) with a
-  persistent volume. The camera-count target is **~50 per node with NVDEC
-  hardware decode, low tens on CPU-only decode**, so per-camera task chains
-  and a single SQLite database remain adequate. The bottleneck is decode for
+  persistent volume. The camera-count target is **8 cameras with analysis on a
+  4-core CPU and no GPU** (adr/0011), so per-camera task chains and a
+  single SQLite database remain adequate. The bottleneck is decode for
   analysis, not recording: recording is passthrough remuxing and nearly
-  free. Sizing formulas, the NVDEC session-limit caveat, and host
-  preparation are in [operations/host-setup.md](operations/host-setup.md);
+  free. Sizing formulas and host preparation are in [operations/host-setup.md](operations/host-setup.md);
   the target is a design goal that has not yet been measured.
 - **A2** — Cameras speak RTSP carrying **H.264 or H.265**, both first-class
   and both recorded by passthrough remuxing; frames arrive as whole Annex-B

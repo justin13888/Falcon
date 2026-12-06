@@ -33,9 +33,9 @@ device and no such camera has been tested.**
 
 ## Table
 
-| Manufacturer | Model | Firmware | Serial hash | Codec / profile | Resolution | FPS | Keyframe interval | Transport | Params | ONVIF profiles | PTZ | Audio | Status | Falcon version | Notes |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| _ExampleCorp_ ⚠️ **EXAMPLE ROW — NOT A REAL DEVICE** | _EC-2000_ | _V5.7.3_ | _3f2a91c4e7b05d18_ | _h264 / High 8-bit_ | _2560×1440_ | _20_ | _2.0 s (40 f)_ | _tcp_ | _in_band_ | _S, T_ | _no_ | _aac_ | _ok_ | _0.4.1_ | _Illustrative only. Shows the shape a merged row takes; delete on first real submission._ |
+| Manufacturer | Model | Firmware | Serial hash | Codec / profile | Resolution | FPS | Keyframe interval | Transport | Params | ONVIF profiles | Audio | Status | Falcon version | Notes |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| _ExampleCorp_ ⚠️ **EXAMPLE ROW — NOT A REAL DEVICE** | _EC-2000_ | _V5.7.3_ | _3f2a91c4e7b05d18_ | _h264 / High 8-bit_ | _2560×1440_ | _20_ | _2.0 s (40 f)_ | _tcp_ | _in_band_ | _S, T_ | _aac_ | _ok_ | _0.4.1_ | _Illustrative only. Shows the shape a merged row takes; delete on first real submission._ |
 
 ### Column meanings
 
@@ -52,7 +52,7 @@ Every column maps to a field of the `falcon-camera-report/v1` document
 | Transport | `stream.transport` — the transport that actually worked |
 | Params | `stream.parameter_sets` — `in_band` \| `sdp_only` \| `session_start` |
 | ONVIF profiles | `onvif.profiles` |
-| PTZ, Audio | `onvif.ptz`, `onvif.audio_codec` (or `no`) |
+| Audio | `onvif.audio_codec` (or `no`) |
 | Status | `result.status` — `ok` \| `degraded` \| `failed` |
 | Falcon version | `falcon_version` that produced the report |
 | Notes | `result.warnings` plus submitter prose |
@@ -64,10 +64,8 @@ than they look like they do:
   cuts segments without a keyframe ([../stream/recording.md](../stream/recording.md)).
   Such cameras record, with a `degraded` status and a warning; prefer
   2–4 s if the camera lets you configure it.
-- **Codec / profile** of `h264 / High10` forfeits NVDEC hardware decode
-  entirely ([../cv/pipeline.md](../cv/pipeline.md)) and pushes CV decode
-  onto the CPU, which is what bounds cameras per node
-  ([../operations/host-setup.md](../operations/host-setup.md)).
+- **Codec / profile** of `h265` records but is not analysed; analysis
+  needs an H.264 stream ([../cv/pipeline.md](../cv/pipeline.md) D7).
 
 ## Current deviations
 

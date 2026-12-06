@@ -4,7 +4,6 @@
 //! subsystem's construction lives in its own `wire_*` module
 //! (adr/0029-crate-topology.pkl).
 
-mod wire_alerts;
 mod wire_api;
 mod wire_db;
 mod wire_models;
@@ -93,7 +92,7 @@ pub(crate) async fn run_server(
     // HLS registry and per-camera assemblers (bootstrapped from DB).
     let hls_registry = HlsRegistry::new();
 
-    let decode_selection = wire_vision::select_decode(&config, &event_bus).await?;
+    let decoder = wire_vision::keyframe_decoder();
     let wire_models::Models {
         object_detector,
         face_detector,
@@ -125,15 +124,6 @@ pub(crate) async fn run_server(
         let (tx, rx) = tokio::sync::mpsc::channel::<SchedulerKeyframe>(
             wire_vision::CV_KEYFRAME_QUEUE_CAPACITY,
         );
-        (Some(tx), Some(rx))
-    } else {
-        (None, None)
-    };
-
-    // Live camera set for MQTT HA discovery ([server/mqtt] A3): the registry
-    // publishes every runtime change; only created when `[mqtt]` is present.
-    let (camera_set_tx, camera_set_rx) = if config.mqtt.is_some() {
-        let (tx, rx) = tokio::sync::watch::channel(Vec::new());
         (Some(tx), Some(rx))
     } else {
         (None, None)
@@ -181,16 +171,13 @@ pub(crate) async fn run_server(
             detection_active,
             face_active: config.face.enabled,
             motion_gates: motion_gates.clone(),
-            // The step-7a backend's codec capability, so every gate can fail
-            // open on an un-analyzable stream codec ([stream/recording] D11).
-            analysis_capability: wire_motion::analysis_capability_from_decoder(
-                &decode_selection.decoder,
-            ),
+            // The decoder's codec capability, so every gate can fail open on
+            // an un-analyzable stream codec ([stream/recording] D11).
+            analysis_capability: wire_motion::analysis_capability_from_decoder(&decoder),
             // Audio tee sender for every camera chain — present iff
             // `audio.enabled`; its presence also switches ingest audio on
             // ([stream/ingest] "Audio demux").
             audio_frames: audio_rig.as_ref().map(|rig| rig.frames_tx.clone()),
-            camera_set: camera_set_tx,
             cv_cleanup: cv_cleanup.clone(),
             recording_cursors: recording_cursors.clone(),
         });
@@ -227,7 +214,7 @@ pub(crate) async fn run_server(
             face_detector,
             face_embedder,
             scheduler_face_matcher,
-            decode_selection,
+            decoder,
         },
         &cv_shared,
     );
@@ -249,7 +236,6 @@ pub(crate) async fn run_server(
     })
     .await?;
 
-    let mqtt_handle = wire_alerts::spawn_mqtt(&config, camera_set_rx, &event_bus, &shutdown);
     let ops_handle = wire_api::spawn_ops_listener(&config, metrics, readiness, &shutdown).await?;
     wire_api::serve(&config, router, &shutdown).await?;
 
@@ -277,9 +263,6 @@ pub(crate) async fn run_server(
     }
     if let Some(disk_handle) = disk_handle {
         handles.push(disk_handle);
-    }
-    if let Some(mqtt_handle) = mqtt_handle {
-        handles.push(mqtt_handle);
     }
     handles.push(pool_metrics_handle);
     handles.push(health_handle);

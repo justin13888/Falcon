@@ -75,7 +75,6 @@ Duration-typed keys: `storage.fallback_budget`, `storage.orphan_grace`,
 | `bind` | `"0.0.0.0:3000"` | length ≥ 3 | `host:port` for the HTTP/GraphQL/HLS server |
 | `public_origin` | unset | valid URL | origin used to materialize absolute URLs (HLS `liveStream`); falls back to `http://{bind}` (`falcon-server/src/wiring.rs:222`) |
 | `cors_allow_origins` | `[]` | valid URLs | CORS origins; empty = same-origin only |
-| `enable_playground` | `true` | — | expose GraphQL Playground at `/playground` |
 | `enable_ui` | `true` | — | expose the ops UI at `/ui` ([server/ops-ui](server/ops-ui.md)); disabled ⇒ routes not mounted (404) |
 | `trusted_proxies` | `[]` | valid CIDR strings | proxy addresses whose `X-Forwarded-For` is honored when resolving the client IP ([api/http](api/http.md)). IPv4 and IPv6; a bare address means `/32` or `/128`. An entry that fails to parse is a **startup** validation error, not a silently-dropped rule |
 
@@ -175,22 +174,6 @@ how long a camera session can sit in an undetectable-failure state.
 timeout / zero tolerance), not a disable switch; validation rejects it at
 load with an error naming the keys.
 
-### `[decode]` (`falcon-core/src/config.rs` `DecodeConfig`)
-
-Keyframe decode backend selection ([cv/pipeline](cv/pipeline.md) D6). Decode
-is for *analysis only* — detection, face recognition, and the luma motion
-gate; no decoded pixel is ever re-encoded.
-
-| Key | Default | Validation | Meaning |
-|---|---|---|---|
-| `backend` | `auto` | `auto` \| `nvdec` \| `cpu` (any other value is a load error) | production `KeyframeDecoder` selection |
-
-`auto` probes for a usable NVDEC device once at startup: on success it uses
-the NVDEC backend, otherwise it falls back to the CPU backend and emits a
-`WARN` naming the concrete probe-failure reason. `nvdec` requires the probe
-to succeed; `cpu` runs no probe. Selection happens once at startup and never
-re-runs per keyframe.
-
 ### `[detection]` (`falcon-core/src/config.rs:289-321`)
 
 | Key | Default | Validation | Meaning |
@@ -256,18 +239,6 @@ issuer/audience; the compose stack overrides both via
 runs the example through `falcon config-validate`
 (`falcon-server/tests/example_config.rs`).
 
-### `[mqtt]` (optional — absent section = MQTT disabled)
-
-| Key | Default | Validation | Meaning |
-|---|---|---|---|
-| `broker` | `"localhost:1883"` | contains `:`, length ≥ 3 | broker `host:port` (plain TCP) |
-| `client_id` | `"falcon"` | length ≥ 1 | MQTT client identifier |
-| `topic_prefix` | `"falcon"` | length ≥ 1 | prefix for every published topic ([server/mqtt](server/mqtt.md)) |
-| `username` | unset | requires `password_env` | broker credentials |
-| `password_env` | unset | — | env var holding the broker password |
-| `ha_discovery` | `true` | — | publish Home Assistant discovery configs on connect |
-| `ha_discovery_prefix` | `"homeassistant"` | length ≥ 1 | HA discovery topic prefix |
-
 ### `[cameras.<label>]` (`falcon-core/src/config.rs:629-662`)
 
 `cameras` is a `BTreeMap<String, CameraConfig>`: the key is a stable human
@@ -281,7 +252,7 @@ label, the embedded `id` is the UUID used in the database
 | `url` | required | scheme ∈ {rtsp, synthetic} | frame source: `rtsp://` = production RTSP ingest; `synthetic://` = built-in test-pattern ingest (dev/test/bench) |
 | `username` | unset | requires `password_env` | camera credentials |
 | `password_env` | unset | — | env var holding the password |
-| `onvif_url` | unset | scheme ∈ {http, https} | ONVIF device-service endpoint (conventionally `http://<host>/onvif/device_service`), consumed by the PTZ backend ([api/graphql](api/graphql.md) PTZ, [stream/onvif](stream/onvif.md) D7). **PTZ is opt-in per camera**: unset means the camera reports `ptzSupported: false` and PTZ commands are refused with a typed error, never a timeout. ONVIF authenticates with the same `username`/`password_env` pair as RTSP |
+| `onvif_url` | unset | scheme ∈ {http, https} | ONVIF device-service endpoint (conventionally `http://<host>/onvif/device_service`), consumed by the pull-point event subscription (`onvif_events`, [stream/onvif](stream/onvif.md) D7). **ONVIF is opt-in per camera**: unset means Falcon never speaks ONVIF to the camera. ONVIF authenticates with the same `username`/`password_env` pair as RTSP |
 | `onvif_events` | `false` | requires `onvif_url` | subscribe to the camera's ONVIF pull-point event stream and feed its motion into recording ([stream/recording](stream/recording.md) "ONVIF-triggered force-open", [stream/onvif](stream/onvif.md) D6). With `motion_gating = true` the device's motion reinforces Falcon's visual gate and takes over if that analysis proves impossible for the camera's codec; with `motion_gating = false` it becomes the gate. Opt-in per camera for the same reason `onvif_url` is: capability is declared, never guessed |
 | `transport` | `tcp` | `tcp` \| `udp` | preferred RTP transport (`falcon-core/src/config.rs:437-443`) |
 | `segment_duration_seconds` | required | `[1.0, 60.0]` | target segment length; rounded to keyframe boundaries |
@@ -323,9 +294,9 @@ field — no `Box::leak` of a fabricated `&'static str`. `url`, `username`,
 transport drive the retina session, and the password is read at `start` from
 the env var named by `password_env`.
 
-`onvif_url` is consumed by the server's `OnvifPtzBackend`
-(`falcon-server/src/ptz.rs`), which maps camera→endpoint at boot; a
-non-HTTP(S) value fails load with the pinned message
+`onvif_url` is consumed by the camera chain's ONVIF motion source
+(`build_onvif_motion_source`) when `onvif_events` is set; a non-HTTP(S)
+value fails load with the pinned message
 `camera.onvif_url scheme must be http or https`.
 
 Rejected schemes fail load with the pinned message
@@ -377,7 +348,7 @@ parameters the cadence is one keyframe per target segment duration
 - **A2** — The process environment is trusted: anyone able to set
   `FALCON_*` env vars is an operator.
 - **A3** — Defaults are development-oriented (`bind` on 3000, relative
-  `data/` paths, playground on); production deployments always supply a
+  `data/` paths, ops UI on); production deployments always supply a
   TOML file (`deploy/falcon.example.toml` is the template).
 
 ## Current deviations
@@ -389,6 +360,6 @@ consume the model and threshold keys, the analyzer consumes the debounce
 and trigger keys, and the composition root wires `audio.enabled` to
 `RetinaCameraIngest::with_audio` — [cv/audio](cv/audio.md),
 [server/wiring](server/wiring.md)). Earlier strikes: `decode.backend` by
-S62, the zone keys by S65, the scalar motion keys by S64,
+S62 (the `[decode]` section was later removed with NVDEC, adr/0013), the zone keys by S65, the scalar motion keys by S64,
 `server.trusted_proxies` by S58, `auth.browser_client_id` by S71. Number
 retired, never reused.)*

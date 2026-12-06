@@ -33,10 +33,9 @@ Falcon can record them at all:
   non-keyframe-aligned segments.
 - **Timestamps.** RTP clock behavior, wraparound handling, and whether
   PTS advances monotonically across a reconnect.
-- **Codec profile.** H.264 High10 in particular decodes on CPU only —
-  no NVDEC generation handles it ([../cv/pipeline.md](../cv/pipeline.md)),
-  so a High10 fleet silently forfeits hardware decode and the camera-count
-  ceiling that depends on it ([host-setup.md](host-setup.md)).
+- **Codec profile.** Analysis decodes 8-bit H.264 on the CPU only, so
+  H.264 High10 and H.265 are recorded but not analysed
+  ([../cv/pipeline.md](../cv/pipeline.md) D7).
 - **ONVIF conformance.** Claimed profile support and actual profile
   support are different quantities.
 
@@ -80,7 +79,6 @@ This page owns the **document format** and the rules for publishing it.
     "reachable": true,
     "device_service": "http://<redacted>/onvif/device_service",
     "profiles": ["S", "T"],
-    "ptz": false,
     "audio": true,
     "audio_codec": "aac"
   },
@@ -108,7 +106,7 @@ Field contract:
 | `stream.parameter_sets` | `in_band` \| `sdp_only` \| `session_start` | yes |
 | `stream.transport` | `tcp` \| `udp` — the transport that actually worked | yes |
 | `onvif.profiles` | ONVIF profile letters the device answered for | yes |
-| `onvif.ptz`, `.audio`, `.audio_codec` | ONVIF capabilities; `audio_codec` `null` when absent | yes |
+| `onvif.audio`, `.audio_codec` | ONVIF capabilities; `audio_codec` `null` when absent | yes |
 | `result.status` | `ok` \| `degraded` \| `failed` | yes |
 | `result.warnings` | machine-generated strings (e.g. `keyframe_interval_exceeds_max_segment_duration`) | yes (may be `[]`) |
 
@@ -215,7 +213,7 @@ Falcon holds, which the submitter also controls, which attests nothing.
    and is the route for a submitter who would rather not open a PR; a
    maintainer adds the row from it.
 5. Note anything the report cannot capture: quirks, firmware versions that
-   broke, PTZ behavior, whether the camera needed a non-default
+   broke, whether the camera needed a non-default
    `CameraConfig` setting.
 
 What a reviewer checks (the first three are automated — run

@@ -57,8 +57,8 @@ body:
     attributes:
       label: What the report cannot capture
       description: >
-        Quirks, non-default `CameraConfig` settings the camera needed, PTZ
-        behaviour, a firmware version that broke something, awkward-but-
+        Quirks, non-default `CameraConfig` settings the camera needed, a
+        firmware version that broke something, awkward-but-
         working traits like a 10 s GOP. `result.warnings` must be reflected
         in the table notes rather than dropped, so say what you saw.
   - type: dropdown
