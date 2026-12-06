@@ -77,9 +77,13 @@ impl ConfigBuilder {
 
     /// Use a real filesystem storage primary rooted at `root` instead of the
     /// in-memory preset (out-of-process boot tests and the bench harness).
+    /// The chunk spool goes beside it, at `root`'s sibling `spool`, so a test
+    /// never spools into the working directory's `data/spool`.
     #[must_use]
     pub fn storage_filesystem(mut self, root: impl Into<std::path::PathBuf>) -> Self {
-        self.config.storage.primary = StorageBackendConfig::Filesystem { root: root.into() };
+        let root = root.into();
+        self.config.storage.spool_dir = root.with_file_name("spool");
+        self.config.storage.primary = StorageBackendConfig::Filesystem { root };
         self
     }
 

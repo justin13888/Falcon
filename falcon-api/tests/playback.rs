@@ -7,7 +7,7 @@ mod support;
 
 use falcon_api::PROBLEM_BASE;
 use falcon_core::{CameraId, RecordingId, SegmentId};
-use falcon_db::Segment;
+use falcon_db::{Chunk, ChunkState, Segment};
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
 use support::{Harness, VIEWER};
@@ -19,6 +19,22 @@ async fn seed_segment(
     sequence: u64,
     started_at: Timestamp,
 ) {
+    // One fragment per chunk: the index row needs its chunk's row.
+    let storage_key = format!("cameras/{camera_id}/{recording_id}/{sequence:08}.chunk");
+    h.infra
+        .repos
+        .chunks
+        .open(&Chunk {
+            storage_key: storage_key.clone(),
+            recording_id,
+            camera_id,
+            started_at,
+            ended_at: started_at,
+            size_bytes: 0,
+            state: ChunkState::Open,
+        })
+        .await
+        .unwrap();
     h.infra
         .repos
         .segments
@@ -30,7 +46,8 @@ async fn seed_segment(
             started_at,
             duration_seconds: 2.0,
             size_bytes: 1_024,
-            storage_key: format!("cameras/{camera_id}/{recording_id}/{sequence:08}.m4s"),
+            storage_key,
+            byte_offset: 0,
             content_type: "video/iso.segment".into(),
             is_keyframe_aligned: true,
         })

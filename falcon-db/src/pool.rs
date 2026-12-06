@@ -159,9 +159,9 @@ impl Pool {
     /// shutdown *after* every writer has drained, never on the hot path. It
     /// is best-effort by design: a checkpoint that loses a race with the 5 s
     /// `busy_timeout` costs a larger WAL on the next boot and nothing else —
-    /// every committed transaction is already durable in the WAL by
-    /// `synchronous=FULL` (D1), so failing here can never lose data. The
-    /// failure is logged and counted, not propagated.
+    /// a skipped checkpoint leaves the WAL as it was, so failing here never
+    /// loses a committed transaction. The failure is logged and counted, not
+    /// propagated.
     ///
     /// PostgreSQL checkpoints on its own schedule, so on that backend this
     /// does nothing and counts nothing.
@@ -244,16 +244,17 @@ async fn connect_sqlite(config: &DatabaseConfig) -> Result<sqlx::SqlitePool, DbE
     let mut opts = SqliteConnectOptions::from_str(&config.url)
         .map_err(DbError::Connect)?
         .journal_mode(SqliteJournalMode::Wal)
-        // `FULL`, not `NORMAL` ([db/repositories] D1): in WAL mode
-        // `NORMAL` skips the WAL fsync at commit, so a power loss (not a
-        // process crash) can drop transactions the caller was told had
-        // committed. Segment bytes are fsynced on close, so a dropped
-        // `segments` row would leave footage on disk that is permanently
-        // invisible to the API (bytes-without-row) — and eventually
-        // orphan-swept. One fsync per commit at ~0.5 rows/s per camera
-        // is trivial on the SSD the metadata plane runs on
-        // ([operations/backup-restore] A3).
-        .synchronous(SqliteSynchronous::Full)
+        // `NORMAL` (adr/0036): in WAL mode a commit no longer fsyncs;
+        // the WAL is synced at checkpoint. A process crash loses
+        // nothing; a power loss can roll back the last commits. That is
+        // safe because no commit promises bytes that are already
+        // durable elsewhere: a fragment row names bytes in a spool that
+        // is not fsynced either, and boot recovery reconciles every
+        // chunk still `open` with the bytes that survived. A `sealed`
+        // mark rolled back leaves an `open` chunk whose object exists,
+        // which recovery seals again. Eight cameras commit about 4 rows
+        // a second; `FULL` was one fsync each.
+        .synchronous(SqliteSynchronous::Normal)
         .foreign_keys(true)
         .busy_timeout(Duration::from_secs(5))
         // Checkpoint policy, stated rather than inherited ([db/repositories]
@@ -416,14 +417,13 @@ mod tests {
         assert_eq!(row.0, 0);
     }
 
-    /// The pool must run `synchronous=FULL` ([db/repositories] D1): in WAL
-    /// mode `NORMAL` does not fsync the WAL at commit, so a power loss could
-    /// drop a committed `segments` row whose bytes were already fsynced —
-    /// bytes-without-row, footage invisible to the API. Asserted against a
-    /// file-backed pool (the production shape, where WAL is real) by querying
-    /// the effective pragma: `PRAGMA synchronous` reports FULL as `2`.
+    /// The pool runs WAL with `synchronous=NORMAL` (adr/0036): a commit does
+    /// not fsync, and chunk recovery reconciles whatever a power loss rolls
+    /// back. Asserted against a file-backed pool (the production shape, where
+    /// WAL is real) by querying the effective pragmas: `PRAGMA synchronous`
+    /// reports NORMAL as `1`.
     #[tokio::test]
-    async fn pool_connections_run_synchronous_full() {
+    async fn pool_connections_run_wal_with_synchronous_normal() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("falcon.db");
         let cfg = DatabaseConfig {
@@ -444,7 +444,7 @@ mod tests {
             .fetch_one(pool.sqlite())
             .await
             .unwrap();
-        assert_eq!(synchronous, 2, "PRAGMA synchronous must be FULL (2)");
+        assert_eq!(synchronous, 1, "PRAGMA synchronous must be NORMAL (1)");
     }
 
     /// Read `falcon_db_wal_checkpoint_total` out of a debugging-recorder

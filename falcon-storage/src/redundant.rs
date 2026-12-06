@@ -212,6 +212,37 @@ impl Storage for RedundantStorage {
         })
     }
 
+    /// Same read order as [`get`](Storage::get): the primary, then each
+    /// fallback that may hold the object a failed primary write left there.
+    #[instrument(skip(self), fields(key = %key, offset, len))]
+    async fn get_range(
+        &self,
+        key: &StorageKey,
+        offset: u64,
+        len: u64,
+    ) -> Result<Bytes, StorageError> {
+        match self.inner.primary.get_range(key, offset, len).await {
+            Ok(b) => return Ok(b),
+            Err(StorageError::NotFound { .. }) => {}
+            Err(e) => {
+                warn!(error = %e, key = %key, "primary ranged get failed; trying fallbacks");
+            }
+        }
+        for fallback in &self.inner.fallbacks {
+            match fallback.get_range(key, offset, len).await {
+                Ok(b) => return Ok(b),
+                Err(StorageError::NotFound { .. }) => continue,
+                Err(e) => {
+                    warn!(error = %e, backend = %fallback.name(), key = %key,
+                        "fallback ranged get failed");
+                }
+            }
+        }
+        Err(StorageError::NotFound {
+            key: key.as_str().to_string(),
+        })
+    }
+
     #[instrument(skip(self), fields(key = %key))]
     async fn delete(&self, key: &StorageKey) -> Result<(), StorageError> {
         // Delete from primary AND all fallbacks/replicas to avoid resurrection.
@@ -832,5 +863,27 @@ mod tests {
         let r = RedundantStorage::new(primary, vec![fallback], vec![], Duration::from_secs(5));
         let got = r.get(&key).await.unwrap();
         assert_eq!(&got[..], b"v");
+    }
+
+    /// A ranged read follows the same primary-then-fallback order as `get`,
+    /// and a key no backend holds is `NotFound`.
+    #[tokio::test]
+    async fn get_range_falls_back_when_primary_missing() {
+        let primary: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
+        let fallback: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
+        let key = StorageKey::new("a.bin").unwrap();
+        fallback
+            .put(
+                &key,
+                Bytes::from_static(b"abcdef"),
+                ContentType::octet_stream(),
+            )
+            .await
+            .unwrap();
+        let r = RedundantStorage::new(primary, vec![fallback], vec![], Duration::from_secs(5));
+        assert_eq!(&r.get_range(&key, 2, 3).await.unwrap()[..], b"cde");
+        let missing = StorageKey::new("b.bin").unwrap();
+        let err = r.get_range(&missing, 0, 1).await.unwrap_err();
+        assert!(matches!(err, StorageError::NotFound { .. }), "{err:?}");
     }
 }

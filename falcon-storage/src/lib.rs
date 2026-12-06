@@ -1,8 +1,11 @@
 //! Falcon storage: a backend-agnostic [`Storage`] trait, filesystem and S3
 //! (via `opendal`) implementations, redundant fan-out with synchronous
-//! fallbacks plus best-effort async replicas, and AEAD segment encryption.
+//! fallbacks plus best-effort async replicas, AEAD segment encryption, and
+//! the [`ChunkStore`] that records footage as minute-long chunks of
+//! fragments (adr/0008).
 
 mod backend;
+mod chunk;
 mod disk;
 mod encrypted;
 mod encryption;
@@ -12,6 +15,10 @@ mod redundant;
 mod storage;
 
 pub use backend::OpendalStorage;
+pub use chunk::{
+    ChunkClaim, ChunkStore, FragmentRange, Recovered, RecoverySource, SPOOL_SUBDIR, Spool,
+    surviving_prefix,
+};
 pub use disk::{DiskMonitor, DiskPressure};
 pub use encrypted::EncryptedStorage;
 pub use encryption::{ChaCha20Encryption, SegmentEncryption};

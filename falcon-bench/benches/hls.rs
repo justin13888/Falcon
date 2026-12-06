@@ -21,7 +21,7 @@ fn hls_benches(c: &mut Criterion) {
     let recording_id = RecordingId::new();
     let assembler = Arc::new(HlsAssembler::new(
         camera_id,
-        infra.storage.clone(),
+        infra.media.clone(),
         infra.repos.segments.clone(),
         infra.repos.recordings.clone(),
         2,

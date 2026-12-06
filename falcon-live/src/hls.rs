@@ -41,7 +41,7 @@ use dashmap::DashMap;
 use falcon_core::{CameraId, RecordingId, SegmentWrittenEvent};
 use falcon_db::{RecordingRepo, SegmentRepo, SegmentWindow};
 use falcon_media::{LivePartSink, MediaPart};
-use falcon_storage::{Storage, StorageKey};
+use falcon_storage::{ChunkStore, FragmentRange, StorageKey};
 use jiff::Timestamp;
 use metrics::counter;
 use tracing::{debug, error, instrument, warn};
@@ -103,7 +103,7 @@ pub struct HlsAssembler {
     camera_id: CameraId,
     target_duration_seconds: u32,
     window_size: usize,
-    storage: Arc<dyn Storage>,
+    media: Arc<ChunkStore>,
     segments_repo: Arc<dyn SegmentRepo>,
     recordings_repo: Arc<dyn RecordingRepo>,
     state: Arc<ArcSwap<WindowState>>,
@@ -177,7 +177,7 @@ impl HlsAssembler {
     #[must_use]
     pub fn new(
         camera_id: CameraId,
-        storage: Arc<dyn Storage>,
+        media: Arc<ChunkStore>,
         segments_repo: Arc<dyn SegmentRepo>,
         recordings_repo: Arc<dyn RecordingRepo>,
         target_duration_seconds: u32,
@@ -187,7 +187,7 @@ impl HlsAssembler {
             camera_id,
             target_duration_seconds,
             window_size,
-            storage,
+            media,
             segments_repo,
             recordings_repo,
             state: Arc::new(ArcSwap::from_pointee(WindowState {
@@ -650,32 +650,25 @@ impl HlsAssembler {
     /// Fetch the bytes for the segment identified by the exact
     /// `(recording_id, sequence)` pair (stream/hls.md D8 — per-recording
     /// sequences restart at 0, so a bare sequence does not name a segment).
+    ///
+    /// A segment is one fragment of a chunk (adr/0008), so its bytes are a
+    /// byte range of the chunk that only its index row knows: every fetch,
+    /// live edge or seek, reads that row first. The fragment is then read
+    /// from the spool while its chunk is open, and with a ranged read once
+    /// the chunk is sealed.
     pub async fn segment_bytes(
         &self,
         recording_id: RecordingId,
         sequence: u64,
     ) -> Result<Option<Bytes>, LiveError> {
-        let storage_key = {
-            let snapshot = self.state.load();
-            snapshot
-                .entries
-                .iter()
-                .find(|e| e.recording_id == recording_id && e.sequence == sequence)
-                .map(|e| e.storage_key.clone())
+        let Some((key, range)) = self.find_in_db(recording_id, sequence).await? else {
+            return Ok(None);
         };
-        // If the segment isn't in the live window, fall back to a DB lookup
-        // by the same (recording, sequence) pair (this lets viewers seek a
-        // few seconds behind without us holding everything in memory).
-        let key_str = match storage_key {
-            Some(k) => k,
-            None => match self.find_in_db(recording_id, sequence).await? {
-                Some(k) => k,
-                None => return Ok(None),
-            },
-        };
-        let key = StorageKey::new(key_str.clone()).map_err(LiveError::Storage)?;
-        match self.storage.get(&key).await {
+        let key = StorageKey::new(key).map_err(LiveError::Storage)?;
+        match self.media.read_fragment(&key, range).await {
             Ok(b) => Ok(Some(b)),
+            // Retention deleted the chunk between the row read and the
+            // byte read.
             Err(falcon_storage::StorageError::NotFound { .. }) => Ok(None),
             Err(e) => Err(LiveError::Storage(e)),
         }
@@ -685,7 +678,7 @@ impl HlsAssembler {
         &self,
         recording_id: RecordingId,
         sequence: u64,
-    ) -> Result<Option<String>, LiveError> {
+    ) -> Result<Option<(String, FragmentRange)>, LiveError> {
         // Point read on the unique (recording_id, sequence) index — bounded
         // query cost at any playback depth, so VOD seeks arbitrarily far back
         // resolve without a window-style scan cap (stream/hls.md D3, D6).
@@ -694,7 +687,13 @@ impl HlsAssembler {
             .get_by_recording_and_sequence(recording_id, sequence)
             .await?
             .filter(|s| s.camera_id == self.camera_id)
-            .map(|s| s.storage_key))
+            .map(|s| {
+                let range = FragmentRange {
+                    offset: s.byte_offset,
+                    len: s.size_bytes,
+                };
+                (s.storage_key, range)
+            }))
     }
 
     /// Resolve the storage key for a specific recording's init.m4s.
@@ -763,7 +762,7 @@ impl HlsAssembler {
             return Ok(None);
         };
         let key = StorageKey::new(key_str).map_err(LiveError::Storage)?;
-        match self.storage.get(&key).await {
+        match self.media.get_object(&key).await {
             Ok(b) => Ok(Some(b)),
             Err(falcon_storage::StorageError::NotFound { .. }) => Ok(None),
             Err(e) => Err(LiveError::Storage(e)),
@@ -1267,7 +1266,7 @@ mod tests {
     use tower::ServiceExt as _;
 
     use super::*;
-    use crate::test_helpers::insert_camera;
+    use crate::test_helpers::{insert_camera, insert_fragment, media};
 
     fn make_segment(
         camera_id: CameraId,
@@ -1284,6 +1283,7 @@ mod tests {
             duration_seconds: 2.0,
             size_bytes: 10,
             storage_key,
+            byte_offset: 0,
             content_type: "video/iso.segment".into(),
             is_keyframe_aligned: true,
         }
@@ -1307,16 +1307,17 @@ mod tests {
                 rec.id
             );
             let payload = Bytes::from(format!("seg-{seq}").into_bytes());
+            let mut seg = make_segment(camera_id, rec.id, seq, key_str.clone());
+            seg.size_bytes = payload.len() as u64;
             storage
                 .put(
-                    &StorageKey::new(key_str.clone()).unwrap(),
+                    &StorageKey::new(key_str).unwrap(),
                     payload,
                     ContentType::new("video/iso.segment"),
                 )
                 .await
                 .unwrap();
-            let seg = make_segment(camera_id, rec.id, seq, key_str);
-            segments.insert(&seg).await.unwrap();
+            insert_fragment(&pool, &seg).await;
         }
         // Also write the init segment and record its key on the recording
         // row (migration 0004), so init resolution reads it from the row.
@@ -1333,7 +1334,7 @@ mod tests {
 
         let assembler = Arc::new(HlsAssembler::new(
             camera_id,
-            storage.clone(),
+            media(storage.clone()),
             segments,
             recordings,
             2,
@@ -1399,7 +1400,7 @@ mod tests {
         // Camera A's assembler must refuse to serve it...
         let assembler_a = HlsAssembler::new(
             camera_a,
-            storage.clone(),
+            media(storage.clone()),
             segments.clone(),
             recordings.clone(),
             2,
@@ -1412,7 +1413,7 @@ mod tests {
         );
 
         // ...while camera B's own assembler serves it normally.
-        let assembler_b = HlsAssembler::new(camera_b, storage, segments, recordings, 2, 4);
+        let assembler_b = HlsAssembler::new(camera_b, media(storage), segments, recordings, 2, 4);
         assert_eq!(
             assembler_b.init_bytes_for(rec_b.id).await.unwrap(),
             Some(Bytes::from_static(b"cam-b-init"))
@@ -1536,10 +1537,7 @@ mod tests {
             )
             .await
             .unwrap();
-        segments
-            .insert(&make_segment(camera_id, rec.id, 0, seg_key))
-            .await
-            .unwrap();
+        insert_fragment(&pool, &make_segment(camera_id, rec.id, 0, seg_key)).await;
 
         // Init lives at a DISTINCT, non-derivable key recorded on the row.
         let row_init_key = format!("cameras/{camera_id}/inits/{}.m4s", rec.id);
@@ -1556,7 +1554,7 @@ mod tests {
             .await
             .unwrap();
 
-        let assembler = HlsAssembler::new(camera_id, storage, segments, recordings, 2, 4);
+        let assembler = HlsAssembler::new(camera_id, media(storage), segments, recordings, 2, 4);
         assembler.bootstrap().await.unwrap();
         let bytes = assembler.init_bytes().await.unwrap().unwrap();
         assert_eq!(&bytes[..], b"row-init");
@@ -1589,10 +1587,7 @@ mod tests {
             )
             .await
             .unwrap();
-        segments
-            .insert(&make_segment(camera_id, rec.id, 0, seg_key))
-            .await
-            .unwrap();
+        insert_fragment(&pool, &make_segment(camera_id, rec.id, 0, seg_key)).await;
         // Init at the derived location .../recording-<rid>/init.m4s.
         let derived_init = format!("cameras/{camera_id}/segments/recording-{}/init.m4s", rec.id);
         storage
@@ -1604,7 +1599,7 @@ mod tests {
             .await
             .unwrap();
 
-        let assembler = HlsAssembler::new(camera_id, storage, segments, recordings, 2, 4);
+        let assembler = HlsAssembler::new(camera_id, media(storage), segments, recordings, 2, 4);
         assembler.bootstrap().await.unwrap();
         let bytes = assembler.init_bytes().await.unwrap().unwrap();
         assert_eq!(&bytes[..], b"legacy-init");
@@ -1697,7 +1692,14 @@ mod tests {
         let recordings: Arc<dyn RecordingRepo> = Arc::new(SqlxRecordingRepo::new(pool.clone()));
         let segments: Arc<dyn SegmentRepo> = Arc::new(SqlxSegmentRepo::new(pool.clone()));
         let storage: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
-        let mut built = HlsAssembler::new(camera_id, storage, segments, recordings, 2, window_size);
+        let mut built = HlsAssembler::new(
+            camera_id,
+            media(storage),
+            segments,
+            recordings,
+            2,
+            window_size,
+        );
         if low_latency {
             built = built.with_part_target(Duration::from_millis(500));
         }
@@ -1836,10 +1838,7 @@ mod tests {
             )
             .await
             .unwrap();
-        segments
-            .insert(&make_segment(camera_id, rec_cur.id, 0, cur_seg_key))
-            .await
-            .unwrap();
+        insert_fragment(&pool, &make_segment(camera_id, rec_cur.id, 0, cur_seg_key)).await;
         let cur_init = format!("cameras/{camera_id}/inits/{}.m4s", rec_cur.id);
         storage
             .put(
@@ -1871,7 +1870,12 @@ mod tests {
             .unwrap();
 
         let assembler = Arc::new(HlsAssembler::new(
-            camera_id, storage, segments, recordings, 2, 4,
+            camera_id,
+            media(storage),
+            segments,
+            recordings,
+            2,
+            4,
         ));
         assembler.bootstrap().await.unwrap();
         let registry = HlsRegistry::new();
@@ -1951,10 +1955,10 @@ mod tests {
             let key = format!("cameras/{camera_id}/segments/recording-{rec_id}/seg-{seq:08}.m4s");
             let mut seg = make_segment(camera_id, rec_id, seq, key);
             seg.started_at = base + jiff::SignedDuration::from_secs(offset);
-            segments.insert(&seg).await.unwrap();
+            insert_fragment(&pool, &seg).await;
         }
 
-        let assembler = HlsAssembler::new(camera_id, storage, segments, recordings, 2, 12);
+        let assembler = HlsAssembler::new(camera_id, media(storage), segments, recordings, 2, 12);
         assembler.bootstrap().await.unwrap();
 
         // Window is grouped rec_a then rec_b.
@@ -2043,14 +2047,18 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            segments
-                .insert(&make_segment(camera_id, rec_id, 0, key))
-                .await
-                .unwrap();
+            let mut seg = make_segment(camera_id, rec_id, 0, key);
+            seg.size_bytes = body.len() as u64;
+            insert_fragment(&pool, &seg).await;
         }
 
         let assembler = Arc::new(HlsAssembler::new(
-            camera_id, storage, segments, recordings, 2, 12,
+            camera_id,
+            media(storage),
+            segments,
+            recordings,
+            2,
+            12,
         ));
         assembler.bootstrap().await.unwrap();
 
@@ -2123,7 +2131,7 @@ mod tests {
         RecordingId,
         RecordingId,
         jiff::Timestamp,
-        Arc<dyn SegmentRepo>,
+        Arc<dyn falcon_db::ChunkRepo>,
         axum::Router,
     ) {
         let pool = Pool::connect_in_memory_for_tests().await.unwrap();
@@ -2147,25 +2155,27 @@ mod tests {
             (rec_b.id, 1, 6),
         ] {
             let key = format!("cameras/{camera_id}/segments/recording-{rec_id}/seg-{seq:08}.m4s");
+            let body = Bytes::from(format!("{rec_id}-{seq}").into_bytes());
+            let mut seg = make_segment(camera_id, rec_id, seq, key.clone());
+            seg.size_bytes = body.len() as u64;
             storage
                 .put(
-                    &StorageKey::new(key.clone()).unwrap(),
-                    Bytes::from(format!("{rec_id}-{seq}").into_bytes()),
+                    &StorageKey::new(key).unwrap(),
+                    body,
                     ContentType::new("video/iso.segment"),
                 )
                 .await
                 .unwrap();
-            let mut seg = make_segment(camera_id, rec_id, seq, key);
             seg.started_at = base + jiff::SignedDuration::from_secs(offset);
-            segments.insert(&seg).await.unwrap();
+            insert_fragment(&pool, &seg).await;
         }
 
         // Window size 2: only rec_b's segments fit the live window, proving
         // the VOD path does not depend on the window contents.
         let assembler = Arc::new(HlsAssembler::new(
             camera_id,
-            storage,
-            segments.clone(),
+            media(storage),
+            segments,
             recordings,
             2,
             2,
@@ -2178,7 +2188,7 @@ mod tests {
             rec_a.id,
             rec_b.id,
             base,
-            segments,
+            Arc::new(falcon_db::SqlxChunkRepo::new(pool)),
             registry.router(),
         )
     }
@@ -2273,11 +2283,11 @@ mod tests {
     /// (stream/hls.md "Retention gaps are gaps, not errors").
     #[tokio::test]
     async fn vod_range_over_deleted_footage_yields_gap_not_error() {
-        let (camera_id, rec_a, rec_b, base, segments, app) = vod_fixture().await;
-        // Retention deletes all of rec_a's segments (the older recording).
+        let (camera_id, rec_a, rec_b, base, chunks, app) = vod_fixture().await;
+        // Retention deletes all of rec_a's chunks (the older recording).
         for seq in 0..2u64 {
             let key = format!("cameras/{camera_id}/segments/recording-{rec_a}/seg-{seq:08}.m4s");
-            segments.delete_by_storage_key(&key).await.unwrap();
+            chunks.delete(&key).await.unwrap();
         }
         let query = format!(
             "?start={}&end={}",
@@ -2933,7 +2943,7 @@ mod tests {
         let segments: Arc<dyn SegmentRepo> = Arc::new(SqlxSegmentRepo::new(pool.clone()));
         let storage: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
         let asm = Arc::new(
-            HlsAssembler::new(camera_id, storage, segments, recordings, 1, 12)
+            HlsAssembler::new(camera_id, media(storage), segments, recordings, 1, 12)
                 .with_part_target(Duration::from_millis(500)),
         );
         let rid = RecordingId::from_uuid(uuid::Uuid::from_u128(1));
@@ -3044,10 +3054,11 @@ mod tests {
             )
             .await
             .unwrap();
-        segments
-            .insert(&make_segment(camera_id, rec_other.id, 0, other_seg_key))
-            .await
-            .unwrap();
+        insert_fragment(
+            &pool,
+            &make_segment(camera_id, rec_other.id, 0, other_seg_key),
+        )
+        .await;
         let other_init = format!(
             "cameras/{camera_id}/segments/recording-{}/init.m4s",
             rec_other.id
@@ -3061,7 +3072,7 @@ mod tests {
             .await
             .unwrap();
 
-        let assembler = HlsAssembler::new(camera_id, storage, segments, recordings, 2, 4);
+        let assembler = HlsAssembler::new(camera_id, media(storage), segments, recordings, 2, 4);
         assembler.bootstrap().await.unwrap();
 
         // The legacy recording has no window entry of its own → 404, not
@@ -3092,10 +3103,7 @@ mod tests {
             "cameras/{camera_id}/segments/recording-{}/seg-00000000.m4s",
             rec.id
         );
-        segments
-            .insert(&make_segment(camera_id, rec.id, 0, seg_key))
-            .await
-            .unwrap();
+        insert_fragment(&pool, &make_segment(camera_id, rec.id, 0, seg_key)).await;
         let init_key = format!("cameras/{camera_id}/segments/recording-{}/init.m4s", rec.id);
         storage
             .put(
@@ -3107,7 +3115,12 @@ mod tests {
             .unwrap();
         recordings.set_init_key(rec.id, &init_key).await.unwrap();
         let assembler = Arc::new(HlsAssembler::new(
-            camera_id, storage, segments, recordings, 2, 4,
+            camera_id,
+            media(storage),
+            segments,
+            recordings,
+            2,
+            4,
         ));
         assembler.bootstrap().await.unwrap();
         assembler

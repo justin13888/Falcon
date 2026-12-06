@@ -48,7 +48,7 @@ containers at once.
 | Setting | Value |
 |---|---|
 | `journal_mode` | `WAL` (`pool.rs:30`) |
-| `synchronous` | `FULL` (`pool.rs:40`) — the WAL is fsynced at every commit, so committed rows survive power loss, not just process crash (D1) |
+| `synchronous` | `NORMAL` (`pool.rs:41`) — a commit does not fsync; the WAL is synced at checkpoints, and boot chunk recovery bounds what a power loss can roll back (D1) |
 | `foreign_keys` | `ON` (`pool.rs:41`) — the cascade map in [schema.md](schema.md) depends on this |
 | `busy_timeout` | 5 s (`pool.rs:42`) |
 | `wal_autocheckpoint` | `database.wal_autocheckpoint_pages`, default **1000** pages (~4 MB) — stated, not inherited from SQLite's implicit default (D9) |
@@ -155,21 +155,34 @@ error is a database error with `is_unique_violation()` it becomes
 | `list_active` | `WHERE status = 'active'`, no ordering guarantee (`recording.rs:130-138`). |
 | `set_init_key` | Sets `init_storage_key` ([schema.md](schema.md) migration 0004); 0 rows → `NotFound` (`recording.rs:104-117`). |
 
-**`SegmentRepo`** (`repositories/segment.rs:21-49`)
+**`SegmentRepo`** (`repositories/segment.rs`): a row is one fragment of
+a chunk — its chunk's `storage_key`, `byte_offset` and stored `size_bytes`
+(adr/0036).
 
 | Method | Contract |
 |---|---|
-| `insert` | Duplicate `storage_key` or `(recording_id, sequence)` → `Conflict("segment")` keyed by the storage key (`segment.rs:85`); u64 saturation on write. |
-| `delete`, `delete_by_storage_key` | Idempotent. |
+| `insert` | Duplicate `(storage_key, byte_offset)` or `(recording_id, sequence)` → `Conflict("segment")`; a fragment whose chunk row is missing is refused; u64 saturation on write. |
+| `delete` | Idempotent. |
 | `get` | `Option<Segment>`. |
-| `get_by_storage_key` | `Option<Segment>` by the unique `storage_key` — the orphan sweep's reference check ([stream/retention](../stream/retention.md)). |
+| `list_for_chunk` | A chunk's fragments, `ORDER BY byte_offset` — what crash recovery reconciles against the chunk's surviving bytes. |
+| `delete_for_chunk_from` | Drops a chunk's fragment rows at or after a byte offset — the ones recovery found were never durably written. |
 | `get_by_recording_and_sequence` | `Option<Segment>` by the unique `(recording_id, sequence)` pair — the HLS segment handler's fetch fallback, resolving `?rec=`-addressed URIs at any playback depth ([stream/hls](../stream/hls.md) D8). |
-| `list_oldest_ended` | `JOIN recordings … WHERE r.status != 'active' ORDER BY s.started_at ASC LIMIT ?` — the disk-pressure eviction's feed; active recordings excluded structurally ([stream/retention](../stream/retention.md)). |
-| `list_for_recording` | `ORDER BY sequence ASC` (`segment.rs:125`). |
-| `list_for_camera_in_window` | `started_at ∈ [from, to)` (half-open), `ORDER BY started_at ASC LIMIT ? OFFSET ?` — the `playbackTimeline` page feed and the VOD playlist generator's query ([api/graphql](../api/graphql.md), [stream/hls](../stream/hls.md)). |
-| `list_expired` | `started_at < cutoff`, oldest first, `LIMIT ?` — the retention sweeper's feed (`segment.rs:156-171`). |
-| `list_expired_for_camera` | `WHERE camera_id = ? AND started_at < ?`, oldest first, `LIMIT ?` — the per-camera retention feed (`segment.rs:232-250`, [stream/retention](../stream/retention.md)). |
-| `list_recent_for_camera` | `ORDER BY started_at DESC LIMIT ?` — the live HLS window (`segment.rs:174-189`). |
+| `list_for_recording` | `ORDER BY sequence ASC`. |
+| `list_for_camera_in_window` | `started_at ∈ [from, to)` (half-open), `ORDER BY started_at ASC LIMIT ? OFFSET ?` — the timeline page feed and the VOD playlist generator's query ([stream/hls](../stream/hls.md)). |
+| `list_recent_for_camera` | `ORDER BY started_at DESC LIMIT ?` — the live HLS window. |
+
+**`ChunkRepo`** (`repositories/chunk.rs`): a row is a chunk object,
+`open` while its recorder appends and `sealed` once uploaded.
+
+| Method | Contract |
+|---|---|
+| `open` | Inserts an `open` row before the chunk's spool entry exists, so recovery can attribute every spooled byte. |
+| `seal` | Marks an uploaded chunk `sealed` with its end and size. |
+| `get` | `Option<Chunk>`. |
+| `list_open` | Chunks still `open` — what boot recovery and the runtime chunk sweep reconcile. |
+| `list_expired_for_camera` | One camera's **sealed** chunks that ended before a cutoff, oldest first — the retention sweep's feed ([stream/retention](../stream/retention.md)). |
+| `list_oldest_sealed` | Every camera's sealed chunks, oldest end first — the disk-pressure eviction's feed; an open chunk is never evicted. |
+| `delete` | Deletes the chunk and, by cascade, its fragment rows. |
 
 **`DetectionRepo`** (`repositories/detection.rs:23-35`)
 
@@ -215,29 +228,18 @@ the same struct from mocks.
 
 ## Decisions
 
-- **D1 — WAL + `synchronous=FULL` + 5 s busy timeout.** WAL lets the
-  GraphQL readers proceed under the recorder's steady insert load; `FULL`
-  fsyncs the WAL at every commit, so a transaction the application was
-  told committed survives power loss, not just process crash. This
-  **reverses the original `NORMAL` choice**, whose justification —
-  "metadata that can be reconstructed from storage listing" — was false:
-  nothing reconstructs rows from objects, so a `segments` row lost from
-  the WAL tail leaves fsynced bytes permanently invisible to the API
-  (bytes-without-row), which the orphan sweeper would eventually
-  *delete* ([../stream/retention.md](../stream/retention.md)). The price
-  is one fsync per commit at ~0.5 rows/s per camera (~6/s at 50
-  cameras) — trivial on the SSD the metadata plane belongs on
+- **D1 — WAL + `synchronous=NORMAL` + 5 s busy timeout** (adr/0036,
+  which reverses an earlier `FULL`). WAL lets readers proceed under the
+  recorder's steady insert load. Under `NORMAL` a commit does not fsync,
+  so a power loss can roll back the commits since the last checkpoint.
+  `FULL` protected rows that named already-durable per-segment objects;
+  fragment rows now name bytes in the never-fsynced spool, which boot
+  chunk recovery reconciles against the index anyway, so a rolled-back
+  row or a lost spool tail becomes a shorter sealed chunk, never a row
+  naming missing bytes
   ([../operations/backup-restore.md](../operations/backup-restore.md)
-  A3). Rejected: keeping `NORMAL` and measuring the real loss window
-  under VM-level fault injection (even a measured window still loses
-  committed rows; see backup-restore.md A3); `FULL` only on the
-  segment-row write path with `NORMAL` elsewhere — all seven
-  repositories share this one pool (A1, D3), so a per-path split would
-  need either per-statement pragma flips on pooled connections (racy:
-  the pragma is connection state, not statement state) or a second
-  segments-only pool (a second writer and a second knob for zero gain at
-  this write rate, since segment-row inserts dominate the write load
-  anyway).
+  A3). Rejected: keeping `FULL`, an fsync per fragment commit that
+  protects nothing recovery does not already reconcile.
 - **D2 — Compile-time embedded migrations.** The single binary is the
   deployment unit; a version mismatch between binary and migration files is
   impossible.
