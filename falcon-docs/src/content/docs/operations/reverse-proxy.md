@@ -4,7 +4,7 @@ status: draft
 ---
 
 **Owns:** `deploy/nginx/*` (the shipped canonical nginx configuration) + operator guidance for fronting Falcon with a reverse proxy
-**Related:** [../api/http.md](../api/http.md) (TLS assumption A1, unauthenticated surfaces A2, CORS), [../configuration.md](../configuration.md) (`server.public_origin`, `server.cors_allow_origins`, `observability.metrics_bind`), [../stream/hls.md](../stream/hls.md) (playlist/segment cache semantics), [deployment.md](deployment.md)
+**Related:** [../api/http.md](../api/http.md) (TLS assumption A1, unauthenticated surfaces A2, CORS), [../configuration.md](../configuration.md) (`server.public_origin`, `server.cors_allow_origins`, `server.ops_bind`), [../stream/hls.md](../stream/hls.md) (playlist/segment cache semantics), [deployment.md](deployment.md)
 
 ## Purpose
 
@@ -37,10 +37,9 @@ network policy for the unauthenticated surfaces.
 5. **Network policy for unauthenticated surfaces**: `/metrics` and
    `/streams/*` are unauthenticated by design
    ([../api/http.md](../api/http.md) A2). Expose `/streams/*` only if the
-   deployment accepts network-trusted stream access; keep `/metrics` off
-   the public origin — with `observability.metrics_bind` set, `/metrics`
-   is not even mounted on the public bind, and the ops port is simply not
-   proxied.
+   deployment accepts network-trusted stream access. `/metrics` is served
+   only on the ops listener (`server.ops_bind`), never on the public bind;
+   the ops port is simply not proxied.
 6. **Rate limiting and connection caps are configured here, not in
    Falcon** ([../api/http.md](../api/http.md) D6). Falcon applies none, so
    an unfronted deployment has no flood protection at all. Worked
@@ -161,9 +160,32 @@ server {
 
     # Live playlists: deliver immediately, never buffer or cache. Playlist
     # reloads run at roughly one per target duration per player, so they
-    # ride the HLS bucket, not the API one.
+    # ride the HLS bucket, not the API one. This includes LL-HLS blocking
+    # reloads (`playlist.m3u8?_HLS_msn=…`, docs/stream/hls.md). `proxy_buffering off`
+    # is load-bearing rather than a tuning nicety: a buffering proxy holds
+    # the response until it considers it complete, which reimposes exactly
+    # the latency the blocking reload exists to remove. `proxy_read_timeout`
+    # must stay clear of Falcon's own 6 s cap on how long it parks a reload;
+    # nginx's 60 s default is.
     location ~ ^/streams/.+\.m3u8$ {
         limit_req zone=falcon_hls burst=100 nodelay;
+
+        proxy_pass http://falcon_backend;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_buffering off;
+    }
+
+    # Partial segments (LL-HLS `EXT-X-PART`): served from Falcon's in-memory
+    # live buffer and marked `no-cache`, because a part's URI stops
+    # resolving once it ages out. Rate shares the HLS bucket with segments —
+    # a low-latency player fetches several parts per segment, so the burst is
+    # proportionally larger by nature.
+    location ~ ^/streams/.+/parts/ {
+        limit_req zone=falcon_hls burst=400 nodelay;
 
         proxy_pass http://falcon_backend;
         proxy_http_version 1.1;
@@ -191,7 +213,7 @@ server {
 
     # Health probes: never rate-limited. A limiter that 429s the liveness
     # probe manufactures the outage it was installed to prevent.
-    location /health/ {
+    location ~ ^/(livez|readyz|startupz)$ {
         proxy_pass http://falcon_backend;
         proxy_http_version 1.1;
         proxy_set_header Connection "";
@@ -232,7 +254,7 @@ http:
       service: falcon
     # Health probes: no rate limit, no connection cap.
     falcon-health:
-      rule: "Host(`falcon.example.com`) && PathPrefix(`/health/`)"
+      rule: "Host(`falcon.example.com`) && (Path(`/livez`) || Path(`/readyz`) || Path(`/startupz`))"
       priority: 300
       entryPoints: [websecure]
       tls: {}
@@ -308,7 +330,7 @@ What is *not* tunable is the shape:
   forces a choice between a limit so high it protects nothing and a limit
   so low it breaks playback — and the failure is silent video stalls, not
   a visible error.
-- **Health endpoints are exempt.** 429ing `/health/live` makes the
+- **Health endpoints are exempt.** 429ing `/livez` makes the
   container healthcheck fail ([deployment.md](deployment.md) D5) and
   restarts a perfectly healthy server. Do not put a limiter in front of a
   probe whose failure triggers a restart.

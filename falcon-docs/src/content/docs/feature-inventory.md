@@ -28,7 +28,8 @@ The review covers the repository as of 2026-09-01.
 | Live reconfiguration | **Not implemented** | The config *file* is immutable for the process lifetime; only camera pipelines change live, through the GraphQL mutations (`falcon-server/src/wiring.rs`). |
 | Runtime camera lifecycle | **Implemented** | Camera mutations start, rebuild, and tear down supervised chains live through the `CameraRegistry`; runtime-created cameras are restored from their DB rows at boot ([server/wiring](server/wiring.md), [stream/supervision](stream/supervision.md)). |
 | Hardware decode backend selection | **Removed** | Deleted with NVDEC; analysis decodes on the CPU only (adr/0013). |
-| Container liveness healthcheck | **Implemented** | `falcon healthcheck` GETs the process's own `/health/live` (wildcard bind hosts rewritten to loopback, `--url`/`--timeout` overrides) and exits 0/nonzero; the distroless image and compose service declare it as an exec-form `HEALTHCHECK` ([server/runtime](server/runtime.md), `deploy/Dockerfile`, `deploy/compose.yaml`). It never probes `/health/ready` ([operations/deployment](operations/deployment.md) D5). |
+| Container liveness healthcheck | **Implemented** | `falcon healthcheck` GETs the process's own `/livez` on `server.ops_bind` (wildcard bind hosts rewritten to loopback, `--url`/`--timeout` overrides) and exits 0/nonzero; the distroless image and compose service declare it as an exec-form `HEALTHCHECK` ([server/runtime](server/runtime.md), `deploy/Dockerfile`, `deploy/compose.yaml`). It never probes `/readyz` ([operations/deployment](operations/deployment.md) D5). |
+| Kubernetes probes | **Implemented** | `/livez` (heartbeat), `/readyz` (database, storage, camera ownership; never disk) and `/startupz` (migrations, models, key unwrap) on both listeners; `/metrics` on the ops listener only (adr/0017, [api/http](api/http.md)). |
 | GPU image variant | **Removed** | One CPU-only image ships (adr/0013). |
 
 ## Camera ingest, recording, and playback
@@ -118,7 +119,7 @@ The review covers the repository as of 2026-09-01.
 | Feature | Status | Concrete behavior and evidence |
 |---|---|---|
 | Health endpoints | **Implemented** | Separate liveness and readiness; readiness actively probes SQLite, storage, and the disk free-space watermark and returns dependency details (`falcon-api/src/routes.rs`). |
-| Prometheus metrics | **Implemented** | Optional `/metrics` with storage, recorder, camera restart, retention, CV, and inference metrics ([observability](core/observability.md)). |
+| Prometheus metrics | **Implemented** | `/metrics` on the ops listener (`server.ops_bind`) with storage, recorder, camera restart, retention, CV, and inference metrics ([observability](core/observability.md)). |
 | Structured logs and tracing | **Implemented** | Compact or JSON logs with configurable filtering and request spans. |
 | OTLP export | **Implemented** | `serve` builds the Tokio runtime first and installs observability inside its context, and installing the OTLP batch exporter outside a runtime is a typed startup error with a regression test rather than a `tokio::spawn` panic ([core/observability](core/observability.md) A2, `falcon-core/src/observability.rs`, `falcon-server/src/main.rs`). |
 | Graceful shutdown and task supervision | **Implemented** | SIGINT/SIGTERM root cancellation, unexpected-task shutdown, and bounded 30-second drain (`falcon-core/src/shutdown.rs`, `falcon-server/src/wiring.rs`). |

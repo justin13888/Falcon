@@ -159,7 +159,7 @@ pub(super) fn spawn_retention_sweeper(
         (Some(_), false) => {
             info!(
                 "disk-pressure eviction disabled (storage.disk_evict_enabled = false); \
-                 below-watermark pressure degrades readiness only"
+                 below-watermark pressure shows only in the disk gauges"
             );
         }
         (None, _) => {}

@@ -3,14 +3,14 @@
 //! This exercises the wiring end-to-end the only way a binary crate's public
 //! surface allows: it spawns the compiled `falcon` executable
 //! (`CARGO_BIN_EXE_falcon`) with a generated TOML config, waits for the HTTP
-//! server to answer `/health/live`, then sends SIGTERM and asserts the process
+//! server to answer `/livez`, then sends SIGTERM and asserts the process
 //! shuts down gracefully.
 //!
 //! The config enables OIDC auth pointed at a `testkit::MockIssuer` (a
 //! `wiremock`-backed discovery + JWKS endpoint). Auth-on is deliberate: a plain
 //! `cargo test` build has no `dev-noauth` feature, and the server refuses to
 //! start with `auth.enabled = false` unless that feature is compiled in, so a
-//! reachable issuer is what lets the default build boot. `/health/live` is
+//! reachable issuer is what lets the default build boot. The probes are
 //! unauthenticated, so no token is needed to probe liveness.
 
 #![cfg(unix)]
@@ -38,11 +38,13 @@ fn sigterm(pid: u32) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn server_boots_serves_health_live_and_shuts_down() {
+async fn server_boots_serves_livez_and_shuts_down() {
     // OIDC issuer the booting server resolves discovery against.
     let issuer = MockIssuer::start().await;
     let port = free_port();
     let bind = format!("127.0.0.1:{port}");
+    // A fixed ops port, so `falcon healthcheck` can derive it from the config.
+    let ops_bind = format!("127.0.0.1:{}", free_port());
 
     // Config: in-memory storage, auth on (→ MockIssuer), temp-file SQLite so the
     // pool's connections share one migrated schema.
@@ -54,6 +56,7 @@ async fn server_boots_serves_health_live_and_shuts_down() {
         .with_auth(issuer_url, "falcon")
         .with_synthetic_camera("front")
         .bind(&bind)
+        .ops_bind(&ops_bind)
         .public_origin(url::Url::parse(&format!("http://{bind}")).unwrap())
         .database_url(format!("sqlite://{}?mode=rwc", db_path.display()))
         .write_toml(&cfg_path);
@@ -67,9 +70,10 @@ async fn server_boots_serves_health_live_and_shuts_down() {
         .spawn()
         .expect("spawn falcon binary");
 
-    // Poll /health/live until it answers 200 or we give up.
+    // Poll the main bind's /livez until it answers 200 or we give up: the
+    // main listener binds last, so a 200 there means boot finished.
     let client = reqwest::Client::new();
-    let url = format!("http://{bind}/health/live");
+    let url = format!("http://{bind}/livez");
     let deadline = Instant::now() + Duration::from_secs(30);
     let mut live = false;
     while Instant::now() < deadline {
@@ -80,7 +84,7 @@ async fn server_boots_serves_health_live_and_shuts_down() {
         match client.get(&url).send().await {
             Ok(resp) if resp.status() == reqwest::StatusCode::OK => {
                 let body = resp.text().await.unwrap_or_default();
-                assert_eq!(body, "ok", "health/live body");
+                assert_eq!(body, "ok", "livez body");
                 live = true;
                 break;
             }
@@ -93,6 +97,37 @@ async fn server_boots_serves_health_live_and_shuts_down() {
         let _ = child.wait();
         panic!("server never became live on {url}");
     }
+
+    // Boot finished, so every startup step is done, and the configured
+    // camera's running chain makes this process ready (adr/0017).
+    let startup = client
+        .get(format!("http://{ops_bind}/startupz"))
+        .send()
+        .await
+        .expect("startupz request");
+    assert_eq!(startup.status(), reqwest::StatusCode::OK);
+    let startup: serde_json::Value = startup.json().await.expect("startupz body");
+    assert_eq!(
+        startup,
+        serde_json::json!({
+            "status": "started",
+            "steps": { "migrations": true, "models": true, "keys": true },
+        })
+    );
+    let ready = client
+        .get(format!("http://{ops_bind}/readyz"))
+        .send()
+        .await
+        .expect("readyz request");
+    assert_eq!(ready.status(), reqwest::StatusCode::OK);
+    let ready: serde_json::Value = ready.json().await.expect("readyz body");
+    assert_eq!(
+        ready,
+        serde_json::json!({
+            "status": "ready",
+            "checks": { "cameras": "ok", "database": "ok", "storage": "ok" },
+        })
+    );
 
     // Boot camera reconciliation ([server/wiring] startup order): the
     // configured camera must exist as a DB row and recording must actually
@@ -229,7 +264,7 @@ async fn server_boots_serves_health_live_and_shuts_down() {
     );
 
     // `falcon healthcheck` (S54): reading the same config, it derives the
-    // probe URL from `server.bind`, GETs `/health/live`, exits 0 against the
+    // probe URL from `server.ops_bind`, GETs `/livez`, exits 0 against the
     // live server, and writes nothing to stdout (server/runtime.md A3).
     let hc = Command::new(exe)
         .args(["--config", cfg_path.to_str().unwrap(), "healthcheck"])
@@ -281,7 +316,7 @@ fn healthcheck_exit_codes_against_dead_port_and_bad_url() {
         .args([
             "healthcheck",
             "--url",
-            &format!("http://127.0.0.1:{dead}/health/live"),
+            &format!("http://127.0.0.1:{dead}/livez"),
             "--timeout",
             "1",
         ])
@@ -304,11 +339,10 @@ fn healthcheck_exit_codes_against_dead_port_and_bad_url() {
     assert!(out.stdout.is_empty(), "no stdout on usage error");
 }
 
-/// With `observability.metrics_bind` set, `/metrics` exists **only** on the
-/// ops listener (404 on the main bind) while `/health/ready` answers on both
-/// ([api/http] route table, [server/wiring] ops listener).
+/// `/metrics` exists **only** on the ops listener at `server.ops_bind` (404
+/// on the main bind) while `/readyz` answers on both (adr/0017).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn split_metrics_bind_moves_scrape_target_off_main_bind() {
+async fn metrics_are_served_only_on_the_ops_bind() {
     let issuer = MockIssuer::start().await;
     let bind = format!("127.0.0.1:{}", free_port());
     let ops_bind = format!("127.0.0.1:{}", free_port());
@@ -320,7 +354,7 @@ async fn split_metrics_bind_moves_scrape_target_off_main_bind() {
     ConfigBuilder::in_memory()
         .with_auth(issuer_url, "falcon")
         .bind(&bind)
-        .metrics_bind(&ops_bind)
+        .ops_bind(&ops_bind)
         .enable_ui(false)
         .public_origin(url::Url::parse(&format!("http://{bind}")).unwrap())
         .database_url(format!("sqlite://{}?mode=rwc", db_path.display()))
@@ -336,7 +370,7 @@ async fn split_metrics_bind_moves_scrape_target_off_main_bind() {
 
     // Wait for liveness on the main bind.
     let client = reqwest::Client::new();
-    let live_url = format!("http://{bind}/health/live");
+    let live_url = format!("http://{bind}/livez");
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         if let Ok(Some(status)) = child.try_wait() {
@@ -377,7 +411,7 @@ async fn split_metrics_bind_moves_scrape_target_off_main_bind() {
         Some("text/plain; version=0.0.4")
     );
     // The pinned always-on metric families render: the HTTP middleware saw the
-    // /health/live poll above, and the db-pool sampler ticks immediately at
+    // /livez poll above, and the db-pool sampler ticks immediately at
     // boot ([core/observability] catalog). Camera-dependent gauges (HLS
     // window, bus receivers) can't appear in a zero-camera config.
     let exposition = ops_metrics.text().await.expect("metrics body");
@@ -400,7 +434,7 @@ async fn split_metrics_bind_moves_scrape_target_off_main_bind() {
     // Readiness answers identically on both listeners.
     for base in [&bind, &ops_bind] {
         let ready = client
-            .get(format!("http://{base}/health/ready"))
+            .get(format!("http://{base}/readyz"))
             .send()
             .await
             .expect("readiness request");

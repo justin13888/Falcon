@@ -215,10 +215,17 @@ fn sqlite_path(url: &str) -> Option<PathBuf> {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Validate)]
 #[serde(deny_unknown_fields, default)]
+#[validate(schema(function = "validate_server_config"))]
 pub struct ServerConfig {
     /// `host:port` to bind the HTTP/GraphQL/HLS server.
     #[validate(length(min = 3))]
     pub bind: String,
+    /// `host:port` of the operations listener (adr/0017): `/metrics`, served
+    /// nowhere else, and the `/livez`, `/readyz` and `/startupz` probes. It
+    /// binds before anything else is wired, so a startup probe can watch a
+    /// slow boot. Unauthenticated by design: scope it with network policy.
+    #[validate(length(min = 3))]
+    pub ops_bind: String,
     /// Origin (`https://…`) used when materializing absolute URLs (HLS
     /// playlist `liveStream` query, share links). Falls back to the bind
     /// address if unset.
@@ -248,10 +255,32 @@ impl ServerConfig {
     }
 }
 
+/// The ops listener is separate by definition (adr/0017): naming the main
+/// bind again would only fail later, at bind time, with "address in use".
+/// Port `0` asks the OS for a fresh port on each bind, so it never collides.
+fn validate_server_config(cfg: &ServerConfig) -> Result<(), ValidationError> {
+    let ephemeral = cfg
+        .bind
+        .rsplit_once(':')
+        .is_some_and(|(_, port)| port == "0");
+    if cfg.ops_bind == cfg.bind && !ephemeral {
+        return Err(ValidationError::new("ops_bind").with_message(
+            format!(
+                "server.ops_bind must differ from server.bind (`{}`): /metrics and the \
+                 probes are served on their own listener",
+                cfg.bind
+            )
+            .into(),
+        ));
+    }
+    Ok(())
+}
+
 impl Default for ServerConfig {
     fn default() -> Self {
         Self {
             bind: "0.0.0.0:3000".to_string(),
+            ops_bind: "0.0.0.0:9464".to_string(),
             public_origin: None,
             cors_allow_origins: Vec::new(),
             enable_ui: true,
@@ -318,13 +347,6 @@ pub struct ObservabilityConfig {
     /// Sample fraction in `[0.0, 1.0]` for span export. 1.0 = always.
     #[validate(range(min = 0.0, max = 1.0))]
     pub trace_sample_ratio: f64,
-    /// Optional second bind address (`host:port`) for the operational surface:
-    /// `/metrics` plus the `/health/*` probes. When set, `/metrics` is served
-    /// **only** here — moving the unauthenticated scrape target off the public
-    /// bind so firewall policy can differ per surface. When unset (default),
-    /// everything is served from `server.bind` as a single listener.
-    #[validate(length(min = 3))]
-    pub metrics_bind: Option<String>,
 }
 
 impl Default for ObservabilityConfig {
@@ -335,7 +357,6 @@ impl Default for ObservabilityConfig {
             otlp_endpoint: None,
             service_name: "falcon".to_string(),
             trace_sample_ratio: 1.0,
-            metrics_bind: None,
         }
     }
 }
@@ -373,10 +394,10 @@ pub struct StorageConfig {
     /// database or key file, is refused at load. Unused with the `memory`
     /// backend, which spools in memory.
     pub spool_dir: PathBuf,
-    /// Readiness watermark for filesystem backends: `/health/ready` degrades
-    /// (503) when any filesystem root has fewer free bytes than this, while
-    /// recording continues best-effort. Ignored when no filesystem backend is
-    /// configured. Default 1 GiB.
+    /// Free-space watermark for filesystem backends: below it on any root,
+    /// the retention sweeper evicts oldest-first (`disk_evict_enabled`) while
+    /// recording continues. It never affects `/readyz` (adr/0017). Ignored
+    /// when no filesystem backend is configured. Default 1 GiB.
     pub disk_min_free_bytes: u64,
     /// Fsync filesystem segment writes (file + parent dir) after close so a
     /// completed write survives power loss. Default `true`; `false` opts out
@@ -1541,10 +1562,28 @@ mod tests {
             cfg.validate()
                 .map_err(|e| figment::Error::from(e.to_string()))?;
             assert_eq!(cfg.server.bind, "0.0.0.0:3000");
+            assert_eq!(cfg.server.ops_bind, "0.0.0.0:9464");
             assert!(cfg.cameras.is_empty());
             assert!(cfg.storage.fallback_budget.as_secs() == 10);
             Ok(())
         });
+    }
+
+    /// The ops listener is separate (adr/0017): naming the main bind again is
+    /// a load error, while two ephemeral `:0` binds are two fresh ports.
+    #[test]
+    fn ops_bind_must_differ_from_the_main_bind() {
+        let mut server = ServerConfig {
+            ops_bind: "0.0.0.0:3000".to_string(),
+            ..ServerConfig::default()
+        };
+        let err = server.validate().unwrap_err();
+        assert!(err.to_string().contains("server.ops_bind"), "{err}");
+        server.ops_bind = "0.0.0.0:3001".to_string();
+        assert!(server.validate().is_ok());
+        server.bind = "127.0.0.1:0".to_string();
+        server.ops_bind = "127.0.0.1:0".to_string();
+        assert!(server.validate().is_ok());
     }
 
     /// The WAL checkpoint policy is a pinned durability contract

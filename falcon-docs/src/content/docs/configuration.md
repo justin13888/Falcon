@@ -73,6 +73,7 @@ Duration-typed keys: `storage.fallback_budget`, `storage.orphan_grace`,
 | Key | Default | Validation | Meaning |
 |---|---|---|---|
 | `bind` | `"0.0.0.0:3000"` | length ≥ 3 | `host:port` for the HTTP/GraphQL/HLS server |
+| `ops_bind` | `"0.0.0.0:9464"` | length ≥ 3; differs from `bind` unless the port is `0` | `host:port` of the ops listener: `/metrics`, served **only** here, and the probes (adr/0017). Unauthenticated: keep it off the public edge |
 | `public_origin` | unset | valid URL | origin used to materialize absolute URLs (HLS `liveStream`); falls back to `http://{bind}` (`falcon-server/src/wiring.rs:222`) |
 | `cors_allow_origins` | `[]` | valid URLs | CORS origins; empty = same-origin only |
 | `enable_ui` | `true` | — | expose the ops UI at `/ui` ([server/ops-ui](server/ops-ui.md)); disabled ⇒ routes not mounted (404) |
@@ -94,7 +95,6 @@ the proxies that actually front the process
 | `otlp_endpoint` | unset | valid URL | OTLP gRPC endpoint; unset = no trace export |
 | `service_name` | `"falcon"` | length ≥ 1 | `service.name` resource attribute |
 | `trace_sample_ratio` | `1.0` | `[0.0, 1.0]` | span sample fraction |
-| `metrics_bind` | unset | length ≥ 3 | optional second `host:port` for the ops surface (`/metrics` + `/health/*`). When set, `/metrics` is served **only** there, so the unauthenticated scrape target can sit behind its own firewall policy ([api/http](api/http.md) route table). Unset = single listener on `server.bind` |
 
 ### `[storage]` (`falcon-core/src/config.rs:212-286`)
 
@@ -107,7 +107,7 @@ the proxies that actually front the process
 | `encryption` | disabled | at-rest encryption, below |
 | `chunk_duration` | `60s` | media per stored chunk (adr/0008): segments are appended to a camera's open chunk and the chunk is uploaded whole once it holds this much — one backend write and fsync per chunk, streamed from the spool file. `2s`–`5m` |
 | `spool_dir` | `data/spool` | local directory an open chunk accumulates in until it is sealed; reconciled at boot after a crash. Never fsynced. Unused with the `memory` backend |
-| `disk_min_free_bytes` | `1073741824` (1 GiB) | readiness watermark for filesystem roots: below this free space, `/health/ready` degrades (503) while recording continues best-effort ([storage/interface](storage/interface.md), [api/http](api/http.md) D5). Ignored with no filesystem backend |
+| `disk_min_free_bytes` | `1073741824` (1 GiB) | free-space watermark for filesystem roots: below it the retention sweeper evicts oldest-first (`disk_evict_enabled`) while recording continues ([storage/interface](storage/interface.md)). Never a `/readyz` input (adr/0017). Ignored with no filesystem backend |
 | `fsync_on_write` | `true` | fsync filesystem chunk and init writes (file + parent dir) after close so completed writes survive power loss ([storage/backends](storage/backends.md) D7); `false` opts out for flash-wear-sensitive installs. Memory/S3 ignore it |
 | `orphan_sweep_enabled` | `true` | orphan reconciliation: delete stored objects under `cameras/` that no DB row references (crash-mid-put garbage; [stream/retention](stream/retention.md)) |
 | `orphan_grace` | `1h` | objects younger than this are never considered orphans — protects in-flight writes |

@@ -46,7 +46,7 @@ Scenarios (`falcon-bench --scenario <name>`):
 |---|---|---|
 | `record-throughput` | segments/s, frames recorded/skipped, append latency, chunks sealed (one backend write each) and seal latency over N cameras × T seconds | `/metrics` (`falcon_recorder_*` incl. `falcon_recorder_segment_append_seconds`, `falcon_recorder_chunk_seal_seconds`) |
 | `api-search` | p50/p95/p99 of the cameras, recordings and detections lists over seeded rows | timed reqwest calls |
-| `boot-to-ready` | spawn → `/health/ready` 200 (cold + warm DB); SIGTERM → exit (drain) | wall clock |
+| `boot-to-ready` | spawn → `/readyz` 200 (cold + warm DB); SIGTERM → exit (drain) | wall clock |
 | `cv` | keyframes processed/s, detection events, mean + p50/p95/p99 of whole-keyframe pipeline latency and per-detector inference latency, over N cameras × T seconds with detection enabled | `/metrics` (`falcon_cv_keyframes_processed_total`, `falcon_cv_detection_events_total`, `falcon_cv_keyframe_errors_total`, histograms `falcon_cv_keyframe_total_seconds` + `falcon_cv_detect_seconds`) |
 | `crash-recovery` | crash-to-ready time distribution, DB integrity, storage/DB divergence over N repeated SIGKILLs under recording load | wall clock + `PRAGMA quick_check` + row/object reconciliation |
 | `cpu-budget` | the release gate ([ADR 0011](/developer/decisions/0011-cpu-only-analysis/)): 8 mediamtx-looped 1080p cameras with 640x360 substreams on 4 `taskset`-pinned cores; fails unless CPU ≤ 70%, analysis lag p95 < 2 s, no recording gaps, no keyframe missing from the recorder (a segment longer than one GOP) and no frame dropped on the record path. `--cpu-quota PERCENT` adds a cgroup quota through `systemd-run --user --scope` to emulate slower cores. Not part of `all`; exits 1 on failure. Needs `ffmpeg`, `mediamtx`, `taskset`, ONNX Runtime and `FALCON_BENCH_YOLO_MODEL` (`mise run bench:cpu-budget`) | `/proc` CPU ticks, `falcon_vision_analysis_lag_seconds`, segment rows, `falcon_recorder_frames_skipped_total`, `falcon_ingest_invalid_frames_total` |
@@ -69,7 +69,7 @@ Per iteration, `iterations` times (default `5`):
 1. Spawn the release binary against a **persistent** `--data-dir` reused
    across iterations (the whole point is that state survives), N
    `synthetic://cam?fps=F` cameras, filesystem storage, `dev-noauth`.
-2. Poll `/health/ready` until 200; record `ready_seconds` from spawn.
+2. Poll `/readyz` until 200; record `ready_seconds` from spawn.
 3. Record for `steady_seconds` (default `20`) so several segments per
    camera are written and one is in flight per camera at kill time.
 4. Snapshot the expected state: `segments` row count and the object count

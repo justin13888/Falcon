@@ -23,8 +23,8 @@ impl Default for ConfigBuilder {
 }
 
 impl ConfigBuilder {
-    /// A config with memory-backed storage, `auth.enabled = false`, a loopback
-    /// bind, and no cameras. This is the baseline every server/wiring test
+    /// A config with memory-backed storage, `auth.enabled = false`, ephemeral
+    /// loopback main and ops binds, and no cameras. This is the baseline every server/wiring test
     /// starts from.
     #[must_use]
     pub fn in_memory() -> Self {
@@ -42,6 +42,7 @@ impl ConfigBuilder {
             ..AuthConfig::default()
         };
         config.server.bind = "127.0.0.1:0".to_string();
+        config.server.ops_bind = "127.0.0.1:0".to_string();
         config.server.public_origin = Url::parse("http://127.0.0.1:3000").ok();
         Self { config }
     }
@@ -60,11 +61,11 @@ impl ConfigBuilder {
         self
     }
 
-    /// Serve `/metrics` + `/health/*` from a second listener on `bind`
-    /// (`observability.metrics_bind`) instead of the main server bind.
+    /// Set the ops listener's address (`server.ops_bind`): `/metrics` and
+    /// the probes.
     #[must_use]
-    pub fn metrics_bind(mut self, bind: impl Into<String>) -> Self {
-        self.config.observability.metrics_bind = Some(bind.into());
+    pub fn ops_bind(mut self, bind: impl Into<String>) -> Self {
+        self.config.server.ops_bind = bind.into();
         self
     }
 

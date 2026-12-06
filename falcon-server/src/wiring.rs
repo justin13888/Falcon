@@ -18,9 +18,10 @@ mod tests;
 
 use std::sync::Arc;
 
+use falcon_api::{Probes, StartupStep};
 use falcon_core::{
-    BroadcastEventBus, EventBus, FalconConfig, GracefulShutdown, ObservabilityGuard, WallClock,
-    await_with_timeout, spawn_supervised_unit,
+    BroadcastEventBus, EventBus, FalconConfig, GracefulShutdown, MetricsHandle, ObservabilityGuard,
+    WallClock, await_with_timeout, spawn_supervised_unit,
 };
 use falcon_db::DbError;
 use falcon_live::HlsRegistry;
@@ -81,11 +82,32 @@ pub(crate) async fn run_server(
         signal::install(shutdown.clone()),
     );
 
-    let (pool, repos, pool_metrics_handle) = wire_db::open(&config, &shutdown).await?;
+    // The probes come first (adr/0017): the heartbeat `/livez` reads, and
+    // the ops listener, so `/startupz` reports each step below as it lands
+    // and `/readyz` answers 503 until the readiness probe is installed.
+    let probes = Probes::new();
+    let heartbeat_handle = spawn_supervised_unit(
+        "heartbeat",
+        shutdown.clone(),
+        probes.heartbeat().clone().run(shutdown.child_token()),
+    );
+    let ops_handle = wire_api::spawn_ops_listener(
+        &config,
+        MetricsHandle::new(guard.metrics_handle()),
+        probes.clone(),
+        &shutdown,
+    )
+    .await?;
 
-    // Storage backends.
+    let (pool, repos, pool_metrics_handle) = wire_db::open(&config, &shutdown).await?;
+    // With `database.auto_migrate = false` the operator migrates out of band
+    // (`falcon migrate`); a connected pool is then as far as boot can tell.
+    probes.startup().complete(StartupStep::Migrations);
+
+    // Storage backends. With encryption on, this unwraps the master key.
     let wire_storage::StorageStack { storage, media } =
         wire_storage::build_storage(&config).await?;
+    probes.startup().complete(StartupStep::Keys);
     // Chunks a crash left open are reconciled before any recorder starts
     // appending (adr/0036). A failure here is logged, not fatal: recording
     // new footage outranks tidying old, and the next boot retries.
@@ -130,6 +152,7 @@ pub(crate) async fn run_server(
     // audio-shaped exists anywhere — no classifier, no channel, no tee on
     // any camera (ingest audio stays off too), and no analyzer task below.
     let audio_rig = wire_models::build_audio_rig(&config.audio).await?;
+    probes.startup().complete(StartupStep::Models);
 
     // Motion-gate keyframe feed: one bounded channel from the per-camera
     // forwarders into the decode pump, created up front so cameras added at
@@ -264,12 +287,11 @@ pub(crate) async fn run_server(
     let refresh_handle = wire_vision::spawn_face_refresh(&face_matcher, &shutdown);
     let disk_handle = wire_storage::spawn_disk_monitor(&disk_monitor, &shutdown);
 
-    let (router, metrics, readiness) = wire_api::build_router(wire_api::RouterParts {
+    let router = wire_api::build_router(wire_api::RouterParts {
         config: &config,
-        guard: &guard,
+        probes: &probes,
         repos,
         storage: &storage,
-        disk_monitor,
         hls_registry: &hls_registry,
         face_matcher,
         camera_registry: &camera_registry,
@@ -278,7 +300,6 @@ pub(crate) async fn run_server(
     })
     .await?;
 
-    let ops_handle = wire_api::spawn_ops_listener(&config, metrics, readiness, &shutdown).await?;
     wire_api::serve(&config, router, &shutdown).await?;
 
     // Drain the supervised long-running tasks with a bounded deadline
@@ -304,9 +325,8 @@ pub(crate) async fn run_server(
         handles.push(analysis_flush_handle);
     }
     handles.push(refresh_handle);
-    if let Some(ops_handle) = ops_handle {
-        handles.push(ops_handle);
-    }
+    handles.push(ops_handle);
+    handles.push(heartbeat_handle);
     if let Some(disk_handle) = disk_handle {
         handles.push(disk_handle);
     }

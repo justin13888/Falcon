@@ -25,6 +25,9 @@ services:
       # the proxy at localhost:8080; anything measuring the rate-limit or
       # client-IP behavior must go through it.
       - "3000:3000"
+      # The ops listener (/metrics and the probes), loopback only: it is
+      # unauthenticated by design.
+      - "127.0.0.1:9464:9464"
     environment:
       # Log verbosity is config, not RUST_LOG (never read): set
       # FALCON_OBSERVABILITY__LOG_FILTER to override observability.log_filter.
@@ -53,8 +56,8 @@ services:
     # first boot fails and compose retries until it is.
     restart: unless-stopped
     # Repeats the image HEALTHCHECK so compose overrides can't drop it.
-    # Probes /health/live, never /health/ready — readiness is an alert
-    # channel, not a kill switch (docs/operations/deployment.md D5).
+    # Probes /livez, never /readyz: readiness takes a replica out of
+    # rotation, it is not a reason to restart it (adr/0017).
     healthcheck:
       test: ["CMD", "/usr/local/bin/falcon", "healthcheck"]
       interval: 15s

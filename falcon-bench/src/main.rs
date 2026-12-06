@@ -161,7 +161,7 @@ async fn run(args: &Args, data_dir: &Path) -> serde_json::Value {
 // Scenarios
 // ---------------------------------------------------------------------------
 
-/// Cold boot (fresh DB) and warm boot (existing DB): spawn → `/health/ready`
+/// Cold boot (fresh DB) and warm boot (existing DB): spawn → `/readyz`
 /// 200; then SIGTERM → clean exit (drain time).
 async fn boot_to_ready(args: &Args, data_dir: &Path) -> serde_json::Value {
     let dir = data_dir.join("boot");
@@ -392,7 +392,7 @@ const READY_BUDGET_SECONDS: f64 = 30.0;
 /// recording load, against a **persistent** data dir. After each kill, with
 /// the process down: `PRAGMA quick_check(1)` on the database, storage/DB
 /// divergence in both directions (rows-without-bytes / bytes-without-rows),
-/// then a restart whose `/health/ready` time is that iteration's
+/// then a restart whose `/readyz` time is that iteration's
 /// crash-to-ready sample.
 ///
 /// **SIGKILL is not power loss** (benchmarks.md D5): the kernel still owns
@@ -672,7 +672,7 @@ impl Server {
 
         let mut builder = ConfigBuilder::in_memory()
             .bind(&bind)
-            .metrics_bind(&ops_bind)
+            .ops_bind(&ops_bind)
             .enable_ui(false)
             .public_origin(url::Url::parse(&format!("http://{bind}")).expect("origin"))
             .database_url(format!(
@@ -737,10 +737,7 @@ impl Server {
                 let _ = self.child.kill();
                 panic!("falcon never became ready");
             }
-            if let Ok(resp) = client
-                .get(format!("{}/health/ready", self.base))
-                .send()
-                .await
+            if let Ok(resp) = client.get(format!("{}/readyz", self.ops_base)).send().await
                 && resp.status() == reqwest::StatusCode::OK
             {
                 return started.elapsed();

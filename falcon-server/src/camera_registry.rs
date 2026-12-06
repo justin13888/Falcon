@@ -579,6 +579,12 @@ impl CameraRegistry {
         true
     }
 
+    /// How many cameras have a running chain: the cameras this process owns
+    /// (`/readyz`, adr/0017).
+    pub(crate) async fn running_count(&self) -> usize {
+        self.chains.lock().await.len()
+    }
+
     /// Whether `id` currently has a running chain.
     #[cfg(test)]
     pub(crate) async fn is_running(&self, id: CameraId) -> bool {

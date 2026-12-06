@@ -48,8 +48,8 @@ Then:
 - Web UI (the embedded first-party frontend, OIDC PKCE login against the
   bundled dex): `http://localhost:8080/ui` — direct at
   `http://localhost:3000/ui`
-- Readiness: `curl localhost:3000/health/ready`
-- Metrics: `curl localhost:3000/metrics`
+- Probes: `curl localhost:9464/livez`, `/readyz`, `/startupz` (adr/0017)
+- Metrics, on the ops listener only: `curl localhost:9464/metrics`
 - HLS (per camera): `ffplay http://localhost:3000/streams/<camera_id>/master.m3u8`
 
 Object and face detection use the ORT-backed detectors when the ONNX model
