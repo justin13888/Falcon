@@ -78,6 +78,7 @@ fn camera_config(url: &str) -> CameraConfig {
         id: CameraId::new(),
         name: "test".to_string(),
         url: Url::parse(url).expect("valid url"),
+        substream_url: None,
         username: None,
         password_env: None,
         onvif_url: None,

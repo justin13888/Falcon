@@ -4,7 +4,7 @@
 [server]
 bind = "0.0.0.0:3000"
 public_origin = "http://localhost:3000"
-enable_ui = true # ops UI at /ui (docs/server/ops-ui.md)
+enable_ui = true                        # ops UI at /ui (docs/server/ops-ui.md)
 
 [observability]
 log_filter = "info,falcon=debug"
@@ -65,11 +65,21 @@ var = "FALCON_MASTER_KEY"
 # read_timeout = "30s"
 # max_consecutive_invalid_frames = 30
 
+# CPU-first analysis (adr/0011, adr/0012): each camera's substream is
+# decoded continuously and sampled at analysis_fps; only regions with
+# motion run the detector, on a pool of inference_threads cores (0 = every
+# core but one).
 [detection]
 enabled = true
-interval = "500ms"
+analysis_fps = 5.0
 confidence_threshold = 0.45
-model_path = "/app/models/yolov8n.onnx"
+model_path = "/app/models/yolo11n-320-int8.onnx"
+input_size = 320
+# execution_provider = "auto"   # auto | openvino | cpu
+# openvino_device = "AUTO"      # CPU | GPU (Intel iGPU) | AUTO
+# inference_threads = 0
+# max_batch = 4
+# max_regions_per_frame = 3
 # decode_failure_threshold = 10  # consecutive decode failures before cv:camera:{id} degrades
 
 [face]
@@ -91,8 +101,8 @@ model_path = "/app/models/yamnet.onnx"
 # model_sha256 = "<lowercase hex sha-256, verified at startup>"
 confidence_threshold = 0.60
 event_debounce = "30s"
-trigger_recording = true                              # a qualifying sound forces the motion gate open...
-trigger_classes = ["sharp_sound", "alarm", "glass_break"]  # ...for these classes (never speech by default)
+trigger_recording = true                                  # a qualifying sound forces the motion gate open...
+trigger_classes = ["sharp_sound", "alarm", "glass_break"] # ...for these classes (never speech by default)
 trigger_cooldown = "30s"
 
 # Falcon is a pure OIDC resource server (docs/api/auth.md): it verifies
@@ -117,6 +127,9 @@ audience = "falcon"
 # id = "0192f7b8-7c80-7000-8000-000000000001"
 # name = "Front door"
 # url = "rtsp://mediamtx:8554/cam"   # or synthetic://test?fps=30 for dev
+# The H.264 substream (about 640x360) motion and object detection analyse.
+# Without one, analysis sees only the main stream's keyframes.
+# substream_url = "rtsp://mediamtx:8554/cam_sub"
 # onvif_url = "http://mediamtx/onvif/device_service"  # opt-in: enables ONVIF (docs/configuration.md)
 # Subscribe to the camera's ONVIF pull-point events and gate recording on
 # the motion it reports (docs/stream/recording.md). Requires onvif_url.

@@ -1,0 +1,212 @@
+//! The CPU-first analysis pipeline end to end, on one camera.
+//!
+//! ```text
+//! cargo run -p falcon-vision --example analysis_pipeline
+//! ```
+//!
+//! A camera's substream reaches its [`CameraAnalyzer`] as H.264 access
+//! units (`adr/0011-cpu-only-analysis.pkl`). The analyzer decodes every
+//! one with a persistent decoder, samples at `analysis_fps`, finds motion
+//! regions on the Y plane, and sends only those crops to the one
+//! [`InferenceScheduler`] that every camera shares. A tracker turns
+//! per-frame detections into tracks, and a track becomes **one** detection
+//! event when it is confirmed, not one per frame.
+//!
+//! Here the "camera" is a person-sized white square crossing a still
+//! scene, encoded in-process, and the detector is a stand-in that reports a
+//! `person` wherever a crop has white pixels, so the example needs no
+//! model. Swap in `OrtYoloDetector` and a real substream and nothing else
+//! changes.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use bytes::Bytes;
+use falcon_core::{
+    AudioEventRow, BroadcastEventBus, CameraId, DetectionEventRow, DetectionSink, EventBus,
+    FaceEnrollment, FaceGallery, FaceIdentity, FaceIdentityId, FaceMatchRow, HealthRegistry,
+    PortError, WallClock,
+};
+use falcon_vision::{
+    AnalysisAccessUnit, AnalysisOutputs, BatchDetector, BoundingBox, CameraAnalyzer,
+    CameraAnalyzerConfig, CvError, Detection, InferenceScheduler, InferenceSchedulerConfig,
+    KeyframeCodec, MotionRegionConfig, TrackerConfig,
+};
+use image::RgbImage;
+use openh264::OpenH264API;
+use openh264::encoder::{Encoder, EncoderConfig};
+use openh264::formats::YUVBuffer;
+use parking_lot::Mutex;
+use tokio_util::sync::CancellationToken;
+
+const WIDTH: usize = 320;
+const HEIGHT: usize = 192;
+const SIDE: usize = 24;
+
+/// A stand-in detector: a `person` box around a crop's white pixels.
+struct WhitePixelDetector;
+
+impl BatchDetector for WhitePixelDetector {
+    fn detect_batch(&self, crops: &[RgbImage]) -> Result<Vec<Vec<Detection>>, CvError> {
+        Ok(crops
+            .iter()
+            .map(|crop| {
+                let white: Vec<(u32, u32)> = crop
+                    .enumerate_pixels()
+                    .filter(|(_, _, p)| p.0.iter().all(|c| *c > 220))
+                    .map(|(x, y, _)| (x, y))
+                    .collect();
+                let (Some(x0), Some(y0), Some(x1), Some(y1)) = (
+                    white.iter().map(|p| p.0).min(),
+                    white.iter().map(|p| p.1).min(),
+                    white.iter().map(|p| p.0).max(),
+                    white.iter().map(|p| p.1).max(),
+                ) else {
+                    return Vec::new();
+                };
+                vec![Detection {
+                    label: "person".into(),
+                    confidence: 0.9,
+                    bbox: BoundingBox {
+                        xmin: x0 as f32,
+                        ymin: y0 as f32,
+                        xmax: (x1 + 1) as f32,
+                        ymax: (y1 + 1) as f32,
+                    },
+                }]
+            })
+            .collect())
+    }
+    fn input_size(&self) -> u32 {
+        160
+    }
+    fn name(&self) -> &'static str {
+        "white-pixels"
+    }
+}
+
+/// Where detection rows land: in memory here, the database in falcon.
+#[derive(Default)]
+struct PrintingSink {
+    rows: Mutex<Vec<DetectionEventRow>>,
+}
+
+#[async_trait]
+impl DetectionSink for PrintingSink {
+    async fn insert_detection(&self, row: &DetectionEventRow) -> Result<(), PortError> {
+        println!(
+            "detection event: {} at {:?} (confidence {:.2})",
+            row.label, row.bbox, row.confidence
+        );
+        self.rows.lock().push(row.clone());
+        Ok(())
+    }
+    async fn record_face_match(&self, _row: &FaceMatchRow) -> Result<(), PortError> {
+        Ok(())
+    }
+    async fn insert_sound_event(&self, _row: &AudioEventRow) -> Result<(), PortError> {
+        Ok(())
+    }
+}
+
+/// No enrolled faces: faces are off in this example.
+struct NoFaces;
+
+#[async_trait]
+impl FaceGallery for NoFaces {
+    async fn list_enrollments(&self) -> Result<Vec<FaceEnrollment>, PortError> {
+        Ok(Vec::new())
+    }
+    async fn get_identity(&self, _id: FaceIdentityId) -> Result<Option<FaceIdentity>, PortError> {
+        Ok(None)
+    }
+}
+
+/// `frames` access units of a still, textured scene that a white square
+/// crosses from left to right.
+fn substream(frames: usize) -> Result<Vec<Vec<u8>>, Box<dyn std::error::Error>> {
+    let config = EncoderConfig::new().skip_frames(false);
+    let mut encoder = Encoder::with_api_config(OpenH264API::from_source(), config)?;
+    let mut units = Vec::with_capacity(frames);
+    for i in 0..frames {
+        let mut yuv = vec![128u8; WIDTH * HEIGHT * 3 / 2];
+        for (row, line) in yuv.chunks_mut(WIDTH).take(HEIGHT).enumerate() {
+            for (col, px) in line.iter_mut().enumerate() {
+                *px = 60 + ((row / 8 + col / 8) % 2) as u8 * 40;
+            }
+        }
+        if i > 0 {
+            let x = 20 + i * 3;
+            for row in yuv.chunks_mut(WIDTH).skip(80).take(SIDE) {
+                for px in row.iter_mut().skip(x).take(SIDE) {
+                    *px = 235;
+                }
+            }
+        }
+        let frame = YUVBuffer::from_vec(yuv, WIDTH, HEIGHT);
+        units.push(encoder.encode(&frame)?.to_vec());
+    }
+    Ok(units)
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // One scheduler for the whole process; every camera's analyzer submits
+    // its motion regions to it.
+    let scheduler = Arc::new(InferenceScheduler::start(
+        Arc::new(WhitePixelDetector),
+        InferenceSchedulerConfig::default(),
+    )?);
+    let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(64));
+    let sink = Arc::new(PrintingSink::default());
+    let outputs = AnalysisOutputs {
+        sink: sink.clone(),
+        gallery: Arc::new(NoFaces),
+        event_bus: bus.clone(),
+        clock: WallClock::shared(),
+        cursors: None,
+        deferred: None,
+    };
+    let config = CameraAnalyzerConfig {
+        analysis_fps: 10.0,
+        regions: MotionRegionConfig::default(),
+        tracker: TrackerConfig::default(),
+        event_debounce: Duration::from_secs(10),
+        faces: None,
+        max_face_attempts: 0,
+        decode_failure_threshold: 3,
+    };
+    let camera = CameraId::new();
+    let analyzer = CameraAnalyzer::new(
+        camera,
+        config,
+        scheduler.clone(),
+        outputs,
+        &HealthRegistry::new(bus),
+    );
+
+    let (tx, rx) = tokio::sync::mpsc::channel(16);
+    let task = tokio::spawn(analyzer.run(rx, CancellationToken::new()));
+    let units = substream(12)?;
+    println!("feeding {} access units of camera {camera}", units.len());
+    for (i, au) in units.into_iter().enumerate() {
+        tx.send(AnalysisAccessUnit {
+            codec: KeyframeCodec::H264,
+            payload: Bytes::from(au),
+            pts: Duration::from_millis(i as u64 * 100),
+            keyframe: i == 0,
+            received_at: jiff::Timestamp::now(),
+        })
+        .await?;
+        // Real streams arrive in real time; pacing lets each inference
+        // finish before the next sample, as it would on a quiet pool.
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    drop(tx);
+    task.await?;
+
+    let events = sink.rows.lock().len();
+    println!("{events} detection event(s) for 11 frames of one person walking");
+    Ok(())
+}

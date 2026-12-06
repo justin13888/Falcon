@@ -9,9 +9,9 @@ use falcon_core::{
 };
 use falcon_db::Repositories;
 use falcon_vision::{
-    AudioAnalyzer, AudioAnalyzerConfig, AudioClass, DetectionScheduler, FaceDetector, FaceEmbedder,
-    FaceMatcher, KeyframeDecoder, ObjectDetector, OpenH264Decoder, SchedulerConfig,
-    SchedulerKeyframe, StubObjectDetector, TimedDecoder,
+    AudioAnalyzer, AudioAnalyzerConfig, AudioClass, DetectionScheduler, FaceMatcher,
+    KeyframeDecoder, ObjectDetector, OpenH264Decoder, SchedulerConfig, SchedulerKeyframe,
+    StubObjectDetector, TimedDecoder,
 };
 use futures::StreamExt as _;
 use tokio::task::JoinHandle;
@@ -33,6 +33,11 @@ const FACE_MATCHER_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::
 /// backpressures the forwarder so lag lands on the *lagging camera's* ring —
 /// preserving per-camera loss accounting (`cv:keyframes:{id}`).
 pub(super) const CV_KEYFRAME_QUEUE_CAPACITY: usize = 16;
+
+/// The motion-gate pump's and the audio analyzer's causes on the shared
+/// `cv:persistence` signal.
+pub(super) const PUMP_WRITES_CAUSE: &str = "detection-writes";
+pub(super) const AUDIO_WRITES_CAUSE: &str = "audio-writes";
 
 /// What the analysis tasks share: the process-wide handles every CV
 /// component is built against.
@@ -57,30 +62,21 @@ pub(super) fn keyframe_decoder() -> Arc<dyn KeyframeDecoder> {
     Arc::new(TimedDecoder::new(Arc::new(OpenH264Decoder::new())))
 }
 
-/// The detection scheduler's inputs beyond [`CvShared`].
+/// The motion-gate decode pump's inputs beyond [`CvShared`].
 pub(super) struct SchedulerParts {
     pub(super) cv_rx: Option<tokio::sync::mpsc::Receiver<SchedulerKeyframe>>,
-    pub(super) object_detector: Option<Arc<dyn ObjectDetector>>,
-    pub(super) face_detector: Option<Arc<dyn FaceDetector>>,
-    pub(super) face_embedder: Option<Arc<dyn FaceEmbedder>>,
-    pub(super) scheduler_face_matcher: Option<Arc<dyn FaceMatcher>>,
     pub(super) decoder: Arc<dyn KeyframeDecoder>,
 }
 
-/// Start the `detection-scheduler` task when anything consumes decoded
-/// keyframes (`cv_rx` is `Some`).
+/// Start the `detection-scheduler` task as the motion gates' decode pump
+/// when any camera gates recording on motion (`cv_rx` is `Some`). Object
+/// detection and faces run in the per-camera analyzers (adr/0011); this
+/// scheduler runs an inert detector and no face stack.
 pub(super) fn spawn_detection_scheduler(
     parts: SchedulerParts,
     shared: &CvShared<'_>,
 ) -> Option<JoinHandle<()>> {
-    let SchedulerParts {
-        cv_rx,
-        object_detector,
-        face_detector,
-        face_embedder,
-        scheduler_face_matcher,
-        decoder,
-    } = parts;
+    let SchedulerParts { cv_rx, decoder } = parts;
     let CvShared {
         config,
         repos,
@@ -93,20 +89,12 @@ pub(super) fn spawn_detection_scheduler(
         recording_cursors,
         cv_cleanup,
     } = *shared;
-    // CV scheduler — consumes keyframes from the registry's forwarder
-    // channel, decodes every one exactly once, feeds the decoded image to
-    // the motion gates unconditionally, and only then lets
-    // `detection.interval` throttle inference (decode-then-throttle,
-    // [stream/keyframes] "Two consumers"). Spawned when object detection,
-    // face recognition, or per-camera motion gating needs decoded keyframes
-    // ([server/wiring] matrix): only with all three off is no camera teed
-    // and the scheduler never started. When detection is off, object
-    // detection is an inert `StubObjectDetector` so the same scheduler still
-    // drives the face stack and/or the motion-gate decode pump.
+    // Decode pump: consumes keyframes from the registry's forwarder
+    // channel and decodes each exactly once for the motion gates
+    // ([stream/keyframes] "Two consumers"). Spawned only when some camera
+    // gates recording on motion; detection and faces never run here.
     if let Some(mut cv_rx) = cv_rx {
-        let detector = object_detector.unwrap_or_else(|| {
-            Arc::new(StubObjectDetector::new(vec![])) as Arc<dyn ObjectDetector>
-        });
+        let detector: Arc<dyn ObjectDetector> = Arc::new(StubObjectDetector::new(vec![]));
         // Deferred-write queue: detection/face rows whose insert fails
         // during a DB outage are retried best-effort within bounds; drops
         // are loud and degrade `cv:persistence` ([cv/pipeline] deferred
@@ -118,15 +106,17 @@ pub(super) fn spawn_detection_scheduler(
             // The shared `cv:persistence` signal — the audio queue holds the
             // same instance under its own cause (core/event-bus.md).
             cv_persistence_health.clone(),
-            "detection-writes",
+            PUMP_WRITES_CAUSE,
         ));
         let scheduler = Arc::new(
             DetectionScheduler::new(
                 SchedulerConfig {
-                    sample_interval: config.detection.interval,
+                    sample_interval: std::time::Duration::from_secs_f32(
+                        1.0 / config.detection.analysis_fps,
+                    ),
                     event_debounce: config.detection.event_debounce,
                     min_confidence: config.detection.confidence_threshold,
-                    face_enabled: config.face.enabled,
+                    face_enabled: false,
                     max_faces_per_frame: 8,
                     decode_failure_threshold: config.detection.decode_failure_threshold,
                 },
@@ -134,9 +124,9 @@ pub(super) fn spawn_detection_scheduler(
                 // Keyframe decoder row).
                 decoder,
                 detector,
-                face_detector,
-                face_embedder,
-                scheduler_face_matcher,
+                None,
+                None,
+                None,
                 // The vision ports' database adapter
                 // (adr/0029-crate-topology.pkl).
                 Arc::new(repos.clone()),
@@ -223,7 +213,7 @@ pub(super) fn spawn_audio_analyzer(
             // Same `cv:persistence` instance as the CV queue, own cause
             // (core/event-bus.md `HealthSignal`).
             cv_persistence_health.clone(),
-            "audio-writes",
+            AUDIO_WRITES_CAUSE,
         ));
         let mut analyzer = AudioAnalyzer::new(
             AudioAnalyzerConfig {

@@ -8,7 +8,20 @@ status: draft
 
 ## Purpose
 
-The `DetectionScheduler` is the driver of the analysis dataflow
+> **Scope since [ADR 0011](/developer/decisions/0011-cpu-only-analysis/).**
+> Object detection and faces run in the CPU-first analysis pipeline
+> (`falcon-vision/src/analysis`): per camera, a persistent decoder on the
+> substream (or the main stream's keyframes without one), Y-plane motion
+> regions, the shared batched `InferenceScheduler`, a tracker, and faces
+> on tracked people only; its deferred rows are retried by the
+> `analysis-deferred-writes` task. The `DetectionScheduler` below survives
+> only as the **motion gates' decode pump**: the composition root runs it
+> when some camera has `motion_gating = true`, with an inert detector and
+> no face stack, so steps 3–9 produce nothing in production. Its
+> `sample_interval` is `1 / detection.analysis_fps`; there is no
+> `detection.interval` key.
+
+The `DetectionScheduler` was the driver of the analysis dataflow
 ([architecture](../architecture.md), Dataflow 2): it consumes keyframes from
 the stream side, turns them into pixels, runs object detection and (optionally)
 face recognition, and emits the results as database rows plus event-bus events.
@@ -40,7 +53,7 @@ SchedulerKeyframe
    ▼
 1. KeyframeDecoder::decode  ──▶ DynamicImage (RGB)      ── EVERY keyframe, never throttled
    │ 2. DecodedKeyframeSink::keyframe_decoded            ── motion-gate feed, unconditional
-   │ 3. sampling throttle: per-camera min interval (detection.interval) ── skips INFERENCE if too soon
+   │ 3. sampling throttle: per-camera min interval (1 / detection.analysis_fps) ── skips INFERENCE if too soon
    ▼
 4. ObjectDetector::detect                                ── falcon_cv_detect_seconds
    ▼
@@ -61,7 +74,7 @@ detections
 **Decode-then-throttle is pinned ordering, not an accident**
 ([../stream/keyframes.md](../stream/keyframes.md) "Two consumers"): every
 keyframe is decoded exactly once and handed to the motion-gate sink before
-the sampling throttle runs, so `detection.interval` gates *inference
+the sampling throttle runs, so the sampling interval gates *inference
 only*. The gate must see every keyframe or it silently misses motion on
 short-GOP cameras; inference need not. All steps below are implemented.
 Details:
@@ -86,7 +99,7 @@ Details:
   like `SchedulerKeyframe` (D1); `SchedulerKeyframe` carries the
   keyframe's `pts` for the gate's media-time state machine.
 - **Sampling throttle (step 3).** `SchedulerConfig::sample_interval: Duration`
-  is populated from the `detection.interval` config key (default 500 ms,
+  is `1 / detection.analysis_fps` (default 200 ms at 5 fps,
   `falcon-core/src/config.rs`). The scheduler keeps a per-camera
   `HashMap<CameraId, Timestamp>` of the last *inferred* keyframe's time —
   taken from the injected `Clock` — and drops from inference any keyframe
@@ -131,7 +144,7 @@ Details:
 | `min_confidence` | 0.45 | `detection.confidence_threshold` | `scheduler.rs:56`, `config.rs:505` |
 | `face_enabled` | `true` | `face.enabled` | `scheduler.rs:58`, `config.rs:517` |
 | `max_faces_per_frame` | 8 | — (no config key) | `scheduler.rs:60`, `wiring.rs:725` |
-| `sample_interval` | 500 ms | `detection.interval` | `scheduler.rs:50`, `config.rs:502` |
+| `sample_interval` | 200 ms | `1 / detection.analysis_fps` | `scheduler.rs:50`, `config.rs:502` |
 | `decode_failure_threshold` | 10 | `detection.decode_failure_threshold` | `scheduler.rs:65`, `config.rs:507` |
 
 ### Run loop and cancellation
@@ -347,7 +360,7 @@ existed, and still correct.
   means a subscriber can always re-read what it saw on the bus
   (`scheduler.rs:357-391`; instance of architecture D4).
 - **D3 — Two independent rate controls.** The sampling throttle
-  (`detection.interval`, post-decode / pre-inference — decode itself is
+  (`1 / detection.analysis_fps`, post-decode / pre-inference — decode itself is
   never throttled, [../stream/keyframes.md](../stream/keyframes.md))
   bounds *inference* compute; the per-(camera, label)
   debounce (`detection.event_debounce`, post-inference) bounds *event noise*.

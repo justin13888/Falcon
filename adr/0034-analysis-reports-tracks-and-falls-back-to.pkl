@@ -1,0 +1,40 @@
+amends "Adr.pkl"
+
+id = 34
+title = "Analysis reports tracks and falls back to keyframes"
+status = "accepted"
+date = "2026-12-06"
+context {
+  "ADR 0011 moves analysis to substreams with tracking, but leaves open what one detection event is, how a camera without a substream is analysed, and what still feeds the recording motion gate."
+  "Analysing at 5 fps would turn one person crossing a yard into dozens of per-frame detection events."
+}
+decision {
+  "A detection event is a newly confirmed track: one event per object, debounced per label by detection.event_debounce, with its box in the analysed frame's pixels."
+  "A camera without substream_url is analysed on its main stream's keyframes, through the same analyzer at the keyframe rate."
+  "Faces are matched only inside confirmed person tracks, at most five attempts per track; face.enabled without a running object detector produces no face matches."
+  "The keyframe decode pump survives only to feed the recording motion gates of motion-gated cameras; it runs no detector and no face stack."
+}
+consequences {
+  "Event volume follows objects, not frames, so the timeline and notifications stay readable at a 5 fps analysis rate."
+  "Boxes from a substream are in substream pixels; a consumer drawing them on the main stream scales by the two resolutions."
+  "Keyframe-only analysis sees a scene once per GOP, so short movements between keyframes can be missed; a substream avoids this."
+  "Motion-gated recording still decodes main-stream keyframes until the gate moves onto the analysis stream."
+}
+alternatives {
+  new {
+    option = "One event per detected frame, as before"
+    rejectedBecause =
+      "At 5 fps it floods storage, the event bus and notifications with duplicates of one object."
+  }
+  new {
+    option = "Leave cameras without a substream unanalysed"
+    rejectedBecause = "Many single-stream cameras exist, and degraded analysis beats none."
+  }
+  new {
+    option = "Run face detection on whole frames when object detection is off"
+    rejectedBecause =
+      "Whole-frame face detection at 1080p is the cost ADR 0011 removes, and person crops are what make faces cheap."
+  }
+}
+issues { 35 }
+tags { "vision"; "performance" }

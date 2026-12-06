@@ -24,6 +24,7 @@ use falcon_core::{
 use jiff::Timestamp;
 use metrics::{counter, gauge};
 use parking_lot::Mutex;
+use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, warn};
 
 /// A row whose insert failed and is awaiting retry.
@@ -79,8 +80,8 @@ pub struct DeferredWriteQueue {
     max_age: Duration,
     clock: Arc<dyn Clock>,
     /// The `cv:persistence` component's ONE shared signal
-    /// (core/event-bus.md): both queues (CV rows and audio rows) hold the
-    /// same instance, each degrading under its own [`Self::health_cause`],
+    /// (core/event-bus.md): every queue (motion-gate pump, analysis and audio
+    /// rows) holds the same instance, each degrading under its own [`Self::health_cause`],
     /// so one queue draining to empty never masks the other's drops.
     health: Arc<HealthSignal>,
     /// This queue's cause key on the shared signal — distinct per queue.
@@ -224,6 +225,25 @@ impl DeferredWriteQueue {
         // cause has cleared too.
         self.health
             .recover_cause(&self.health_cause, "deferred write queue drained to empty");
+    }
+
+    /// [`Self::flush`] through `sink` every `interval` until `cancel` fires.
+    /// The retry loop for a queue no writer ticks itself: the per-camera
+    /// analyzers share one queue and none of them owns its retries.
+    pub async fn run_flusher(
+        self: Arc<Self>,
+        sink: Arc<dyn DetectionSink>,
+        interval: Duration,
+        cancel: CancellationToken,
+    ) {
+        let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                () = cancel.cancelled() => break,
+                _ = tick.tick() => self.flush(&sink).await,
+            }
+        }
     }
 
     #[must_use]
@@ -373,6 +393,42 @@ mod tests {
         // No drops happened, so no Degraded (and recover without degrade is
         // silent — edge-triggered).
         assert!(health_statuses(&mut sub).await.is_empty());
+    }
+
+    /// A queue nobody ticks still retries: its flusher lands a row that
+    /// failed during an outage once the sink recovers, and stops on cancel.
+    #[tokio::test(start_paused = true)]
+    async fn the_flusher_retries_until_the_row_lands() {
+        let (q, _sub) = queue(8, Duration::from_secs(300), ManualClock::new());
+        let q = Arc::new(q);
+        let mut sink = MockDetectionSink::new();
+        let mut calls = 0u32;
+        sink.expect_insert_detection().returning(move |_| {
+            calls += 1;
+            if calls == 1 {
+                Err(falcon_core::PortError::from_boxed(
+                    "synthetic outage".into(),
+                ))
+            } else {
+                Ok(())
+            }
+        });
+        let sink: Arc<dyn DetectionSink> = Arc::new(sink);
+        q.enqueue(DeferredWrite::Detection(detection_row()));
+
+        let cancel = CancellationToken::new();
+        let flusher = tokio::spawn(q.clone().run_flusher(
+            sink,
+            Duration::from_secs(5),
+            cancel.clone(),
+        ));
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        assert_eq!(q.depth(), 1, "the first retry hits the outage");
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert_eq!(q.depth(), 0, "the second retry lands the row");
+
+        cancel.cancel();
+        flusher.await.unwrap();
     }
 
     /// S49: overflow drops the oldest entry loudly and degrades; draining the

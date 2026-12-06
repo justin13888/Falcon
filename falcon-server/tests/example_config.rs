@@ -117,8 +117,14 @@ max_consecutive_invalid_frames = 30
 
 [detection]
 enabled = true
-interval = "500ms"
-model_path = "models/yolov8n.onnx"
+analysis_fps = 5.0
+model_path = "models/yolo11n-320-int8.onnx"
+input_size = 320
+execution_provider = "auto"
+openvino_device = "AUTO"
+inference_threads = 0
+max_batch = 4
+max_regions_per_frame = 3
 model_sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
 confidence_threshold = 0.45
 event_debounce = "10s"
@@ -157,6 +163,7 @@ browser_client_id = "falcon-web"
 id = "0192f7b8-7c80-7000-8000-000000000001"
 name = "Front door"
 url = "rtsp://cam.lan:8554/stream"
+substream_url = "rtsp://cam.lan:8554/substream"
 username = "viewer"
 password_env = "FALCON_CAM_FRONT_PASSWORD"
 onvif_url = "http://cam.lan/onvif/device_service"

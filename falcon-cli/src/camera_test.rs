@@ -197,6 +197,7 @@ fn resolve_target(cfg: &FalconConfig, args: &CameraTestArgs) -> Result<ProbeTarg
                 id: CameraId::new(),
                 name: "camera-test".to_string(),
                 url: clean_url,
+                substream_url: None,
                 username: None,
                 password_env: None,
                 onvif_url: None,

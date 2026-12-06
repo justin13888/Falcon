@@ -5,6 +5,7 @@
 //! Findings leave through the `falcon-core` ports, never the database
 //! (adr/0029-crate-topology.pkl).
 
+mod analysis;
 mod audio;
 mod coco;
 mod decoder;
@@ -24,6 +25,12 @@ mod ort_yolo;
 mod pcm;
 mod scheduler;
 
+pub use analysis::{
+    AnalysisAccessUnit, AnalysisFeed, AnalysisOutputs, BatchDetector, CameraAnalyzer,
+    CameraAnalyzerConfig, FaceStack, FrameSampler, InferenceError, InferenceOutcome,
+    InferenceScheduler, InferenceSchedulerConfig, MotionRegionConfig, MotionRegionDetector,
+    PixelRect, RegionCrop, SubstreamDecoder, Track, TrackEvent, Tracker, TrackerConfig, YuvFrame,
+};
 pub use audio::{
     AnalyzerAudioFrame, AudioAnalyzer, AudioAnalyzerConfig, AudioClass, AudioClassifier,
     AudioStreamSpec, RecordingTrigger, SoundEvent, StubAudioClassifier,
@@ -48,7 +55,7 @@ pub use motion::{
 };
 pub use ort_arcface::{ArcFaceConfig, OrtArcFaceEmbedder};
 pub use ort_retinaface::{OrtRetinaFaceDetector, RetinaFaceConfig};
-pub use ort_runtime::{OrtRuntimeProbe, ensure_ort_runtime};
+pub use ort_runtime::{OrtRuntimeProbe, ProviderChoice, SessionTuning, ensure_ort_runtime};
 pub use ort_yamnet::{
     OrtYamnetClassifier, YAMNET_CLASS_COUNT, YAMNET_CLASS_GROUPS, YamnetConfig, map_yamnet_scores,
 };
@@ -60,6 +67,8 @@ pub use pcm::{
 };
 pub use scheduler::{DecodedKeyframeSink, DetectionScheduler, SchedulerConfig, SchedulerKeyframe};
 
+#[cfg(any(test, feature = "mocks"))]
+pub use analysis::MockBatchDetector;
 #[cfg(any(test, feature = "mocks"))]
 pub use audio::MockAudioClassifier;
 #[cfg(any(test, feature = "mocks"))]

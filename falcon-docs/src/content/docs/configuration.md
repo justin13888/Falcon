@@ -64,7 +64,7 @@ the value is a whole number of seconds, otherwise `"<n>ms"`
 (`falcon-core/src/config.rs:720-727`).
 Duration-typed keys: `storage.fallback_budget`, `storage.orphan_grace`,
 `storage.orphan_sweep_interval`, `ingest.connect_timeout`,
-`ingest.read_timeout`, `detection.interval`, `detection.event_debounce`,
+`ingest.read_timeout`, `detection.event_debounce`,
 `detection.write_retry_max_age`, `auth.jwks_cache_ttl`, `auth.clock_skew`,
 `audio.event_debounce`, `audio.trigger_cooldown`.
 
@@ -179,11 +179,17 @@ load with an error naming the keys.
 | Key | Default | Validation | Meaning |
 |---|---|---|---|
 | `enabled` | `true` | — | master switch for object detection |
-| `interval` | `500ms` | — | per-camera max detection rate |
-| `model_path` | `"models/yolov8n.onnx"` | — | YOLO ONNX path |
+| `analysis_fps` | `5.0` | `[0.5, 30.0]` | frames a second each camera's analysis stream is sampled at; every access unit is still decoded ([ADR 0011](/developer/decisions/0011-cpu-only-analysis/)) |
+| `model_path` | `"models/yolo11n-320-int8.onnx"` | — | YOLO11n/YOLOv8n ONNX, INT8, exported at `input_size` |
+| `input_size` | `320` | `[160, 1280]`, multiple of 32 | square model input side |
+| `execution_provider` | `"auto"` | `auto`, `openvino`, `cpu` | `auto` uses OpenVINO when the runtime has it, else the CPU provider; `openvino` fails startup without it |
+| `openvino_device` | `"AUTO"` | non-empty | OpenVINO `device_type`: `CPU`, `GPU` (Intel iGPU) or `AUTO` |
+| `inference_threads` | `0` | `≤ 256` | cores the inference pool uses; `0` = every core but one |
+| `max_batch` | `4` | `[1, 32]` | most motion regions, across cameras, in one inference batch |
+| `max_regions_per_frame` | `3` | `[1, 16]` | most motion regions one analysed frame submits; more are merged |
 | `model_sha256` | unset | — | lowercase-hex SHA-256, verified at startup |
 | `confidence_threshold` | `0.45` | `[0.0, 1.0]` | minimum confidence to publish |
-| `event_debounce` | `10s` | — | per (camera, label) debounce |
+| `event_debounce` | `10s` | — | per (camera, label) debounce on new tracked objects |
 | `decode_failure_threshold` | `10` | — | consecutive keyframe-decode failures per camera before `cv:camera:{id}` degrades ([cv/pipeline](cv/pipeline.md)); `0` disables the signal (failures still counted) |
 | `write_retry_capacity` | `512` | — | deferred-write queue capacity for detection/face rows whose insert failed; overflow drops oldest loudly ([cv/pipeline](cv/pipeline.md)) |
 | `write_retry_max_age` | `5m` | — | deferred rows older than this drop (loudly) instead of retrying forever |
@@ -250,6 +256,7 @@ label, the embedded `id` is the UUID used in the database
 | `id` | required | UUID | the `CameraId` |
 | `name` | required | length ≥ 1 | display name |
 | `url` | required | scheme ∈ {rtsp, synthetic} | frame source: `rtsp://` = production RTSP ingest; `synthetic://` = built-in test-pattern ingest (dev/test/bench) |
+| `substream_url` | unset | scheme ∈ {rtsp, synthetic} | the low-resolution H.264 substream (about 640x360) motion and object detection analyse instead of `url`; same credentials. Unset, analysis sees only the main stream's keyframes |
 | `username` | unset | requires `password_env` | camera credentials |
 | `password_env` | unset | — | env var holding the password |
 | `onvif_url` | unset | scheme ∈ {http, https} | ONVIF device-service endpoint (conventionally `http://<host>/onvif/device_service`), consumed by the pull-point event subscription (`onvif_events`, [stream/onvif](stream/onvif.md) D7). **ONVIF is opt-in per camera**: unset means Falcon never speaks ONVIF to the camera. ONVIF authenticates with the same `username`/`password_env` pair as RTSP |
@@ -261,7 +268,7 @@ label, the embedded `id` is the UUID used in the database
 | `retention_days` | required | `[0, 3650]` | `0` = keep forever |
 | `motion_gating` | required | — | gate recording on motion; off = always record |
 | `motion_sensitivity` | `0.02` | f32, `(0.0, 1.0]` | fraction of a zone's pixels that must change before the zone fires ([stream/recording](stream/recording.md)) |
-| `motion_luma_threshold` | `12` | u8, `[1, 255]` | per-pixel luma delta (of 0..255) counted as changed; below it is sensor noise |
+| `motion_luma_threshold` | `12` | u8, `[1, 255]` | per-pixel luma delta (of 0..255) counted as changed, by the motion gate and by the analysis motion regions; below it is sensor noise |
 | `motion_cooldown_seconds` | `10.0` | f64, `[0.0, 3600.0]` | how long motion must stay absent before the gate returns to idle |
 | `zones` | `[]` | array of tables | named polygon motion zones; empty = one implicit zone covering the whole frame at `motion_sensitivity` |
 | `zones[].name` | required | String, non-empty, unique within the camera | zone label used in logs and events |

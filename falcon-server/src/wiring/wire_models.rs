@@ -7,10 +7,10 @@ use std::sync::Arc;
 use falcon_core::{AudioConfig, DetectionConfig, FaceConfig, FalconConfig};
 use falcon_db::Repositories;
 use falcon_vision::{
-    AnalyzerAudioFrame, ArcFaceConfig, AudioClassifier, AudioStreamSpec, CosineFaceMatcher,
-    CvError, FaceDetector, FaceEmbedder, FaceMatcher, G711Law, ModelStore, ObjectDetector,
+    AnalyzerAudioFrame, ArcFaceConfig, AudioClassifier, AudioStreamSpec, BatchDetector,
+    CosineFaceMatcher, CvError, FaceDetector, FaceEmbedder, FaceMatcher, G711Law, ModelStore,
     OrtArcFaceEmbedder, OrtRetinaFaceDetector, OrtYamnetClassifier, OrtYoloDetector,
-    RetinaFaceConfig, StubAudioClassifier, StubFaceDetector, StubFaceEmbedder, StubObjectDetector,
+    RetinaFaceConfig, SessionTuning, StubAudioClassifier, StubFaceDetector, StubFaceEmbedder,
     YamnetConfig, YoloConfig, ensure_ort_runtime,
 };
 use tracing::{info, warn};
@@ -29,48 +29,58 @@ const AUDIO_FRAME_QUEUE_CAPACITY: usize = 256;
 /// `detection.model_sha256` when it is set:
 ///
 /// - **file present (and, if a hash is configured, verified)** → the production
-///   [`OrtYoloDetector`];
-/// - **file absent** (`CvError::ModelNotFound`) → [`StubObjectDetector`] with an
-///   empty canned list and a prominent startup `warn!` that object detection is
-///   inert, naming the missing path (cv/detection.md `StubObjectDetector`);
+///   [`OrtYoloDetector`], on the configured execution provider with the
+///   inference pool's thread budget (adr/0012);
+/// - **file absent** (`CvError::ModelNotFound`) → `None` with a prominent
+///   startup `warn!` that object detection is inert, naming the missing path;
 /// - **integrity failure** (`CvError::IntegrityFailed`) or any other error →
 ///   propagated so startup aborts (fail closed, cv/models.md D2).
 ///
-/// The detector's own confidence threshold mirrors the scheduler's
-/// `detection.confidence_threshold` so postprocessing does not carry candidates
-/// the scheduler would only drop again (cv/detection.md D5).
+/// The detector keeps candidates down to the tracker's low threshold, which
+/// keeps tracks alive through weak frames (ByteTrack's second association).
 pub(super) async fn select_object_detector(
     detection: &DetectionConfig,
-) -> Result<Arc<dyn ObjectDetector>, CvError> {
+) -> Result<Option<Arc<dyn BatchDetector>>, CvError> {
     match ModelStore::ensure(&detection.model_path, detection.model_sha256.as_deref()).await {
         Ok(handle) => {
             // Preflight before the first ORT call: `ort` is `load-dynamic`
             // and *panics* when libonnxruntime is absent, which under
             // `panic = "abort"` kills the process instead of failing here.
             ensure_ort_runtime()?;
-            let detector = OrtYoloDetector::load(
+            let cores = std::thread::available_parallelism().map_or(1, usize::from);
+            let tuning = SessionTuning {
+                provider: detection.execution_provider,
+                openvino_device: detection.openvino_device.clone(),
+                intra_threads: detection.resolved_inference_threads(cores),
+            };
+            let detector = OrtYoloDetector::load_tuned(
                 &handle,
                 YoloConfig {
-                    confidence_threshold: detection.confidence_threshold,
+                    input_size: detection.input_size,
+                    confidence_threshold: super::wire_analysis::tracker_config(detection)
+                        .low_confidence,
                     ..YoloConfig::default()
                 },
+                &tuning,
             )?;
             info!(
                 model = %handle.path.display(),
                 sha256 = %handle.sha256,
                 size = handle.size,
+                provider = detector.provider().as_str(),
+                threads = tuning.intra_threads,
                 "object detection: OrtYoloDetector loaded"
             );
-            Ok(Arc::new(detector))
+            Ok(Some(Arc::new(detector)))
         }
         Err(CvError::ModelNotFound { path }) => {
             warn!(
                 model = %path.display(),
-                "OBJECT DETECTION DISABLED: detection.model_path does not exist, falling back to \
-                 an inert StubObjectDetector — no detection events will be produced. Provision a \
-                 YOLOv8 ONNX model at this path, or set detection.enabled = false to silence this."
+                "OBJECT DETECTION DISABLED: detection.model_path does not exist — no detection \
+                 or face events will be produced. Provision a YOLO ONNX model at this path, or \
+                 set detection.enabled = false to silence this."
             );
-            Ok(Arc::new(StubObjectDetector::new(vec![])))
+            Ok(None)
         }
         Err(e) => Err(e),
     }
@@ -284,28 +294,31 @@ pub(super) fn analyzer_audio_frame(
 
 /// The analysis models `run_server` hands the scheduler and the API.
 pub(super) struct Models {
-    pub(super) object_detector: Option<Arc<dyn ObjectDetector>>,
-    pub(super) face_detector: Option<Arc<dyn FaceDetector>>,
-    pub(super) face_embedder: Option<Arc<dyn FaceEmbedder>>,
+    /// `None` when detection is off or its model is missing: no camera is
+    /// analysed.
+    pub(super) object_detector: Option<Arc<dyn BatchDetector>>,
+    /// Present when `face.enabled`; faces are only looked for on tracked
+    /// people, so the stack is inert without the object detector.
+    pub(super) faces: Option<falcon_vision::FaceStack>,
     pub(super) face_matcher: Arc<dyn FaceMatcher>,
-    pub(super) scheduler_face_matcher: Option<Arc<dyn FaceMatcher>>,
 }
 
 /// Resolve every analysis model per the selection matrix.
 pub(super) async fn select(config: &FalconConfig, repos: &Repositories) -> eyre::Result<Models> {
-    // CV object detector + scheduler master switch ([server/wiring] matrix,
-    // Object detector row). `detection.enabled = false` skips object detection
-    // wholesale: no model is resolved, no camera is teed, and the
-    // `DetectionScheduler` is never spawned. When enabled, the detector is the
-    // production `OrtYoloDetector` if `detection.model_path` resolves through
-    // `ModelStore` (sha-verified when configured), else an inert stub with a
-    // loud startup warning.
-    let object_detector: Option<Arc<dyn ObjectDetector>> = if config.detection.enabled {
-        Some(select_object_detector(&config.detection).await?)
+    // Object detection master switch (adr/0011): `detection.enabled =
+    // false`, or a missing model, leaves no camera analysed at all.
+    let object_detector: Option<Arc<dyn BatchDetector>> = if config.detection.enabled {
+        select_object_detector(&config.detection).await?
     } else {
         info!("detection.enabled = false; object detection skipped");
         None
     };
+    if config.face.enabled && object_detector.is_none() {
+        warn!(
+            "face.enabled is set but object detection is not running: faces are only looked for \
+             on tracked people (adr/0011), so no face matches will be produced"
+        );
+    }
     // Face detector + embedder per the matrix (Face detector / Face embedder
     // rows), gated on `face.enabled`. Each resolves its model through
     // `ModelStore`: present ⇒ the production ORT impl (RetinaFace / ArcFace),
@@ -334,16 +347,17 @@ pub(super) async fn select(config: &FalconConfig, repos: &Repositories) -> eyre:
     if let Err(e) = face_matcher.refresh().await {
         warn!(error = %e, "face matcher initial refresh failed");
     }
-    let scheduler_face_matcher: Option<Arc<dyn FaceMatcher>> = if config.face.enabled {
-        Some(face_matcher.clone())
-    } else {
-        None
+    let faces = match (face_detector, face_embedder) {
+        (Some(detector), Some(embedder)) => Some(falcon_vision::FaceStack {
+            detector,
+            embedder,
+            matcher: face_matcher.clone(),
+        }),
+        _ => None,
     };
     Ok(Models {
         object_detector,
-        face_detector,
-        face_embedder,
+        faces,
         face_matcher,
-        scheduler_face_matcher,
     })
 }

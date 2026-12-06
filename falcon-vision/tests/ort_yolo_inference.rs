@@ -97,3 +97,49 @@ async fn ort_yolo_runs_real_inference_and_returns_well_formed_detections() {
         );
     }
 }
+
+/// A batch is the same as its items one at a time, on the CPU provider with
+/// a multi-threaded pool (adr/0012): batching changes cost, never results.
+#[tokio::test]
+#[ignore = "requires FALCON_TEST_YOLO_MODEL to point at a YOLO ONNX model"]
+async fn ort_yolo_batches_match_single_runs() {
+    use falcon_core::ExecutionProvider;
+    use falcon_vision::{BatchDetector, SessionTuning};
+
+    let Ok(path) = std::env::var("FALCON_TEST_YOLO_MODEL") else {
+        return;
+    };
+    let handle = ModelStore::ensure(&path, None)
+        .await
+        .expect("model resolves");
+    let detector = OrtYoloDetector::load_tuned(
+        &handle,
+        YoloConfig::default(),
+        &SessionTuning {
+            provider: ExecutionProvider::Cpu,
+            openvino_device: "AUTO".into(),
+            intra_threads: 3,
+        },
+    )
+    .expect("tuned session builds");
+    let crops: Vec<image::RgbImage> = (0..3u8)
+        .map(|i| {
+            image::RgbImage::from_fn(200 + u32::from(i) * 40, 180, |x, y| {
+                image::Rgb([(x % 255) as u8, (y % 255) as u8, i * 60])
+            })
+        })
+        .collect();
+    let batched = detector.detect_batch(&crops).expect("batch runs");
+    assert_eq!(batched.len(), crops.len());
+    for (crop, expected) in crops.iter().zip(&batched) {
+        let single = detector
+            .detect_batch(std::slice::from_ref(crop))
+            .expect("single runs");
+        assert_eq!(single.len(), 1);
+        assert_eq!(single[0].len(), expected.len());
+        for (a, b) in single[0].iter().zip(expected) {
+            assert_eq!(a.label, b.label);
+            assert!((a.confidence - b.confidence).abs() < 1e-3);
+        }
+    }
+}
