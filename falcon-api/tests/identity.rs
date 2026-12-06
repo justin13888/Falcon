@@ -1025,3 +1025,33 @@ async fn hls_streams_need_a_credential_and_a_grant() {
     assert_eq!(status(master(mine_row), cookie).await, 200);
     assert_eq!(status("/other".into(), None).await, 200);
 }
+
+/// Under `auth.enabled = false` (`dev-noauth`) HLS stays open, as it was
+/// before accounts existed: a dev player sends no credential.
+#[tokio::test]
+async fn hls_is_open_when_auth_is_not_enforced() {
+    use tower::ServiceExt as _;
+
+    let h = Harness::with(Options {
+        settings: AuthSettings {
+            enforced: false,
+            ..AuthSettings::default()
+        },
+        ..Options::default()
+    })
+    .await;
+    let app = axum::Router::new()
+        .route(
+            "/streams/{camera_id}/master.m3u8",
+            axum::routing::get(|| async { "#EXTM3U" }),
+        )
+        .layer(axum::middleware::from_fn_with_state(
+            h.api.context().auth.clone(),
+            falcon_api::require_stream_access,
+        ));
+    let req = axum::http::Request::builder()
+        .uri(format!("/streams/{}/master.m3u8", CameraId::new()))
+        .body(axum::body::Body::empty())
+        .unwrap();
+    assert_eq!(app.oneshot(req).await.unwrap().status().as_u16(), 200);
+}
