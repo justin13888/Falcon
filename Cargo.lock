@@ -1736,6 +1736,7 @@ dependencies = [
  "eyre",
  "falcon-api",
  "falcon-cli",
+ "falcon-client",
  "falcon-core",
  "falcon-db",
  "falcon-ingest",

@@ -71,6 +71,9 @@ bytes = { workspace = true }
 tower = { workspace = true, features = ["util"] }
 reqwest = { workspace = true, features = ["json"] }
 testkit = { workspace = true }
+# The end-to-end smoke test calls the REST API through the generated client
+# (adr/0002).
+falcon-client = { workspace = true }
 
 [lints]
 workspace = true

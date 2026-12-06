@@ -196,6 +196,7 @@ falcon-vision = { path = "falcon-vision" }
 falcon-live = { path = "falcon-live" }
 falcon-api = { path = "falcon-api" }
 falcon-cli = { path = "falcon-cli" }
+falcon-client = { path = "falcon-client" }
 testkit = { path = "testkit" }
 
 [workspace.lints.rust]
