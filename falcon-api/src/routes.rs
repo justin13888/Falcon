@@ -7,6 +7,7 @@
 //! operations take no credential: `/version`, because the AGPL source offer
 //! must not demand one, and sign-in and first-run setup, which issue one.
 
+mod alerts;
 mod auth;
 mod cameras;
 mod events;
@@ -158,6 +159,21 @@ pub(crate) fn router() -> Router<Api> {
                     users::get_user_cameras,
                     users::set_user_cameras,
                     users::revoke_user_sessions,
+                ])
+                .mount(kynos::routes![
+                    alerts::list_alert_rules,
+                    alerts::create_alert_rule,
+                    alerts::get_alert_rule,
+                    alerts::update_alert_rule,
+                    alerts::delete_alert_rule,
+                    alerts::list_alert_channels,
+                    alerts::create_alert_channel,
+                    alerts::delete_alert_channel,
+                    alerts::list_alert_notifications,
+                    alerts::get_alert_notification,
+                    alerts::send_test_alert,
+                    alerts::get_arming,
+                    alerts::set_arming,
                 ]),
         )
         .mount(kynos::routes![system::version])

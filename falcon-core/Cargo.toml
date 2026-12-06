@@ -51,6 +51,8 @@ serde_json = { workspace = true }
 mockall = { workspace = true }
 tempfile = { workspace = true }
 assert_matches = { workspace = true }
+# Arming schedules and quiet hours (src/alerts/schedule.rs).
+proptest = { workspace = true }
 # Enable figment's test-only Jail isolation utility.
 figment = { workspace = true, features = ["toml", "env", "test"] }
 

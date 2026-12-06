@@ -31,6 +31,7 @@ falcon-media = { workspace = true }
 falcon-ingest = { workspace = true }
 falcon-record = { workspace = true }
 falcon-vision = { workspace = true }
+falcon-alerts = { workspace = true }
 falcon-live = { workspace = true }
 falcon-cli = { workspace = true }
 falcon-api = { workspace = true }

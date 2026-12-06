@@ -6,11 +6,40 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
-description = "Alert rules and event delivery to external consumers"
+description = "Alert rules over review items and their delivery over SSE, UnifiedPush and signed webhooks"
 
-# No dependencies until the alert-rule engine lands (adr/0004); its only
-# workspace edge will be falcon-core (adr/0029).
+# Its only workspace edge is falcon-core (adr/0029): rules, channels and
+# the outbox are read through core ports that falcon-db implements.
 [dependencies]
+falcon-core = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+tokio-stream = { workspace = true }
+futures = { workspace = true }
+async-trait = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+jiff = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+metrics = { workspace = true }
+# Webhook and UnifiedPush POSTs (adr/0043); the HTTP client three crates
+# already use, rustls only.
+reqwest = { workspace = true }
+# Webhook signatures: HMAC-SHA256 (adr/0043). Both were already in the
+# dependency graph through hkdf.
+hmac = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
+proptest = { workspace = true }
+# A fake webhook receiver and UnifiedPush distributor.
+wiremock = { workspace = true }
+# The end-to-end test runs the engine and the outbox over the real
+# repositories (dev-dependencies are outside the adr/0029 allowlist).
+falcon-db = { workspace = true }
 
 [lints]
 workspace = true

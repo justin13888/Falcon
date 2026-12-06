@@ -7,7 +7,14 @@
 //! The `Repositories` bundle below groups them so server wiring can pass
 //! one struct around.
 
+mod alert_channel;
+mod alert_notification;
+mod alert_outbox;
+mod alert_ports;
+mod alert_row;
+mod alert_rule;
 mod api_token;
+mod arming;
 mod audio;
 mod audit;
 mod camera;
@@ -26,7 +33,12 @@ mod user;
 use std::sync::Arc;
 
 use crate::Pool;
+pub use alert_channel::{AlertChannelRepo, SqlxAlertChannelRepo};
+pub use alert_notification::{AlertNotificationRepo, SqlxAlertNotificationRepo};
+pub use alert_outbox::{AlertOutboxRepo, SqlxAlertOutboxRepo};
+pub use alert_rule::{AlertRuleRepo, SqlxAlertRuleRepo};
 pub use api_token::{ApiTokenRepo, SqlxApiTokenRepo};
+pub use arming::{ArmingRepo, SqlxArmingRepo};
 pub use audio::{AudioFilter, AudioRepo, SqlxAudioRepo};
 pub use audit::{AuditRepo, SqlxAuditRepo};
 pub use camera::{CameraRepo, SqlxCameraRepo};
@@ -43,7 +55,17 @@ pub use system_event::{SqlxSystemEventRepo, SystemEventRepo};
 pub use user::{AdminGuarded, SqlxUserRepo, UserChanges, UserRepo};
 
 #[cfg(any(test, feature = "mocks"))]
+pub use alert_channel::MockAlertChannelRepo;
+#[cfg(any(test, feature = "mocks"))]
+pub use alert_notification::MockAlertNotificationRepo;
+#[cfg(any(test, feature = "mocks"))]
+pub use alert_outbox::MockAlertOutboxRepo;
+#[cfg(any(test, feature = "mocks"))]
+pub use alert_rule::MockAlertRuleRepo;
+#[cfg(any(test, feature = "mocks"))]
 pub use api_token::MockApiTokenRepo;
+#[cfg(any(test, feature = "mocks"))]
+pub use arming::MockArmingRepo;
 #[cfg(any(test, feature = "mocks"))]
 pub use audio::MockAudioRepo;
 #[cfg(any(test, feature = "mocks"))]
@@ -111,6 +133,11 @@ pub struct Repositories {
     pub grants: Arc<dyn GrantRepo>,
     pub sessions: Arc<dyn SessionRepo>,
     pub api_tokens: Arc<dyn ApiTokenRepo>,
+    pub alert_rules: Arc<dyn AlertRuleRepo>,
+    pub alert_channels: Arc<dyn AlertChannelRepo>,
+    pub alert_notifications: Arc<dyn AlertNotificationRepo>,
+    pub alert_outbox: Arc<dyn AlertOutboxRepo>,
+    pub arming: Arc<dyn ArmingRepo>,
 }
 
 impl Repositories {
@@ -132,7 +159,12 @@ impl Repositories {
             users: Arc::new(SqlxUserRepo::new(pool.clone())),
             grants: Arc::new(SqlxGrantRepo::new(pool.clone())),
             sessions: Arc::new(SqlxSessionRepo::new(pool.clone())),
-            api_tokens: Arc::new(SqlxApiTokenRepo::new(pool)),
+            api_tokens: Arc::new(SqlxApiTokenRepo::new(pool.clone())),
+            alert_rules: Arc::new(SqlxAlertRuleRepo::new(pool.clone())),
+            alert_channels: Arc::new(SqlxAlertChannelRepo::new(pool.clone())),
+            alert_notifications: Arc::new(SqlxAlertNotificationRepo::new(pool.clone())),
+            alert_outbox: Arc::new(SqlxAlertOutboxRepo::new(pool.clone())),
+            arming: Arc::new(SqlxArmingRepo::new(pool)),
         }
     }
 }

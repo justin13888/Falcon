@@ -394,6 +394,24 @@ per-camera grant set. `sessions` (`transport` ∈ {`cookie`, `bearer`},
 `UNIQUE`): the secret is 256 random bits, so a fast hash is enough and a
 leaked table holds nothing a client can present.
 
+### Migration 0014 — alerts
+
+`0014_alerts.sql` (adr/0004, adr/0043, [server/alerts](../server/alerts.md))
+adds alerting. `alert_rules`: a user's filters as JSON arrays
+(`cameras_json`, `labels_json`, `zones_json`, `severities_json`,
+`arming_modes_json`; empty matches everything), `cooldown_seconds`, and
+quiet hours as three nullable integers set together. `alert_channels`:
+`kind` ∈ {`webhook`, `unified_push`}, `url`, and a webhook's HMAC `secret`
+stored as written, because signing needs the key. `alert_arming` is one
+row (`CHECK (id = 1)`), absent until first set, which reads as away with
+no schedule. `alert_notifications`: `UNIQUE (user_id, review_item_id)` is
+the dedup (a test's `NULL` item never collides); `rule_id`, `camera_id`
+and `review_item_id` carry no FK. Indexed by `(rule_id, camera_id,
+created_at)` for cooldown. `alert_deliveries` is the outbox, one row per
+notification and channel: `state` ∈ {`pending`, `delivered`, `failed`},
+`attempts`, `next_attempt_at` (also the claim lease), `last_error`;
+indexed by `(state, next_attempt_at)`.
+
 ### FK / cascade map
 
 | Table | FK | On camera delete… |
@@ -412,6 +430,9 @@ leaked table holds nothing a client can present.
 | `face_matches.camera_id` | **no FK** | face matches survive camera deletion |
 | `camera_grants.camera_id` → `cameras`, `.user_id` → `users` | `ON DELETE CASCADE` | the grant goes with either |
 | `sessions.user_id`, `api_tokens.user_id` → `users` | `ON DELETE CASCADE` | (account delete) its sessions and tokens go |
+| `alert_rules`, `alert_channels`, `alert_notifications` `.user_id` → `users` | `ON DELETE CASCADE` | (account delete) its rules, channels and notifications go |
+| `alert_notifications.rule_id`, `.camera_id`, `.review_item_id` | **no FK** | notifications survive their rule, camera and review item |
+| `alert_deliveries.notification_id` → `alert_notifications`, `.channel_id` → `alert_channels` | `ON DELETE CASCADE` | deliveries go with their notification or channel |
 | `system_events`, `audit_log` | none | survive everything |
 
 Consequences, deliberate (D6): deleting a camera erases its recording and

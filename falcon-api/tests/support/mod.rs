@@ -95,6 +95,14 @@ impl Harness {
             config_masks: Arc::new(options.config_masks),
             feed: JournalFeed::default(),
             exports: options.exports.clone(),
+            // The real engine over the harness's database and bus; nothing
+            // drains its outbox.
+            alerts: Arc::new(falcon_alerts::AlertEngine::new(
+                Arc::new(infra.repos.clone()),
+                infra.bus.clone(),
+                falcon_core::WallClock::shared(),
+                Arc::new(tokio::sync::Notify::new()),
+            )),
             shutdown: CancellationToken::new(),
             auth,
         };
