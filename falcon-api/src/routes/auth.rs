@@ -255,7 +255,13 @@ pub(crate) async fn setup(
     Inject(api): Inject<Arc<ApiContext>>,
     Json(body): Json<Setup>,
 ) -> Result<Created<Json<Account>>, SignInError> {
-    let keys = limit_keys(LimitKey::Setup);
+    // Per client only: a shared key would let any client lock setup for
+    // everyone, and a 256-bit token needs no global bound. The shared key
+    // stands in only where no client address is known.
+    let keys = match RequestMeta::current().client_ip {
+        Some(ip) => vec![LimitKey::Client(ip)],
+        None => vec![LimitKey::Setup],
+    };
     guarded(&api.auth, &keys, create_first_admin(&api, body)).await
 }
 

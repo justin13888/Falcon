@@ -21,7 +21,8 @@ pub enum LimitKey {
     User(String),
     /// The client address the host resolved.
     Client(IpAddr),
-    /// The first-run setup endpoint, which has no username.
+    /// First-run setup from a client whose address is unknown; setup has no
+    /// username, and a known address is counted as [`Self::Client`].
     Setup,
 }
 

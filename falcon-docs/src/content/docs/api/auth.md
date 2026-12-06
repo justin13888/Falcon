@@ -60,7 +60,8 @@ With no account, the server logs a one-time setup token at WARN on
 startup. `POST /api/setup {"setup_token", "username", "password"}` creates
 the first admin; afterwards the endpoint answers 409 and
 `GET /api/setup` reports `{"required": false}`. Wrong tokens count against
-the limiter.
+the client address only, so one client cannot lock setup for another;
+with no known address they share one count.
 
 `falcon admin create <username> [--role admin|operator|viewer]
 [--password-env VAR] [--all-cameras]` creates an account directly in the
