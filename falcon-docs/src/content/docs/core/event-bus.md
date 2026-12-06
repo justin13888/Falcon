@@ -56,6 +56,8 @@ it), so its serde form is contract: internally tagged with `type`,
 | `segment_written` | `SegmentWritten(SegmentWrittenEvent)` | `camera_id: CameraId`, `recording_id: RecordingId`, `segment_id: SegmentId`, `sequence: u64`, `duration_seconds: f64`, `size_bytes: u64`, `storage_key: String` (`falcon-core/src/event_bus.rs:90-99`) |
 | `camera_state_changed` | `CameraStateChanged(CameraStateChangedEvent)` | `camera_id: CameraId`, `state: CameraState`, `detail: Option<String>` (`falcon-core/src/event_bus.rs:101-106`) |
 | `system_health` | `SystemHealth(SystemHealthEvent)` | `component: String`, `status: HealthStatus`, `detail: Option<String>` (`falcon-core/src/event_bus.rs:118-123`) |
+| `review_item` | `ReviewItem(ReviewItemRow)` | the whole review item as written ([adr/0038](https://github.com/justin13888/Falcon/blob/master/adr/0038-review-items-zone-object-filters-and-analysis.pkl)); published by `PublishingReviewSink` **after** each upsert commits, for the alert engine and the event stream |
+| `alert_notification` | `AlertNotification` | a notification for one user, recorded with its outbox deliveries before it is published ([server/alerts](../server/alerts.md)); the event stream sends it only to that user |
 | `lagged` | `Lagged { lost: u64 }` | synthetic, emitted by the bus itself: `lost` = events dropped for *that subscriber* (`falcon-core/src/event_bus.rs:41-45`) |
 
 ### `CameraState` — the one canonical enum

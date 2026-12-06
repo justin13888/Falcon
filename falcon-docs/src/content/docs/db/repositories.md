@@ -233,6 +233,20 @@ limit, offset)` ordered `occurred_at DESC LIMIT ? OFFSET ?`
 (`audit.rs:76-91`).
 Append-only — no update or delete methods exist by design.
 
+**Alerts** (migration 0014, adr/0043, [server/alerts](../server/alerts.md)):
+
+| Repository | Contract |
+|---|---|
+| `AlertRuleRepo` | `create` (unknown user → `NotFound("user")`), `get`, `list_for_user` and `list_enabled` oldest first, `update`, `delete`. |
+| `AlertChannelRepo` | `create`, `get`, `list_for_user` oldest first, `delete` (cascades its deliveries). |
+| `ArmingRepo` | `get` answers away with no schedule until the first `set`, which upserts the one row. |
+| `AlertNotificationRepo` | `record` inserts a notification and its deliveries in one transaction, `ON CONFLICT DO NOTHING` on `(user_id, review_item_id)`, and answers whether it was new; `get`; `list_for_user` newest first; `deliveries`; `last_notified(rule, camera)` for cooldown; `prune_before`. |
+| `AlertOutboxRepo` | `due` (pending, `next_attempt_at <= now`, earliest due first, with channel and notification); `claim` moves `next_attempt_at` to a lease only if it still holds the value read, so one worker wins; `delivered`; `failed` with a retry time stays pending, without one fails. |
+
+`Repositories` implements the `AlertStore` and `AlertOutbox` ports for
+`falcon-alerts`. Its audience is `None` for a missing or disabled account,
+every camera for an admin or `all_cameras`, else the grants.
+
 `DetectionFilter`, `AudioFilter` and `ReviewFilter` also carry `cameras:
 Option<Vec<CameraId>>`, the caller's granted cameras (adr/0005): `None` is
 every camera, an empty set matches no row.
