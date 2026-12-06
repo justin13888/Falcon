@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use falcon_core::{ApiTokenId, SessionId, UserId};
-use falcon_db::{ApiToken, SessionTransport};
+use falcon_db::{ApiToken, SessionTransport, UserChanges};
 use jiff::Timestamp;
 use kynos::prelude::*;
 use uuid::Uuid;
@@ -79,7 +79,7 @@ pub(crate) async fn change_password(
     let id = account(&caller)?;
     let keys = [LimitKey::User(caller.username.clone())];
     let current = body.current_password;
-    let mut user = guarded(&api.auth, &keys, async {
+    guarded(&api.auth, &keys, async {
         let user = api
             .repositories
             .users
@@ -92,12 +92,19 @@ pub(crate) async fn change_password(
         if !verify_password(current, user.password_hash.clone()).await {
             return Err(SignInError::InvalidCredentials("current password is wrong"));
         }
-        Ok(user)
+        Ok(())
     })
     .await?;
-    user.password_hash = Some(new_password_hash(body.new_password).await?);
-    user.updated_at = Timestamp::now();
-    api.repositories.users.update(&user).await?;
+    // Only the hash: an admin's disable or role change made since the read
+    // above must survive this write.
+    let changes = UserChanges {
+        password_hash: Some(new_password_hash(body.new_password).await?),
+        ..UserChanges::default()
+    };
+    api.repositories
+        .users
+        .update(id, &changes, Timestamp::now())
+        .await?;
     api.repositories.sessions.delete_for_user(id).await?;
     record_audit(
         &api,

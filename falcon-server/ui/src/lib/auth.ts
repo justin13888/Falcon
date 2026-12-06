@@ -1,10 +1,18 @@
-// Browser Authorization Code + PKCE against the configured OIDC issuer
-// (docs/api/auth.md "Browser login", docs/server/ops-ui.md "Auth: browser
-// PKCE"). Falcon stays a pure resource server: this module talks to the
-// issuer directly from the browser; the server only ever verifies the bearer
-// token that results.
+// Browser sign-in, two ways (adr/0005, adr/0039):
 //
-// Pinned rules implemented here:
+// 1. Local accounts, the default: a username/password form posts to
+//    `POST /api/auth/login`, which sets the HttpOnly SameSite=Strict
+//    `falcon_session` cookie. The browser then sends the cookie itself, so
+//    no secret is ever readable from JavaScript; every non-GET request adds
+//    the `X-Falcon-CSRF` header the server demands of cookie callers. A
+//    server with no account yet answers `GET /api/setup` with
+//    `required: true`, and the UI shows the first-run setup screen instead.
+// 2. OIDC, only when `auth.issuer` and `auth.browser_client_id` are
+//    configured: Authorization Code + PKCE against the issuer, straight from
+//    the browser; the server only ever verifies the bearer token that
+//    results.
+//
+// Pinned rules for the OIDC path:
 // - S256 challenge only; `state` and `nonce` on every authorization request.
 // - `code_verifier`/`state` sit in sessionStorage for the redirect
 //   round-trip ONLY and are removed on completion.
@@ -20,17 +28,26 @@ import type { FalconUiConfig } from "./config";
 
 export type AuthPhase =
   | "disabled" // dev-noauth: requests go out unauthenticated
+  | "setup" // no account exists yet: first-run setup creates the first admin
   | "unauthenticated" // needs an interactive login
-  | "pending" // discovery / silent renewal / code exchange in flight
+  | "pending" // session probe / discovery / silent renewal / code exchange in flight
   | "authenticated"
   | "error";
 
+/** How an authenticated browser proves itself to the server. */
+export type AuthVia = "session" | "oidc";
+
 export interface AuthSnapshot {
   phase: AuthPhase;
-  /** Human-readable detail for the error phase. */
+  /**
+   * Human-readable detail for the error phase, or the reason first-run
+   * setup ended on the login form instead of signed in.
+   */
   detail?: string;
-  /** Subject/email best-effort decoded from the token for the header chip. */
+  /** Username, or subject/email decoded from the OIDC token, for the header chip. */
   who?: string;
+  /** Set in the authenticated phase: what `logout` has to end. */
+  via?: AuthVia;
 }
 
 interface Discovery {
@@ -64,9 +81,164 @@ let cfg: FalconUiConfig | null = null;
 let discovery: Discovery | null = null;
 let renewTimer: ReturnType<typeof setTimeout> | null = null;
 
-/** The bearer token for GraphQL calls, or null (dev-noauth / logged out). */
+/** How the current authenticated state was reached, or null. */
+let via: AuthVia | null = null;
+
+/** The OIDC silent renewal in flight, which every caller and 401 joins. */
+let renewing: Promise<boolean> | null = null;
+
+/** The OIDC bearer token for API calls, or null (session cookie / dev-noauth / logged out). */
 export function token(): string | null {
   return accessToken;
+}
+
+/** Whether this deployment offers the OIDC sign-in path at all. */
+export function oidcConfigured(config: FalconUiConfig): boolean {
+  return config.authEnabled && config.issuer !== null && config.clientId !== null;
+}
+
+// --- local accounts: cookie session ---------------------------------------
+
+/** The header an unsafe cookie-authenticated request must carry (adr/0039). */
+export const CSRF_HEADER = "X-Falcon-CSRF";
+
+/**
+ * Headers for a same-origin API request. Any method but GET, HEAD and
+ * OPTIONS carries `X-Falcon-CSRF`, which a cross-site form cannot send and
+ * the server requires alongside the session cookie; its value is not
+ * checked. An OIDC bearer token rides along when one is held.
+ */
+export function apiHeaders(
+  method: string,
+  bearer: string | null,
+  json: boolean,
+): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (json) headers["content-type"] = "application/json";
+  if (!["GET", "HEAD", "OPTIONS"].includes(method.toUpperCase())) headers[CSRF_HEADER] = "1";
+  if (bearer) headers["authorization"] = `Bearer ${bearer}`;
+  return headers;
+}
+
+/** A same-origin request to the REST API, cookie and CSRF header included. */
+export function apiFetch(method: string, path: string, body?: unknown): Promise<Response> {
+  return fetch(path, {
+    method,
+    credentials: "same-origin",
+    headers: apiHeaders(method, accessToken, body !== undefined),
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+  });
+}
+
+/** The fields of an RFC 9457 problem body the UI reads. */
+export interface Problem {
+  title?: string;
+  detail?: string;
+}
+
+/**
+ * The sentence a sign-in or setup form shows for a failed response. A 429
+ * names the wait from `Retry-After`; anything else shows the problem's
+ * `detail` (the server keeps a failed sign-in uniform, so this never says
+ * which credential was wrong), falling back to its title and the status.
+ */
+export function failureMessage(
+  status: number,
+  problem: Problem | null,
+  retryAfter: string | null,
+): string {
+  if (status === 429) {
+    const secs = retryAfter !== null ? Number.parseInt(retryAfter, 10) : Number.NaN;
+    return Number.isFinite(secs) && secs > 0
+      ? `Too many failed attempts; try again in ${secs} s.`
+      : "Too many failed attempts; try again later.";
+  }
+  return problem?.detail || problem?.title || `Request failed (HTTP ${status}).`;
+}
+
+async function failureOf(resp: Response): Promise<string> {
+  let problem: Problem | null = null;
+  try {
+    problem = (await resp.json()) as Problem;
+  } catch {
+    // Not a problem body (a proxy's error page): status alone.
+  }
+  return failureMessage(resp.status, problem, resp.headers.get("retry-after"));
+}
+
+function authenticated(who: string | undefined, how: AuthVia) {
+  via = how;
+  store.set({ phase: "authenticated", via: how, ...(who ? { who } : {}) });
+}
+
+/**
+ * Sign in with a local account's password. On success the server has set
+ * the session cookie and the store turns authenticated; on failure the
+ * store is left as it was and the message for the form is returned.
+ */
+export async function signIn(username: string, password: string): Promise<string | null> {
+  let resp: Response;
+  try {
+    resp = await apiFetch("POST", "/api/auth/login", { username, password, transport: "cookie" });
+  } catch (e) {
+    return `Cannot reach the server: ${String(e)}`;
+  }
+  if (!resp.ok) return failureOf(resp);
+  const session = (await resp.json()) as { user?: { username?: string } };
+  authenticated(session.user?.username ?? username, "session");
+  return null;
+}
+
+/**
+ * Create the first admin with the one-time setup token the server logged at
+ * startup, then sign straight in as it. A 409 means setup closed meanwhile
+ * (another browser, or `falcon admin create`): the store moves to the login
+ * form and the message says why.
+ */
+export async function completeSetup(
+  setupToken: string,
+  username: string,
+  password: string,
+): Promise<string | null> {
+  let resp: Response;
+  try {
+    resp = await apiFetch("POST", "/api/setup", { setup_token: setupToken, username, password });
+  } catch (e) {
+    return `Cannot reach the server: ${String(e)}`;
+  }
+  if (resp.status === 409) return toLoginForm(await failureOf(resp));
+  if (!resp.ok) return failureOf(resp);
+  const failed = await signIn(username, password);
+  return failed === null ? null : toLoginForm(failed);
+}
+
+/**
+ * Leave setup for the login form. The setup screen unmounts with the
+ * phase change, so the reason rides along as `detail` for the form.
+ */
+function toLoginForm(reason: string): string {
+  store.set({ phase: "unauthenticated", detail: reason });
+  return reason;
+}
+
+/**
+ * Probe for an existing sign-in: setup first (no account means nobody can
+ * be signed in), then the session cookie via `GET /api/me`. Returns false
+ * when neither applies and an interactive login is needed.
+ */
+async function probeSession(): Promise<boolean> {
+  const setup = await apiFetch("GET", "/api/setup");
+  if (setup.ok && ((await setup.json()) as { required?: boolean }).required === true) {
+    via = null;
+    store.set({ phase: "setup" });
+    return true;
+  }
+  const me = await apiFetch("GET", "/api/me");
+  if (me.ok) {
+    authenticated(((await me.json()) as { username?: string }).username, "session");
+    return true;
+  }
+  return false;
 }
 
 // --- small pure helpers (unit-tested in auth.test.ts) ----------------------
@@ -177,7 +349,7 @@ function adopt(resp: TokenResponse, nonce: string | null) {
     (typeof claims?.["email"] === "string" && claims["email"]) ||
     (typeof claims?.["sub"] === "string" && claims["sub"]) ||
     undefined;
-  store.set({ phase: "authenticated", ...(who ? { who } : {}) });
+  authenticated(who, "oidc");
   scheduleRenew(bearer, resp.expires_in);
 }
 
@@ -200,8 +372,8 @@ async function exchangeCode(code: string, verifier: string): Promise<TokenRespon
   return (await resp.json()) as TokenResponse;
 }
 
-/** Interactive login: full top-level redirect to the issuer. */
-export async function login(): Promise<void> {
+/** Interactive OIDC login: full top-level redirect to the issuer. */
+export async function loginWithIssuer(): Promise<void> {
   if (!cfg?.clientId) {
     store.set({ phase: "error", detail: "auth.browser_client_id not configured" });
     return;
@@ -279,9 +451,19 @@ export async function completeLogin(config: FalconUiConfig): Promise<boolean> {
  * request in a hidden iframe with `prompt=none`. The callback page inside the
  * iframe posts `code`/`state` back; verifier and state never leave memory
  * here. Resolves true on success, false when an interactive login is needed.
+ * A call while a renewal runs joins it rather than starting a second one.
  */
-export async function silentRenew(): Promise<boolean> {
-  if (!cfg?.authEnabled || !cfg.clientId) return false;
+export function silentRenew(): Promise<boolean> {
+  if (renewing === null) {
+    renewing = renewOnce().finally(() => {
+      renewing = null;
+    });
+  }
+  return renewing;
+}
+
+async function renewOnce(): Promise<boolean> {
+  if (!cfg || !oidcConfigured(cfg) || !cfg.clientId) return false;
   store.update((s) => (s.phase === "authenticated" ? s : { phase: "pending" }));
   try {
     const d = await ensureDiscovery();
@@ -330,10 +512,27 @@ export async function silentRenew(): Promise<boolean> {
   }
 }
 
-/** Clear the in-memory token and end the issuer session (auth.md). */
+/**
+ * Sign out. A cookie session is ended on the server (`POST
+ * /api/auth/logout` deletes it and clears the cookie); the UI forgets it
+ * whatever that answers, since a failed request leaves nothing this browser
+ * could still clear. An OIDC sign-in drops the in-memory token and ends the
+ * issuer session (auth.md).
+ */
 export async function logout(): Promise<void> {
+  const was = via;
+  via = null;
   accessToken = null;
   if (renewTimer !== null) clearTimeout(renewTimer);
+  if (was === "session") {
+    try {
+      await apiFetch("POST", "/api/auth/logout");
+    } catch {
+      // Unreachable server: the session still expires at its TTL.
+    }
+    store.set({ phase: "unauthenticated" });
+    return;
+  }
   store.set({ phase: "unauthenticated" });
   try {
     const d = await ensureDiscovery();
@@ -347,23 +546,49 @@ export async function logout(): Promise<void> {
 }
 
 /**
- * Boot-time initialisation: dev-noauth skips login entirely (ops-ui.md);
- * otherwise a reload has no in-memory token, so try one silent renewal and
- * fall back to the interactive login button.
+ * Boot-time initialisation: dev-noauth skips login entirely (ops-ui.md).
+ * Otherwise first-run setup wins when no account exists, then a session
+ * cookie that is still valid; failing both, an OIDC deployment tries one
+ * silent renewal (a reload has no in-memory token), and the login form is
+ * the fallback.
  */
 export async function initAuth(config: FalconUiConfig): Promise<void> {
   cfg = config;
+  via = null;
   if (!config.authEnabled) {
     store.set({ phase: "disabled" });
     return;
   }
   store.set({ phase: "pending" });
-  await silentRenew();
+  try {
+    if (await probeSession()) return;
+  } catch (e) {
+    store.set({ phase: "error", detail: `Cannot reach the server: ${String(e)}` });
+    return;
+  }
+  if (oidcConfigured(config)) {
+    await silentRenew();
+    return;
+  }
+  store.set({ phase: "unauthenticated" });
 }
 
-/** GraphQL saw a 401: the token aged out mid-session — renew, then re-login. */
+/**
+ * The API saw a 401 mid-session. A cookie session is not extended by use,
+ * so it has simply expired: back to the login form. An OIDC token is
+ * renewed silently first. While a renewal runs, a 401 (another request
+ * that carried the expired token) is left to it: the renewal alone
+ * decides between a fresh token and the login form.
+ */
 export function onUnauthorized(): void {
   if (!cfg?.authEnabled) return;
+  if (renewing !== null) return;
   accessToken = null;
-  void silentRenew();
+  if (via === "oidc") {
+    via = null;
+    void silentRenew();
+    return;
+  }
+  via = null;
+  store.set({ phase: "unauthenticated" });
 }
