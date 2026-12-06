@@ -12,9 +12,10 @@
 //! Both listeners serve the probes; `/metrics` is mounted on the ops listener
 //! only, by passing it the metrics handle.
 
-use std::collections::BTreeMap;
-use std::future::Future;
-use std::pin::Pin;
+mod readiness;
+#[cfg(test)]
+mod tests;
+
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -25,13 +26,13 @@ use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use falcon_core::MetricsHandle;
-use falcon_db::Repositories;
-use falcon_storage::{Storage, StorageKey};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-#[cfg(test)]
-mod tests;
+pub use readiness::{
+    CameraOwnership, CheckStatus, OwnershipProbe, ProbeFuture, ReadinessProbe, ReadinessReport,
+    readiness_probe,
+};
 
 /// How often the [`Heartbeat`] task beats.
 pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
@@ -154,109 +155,6 @@ impl Startup {
     #[must_use]
     pub fn is_done(&self) -> bool {
         StartupStep::ALL.into_iter().all(|s| self.is_complete(s))
-    }
-}
-
-/// Outcome of a single readiness dependency check.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CheckStatus {
-    Ok,
-    /// The dependency is unusable; the string is a human-readable detail.
-    Failed(String),
-}
-
-/// Per-dependency outcomes produced by a [`ReadinessProbe`]. Ready iff every
-/// check is [`CheckStatus::Ok`].
-#[derive(Debug, Clone, Default)]
-pub struct ReadinessReport {
-    pub checks: BTreeMap<String, CheckStatus>,
-}
-
-impl ReadinessReport {
-    #[must_use]
-    pub fn is_ready(&self) -> bool {
-        self.checks.values().all(|s| matches!(s, CheckStatus::Ok))
-    }
-}
-
-/// How many cameras this process owns, and whether any camera needs an
-/// owner at all.
-///
-/// Until per-camera leases exist (adr/0007), a process owns every camera it
-/// runs a chain for, so `owned` is the number of running chains.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CameraOwnership {
-    /// Cameras whose recording this process holds.
-    pub owned: usize,
-    /// Whether any camera is configured, and so needs an owner.
-    pub any_expected: bool,
-}
-
-impl CameraOwnership {
-    /// Ready when this process owns at least one camera, or none is
-    /// expected (adr/0017).
-    #[must_use]
-    pub fn is_ready(self) -> bool {
-        self.owned > 0 || !self.any_expected
-    }
-}
-
-/// A boxed future, as the probe closures return.
-pub type ProbeFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
-
-/// Reports this process's [`CameraOwnership`], or why it could not.
-pub type OwnershipProbe =
-    Arc<dyn Fn() -> ProbeFuture<Result<CameraOwnership, String>> + Send + Sync>;
-
-/// A closure that probes live dependencies and reports each check's outcome.
-/// Built by the composition root via [`readiness_probe`].
-pub type ReadinessProbe = Arc<dyn Fn() -> ProbeFuture<ReadinessReport> + Send + Sync>;
-
-/// Build the readiness probe from the runtime dependency handles. It runs a
-/// lightweight database query through the pool (`database`), a storage
-/// `head` on a sentinel key (`storage`: a missing sentinel still proves the
-/// backend is reachable; only an error fails), and `ownership` (`cameras`).
-/// There is no disk check (adr/0017).
-#[must_use]
-pub fn readiness_probe(
-    repos: Repositories,
-    storage: Arc<dyn Storage>,
-    ownership: OwnershipProbe,
-) -> ReadinessProbe {
-    Arc::new(move || {
-        let repos = repos.clone();
-        let storage = storage.clone();
-        let ownership = ownership.clone();
-        Box::pin(async move {
-            let mut checks = BTreeMap::new();
-
-            let database = match repos.cameras.list(1, 0).await {
-                Ok(_) => CheckStatus::Ok,
-                Err(e) => CheckStatus::Failed(e.to_string()),
-            };
-            checks.insert("database".to_string(), database);
-
-            let storage_status = match StorageKey::new("_falcon/readiness-probe") {
-                Ok(sentinel) => match storage.head(&sentinel).await {
-                    Ok(_) => CheckStatus::Ok,
-                    Err(e) => CheckStatus::Failed(e.to_string()),
-                },
-                Err(e) => CheckStatus::Failed(e.to_string()),
-            };
-            checks.insert("storage".to_string(), storage_status);
-
-            checks.insert("cameras".to_string(), ownership_status(ownership().await));
-
-            ReadinessReport { checks }
-        })
-    })
-}
-
-fn ownership_status(ownership: Result<CameraOwnership, String>) -> CheckStatus {
-    match ownership {
-        Ok(o) if o.is_ready() => CheckStatus::Ok,
-        Ok(_) => CheckStatus::Failed("cameras are configured but this process owns none".into()),
-        Err(detail) => CheckStatus::Failed(detail),
     }
 }
 

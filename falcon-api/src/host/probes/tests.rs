@@ -8,6 +8,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use tower::ServiceExt as _;
 
+use super::readiness::ownership_status;
 use super::*;
 
 async fn get(router: &Router, path: &str) -> (StatusCode, String) {
