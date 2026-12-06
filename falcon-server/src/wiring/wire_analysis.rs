@@ -194,6 +194,7 @@ impl AnalysisRig {
             max_face_attempts: MAX_FACE_ATTEMPTS,
             decode_failure_threshold: self.detection.decode_failure_threshold,
             motion: AnalysisMotion::new(cfg.motion_source, device),
+            masks: cfg.masks.clone(),
         }
     }
 

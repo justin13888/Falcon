@@ -28,7 +28,7 @@ mod scheduler;
 pub use analysis::{
     AnalysisAccessUnit, AnalysisFeed, AnalysisMotion, AnalysisOutputs, BatchDetector,
     CameraAnalyzer, CameraAnalyzerConfig, DeviceMotion, DeviceMotionConfig, DeviceVerdict,
-    FaceStack, FrameSampler, InferenceError, InferenceOutcome, InferenceScheduler,
+    FaceStack, FrameMask, FrameSampler, InferenceError, InferenceOutcome, InferenceScheduler,
     InferenceSchedulerConfig, MotionRegionConfig, MotionRegionDetector, PixelRect, RegionCrop,
     SubstreamDecoder, Track, TrackEvent, Tracker, TrackerConfig, YuvFrame,
 };

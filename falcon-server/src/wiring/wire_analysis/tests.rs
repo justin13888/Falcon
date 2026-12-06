@@ -117,6 +117,20 @@ async fn regions_use_the_cameras_luma_threshold() {
     assert_eq!(rig.analyzer_config(&cfg, None).regions.luma_threshold, 7);
 }
 
+/// adr/0037: the camera's effective masks reach its analyzer.
+#[tokio::test]
+async fn the_cameras_masks_reach_its_analyzer() {
+    let infra = testkit::TestInfra::new().await.unwrap();
+    let rig = test_rig(Arc::new(NoDetector), &infra.repos, &infra.bus);
+    let mut cfg = testkit::synthetic_camera_config(CameraId::new());
+    assert!(rig.analyzer_config(&cfg, None).masks.is_empty());
+    cfg.masks = vec![falcon_core::MaskConfig {
+        name: "window".into(),
+        polygon: vec![[0.0, 0.0], [0.2, 0.0], [0.2, 0.2]],
+    }];
+    assert_eq!(rig.analyzer_config(&cfg, None).masks, cfg.masks);
+}
+
 fn onvif_camera(source: falcon_core::MotionSource) -> CameraConfig {
     let mut cfg = testkit::synthetic_camera_config(CameraId::new());
     cfg.onvif_url = Some(url::Url::parse("http://cam.lan/onvif/device_service").unwrap());

@@ -177,6 +177,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         max_face_attempts: 0,
         decode_failure_threshold: 3,
         motion: falcon_vision::AnalysisMotion::Luma,
+        masks: Vec::new(),
     };
     let camera = CameraId::new();
     let analyzer = CameraAnalyzer::new(

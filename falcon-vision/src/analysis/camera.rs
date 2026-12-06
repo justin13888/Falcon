@@ -12,6 +12,9 @@
 //! detection event, and a confirmed `person` track is handed to the face
 //! stack, cropped, until it is matched or out of attempts.
 //!
+//! Every decoded frame has the camera's masks applied first, so masked
+//! pixels reach neither motion, inference nor the face stack (adr/0037).
+//!
 //! A camera whose motion source is its own ONVIF detector (adr/0035)
 //! decodes only while that detector reports motion, resuming at a
 //! keyframe, and infers on whole-frame tiles instead of luma regions.
@@ -20,7 +23,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use falcon_core::{CameraId, HealthRegistry, HealthSignal};
+use falcon_core::{CameraId, HealthRegistry, HealthSignal, MaskConfig};
 use jiff::Timestamp;
 use metrics::{counter, histogram};
 use tokio::sync::{mpsc, oneshot};
@@ -34,6 +37,7 @@ use super::faces::FaceStack;
 use super::feed::AnalysisAccessUnit;
 use super::frame::YuvFrame;
 use super::inference::{InferenceError, InferenceOutcome, InferenceScheduler, RegionCrop};
+use super::mask::FrameMask;
 use super::regions::{MotionRegionConfig, MotionRegionDetector, full_frame_tiles};
 use super::tracker::{Track, TrackEvent, Tracker, TrackerConfig};
 use crate::decoder::KeyframeCodec;
@@ -55,6 +59,8 @@ pub struct CameraAnalyzerConfig {
     pub decode_failure_threshold: u32,
     /// What triggers inference (adr/0035).
     pub motion: AnalysisMotion,
+    /// Regions of the frame analysis never sees (adr/0037).
+    pub masks: Vec<MaskConfig>,
 }
 
 /// Cause keys on the shared `cv:camera:{id}` health component.
@@ -191,6 +197,9 @@ impl CameraAnalyzer {
 
     fn on_frame(&self, state: &mut State, frame: YuvFrame, received_at: Timestamp, plan: UnitPlan) {
         counter!("falcon_vision_frames_analysed_total").increment(1);
+        // Masked pixels are gone before motion, inference and face crops
+        // read the frame (adr/0037).
+        let frame = state.masks.apply(frame);
         // A background left stale while luma was not running would report
         // the whole gap as motion, so it is re-learnt.
         if plan.luma && !state.luma_live {
@@ -339,6 +348,7 @@ struct State {
     decoder: Option<Box<SubstreamDecoder>>,
     sampler: FrameSampler,
     regions: MotionRegionDetector,
+    masks: FrameMask,
     tracker: Tracker,
     emitter: Emitter,
     inflight: Option<Inflight>,
@@ -364,6 +374,7 @@ impl State {
             },
             sampler: FrameSampler::new(analyzer.config.analysis_fps),
             regions: MotionRegionDetector::new(regions),
+            masks: FrameMask::new(&analyzer.config.masks),
             tracker: Tracker::new(analyzer.config.tracker.clone()),
             emitter: Emitter::new(analyzer.camera_id, analyzer.config.event_debounce),
             inflight: None,

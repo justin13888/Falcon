@@ -117,11 +117,19 @@ impl FaceMatcher for AlwaysMatcher {
 #[derive(Default)]
 struct CountingDetector {
     crops: Mutex<usize>,
+    /// Whether any crop held a near-white pixel: the test person.
+    saw_bright: Mutex<bool>,
 }
 
 impl BatchDetector for CountingDetector {
     fn detect_batch(&self, crops: &[RgbImage]) -> Result<Vec<Vec<Detection>>, CvError> {
         *self.crops.lock() += crops.len();
+        if crops
+            .iter()
+            .any(|c| c.pixels().any(|p| p.0.iter().all(|v| *v > 220)))
+        {
+            *self.saw_bright.lock() = true;
+        }
         BrightPersonDetector.detect_batch(crops)
     }
     fn input_size(&self) -> u32 {
@@ -146,6 +154,16 @@ async fn analyse(units: Vec<AnalysisAccessUnit>, faces: bool) -> Rig {
 
 /// Run one analyzer following `motion` over `units` to completion.
 async fn analyse_with(units: Vec<AnalysisAccessUnit>, faces: bool, motion: AnalysisMotion) -> Rig {
+    analyse_masked(units, faces, motion, Vec::new()).await
+}
+
+/// Run one analyzer with `masks` over `units` to completion.
+async fn analyse_masked(
+    units: Vec<AnalysisAccessUnit>,
+    faces: bool,
+    motion: AnalysisMotion,
+    masks: Vec<MaskConfig>,
+) -> Rig {
     let sink = Arc::new(MemorySink::default());
     let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(256));
     let matcher = Arc::new(AlwaysMatcher::default());
@@ -185,6 +203,7 @@ async fn analyse_with(units: Vec<AnalysisAccessUnit>, faces: bool, motion: Analy
         max_face_attempts: 3,
         decode_failure_threshold: 3,
         motion,
+        masks,
     };
     let health = HealthRegistry::new(bus.clone());
     let camera = CameraId::new();
@@ -349,6 +368,61 @@ async fn both_mode_infers_on_either_signal() {
         1,
         "device motion triggers"
     );
+}
+
+/// A mask over the standing person: x 128..176, y 67..115 of 320x192.
+fn mask_over_standing_person() -> Vec<MaskConfig> {
+    vec![MaskConfig {
+        name: "person".into(),
+        polygon: vec![[0.40, 0.35], [0.55, 0.35], [0.55, 0.60], [0.40, 0.60]],
+    }]
+}
+
+/// adr/0037: with the whole frame inferred, a person under a mask never
+/// reaches inference: the tiles are inferred, and none holds a pixel of it.
+#[tokio::test]
+async fn masked_pixels_never_reach_inference() {
+    let device = device_after(&[true], None);
+    let control = analyse_with(standing_person(), false, AnalysisMotion::Onvif(device)).await;
+    assert!(*control.detector.saw_bright.lock(), "unmasked, it is seen");
+
+    let device = device_after(&[true], None);
+    let rig = analyse_masked(
+        standing_person(),
+        true,
+        AnalysisMotion::Onvif(device),
+        mask_over_standing_person(),
+    )
+    .await;
+    assert!(*rig.detector.crops.lock() > 0, "the tiles were inferred");
+    assert!(!*rig.detector.saw_bright.lock(), "no masked pixel inferred");
+    assert!(rig.sink.detections.lock().is_empty());
+    assert_eq!(*rig.matcher.calls.lock(), 0, "nor face-matched");
+}
+
+/// adr/0037: motion inside a mask is no motion, so it costs no inference;
+/// a mask elsewhere in the frame changes nothing.
+#[tokio::test]
+async fn motion_under_a_mask_is_not_inferred() {
+    let left_half = vec![MaskConfig {
+        name: "left".into(),
+        polygon: vec![[0.0, 0.0], [0.5, 0.0], [0.5, 1.0], [0.0, 1.0]],
+    }];
+    let stream = || {
+        units(moving_square_stream(320, 192, 12, 24, |i| {
+            (i > 0).then(|| (20 + i * 3, 80))
+        }))
+    };
+    let rig = analyse_masked(stream(), false, AnalysisMotion::Luma, left_half).await;
+    assert_eq!(*rig.detector.crops.lock(), 0);
+    assert!(rig.sink.detections.lock().is_empty());
+
+    let right_half = vec![MaskConfig {
+        name: "right".into(),
+        polygon: vec![[0.6, 0.0], [1.0, 0.0], [1.0, 1.0], [0.6, 1.0]],
+    }];
+    let rig = analyse_masked(stream(), false, AnalysisMotion::Luma, right_half).await;
+    assert_eq!(rig.sink.detections.lock().len(), 1);
 }
 
 #[tokio::test]
