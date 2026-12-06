@@ -568,6 +568,46 @@ async fn the_quota_promotes_a_late_event_rather_than_evict_it() {
     assert!(!f.exists(&c[2]).await, "the non-event chunk goes");
 }
 
+/// A chunk the quota promotes ranks with the other events by age: when the
+/// quota still needs room, the older promoted chunk goes before a newer
+/// event listed in the same batch (adr/0044).
+#[tokio::test]
+async fn the_quota_ranks_a_promoted_chunk_with_the_events_by_age() {
+    let f = Fixture::new().await;
+    let cam = f.camera().await;
+    let mut c = Vec::new();
+    for i in 0..2u64 {
+        c.push(f.sealed(cam, i, now() - days(1) + mins(i as i64 * 2)).await);
+    }
+    f.review(cam.0, c[1].0.started_at, Some(c[1].0.ended_at))
+        .await;
+    let s = settings(RecordingMode::Continuous, 0, 0);
+    f.sweeper(vec![(cam.0, s.clone())])
+        .sweep_at(now())
+        .await
+        .unwrap();
+    assert_eq!(f.tier(&c[0]).await, ChunkTier::Continuous);
+    assert_eq!(f.tier(&c[1]).await, ChunkTier::Event);
+
+    // Reported after chunk 0 was tiered continuous; 200 bytes against 150.
+    f.review(cam.0, c[0].0.started_at, Some(c[0].0.ended_at))
+        .await;
+    let report = f
+        .sweeper(vec![(
+            cam.0,
+            RecordingSettings {
+                quota_bytes: 150,
+                ..s
+            },
+        )])
+        .sweep_at(now())
+        .await
+        .unwrap();
+    assert_eq!((report.promoted, report.deleted), (1, 1), "{report:?}");
+    assert!(!f.exists(&c[0]).await, "the older, promoted event goes");
+    assert!(f.exists(&c[1]).await, "the newer event stays");
+}
+
 /// One camera's backlog cannot starve the cameras after it: a sweep that
 /// exhausts its budget on a camera starts the next sweep at the camera
 /// after it.
