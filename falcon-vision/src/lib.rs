@@ -26,7 +26,8 @@ mod pcm;
 mod scheduler;
 
 pub use analysis::{
-    FrameSampler, MotionRegionConfig, MotionRegionDetector, PixelRect, SubstreamDecoder, YuvFrame,
+    FrameSampler, MotionRegionConfig, MotionRegionDetector, PixelRect, SubstreamDecoder, Track,
+    TrackEvent, Tracker, TrackerConfig, YuvFrame,
 };
 pub use audio::{
     AnalyzerAudioFrame, AudioAnalyzer, AudioAnalyzerConfig, AudioClass, AudioClassifier,

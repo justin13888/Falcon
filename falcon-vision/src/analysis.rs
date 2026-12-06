@@ -10,7 +10,9 @@ mod frame;
 mod regions;
 #[cfg(test)]
 mod test_stream;
+mod tracker;
 
 pub use decode::{FrameSampler, SubstreamDecoder};
 pub use frame::{PixelRect, YuvFrame};
 pub use regions::{MotionRegionConfig, MotionRegionDetector};
+pub use tracker::{Track, TrackEvent, Tracker, TrackerConfig};
