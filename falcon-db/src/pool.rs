@@ -331,13 +331,14 @@ async fn connect_postgres(config: &DatabaseConfig) -> Result<sqlx::PgPool, DbErr
 /// not a URL may be a libpq keyword/value string (`host=db password=…`), so
 /// its `password` pair is dropped too. A string is a URL only where what
 /// precedes its first `://` is an RFC 3986 scheme, so a keyword/value
-/// string holding `://` in a value is still read as one.
+/// string holding `://` in a value is still read as one; a URL inside such a
+/// string, as a word or a value, loses its userinfo password there too.
 fn sanitize_url(url: &str) -> String {
     let Some((scheme, rest)) = url
         .split_once("://")
         .filter(|(scheme, _)| is_url_scheme(scheme))
     else {
-        let kept = without_password_pair(url);
+        let kept = without_userinfo_password(&without_password_pair(url));
         return kept.split('?').next().unwrap_or(&kept).to_owned();
     };
     let rest = rest.split('?').next().unwrap_or(rest);
@@ -389,6 +390,34 @@ fn without_password_pair(s: &str) -> String {
         rest = &rest[consumed..];
     }
     kept.join(" ")
+}
+
+/// `s` with the userinfo password removed after every `://` in it. The
+/// authority runs to the next `/`, `?`, `#`, quote, or whitespace, and the
+/// userinfo to its last `@`; the user before the first `:` is kept, as the
+/// URL branch of [`sanitize_url`] keeps it.
+fn without_userinfo_password(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find("://") {
+        let (head, tail) = rest.split_at(i + "://".len());
+        out.push_str(head);
+        let authority_len = tail
+            .find(|c: char| matches!(c, '/' | '?' | '#' | '\'') || c.is_whitespace())
+            .unwrap_or(tail.len());
+        let authority = &tail[..authority_len];
+        match authority.rsplit_once('@') {
+            Some((userinfo, host)) => {
+                out.push_str(userinfo.split(':').next().unwrap_or_default());
+                out.push('@');
+                out.push_str(host);
+            }
+            None => out.push_str(authority),
+        }
+        rest = &tail[authority_len..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// The byte length of the libpq value `s` starts with.
