@@ -34,6 +34,7 @@ Subcommands (`cli.rs:24-49`; clap renders variants kebab-case):
 | `generate-key` | print a base64 (standard alphabet) random 32-byte master key to stdout (`main.rs:73-78`); pairs with the `env` key vault ([storage/encryption](../storage/encryption.md)) | none | none |
 | `discover` | WS-Discovery multicast probe for ONVIF devices; prints a listing, or `[cameras.<label>]` TOML with `--toml` (below) | **multi-thread** | none |
 | `camera-test` | probe one camera and print a structured JSON compatibility report to stdout (below) | **current-thread** | `init_minimal_stderr(&cfg.observability.log_filter)` — logs to **stderr** so the stdout report pipes cleanly (A3) |
+| `admin create <username>` | create a local account (admin by default) directly in the database after migrating; password from `--password-env VAR` or the first stdin line ([api/auth](../api/auth.md)) | **current-thread** | `init_minimal(&cfg.observability.log_filter)` |
 | `healthcheck` | HTTP GET the server's own `/health/live`; exit `0` when live, nonzero otherwise (below, `main.rs:87-123`) | **current-thread** (`main.rs:113-115`) | none |
 
 Process-wide setup: `color_eyre::install()` runs first for all commands
