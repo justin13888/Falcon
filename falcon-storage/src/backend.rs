@@ -398,7 +398,14 @@ impl Storage for OpendalStorage {
                 let size = self.head(key).await?.map_or(0, |m| m.size);
                 Err(out_of_bounds(size))
             }
-            Err(e) => Err(self.map_err(e)),
+            // opendal checks a ranged read's length itself and fails a short
+            // one as `Unexpected` ("reader got too little data"): S3 answers
+            // an overhanging range with the bytes it has. Only the object's
+            // size tells that apart from a transport failure.
+            Err(e) => match self.head(key).await {
+                Ok(Some(meta)) if end > meta.size => Err(out_of_bounds(meta.size)),
+                _ => Err(self.map_err(e)),
+            },
         }
     }
 
