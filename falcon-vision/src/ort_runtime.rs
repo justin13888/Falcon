@@ -261,6 +261,10 @@ pub(crate) fn resolve_provider(
     }
 }
 
+/// The graph optimisation every tuned session runs with.
+pub(crate) const SESSION_OPTIMIZATION: ort::session::builder::GraphOptimizationLevel =
+    ort::session::builder::GraphOptimizationLevel::Level3;
+
 /// Build a session for `path` on the provider `tuning` selects, with the
 /// CPU provider's threads set to the pool's budget. Under `auto`, an
 /// OpenVINO registration that fails falls back to the CPU provider.
@@ -275,12 +279,11 @@ pub(crate) fn tuned_session(
 ) -> Result<(ort::session::Session, ProviderChoice), CvError> {
     use ort::ep::ExecutionProvider as _;
     use ort::session::Session;
-    use ort::session::builder::GraphOptimizationLevel;
 
     let environment = ort_environment()?;
     let builder = || -> Result<ort::session::builder::SessionBuilder, CvError> {
         Ok(Session::builder(environment)?
-            .with_optimization_level(GraphOptimizationLevel::Level3)
+            .with_optimization_level(SESSION_OPTIMIZATION)
             .map_err(ort::Error::from)?
             .with_intra_threads(tuning.intra_threads.max(1))
             .map_err(ort::Error::from)?)
@@ -429,5 +432,17 @@ mod tests {
             resolve_provider(Openvino, false),
             Err(CvError::ProviderUnavailable(_))
         ));
+    }
+
+    /// ONNX Runtime 1.22, the runtime the image ships, refuses
+    /// `ORT_ENABLE_LAYOUT` ("graph_optimization_level is not valid"), which
+    /// ort maps `Level3` to; only `ORT_ENABLE_ALL` means full optimisation
+    /// on every runtime ort's api-22 floor admits.
+    #[test]
+    fn sessions_optimise_at_a_level_every_runtime_accepts() {
+        assert_eq!(
+            ort::sys::GraphOptimizationLevel::from(SESSION_OPTIMIZATION),
+            ort::sys::GraphOptimizationLevel::ORT_ENABLE_ALL
+        );
     }
 }
