@@ -116,6 +116,19 @@ refuse "masterKey.enabled=false: no key variable" "FALCON_MASTER_KEY" "$nokey"
 proxies="$(render "${key[@]}" --set 'trustedProxies[0]=10.244.0.0/16' --show-only templates/deployment.yaml)"
 expect "trustedProxies: a JSON list figment parses" 'value: "[\"10.244.0.0/16\"]"' "$proxies"
 
+# Falcon reads every FALCON_* variable as a config key (split on `__`) and
+# refuses unknown keys, ignoring only FALCON_CONFIG and FALCON_MASTER_KEY
+# (falcon-core config.rs). Any other FALCON_ name must be a nested key, or
+# the server refuses to start.
+everything="$(render "${ha[@]}" --set 'extraEnv[0].name=PLAIN' --set 'extraEnv[0].value=x' \
+  --show-only templates/deployment.yaml)"
+while read -r var; do
+  case "$var" in
+    FALCON_CONFIG | FALCON_MASTER_KEY | FALCON_*__*) ok "env $var is a config key or ignored" ;;
+    *) fail "env $var: Falcon would read it as an unknown config key" ;;
+  esac
+done < <(grep -oE 'name: FALCON_[A-Z0-9_]+' <<<"$everything" | sed 's/^name: //')
+
 # --- refusals ----------------------------------------------------------------
 rejects "SQLite refuses a second replica" "adr/0007" "${key[@]}" --set replicaCount=2
 rejects "a ReadWriteOnce volume refuses a second replica" "ReadWriteOnce" \
