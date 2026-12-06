@@ -25,6 +25,7 @@ use falcon_core::{
     AudioEvent, AudioEventRow, CameraId, Clock, DetectionSink, Event, EventBus, EventId,
     EventPayload, HealthRegistry, HealthSignal, RecordingCursors, RecordingId, SegmentId,
 };
+use futures::stream::FuturesUnordered;
 use futures::{Stream, StreamExt as _};
 use metrics::{counter, histogram};
 use parking_lot::Mutex;
@@ -36,6 +37,12 @@ use crate::error::CvError;
 use crate::pcm::{
     ANALYSIS_SAMPLE_RATE, AacPcmDecoder, AnalysisAccumulator, G711Law, MonoResampler, PcmChunk,
     decode_g711,
+};
+
+mod batch;
+
+pub use batch::{
+    AudioBatchConfig, AudioBatchError, AudioBatchScheduler, BatchAudioScorer, ClassScores,
 };
 
 /// How often the deferred-write queue retries failed audio rows — the same
@@ -60,9 +67,11 @@ pub struct SoundEvent {
 #[async_trait]
 pub trait AudioClassifier: Send + Sync + 'static {
     /// Inference over one mono 16 kHz f32 PCM buffer (normalized to
-    /// `[-1, 1]`). Results are already filtered by the implementation's own
-    /// confidence threshold.
-    async fn classify(&self, pcm: &[f32]) -> Result<Vec<SoundEvent>, CvError>;
+    /// `[-1, 1]`) captured by `camera_id`. Results are already filtered by
+    /// the implementation's own confidence threshold. The camera is the
+    /// fairness key a batching implementation shares runs across; a
+    /// stateless implementation ignores it.
+    async fn classify(&self, camera_id: CameraId, pcm: &[f32]) -> Result<Vec<SoundEvent>, CvError>;
 
     /// Stable list of every class the implementation can emit.
     fn classes(&self) -> &[AudioClass];
@@ -89,7 +98,11 @@ impl StubAudioClassifier {
 
 #[async_trait]
 impl AudioClassifier for StubAudioClassifier {
-    async fn classify(&self, _pcm: &[f32]) -> Result<Vec<SoundEvent>, CvError> {
+    async fn classify(
+        &self,
+        _camera_id: CameraId,
+        _pcm: &[f32],
+    ) -> Result<Vec<SoundEvent>, CvError> {
         Ok(self.events.clone())
     }
     fn classes(&self) -> &[AudioClass] {
@@ -236,6 +249,9 @@ pub struct AudioAnalyzer {
     /// name their footage ([core/recording-cursor]). `None` leaves them
     /// unlinked, which is legal and was the only prior behaviour.
     cursors: Option<RecordingCursors>,
+    /// Most buffers classifying at once; [`MAX_BUFFERS_IN_FLIGHT`] outside
+    /// tests, which lower it to reach the backpressure path cheaply.
+    max_in_flight: usize,
 }
 
 /// Cause key for consecutive audio-decode failures on `cv:camera:{id}`.
@@ -272,6 +288,7 @@ impl AudioAnalyzer {
             deferred: None,
             decode_failures: Mutex::new(HashMap::new()),
             cursors: None,
+            max_in_flight: MAX_BUFFERS_IN_FLIGHT,
         }
     }
 
@@ -387,22 +404,51 @@ impl AudioAnalyzer {
         );
         let mut flush_tick = tokio::time::interval(DEFERRED_FLUSH_INTERVAL);
         flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        // Buffers being classified. Classification runs concurrently, so
+        // buffers from different cameras reach a batching classifier
+        // together; emission stays on this loop, one buffer at a time, so
+        // debounce and persist-before-publish keep their serial semantics.
+        let mut in_flight = FuturesUnordered::new();
+        let mut frames_ended = false;
         loop {
+            if frames_ended && in_flight.is_empty() {
+                info!("audio frame stream ended");
+                return Ok(());
+            }
             tokio::select! {
                 biased;
                 () = cancel.cancelled() => {
                     debug!("audio analyzer cancellation requested");
                     return Ok(());
                 }
-                next = frames.next() => match next {
-                    None => {
-                        info!("audio frame stream ended");
-                        return Ok(());
-                    }
+                Some(done) = in_flight.next(), if !in_flight.is_empty() => {
+                    self.finish_classification(done).await;
+                }
+                next = frames.next(), if !frames_ended => match next {
+                    None => frames_ended = true,
                     Some(frame) => {
-                        if let Err(e) = self.handle_frame(&frame).await {
-                            warn!(camera_id = %frame.camera_id, error = %e,
-                                "audio frame handling failed");
+                        let buffers = match self.accumulate(&frame) {
+                            Ok(buffers) => buffers,
+                            Err(e) => {
+                                warn!(camera_id = %frame.camera_id, error = %e,
+                                    "audio frame handling failed");
+                                continue;
+                            }
+                        };
+                        for buffer in buffers {
+                            // Backpressure: a classifier that falls behind
+                            // stops frame intake here instead of growing
+                            // the in-flight set without bound.
+                            while in_flight.len() >= self.max_in_flight.max(1) {
+                                if let Some(done) = in_flight.next().await {
+                                    self.finish_classification(done).await;
+                                }
+                            }
+                            in_flight.push(classify_buffer(
+                                self.classifier.clone(),
+                                frame.camera_id,
+                                buffer,
+                            ));
                         }
                     }
                 },
@@ -465,19 +511,21 @@ impl AudioAnalyzer {
         Ok(state.accumulator.push(&resampled))
     }
 
-    #[instrument(skip(self, frame), fields(camera_id = %frame.camera_id))]
-    async fn handle_frame(&self, frame: &AnalyzerAudioFrame) -> Result<(), CvError> {
-        let buffers = self.accumulate(frame)?;
-        for buffer in buffers {
-            let started = Instant::now();
-            let events = self.classifier.classify(&buffer).await?;
-            histogram!("falcon_cv_audio_classify_seconds",
-                "classifier" => self.classifier.name())
-            .record(started.elapsed().as_secs_f64());
-            self.emit_events(frame.camera_id, buffer.len(), events)
-                .await?;
+    /// Record a finished classification and emit its events. Failures are
+    /// logged and counted, never propagated (cv/audio.md D3).
+    #[instrument(skip(self, done), fields(camera_id = %done.camera_id))]
+    async fn finish_classification(&self, done: Classified) {
+        histogram!("falcon_cv_audio_classify_seconds",
+            "classifier" => self.classifier.name())
+        .record(done.elapsed.as_secs_f64());
+        let outcome = match done.result {
+            Ok(events) => self.emit_events(done.camera_id, done.samples, events).await,
+            Err(e) => Err(e),
+        };
+        if let Err(e) = outcome {
+            warn!(camera_id = %done.camera_id, error = %e,
+                "audio buffer classification failed");
         }
-        Ok(())
     }
 
     /// Steps 3–7 of the per-camera flow (cv/audio.md): threshold, debounce,
@@ -571,6 +619,36 @@ impl AudioAnalyzer {
             }
         }
         Ok(())
+    }
+}
+
+/// Most analysis buffers classifying at once across every camera. Each
+/// camera completes a buffer every 4.8 s, so this only binds when the
+/// classifier has fallen far behind.
+const MAX_BUFFERS_IN_FLIGHT: usize = 64;
+
+/// One analysis buffer's classification, ready to emit.
+struct Classified {
+    camera_id: CameraId,
+    samples: usize,
+    elapsed: Duration,
+    result: Result<Vec<SoundEvent>, CvError>,
+}
+
+/// Classify one buffer. Owns everything it touches, so the analyzer can
+/// hold many of these in flight at once.
+async fn classify_buffer(
+    classifier: Arc<dyn AudioClassifier>,
+    camera_id: CameraId,
+    buffer: Vec<f32>,
+) -> Classified {
+    let started = Instant::now();
+    let result = classifier.classify(camera_id, &buffer).await;
+    Classified {
+        camera_id,
+        samples: buffer.len(),
+        elapsed: started.elapsed(),
+        result,
     }
 }
 
@@ -1054,5 +1132,131 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    /// Completes no classification until `cameras` of them are in flight
+    /// at once.
+    struct RendezvousClassifier {
+        barrier: tokio::sync::Barrier,
+    }
+
+    #[async_trait]
+    impl AudioClassifier for RendezvousClassifier {
+        async fn classify(
+            &self,
+            _camera_id: CameraId,
+            _pcm: &[f32],
+        ) -> Result<Vec<SoundEvent>, CvError> {
+            self.barrier.wait().await;
+            Ok(vec![sound(AudioClass::Alarm, 0.9)])
+        }
+        fn classes(&self) -> &[AudioClass] {
+            &AudioClass::ALL
+        }
+        fn name(&self) -> &'static str {
+            "rendezvous"
+        }
+    }
+
+    /// Buffers from different cameras classify concurrently, so a batching
+    /// classifier sees them together. A serial analyzer deadlocks here: the
+    /// first camera's classification waits for the second's.
+    #[tokio::test]
+    async fn cameras_classify_concurrently_and_every_buffer_emits() {
+        let classifier: Arc<dyn AudioClassifier> = Arc::new(RendezvousClassifier {
+            barrier: tokio::sync::Barrier::new(2),
+        });
+        let (analyzer, repo, _bus) =
+            analyzer_with(classifier, AudioAnalyzerConfig::default()).await;
+        let (a, b) = (CameraId::new(), CameraId::new());
+        let frames = stream::iter(vec![g711_frame(a), g711_frame(b)]);
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            analyzer.run(frames, CancellationToken::new()),
+        )
+        .await
+        .expect("both cameras' buffers must be in flight together")
+        .unwrap();
+        let rows = repo.list(&AudioFilter::default(), 10, 0).await.unwrap();
+        let mut cameras: Vec<CameraId> = rows.iter().map(|r| r.camera_id).collect();
+        cameras.sort_unstable();
+        let mut expected = vec![a, b];
+        expected.sort_unstable();
+        assert_eq!(cameras, expected, "each camera's buffer emits once");
+    }
+
+    /// Records the most classifications ever running at once; each one
+    /// holds for a while so that, unbounded, every ready frame would be in
+    /// flight together.
+    #[derive(Default)]
+    struct PeakClassifier {
+        active: std::sync::atomic::AtomicUsize,
+        peak: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait]
+    impl AudioClassifier for PeakClassifier {
+        async fn classify(
+            &self,
+            _camera_id: CameraId,
+            _pcm: &[f32],
+        ) -> Result<Vec<SoundEvent>, CvError> {
+            use std::sync::atomic::Ordering::SeqCst;
+            let now = self.active.fetch_add(1, SeqCst) + 1;
+            self.peak.fetch_max(now, SeqCst);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            self.active.fetch_sub(1, SeqCst);
+            Ok(vec![sound(AudioClass::Alarm, 0.9)])
+        }
+        fn classes(&self) -> &[AudioClass] {
+            &AudioClass::ALL
+        }
+        fn name(&self) -> &'static str {
+            "peak"
+        }
+    }
+
+    /// Backpressure: once `max_in_flight` buffers are classifying, frame
+    /// intake waits for one to finish instead of growing the in-flight set,
+    /// and every buffer still emits.
+    #[tokio::test]
+    async fn intake_waits_once_the_in_flight_limit_is_reached() {
+        let classifier = Arc::new(PeakClassifier::default());
+        let (mut analyzer, repo, _bus) =
+            analyzer_with(classifier.clone(), AudioAnalyzerConfig::default()).await;
+        analyzer.max_in_flight = 2;
+        let cameras: Vec<CameraId> = (0..6).map(|_| CameraId::new()).collect();
+        let frames = stream::iter(cameras.iter().map(|c| g711_frame(*c)).collect::<Vec<_>>());
+        analyzer
+            .run(frames, CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(
+            classifier.peak.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "the limit is reached and never exceeded"
+        );
+        let rows = repo.list(&AudioFilter::default(), 10, 0).await.unwrap();
+        assert_eq!(rows.len(), cameras.len(), "no buffer is lost by waiting");
+    }
+
+    /// The analyzer drains classifications still in flight when the frame
+    /// stream ends, so the last buffer's events are not lost.
+    #[tokio::test]
+    async fn stream_end_drains_in_flight_classifications() {
+        let classifier: Arc<dyn AudioClassifier> = Arc::new(StubAudioClassifier::new(vec![sound(
+            AudioClass::Alarm,
+            0.9,
+        )]));
+        let (analyzer, repo, _bus) =
+            analyzer_with(classifier, AudioAnalyzerConfig::default()).await;
+        let cameras: Vec<CameraId> = (0..5).map(|_| CameraId::new()).collect();
+        let frames = stream::iter(cameras.iter().map(|c| g711_frame(*c)).collect::<Vec<_>>());
+        analyzer
+            .run(frames, CancellationToken::new())
+            .await
+            .unwrap();
+        let rows = repo.list(&AudioFilter::default(), 10, 0).await.unwrap();
+        assert_eq!(rows.len(), cameras.len());
     }
 }

@@ -218,6 +218,7 @@ loaded, and every other key in the section is inert.
 | `model_path` | `"models/yamnet.onnx"` | — | YAMNet ONNX path |
 | `model_sha256` | unset | — | lowercase-hex SHA-256, verified at startup |
 | `confidence_threshold` | `0.60` | `[0.0, 1.0]` | minimum mapped-class score to emit a sound event |
+| `max_batch` | `9` | `[1, 64]` | most 0.96 s windows, across cameras, in one YAMNet run; `9` is one camera's 4.8 s buffer |
 | `event_debounce` | `30s` | — | per (camera, class) debounce |
 | `trigger_recording` | `true` | — | let a sound event open the motion gate; inert while `enabled = false` |
 | `trigger_classes` | `["sharp_sound", "alarm", "glass_break"]` | each entry ∈ {`sharp_sound`, `alarm`, `glass_break`, `speech`}; anything else is a load error naming the entry | classes that may trigger recording |

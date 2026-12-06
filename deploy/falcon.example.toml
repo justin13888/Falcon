@@ -100,6 +100,7 @@ enabled = false
 model_path = "/app/models/yamnet.onnx"
 # model_sha256 = "<lowercase hex sha-256, verified at startup>"
 confidence_threshold = 0.60
+# max_batch = 9            # most 0.96 s windows, across cameras, in one YAMNet run
 event_debounce = "30s"
 trigger_recording = true                                  # a qualifying sound forces the motion gate open...
 trigger_classes = ["sharp_sound", "alarm", "glass_break"] # ...for these classes (never speech by default)

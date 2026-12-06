@@ -460,6 +460,85 @@ async fn audio_on_with_missing_model_selects_stub() {
     assert_eq!(rig.classifier.classes(), &falcon_vision::AudioClass::ALL);
 }
 
+/// Scores every window as a sure alarm and records each run's batch size.
+struct BatchSpyScorer {
+    framing: falcon_vision::YamnetConfig,
+    batches: Arc<std::sync::Mutex<Vec<usize>>>,
+}
+
+impl falcon_vision::BatchAudioScorer for BatchSpyScorer {
+    fn score_batch(
+        &self,
+        windows: &[Vec<f32>],
+    ) -> Result<Vec<falcon_vision::ClassScores>, CvError> {
+        use falcon_vision::AudioClass;
+        self.batches.lock().unwrap().push(windows.len());
+        Ok(windows
+            .iter()
+            .map(|_| {
+                [
+                    (AudioClass::SharpSound, 0.0),
+                    (AudioClass::Alarm, 0.9),
+                    (AudioClass::GlassBreak, 0.0),
+                    (AudioClass::Speech, 0.0),
+                ]
+            })
+            .collect())
+    }
+
+    fn framing(&self) -> &falcon_vision::YamnetConfig {
+        &self.framing
+    }
+
+    fn name(&self) -> &'static str {
+        "batch-spy"
+    }
+}
+
+/// adr/0020: a present model's scorer is wrapped in the cross-camera
+/// batch scheduler, honouring `audio.max_batch` and handing the loader
+/// `audio.confidence_threshold`. A regression back to the unbatched
+/// classifier, or to the default batch size, fails here.
+#[tokio::test]
+async fn audio_with_model_batches_through_the_scheduler_at_max_batch() {
+    use std::io::Write as _;
+    let mut f = tempfile::NamedTempFile::new().unwrap();
+    f.write_all(b"stand-in model bytes").unwrap();
+    f.flush().unwrap();
+    let audio = falcon_core::AudioConfig {
+        enabled: true,
+        model_path: f.path().to_path_buf(),
+        max_batch: 3,
+        confidence_threshold: 0.5,
+        ..falcon_core::AudioConfig::default()
+    };
+    let batches = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let threshold = Arc::new(std::sync::Mutex::new(None));
+    let classifier = super::wire_models::select_audio_classifier_with(&audio, {
+        let (batches, threshold) = (batches.clone(), threshold.clone());
+        let model_path = audio.model_path.clone();
+        move |handle, framing| {
+            assert_eq!(handle.path, model_path);
+            *threshold.lock().unwrap() = Some(framing.confidence_threshold);
+            Ok(Arc::new(BatchSpyScorer { framing, batches }))
+        }
+    })
+    .await
+    .expect("a present model selects the scorer");
+    assert_eq!(classifier.name(), "batch-spy");
+    assert_eq!(*threshold.lock().unwrap(), Some(0.5));
+
+    // One 4.8 s buffer is nine windows: three runs of three, not one of
+    // nine (the default) and not nine of one (unbatched).
+    let pcm = vec![0.0f32; falcon_vision::ANALYSIS_BUFFER_SAMPLES];
+    let events = classifier
+        .classify(falcon_core::CameraId::new(), &pcm)
+        .await
+        .unwrap();
+    assert_eq!(events.len(), 9, "every window's alarm comes back");
+    assert_eq!(*batches.lock().unwrap(), vec![3, 3, 3]);
+}
+
 /// cv/models.md D2: an integrity failure aborts startup — a wrong-hash
 /// model must never silently degrade to the stub.
 #[tokio::test]

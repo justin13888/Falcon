@@ -33,8 +33,9 @@ pub use analysis::{
     SubstreamDecoder, Track, TrackEvent, Tracker, TrackerConfig, YuvFrame,
 };
 pub use audio::{
-    AnalyzerAudioFrame, AudioAnalyzer, AudioAnalyzerConfig, AudioClass, AudioClassifier,
-    AudioStreamSpec, RecordingTrigger, SoundEvent, StubAudioClassifier,
+    AnalyzerAudioFrame, AudioAnalyzer, AudioAnalyzerConfig, AudioBatchConfig, AudioBatchError,
+    AudioBatchScheduler, AudioClass, AudioClassifier, AudioStreamSpec, BatchAudioScorer,
+    ClassScores, RecordingTrigger, SoundEvent, StubAudioClassifier,
 };
 pub use coco::{COCO_CLASSES, LabelCategory, categorize, label_for_class};
 pub use decoder::{KeyframeCodec, KeyframeDecoder, OpenH264Decoder, TimedDecoder};

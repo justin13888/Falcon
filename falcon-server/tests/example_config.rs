@@ -146,6 +146,7 @@ enabled = true
 model_path = "models/yamnet.onnx"
 model_sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
 confidence_threshold = 0.6
+max_batch = 9
 event_debounce = "30s"
 trigger_recording = true
 trigger_classes = ["sharp_sound", "alarm", "glass_break"]
