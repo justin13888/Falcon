@@ -2,8 +2,9 @@ amends "Adr.pkl"
 
 id = 14
 title = "Recording never waits on analysis; gating applies at retention"
-status = "accepted"
-date = "2026-11-21"
+status = "superseded"
+date = "2026-12-06"
+supersededBy = 43
 context {
   "The motion gate waits up to 250 ms for analysis, and that coupling loses the onset of motion."
   "Retention deletes 200 segments an hour while eight cameras write about 14,400."
