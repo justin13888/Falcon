@@ -174,7 +174,7 @@ Deeper GraphQL introspection belongs to tracing, not metrics.
 
 - **D1 — `metrics` facade + Prometheus pull, OTLP for traces only.**
   Metrics macros are dependency-free at call sites; Prometheus scraping
-  needs zero infra (deploy ships `deploy/prometheus.yaml`); traces go OTLP
+  needs zero infra (deploy ships `deploy/dev/prometheus.yaml`); traces go OTLP
   because spans without a collector are useless anyway. Rejected: OTLP
   metrics export (forces a collector into the minimal deployment).
 - **D2 — Log filter comes from config, not `RUST_LOG`.** The filter is

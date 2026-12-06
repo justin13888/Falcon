@@ -1,5 +1,5 @@
 # Alerting rules for the dev-stack Prometheus (loaded via `rule_files` in
-# deploy/prometheus.yaml; the compose stack mounts this file next to it).
+# deploy/dev/prometheus.yaml; the compose stack mounts this file next to it).
 # The stack runs no Alertmanager, so firing rules surface on the Prometheus
 # /alerts page — the rule below is the worked example the host-setup
 # runbook (docs/operations/host-setup.md) tells operators to copy.

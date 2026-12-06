@@ -317,7 +317,7 @@ its own storage is trusting the failure domain it is meant to survive.
   `storage.disk_min_free_bytes` ([../storage/interface.md](../storage/interface.md)) —
   readiness degrading is already too late to be a warning. A worked
   Prometheus rule (`FalconDiskFreeLow`) ships at
-  `deploy/prometheus-rules.yaml` and is loaded by the compose stack's
+  `deploy/dev/prometheus-rules.yaml` and is loaded by the development stack's
   Prometheus ([deployment.md](deployment.md)); copy it and raise its
   threshold together with the watermark.
 

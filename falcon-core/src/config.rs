@@ -1058,7 +1058,7 @@ pub struct AuthConfig {
     /// Served to the browser as static configuration in the app shell — a
     /// client identifier, never a secret (public clients have none; PKCE
     /// replaces it). Default `"falcon-web"`, matching the dev-stack dex
-    /// client (`deploy/dex.yaml`).
+    /// client (`deploy/dev/dex.yaml`).
     pub browser_client_id: Option<String>,
 }
 

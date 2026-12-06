@@ -1,0 +1,26 @@
+# kind e2e overrides for values-ha.yaml: the in-cluster backing services
+# from backing.yaml, and no cameras. Until per-camera leases (adr/0007)
+# land, every replica would record every camera.
+config: |
+  [database]
+  url = "postgres://falcon@postgres/falcon"
+
+  [storage.primary]
+  kind = "s3"
+  bucket = "falcon"
+  region = "us-east-1"
+  endpoint = "http://s3:7070"
+  access_key_id = "falcon"
+  secret_key_env = "S3_SECRET_KEY"
+
+  [storage.encryption]
+  enabled = true
+  [storage.encryption.key_vault]
+  source = "env"
+  var = "FALCON_MASTER_KEY"
+
+  [detection]
+  enabled = false
+
+  [face]
+  enabled = false
