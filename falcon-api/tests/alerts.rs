@@ -133,6 +133,42 @@ async fn a_rule_names_only_granted_cameras() {
     }
 }
 
+/// A rule is presented with only the cameras its owner is still granted:
+/// once a grant is revoked, neither the list nor the rule itself names
+/// that camera (adr/0039), and it reappears when the grant returns.
+#[tokio::test]
+async fn a_rule_hides_cameras_whose_grant_was_revoked() {
+    let h = Harness::new().await;
+    let (kept, revoked) = (h.camera("kept").await, h.camera("revoked").await);
+    let (user, token) = h.account("nora", Role::Viewer).await;
+    h.grant(user, &[kept, revoked]).await;
+    let rule = create_rule(
+        &h,
+        &token,
+        json!({ "name": "Both", "cameras": [kept.as_uuid(), revoked.as_uuid()] }),
+    )
+    .await;
+    let path = format!("/api/alerts/rules/{}", rule["id"].as_str().unwrap());
+
+    h.grant(user, &[kept]).await;
+    let listed: Value = h
+        .client
+        .get("/api/alerts/rules")
+        .bearer(&token)
+        .send()
+        .await
+        .json();
+    assert_eq!(listed[0]["cameras"], json!([kept.as_uuid()]));
+    let got: Value = h.client.get(&path).bearer(&token).send().await.json();
+    assert_eq!(got["cameras"], json!([kept.as_uuid()]));
+
+    h.grant(user, &[kept, revoked]).await;
+    let got: Value = h.client.get(&path).bearer(&token).send().await.json();
+    let mut both = vec![kept.as_uuid(), revoked.as_uuid()];
+    both.sort();
+    assert_eq!(got["cameras"], json!(both));
+}
+
 /// Invalid rules are refused with 400 before anything is stored.
 #[tokio::test]
 async fn invalid_rules_are_refused() {
