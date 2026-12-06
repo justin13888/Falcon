@@ -60,7 +60,9 @@ recording row:
    Steps 2–3 funnel through `record_frames`, so **every** exit path —
    including motion-gate (D5), muxer, storage, DB, and rollover failures —
    reaches steps 4–5; a recording row can never be leaked `active`
-   (an active row is invisible to retention's `list_oldest_ended`).
+   (a leaked row would claim the camera is recording forever, and its
+   last chunk would wait for the chunk sweep instead of the recording's
+   end to be sealed).
 
 ### Parameter rollover (`rollover_recording`)
 
@@ -151,10 +153,17 @@ performs, strictly in order:
    `falcon_recorder_chunks_sealed_total`.
 
 The open chunk is also sealed at a parameter rollover and when the
-recording ends; a chunk never spans recordings. A failed final seal fails
-the recording and leaves the chunk open for boot recovery
-(`falcon-record/src/recovery.rs`), which keeps the fragments whose bytes
-survived whole, drops the index rows past them, and seals the rest.
+recording ends; a chunk never spans recordings. A writer claims its chunk
+(`ChunkStore::claim`) before writing the row; a failed seal (a backend or
+S3 outage) drops the claim and leaves the chunk open in the spool. The
+server's `chunk-sweeper` task reconciles every open chunk no writer
+claims each minute (`retry_unowned_chunks`), and boot recovery does the
+same for every open chunk before any camera starts
+(`falcon-record/src/recovery.rs`): both keep the fragments whose bytes
+survived whole, drop the index rows past them, and seal the rest. The
+`falcon_chunks_unsealed` gauge counts the chunks a pass could not seal.
+Spool entries live under `{spool_dir}/open-chunks/`, the only part boot
+recovery lists and prunes.
 
 **Bytes → row → event** is a decision (D1), not an accident.
 

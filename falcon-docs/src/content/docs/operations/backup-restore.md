@@ -161,13 +161,15 @@ party), first-boot model loading for CV, and restore from backup — a
 restore is a human procedure, not a recovery-time target.
 
 What the 8 s loss bound **does** cover: frames buffered in the recorder's
-`SegmentBuffer` that had not yet been flushed and sealed. Once a segment
-is written it is fsynced by default (`storage.fsync_on_write`, A1), and
-once its row commits, the commit itself is fsynced (`synchronous=FULL`,
-A3) — so the bound holds for **power loss as well as process crash**: a
-committed segment survives on both planes, and the loss is the one
-in-flight segment per camera. The bound does **not** cover a disk whose
-write cache acknowledges flushes it has not performed — battery-backed or
+`SegmentBuffer` that had not yet been flushed into a fragment, on a
+**process crash** — a fragment appended to the spool survives it in the
+page cache, and boot chunk recovery seals it. Under **power loss** the
+bound widens to the open chunk (adr/0036): the spool is never fsynced and
+SQLite runs `synchronous=NORMAL` (A3), so a camera can lose up to
+`storage.chunk_duration` (60 s by default) of footage that had not been
+sealed. A sealed chunk is fsynced on upload (`storage.fsync_on_write`,
+A1) and survives. The bound does **not** cover a disk whose write cache
+acknowledges flushes it has not performed — battery-backed or
 honest-flush storage is the admin's half of the failure model above.
 
 The three targets compose to a single operator-facing statement: an
@@ -218,44 +220,39 @@ recorder is capturing again inside half a minute.
 
 ## Assumptions
 
-- **A1 — Segment fsync is on by default; the SQLite plane matches it.**
-  Filesystem segment writes fsync file + parent directory on close
+- **A1 — A sealed chunk is fsynced; the open chunk and the WAL tail are
+  not.** Filesystem writes fsync file + parent directory on close
   (`storage.fsync_on_write`, default `true`,
-  [../storage/backends.md](../storage/backends.md)), so a completed
-  segment survives power loss; opting out (`false`) restores the
-  page-cache window for flash-wear-sensitive installs. SQLite runs
-  `synchronous = FULL` in WAL
-  ([../db/repositories.md](../db/repositories.md) D1), so a committed
-  row is fsynced too — the two planes now make the same durability
-  promise (A3). This resolves the configurable-fsync ask tracked as
+  [../storage/backends.md](../storage/backends.md)), once per sealed
+  chunk; opting out (`false`) restores the page-cache window for
+  flash-wear-sensitive installs. The open chunk lives in the never-fsynced
+  spool and SQLite runs `synchronous = NORMAL` in WAL
+  ([../db/repositories.md](../db/repositories.md) D1), so the open chunk
+  and the commits since the last checkpoint are the power-loss window,
+  which boot chunk recovery reconciles (A3). This resolves the
+  configurable-fsync ask tracked as
   [#5](https://github.com/justin13888/Falcon/issues/5).
 - **A2** — Backups are taken from the deployment's persistent volume
   ([deployment.md](deployment.md) A1); the memory storage backend is
   dev-only and has nothing to back up.
-- **A3 — `synchronous=FULL` closes the WAL tail-loss window; the loss
-  bound holds under power loss by design.** The pool ran
-  `synchronous = NORMAL` in WAL mode until this was reconciled: under
-  NORMAL, SQLite does **not** fsync the WAL on every commit (it syncs at
-  checkpoints), so a power loss or host-level hard reset — not a process
-  crash — could lose recently committed transactions the application was
-  told had succeeded. Because segment *bytes* are fsynced on close (A1)
-  while their *rows* were not, the asymmetry produced bytes-without-row:
-  footage physically on disk, permanently invisible to the API, and
-  eventually deleted by the orphan sweeper. The resolution taken is
-  `synchronous = FULL` on every pool connection
-  ([../db/repositories.md](../db/repositories.md) D1) — one fsync per
-  commit, ~6/s at 50 cameras, trivial on the SSD the metadata plane
-  belongs on. With it, the power-loss failure mode collapses into the
-  designed divergence model: a committed segment row survives; the
-  remaining window is, per camera, the in-flight segment whose row was
-  never committed — bytes-without-row that the **orphan sweeper
-  reconciles as designed**
-  ([../stream/retention.md](../stream/retention.md)) instead of a lost
-  committed write. This holds by SQLite's documented FULL semantics, not
-  by measurement (no fault-injection rig has demonstrated it end to
-  end, [benchmarks.md](benchmarks.md) V2); it assumes fsync reaches
-  stable media — a drive cache that lies about flushes is the admin's
-  problem in the failure model above, below every software layer.
+- **A3 — Power-loss loss is bounded by boot chunk recovery, not by
+  `synchronous=FULL`** (adr/0036, which reverses the earlier `FULL`
+  choice). Under `NORMAL`, SQLite does not fsync the WAL at every commit,
+  so a power loss can roll back commits since the last checkpoint, and
+  the spool can lose its unsynced tail. Neither leaves a row naming
+  missing bytes: at boot, before any camera starts, every chunk still
+  `open` is reconciled — the fragments wholly inside the bytes that
+  survived are kept, the index rows past them deleted, and the rest
+  sealed ([../stream/recording.md](../stream/recording.md)). A sealed
+  chunk whose `sealed` mark was rolled back is re-marked from its stored
+  object; an uploaded object whose row was rolled back entirely is
+  reconciled by the orphan sweeper
+  ([../stream/retention.md](../stream/retention.md)). The window is, per
+  camera, at most the open chunk. This holds by design, not by
+  measurement (no fault-injection rig has demonstrated it end to end,
+  [benchmarks.md](benchmarks.md) V2); it assumes fsync reaches stable
+  media — a drive cache that lies about flushes is the admin's problem
+  in the failure model above, below every software layer.
 
 ## Current deviations
 

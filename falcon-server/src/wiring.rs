@@ -318,8 +318,9 @@ pub(crate) async fn run_server(
     // `TRUNCATE` checkpoint takes the writer lock uncontended and the next
     // boot's `quick_check` reads the main database file alone. Best-effort —
     // `Pool::shutdown` logs and counts a failure rather than propagating it,
-    // because every committed transaction is already durable in the WAL
-    // (`synchronous=FULL`, D1) and a shutdown must not fail on tidying.
+    // because every committed transaction is already in the WAL, which a
+    // clean exit keeps under `synchronous=NORMAL` (adr/0036), and a
+    // shutdown must not fail on tidying.
     pool.shutdown(config.database.checkpoint_on_shutdown).await;
 
     drop(guard);

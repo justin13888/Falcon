@@ -98,9 +98,10 @@ implementation names, `label` is a COCO class, `result` is the enum below.
 | `falcon_recorder_segment_append_seconds` | histogram | `muxer` | `falcon-record/src/recorder.rs` (`finalize_segment` — one fragment into the open chunk's spool entry, adr/0008) |
 | `falcon_recorder_chunk_seal_seconds` | histogram | — | `falcon-record/src/chunking.rs` (upload of a full chunk: the one backend write per chunk) |
 | `falcon_recorder_chunks_sealed_total` | counter | `camera` | `falcon-record/src/chunking.rs` |
-| `falcon_recovery_chunks_total` | counter | `outcome` ∈ {`sealed`, `deleted`} | `falcon-record/src/recovery.rs` (open chunks reconciled at boot) |
+| `falcon_recovery_chunks_total` | counter | `outcome` ∈ {`sealed`, `deleted`} | `falcon-record/src/recovery.rs` (open chunks reconciled at boot or by the runtime chunk sweep) |
 | `falcon_recovery_fragments_dropped_total` | counter | — | `falcon-record/src/recovery.rs` (index rows whose bytes did not survive a crash) |
-| `falcon_recovery_chunk_failures_total` | counter | — | `falcon-record/src/recovery.rs` (chunks left open for the next boot) |
+| `falcon_recovery_chunk_failures_total` | counter | — | `falcon-record/src/recovery.rs` (chunks left open for the next pass) |
+| `falcon_chunks_unsealed` | gauge | — | `falcon-record/src/recovery.rs` (open chunks no writer holds that the last pass could not seal) |
 | `falcon_recorder_segments_total` | counter | `camera` | `falcon-stream/src/recorder.rs:253` |
 | `falcon_recorder_param_rollovers_total` | counter | `camera` | `falcon-stream/src/recorder.rs` (`rollover_recording` — mid-stream SPS/PPS change rolled to a fresh recording, [stream/recording](../stream/recording.md)) |
 | `falcon_motion_state_transitions_total` | counter | `camera`, `to` ∈ {`active`, `idle`} | `falcon-stream/src/motion.rs` (`LumaDeltaGate::observe_keyframe` — gate armed / released, [stream/recording](../stream/recording.md) cooldown & hysteresis) |

@@ -240,8 +240,8 @@ impl Recorder {
         // stream error, motion-gate error (recording.md D5), muxer/storage/DB
         // failure, rollover failure — reaches the finalization below (flush
         // best-effort + `RecordingRepo::end`, recording.md steps 4-5). A
-        // recording leaked `active` would be permanently non-evictable:
-        // retention's `list_oldest_ended` skips active recordings.
+        // recording leaked `active` would claim the camera is recording
+        // forever, and its last chunk would wait for the chunk sweep.
         let recording_result = self
             .record_frames(
                 &mut recording_id,
@@ -2636,9 +2636,9 @@ mod tests {
 
     /// An error escaping the frame loop (here: the motion gate, recording.md
     /// D5) must still finalize the recording row as `Failed`. A recording
-    /// leaked `active` is permanently non-evictable: falcon-db's
-    /// `list_oldest_ended` filters `status != 'active'`, so under disk
-    /// pressure such rows can never be reclaimed.
+    /// leaked `active` would claim the camera is recording forever, and its
+    /// last chunk would be sealed by the chunk sweep, not the recording's
+    /// end.
     #[tokio::test]
     async fn motion_gate_error_ends_recording_as_failed() {
         let camera_id = CameraId::new();
