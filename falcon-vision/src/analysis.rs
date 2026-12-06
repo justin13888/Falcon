@@ -13,6 +13,7 @@ mod faces;
 mod feed;
 mod frame;
 mod inference;
+mod merge;
 mod regions;
 #[cfg(test)]
 mod test_stream;

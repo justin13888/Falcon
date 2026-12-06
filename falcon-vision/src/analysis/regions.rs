@@ -299,7 +299,9 @@ pub(crate) fn merge_regions(
 /// that keeps the count within `max_regions`, each side at least
 /// `min_side` so no crop is upscaled. Tiles on the right and bottom edges
 /// shift inward and overlap rather than run off the frame; a frame
-/// smaller than a tile bounds it.
+/// smaller than a tile bounds it. An object in an overlap or across a
+/// seam is reported once: the scheduler folds its copies
+/// (`merge_across_regions`).
 pub(crate) fn full_frame_tiles(
     width: u32,
     height: u32,

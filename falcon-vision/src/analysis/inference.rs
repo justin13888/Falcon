@@ -22,6 +22,7 @@ use tokio::sync::oneshot;
 use tracing::warn;
 
 use super::frame::PixelRect;
+use super::merge::merge_across_regions;
 use crate::detector::{BoundingBox, Detection};
 use crate::error::CvError;
 
@@ -52,7 +53,9 @@ pub struct RegionCrop {
 /// What inference found in one request.
 #[derive(Debug, Clone, Default)]
 pub struct InferenceOutcome {
-    /// Detections across every region, in frame coordinates.
+    /// Detections across every region, in frame coordinates, one per
+    /// object: copies from overlapping regions and pieces cut at a seam
+    /// are folded together.
     pub detections: Vec<Detection>,
     /// The regions that were inferred, in frame coordinates.
     pub covered: Vec<BoundingBox>,
@@ -100,6 +103,9 @@ struct Pending {
     generation: u64,
     queued: VecDeque<RegionCrop>,
     in_flight: usize,
+    /// Each region's detections in frame coordinates, with the region,
+    /// folded into one per object once the last region is back.
+    found: Vec<(Detection, PixelRect)>,
     outcome: InferenceOutcome,
     submitted: Instant,
     reply: Option<Reply>,
@@ -195,6 +201,7 @@ impl InferenceScheduler {
             generation,
             queued: regions.into(),
             in_flight: 0,
+            found: Vec::new(),
             outcome: InferenceOutcome::default(),
             submitted: Instant::now(),
             reply: Some(tx),
@@ -358,10 +365,8 @@ fn complete(shared: &Shared, items: Vec<BatchItem>, result: Result<Vec<Vec<Detec
         };
         pending.in_flight = pending.in_flight.saturating_sub(1);
         let (dx, dy) = (item.rect.x as f32, item.rect.y as f32);
-        pending
-            .outcome
-            .detections
-            .extend(found.iter().map(|d| Detection {
+        pending.found.extend(found.iter().map(|d| {
+            let detection = Detection {
                 label: d.label.clone(),
                 confidence: d.confidence,
                 bbox: BoundingBox {
@@ -370,7 +375,9 @@ fn complete(shared: &Shared, items: Vec<BatchItem>, result: Result<Vec<Vec<Detec
                     xmax: d.bbox.xmax + dx,
                     ymax: d.bbox.ymax + dy,
                 },
-            }));
+            };
+            (detection, item.rect)
+        }));
         pending.outcome.covered.push(BoundingBox {
             xmin: dx,
             ymin: dy,
@@ -381,6 +388,7 @@ fn complete(shared: &Shared, items: Vec<BatchItem>, result: Result<Vec<Vec<Detec
             && pending.queued.is_empty()
             && let Some(mut done) = state.pending.remove(&item.camera)
         {
+            done.outcome.detections = merge_across_regions(std::mem::take(&mut done.found));
             done.outcome.latency = done.submitted.elapsed();
             histogram!("falcon_vision_inference_latency_seconds")
                 .record(done.outcome.latency.as_secs_f64());
