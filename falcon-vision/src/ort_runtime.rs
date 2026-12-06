@@ -434,10 +434,6 @@ mod tests {
         ));
     }
 
-    /// ONNX Runtime 1.22, the runtime the image ships, refuses
-    /// `ORT_ENABLE_LAYOUT` ("graph_optimization_level is not valid"), which
-    /// ort maps `Level3` to; only `ORT_ENABLE_ALL` means full optimisation
-    /// on every runtime ort's api-22 floor admits.
     /// A tuned CPU session builds on the runtime `ORT_DYLIB_PATH` names,
     /// which must be the version deploy/Dockerfile ships. ort's session
     /// builder always sets an automatic EP selection policy, and ONNX
@@ -457,6 +453,9 @@ mod tests {
         assert_eq!(session.inputs().len(), 1);
     }
 
+    /// ONNX Runtime 1.22 refuses `ORT_ENABLE_LAYOUT` ("graph_optimization_level
+    /// is not valid"), which ort maps `Level3` to; only `ORT_ENABLE_ALL`
+    /// means full optimisation on every runtime ort's api-22 floor admits.
     #[test]
     fn sessions_optimise_at_a_level_every_runtime_accepts() {
         assert_eq!(

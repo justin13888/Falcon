@@ -222,7 +222,7 @@ Runtime minor. Bump `ONNXRUNTIME_VERSION` only together with that feature,
 and re-verify both digests.
 
 **Running outside the image** (bare metal, or any base that is not one of
-these) means providing the runtime yourself: install onnxruntime 1.22.x and
+these) means providing the runtime yourself: install onnxruntime 1.23.x and
 either place `libonnxruntime.so` on the loader path or point `ORT_DYLIB_PATH`
 at it. Falcon preflights this before constructing any ORT-backed component
 (`falcon-cv`'s `ensure_ort_runtime`), so a missing runtime is a startup
