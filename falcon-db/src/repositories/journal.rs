@@ -1,0 +1,253 @@
+//! The event journal (adr/0033): the durable, ordered record of every domain
+//! event, which the API's event stream replays from after a reconnect.
+//!
+//! `seq` is assigned by the database at append time, so the journal's order
+//! is the order events were appended in, and a client can resume from any
+//! `seq` it was handed.
+
+use async_trait::async_trait;
+use falcon_core::Event;
+use jiff::Timestamp;
+use sqlx::Row;
+use tracing::instrument;
+
+use crate::error::DbError;
+use crate::pool::Pool;
+use crate::time::SqlTimestamp;
+
+/// One journaled event and the position it was appended at.
+#[derive(Debug, Clone, PartialEq)]
+pub struct JournalEntry {
+    /// Strictly increasing, never reused, starting at 1.
+    pub seq: u64,
+    pub event: Event,
+}
+
+#[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
+#[async_trait]
+pub trait EventJournalRepo: Send + Sync + 'static {
+    /// Append `event` and return its `seq`. Appending an event whose id is
+    /// already journaled returns the existing `seq` and writes nothing.
+    async fn append(&self, event: &Event) -> Result<u64, DbError>;
+
+    /// Up to `limit` entries with `seq > after`, oldest first.
+    async fn list_after(&self, after: u64, limit: u32) -> Result<Vec<JournalEntry>, DbError>;
+
+    /// The newest `seq` ever appended, or 0 when nothing was. Pruning does
+    /// not lower it.
+    async fn latest_seq(&self) -> Result<u64, DbError>;
+
+    /// Delete entries that occurred before `before`; returns how many.
+    async fn prune_before(&self, before: Timestamp) -> Result<u64, DbError>;
+}
+
+#[derive(Debug, Clone)]
+pub struct SqlxEventJournalRepo {
+    pool: Pool,
+}
+
+impl SqlxEventJournalRepo {
+    #[must_use]
+    pub fn new(pool: Pool) -> Self {
+        Self { pool }
+    }
+}
+
+fn invalid(source: String) -> DbError {
+    DbError::InvalidRow {
+        entity: "event_journal",
+        source: source.into(),
+    }
+}
+
+/// SQLite hands `INTEGER` back as `i64`; a `seq` is AUTOINCREMENT from 1, so
+/// a negative one is a corrupt row, not a value to wrap.
+fn seq_from_db(raw: i64) -> Result<u64, DbError> {
+    u64::try_from(raw).map_err(|_| invalid(format!("negative seq {raw}")))
+}
+
+/// The bound side of the same conversion: a `seq` past `i64::MAX` was never
+/// minted, so it is clamped rather than wrapped into a negative bound.
+fn seq_to_db(seq: u64) -> i64 {
+    i64::try_from(seq).unwrap_or(i64::MAX)
+}
+
+#[async_trait]
+impl EventJournalRepo for SqlxEventJournalRepo {
+    #[instrument(skip(self, event), fields(event_id = %event.id))]
+    async fn append(&self, event: &Event) -> Result<u64, DbError> {
+        let payload = serde_json::to_string(event)
+            .map_err(|e| invalid(format!("failed to serialize event: {e}")))?;
+        let inserted: Option<i64> = sqlx::query_scalar(
+            "INSERT INTO event_journal (event_id, occurred_at, payload_json)
+             VALUES (?, ?, ?)
+             ON CONFLICT(event_id) DO NOTHING
+             RETURNING seq",
+        )
+        .bind(event.id.to_string())
+        .bind(SqlTimestamp(event.at))
+        .bind(payload)
+        .fetch_optional(self.pool.inner())
+        .await?;
+        let raw = match inserted {
+            Some(seq) => seq,
+            None => {
+                sqlx::query_scalar("SELECT seq FROM event_journal WHERE event_id = ?")
+                    .bind(event.id.to_string())
+                    .fetch_one(self.pool.inner())
+                    .await?
+            }
+        };
+        seq_from_db(raw)
+    }
+
+    #[instrument(skip(self))]
+    async fn list_after(&self, after: u64, limit: u32) -> Result<Vec<JournalEntry>, DbError> {
+        let rows = sqlx::query(
+            "SELECT seq, payload_json FROM event_journal
+             WHERE seq > ? ORDER BY seq ASC LIMIT ?",
+        )
+        .bind(seq_to_db(after))
+        .bind(limit)
+        .fetch_all(self.pool.inner())
+        .await?;
+        rows.into_iter()
+            .map(|row| {
+                let seq = seq_from_db(row.try_get("seq")?)?;
+                let payload: String = row.try_get("payload_json")?;
+                let event = serde_json::from_str(&payload)
+                    .map_err(|e| invalid(format!("invalid payload_json at seq {seq}: {e}")))?;
+                Ok(JournalEntry { seq, event })
+            })
+            .collect()
+    }
+
+    async fn latest_seq(&self) -> Result<u64, DbError> {
+        // `sqlite_sequence` keeps AUTOINCREMENT's high-water mark, which a
+        // prune of the newest rows does not lower; `MAX(seq)` would.
+        let raw: Option<i64> =
+            sqlx::query_scalar("SELECT seq FROM sqlite_sequence WHERE name = 'event_journal'")
+                .fetch_optional(self.pool.inner())
+                .await?;
+        raw.map_or(Ok(0), seq_from_db)
+    }
+
+    #[instrument(skip(self))]
+    async fn prune_before(&self, before: Timestamp) -> Result<u64, DbError> {
+        let result = sqlx::query("DELETE FROM event_journal WHERE occurred_at < ?")
+            .bind(SqlTimestamp(before))
+            .execute(self.pool.inner())
+            .await?;
+        Ok(result.rows_affected())
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use falcon_core::{
+        CameraId, CameraState, CameraStateChangedEvent, EventId, EventPayload, HealthStatus,
+        SystemHealthEvent,
+    };
+    use jiff::SignedDuration;
+
+    use super::*;
+
+    fn state_event(at: Timestamp) -> Event {
+        Event::with_identity(
+            EventId::new(),
+            at,
+            EventPayload::CameraStateChanged(CameraStateChangedEvent {
+                camera_id: CameraId::new(),
+                state: CameraState::Healthy,
+                detail: None,
+            }),
+        )
+    }
+
+    async fn repo() -> SqlxEventJournalRepo {
+        SqlxEventJournalRepo::new(Pool::connect_in_memory_for_tests().await.unwrap())
+    }
+
+    #[tokio::test]
+    async fn append_assigns_increasing_seqs_and_round_trips_the_event() {
+        let repo = repo().await;
+        assert_eq!(repo.latest_seq().await.unwrap(), 0);
+        let first = state_event(Timestamp::now());
+        let second = Event::new(EventPayload::SystemHealth(SystemHealthEvent {
+            component: "storage".into(),
+            status: HealthStatus::Degraded,
+            detail: Some("slow".into()),
+        }));
+        assert_eq!(repo.append(&first).await.unwrap(), 1);
+        assert_eq!(repo.append(&second).await.unwrap(), 2);
+        assert_eq!(repo.latest_seq().await.unwrap(), 2);
+
+        let all = repo.list_after(0, 10).await.unwrap();
+        assert_eq!(
+            all,
+            vec![
+                JournalEntry {
+                    seq: 1,
+                    event: first
+                },
+                JournalEntry {
+                    seq: 2,
+                    event: second
+                },
+            ]
+        );
+        let tail = repo.list_after(1, 10).await.unwrap();
+        assert_eq!(tail.len(), 1);
+        assert_eq!(tail[0].seq, 2);
+        assert!(repo.list_after(2, 10).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn appending_the_same_event_twice_keeps_one_row() {
+        let repo = repo().await;
+        let event = state_event(Timestamp::now());
+        let seq = repo.append(&event).await.unwrap();
+        assert_eq!(repo.append(&event).await.unwrap(), seq);
+        assert_eq!(repo.list_after(0, 10).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn list_after_honours_the_limit_in_seq_order() {
+        let repo = repo().await;
+        for _ in 0..5 {
+            repo.append(&state_event(Timestamp::now())).await.unwrap();
+        }
+        let page = repo.list_after(1, 2).await.unwrap();
+        assert_eq!(page.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![2, 3]);
+        // A cursor nobody minted, even one past i64::MAX, is an empty page.
+        assert!(repo.list_after(u64::MAX, 10).await.unwrap().is_empty());
+    }
+
+    /// Pruning removes old rows, and a `seq` is never handed out again even
+    /// when the newest rows were the ones pruned — a reused `seq` would make
+    /// a reconnecting client skip the event that reused it.
+    #[tokio::test]
+    async fn pruning_never_lowers_or_reuses_seq() {
+        let repo = repo().await;
+        let now = Timestamp::now();
+        let old = now - SignedDuration::from_hours(48);
+        repo.append(&state_event(old)).await.unwrap();
+        repo.append(&state_event(old)).await.unwrap();
+        repo.append(&state_event(now)).await.unwrap();
+
+        let cutoff = now - SignedDuration::from_hours(24);
+        assert_eq!(repo.prune_before(cutoff).await.unwrap(), 2);
+        let left = repo.list_after(0, 10).await.unwrap();
+        assert_eq!(left.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![3]);
+
+        assert_eq!(
+            repo.prune_before(now + SignedDuration::from_secs(1))
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(repo.latest_seq().await.unwrap(), 3);
+        assert_eq!(repo.append(&state_event(now)).await.unwrap(), 4);
+    }
+}
