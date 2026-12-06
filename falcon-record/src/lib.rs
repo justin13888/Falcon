@@ -17,6 +17,6 @@ mod test_helpers;
 pub use error::RecordError;
 pub use orphan::{OrphanConfig, OrphanSweeper};
 pub use recorder::{Recorder, RecorderConfig};
-pub use recovery::{RecoveryReport, recover_open_chunks};
+pub use recovery::{RecoveryReport, recover_open_chunks, retry_unowned_chunks};
 pub use retention::{CameraRetention, EvictionConfig, RetentionConfig, RetentionSweeper};
 pub use supervisor::{BackoffConfig, CameraSupervisor, SupervisorConfig};

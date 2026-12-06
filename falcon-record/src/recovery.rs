@@ -1,4 +1,4 @@
-//! Boot-time chunk recovery (adr/0008, adr/0036).
+//! Chunk recovery, at boot and at runtime (adr/0008, adr/0036).
 //!
 //! A chunk is `open` while its recorder appends to it. One still open at
 //! boot was left by a crash, and its spool entry, its uploaded object (if
@@ -7,13 +7,16 @@
 //! index rows past them, and seals what is left; a chunk with nothing left
 //! is deleted. Spool entries no open chunk names are dropped.
 //!
-//! It runs once, before any camera starts, so no recorder is appending to
-//! the chunks it reconciles.
+//! [`recover_open_chunks`] runs once, before any camera starts, so no
+//! recorder is appending to the chunks it reconciles.
+//! [`retry_unowned_chunks`] runs the same reconciliation periodically for
+//! chunks whose seal failed at runtime, skipping every chunk a writer
+//! claims ([`ChunkStore::claim`]).
 
 use falcon_db::{ChunkRepo, SegmentRepo};
 use falcon_storage::{ChunkStore, FragmentRange, RecoverySource, StorageKey};
 use jiff::{SignedDuration, Timestamp};
-use metrics::counter;
+use metrics::{counter, gauge};
 use tracing::{info, instrument, warn};
 
 use crate::error::RecordError;
@@ -37,35 +40,18 @@ pub struct RecoveryReport {
 
 /// Reconcile every chunk a crash left open, then drop abandoned spool
 /// entries. A chunk that fails to recover is logged and left open for the
-/// next boot; recovery goes on with the others.
+/// runtime sweep ([`retry_unowned_chunks`]) and the next boot; recovery goes
+/// on with the others.
+///
+/// Runs before any writer starts, so no chunk is claimed and every spool
+/// entry no open chunk names is abandoned.
 #[instrument(skip_all)]
 pub async fn recover_open_chunks(
     media: &ChunkStore,
     chunks: &dyn ChunkRepo,
     segments: &dyn SegmentRepo,
 ) -> Result<RecoveryReport, RecordError> {
-    let mut report = RecoveryReport::default();
-    let mut failed = std::collections::HashSet::new();
-    loop {
-        let page = chunks.list_open(PAGE + failed.len() as u32).await?;
-        let pending: Vec<_> = page
-            .into_iter()
-            .filter(|chunk| !failed.contains(&chunk.storage_key))
-            .collect();
-        if pending.is_empty() {
-            break;
-        }
-        for chunk in pending {
-            if let Err(e) =
-                recover_one(media, chunks, segments, &chunk.storage_key, &mut report).await
-            {
-                counter!("falcon_recovery_chunk_failures_total").increment(1);
-                warn!(key = %chunk.storage_key, error = %e,
-                    "chunk recovery failed; it stays open for the next boot");
-                failed.insert(chunk.storage_key);
-            }
-        }
-    }
+    let mut report = reconcile_unowned(media, chunks, segments).await?;
 
     let open: std::collections::HashSet<String> = chunks
         .list_open(u32::MAX)
@@ -89,6 +75,76 @@ pub async fn recover_open_chunks(
             "recovered chunks left open by a crash"
         );
     }
+    Ok(report)
+}
+
+/// Seal the open chunks no writer in this process claims: those whose seal
+/// failed at runtime (a backend or S3 outage) or whose writer died. Each is
+/// reconciled exactly as boot recovery does, so the bytes the spool holds
+/// reach the backend once it is back, and retention and disk-pressure
+/// eviction (which act on sealed chunks) reach them. A chunk that still
+/// fails stays open for the next pass. Spool entries are left alone: a
+/// writer creates its row and its entry while this runs.
+///
+/// Claims are per process, so this must run only where one process writes
+/// every open chunk the database holds.
+#[instrument(skip_all)]
+pub async fn retry_unowned_chunks(
+    media: &ChunkStore,
+    chunks: &dyn ChunkRepo,
+    segments: &dyn SegmentRepo,
+) -> Result<RecoveryReport, RecordError> {
+    let report = reconcile_unowned(media, chunks, segments).await?;
+    if report != RecoveryReport::default() {
+        info!(
+            sealed = report.sealed,
+            deleted = report.deleted,
+            fragments_dropped = report.fragments_dropped,
+            "sealed chunks no writer held"
+        );
+    }
+    Ok(report)
+}
+
+/// Reconcile every open chunk no writer claims, page by page. A chunk that
+/// fails is counted in `falcon_chunks_unsealed` and skipped for the rest of
+/// the pass.
+async fn reconcile_unowned(
+    media: &ChunkStore,
+    chunks: &dyn ChunkRepo,
+    segments: &dyn SegmentRepo,
+) -> Result<RecoveryReport, RecordError> {
+    let mut report = RecoveryReport::default();
+    let mut skipped = std::collections::HashSet::new();
+    let mut failed = 0u64;
+    loop {
+        let limit = PAGE.saturating_add(u32::try_from(skipped.len()).unwrap_or(u32::MAX));
+        let page = chunks.list_open(limit).await?;
+        let pending: Vec<_> = page
+            .into_iter()
+            .filter(|chunk| !skipped.contains(&chunk.storage_key))
+            .collect();
+        if pending.is_empty() {
+            break;
+        }
+        for chunk in pending {
+            if media.is_claimed(&chunk.storage_key) {
+                skipped.insert(chunk.storage_key);
+                continue;
+            }
+            if let Err(e) =
+                recover_one(media, chunks, segments, &chunk.storage_key, &mut report).await
+            {
+                counter!("falcon_recovery_chunk_failures_total").increment(1);
+                warn!(key = %chunk.storage_key, error = %e,
+                    "chunk recovery failed; it stays open for the next pass");
+                failed += 1;
+                skipped.insert(chunk.storage_key);
+            }
+        }
+    }
+    #[allow(clippy::cast_precision_loss)]
+    gauge!("falcon_chunks_unsealed").set(failed as f64);
     Ok(report)
 }
 
@@ -470,5 +526,145 @@ mod tests {
                 "{name} must survive recovery"
             );
         }
+    }
+
+    /// A backend that refuses every write while `down` is set: a storage or
+    /// S3 outage.
+    struct Outage {
+        inner: OpendalStorage,
+        down: std::sync::atomic::AtomicBool,
+    }
+
+    impl Outage {
+        fn check(&self) -> Result<(), falcon_storage::StorageError> {
+            if self.down.load(std::sync::atomic::Ordering::SeqCst) {
+                Err(falcon_storage::StorageError::Backend {
+                    backend: "outage".into(),
+                    source: falcon_storage::BackendError::Io(std::io::Error::other("down")),
+                })
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Storage for Outage {
+        fn name(&self) -> &str {
+            "outage"
+        }
+        async fn put(
+            &self,
+            key: &StorageKey,
+            body: Bytes,
+            content_type: ContentType,
+        ) -> Result<(), falcon_storage::StorageError> {
+            self.check()?;
+            self.inner.put(key, body, content_type).await
+        }
+        async fn get(&self, key: &StorageKey) -> Result<Bytes, falcon_storage::StorageError> {
+            self.inner.get(key).await
+        }
+        async fn delete(&self, key: &StorageKey) -> Result<(), falcon_storage::StorageError> {
+            self.inner.delete(key).await
+        }
+        async fn head(
+            &self,
+            key: &StorageKey,
+        ) -> Result<Option<falcon_storage::ObjectMetadata>, falcon_storage::StorageError> {
+            self.inner.head(key).await
+        }
+        async fn list(
+            &self,
+            prefix: String,
+            after: Option<String>,
+            limit: usize,
+        ) -> Result<Vec<falcon_storage::ObjectMetadata>, falcon_storage::StorageError> {
+            self.inner.list(prefix, after, limit).await
+        }
+    }
+
+    /// A seal that fails during an outage releases the writer's claim, and
+    /// the runtime sweep seals the chunk once the backend is back: it is
+    /// not left open in the spool until the next boot. A chunk a writer
+    /// still claims, and a spool entry no row names, are left alone.
+    #[tokio::test]
+    async fn the_runtime_sweep_seals_a_chunk_whose_seal_failed() {
+        let outage = Arc::new(Outage {
+            inner: OpendalStorage::memory().unwrap(),
+            down: std::sync::atomic::AtomicBool::new(false),
+        });
+        let mut f = Fixture::new().await;
+        f.backend = outage.clone();
+        f.media = ChunkStore::new(outage.clone(), Spool::memory());
+        let media = Arc::new(f.media.clone());
+        let writer = crate::chunking::ChunkWriter::new(
+            f.camera_id,
+            "c".into(),
+            std::time::Duration::from_secs(60),
+            media.clone(),
+            Arc::new(f.chunks.clone()),
+        );
+        let appended = writer
+            .append(
+                f.recording_id,
+                0,
+                Timestamp::now(),
+                std::time::Duration::from_secs(2),
+                Bytes::from_static(b"fragment"),
+            )
+            .await
+            .unwrap();
+        let key = StorageKey::new(appended.key.clone()).unwrap();
+        f.index(&key, 0, appended.range).await;
+        assert!(media.is_claimed(key.as_str()), "the writer holds its chunk");
+
+        // A chunk another writer still appends to, and a spool entry whose
+        // row a writer is about to write.
+        let live = f.open("live").await;
+        let _live_claim = media.claim(&live);
+        f.write(&live, 1, 3, 16).await;
+        let starting = StorageKey::new("c/starting.chunk").unwrap();
+        f.media.begin(&starting).await.unwrap();
+
+        outage.down.store(true, std::sync::atomic::Ordering::SeqCst);
+        writer.seal().await.unwrap_err();
+        assert!(!media.is_claimed(key.as_str()), "a failed seal releases");
+        let still_down = retry_unowned_chunks(&f.media, &f.chunks, &f.segments)
+            .await
+            .unwrap();
+        assert_eq!(still_down, RecoveryReport::default());
+        assert_eq!(
+            f.chunks.get(key.as_str()).await.unwrap().unwrap().state,
+            ChunkState::Open,
+            "a seal that fails again leaves the chunk open for the next pass"
+        );
+
+        outage
+            .down
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let report = retry_unowned_chunks(&f.media, &f.chunks, &f.segments)
+            .await
+            .unwrap();
+        assert_eq!(
+            report,
+            RecoveryReport {
+                sealed: 1,
+                ..RecoveryReport::default()
+            }
+        );
+        let chunk = f.chunks.get(key.as_str()).await.unwrap().unwrap();
+        assert_eq!(chunk.state, ChunkState::Sealed);
+        assert_eq!(
+            f.backend.get(&key).await.unwrap(),
+            Bytes::from_static(b"fragment")
+        );
+        assert_eq!(
+            f.chunks.get(live.as_str()).await.unwrap().unwrap().state,
+            ChunkState::Open,
+            "a claimed chunk is its writer's"
+        );
+        let spooled = f.media.spooled().await.unwrap();
+        assert!(spooled.contains(&live) && spooled.contains(&starting));
     }
 }

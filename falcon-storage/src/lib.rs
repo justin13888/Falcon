@@ -16,7 +16,8 @@ mod storage;
 
 pub use backend::OpendalStorage;
 pub use chunk::{
-    ChunkStore, FragmentRange, Recovered, RecoverySource, SPOOL_SUBDIR, Spool, surviving_prefix,
+    ChunkClaim, ChunkStore, FragmentRange, Recovered, RecoverySource, SPOOL_SUBDIR, Spool,
+    surviving_prefix,
 };
 pub use disk::{DiskMonitor, DiskPressure};
 pub use encrypted::EncryptedStorage;

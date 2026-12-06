@@ -1,14 +1,16 @@
 //! Recording wiring: reconciling configured and runtime-created cameras into
-//! running chains, and the retention and orphan sweepers.
+//! running chains, and the retention, orphan and chunk sweepers.
 
 use std::sync::Arc;
 
-use falcon_core::{Clock, EventBus, FalconConfig, GracefulShutdown, spawn_supervised};
+use falcon_core::{
+    Clock, EventBus, FalconConfig, GracefulShutdown, spawn_supervised, spawn_supervised_unit,
+};
 use falcon_db::Repositories;
 use falcon_record::{CameraRetention, RetentionConfig, RetentionSweeper};
-use falcon_storage::{DiskMonitor, Storage};
+use falcon_storage::{ChunkStore, DiskMonitor, Storage};
 use tokio::task::JoinHandle;
-use tracing::info;
+use tracing::{info, warn};
 
 use super::WiringError;
 use crate::camera_registry::CameraRegistry;
@@ -200,4 +202,46 @@ pub(super) fn spawn_orphan_sweeper(
         info!("orphan sweep disabled (storage.orphan_sweep_enabled = false)");
         None
     }
+}
+
+/// How often the chunk sweeper retries the seal of open chunks no recorder
+/// holds. A minute matches the default chunk length: a chunk whose seal
+/// failed waits about one chunk before it is retried.
+const CHUNK_SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Start the `chunk-sweeper` task: every [`CHUNK_SWEEP_INTERVAL`] it seals
+/// the open chunks no recorder claims, such as one whose seal failed during
+/// a backend outage (adr/0036), so they leave the spool and reach retention
+/// without waiting for a restart. A failed pass is logged and retried.
+pub(super) fn spawn_chunk_sweeper(
+    media: &Arc<ChunkStore>,
+    repos: &Repositories,
+    shutdown: &GracefulShutdown,
+) -> JoinHandle<()> {
+    let media = media.clone();
+    let chunks = repos.chunks.clone();
+    let segments = repos.segments.clone();
+    let cancel = shutdown.child_token();
+    spawn_supervised_unit("chunk-sweeper", shutdown.clone(), async move {
+        let mut interval = tokio::time::interval(CHUNK_SWEEP_INTERVAL);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // Boot recovery has just run; the first pass waits one interval.
+        interval.tick().await;
+        loop {
+            tokio::select! {
+                () = cancel.cancelled() => break,
+                _ = interval.tick() => {
+                    if let Err(e) = falcon_record::retry_unowned_chunks(
+                        &media,
+                        chunks.as_ref(),
+                        segments.as_ref(),
+                    )
+                    .await
+                    {
+                        warn!(error = %e, "chunk sweep failed; retrying next interval");
+                    }
+                }
+            }
+        }
+    })
 }

@@ -13,7 +13,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use falcon_core::{CameraId, RecordingId};
 use falcon_db::{Chunk, ChunkRepo, ChunkState};
-use falcon_storage::{ChunkStore, FragmentRange, StorageKey};
+use falcon_storage::{ChunkClaim, ChunkStore, FragmentRange, StorageKey};
 use jiff::{SignedDuration, Timestamp};
 use metrics::{counter, histogram};
 use tokio::sync::Mutex;
@@ -25,6 +25,10 @@ use crate::error::RecordError;
 #[derive(Debug)]
 struct OpenChunk {
     key: StorageKey,
+    /// Held until the chunk is sealed or this writer gives it up; once it
+    /// drops, the runtime sweep ([`crate::retry_unowned_chunks`]) owns the
+    /// chunk.
+    _claim: ChunkClaim,
     recording_id: RecordingId,
     /// Media held so far: the sum of its fragments' durations.
     media: Duration,
@@ -136,6 +140,9 @@ impl ChunkWriter {
             prefix = self.key_prefix
         );
         let storage_key = StorageKey::new(key.clone()).map_err(RecordError::Storage)?;
+        // Claimed before the row exists, so the sweep never takes a chunk
+        // whose writer is starting; a failure below drops the claim.
+        let claim = self.media.claim(&storage_key);
         // Row first: a spool entry always has a row naming it, so recovery
         // can attribute every spooled byte.
         self.chunks
@@ -153,6 +160,7 @@ impl ChunkWriter {
         debug!(key = %storage_key, "chunk opened");
         Ok(OpenChunk {
             key: storage_key,
+            _claim: claim,
             recording_id,
             media: Duration::ZERO,
             ended_at: started_at,
@@ -164,8 +172,9 @@ impl ChunkWriter {
             return Ok(());
         };
         let started = std::time::Instant::now();
-        // On failure the chunk stays open in the database and in the spool;
-        // boot recovery uploads it.
+        // On failure the chunk stays open in the database and in the spool,
+        // and dropping it here releases its claim: the runtime sweep retries
+        // the seal ([`crate::retry_unowned_chunks`]).
         let size = self.media.seal(&chunk.key).await?;
         self.chunks
             .seal(chunk.key.as_str(), chunk.ended_at, size)

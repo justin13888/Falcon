@@ -17,6 +17,7 @@
 //! [`ChunkStore::recover`] reconciles them: the fragments that lie wholly
 //! inside the bytes that survived are kept, and the rest are cut.
 
+mod claim;
 mod spool;
 #[cfg(test)]
 mod tests;
@@ -26,6 +27,7 @@ use std::sync::Arc;
 use bytes::Bytes;
 use tracing::{debug, instrument};
 
+pub use claim::ChunkClaim;
 pub use spool::{OWNED_SUBDIR as SPOOL_SUBDIR, Spool};
 
 use crate::encrypted::EncryptedStorage;
@@ -103,6 +105,8 @@ pub struct ChunkStore {
     objects: Arc<dyn Storage>,
     spool: Spool,
     encryption: Option<Arc<dyn SegmentEncryption>>,
+    /// Shared by every clone, so a writer's claim is seen by the sweep.
+    claims: claim::Claims,
 }
 
 impl std::fmt::Debug for ChunkStore {
@@ -124,7 +128,23 @@ impl ChunkStore {
             raw: storage,
             spool,
             encryption: None,
+            claims: claim::Claims::default(),
         }
+    }
+
+    /// Claim the open chunk `key` for a writer. Claim before the chunk's
+    /// row is written, so no sweep ever sees the row unclaimed while its
+    /// writer is still starting. Claims are per process: they say nothing
+    /// about a chunk another process writes.
+    #[must_use]
+    pub fn claim(&self, key: &StorageKey) -> ChunkClaim {
+        self.claims.claim(key.as_str())
+    }
+
+    /// Whether a writer in this process holds `key`.
+    #[must_use]
+    pub fn is_claimed(&self, key: &str) -> bool {
+        self.claims.is_claimed(key)
     }
 
     /// Seal every fragment and whole object with `encryption`.

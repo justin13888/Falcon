@@ -191,7 +191,7 @@ pub(crate) async fn run_server(
     let camera_registry =
         crate::camera_registry::CameraRegistry::new(crate::camera_registry::CameraRegistryDeps {
             repos: repos.clone(),
-            media,
+            media: media.clone(),
             chunk_duration: config.storage.chunk_duration,
             event_bus: event_bus.clone(),
             hls_registry: hls_registry.clone(),
@@ -224,6 +224,7 @@ pub(crate) async fn run_server(
         &shutdown,
     );
     let orphan_handle = wire_record::spawn_orphan_sweeper(&config, &storage, &repos, &shutdown);
+    let chunk_sweep_handle = wire_record::spawn_chunk_sweeper(&media, &repos, &shutdown);
 
     let cv_shared = wire_vision::CvShared {
         config: &config,
@@ -281,6 +282,7 @@ pub(crate) async fn run_server(
     // aborted — the container runtime's SIGKILL is the hard deadline.
     let mut handles = camera_registry.drain_handles().await;
     handles.push(sweep_handle);
+    handles.push(chunk_sweep_handle);
     if let Some(orphan_handle) = orphan_handle {
         handles.push(orphan_handle);
     }
