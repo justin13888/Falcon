@@ -224,6 +224,38 @@ mod tests {
         assert!(repo.list_after(u64::MAX, 10).await.unwrap().is_empty());
     }
 
+    /// Journal a row this release cannot decode, as an older or newer
+    /// release's `Event` shape would leave behind.
+    async fn append_undecodable(repo: &SqlxEventJournalRepo, at: Timestamp) {
+        sqlx::query(
+            "INSERT INTO event_journal (event_id, occurred_at, payload_json)
+             VALUES (?, ?, ?)",
+        )
+        .bind(EventId::new().to_string())
+        .bind(SqlTimestamp(at))
+        .bind(r#"{"id":"not-an-event","payload":{"type":"from_the_future"}}"#)
+        .execute(repo.pool.inner())
+        .await
+        .unwrap();
+    }
+
+    /// A row that no longer decodes is skipped, not fatal: failing the
+    /// page would end every replay that reaches it, and a reconnect with
+    /// the same `Last-Event-ID` would hit it again until it is pruned.
+    #[tokio::test]
+    async fn an_undecodable_row_is_skipped_not_fatal() {
+        let repo = repo().await;
+        let now = Timestamp::now();
+        let first = state_event(now);
+        let third = state_event(now);
+        repo.append(&first).await.unwrap();
+        append_undecodable(&repo, now).await;
+        repo.append(&third).await.unwrap();
+
+        let page = repo.list_after(0, 10).await.unwrap();
+        assert_eq!(page.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![1, 3]);
+    }
+
     /// Pruning removes old rows, and a `seq` is never handed out again even
     /// when the newest rows were the ones pruned — a reused `seq` would make
     /// a reconnecting client skip the event that reused it.
