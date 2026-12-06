@@ -2036,6 +2036,146 @@ mod tests {
         });
     }
 
+    fn assert_s3_primary(cfg: &FalconConfig, want_bucket: &str) {
+        match &cfg.storage.primary {
+            StorageBackendConfig::S3 { bucket, region, .. } => {
+                assert_eq!(bucket, want_bucket);
+                assert_eq!(region, "us-east-1");
+            }
+            other => panic!("expected an S3 primary, got {other:?}"),
+        }
+    }
+
+    /// Issue #101: a tagged-enum backend from the file replaces the default
+    /// filesystem primary wholesale; the default `root` must not be merged
+    /// into the S3 variant (which `deny_unknown_fields` refuses).
+    #[test]
+    fn toml_s3_primary_replaces_the_default_backend() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [storage.primary]
+                    kind = "s3"
+                    bucket = "falcon"
+                    region = "us-east-1"
+                    access_key_id = "falcon"
+                    secret_key_env = "S3_SECRET_KEY"
+                "#,
+            )?;
+            let cfg = FalconConfig::load(Some(Path::new("config.toml")))
+                .expect("an S3 primary from TOML must load");
+            assert_s3_primary(&cfg, "falcon");
+            Ok(())
+        });
+    }
+
+    /// Issue #101, env layer: `FALCON_STORAGE__PRIMARY__KIND=s3` with no file
+    /// replaces the default filesystem primary wholesale.
+    #[test]
+    fn env_s3_primary_replaces_the_default_backend() {
+        Jail::expect_with(|jail| {
+            jail.set_env("FALCON_STORAGE__PRIMARY__KIND", "s3");
+            jail.set_env("FALCON_STORAGE__PRIMARY__BUCKET", "falcon");
+            jail.set_env("FALCON_STORAGE__PRIMARY__REGION", "us-east-1");
+            let cfg = FalconConfig::load(None).expect("an S3 primary from env must load");
+            assert_s3_primary(&cfg, "falcon");
+            Ok(())
+        });
+    }
+
+    /// A higher layer that names a different variant replaces the lower
+    /// layer's backend wholesale: env switching the file's filesystem primary
+    /// to S3 must not inherit the file's `root`.
+    #[test]
+    fn env_kind_switch_replaces_the_file_backend() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [storage.primary]
+                    kind = "filesystem"
+                    root = "/var/lib/falcon/segments"
+                "#,
+            )?;
+            jail.set_env("FALCON_STORAGE__PRIMARY__KIND", "s3");
+            jail.set_env("FALCON_STORAGE__PRIMARY__BUCKET", "falcon");
+            jail.set_env("FALCON_STORAGE__PRIMARY__REGION", "us-east-1");
+            let cfg = FalconConfig::load(Some(Path::new("config.toml")))
+                .expect("an env variant switch must load");
+            assert_s3_primary(&cfg, "falcon");
+            Ok(())
+        });
+    }
+
+    /// Without a variant switch, layers still merge key by key: env can
+    /// override one field of the file's S3 primary and keep the rest.
+    #[test]
+    fn env_field_override_keeps_the_file_variant_fields() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [storage.primary]
+                    kind = "s3"
+                    bucket = "falcon"
+                    region = "us-east-1"
+                    prefix = "site-a/"
+                "#,
+            )?;
+            jail.set_env("FALCON_STORAGE__PRIMARY__KIND", "s3");
+            jail.set_env("FALCON_STORAGE__PRIMARY__BUCKET", "other");
+            let cfg = FalconConfig::load(Some(Path::new("config.toml"))).unwrap();
+            assert_s3_primary(&cfg, "other");
+            match &cfg.storage.primary {
+                StorageBackendConfig::S3 { prefix, .. } => assert_eq!(prefix, "site-a/"),
+                other => panic!("expected an S3 primary, got {other:?}"),
+            }
+            Ok(())
+        });
+    }
+
+    /// The key vault is the other tagged enum with a non-empty default
+    /// (`source = "env"`, `var = "FALCON_MASTER_KEY"`): a file vault from
+    /// TOML must not inherit the default `var`.
+    #[test]
+    fn toml_file_key_vault_replaces_the_default_vault() {
+        Jail::expect_with(|jail| {
+            jail.create_file("master.key", "0123456789abcdef0123456789abcdef")?;
+            jail.create_file(
+                "config.toml",
+                r#"
+                    [storage.encryption]
+                    enabled = true
+                    [storage.encryption.key_vault]
+                    source = "file"
+                    path = "master.key"
+                "#,
+            )?;
+            let cfg = FalconConfig::load(Some(Path::new("config.toml")))
+                .expect("a file key vault from TOML must load");
+            match &cfg.storage.encryption.key_vault {
+                KeyVaultConfig::File { path } => assert_eq!(path, Path::new("master.key")),
+                other => panic!("expected a file key vault, got {other:?}"),
+            }
+            Ok(())
+        });
+    }
+
+    /// Defaults still apply to every key no layer sets once the defaults are
+    /// no longer a figment layer: an empty load equals `FalconConfig::default()`.
+    #[test]
+    fn an_empty_load_equals_the_defaults() {
+        Jail::expect_with(|_jail| {
+            let cfg = FalconConfig::load(None).unwrap();
+            assert_eq!(
+                serde_json::to_value(&cfg).unwrap(),
+                serde_json::to_value(FalconConfig::default()).unwrap()
+            );
+            Ok(())
+        });
+    }
+
     /// `FALCON_CONFIG` and `FALCON_MASTER_KEY` share the config env prefix but
     /// are not config keys (the CLI config path and the default encryption key
     /// vault var). Loading must ignore them instead of tripping

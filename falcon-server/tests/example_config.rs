@@ -206,6 +206,24 @@ fn fully_live_fixture_passes_config_validate() {
     assert_config_validates(&path);
 }
 
+/// The live fixture with an S3 `[storage.primary]` (issue #101): HA
+/// deployments need it, and a tagged-enum backend from the file must replace
+/// the default filesystem primary wholesale rather than inherit its `root`.
+#[test]
+fn s3_primary_fixture_passes_config_validate() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("falcon-s3-primary.toml");
+    let s3 = LIVE_FIXTURE.replace(
+        "[storage.primary]\nkind = \"filesystem\"\nroot = \"data/segments\"\n",
+        "[storage.primary]\nkind = \"s3\"\nbucket = \"falcon\"\nregion = \"us-east-1\"\n\
+         endpoint = \"http://minio:9000\"\naccess_key_id = \"falcon\"\n\
+         secret_key_env = \"FALCON_S3_SECRET\"\n",
+    );
+    assert_ne!(s3, LIVE_FIXTURE, "the fixture must contain the primary");
+    std::fs::write(&path, s3).unwrap();
+    assert_config_validates(&path);
+}
+
 /// Negative control: the guard only means something if a stray key in a
 /// deep section actually fails validation — a typoed camera key must be
 /// refused by `deny_unknown_fields`, not silently ignored.
