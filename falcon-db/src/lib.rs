@@ -6,6 +6,8 @@ mod error;
 mod pool;
 mod repositories;
 mod row;
+#[cfg(test)]
+mod testing;
 mod time;
 mod types;
 

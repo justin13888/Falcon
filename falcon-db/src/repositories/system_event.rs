@@ -136,10 +136,11 @@ fn row_to_event(row: &impl DbRow) -> Result<SystemEventRow, DbError> {
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+    use crate::testing::contract_tests;
 
-    #[tokio::test]
-    async fn record_and_list() {
-        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+    contract_tests!(record_and_list, list_paginates_newest_first);
+
+    async fn record_and_list(pool: Pool) {
         let repo = SqlxSystemEventRepo::new(pool);
         let evt = SystemEventRow {
             id: EventId::new(),
@@ -156,9 +157,7 @@ mod tests {
         assert_eq!(list[0].details, Some(serde_json::json!({"dropped": 17})));
     }
 
-    #[tokio::test]
-    async fn list_paginates_newest_first() {
-        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+    async fn list_paginates_newest_first(pool: Pool) {
         let repo = SqlxSystemEventRepo::new(pool);
         for i in 0..4 {
             let evt = SystemEventRow {

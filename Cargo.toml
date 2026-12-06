@@ -165,6 +165,9 @@ proptest = "1"
 tempfile = "3"
 wiremock = "0.6"
 assert_matches = "1"
+# A throwaway PostgreSQL server per falcon-db contract test (adr/0006): the
+# suite runs every repository behaviour on both backends. Test-only.
+testcontainers-modules = { version = "0.15", features = ["postgres"] }
 
 # Internal crates (declared so member crates can depend on them via workspace = true)
 falcon-core = { path = "falcon-core" }

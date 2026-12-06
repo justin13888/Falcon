@@ -210,6 +210,14 @@ mod tests {
     use jiff::{SignedDuration, Timestamp};
 
     use super::*;
+    use crate::testing::contract_tests;
+
+    contract_tests!(
+        insert_list_acknowledge,
+        acknowledge_unknown_id_is_not_found,
+        filter_by_label_camera_and_time,
+        audio_events_survive_camera_deletion_and_need_no_camera_row,
+    );
 
     fn make_event(cid: CameraId, label: &str, at: Timestamp) -> AudioEventRow {
         AudioEventRow {
@@ -226,9 +234,7 @@ mod tests {
 
     /// S68: insert / newest-first list / acknowledge — the `DetectionRepo`
     /// contract, mirrored (db/schema.md migration 0005).
-    #[tokio::test]
-    async fn insert_list_acknowledge() {
-        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+    async fn insert_list_acknowledge(pool: Pool) {
         let repo = SqlxAudioRepo::new(pool);
         let cid = CameraId::new();
         let now = Timestamp::now();
@@ -257,9 +263,7 @@ mod tests {
         assert_eq!(open[0].id, e2.id);
     }
 
-    #[tokio::test]
-    async fn acknowledge_unknown_id_is_not_found() {
-        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+    async fn acknowledge_unknown_id_is_not_found(pool: Pool) {
         let repo = SqlxAudioRepo::new(pool);
         let err = repo
             .acknowledge(EventId::new(), Timestamp::now())
@@ -268,9 +272,7 @@ mod tests {
         assert!(matches!(err, DbError::NotFound { entity, .. } if entity == "audio_event"));
     }
 
-    #[tokio::test]
-    async fn filter_by_label_camera_and_time() {
-        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+    async fn filter_by_label_camera_and_time(pool: Pool) {
         let repo = SqlxAudioRepo::new(pool);
         let (a, b) = (CameraId::new(), CameraId::new());
         let base = Timestamp::now();
@@ -333,9 +335,7 @@ mod tests {
 
     /// db/schema.md D6: `audio_events` carries no FKs — rows survive camera
     /// deletion, and inserts never fail because the camera vanished.
-    #[tokio::test]
-    async fn audio_events_survive_camera_deletion_and_need_no_camera_row() {
-        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+    async fn audio_events_survive_camera_deletion_and_need_no_camera_row(pool: Pool) {
         let repo = SqlxAudioRepo::new(pool);
         // No `cameras` row exists for this id at all — insert must succeed.
         let cid = CameraId::new();

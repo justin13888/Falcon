@@ -31,9 +31,15 @@ stores every value in SQLite's form (TEXT ids and timestamps, timestamps
 `COLLATE "C"`), so ordering and round-trips match; [schema.md](schema.md)
 has the column mapping.
 
-The repository contract suite (`falcon-db/tests/contract/`) runs every
-behaviour on both backends, each test on its own database; PostgreSQL comes
-from a throwaway container through testcontainers.
+The repository contract suite runs every repository test on both backends:
+a repository's test module lists its `async fn(Pool)` tests in
+`contract_tests!` (`falcon-db/src/testing.rs`), which runs each as
+`tests::sqlite::name` on a fresh SQLite file and `tests::postgres::name` on
+a fresh PostgreSQL container (testcontainers), one database per test. The
+PostgreSQL half needs a container runtime: Docker, or a rootless Podman
+socket that `.config/nextest/container-host.sh` points `DOCKER_HOST` at. It
+fails rather than skips without one. `.config/nextest.toml` runs at most four
+containers at once.
 
 ### `Pool` on SQLite
 

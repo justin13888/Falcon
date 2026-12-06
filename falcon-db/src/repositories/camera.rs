@@ -255,6 +255,21 @@ mod tests {
 
     use super::*;
     use crate::Pool;
+    use crate::testing::contract_tests;
+
+    contract_tests!(
+        create_get_list_round_trip,
+        list_paginates_ordered_by_name,
+        list_orders_names_bytewise,
+        set_state_changes_state,
+        update_returns_not_found_for_unknown_id,
+        set_state_returns_not_found_for_unknown_id,
+        duplicate_id_is_a_conflict,
+        zone_override_round_trips_and_clears,
+        zone_ops_on_unknown_camera_are_not_found,
+        corrupt_zones_json_is_invalid_row,
+        delete_removes_row,
+    );
 
     fn make_camera(name: &str) -> Camera {
         let now = Timestamp::now();
@@ -270,9 +285,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn create_get_list_round_trip() {
-        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+    async fn create_get_list_round_trip(pool: Pool) {
         let repo = SqlxCameraRepo::new(pool);
         let cam = make_camera("front");
         repo.create(&cam).await.unwrap();
@@ -282,9 +295,7 @@ mod tests {
         assert_eq!(listed.len(), 1);
     }
 
-    #[tokio::test]
-    async fn list_paginates_ordered_by_name() {
-        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+    async fn list_paginates_ordered_by_name(pool: Pool) {
         let repo = SqlxCameraRepo::new(pool);
         for name in ["a", "b", "c", "d"] {
             repo.create(&make_camera(name)).await.unwrap();
@@ -301,9 +312,26 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn set_state_changes_state() {
-        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+    /// Names sort by byte, as SQLite's `BINARY` collation does, on both
+    /// backends: uppercase before lowercase, punctuation by code point. A
+    /// PostgreSQL database with a linguistic default collation would sort
+    /// these case-insensitively unless the column is `COLLATE "C"`.
+    async fn list_orders_names_bytewise(pool: Pool) {
+        let repo = SqlxCameraRepo::new(pool);
+        for name in ["b", "B", "a", "A", "_x", "a-b", "ab"] {
+            repo.create(&make_camera(name)).await.unwrap();
+        }
+        let names: Vec<_> = repo
+            .list(10, 0)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|c| c.name)
+            .collect();
+        assert_eq!(names, vec!["A", "B", "_x", "a", "a-b", "ab", "b"]);
+    }
+
+    async fn set_state_changes_state(pool: Pool) {
         let repo = SqlxCameraRepo::new(pool);
         let cam = make_camera("back");
         repo.create(&cam).await.unwrap();
@@ -315,9 +343,7 @@ mod tests {
         assert_eq!(got.state_detail.as_deref(), Some("ok"));
     }
 
-    #[tokio::test]
-    async fn update_returns_not_found_for_unknown_id() {
-        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+    async fn update_returns_not_found_for_unknown_id(pool: Pool) {
         let repo = SqlxCameraRepo::new(pool);
         let mut cam = make_camera("ghost");
         cam.name = "renamed".into();
@@ -331,9 +357,7 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
-    async fn set_state_returns_not_found_for_unknown_id() {
-        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+    async fn set_state_returns_not_found_for_unknown_id(pool: Pool) {
         let repo = SqlxCameraRepo::new(pool);
         let err = repo
             .set_state(CameraId::new(), CameraState::Healthy, None)
@@ -348,9 +372,7 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
-    async fn duplicate_id_is_a_conflict() {
-        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+    async fn duplicate_id_is_a_conflict(pool: Pool) {
         let repo = SqlxCameraRepo::new(pool);
         let cam = make_camera("x");
         repo.create(&cam).await.unwrap();
@@ -366,9 +388,7 @@ mod tests {
 
     /// S77: the zone override round-trips — NULL (config-managed) by
     /// default, `Some` after `set_zones`, and NULL again after clearing.
-    #[tokio::test]
-    async fn zone_override_round_trips_and_clears() {
-        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+    async fn zone_override_round_trips_and_clears(pool: Pool) {
         let repo = SqlxCameraRepo::new(pool);
         let cam = make_camera("zoned");
         repo.create(&cam).await.unwrap();
@@ -399,9 +419,7 @@ mod tests {
         assert!(repo.get_zones(cam.id).await.unwrap().is_none());
     }
 
-    #[tokio::test]
-    async fn zone_ops_on_unknown_camera_are_not_found() {
-        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+    async fn zone_ops_on_unknown_camera_are_not_found(pool: Pool) {
         let repo = SqlxCameraRepo::new(pool);
         let ghost = CameraId::new();
         assert!(matches!(
@@ -422,17 +440,18 @@ mod tests {
 
     /// An out-of-band corrupt `zones_json` is a loud `InvalidRow`, never a
     /// silently empty zone list (db/schema.md A2).
-    #[tokio::test]
-    async fn corrupt_zones_json_is_invalid_row() {
-        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+    async fn corrupt_zones_json_is_invalid_row(pool: Pool) {
         let repo = SqlxCameraRepo::new(pool.clone());
         let cam = make_camera("corrupt");
         repo.create(&cam).await.unwrap();
-        sqlx::query("UPDATE cameras SET zones_json = 'not json' WHERE id = ?")
-            .bind(cam.id.to_string())
-            .execute(pool.sqlite())
-            .await
-            .unwrap();
+        on_pool!(pool, |p| sqlx::query(
+            "UPDATE cameras SET zones_json = 'not json' WHERE id = $1"
+        )
+        .bind(cam.id.to_string())
+        .execute(p)
+        .await
+        .unwrap()
+        .rows_affected());
         assert!(matches!(
             repo.get_zones(cam.id).await.unwrap_err(),
             DbError::InvalidRow {
@@ -442,9 +461,7 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
-    async fn delete_removes_row() {
-        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+    async fn delete_removes_row(pool: Pool) {
         let repo = SqlxCameraRepo::new(pool);
         let cam = make_camera("c");
         repo.create(&cam).await.unwrap();

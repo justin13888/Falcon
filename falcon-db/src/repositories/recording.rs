@@ -203,6 +203,15 @@ mod tests {
 
     use super::*;
     use crate::repositories::camera::{CameraRepo, SqlxCameraRepo};
+    use crate::testing::contract_tests;
+
+    contract_tests!(
+        start_end_round_trip,
+        init_key_starts_null_and_round_trips,
+        set_init_key_missing_recording_is_not_found,
+        list_for_camera_orders_by_started_desc,
+        list_active_filters_status,
+    );
     use crate::types::Camera;
     use falcon_core::CameraState;
 
@@ -221,9 +230,7 @@ mod tests {
         cam.id
     }
 
-    #[tokio::test]
-    async fn start_end_round_trip() {
-        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+    async fn start_end_round_trip(pool: Pool) {
         let cams = SqlxCameraRepo::new(pool.clone());
         let cid = make_camera(&cams).await;
         let recs = SqlxRecordingRepo::new(pool);
@@ -242,12 +249,10 @@ mod tests {
         assert!(got.ended_at.is_some());
     }
 
-    #[tokio::test]
-    async fn init_key_starts_null_and_round_trips() {
+    async fn init_key_starts_null_and_round_trips(pool: Pool) {
         // Exercises migration 0004 applied on top of 0001-0003: the
         // `init_storage_key` column exists, defaults to NULL on a fresh row,
         // and the setter persists a value read back by `get`.
-        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
         let cams = SqlxCameraRepo::new(pool.clone());
         let cid = make_camera(&cams).await;
         let recs = SqlxRecordingRepo::new(pool);
@@ -266,9 +271,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn set_init_key_missing_recording_is_not_found() {
-        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+    async fn set_init_key_missing_recording_is_not_found(pool: Pool) {
         let recs = SqlxRecordingRepo::new(pool);
         let err = recs
             .set_init_key(RecordingId::new(), "cameras/x/init.m4s")
@@ -277,9 +280,7 @@ mod tests {
         assert!(matches!(err, DbError::NotFound { .. }));
     }
 
-    #[tokio::test]
-    async fn list_for_camera_orders_by_started_desc() {
-        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+    async fn list_for_camera_orders_by_started_desc(pool: Pool) {
         let cams = SqlxCameraRepo::new(pool.clone());
         let cid = make_camera(&cams).await;
         let recs = SqlxRecordingRepo::new(pool);
@@ -294,9 +295,7 @@ mod tests {
         assert_eq!(list[1].id, r1.id);
     }
 
-    #[tokio::test]
-    async fn list_active_filters_status() {
-        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+    async fn list_active_filters_status(pool: Pool) {
         let cams = SqlxCameraRepo::new(pool.clone());
         let cid = make_camera(&cams).await;
         let recs = SqlxRecordingRepo::new(pool);

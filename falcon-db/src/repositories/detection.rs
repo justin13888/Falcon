@@ -212,6 +212,9 @@ mod tests {
     use jiff::{SignedDuration, Timestamp};
 
     use super::*;
+    use crate::testing::contract_tests;
+
+    contract_tests!(insert_list_acknowledge, filter_by_label_and_time);
 
     fn make_event(cid: CameraId, label: &str, at: Timestamp) -> DetectionEventRow {
         DetectionEventRow {
@@ -227,9 +230,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn insert_list_acknowledge() {
-        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+    async fn insert_list_acknowledge(pool: Pool) {
         let repo = SqlxDetectionRepo::new(pool);
         let cid = CameraId::new();
         let now = Timestamp::now();
@@ -259,9 +260,7 @@ mod tests {
         assert_eq!(only_open[0].id, e2.id);
     }
 
-    #[tokio::test]
-    async fn filter_by_label_and_time() {
-        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+    async fn filter_by_label_and_time(pool: Pool) {
         let repo = SqlxDetectionRepo::new(pool);
         let cid = CameraId::new();
         let base = Timestamp::now();

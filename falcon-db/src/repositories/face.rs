@@ -417,6 +417,17 @@ fn row_to_match(row: &impl DbRow) -> Result<FaceMatchRow, DbError> {
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+    use crate::testing::contract_tests;
+
+    contract_tests!(
+        deleting_an_enrollment_keeps_the_matches_it_produced,
+        deleting_an_identity_still_removes_its_matches,
+        identity_crud,
+        list_identities_paginates_ordered_by_name,
+        duplicate_name_is_a_conflict,
+        enrollments_round_trip_embedding,
+        matches_round_trip,
+    );
 
     fn make_identity(name: &str) -> FaceIdentity {
         let now = Timestamp::now();
@@ -462,9 +473,7 @@ mod tests {
     /// surveillance history. A match's `enrollment_id` is a hint to
     /// resolve, exactly like the footage linkage 0007 added, so it may
     /// dangle rather than force the row away.
-    #[tokio::test]
-    async fn deleting_an_enrollment_keeps_the_matches_it_produced() {
-        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+    async fn deleting_an_enrollment_keeps_the_matches_it_produced(pool: Pool) {
         let repo = SqlxFaceRepo::new(pool);
         let identity = make_identity("Alice");
         repo.create_identity(&identity).await.unwrap();
@@ -495,9 +504,7 @@ mod tests {
     /// their recorded matches, which is the erasure operation an operator
     /// asks for deliberately. This pins that the enrollment fix above did
     /// not widen into it.
-    #[tokio::test]
-    async fn deleting_an_identity_still_removes_its_matches() {
-        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+    async fn deleting_an_identity_still_removes_its_matches(pool: Pool) {
         let repo = SqlxFaceRepo::new(pool);
         let identity = make_identity("Bob");
         repo.create_identity(&identity).await.unwrap();
@@ -519,9 +526,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn identity_crud() {
-        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+    async fn identity_crud(pool: Pool) {
         let repo = SqlxFaceRepo::new(pool);
         let alice = make_identity("Alice");
         repo.create_identity(&alice).await.unwrap();
@@ -536,9 +541,7 @@ mod tests {
         assert!(repo.list_identities(50, 0).await.unwrap().is_empty());
     }
 
-    #[tokio::test]
-    async fn list_identities_paginates_ordered_by_name() {
-        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+    async fn list_identities_paginates_ordered_by_name(pool: Pool) {
         let repo = SqlxFaceRepo::new(pool);
         for name in ["Ann", "Bea", "Cal", "Dan"] {
             repo.create_identity(&make_identity(name)).await.unwrap();
@@ -555,9 +558,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn duplicate_name_is_a_conflict() {
-        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+    async fn duplicate_name_is_a_conflict(pool: Pool) {
         let repo = SqlxFaceRepo::new(pool);
         let a = make_identity("Bob");
         let b = make_identity("Bob");
@@ -566,9 +567,7 @@ mod tests {
         assert!(matches!(err, DbError::Conflict { .. }));
     }
 
-    #[tokio::test]
-    async fn enrollments_round_trip_embedding() {
-        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+    async fn enrollments_round_trip_embedding(pool: Pool) {
         let repo = SqlxFaceRepo::new(pool);
         let id = make_identity("Carol");
         repo.create_identity(&id).await.unwrap();
@@ -579,9 +578,7 @@ mod tests {
         assert_eq!(list[0].embedding, enr.embedding);
     }
 
-    #[tokio::test]
-    async fn matches_round_trip() {
-        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+    async fn matches_round_trip(pool: Pool) {
         let repo = SqlxFaceRepo::new(pool);
         let id = make_identity("Dave");
         repo.create_identity(&id).await.unwrap();

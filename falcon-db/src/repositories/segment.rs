@@ -363,11 +363,28 @@ mod tests {
     use super::*;
     use crate::repositories::camera::{CameraRepo, SqlxCameraRepo};
     use crate::repositories::recording::{RecordingRepo, SqlxRecordingRepo};
+    use crate::testing::contract_tests;
     use crate::types::Camera;
     use falcon_core::CameraState;
 
-    async fn setup() -> (Pool, CameraId, RecordingId) {
-        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+    contract_tests!(
+        insert_get_round_trip,
+        list_for_recording_orders_by_sequence,
+        list_for_recording_paginates,
+        list_expired_returns_old_segments_only,
+        list_expired_for_camera_scopes_to_camera,
+        list_recent_for_camera_returns_newest_first,
+        get_by_storage_key_round_trips_and_misses_as_none,
+        list_oldest_ended_excludes_active_recordings,
+        list_for_camera_in_window_is_half_open,
+        list_for_camera_in_window_orders_ascending_and_paginates,
+        get_by_recording_and_sequence_resolves_exact_pair,
+        duplicate_storage_key_maps_to_conflict,
+        duplicate_recording_sequence_maps_to_conflict,
+        delete_by_storage_key_removes_row,
+    );
+
+    async fn setup(pool: Pool) -> (Pool, CameraId, RecordingId) {
         let cam_repo = SqlxCameraRepo::new(pool.clone());
         let rec_repo = SqlxRecordingRepo::new(pool.clone());
         let cam = Camera {
@@ -405,9 +422,8 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn insert_get_round_trip() {
-        let (pool, cid, rid) = setup().await;
+    async fn insert_get_round_trip(pool: Pool) {
+        let (pool, cid, rid) = setup(pool).await;
         let repo = SqlxSegmentRepo::new(pool);
         let seg = make_segment(rid, cid, 0, Timestamp::now());
         repo.insert(&seg).await.unwrap();
@@ -415,9 +431,8 @@ mod tests {
         assert_eq!(got, seg);
     }
 
-    #[tokio::test]
-    async fn list_for_recording_orders_by_sequence() {
-        let (pool, cid, rid) = setup().await;
+    async fn list_for_recording_orders_by_sequence(pool: Pool) {
+        let (pool, cid, rid) = setup(pool).await;
         let repo = SqlxSegmentRepo::new(pool);
         let now = Timestamp::now();
         for i in (0..3u64).rev() {
@@ -437,9 +452,8 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn list_for_recording_paginates() {
-        let (pool, cid, rid) = setup().await;
+    async fn list_for_recording_paginates(pool: Pool) {
+        let (pool, cid, rid) = setup(pool).await;
         let repo = SqlxSegmentRepo::new(pool);
         let now = Timestamp::now();
         for i in 0..5u64 {
@@ -469,9 +483,8 @@ mod tests {
         assert!(page.is_empty());
     }
 
-    #[tokio::test]
-    async fn list_expired_returns_old_segments_only() {
-        let (pool, cid, rid) = setup().await;
+    async fn list_expired_returns_old_segments_only(pool: Pool) {
+        let (pool, cid, rid) = setup(pool).await;
         let repo = SqlxSegmentRepo::new(pool);
         let old = Timestamp::now() - SignedDuration::from_hours(24 * 40);
         let new = Timestamp::now();
@@ -485,9 +498,8 @@ mod tests {
         assert_eq!(expired[0].sequence, 0);
     }
 
-    #[tokio::test]
-    async fn list_expired_for_camera_scopes_to_camera() {
-        let (pool, cid, rid) = setup().await;
+    async fn list_expired_for_camera_scopes_to_camera(pool: Pool) {
+        let (pool, cid, rid) = setup(pool).await;
         let repo = SqlxSegmentRepo::new(pool.clone());
         // A second camera + recording sharing the pool.
         let cam_repo = SqlxCameraRepo::new(pool.clone());
@@ -520,9 +532,8 @@ mod tests {
         assert_eq!(expired[0].camera_id, cid);
     }
 
-    #[tokio::test]
-    async fn list_recent_for_camera_returns_newest_first() {
-        let (pool, cid, rid) = setup().await;
+    async fn list_recent_for_camera_returns_newest_first(pool: Pool) {
+        let (pool, cid, rid) = setup(pool).await;
         let repo = SqlxSegmentRepo::new(pool);
         let now = Timestamp::now();
         for i in 0..3u64 {
@@ -541,9 +552,8 @@ mod tests {
         assert_eq!(recent[1].sequence, 1);
     }
 
-    #[tokio::test]
-    async fn get_by_storage_key_round_trips_and_misses_as_none() {
-        let (pool, cid, rid) = setup().await;
+    async fn get_by_storage_key_round_trips_and_misses_as_none(pool: Pool) {
+        let (pool, cid, rid) = setup(pool).await;
         let repo = SqlxSegmentRepo::new(pool);
         let seg = make_segment(rid, cid, 0, Timestamp::now());
         repo.insert(&seg).await.unwrap();
@@ -560,9 +570,8 @@ mod tests {
     /// `list_oldest_ended` feeds the emergency eviction: segments of ACTIVE
     /// recordings are structurally excluded via the recordings join, even
     /// when they are the oldest rows; survivors come back oldest first.
-    #[tokio::test]
-    async fn list_oldest_ended_excludes_active_recordings() {
-        let (pool, cid, active_rid) = setup().await;
+    async fn list_oldest_ended_excludes_active_recordings(pool: Pool) {
+        let (pool, cid, active_rid) = setup(pool).await;
         let repo = SqlxSegmentRepo::new(pool.clone());
         let rec_repo = SqlxRecordingRepo::new(pool);
         let ended = rec_repo.start(cid, Timestamp::now()).await.unwrap();
@@ -612,9 +621,8 @@ mod tests {
     }
 
     /// The window is half-open: `started_at >= from AND started_at < to`.
-    #[tokio::test]
-    async fn list_for_camera_in_window_is_half_open() {
-        let (pool, cid, rid) = setup().await;
+    async fn list_for_camera_in_window_is_half_open(pool: Pool) {
+        let (pool, cid, rid) = setup(pool).await;
         let repo = SqlxSegmentRepo::new(pool);
         let t0 = Timestamp::now();
         for i in 0..3u64 {
@@ -645,9 +653,8 @@ mod tests {
     /// The window query pages with `LIMIT ? OFFSET ?` in ascending
     /// `started_at` order — the `playbackTimeline` resolver's feed
     /// (api/graphql.md pagination policy).
-    #[tokio::test]
-    async fn list_for_camera_in_window_orders_ascending_and_paginates() {
-        let (pool, cid, rid) = setup().await;
+    async fn list_for_camera_in_window_orders_ascending_and_paginates(pool: Pool) {
+        let (pool, cid, rid) = setup(pool).await;
         let repo = SqlxSegmentRepo::new(pool);
         let t0 = Timestamp::now();
         // Insert out of order; the query must return started_at ASC.
@@ -692,9 +699,8 @@ mod tests {
     /// `get_by_recording_and_sequence` resolves the exact unique pair —
     /// same sequence under a different recording is a distinct segment
     /// (stream/hls.md D8) — and misses as `None`, not an error.
-    #[tokio::test]
-    async fn get_by_recording_and_sequence_resolves_exact_pair() {
-        let (pool, cid, rid) = setup().await;
+    async fn get_by_recording_and_sequence_resolves_exact_pair(pool: Pool) {
+        let (pool, cid, rid) = setup(pool).await;
         let repo = SqlxSegmentRepo::new(pool.clone());
         let other_rid = SqlxRecordingRepo::new(pool)
             .start(cid, Timestamp::now())
@@ -733,9 +739,8 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn duplicate_storage_key_maps_to_conflict() {
-        let (pool, cid, rid) = setup().await;
+    async fn duplicate_storage_key_maps_to_conflict(pool: Pool) {
+        let (pool, cid, rid) = setup(pool).await;
         let repo = SqlxSegmentRepo::new(pool);
         let seg = make_segment(rid, cid, 0, Timestamp::now());
         repo.insert(&seg).await.unwrap();
@@ -750,9 +755,8 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn duplicate_recording_sequence_maps_to_conflict() {
-        let (pool, cid, rid) = setup().await;
+    async fn duplicate_recording_sequence_maps_to_conflict(pool: Pool) {
+        let (pool, cid, rid) = setup(pool).await;
         let repo = SqlxSegmentRepo::new(pool);
         repo.insert(&make_segment(rid, cid, 0, Timestamp::now()))
             .await
@@ -773,9 +777,8 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn delete_by_storage_key_removes_row() {
-        let (pool, cid, rid) = setup().await;
+    async fn delete_by_storage_key_removes_row(pool: Pool) {
+        let (pool, cid, rid) = setup(pool).await;
         let repo = SqlxSegmentRepo::new(pool);
         let seg = make_segment(rid, cid, 0, Timestamp::now());
         repo.insert(&seg).await.unwrap();
