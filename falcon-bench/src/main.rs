@@ -69,6 +69,13 @@ struct Args {
     /// time.
     #[arg(long, default_value_t = 20)]
     steady_seconds: u64,
+    /// cpu-budget: also cap falcon with a cgroup CPU quota of this many
+    /// percent of one core, through `systemd-run --user --scope`, to
+    /// emulate cores slower than the host's. The CPU budget is then a share
+    /// of the quota. Off by default: the four pinned cores already cap
+    /// falcon at 400%.
+    #[arg(long)]
+    cpu_quota: Option<u32>,
 }
 
 fn main() {
@@ -647,14 +654,15 @@ impl Server {
         Self::launch(args, dir, cameras, detection_model, None)
     }
 
-    /// Spawn the falcon binary over `cameras`, optionally pinned to the CPU
-    /// list `cpus` with `taskset`.
+    /// Spawn the falcon binary over `cameras`, optionally under `pinned`, a
+    /// wrapper command that execs it in place
+    /// ([`cpu_budget::pinned_command`]).
     fn launch(
         args: &Args,
         dir: &Path,
         cameras: Vec<falcon_core::CameraConfig>,
         detection_model: Option<&Path>,
-        cpus: Option<&str>,
+        pinned: Option<&[String]>,
     ) -> Self {
         let port = free_port();
         let ops_port = free_port();
@@ -677,13 +685,13 @@ impl Server {
         let cfg_path = dir.join("falcon.toml");
         builder.write_toml(&cfg_path);
 
-        let mut command = match cpus {
-            Some(cpus) => {
-                let mut c = Command::new("taskset");
-                c.args(["-c", cpus]).arg(&args.falcon_bin);
+        let mut command = match pinned {
+            Some([wrapper, wrapper_args @ ..]) => {
+                let mut c = Command::new(wrapper);
+                c.args(wrapper_args).arg(&args.falcon_bin);
                 c
             }
-            None => Command::new(&args.falcon_bin),
+            _ => Command::new(&args.falcon_bin),
         };
         command
             .args(["--config", cfg_path.to_str().expect("utf8 path"), "serve"])

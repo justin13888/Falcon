@@ -60,7 +60,8 @@ fn passing() -> Measured {
         lag_p95_seconds: Some(0.6),
         gaps: 0,
         cameras_recording: CAMERAS,
-        keyframes_lagged: 0.0,
+        keyframes_missing: 0,
+        frames_dropped: 0.0,
         frames_analysed: 1_000.0,
     }
 }
@@ -100,11 +101,62 @@ fn each_budget_is_enforced() {
             ..passing()
         },
         Measured {
-            keyframes_lagged: 1.0,
+            keyframes_missing: 1,
+            ..passing()
+        },
+        Measured {
+            frames_dropped: 1.0,
             ..passing()
         },
     ];
     for case in cases {
         assert!(!violations(&case).is_empty(), "{case:?} passed");
     }
+}
+
+fn span(seconds: f64) -> Span {
+    Span {
+        start: at(0),
+        seconds,
+    }
+}
+
+/// One segment per GOP is a recorder that saw every keyframe; a segment
+/// two GOPs long is one keyframe that never reached it, and timestamp
+/// jitter or the short final segment counts as none.
+#[test]
+fn a_segment_spanning_extra_gops_counts_missing_keyframes() {
+    let whole = [span(2.0), span(2.0), span(1.98), span(2.03), span(0.7)];
+    assert_eq!(missing_keyframes(&whole, GOP_SECONDS), 0);
+    assert_eq!(missing_keyframes(&[span(2.0), span(4.0)], GOP_SECONDS), 1);
+    assert_eq!(missing_keyframes(&[span(6.01)], GOP_SECONDS), 2);
+}
+
+/// Without a quota falcon has its four pinned cores; a quota below them is
+/// the capacity, and one above them is capped by the pinning.
+#[test]
+fn capacity_is_the_pinned_cores_or_the_quota() {
+    assert!((capacity_cores(None) - 4.0).abs() < f64::EPSILON);
+    assert!((capacity_cores(Some(250)) - 2.5).abs() < f64::EPSILON);
+    assert!((capacity_cores(Some(800)) - 4.0).abs() < f64::EPSILON);
+}
+
+/// The quota wraps the pinning in a transient scope; both exec in place.
+#[test]
+fn a_quota_runs_falcon_in_a_cpu_limited_scope() {
+    assert_eq!(pinned_command("0-3", None), ["taskset", "-c", "0-3"]);
+    assert_eq!(
+        pinned_command("0-3", Some(250)),
+        [
+            "systemd-run",
+            "--user",
+            "--scope",
+            "--quiet",
+            "-p",
+            "CPUQuota=250%",
+            "taskset",
+            "-c",
+            "0-3"
+        ]
+    );
 }

@@ -4,11 +4,16 @@
 //! served by mediamtx, recorded and analysed by a falcon pinned to four
 //! cores with `taskset`. After a warm-up the scenario measures a window and
 //! fails unless recording has no gaps, analysis lag p95 is under 2 s, the
-//! process uses at most 70% of its four cores, and no keyframe is dropped.
+//! process uses at most 70% of its four cores, and the record path drops no
+//! keyframe and no frame.
 //!
-//! Needs `ffmpeg`, `mediamtx` and `taskset` on `PATH`, and a YOLO ONNX model
-//! in `FALCON_BENCH_YOLO_MODEL`. Missing any of them fails the scenario: a
-//! gate that skips proves nothing.
+//! `--cpu-quota PERCENT` additionally caps falcon with a cgroup CPU quota
+//! (`systemd-run --user --scope -p CPUQuota=`), to emulate cores slower
+//! than the host's; the CPU budget is then a share of the quota.
+//!
+//! Needs `ffmpeg`, `mediamtx` and `taskset` on `PATH` (and `systemd-run`
+//! with a quota), and a YOLO ONNX model in `FALCON_BENCH_YOLO_MODEL`.
+//! Missing any of them fails the scenario: a gate that skips proves nothing.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -32,6 +37,12 @@ pub(crate) const GAP_TOLERANCE_SECONDS: f64 = 0.5;
 /// Clip length; long enough that loop points are rare in a window.
 const CLIP_SECONDS: u32 = 60;
 const CLIP_FPS: u32 = 15;
+/// Frames between keyframes: one GOP is 2 s.
+const CLIP_GOP_FRAMES: u32 = CLIP_FPS * 2;
+pub(crate) const GOP_SECONDS: f64 = CLIP_GOP_FRAMES as f64 / CLIP_FPS as f64;
+/// The cameras' segment target, three quarters of a GOP: a segment closes
+/// at the first keyframe past it, so each keyframe starts one.
+const SEGMENT_TARGET_SECONDS: f32 = 1.5;
 /// Analysis and recording settle before the window opens.
 const WARMUP: Duration = Duration::from_secs(15);
 
@@ -56,6 +67,41 @@ pub(crate) fn gaps(spans: &mut [Span], tolerance: f64) -> Vec<f64> {
         .collect()
 }
 
+/// Keyframes the recorder never received, from its segments. A segment
+/// closes at the first keyframe past a target shorter than one GOP, so
+/// each keyframe starts a segment and one spanning `n` GOPs is missing
+/// `n - 1`.
+pub(crate) fn missing_keyframes(spans: &[Span], gop_seconds: f64) -> usize {
+    spans
+        .iter()
+        .map(|s| {
+            // A quarter GOP of slack for timestamp jitter.
+            let gops = (s.seconds / gop_seconds + 0.25).floor() as usize;
+            gops.saturating_sub(1)
+        })
+        .sum()
+}
+
+/// The CPU falcon may use, in cores: the pinned cores, or less under a
+/// cgroup quota of `quota_percent` of one core.
+pub(crate) fn capacity_cores(quota_percent: Option<u32>) -> f64 {
+    quota_percent.map_or(PINNED_CORES, |q| (f64::from(q) / 100.0).min(PINNED_CORES))
+}
+
+/// The command falcon runs under: pinned with `taskset`, inside a
+/// transient systemd scope with a CPU quota when one is set. Both exec in
+/// place, so the spawned PID is falcon's own and its `/proc` CPU counters
+/// are falcon's.
+pub(crate) fn pinned_command(cpus: &str, quota_percent: Option<u32>) -> Vec<String> {
+    let mut argv = Vec::new();
+    if let Some(q) = quota_percent {
+        argv.extend(["systemd-run", "--user", "--scope", "--quiet", "-p"].map(String::from));
+        argv.push(format!("CPUQuota={q}%"));
+    }
+    argv.extend(["taskset".to_string(), "-c".to_string(), cpus.to_string()]);
+    argv
+}
+
 /// The `quantile` of a summary `family`, taking the largest across label
 /// sets. `None` before any observation.
 pub(crate) fn summary_quantile(exposition: &str, family: &str, quantile: &str) -> Option<f64> {
@@ -75,7 +121,11 @@ pub(crate) struct Measured {
     pub(crate) lag_p95_seconds: Option<f64>,
     pub(crate) gaps: usize,
     pub(crate) cameras_recording: usize,
-    pub(crate) keyframes_lagged: f64,
+    /// Keyframes that never started a segment ([`missing_keyframes`]).
+    pub(crate) keyframes_missing: usize,
+    /// Frames the record path counted and discarded: skipped by a motion
+    /// gate, or malformed at ingest.
+    pub(crate) frames_dropped: f64,
     pub(crate) frames_analysed: f64,
 }
 
@@ -84,7 +134,7 @@ pub(crate) fn violations(m: &Measured) -> Vec<String> {
     let mut out = Vec::new();
     if m.cpu_fraction > MAX_CPU_FRACTION {
         out.push(format!(
-            "CPU {:.1}% of {PINNED_CORES} cores exceeds {:.0}%",
+            "CPU {:.1}% of the pinned capacity exceeds {:.0}%",
             m.cpu_fraction * 100.0,
             MAX_CPU_FRACTION * 100.0
         ));
@@ -108,8 +158,17 @@ pub(crate) fn violations(m: &Measured) -> Vec<String> {
             m.cameras_recording
         ));
     }
-    if m.keyframes_lagged > 0.0 {
-        out.push(format!("{} keyframes dropped", m.keyframes_lagged));
+    if m.keyframes_missing > 0 {
+        out.push(format!(
+            "{} keyframes never reached the recorder",
+            m.keyframes_missing
+        ));
+    }
+    if m.frames_dropped > 0.0 {
+        out.push(format!(
+            "{} frames dropped on the record path",
+            m.frames_dropped
+        ));
     }
     out
 }
@@ -152,7 +211,7 @@ fn encode_clip(path: &Path, width: u32, height: u32) -> Result<(), String> {
         .args(["-y", "-loglevel", "error", "-filter_complex", &graph])
         .args(["-t", &CLIP_SECONDS.to_string()])
         .args(["-c:v", "libx264", "-preset", "veryfast", "-bf", "0"])
-        .args(["-g", &(CLIP_FPS * 2).to_string(), "-pix_fmt", "yuv420p"])
+        .args(["-g", &CLIP_GOP_FRAMES.to_string(), "-pix_fmt", "yuv420p"])
         .arg(path)
         .status()
         .map_err(|e| format!("ffmpeg: {e}"))?;
@@ -228,6 +287,10 @@ pub(crate) async fn run(args: &Args, data_dir: &Path) -> Result<serde_json::Valu
     for tool in ["ffmpeg", "mediamtx", "taskset"] {
         require(tool)?;
     }
+    if args.cpu_quota.is_some() {
+        require("systemd-run")?;
+    }
+    let pinned = pinned_command(PINNED_CPUS, args.cpu_quota);
     let dir = data_dir.join("cpu-budget");
     std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
     let main_clip = dir.join("main-1080p.mp4");
@@ -249,6 +312,9 @@ pub(crate) async fn run(args: &Args, data_dir: &Path) -> Result<serde_json::Valu
         cam.substream_url = Some(url::Url::parse(&sub).map_err(|e| e.to_string())?);
         cam.detection_enabled = true;
         cam.face_enabled = false;
+        // Under one GOP, so every keyframe the recorder receives cuts a
+        // segment whatever the timestamp jitter ([`missing_keyframes`]).
+        cam.segment_duration_seconds = SEGMENT_TARGET_SECONDS;
         cameras.push(cam);
     }
     tokio::time::sleep(Duration::from_secs(2)).await;
@@ -269,12 +335,13 @@ pub(crate) async fn run(args: &Args, data_dir: &Path) -> Result<serde_json::Valu
         ));
     }
 
-    let mut server = Server::launch(args, &dir, cameras, Some(&model), Some(PINNED_CPUS));
+    let mut server = Server::launch(args, &dir, cameras, Some(&model), Some(pinned.as_slice()));
     server.wait_ready().await;
     tokio::time::sleep(WARMUP).await;
+    let capacity = capacity_cores(args.cpu_quota);
     eprintln!(
-        "cpu-budget: {CAMERAS} cameras (1080p + 360p substream) pinned to cpus {PINNED_CPUS}, \
-         measuring {}s…",
+        "cpu-budget: {CAMERAS} cameras (1080p + 360p substream) pinned to cpus {PINNED_CPUS} \
+         ({capacity} cores of capacity), measuring {}s…",
         args.duration
     );
 
@@ -300,11 +367,16 @@ pub(crate) async fn run(args: &Args, data_dir: &Path) -> Result<serde_json::Valu
     // Linux USER_HZ is 100 ticks a second.
     let cpu_seconds = cpu_ticks as f64 / 100.0;
     let measured = Measured {
-        cpu_fraction: cpu_seconds / elapsed / PINNED_CORES,
+        cpu_fraction: cpu_seconds / elapsed / capacity,
         lag_p95_seconds: summary_quantile(&after, "falcon_vision_analysis_lag_seconds", "0.95"),
         gaps: gap_list.len(),
         cameras_recording: spans.values().filter(|s| !s.is_empty()).count(),
-        keyframes_lagged: delta("falcon_keyframes_lagged_total"),
+        keyframes_missing: spans
+            .values()
+            .map(|s| missing_keyframes(s, GOP_SECONDS))
+            .sum(),
+        frames_dropped: delta("falcon_recorder_frames_skipped_total")
+            + delta("falcon_ingest_invalid_frames_total"),
         frames_analysed: delta("falcon_vision_frames_analysed_total"),
     };
     let failures = violations(&measured);
@@ -314,6 +386,8 @@ pub(crate) async fn run(args: &Args, data_dir: &Path) -> Result<serde_json::Valu
         "model_path": model.display().to_string(),
         "cameras": CAMERAS,
         "pinned_cpus": PINNED_CPUS,
+        "cpu_quota_percent": args.cpu_quota,
+        "capacity_cores": capacity,
         "elapsed_seconds": elapsed,
         "cpu_percent_of_pinned": measured.cpu_fraction * 100.0,
         "analysis_lag_p95_seconds": measured.lag_p95_seconds,
@@ -321,7 +395,10 @@ pub(crate) async fn run(args: &Args, data_dir: &Path) -> Result<serde_json::Valu
             summary_quantile(&after, "falcon_vision_analysis_lag_seconds", "0.99"),
         "recording_gaps": gap_list,
         "cameras_recording": measured.cameras_recording,
-        "keyframes_lagged": measured.keyframes_lagged,
+        "record_keyframes_missing": measured.keyframes_missing,
+        "record_frames_dropped": measured.frames_dropped,
+        // The analysis tee's ring, not the record path: informational.
+        "analysis_keyframes_lagged": delta("falcon_keyframes_lagged_total"),
         "frames_analysed_per_second": measured.frames_analysed / elapsed,
         "frames_shed": delta("falcon_vision_frames_shed_total"),
         "access_units_dropped": delta("falcon_vision_access_units_dropped_total"),
