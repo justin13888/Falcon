@@ -6,6 +6,7 @@
 
 mod cameras;
 mod events;
+mod export;
 mod faces;
 mod identity;
 mod playback;
@@ -19,6 +20,7 @@ pub use cameras::{
 pub use events::{
     AudioEvent, CameraStateChange, DetectionEvent, SegmentWritten, StreamEvent, SystemHealth,
 };
+pub use export::{CreateExport, Export, ExportStatus};
 pub use faces::{EnrollFace, FaceIdentity, FaceMatch, RenameFaceIdentity};
 pub use identity::{
     Account, AccountRole, ApiTokenInfo, CameraGrants, ChangePassword, CreateAccount,

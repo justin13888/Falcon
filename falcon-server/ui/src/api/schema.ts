@@ -175,6 +175,92 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/cameras/{camera_id}/clip": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Downloads a camera's footage over `[from, to)` as one MP4, cut at the keyframes either side of the range: up to 10 minutes. Gaps are closed up. Answers `Range`, so a download resumes; a longer range is an export job. */
+        get: operations["camera_clip"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/cameras/{camera_id}/exports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Queues an export of a camera's footage over `[from, to)`, up to 6 hours. Poll the job until it is ready, then download it. A full queue answers 503. */
+        post: operations["create_export"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/exports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lists the caller's export jobs, oldest first; an admin sees everyone's. Finished jobs are listed until they expire. */
+        get: operations["list_exports"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/exports/{export_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Reads one export job. */
+        get: operations["get_export"];
+        put?: never;
+        post?: never;
+        /** Deletes an export job, cancelling it if it has not finished. */
+        delete: operations["delete_export"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/exports/{export_id}/download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Downloads a ready export job's MP4. Answers `Range`, so a download resumes; a job not yet ready is a 409. */
+        get: operations["download_export"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/detections": {
         parameters: {
             query?: never;
@@ -1011,6 +1097,64 @@ export interface components {
             has_more: boolean;
             /** @description The VOD playlist for the whole requested window, not just this page. */
             vod_playlist_url: string;
+        };
+        /** @description The footage an export job covers. */
+        CreateExport: {
+            /**
+             * Format: date-time
+             * @description Start of the range, inclusive.
+             */
+            from: string;
+            /**
+             * Format: date-time
+             * @description End of the range, exclusive; after `from`, and at most 6 hours on.
+             */
+            to: string;
+        };
+        /**
+         * @description Where an export job is.
+         * @enum {string}
+         */
+        ExportStatus: "queued" | "running" | "ready" | "failed";
+        /** @description One export job: a camera's footage over a range, as a progressive MP4. */
+        Export: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            camera_id: string;
+            /** Format: date-time */
+            from: string;
+            /** Format: date-time */
+            to: string;
+            status: components["schemas"]["ExportStatus"];
+            /**
+             * Format: uint64
+             * @description Fragments read so far, while running.
+             */
+            scanned_fragments?: number | null;
+            /**
+             * Format: uint64
+             * @description Fragments the range holds, while running.
+             */
+            total_fragments?: number | null;
+            /**
+             * Format: uint64
+             * @description The file's size, once ready.
+             */
+            size_bytes?: number | null;
+            /** @description Why the job failed. */
+            error?: string | null;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            finished_at?: string | null;
+            /**
+             * Format: date-time
+             * @description When a finished job is forgotten, its download with it.
+             */
+            expires_at?: string | null;
+            /** @description Where the file is downloaded, once ready. */
+            download_url?: string | null;
         };
         /** @description An object the detector found in a camera's frame. */
         DetectionEvent: {
@@ -3409,6 +3553,969 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/conflict";
+                    };
+                };
+            };
+            /** @description Camera chain failed; Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/camera-chain";
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/internal";
+                    });
+                };
+            };
+            /** @description Service Unavailable; Unavailable */
+            503: {
+                headers: {
+                    /** @description How long to wait before retrying, in seconds or as an HTTP-date */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unavailable";
+                    });
+                };
+            };
+        };
+    };
+    camera_clip: {
+        parameters: {
+            query: {
+                /** @description Start of the range, inclusive. */
+                from: string;
+                /**
+                 * @description End of the range, exclusive; after `from`, and at most 10 minutes
+                 *     on.
+                 */
+                to: string;
+            };
+            header?: {
+                /**
+                 * @description The part of the representation to transfer, per RFC 9110 section 14.2. A field this operation cannot apply is ignored and the whole representation is sent.
+                 * @example bytes=0-1023
+                 */
+                Range?: string;
+                /** @description The entity tag the client's partial copy came from, per RFC 9110 section 13.1.5. The `Range` is honoured only if it matches this representation under the strong comparison; otherwise the whole representation is sent. */
+                "If-Range"?: string;
+                /** @description The entity tag the client's copy was taken from, per RFC 9110 section 13.1.1 */
+                "If-Match"?: string;
+                /** @description The date the client's copy carries, refused if the representation changed since, per RFC 9110 section 13.1.4 */
+                "If-Unmodified-Since"?: string;
+                /** @description The entity tag the client already holds, per RFC 9110 section 13.1.2 */
+                "If-None-Match"?: string;
+                /** @description The date the client's copy carries, per RFC 9110 section 13.1.3 */
+                "If-Modified-Since"?: string;
+            };
+            path: {
+                camera_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description the whole representation */
+            200: {
+                headers: {
+                    "Accept-Ranges"?: string;
+                    ETag?: string;
+                    "Last-Modified"?: string;
+                    "Cache-Control"?: string;
+                    /** @description Whether to save or show the representation, and the filename to suggest */
+                    "Content-Disposition"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "video/mp4": unknown;
+                };
+            };
+            /** @description the part the request asked for */
+            206: {
+                headers: {
+                    "Accept-Ranges"?: string;
+                    ETag?: string;
+                    "Last-Modified"?: string;
+                    "Cache-Control"?: string;
+                    /** @description Whether to save or show the representation, and the filename to suggest */
+                    "Content-Disposition"?: string;
+                    /** @description The part of the representation enclosed, and its complete length, per RFC 9110 section 14.4. */
+                    "Content-Range": {
+                        "text/plain": string;
+                    };
+                    [name: string]: unknown;
+                };
+                content: {
+                    "video/mp4": unknown;
+                };
+            };
+            /** @description the client's copy is current */
+            304: {
+                headers: {
+                    ETag?: string;
+                    "Last-Modified"?: string;
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Bad Request; Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                        errors?: {
+                            /** Format: json-pointer */
+                            pointer: string;
+                            detail: string;
+                        }[];
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/bad-request";
+                    });
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    /**
+                     * @description The challenge the client must answer, per RFC 9110 section 11.6.1.
+                     * @example Bearer
+                     */
+                    "WWW-Authenticate": string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                    };
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    /**
+                     * @description Sent when the credential lacks a required scope, per RFC 6750 section 3.1.
+                     * @example Bearer error="insufficient_scope"
+                     */
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/not-found";
+                    };
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/conflict";
+                    };
+                };
+            };
+            /** @description the representation is not the one the client's copy came from */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Range Not Satisfiable */
+            416: {
+                headers: {
+                    /** @description The complete length of the selected representation, per RFC 9110 section 15.5.17. */
+                    "Content-Range": {
+                        "text/plain": string;
+                    };
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                    };
+                };
+            };
+            /** @description Camera chain failed; Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/camera-chain";
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/internal";
+                    });
+                };
+            };
+            /** @description Service Unavailable; Unavailable */
+            503: {
+                headers: {
+                    /** @description How long to wait before retrying, in seconds or as an HTTP-date */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unavailable";
+                    });
+                };
+            };
+        };
+    };
+    create_export: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                camera_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateExport"];
+            };
+        };
+        responses: {
+            /** @description the request was accepted, and the processing it asked for has not completed */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Export"];
+                };
+            };
+            /** @description Bad Request; Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                        errors?: {
+                            /** Format: json-pointer */
+                            pointer: string;
+                            detail: string;
+                        }[];
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/bad-request";
+                    });
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    /**
+                     * @description The challenge the client must answer, per RFC 9110 section 11.6.1.
+                     * @example Bearer
+                     */
+                    "WWW-Authenticate": string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                    };
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    /**
+                     * @description Sent when the credential lacks a required scope, per RFC 6750 section 3.1.
+                     * @example Bearer error="insufficient_scope"
+                     */
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/not-found";
+                    };
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/conflict";
+                    };
+                };
+            };
+            /** @description Payload Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                    };
+                };
+            };
+            /** @description Unsupported Media Type */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                    };
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                        errors: {
+                            /** Format: json-pointer */
+                            pointer: string;
+                            detail: string;
+                        }[];
+                    };
+                };
+            };
+            /** @description Camera chain failed; Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/camera-chain";
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/internal";
+                    });
+                };
+            };
+            /** @description Service Unavailable; Unavailable */
+            503: {
+                headers: {
+                    /** @description How long to wait before retrying, in seconds or as an HTTP-date */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unavailable";
+                    });
+                };
+            };
+        };
+    };
+    list_exports: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Export"][];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/bad-request";
+                    };
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    /**
+                     * @description The challenge the client must answer, per RFC 9110 section 11.6.1.
+                     * @example Bearer
+                     */
+                    "WWW-Authenticate": string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                    };
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    /**
+                     * @description Sent when the credential lacks a required scope, per RFC 6750 section 3.1.
+                     * @example Bearer error="insufficient_scope"
+                     */
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/not-found";
+                    };
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/conflict";
+                    };
+                };
+            };
+            /** @description Camera chain failed; Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/camera-chain";
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/internal";
+                    });
+                };
+            };
+            /** @description Service Unavailable; Unavailable */
+            503: {
+                headers: {
+                    /** @description How long to wait before retrying, in seconds or as an HTTP-date */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unavailable";
+                    });
+                };
+            };
+        };
+    };
+    get_export: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                export_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Export"];
+                };
+            };
+            /** @description Bad Request; Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                        errors?: {
+                            /** Format: json-pointer */
+                            pointer: string;
+                            detail: string;
+                        }[];
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/bad-request";
+                    });
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    /**
+                     * @description The challenge the client must answer, per RFC 9110 section 11.6.1.
+                     * @example Bearer
+                     */
+                    "WWW-Authenticate": string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                    };
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    /**
+                     * @description Sent when the credential lacks a required scope, per RFC 6750 section 3.1.
+                     * @example Bearer error="insufficient_scope"
+                     */
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/not-found";
+                    };
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/conflict";
+                    };
+                };
+            };
+            /** @description Camera chain failed; Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/camera-chain";
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/internal";
+                    });
+                };
+            };
+            /** @description Service Unavailable; Unavailable */
+            503: {
+                headers: {
+                    /** @description How long to wait before retrying, in seconds or as an HTTP-date */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unavailable";
+                    });
+                };
+            };
+        };
+    };
+    delete_export: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                export_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description the request succeeded and there is no content to send */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Bad Request; Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                        errors?: {
+                            /** Format: json-pointer */
+                            pointer: string;
+                            detail: string;
+                        }[];
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/bad-request";
+                    });
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    /**
+                     * @description The challenge the client must answer, per RFC 9110 section 11.6.1.
+                     * @example Bearer
+                     */
+                    "WWW-Authenticate": string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                    };
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    /**
+                     * @description Sent when the credential lacks a required scope, per RFC 6750 section 3.1.
+                     * @example Bearer error="insufficient_scope"
+                     */
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/not-found";
+                    };
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/conflict";
+                    };
+                };
+            };
+            /** @description Camera chain failed; Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/camera-chain";
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/internal";
+                    });
+                };
+            };
+            /** @description Service Unavailable; Unavailable */
+            503: {
+                headers: {
+                    /** @description How long to wait before retrying, in seconds or as an HTTP-date */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unavailable";
+                    });
+                };
+            };
+        };
+    };
+    download_export: {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description The part of the representation to transfer, per RFC 9110 section 14.2. A field this operation cannot apply is ignored and the whole representation is sent.
+                 * @example bytes=0-1023
+                 */
+                Range?: string;
+                /** @description The entity tag the client's partial copy came from, per RFC 9110 section 13.1.5. The `Range` is honoured only if it matches this representation under the strong comparison; otherwise the whole representation is sent. */
+                "If-Range"?: string;
+                /** @description The entity tag the client's copy was taken from, per RFC 9110 section 13.1.1 */
+                "If-Match"?: string;
+                /** @description The date the client's copy carries, refused if the representation changed since, per RFC 9110 section 13.1.4 */
+                "If-Unmodified-Since"?: string;
+                /** @description The entity tag the client already holds, per RFC 9110 section 13.1.2 */
+                "If-None-Match"?: string;
+                /** @description The date the client's copy carries, per RFC 9110 section 13.1.3 */
+                "If-Modified-Since"?: string;
+            };
+            path: {
+                export_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description the whole representation */
+            200: {
+                headers: {
+                    "Accept-Ranges"?: string;
+                    ETag?: string;
+                    "Last-Modified"?: string;
+                    "Cache-Control"?: string;
+                    /** @description Whether to save or show the representation, and the filename to suggest */
+                    "Content-Disposition"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "video/mp4": unknown;
+                };
+            };
+            /** @description the part the request asked for */
+            206: {
+                headers: {
+                    "Accept-Ranges"?: string;
+                    ETag?: string;
+                    "Last-Modified"?: string;
+                    "Cache-Control"?: string;
+                    /** @description Whether to save or show the representation, and the filename to suggest */
+                    "Content-Disposition"?: string;
+                    /** @description The part of the representation enclosed, and its complete length, per RFC 9110 section 14.4. */
+                    "Content-Range": {
+                        "text/plain": string;
+                    };
+                    [name: string]: unknown;
+                };
+                content: {
+                    "video/mp4": unknown;
+                };
+            };
+            /** @description the client's copy is current */
+            304: {
+                headers: {
+                    ETag?: string;
+                    "Last-Modified"?: string;
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Bad Request; Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                        errors?: {
+                            /** Format: json-pointer */
+                            pointer: string;
+                            detail: string;
+                        }[];
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/bad-request";
+                    });
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    /**
+                     * @description The challenge the client must answer, per RFC 9110 section 11.6.1.
+                     * @example Bearer
+                     */
+                    "WWW-Authenticate": string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                    };
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    /**
+                     * @description Sent when the credential lacks a required scope, per RFC 6750 section 3.1.
+                     * @example Bearer error="insufficient_scope"
+                     */
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/not-found";
+                    };
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/conflict";
+                    };
+                };
+            };
+            /** @description the representation is not the one the client's copy came from */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Range Not Satisfiable */
+            416: {
+                headers: {
+                    /** @description The complete length of the selected representation, per RFC 9110 section 15.5.17. */
+                    "Content-Range": {
+                        "text/plain": string;
+                    };
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
                     };
                 };
             };

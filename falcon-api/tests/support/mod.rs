@@ -9,6 +9,8 @@
 
 #![allow(dead_code, unreachable_pub, clippy::unwrap_used)]
 
+pub mod exports;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -45,6 +47,7 @@ pub struct Options {
     /// Seed [`ADMIN`], [`OPERATOR`] and [`VIEWER`]; `false` leaves the
     /// database without accounts, for first-run setup.
     pub seed: bool,
+    pub exports: Arc<exports::FakeExports>,
 }
 
 impl Default for Options {
@@ -57,6 +60,7 @@ impl Default for Options {
             oidc: None,
             settings: AuthSettings::default(),
             seed: true,
+            exports: Arc::default(),
         }
     }
 }
@@ -67,6 +71,7 @@ pub struct Harness {
     pub api: Api,
     pub client: TestClient<Api>,
     pub admin_id: Option<UserId>,
+    pub exports: Arc<exports::FakeExports>,
 }
 
 impl Harness {
@@ -89,6 +94,7 @@ impl Harness {
             config_zones: Arc::new(options.config_zones),
             config_masks: Arc::new(options.config_masks),
             feed: JournalFeed::default(),
+            exports: options.exports.clone(),
             shutdown: CancellationToken::new(),
             auth,
         };
@@ -99,6 +105,7 @@ impl Harness {
             api,
             client,
             admin_id: None,
+            exports: options.exports,
         };
         if options.seed {
             h.admin_id = Some(h.account_with("alice", Role::Admin, true, ADMIN).await);

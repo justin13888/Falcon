@@ -1,0 +1,159 @@
+//! An in-memory [`ClipExporter`]: clips are fixed bytes, and a job is ready
+//! only when the test says so. The real exporter is `falcon-live`'s, tested
+//! there over stored footage; these tests are about HTTP.
+
+use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use bytes::Bytes;
+use falcon_core::{
+    CameraId, ClipBody, ClipExporter, ClipRange, ExportError, ExportId, ExportJob, ExportState,
+    PortError,
+};
+use jiff::{SignedDuration, Timestamp};
+use parking_lot::Mutex;
+
+/// The bytes every clip is: long enough that a download takes several
+/// reads, each short on purpose.
+pub fn clip_bytes() -> Bytes {
+    (0..1000u32).map(|i| (i % 251) as u8).collect()
+}
+
+/// At most this many bytes per read, so delivery must ask again.
+const SHORT_READ: usize = 100;
+
+#[derive(Debug)]
+struct FakeClip {
+    bytes: Bytes,
+    etag: String,
+    filename: String,
+}
+
+#[async_trait]
+impl ClipBody for FakeClip {
+    fn len(&self) -> u64 {
+        self.bytes.len() as u64
+    }
+
+    fn etag(&self) -> &str {
+        &self.etag
+    }
+
+    fn filename(&self) -> &str {
+        &self.filename
+    }
+
+    async fn read(&self, first: u64, last: u64) -> Result<Bytes, PortError> {
+        let first = first as usize;
+        let end = (last as usize + 1).min(first + SHORT_READ);
+        Ok(self.bytes.slice(first..end))
+    }
+}
+
+/// See the module docs.
+#[derive(Debug)]
+pub struct FakeExports {
+    /// Cameras with footage; any other range has none.
+    footage: Mutex<HashSet<CameraId>>,
+    jobs: Mutex<BTreeMap<ExportId, ExportJob>>,
+    /// Jobs that may be queued at once.
+    pub capacity: usize,
+}
+
+impl Default for FakeExports {
+    fn default() -> Self {
+        Self {
+            footage: Mutex::default(),
+            jobs: Mutex::default(),
+            capacity: 4,
+        }
+    }
+}
+
+impl FakeExports {
+    /// Give `camera` footage.
+    pub fn record(&self, camera: CameraId) {
+        self.footage.lock().insert(camera);
+    }
+
+    fn clip_for(&self, range: ClipRange) -> Option<Arc<FakeClip>> {
+        self.footage.lock().contains(&range.camera_id).then(|| {
+            Arc::new(FakeClip {
+                bytes: clip_bytes(),
+                etag: format!("clip-{}", range.camera_id),
+                filename: format!("falcon-{}.mp4", range.camera_id),
+            })
+        })
+    }
+
+    /// Finish job `id` as its scan would.
+    pub fn finish(&self, id: ExportId) {
+        let mut jobs = self.jobs.lock();
+        let job = jobs.get_mut(&id).unwrap();
+        let now = Timestamp::now();
+        job.state = match self.clip_for(job.range) {
+            Some(clip) => ExportState::Ready {
+                size_bytes: clip.len(),
+            },
+            None => ExportState::Failed {
+                reason: "no footage in the range".into(),
+            },
+        };
+        job.finished_at = Some(now);
+        job.expires_at = Some(now + SignedDuration::from_hours(1));
+    }
+}
+
+#[async_trait]
+impl ClipExporter for FakeExports {
+    async fn clip(&self, range: ClipRange) -> Result<Arc<dyn ClipBody>, ExportError> {
+        match self.clip_for(range) {
+            Some(clip) => Ok(clip),
+            None => Err(ExportError::NoFootage),
+        }
+    }
+
+    fn submit(&self, owner: String, range: ClipRange) -> Result<ExportJob, ExportError> {
+        let mut jobs = self.jobs.lock();
+        let queued = jobs
+            .values()
+            .filter(|j| j.state == ExportState::Queued)
+            .count();
+        if queued >= self.capacity {
+            return Err(ExportError::QueueFull);
+        }
+        let job = ExportJob {
+            id: ExportId::new(),
+            owner,
+            range,
+            state: ExportState::Queued,
+            created_at: Timestamp::now(),
+            finished_at: None,
+            expires_at: None,
+        };
+        jobs.insert(job.id, job.clone());
+        Ok(job)
+    }
+
+    fn job(&self, id: ExportId) -> Option<ExportJob> {
+        self.jobs.lock().get(&id).cloned()
+    }
+
+    fn jobs(&self) -> Vec<ExportJob> {
+        self.jobs.lock().values().cloned().collect()
+    }
+
+    fn download(&self, id: ExportId) -> Option<Arc<dyn ClipBody>> {
+        let job = self.jobs.lock().get(&id).cloned()?;
+        if !matches!(job.state, ExportState::Ready { .. }) {
+            return None;
+        }
+        let clip: Arc<dyn ClipBody> = self.clip_for(job.range)?;
+        Some(clip)
+    }
+
+    fn remove(&self, id: ExportId) -> Option<ExportJob> {
+        self.jobs.lock().remove(&id)
+    }
+}

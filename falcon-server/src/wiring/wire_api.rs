@@ -12,12 +12,12 @@ use falcon_api::{
     require_stream_access, resolve_client_ip, run_journal_writer, track_http_metrics, with_api,
 };
 use falcon_core::{
-    AuthConfig, EventBus, FalconConfig, GracefulShutdown, MetricsHandle, ServerConfig,
-    spawn_supervised_unit,
+    AuthConfig, ClipExporter, EventBus, FalconConfig, GracefulShutdown, MetricsHandle,
+    ServerConfig, spawn_supervised_unit,
 };
 use falcon_db::Repositories;
-use falcon_live::HlsRegistry;
-use falcon_storage::Storage;
+use falcon_live::{ExportQueue, Exporter, HlsRegistry, QueueLimits};
+use falcon_storage::{ChunkStore, Storage};
 use falcon_vision::FaceMatcher;
 use tokio::task::JoinHandle;
 use tower_http::trace::TraceLayer;
@@ -126,6 +126,27 @@ pub(super) fn spawn_event_journal(
     (feed, handle)
 }
 
+/// The clip exporter, with its job worker supervised (adr/0041). The worker
+/// stops when shutdown begins, abandoning a job in progress.
+pub(super) fn spawn_export_queue(
+    media: &Arc<ChunkStore>,
+    repos: &Repositories,
+    shutdown: &GracefulShutdown,
+) -> (Arc<ExportQueue>, JoinHandle<()>) {
+    let exporter = Exporter::new(
+        media.clone(),
+        repos.segments.clone(),
+        repos.recordings.clone(),
+    );
+    let queue = ExportQueue::new(exporter, QueueLimits::default());
+    let handle = spawn_supervised_unit(
+        "export-queue",
+        shutdown.clone(),
+        queue.clone().run(shutdown.child_token().cancelled_owned()),
+    );
+    (queue, handle)
+}
+
 /// What the router is built over; consumed, because the API context takes
 /// ownership of the repositories and the face matcher.
 pub(super) struct RouterParts<'a> {
@@ -137,6 +158,7 @@ pub(super) struct RouterParts<'a> {
     pub(super) face_matcher: Arc<dyn FaceMatcher>,
     pub(super) camera_registry: &'a Arc<CameraRegistry>,
     pub(super) journal_feed: JournalFeed,
+    pub(super) exports: Arc<dyn ClipExporter>,
     pub(super) shutdown: &'a GracefulShutdown,
 }
 
@@ -178,6 +200,7 @@ pub(super) async fn build_router(parts: RouterParts<'_>) -> eyre::Result<Router>
         face_matcher,
         camera_registry,
         journal_feed,
+        exports,
         shutdown,
     } = parts;
     let public_origin = resolve_public_origin(&config.server)?;
@@ -230,6 +253,7 @@ pub(super) async fn build_router(parts: RouterParts<'_>) -> eyre::Result<Router>
                 .collect(),
         ),
         feed: journal_feed,
+        exports,
         // Ends open event streams when shutdown begins, so the listener's
         // graceful drain is not held by a connection that never finishes.
         shutdown: shutdown.child_token(),
