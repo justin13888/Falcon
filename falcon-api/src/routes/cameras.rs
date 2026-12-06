@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use falcon_core::{CameraId, CameraState as CoreCameraState, ZoneConfig};
+use falcon_core::{CameraId, CameraState as CoreCameraState, MaskConfig, ZoneConfig};
 use jiff::Timestamp;
 use kynos::prelude::*;
 use uuid::Uuid;
@@ -15,7 +15,10 @@ use super::{Page, record_audit};
 use crate::context::ApiContext;
 use crate::error::ApiError;
 use crate::security::{Admin, FalconToken};
-use crate::types::{AddCamera, Camera, CameraZone, LiveStream, SetZones, UpdateCamera, ZoneSource};
+use crate::types::{
+    AddCamera, Camera, CameraMask, CameraRegions, CameraZone, LiveStream, SetMasks, SetZones,
+    UpdateCamera, ZoneSource,
+};
 
 /// What `/cameras/{camera_id}` captures.
 #[derive(Debug, Schema, PathParams)]
@@ -50,10 +53,21 @@ fn validate_zones(zones: &[ZoneConfig]) -> Result<(), ApiError> {
     })
 }
 
-/// Present a camera row with its effective zones: the API override when one
-/// is set, else the config file's zones, else none.
+/// The same validation for masks (adr/0038).
+fn validate_masks(masks: &[MaskConfig]) -> Result<(), ApiError> {
+    falcon_core::validate_camera_masks(masks).map_err(|e| {
+        ApiError::BadRequest(
+            e.message
+                .as_ref()
+                .map_or_else(|| e.code.to_string(), ToString::to_string),
+        )
+    })
+}
+
+/// Present a camera row with its effective zones and masks: the API
+/// override when one is set, else the config file's, else none.
 pub(super) async fn present(api: &ApiContext, row: falcon_db::Camera) -> Result<Camera, ApiError> {
-    let (zones, source) = match api.repositories.cameras.get_zones(row.id).await? {
+    let (zones, zones_source) = match api.repositories.cameras.get_zones(row.id).await? {
         Some(zones) => (
             zones.iter().map(CameraZone::from).collect(),
             ZoneSource::Api,
@@ -66,7 +80,28 @@ pub(super) async fn present(api: &ApiContext, row: falcon_db::Camera) -> Result<
             ZoneSource::Config,
         ),
     };
-    Ok(Camera::new(row, zones, source))
+    let (masks, masks_source) = match api.repositories.cameras.get_masks(row.id).await? {
+        Some(masks) => (
+            masks.iter().map(CameraMask::from).collect(),
+            ZoneSource::Api,
+        ),
+        None => (
+            api.config_masks
+                .get(&row.id)
+                .map(|masks| masks.iter().map(CameraMask::from).collect())
+                .unwrap_or_default(),
+            ZoneSource::Config,
+        ),
+    };
+    Ok(Camera::new(
+        row,
+        CameraRegions {
+            zones,
+            zones_source,
+            masks,
+            masks_source,
+        },
+    ))
 }
 
 async fn load(api: &ApiContext, id: CameraId) -> Result<falcon_db::Camera, ApiError> {
@@ -254,6 +289,52 @@ async fn write_zones(
     let hook = api.camera_lifecycle.camera_zones_changed(id).await;
     record_audit(api, &user, "camera.zones", "camera", Some(id.to_string())).await;
     hook.map_err(|e| ApiError::CameraChain(format!("camera chain failed to apply zones: {e}")))?;
+    let row = load(api, id).await?;
+    Ok(Json(present(api, row).await?))
+}
+
+/// Replaces a camera's analysis masks, overriding the config file's, and
+/// applies them to the running camera (a recording boundary). Masked pixels
+/// never reach motion detection or inference; recorded footage is not
+/// masked (adr/0038).
+#[kynos::put("/cameras/{camera_id}/masks")]
+pub(crate) async fn set_camera_masks(
+    caller: Scoped<FalconToken, Admin>,
+    Inject(api): Inject<Arc<ApiContext>>,
+    Path(path): Path<CameraPath>,
+    Json(input): Json<SetMasks>,
+) -> Result<Json<Camera>, ApiError> {
+    let masks: Vec<MaskConfig> = input.masks.into_iter().map(MaskConfig::from).collect();
+    write_masks(&api, caller, path.camera_id.into(), Some(masks)).await
+}
+
+/// Clears a camera's mask override: its masks return to the config file's,
+/// or none.
+#[kynos::delete("/cameras/{camera_id}/masks")]
+pub(crate) async fn clear_camera_masks(
+    caller: Scoped<FalconToken, Admin>,
+    Inject(api): Inject<Arc<ApiContext>>,
+    Path(path): Path<CameraPath>,
+) -> Result<Json<Camera>, ApiError> {
+    write_masks(&api, caller, path.camera_id.into(), None).await
+}
+
+/// [`write_zones`] for masks.
+async fn write_masks(
+    api: &ApiContext,
+    caller: Scoped<FalconToken, Admin>,
+    id: CameraId,
+    masks: Option<Vec<MaskConfig>>,
+) -> Result<Json<Camera>, ApiError> {
+    let user = caller.into_inner();
+    load(api, id).await?;
+    if let Some(masks) = &masks {
+        validate_masks(masks)?;
+    }
+    api.repositories.cameras.set_masks(id, masks).await?;
+    let hook = api.camera_lifecycle.camera_zones_changed(id).await;
+    record_audit(api, &user, "camera.masks", "camera", Some(id.to_string())).await;
+    hook.map_err(|e| ApiError::CameraChain(format!("camera chain failed to apply masks: {e}")))?;
     let row = load(api, id).await?;
     Ok(Json(present(api, row).await?))
 }

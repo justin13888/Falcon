@@ -566,6 +566,8 @@ impl DetectionScheduler {
                 confidence: det.confidence,
                 bbox: det.bbox.as_array(),
                 acknowledged_at: None,
+                // The keyframe pipeline groups no review items (adr/0038).
+                review_item_id: None,
             };
             if let Err(e) = self.sink.insert_detection(&row).await {
                 match &self.deferred {
@@ -600,6 +602,7 @@ impl DetectionScheduler {
                     label: det.label.clone(),
                     confidence: det.confidence,
                     bbox: det.bbox.as_array(),
+                    review_item_id: None,
                 }),
             ));
             counter!("falcon_cv_detection_events_total",

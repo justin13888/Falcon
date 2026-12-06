@@ -1,7 +1,7 @@
 //! Detection events emitted by the CV pipeline.
 
 use async_trait::async_trait;
-use falcon_core::{CameraId, EventId, RecordingId, SegmentId};
+use falcon_core::{CameraId, EventId, RecordingId, ReviewItemId, SegmentId};
 use jiff::Timestamp;
 use sqlx::encode::Encode;
 use sqlx::types::Type;
@@ -22,6 +22,8 @@ pub struct DetectionFilter {
     pub since: Option<Timestamp>,
     pub until: Option<Timestamp>,
     pub only_unacknowledged: bool,
+    /// Only the detections reported under this review item.
+    pub review_item_id: Option<ReviewItemId>,
 }
 
 #[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
@@ -57,8 +59,8 @@ impl DetectionRepo for SqlxDetectionRepo {
         on_pool!(self.pool, |p| sqlx::query(
             "INSERT INTO detection_events
              (id, camera_id, recording_id, segment_id, occurred_at, label, confidence,
-              bbox_xmin, bbox_ymin, bbox_xmax, bbox_ymax, acknowledged_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+              bbox_xmin, bbox_ymin, bbox_xmax, bbox_ymax, acknowledged_at, review_item_id)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
         )
         .bind(event.id.to_string())
         .bind(event.camera_id.to_string())
@@ -72,6 +74,7 @@ impl DetectionRepo for SqlxDetectionRepo {
         .bind(event.bbox[2])
         .bind(event.bbox[3])
         .bind(event.acknowledged_at.map(SqlTimestamp))
+        .bind(event.review_item_id.map(|id| id.to_string()))
         .execute(p)
         .await?
         .rows_affected());
@@ -107,7 +110,7 @@ impl DetectionRepo for SqlxDetectionRepo {
         on_pool!(self.pool, |p| {
             let mut q = QueryBuilder::new(
                 "SELECT id, camera_id, recording_id, segment_id, occurred_at, label, confidence,
-                        bbox_xmin, bbox_ymin, bbox_xmax, bbox_ymax, acknowledged_at
+                        bbox_xmin, bbox_ymin, bbox_xmax, bbox_ymax, acknowledged_at, review_item_id
                  FROM detection_events WHERE 1=1",
             );
             push_filter(&mut q, filter);
@@ -157,6 +160,9 @@ where
     if filter.only_unacknowledged {
         q.push(" AND acknowledged_at IS NULL");
     }
+    if let Some(item) = filter.review_item_id {
+        q.push(" AND review_item_id = ").push_bind(item.to_string());
+    }
 }
 
 fn row_to_detection(row: &impl DbRow) -> Result<DetectionEventRow, DbError> {
@@ -203,6 +209,14 @@ fn row_to_detection(row: &impl DbRow) -> Result<DetectionEventRow, DbError> {
         acknowledged_at: row
             .column::<Option<SqlTimestamp>>("acknowledged_at")?
             .map(|t| t.0),
+        review_item_id: row
+            .column::<Option<String>>("review_item_id")?
+            .map(|s| Uuid::parse_str(&s).map(ReviewItemId::from_uuid))
+            .transpose()
+            .map_err(|e| DbError::InvalidRow {
+                entity: "detection_event",
+                source: format!("invalid review_item_id: {e}").into(),
+            })?,
     })
 }
 
@@ -214,7 +228,11 @@ mod tests {
     use super::*;
     use crate::testing::contract_tests;
 
-    contract_tests!(insert_list_acknowledge, filter_by_label_and_time);
+    contract_tests!(
+        insert_list_acknowledge,
+        filter_by_label_and_time,
+        review_item_link_round_trips_and_filters,
+    );
 
     fn make_event(cid: CameraId, label: &str, at: Timestamp) -> DetectionEventRow {
         DetectionEventRow {
@@ -227,7 +245,30 @@ mod tests {
             confidence: 0.9,
             bbox: [0.0, 0.0, 1.0, 1.0],
             acknowledged_at: None,
+            review_item_id: None,
         }
+    }
+
+    /// Migration 0012: a detection's review item round-trips and filters.
+    async fn review_item_link_round_trips_and_filters(pool: Pool) {
+        let repo = SqlxDetectionRepo::new(pool);
+        let cid = CameraId::new();
+        let item = ReviewItemId::new();
+        let linked = DetectionEventRow {
+            review_item_id: Some(item),
+            ..make_event(cid, "person", Timestamp::now())
+        };
+        repo.insert(&linked).await.unwrap();
+        repo.insert(&make_event(cid, "car", Timestamp::now()))
+            .await
+            .unwrap();
+        let filter = DetectionFilter {
+            review_item_id: Some(item),
+            ..Default::default()
+        };
+        let rows = repo.list(&filter, 10, 0).await.unwrap();
+        assert_eq!(rows, vec![linked]);
+        assert_eq!(repo.count(&filter).await.unwrap(), 1);
     }
 
     async fn insert_list_acknowledge(pool: Pool) {

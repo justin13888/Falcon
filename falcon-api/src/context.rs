@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use falcon_core::{CameraId, ZoneConfig};
+use falcon_core::{CameraId, MaskConfig, ZoneConfig};
 use falcon_db::{Camera, Repositories};
 use falcon_vision::FaceMatcher;
 use kynos::di::Provides;
@@ -46,11 +46,11 @@ pub trait CameraLifecycle: Send + Sync {
     /// `DELETE /api/cameras/{id}` deleted the row: cancel the chain, await
     /// it, and release its resources.
     async fn camera_removed(&self, camera_id: CameraId) -> Result<(), CameraLifecycleError>;
-    /// The camera's `zones_json` override was set or cleared: rebuild the
-    /// running chain so the motion gate picks the new zones up without a
-    /// restart (a recording boundary, exactly like `camera_updated`). A
-    /// camera with no running chain is a no-op — the persisted zones apply
-    /// at its next start.
+    /// The camera's `zones_json` or `masks_json` override was set or
+    /// cleared: rebuild the running chain so the motion gate and analysis
+    /// pick the new zones and masks up without a restart (a recording
+    /// boundary, exactly like `camera_updated`). A camera with no running
+    /// chain is a no-op — the persisted values apply at its next start.
     async fn camera_zones_changed(&self, camera_id: CameraId) -> Result<(), CameraLifecycleError>;
 }
 
@@ -94,6 +94,10 @@ pub struct ApiContext {
     /// (configuration.md A1). A camera's effective zones fall back to these
     /// when it has no `zones_json` override (stream/recording.md).
     pub config_zones: Arc<HashMap<CameraId, Vec<ZoneConfig>>>,
+    /// The config file's per-camera analysis masks, snapshotted at boot: a
+    /// camera's effective masks fall back to these when it has no
+    /// `masks_json` override (adr/0038).
+    pub config_masks: Arc<HashMap<CameraId, Vec<MaskConfig>>>,
     /// Live journal entries for the event stream (adr/0033).
     pub feed: JournalFeed,
     /// Cancelled at shutdown; ends every open event stream so the host's

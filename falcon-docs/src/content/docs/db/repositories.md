@@ -146,6 +146,7 @@ error is a database error with `is_unique_violation()` it becomes
 | `set_state` | Updates `state`/`state_detail` + server-side `updated_at`; 0 rows → `NotFound` (`camera.rs:122-146`). |
 | `get_zones` | The `zones_json` motion-zone override ([schema.md](schema.md) migration 0006): missing camera → `NotFound`; NULL → `Ok(None)` (config-managed); unparsable JSON → `InvalidRow`. |
 | `set_zones` | Writes (`Some`) or clears (`None`) the override + server-side `updated_at`; 0 rows → `NotFound`. Validation is the caller's contract (the zone mutations, [../api/graphql.md](../api/graphql.md)). |
+| `get_masks` / `set_masks` | The `masks_json` analysis-mask override (migration 0011, adr/0038), with `get_zones` / `set_zones`' contract; neither touches the other's column. |
 
 **`RecordingRepo`** (`repositories/recording.rs:16-36`)
 
@@ -193,8 +194,19 @@ a chunk — its chunk's `storage_key`, `byte_offset` and stored `size_bytes`
 |---|---|
 | `insert` | Plain insert; no conflict classification (fresh `EventId`). |
 | `acknowledge` | Sets `acknowledged_at`; 0 rows → `NotFound` (`detection.rs:83-89`). |
-| `list` | `DetectionFilter { camera_id, label, since (>=), until (<), only_unacknowledged }`, `ORDER BY occurred_at DESC LIMIT ? OFFSET ?` (`detection.rs:99-121`). |
+| `list` | `DetectionFilter { camera_id, label, since (>=), until (<), only_unacknowledged, review_item_id }`, `ORDER BY occurred_at DESC LIMIT ? OFFSET ?` (`detection.rs:99-121`). |
 | `count` | Same filter, `COUNT(*)` → u64 (clamped ≥ 0). |
+
+**`ReviewRepo`** (`repositories/review.rs`): review items (migration 0012,
+adr/0038).
+
+| Method | Contract |
+|---|---|
+| `upsert` | Inserts, or rewrites only the columns analysis owns (`severity`, `ended_at`, `labels_json`, `zones_json`); a reviewer's marks survive every upsert. |
+| `close_open` | Ends every open item, of one camera when given, except `keep`, at its latest detection after its start, else at its start; returns how many closed. |
+| `get` | `Option<ReviewItemRow>`. |
+| `list` | `ReviewFilter { camera_id, severity, since (>=), until (<), acknowledged, bookmarked, false_positive }` on `started_at`, `ORDER BY started_at DESC, id DESC LIMIT ? OFFSET ?`. |
+| `set_mark` | Sets (`Some`) or clears (`None`) one of the three marks; 0 rows → `NotFound`. |
 
 **`FaceRepo`** (`repositories/face.rs:16-52`)
 

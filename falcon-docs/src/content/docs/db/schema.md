@@ -369,6 +369,17 @@ fragments follow. The PostgreSQL twin alters `segments` in place rather
 than rebuilding it, to the same constraints; `byte_offset` is its last
 column there, which no query depends on.
 
+### Migrations 0011–0012 — masks and review items
+
+`0011_camera_masks.sql` adds `cameras.masks_json`, the analysis-mask
+override with the same precedence as `zones_json` (0006).
+`0012_review_items.sql` (adr/0038) adds `review_items`: analysis upserts
+`severity`, `ended_at` (`NULL` while open), `labels_json` and `zones_json`
+(sorted string arrays); `acknowledged_at`, `bookmarked_at` and
+`false_positive_at` are the reviewer's and no upsert touches them. Indexed
+by `started_at` and `(camera_id, started_at)`. `detection_events` gains an
+indexed `review_item_id`, `NULL` for detections no item grouped.
+
 ### FK / cascade map
 
 | Table | FK | On camera delete… |
@@ -380,6 +391,7 @@ column there, which no query depends on.
 | `detection_events` | **no FKs at all** (`camera_id`, `recording_id`, `segment_id` are plain TEXT) | detection events **survive** |
 | `face_matches.recording_id` / `.segment_id` | **no FK** (0007, plain TEXT) | face matches **survive**, keeping a now-dangling reference |
 | `audio_events` | **no FKs at all** (same three columns, same reason) | audio events **survive** |
+| `review_items` | **no FKs at all** (same reason) | review items **survive** |
 | `face_enrollments.identity_id` → `face_identities` | `ON DELETE CASCADE` | (identity delete) enrollments go |
 | `face_matches.identity_id` → `face_identities` | `ON DELETE CASCADE` | (identity delete) match history goes |
 | `face_matches.enrollment_id` | **no FK** (0008, plain TEXT) | (enrollment delete) matches **survive**, keeping a now-dangling reference |

@@ -8,9 +8,14 @@
 //! crops to the shared [`InferenceScheduler`]; while that request is out,
 //! later frames still update the motion background but are not inferred,
 //! so a saturated pool costs this camera analysis rate, never memory. Each
-//! result updates the tracker; a newly confirmed track becomes one
-//! detection event, and a confirmed `person` track is handed to the face
-//! stack, cropped, until it is matched or out of attempts.
+//! result updates the tracker; every confirmed track seen joins the
+//! camera's review item with the zones it counts in (adr/0038), a newly
+//! confirmed track becomes one detection event under that item, and a
+//! confirmed `person` track is handed to the face stack, cropped, until it
+//! is matched or out of attempts.
+//!
+//! Every decoded frame has the camera's masks applied first, so masked
+//! pixels reach neither motion, inference nor the face stack (adr/0038).
 //!
 //! A camera whose motion source is its own ONVIF detector (adr/0035)
 //! decodes only while that detector reports motion, resuming at a
@@ -20,7 +25,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use falcon_core::{CameraId, HealthRegistry, HealthSignal};
+use falcon_core::{CameraId, HealthRegistry, HealthSignal, MaskConfig, ReviewItemRow, ZoneConfig};
 use jiff::Timestamp;
 use metrics::{counter, histogram};
 use tokio::sync::{mpsc, oneshot};
@@ -34,8 +39,11 @@ use super::faces::FaceStack;
 use super::feed::AnalysisAccessUnit;
 use super::frame::YuvFrame;
 use super::inference::{InferenceError, InferenceOutcome, InferenceScheduler, RegionCrop};
+use super::mask::FrameMask;
 use super::regions::{MotionRegionConfig, MotionRegionDetector, full_frame_tiles};
+use super::review::{ReviewFootage, ReviewGrouper, SeenObject};
 use super::tracker::{Track, TrackEvent, Tracker, TrackerConfig};
+use super::zones::ZoneEvaluator;
 use crate::decoder::KeyframeCodec;
 
 /// Tuning for one camera's analysis.
@@ -55,7 +63,21 @@ pub struct CameraAnalyzerConfig {
     pub decode_failure_threshold: u32,
     /// What triggers inference (adr/0035).
     pub motion: AnalysisMotion,
+    /// Regions of the frame analysis never sees (adr/0038).
+    pub masks: Vec<MaskConfig>,
+    /// The camera's zones, whose object filters decide which review items
+    /// are alerts (adr/0038).
+    pub zones: Vec<ZoneConfig>,
+    /// Quiet time after which a review item closes (adr/0038).
+    pub review_gap: Duration,
 }
+
+/// How often an open review item is checked for having gone quiet.
+const REVIEW_TICK: Duration = Duration::from_secs(1);
+
+/// Review rows whose write failed, kept for the next tick. Bounded: during
+/// a long outage the oldest are dropped, loudly.
+const MAX_PENDING_REVIEWS: usize = 32;
 
 /// Cause keys on the shared `cv:camera:{id}` health component.
 const CAUSE_VIDEO_DECODE: &str = "video-decode";
@@ -110,10 +132,13 @@ impl CameraAnalyzer {
         cancel: CancellationToken,
     ) {
         let mut state = State::new(&self);
+        let mut review_tick = tokio::time::interval(REVIEW_TICK);
+        review_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             let event = tokio::select! {
                 biased;
                 () = cancel.cancelled() => break,
+                _ = review_tick.tick() => Step::Tick,
                 result = async {
                     match state.inflight.as_mut() {
                         Some(inflight) => (&mut inflight.rx).await,
@@ -132,8 +157,15 @@ impl CameraAnalyzer {
                     }
                 }
                 Step::Unit(unit) => self.on_unit(&mut state, unit).await,
+                Step::Tick => {
+                    let closed = state.review.tick(self.outputs.clock.now());
+                    self.write_reviews(&mut state, closed).await;
+                }
             }
         }
+        // Stopping ends the open review item where its last object was seen.
+        let closed = state.review.close();
+        self.write_reviews(&mut state, closed).await;
         self.scheduler.forget(self.camera_id);
         debug!(camera_id = %self.camera_id, "camera analyzer stopped");
     }
@@ -191,6 +223,9 @@ impl CameraAnalyzer {
 
     fn on_frame(&self, state: &mut State, frame: YuvFrame, received_at: Timestamp, plan: UnitPlan) {
         counter!("falcon_vision_frames_analysed_total").increment(1);
+        // Masked pixels are gone before motion, inference and face crops
+        // read the frame (adr/0038).
+        let frame = state.masks.apply(frame);
         // A background left stale while luma was not running would report
         // the whole gap as motion, so it is re-learnt.
         if plan.luma && !state.luma_live {
@@ -253,18 +288,49 @@ impl CameraAnalyzer {
             .duration_since(inflight.received_at);
         histogram!("falcon_vision_analysis_lag_seconds").record(lag.as_secs_f64().max(0.0));
         let pts = inflight.frame.pts();
-        for event in state
+        let events = state
             .tracker
-            .update(pts, &outcome.covered, &outcome.detections)
-        {
+            .update(pts, &outcome.covered, &outcome.detections);
+        // Every confirmed object matched in this frame joins the camera's
+        // review item, with the zones it counts in (adr/0038). This runs
+        // before newly confirmed tracks are reported, so their detections
+        // name the item.
+        let (width, height) = (inflight.frame.width(), inflight.frame.height());
+        let seen: Vec<SeenObject> = state
+            .tracker
+            .tracks()
+            .iter()
+            .filter(|t| t.confirmed && t.last_seen == pts)
+            .map(|t| SeenObject {
+                label: t.label.clone(),
+                zones: state.zones.evaluate(t, width, height, pts),
+            })
+            .collect();
+        let (recording_id, segment_id) = state.emitter.footage(&self.outputs);
+        let changed = state.review.observe(
+            self.outputs.clock.now(),
+            &seen,
+            ReviewFootage {
+                recording_id,
+                segment_id,
+            },
+        );
+        self.write_reviews(state, changed).await;
+        let review_item_id = state.review.current();
+        for event in events {
             match event {
                 TrackEvent::Confirmed(track) => {
-                    if let Err(e) = state.emitter.track_confirmed(&self.outputs, &track).await {
+                    if let Err(e) = state
+                        .emitter
+                        .track_confirmed(&self.outputs, &track, review_item_id)
+                        .await
+                    {
                         warn!(camera_id = %self.camera_id, error = %e, "detection not recorded");
                     }
                 }
                 TrackEvent::Lost(track) => {
                     state.face_attempts.remove(&track.id);
+                    state.zones.forget(track.id);
                 }
             }
         }
@@ -304,6 +370,62 @@ impl CameraAnalyzer {
         }
     }
 
+    /// Write `rows` after any still pending from a failed write, in order.
+    /// A row that fails waits for the next tick; a later row for the same
+    /// item replaces it, since each row carries the item's whole state.
+    async fn write_reviews(&self, state: &mut State, rows: Vec<ReviewItemRow>) {
+        for row in rows {
+            state.review_pending.retain(|p| p.id != row.id);
+            state.review_pending.push(row);
+        }
+        while let Some(row) = state.review_pending.first() {
+            if let Err(e) = self.outputs.reviews.upsert_review_item(row).await {
+                warn!(camera_id = %self.camera_id, review_item_id = %row.id, error = %e,
+                    "review item not recorded; retrying");
+                counter!("falcon_vision_review_write_failures_total").increment(1);
+                state.review_sweep = true;
+                break;
+            }
+            if row.ended_at.is_some() {
+                counter!("falcon_vision_review_items_total",
+                    "severity" => row.severity.as_str())
+                .increment(1);
+            }
+            state.review_pending.remove(0);
+        }
+        if state.review_pending.len() > MAX_PENDING_REVIEWS {
+            let excess = state.review_pending.len() - MAX_PENDING_REVIEWS;
+            warn!(camera_id = %self.camera_id, dropped = excess,
+                "review item writes kept failing; dropping the oldest");
+            state.review_pending.drain(..excess);
+        }
+        // Once nothing is pending, close what an earlier analyzer of this
+        // camera, or a write this one lost, left open: at start, and after
+        // any failed write, since a dropped closing row cannot be retried.
+        if state.review_sweep && state.review_pending.is_empty() {
+            match self
+                .outputs
+                .reviews
+                .close_open_review_items(Some(self.camera_id), state.review.current())
+                .await
+            {
+                Ok(closed) => {
+                    state.review_sweep = false;
+                    if closed > 0 {
+                        warn!(camera_id = %self.camera_id, closed,
+                            "closed review items left open by a lost write");
+                        counter!("falcon_vision_review_items_reclosed_total").increment(closed);
+                    }
+                }
+                Err(e) => {
+                    warn!(camera_id = %self.camera_id, error = %e,
+                        "leftover review items not closed; retrying");
+                    counter!("falcon_vision_review_write_failures_total").increment(1);
+                }
+            }
+        }
+    }
+
     fn note_decode_failure(&self, state: &mut State) {
         counter!("falcon_cv_decode_failures_total", "camera" => self.camera_id.to_string())
             .increment(1);
@@ -332,6 +454,7 @@ impl CameraAnalyzer {
 enum Step {
     Inferred(Result<Result<InferenceOutcome, InferenceError>, oneshot::error::RecvError>),
     Unit(AnalysisAccessUnit),
+    Tick,
 }
 
 /// The analyzer's mutable state, owned by its task.
@@ -339,7 +462,14 @@ struct State {
     decoder: Option<Box<SubstreamDecoder>>,
     sampler: FrameSampler,
     regions: MotionRegionDetector,
+    masks: FrameMask,
     tracker: Tracker,
+    zones: ZoneEvaluator,
+    review: ReviewGrouper,
+    review_pending: Vec<ReviewItemRow>,
+    /// Whether this camera's leftover open review items are to be closed
+    /// once nothing is pending.
+    review_sweep: bool,
     emitter: Emitter,
     inflight: Option<Inflight>,
     face_attempts: HashMap<u64, u32>,
@@ -364,7 +494,16 @@ impl State {
             },
             sampler: FrameSampler::new(analyzer.config.analysis_fps),
             regions: MotionRegionDetector::new(regions),
+            masks: FrameMask::new(&analyzer.config.masks),
             tracker: Tracker::new(analyzer.config.tracker.clone()),
+            zones: ZoneEvaluator::new(&analyzer.config.zones),
+            review: ReviewGrouper::new(
+                analyzer.camera_id,
+                analyzer.config.review_gap,
+                !analyzer.config.zones.is_empty(),
+            ),
+            review_pending: Vec::new(),
+            review_sweep: true,
             emitter: Emitter::new(analyzer.camera_id, analyzer.config.event_debounce),
             inflight: None,
             face_attempts: HashMap::new(),

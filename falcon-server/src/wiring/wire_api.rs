@@ -139,6 +139,14 @@ pub(super) async fn build_router(
                 .map(|c| (c.id, c.zones.clone()))
                 .collect(),
         ),
+        // The config file's analysis masks, the same way (adr/0038).
+        config_masks: Arc::new(
+            config
+                .cameras
+                .values()
+                .map(|c| (c.id, c.masks.clone()))
+                .collect(),
+        ),
         feed: journal_feed,
         // Ends open event streams when shutdown begins, so the listener's
         // graceful drain is not held by a connection that never finishes.

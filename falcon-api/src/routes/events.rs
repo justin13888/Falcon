@@ -63,6 +63,7 @@ pub(crate) async fn list_detections(
         since: query.since,
         until: query.until,
         only_unacknowledged: query.only_unacknowledged.unwrap_or(false),
+        review_item_id: None,
     };
     let rows = api
         .repositories

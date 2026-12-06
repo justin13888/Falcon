@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use falcon_api::{CameraLifecycle, CameraLifecycleError, PROBLEM_BASE};
-use falcon_core::{CameraId, ZoneConfig};
+use falcon_core::{CameraId, MaskConfig, ZoneConfig};
 use falcon_db::Camera;
 use serde_json::{Value, json};
 use support::{ADMIN, Harness, Options, VIEWER};
@@ -387,6 +387,7 @@ async fn config_zones_are_the_fallback_and_clearing_restores_them() {
         name: "config-porch".into(),
         polygon: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]],
         sensitivity: None,
+        ..ZoneConfig::default()
     };
     let h = Harness::with(Options {
         lifecycle: lifecycle.clone(),
@@ -496,6 +497,149 @@ async fn invalid_zones_are_refused_with_the_config_messages() {
     assert!(res.status().is_client_error(), "{}", res.status());
     assert!(lifecycle.calls().is_empty());
     assert!(h.infra.repos.cameras.get_zones(id).await.unwrap().is_none());
+    h.client.assert_conformance();
+}
+
+/// adr/0038: a zone's object filters round-trip; absent filters read back
+/// as their defaults; an out-of-range filter is refused with the config
+/// loader's message.
+#[tokio::test]
+async fn zone_object_filters_round_trip_and_are_validated() {
+    let lifecycle = Arc::new(RecordingLifecycle::default());
+    let h = harness(&lifecycle).await;
+    let id = h.camera("porch").await;
+    let path = format!("/api/cameras/{id}/zones");
+    let res = h
+        .client
+        .put(&path)
+        .bearer(ADMIN)
+        .json(&json!({ "zones": [
+            { "name": "porch", "polygon": square(), "objects": ["person"],
+              "min_area": 0.02, "loitering_seconds": 3.0 },
+            { "name": "street", "polygon": square() },
+        ] }))
+        .send()
+        .await;
+    res.assert_status(200);
+    let camera: Value = res.json();
+    let porch = &camera["zones"][0];
+    assert_eq!(porch["objects"], json!(["person"]));
+    assert!((porch["min_area"].as_f64().unwrap() - 0.02).abs() < 1e-6);
+    assert_eq!(porch["loitering_seconds"], json!(3.0));
+    let street = &camera["zones"][1];
+    assert_eq!(street["objects"], json!([]));
+    assert_eq!(street["min_area"], json!(0.0));
+    assert_eq!(street["loitering_seconds"], json!(0.0));
+    let stored = h.infra.repos.cameras.get_zones(id).await.unwrap().unwrap();
+    assert_eq!(stored[0].objects, vec!["person".to_string()]);
+    assert!((stored[0].loitering_seconds - 3.0).abs() < f64::EPSILON);
+
+    let res = h
+        .client
+        .put(&path)
+        .bearer(ADMIN)
+        .json(&json!({ "zones": [
+            { "name": "porch", "polygon": square(), "min_area": 1.5 },
+        ] }))
+        .send()
+        .await;
+    res.assert_status(400);
+    let body: Value = res.json();
+    assert_eq!(
+        body["detail"],
+        "zone \"porch\": min_area must be in [0.0, 1.0)"
+    );
+    h.client.assert_conformance();
+}
+
+/// adr/0038: masks persist as their own override, rebuild the chain, are
+/// audited, fall back to the config file's when cleared, need admin, and
+/// are validated with the config loader's messages.
+#[tokio::test]
+async fn masks_persist_rebuild_audit_and_clear_to_config() {
+    let lifecycle = Arc::new(RecordingLifecycle::default());
+    let id = CameraId::new();
+    let config_mask = MaskConfig {
+        name: "config-mask".into(),
+        polygon: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]],
+    };
+    let h = Harness::with(Options {
+        lifecycle: lifecycle.clone(),
+        config_masks: HashMap::from([(id, vec![config_mask])]),
+        ..Options::default()
+    })
+    .await;
+    h.infra
+        .insert_camera_row(&testkit::camera_row(id, "porch"))
+        .await
+        .unwrap();
+    let path = format!("/api/cameras/{id}/masks");
+
+    let camera: Value = h
+        .client
+        .get(&format!("/api/cameras/{id}"))
+        .bearer(VIEWER)
+        .send()
+        .await
+        .json();
+    assert_eq!(camera["masks_source"], "config");
+    assert_eq!(camera["masks"][0]["name"], "config-mask");
+
+    let res = h
+        .client
+        .put(&path)
+        .bearer(ADMIN)
+        .json(&json!({ "masks": [{ "name": "neighbour", "polygon": square() }] }))
+        .send()
+        .await;
+    res.assert_status(200);
+    let camera: Value = res.json();
+    assert_eq!(camera["masks_source"], "api");
+    assert_eq!(camera["masks"][0]["name"], "neighbour");
+    assert_eq!(camera["zones_source"], "config", "masks leave zones alone");
+    let stored = h.infra.repos.cameras.get_masks(id).await.unwrap().unwrap();
+    assert_eq!(stored[0].name, "neighbour");
+    let audit = h.infra.repos.audit.list(None, None, 10, 0).await.unwrap();
+    assert_eq!(audit[0].action, "camera.masks");
+
+    let res = h
+        .client
+        .put(&path)
+        .bearer(ADMIN)
+        .json(&json!({ "masks": [{ "name": "line", "polygon": [[0.1, 0.1], [0.9, 0.9]] }] }))
+        .send()
+        .await;
+    res.assert_status(400);
+    let body: Value = res.json();
+    assert_eq!(
+        body["detail"],
+        "mask \"line\": polygon must have at least 3 vertices"
+    );
+
+    h.client
+        .put(&path)
+        .bearer(VIEWER)
+        .json(&json!({ "masks": [] }))
+        .send()
+        .await
+        .assert_status(403);
+
+    let res = h.client.delete(&path).bearer(ADMIN).send().await;
+    res.assert_status(200);
+    let camera: Value = res.json();
+    assert_eq!(camera["masks_source"], "config");
+    assert_eq!(camera["masks"][0]["name"], "config-mask");
+    assert!(h.infra.repos.cameras.get_masks(id).await.unwrap().is_none());
+    assert_eq!(
+        lifecycle.calls(),
+        [format!("zones:{id}"), format!("zones:{id}")]
+    );
+    h.client
+        .delete(&format!("/api/cameras/{}/masks", CameraId::new()))
+        .bearer(ADMIN)
+        .send()
+        .await
+        .assert_problem(404, &problem("not-found"));
     h.client.assert_conformance();
 }
 

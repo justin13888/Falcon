@@ -15,6 +15,7 @@ mod detection;
 mod face;
 mod journal;
 mod recording;
+mod review;
 mod segment;
 mod system_event;
 
@@ -29,6 +30,7 @@ pub use detection::{DetectionFilter, DetectionRepo, SqlxDetectionRepo};
 pub use face::{FaceRepo, SqlxFaceRepo};
 pub use journal::{EventJournalRepo, JournalEntry, JournalPage, SqlxEventJournalRepo};
 pub use recording::{RecordingRepo, SqlxRecordingRepo};
+pub use review::{ReviewFilter, ReviewMark, ReviewRepo, SqlxReviewRepo};
 pub use segment::{SegmentRepo, SegmentWindow, SqlxSegmentRepo};
 pub use system_event::{SqlxSystemEventRepo, SystemEventRepo};
 
@@ -49,6 +51,8 @@ pub use journal::MockEventJournalRepo;
 #[cfg(any(test, feature = "mocks"))]
 pub use recording::MockRecordingRepo;
 #[cfg(any(test, feature = "mocks"))]
+pub use review::MockReviewRepo;
+#[cfg(any(test, feature = "mocks"))]
 pub use segment::MockSegmentRepo;
 #[cfg(any(test, feature = "mocks"))]
 pub use system_event::MockSystemEventRepo;
@@ -67,6 +71,7 @@ pub struct Repositories {
     pub system_events: Arc<dyn SystemEventRepo>,
     pub audit: Arc<dyn AuditRepo>,
     pub journal: Arc<dyn EventJournalRepo>,
+    pub reviews: Arc<dyn ReviewRepo>,
 }
 
 impl Repositories {
@@ -83,7 +88,8 @@ impl Repositories {
             faces: Arc::new(SqlxFaceRepo::new(pool.clone())),
             system_events: Arc::new(SqlxSystemEventRepo::new(pool.clone())),
             audit: Arc::new(SqlxAuditRepo::new(pool.clone())),
-            journal: Arc::new(SqlxEventJournalRepo::new(pool)),
+            journal: Arc::new(SqlxEventJournalRepo::new(pool.clone())),
+            reviews: Arc::new(SqlxReviewRepo::new(pool)),
         }
     }
 }
@@ -126,6 +132,30 @@ impl falcon_core::DetectionSink for Repositories {
     ) -> Result<(), falcon_core::PortError> {
         self.audio
             .insert(row)
+            .await
+            .map_err(falcon_core::PortError::new)
+    }
+}
+
+#[async_trait::async_trait]
+impl falcon_core::ReviewSink for Repositories {
+    async fn upsert_review_item(
+        &self,
+        row: &falcon_core::ReviewItemRow,
+    ) -> Result<(), falcon_core::PortError> {
+        self.reviews
+            .upsert(row)
+            .await
+            .map_err(falcon_core::PortError::new)
+    }
+
+    async fn close_open_review_items(
+        &self,
+        camera_id: Option<falcon_core::CameraId>,
+        keep: Option<falcon_core::ReviewItemId>,
+    ) -> Result<u64, falcon_core::PortError> {
+        self.reviews
+            .close_open(camera_id, keep)
             .await
             .map_err(falcon_core::PortError::new)
     }

@@ -53,9 +53,9 @@ pub(crate) enum WiringError {
     #[error("camera row carries an unparsable URL `{url}`: {reason}")]
     InvalidCameraUrl { url: String, reason: String },
     #[error(
-        "camera {camera} carries an invalid zones_json override: {reason}. The API validates \
-         zones before writing them, so this row was edited out of band; clear \
-         cameras.zones_json or fix it"
+        "camera {camera} carries an invalid zones_json or masks_json override: {reason}. The \
+         API validates zones and masks before writing them, so this row was edited out of \
+         band; clear the column or fix it"
     )]
     InvalidCameraZones {
         camera: falcon_core::CameraId,
@@ -94,6 +94,14 @@ pub(crate) async fn run_server(
             .await
     {
         tracing::error!(error = %e, "chunk recovery failed; retrying at next boot");
+    }
+    // Review items a crash or a lost write left open, of every camera,
+    // including ones since removed, are closed before analysis starts
+    // (adr/0038). Each analyzer also sweeps its own camera as it starts.
+    match repos.reviews.close_open(None, None).await {
+        Ok(0) => {}
+        Ok(closed) => tracing::warn!(closed, "closed review items left open at shutdown"),
+        Err(e) => tracing::error!(error = %e, "review item recovery failed; retrying at next boot"),
     }
 
     // Event bus.

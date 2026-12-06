@@ -1,7 +1,7 @@
 //! Cameras: registration + lifecycle state.
 
 use async_trait::async_trait;
-use falcon_core::{CameraId, CameraState, ZoneConfig};
+use falcon_core::{CameraId, CameraState, MaskConfig, ZoneConfig};
 use jiff::Timestamp;
 use tracing::instrument;
 use uuid::Uuid;
@@ -38,6 +38,13 @@ pub trait CameraRepo: Send + Sync + 'static {
     /// zone validation before persisting); the repository stores what it is
     /// given. 0 rows → `NotFound`.
     async fn set_zones(&self, id: CameraId, zones: Option<Vec<ZoneConfig>>) -> Result<(), DbError>;
+    /// The camera's analysis-mask runtime override (`cameras.masks_json`,
+    /// migration 0011, adr/0038), with `get_zones`' semantics: `Ok(None)` =
+    /// config-managed, `Ok(Some(masks))` = an API-written override.
+    async fn get_masks(&self, id: CameraId) -> Result<Option<Vec<MaskConfig>>, DbError>;
+    /// Write (`Some`) or clear (`None`) the mask override. Validation is the
+    /// caller's contract. 0 rows → `NotFound`.
+    async fn set_masks(&self, id: CameraId, masks: Option<Vec<MaskConfig>>) -> Result<(), DbError>;
 }
 
 #[derive(Debug, Clone)]
@@ -171,15 +178,72 @@ impl CameraRepo for SqlxCameraRepo {
 
     #[instrument(skip(self), fields(camera_id = %id))]
     async fn get_zones(&self, id: CameraId) -> Result<Option<Vec<ZoneConfig>>, DbError> {
+        self.get_json_override(id, OverrideColumn::Zones).await
+    }
+
+    #[instrument(skip(self, zones), fields(camera_id = %id, override_set = zones.is_some()))]
+    async fn set_zones(&self, id: CameraId, zones: Option<Vec<ZoneConfig>>) -> Result<(), DbError> {
+        self.set_json_override(id, OverrideColumn::Zones, zones)
+            .await
+    }
+
+    #[instrument(skip(self), fields(camera_id = %id))]
+    async fn get_masks(&self, id: CameraId) -> Result<Option<Vec<MaskConfig>>, DbError> {
+        self.get_json_override(id, OverrideColumn::Masks).await
+    }
+
+    #[instrument(skip(self, masks), fields(camera_id = %id, override_set = masks.is_some()))]
+    async fn set_masks(&self, id: CameraId, masks: Option<Vec<MaskConfig>>) -> Result<(), DbError> {
+        self.set_json_override(id, OverrideColumn::Masks, masks)
+            .await
+    }
+}
+
+/// A camera column holding a JSON runtime override: NULL means the config
+/// file manages the value.
+#[derive(Debug, Clone, Copy)]
+enum OverrideColumn {
+    Zones,
+    Masks,
+}
+
+impl OverrideColumn {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Zones => "zones_json",
+            Self::Masks => "masks_json",
+        }
+    }
+
+    fn select(self) -> &'static str {
+        match self {
+            Self::Zones => "SELECT zones_json FROM cameras WHERE id = $1",
+            Self::Masks => "SELECT masks_json FROM cameras WHERE id = $1",
+        }
+    }
+
+    fn update(self) -> &'static str {
+        match self {
+            Self::Zones => "UPDATE cameras SET zones_json = $1, updated_at = $2 WHERE id = $3",
+            Self::Masks => "UPDATE cameras SET masks_json = $1, updated_at = $2 WHERE id = $3",
+        }
+    }
+}
+
+impl SqlxCameraRepo {
+    async fn get_json_override<T: serde::de::DeserializeOwned>(
+        &self,
+        id: CameraId,
+        column: OverrideColumn,
+    ) -> Result<Option<T>, DbError> {
+        let name = column.name();
         // Outer `None`: no such camera. Inner `None`: the column is NULL.
-        let raw: Option<Option<String>> = on_pool!(self.pool, |p| sqlx::query(
-            "SELECT zones_json FROM cameras WHERE id = $1"
-        )
-        .bind(id.to_string())
-        .fetch_optional(p)
-        .await?
-        .map(|row| row.column("zones_json"))
-        .transpose()?);
+        let raw: Option<Option<String>> = on_pool!(self.pool, |p| sqlx::query(column.select())
+            .bind(id.to_string())
+            .fetch_optional(p)
+            .await?
+            .map(|row| row.column(name))
+            .transpose()?);
         let Some(raw) = raw else {
             return Err(DbError::NotFound {
                 entity: "camera",
@@ -189,32 +253,35 @@ impl CameraRepo for SqlxCameraRepo {
         raw.map(|json| {
             serde_json::from_str(&json).map_err(|e| DbError::InvalidRow {
                 entity: "camera",
-                source: format!("invalid camera.zones_json: {e}").into(),
+                source: format!("invalid camera.{name}: {e}").into(),
             })
         })
         .transpose()
     }
 
-    #[instrument(skip(self, zones), fields(camera_id = %id, override_set = zones.is_some()))]
-    async fn set_zones(&self, id: CameraId, zones: Option<Vec<ZoneConfig>>) -> Result<(), DbError> {
-        let json = zones
-            .map(|z| {
-                serde_json::to_string(&z).map_err(|e| DbError::InvalidRow {
+    async fn set_json_override<T: serde::Serialize>(
+        &self,
+        id: CameraId,
+        column: OverrideColumn,
+        value: Option<T>,
+    ) -> Result<(), DbError> {
+        let name = column.name();
+        let json = value
+            .map(|v| {
+                serde_json::to_string(&v).map_err(|e| DbError::InvalidRow {
                     entity: "camera",
-                    source: format!("unserializable zones: {e}").into(),
+                    source: format!("unserializable camera.{name}: {e}").into(),
                 })
             })
             .transpose()?;
         let now = SqlTimestamp(Timestamp::now());
-        let affected = on_pool!(self.pool, |p| sqlx::query(
-            "UPDATE cameras SET zones_json = $1, updated_at = $2 WHERE id = $3"
-        )
-        .bind(json)
-        .bind(now)
-        .bind(id.to_string())
-        .execute(p)
-        .await?
-        .rows_affected());
+        let affected = on_pool!(self.pool, |p| sqlx::query(column.update())
+            .bind(json)
+            .bind(now)
+            .bind(id.to_string())
+            .execute(p)
+            .await?
+            .rows_affected());
         if affected == 0 {
             return Err(DbError::NotFound {
                 entity: "camera",
@@ -266,6 +333,7 @@ mod tests {
         set_state_returns_not_found_for_unknown_id,
         duplicate_id_is_a_conflict,
         zone_override_round_trips_and_clears,
+        mask_override_round_trips_independently_of_zones,
         zone_ops_on_unknown_camera_are_not_found,
         corrupt_zones_json_is_invalid_row,
         delete_removes_row,
@@ -402,6 +470,9 @@ mod tests {
             name: "porch".into(),
             polygon: vec![[0.1, 0.1], [0.9, 0.1], [0.9, 0.9]],
             sensitivity: Some(0.03),
+            objects: vec!["person".into()],
+            min_area: 0.01,
+            loitering_seconds: 4.0,
         }];
         repo.set_zones(cam.id, Some(zones.clone())).await.unwrap();
         let got = repo.get_zones(cam.id).await.unwrap().unwrap();
@@ -409,6 +480,7 @@ mod tests {
         assert_eq!(got[0].name, "porch");
         assert_eq!(got[0].polygon, zones[0].polygon);
         assert_eq!(got[0].sensitivity, Some(0.03));
+        assert_eq!(got, zones, "object filters round-trip through zones_json");
 
         // An explicit empty override is distinct from NULL: it means "no
         // zones" (the implicit whole-frame zone), not "config-managed".
@@ -417,6 +489,31 @@ mod tests {
 
         repo.set_zones(cam.id, None).await.unwrap();
         assert!(repo.get_zones(cam.id).await.unwrap().is_none());
+    }
+
+    /// Migration 0011: the mask override is NULL by default, round-trips,
+    /// and is independent of the zone override.
+    async fn mask_override_round_trips_independently_of_zones(pool: Pool) {
+        let repo = SqlxCameraRepo::new(pool);
+        let cam = make_camera("masked");
+        repo.create(&cam).await.unwrap();
+        assert!(repo.get_masks(cam.id).await.unwrap().is_none());
+        let masks = vec![MaskConfig {
+            name: "neighbour".into(),
+            polygon: vec![[0.0, 0.0], [0.3, 0.0], [0.3, 0.3]],
+        }];
+        repo.set_masks(cam.id, Some(masks.clone())).await.unwrap();
+        assert_eq!(repo.get_masks(cam.id).await.unwrap(), Some(masks));
+        assert!(
+            repo.get_zones(cam.id).await.unwrap().is_none(),
+            "masks never write the zone override"
+        );
+        repo.set_masks(cam.id, None).await.unwrap();
+        assert!(repo.get_masks(cam.id).await.unwrap().is_none());
+        assert!(matches!(
+            repo.set_masks(CameraId::new(), None).await.unwrap_err(),
+            DbError::NotFound { .. }
+        ));
     }
 
     async fn zone_ops_on_unknown_camera_are_not_found(pool: Pool) {

@@ -228,6 +228,7 @@ mod tests {
             label: "person".into(),
             confidence: 0.9,
             bbox: [0.0, 0.0, 1.0, 1.0],
+            review_item_id: None,
         }))
     }
 

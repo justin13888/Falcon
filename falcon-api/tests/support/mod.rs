@@ -12,7 +12,7 @@ use falcon_api::{
     Api, ApiContext, AuthFailureReason, AuthRejection, CameraLifecycle, DiscoveryBackend,
     JournalFeed, NoDiscovery, NoopCameraLifecycle, TokenVerifier, User,
 };
-use falcon_core::{CameraId, ZoneConfig};
+use falcon_core::{CameraId, MaskConfig, ZoneConfig};
 use kynos::test::TestClient;
 use testkit::TestInfra;
 use tokio_util::sync::CancellationToken;
@@ -47,6 +47,7 @@ pub struct Options {
     pub lifecycle: Arc<dyn CameraLifecycle>,
     pub discovery: Arc<dyn DiscoveryBackend>,
     pub config_zones: HashMap<CameraId, Vec<ZoneConfig>>,
+    pub config_masks: HashMap<CameraId, Vec<MaskConfig>>,
     pub verifier: Arc<dyn TokenVerifier>,
 }
 
@@ -56,6 +57,7 @@ impl Default for Options {
             lifecycle: Arc::new(NoopCameraLifecycle),
             discovery: Arc::new(NoDiscovery),
             config_zones: HashMap::new(),
+            config_masks: HashMap::new(),
             verifier: Arc::new(Tokens),
         }
     }
@@ -85,6 +87,7 @@ impl Harness {
             camera_lifecycle: options.lifecycle,
             discovery: options.discovery,
             config_zones: Arc::new(options.config_zones),
+            config_masks: Arc::new(options.config_masks),
             feed: JournalFeed::default(),
             shutdown: CancellationToken::new(),
         };

@@ -146,6 +146,7 @@ impl AnalysisRig {
             scheduler,
             outputs: AnalysisOutputs {
                 sink: Arc::new(parts.repos.clone()),
+                reviews: Arc::new(parts.repos.clone()),
                 gallery: Arc::new(parts.repos.clone()),
                 event_bus: parts.event_bus.clone(),
                 clock: parts.clock.clone(),
@@ -194,6 +195,9 @@ impl AnalysisRig {
             max_face_attempts: MAX_FACE_ATTEMPTS,
             decode_failure_threshold: self.detection.decode_failure_threshold,
             motion: AnalysisMotion::new(cfg.motion_source, device),
+            masks: cfg.masks.clone(),
+            zones: cfg.zones.clone(),
+            review_gap: self.detection.review_gap,
         }
     }
 

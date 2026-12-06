@@ -218,6 +218,43 @@ impl YuvFrame {
         }
         RgbImage::from_raw(rect.width, rect.height, out).unwrap_or_else(|| RgbImage::new(1, 1))
     }
+
+    /// A copy of this frame with every pixel `inside` flags set to black
+    /// (Y 16, neutral chroma), for analysis masks (adr/0038). A chroma
+    /// sample is neutralised when any luma pixel it covers is masked, so no
+    /// colour from a masked pixel survives. `inside` is row-major, one flag
+    /// per luma pixel; a flag slice of the wrong length masks nothing.
+    #[must_use]
+    pub fn blanked(&self, inside: &[bool]) -> Self {
+        let (w, h) = (self.width as usize, self.height as usize);
+        if inside.len() != w * h {
+            return self.clone();
+        }
+        let chroma_w = chroma_side(self.width) as usize;
+        let mut y = self.y.to_vec();
+        let mut u = self.u.to_vec();
+        let mut v = self.v.to_vec();
+        for (i, _) in inside.iter().enumerate().filter(|(_, masked)| **masked) {
+            if let Some(px) = y.get_mut(i) {
+                *px = 16;
+            }
+            let c = (i / w / 2) * chroma_w + (i % w) / 2;
+            if let Some(px) = u.get_mut(c) {
+                *px = 128;
+            }
+            if let Some(px) = v.get_mut(c) {
+                *px = 128;
+            }
+        }
+        Self {
+            width: self.width,
+            height: self.height,
+            y: y.into(),
+            u: u.into(),
+            v: v.into(),
+            pts: self.pts,
+        }
+    }
 }
 
 /// BT.601 limited-range YCbCr to RGB in 16.16 fixed point.

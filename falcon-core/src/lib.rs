@@ -25,9 +25,9 @@ pub use build_info::{BuildInfo, LICENSE, REVISION, SOURCE_URL, VERSION};
 pub use clock::{Clock, WallClock};
 pub use config::{
     AudioConfig, AuthConfig, CameraConfig, DatabaseConfig, DetectionConfig, EncryptionConfig,
-    ExecutionProvider, FaceConfig, FalconConfig, IngestConfig, KeyVaultConfig, MotionSource,
-    ObservabilityConfig, RtspTransport, ServerConfig, StorageBackendConfig, StorageConfig,
-    ZoneConfig, parse_trusted_proxies, validate_camera_zones,
+    ExecutionProvider, FaceConfig, FalconConfig, IngestConfig, KeyVaultConfig, MaskConfig,
+    MotionSource, ObservabilityConfig, RtspTransport, ServerConfig, StorageBackendConfig,
+    StorageConfig, ZoneConfig, parse_trusted_proxies, validate_camera_masks, validate_camera_zones,
 };
 pub use error::{ConfigError, ObservabilityError};
 pub use event_bus::{
@@ -36,15 +36,18 @@ pub use event_bus::{
     HealthSignal, HealthStatus, SegmentWrittenEvent, SystemHealthEvent,
 };
 pub use ids::{
-    CameraId, EventId, FaceEnrollmentId, FaceIdentityId, IdParseError, RecordingId, SegmentId,
-    UserId,
+    CameraId, EventId, FaceEnrollmentId, FaceIdentityId, IdParseError, RecordingId, ReviewItemId,
+    SegmentId, UserId,
 };
 pub use observability::{
     MetricsHandle, ObservabilityGuard, init, init_minimal, init_minimal_stderr,
 };
-pub use ports::{DetectionSink, FaceGallery, PortError};
+pub use ports::{DetectionSink, FaceGallery, PortError, ReviewSink};
 pub use recording_cursor::{RecordingCursors, RecordingPosition};
-pub use records::{AudioEventRow, DetectionEventRow, FaceEnrollment, FaceIdentity, FaceMatchRow};
+pub use records::{
+    AudioEventRow, DetectionEventRow, FaceEnrollment, FaceIdentity, FaceMatchRow, ReviewItemRow,
+    ReviewSeverity,
+};
 pub use shutdown::{GracefulShutdown, await_with_timeout, spawn_supervised, spawn_supervised_unit};
 pub use zones::{ZONE_ANALYSIS_HEIGHT, ZONE_ANALYSIS_WIDTH, ZoneMask, rasterize_polygon};
 
@@ -53,4 +56,4 @@ pub use clock::MockClock;
 #[cfg(any(test, feature = "mocks"))]
 pub use event_bus::MockEventBus;
 #[cfg(any(test, feature = "mocks"))]
-pub use ports::{MockDetectionSink, MockFaceGallery};
+pub use ports::{MockDetectionSink, MockFaceGallery, MockReviewSink};

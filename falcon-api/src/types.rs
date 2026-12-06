@@ -8,10 +8,12 @@ mod cameras;
 mod events;
 mod faces;
 mod playback;
+mod review;
 mod system;
 
 pub use cameras::{
-    AddCamera, Camera, CameraState, CameraZone, LiveStream, SetZones, UpdateCamera, ZoneSource,
+    AddCamera, Camera, CameraMask, CameraRegions, CameraState, CameraZone, LiveStream, SetMasks,
+    SetZones, UpdateCamera, ZoneSource,
 };
 pub use events::{
     AudioEvent, CameraStateChange, DetectionEvent, SegmentWritten, StreamEvent, SystemHealth,
@@ -21,4 +23,5 @@ pub use playback::{
     PlaybackGap, PlaybackRecording, PlaybackSegment, PlaybackTimeline, Recording, RecordingStatus,
     Segment,
 };
+pub use review::{ReviewItem, ReviewSeverity};
 pub use system::{AuditEntry, BuildIdentity, DiscoveredCamera, HealthStatus, Me};

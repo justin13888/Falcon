@@ -16,9 +16,9 @@ pub use pool::{Backend, Pool};
 pub use repositories::{
     AudioFilter, AudioRepo, AuditRepo, CameraRepo, ChunkRepo, DetectionFilter, DetectionRepo,
     EventJournalRepo, FaceRepo, JournalEntry, JournalPage, RecordingRepo, Repositories,
-    SegmentRepo, SegmentWindow, SqlxAudioRepo, SqlxAuditRepo, SqlxCameraRepo, SqlxChunkRepo,
-    SqlxDetectionRepo, SqlxEventJournalRepo, SqlxFaceRepo, SqlxRecordingRepo, SqlxSegmentRepo,
-    SqlxSystemEventRepo, SystemEventRepo,
+    ReviewFilter, ReviewMark, ReviewRepo, SegmentRepo, SegmentWindow, SqlxAudioRepo, SqlxAuditRepo,
+    SqlxCameraRepo, SqlxChunkRepo, SqlxDetectionRepo, SqlxEventJournalRepo, SqlxFaceRepo,
+    SqlxRecordingRepo, SqlxReviewRepo, SqlxSegmentRepo, SqlxSystemEventRepo, SystemEventRepo,
 };
 pub use types::{
     AudioEventRow, AuditLogEntry, Camera, Chunk, ChunkState, DetectionEventRow, FaceEnrollment,
@@ -30,5 +30,6 @@ pub use types::{
 #[cfg(any(test, feature = "mocks"))]
 pub use repositories::{
     MockAudioRepo, MockAuditRepo, MockCameraRepo, MockChunkRepo, MockDetectionRepo,
-    MockEventJournalRepo, MockFaceRepo, MockRecordingRepo, MockSegmentRepo, MockSystemEventRepo,
+    MockEventJournalRepo, MockFaceRepo, MockRecordingRepo, MockReviewRepo, MockSegmentRepo,
+    MockSystemEventRepo,
 };

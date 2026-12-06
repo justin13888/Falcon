@@ -108,8 +108,10 @@ pub(crate) fn camera_config_from_row(row: &falcon_db::Camera) -> Result<CameraCo
         motion_cooldown_seconds: 10.0,
         // `addCamera` carries no zones: a runtime camera runs zoneless (the
         // implicit whole-frame zone — moot while `motion_gating` is pinned
-        // off). Declare the camera in config to give it zones.
+        // off). Declare the camera in config to give it zones. Masks set
+        // through the API apply at start like zone overrides.
         zones: Vec::new(),
+        masks: Vec::new(),
         detection_enabled: true,
         face_enabled: true,
     })
@@ -472,7 +474,8 @@ impl CameraRegistry {
     /// rule). The override is re-validated with the config loader's own
     /// zone rules: the mutations validate before writing, so a failure here
     /// means an out-of-band edit, and a zone that could never fire must
-    /// abort the chain build rather than silently never record.
+    /// abort the chain build rather than silently never record. The
+    /// `masks_json` override (adr/0038) replaces the base masks the same way.
     async fn config_with_zone_override(
         &self,
         base_cfg: &CameraConfig,
@@ -484,23 +487,38 @@ impl CameraRegistry {
             Err(falcon_db::DbError::NotFound { .. }) => None,
             Err(e) => return Err(WiringError::Database(e)),
         };
-        match zones {
-            None => Ok(base_cfg.clone()),
-            Some(zones) => {
-                falcon_core::validate_camera_zones(&zones).map_err(|e| {
-                    WiringError::InvalidCameraZones {
-                        camera: base_cfg.id,
-                        reason: e
-                            .message
-                            .as_ref()
-                            .map_or_else(|| e.code.to_string(), std::string::ToString::to_string),
-                    }
-                })?;
-                let mut cfg = base_cfg.clone();
-                cfg.zones = zones;
-                Ok(cfg)
-            }
+        // The mask override (adr/0038) follows the same precedence rule.
+        let masks = match self.deps.repos.cameras.get_masks(base_cfg.id).await {
+            Ok(masks) => masks,
+            Err(falcon_db::DbError::NotFound { .. }) => None,
+            Err(e) => return Err(WiringError::Database(e)),
+        };
+        let invalid = |reason: String| WiringError::InvalidCameraZones {
+            camera: base_cfg.id,
+            reason,
+        };
+        let mut cfg = base_cfg.clone();
+        if let Some(zones) = zones {
+            falcon_core::validate_camera_zones(&zones).map_err(|e| {
+                invalid(
+                    e.message
+                        .as_ref()
+                        .map_or_else(|| e.code.to_string(), std::string::ToString::to_string),
+                )
+            })?;
+            cfg.zones = zones;
         }
+        if let Some(masks) = masks {
+            falcon_core::validate_camera_masks(&masks).map_err(|e| {
+                invalid(
+                    e.message
+                        .as_ref()
+                        .map_or_else(|| e.code.to_string(), std::string::ToString::to_string),
+                )
+            })?;
+            cfg.masks = masks;
+        }
+        Ok(cfg)
     }
 
     /// Teardown-then-rebuild — not in-place mutation (server/wiring.md): the
@@ -940,6 +958,7 @@ mod tests {
             name: name.to_string(),
             polygon: vec![[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]],
             sensitivity,
+            ..falcon_core::ZoneConfig::default()
         }
     }
 
@@ -983,6 +1002,54 @@ mod tests {
         assert_eq!(effective.zones[0].name, "config-zone");
     }
 
+    /// adr/0038: a `masks_json` override replaces the config masks, leaves
+    /// the zones alone, and clearing it restores the config masks; an
+    /// invalid one refuses the chain build.
+    #[tokio::test]
+    async fn db_mask_override_wins_and_clearing_restores_config_masks() {
+        let infra = TestInfra::new().await.unwrap();
+        let shutdown = GracefulShutdown::new();
+        let registry = registry_over(&infra, &shutdown).await;
+        let id = CameraId::new();
+        infra
+            .insert_camera_row(&testkit::camera_row(id, "masked"))
+            .await
+            .unwrap();
+        let mask = |name: &str| falcon_core::MaskConfig {
+            name: name.to_string(),
+            polygon: vec![[0.1, 0.1], [0.9, 0.1], [0.9, 0.9]],
+        };
+        let mut base = fast_camera(id, "masked");
+        base.zones = vec![zone("config-zone", None)];
+        base.masks = vec![mask("config-mask")];
+
+        let effective = registry.config_with_zone_override(&base).await.unwrap();
+        assert_eq!(effective.masks, vec![mask("config-mask")]);
+
+        let cameras = &infra.repos.cameras;
+        cameras
+            .set_masks(id, Some(vec![mask("db-mask")]))
+            .await
+            .unwrap();
+        let effective = registry.config_with_zone_override(&base).await.unwrap();
+        assert_eq!(effective.masks, vec![mask("db-mask")]);
+        assert_eq!(effective.zones[0].name, "config-zone");
+
+        cameras.set_masks(id, None).await.unwrap();
+        let effective = registry.config_with_zone_override(&base).await.unwrap();
+        assert_eq!(effective.masks, vec![mask("config-mask")]);
+
+        let broken = falcon_core::MaskConfig {
+            name: "line".into(),
+            polygon: vec![[0.0, 0.0], [1.0, 1.0]],
+        };
+        cameras.set_masks(id, Some(vec![broken])).await.unwrap();
+        assert!(matches!(
+            registry.config_with_zone_override(&base).await.unwrap_err(),
+            WiringError::InvalidCameraZones { .. }
+        ));
+    }
+
     /// An out-of-band `zones_json` override that fails the config loader's
     /// zone validation aborts the chain build loudly — a zone that could
     /// never fire must not silently never record.
@@ -1008,6 +1075,7 @@ mod tests {
                     name: "line".into(),
                     polygon: vec![[0.0, 0.0], [1.0, 1.0]],
                     sensitivity: None,
+                    ..falcon_core::ZoneConfig::default()
                 }]),
             )
             .await
