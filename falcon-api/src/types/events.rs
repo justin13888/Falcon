@@ -228,7 +228,10 @@ impl StreamEvent {
                     recorded_at: at,
                 },
             },
-            EventPayload::Lagged { .. } => return None,
+            // Not streamed yet: the alert routes give them a wire form.
+            EventPayload::ReviewItem(_)
+            | EventPayload::AlertNotification(_)
+            | EventPayload::Lagged { .. } => return None,
         })
     }
 }

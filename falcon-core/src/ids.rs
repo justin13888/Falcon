@@ -142,6 +142,28 @@ define_id!(
     ExportId,
     "ExportId"
 );
+define_id!(
+    /// Identifier for a user's alert rule (adr/0043).
+    AlertRuleId,
+    "AlertRuleId"
+);
+define_id!(
+    /// Identifier for a user's alert delivery channel: a webhook or a
+    /// UnifiedPush endpoint (adr/0043).
+    AlertChannelId,
+    "AlertChannelId"
+);
+define_id!(
+    /// Identifier for a notification raised for one user (adr/0043).
+    AlertNotificationId,
+    "AlertNotificationId"
+);
+define_id!(
+    /// Identifier for one notification's delivery to one channel: a row of
+    /// the delivery outbox (adr/0043).
+    AlertDeliveryId,
+    "AlertDeliveryId"
+);
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
