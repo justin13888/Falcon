@@ -42,7 +42,7 @@ stays small (segment bytes live in object storage; writes arrive at
 check costs milliseconds, and an escape hatch would be an unnecessary knob.
 
 `Pool::migrate` runs migrations **embedded at compile time** via
-`sqlx::migrate!("./migrations")` (`pool.rs:69-76`) — the binary carries its
+`sqlx::migrate!("./migrations/sqlite")` (`pool.rs:69-76`) — the binary carries its
 schema; no migration files ship alongside it.
 `Pool::connect_in_memory_for_tests` builds a migrated `sqlite::memory:`
 pool with `max_connections: 1` (`pool.rs:100-109`). The raw sqlx pool is

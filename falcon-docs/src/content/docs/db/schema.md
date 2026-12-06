@@ -3,7 +3,7 @@ title: "Database schema"
 status: draft
 ---
 
-**Owns:** `falcon-db/migrations/*.sql`, `falcon-db/src/types.rs`
+**Owns:** `falcon-db/migrations/sqlite/*.sql`, `falcon-db/src/types.rs`
 **Related:** [repositories.md](repositories.md) (how rows are read/written), [../storage/interface.md](../storage/interface.md) (the `storage_key` namespace), [../stream/hls.md](../stream/hls.md) (consumer of `init_storage_key`), [../core/event-bus.md](../core/event-bus.md) (the `CameraState` enum), [../cv/audio.md](../cv/audio.md) (writer of `audio_events`).
 
 ## Purpose

@@ -88,10 +88,10 @@ impl Pool {
         Ok(Self { pool })
     }
 
-    /// Apply embedded migrations under `./migrations`.
+    /// Apply the embedded SQLite migrations under `./migrations/sqlite`.
     #[instrument(skip(self))]
     pub async fn migrate(&self) -> Result<(), DbError> {
-        sqlx::migrate!("./migrations")
+        sqlx::migrate!("./migrations/sqlite")
             .run(&self.pool)
             .await
             .map_err(DbError::Migrate)?;
