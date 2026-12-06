@@ -11,7 +11,8 @@ status: draft
 Falcon binds plain HTTP and never terminates TLS
 ([../api/http.md](../api/http.md) A1). There is one blessed edge per
 deployment style (adr/0016): **Caddy** for compose, with automatic HTTPS,
-and an **Ingress or Gateway API route** on Kubernetes. This guide pins what any edge must
+and an **Ingress or Gateway API route** on Kubernetes, rendered by the Helm
+chart ([deployment.md](deployment.md)). This guide pins what any edge must
 do and ships the compose one literally.
 
 ## Design
@@ -34,7 +35,9 @@ do and ships the compose one literally.
    Segments (`…​.m4s`) carry `max-age` and may be cached.
 4. **The ops listener is never proxied.** `/metrics` is served only on
    `server.ops_bind` (default `:9464`), unauthenticated by design
-   ([../api/http.md](../api/http.md) A2). Scrape it on the private network.
+   ([../api/http.md](../api/http.md) A2). Scrape it on the private network;
+   the chart's NetworkPolicy admits it from the release's namespace unless
+   told otherwise.
 5. **`X-Forwarded-For` reaches Falcon from an address
    `server.trusted_proxies` names** ([../api/http.md](../api/http.md) A4),
    or client IPs never appear in Falcon's audit and sign-in-failure logs.
@@ -82,6 +85,21 @@ keepalive, so invariants 2 and 6 need nothing more. Compose trusts the
 network Caddy connects from by pinning it (`172.29.0.0/16`) and setting
 `FALCON_SERVER__TRUSTED_PROXIES` to match.
 
+### Kubernetes (Ingress or Gateway API)
+
+The chart ([deployment.md](deployment.md)) renders either an `Ingress`
+(`ingress.enabled`) or a Gateway API `HTTPRoute` (`httpRoute.enabled`),
+for the main port only; TLS is the ingress controller's or the Gateway's.
+What the chart cannot set for you, because it is controller-specific:
+
+- **Buffering and timeouts** (invariant 2): turn response buffering off
+  and raise the read timeout for the Falcon route through your
+  controller's annotations (`ingress.annotations`) or, for a Gateway,
+  `httpRoute.timeouts` (`request: 0s` disables the request timeout).
+- **Trusted proxies** (invariant 5): set `trustedProxies` to the CIDR the
+  controller's pods connect from (often the pod CIDR). Until then every
+  request logs the controller's address.
+
 ### Request-rate limiting
 
 Neither shipped edge limits request rates (adr/0041). Credential guessing
@@ -113,7 +131,7 @@ side of that contract:
    Compose pins its network to `172.29.0.0/16` and sets
    `FALCON_SERVER__TRUSTED_PROXIES: '["172.29.0.0/16"]'`
    (`deploy/compose.yaml`; figment parses the bracketed env value as a
-   list). A CIDR that fails to parse is
+   list); the chart takes `trustedProxies`. A CIDR that fails to parse is
    a **startup** error, not a silently dropped rule.
 3. **Until step 2 is done, client IPs do not appear anywhere.**
    Sign-in-failure logs ([../api/auth.md](../api/auth.md)) and audit

@@ -1,0 +1,34 @@
+{{- if .Values.networkPolicy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "falcon.fullname" . }}
+  labels:
+    {{- include "falcon.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "falcon.selectorLabels" . | nindent 6 }}
+  # Ingress only: egress reaches cameras, the database, object storage and
+  # an OIDC issuer, wherever they are.
+  policyTypes: [Ingress]
+  ingress:
+    - ports:
+        - port: http
+          protocol: TCP
+      {{- with .Values.networkPolicy.apiFrom }}
+      from:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    # The ops port is unauthenticated (api/http.md A2): the release's own
+    # namespace unless opsFrom names the scrapers.
+    - ports:
+        - port: ops
+          protocol: TCP
+      from:
+        {{- if .Values.networkPolicy.opsFrom }}
+        {{- toYaml .Values.networkPolicy.opsFrom | nindent 8 }}
+        {{- else }}
+        - podSelector: {}
+        {{- end }}
+{{- end }}

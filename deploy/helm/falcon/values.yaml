@@ -1,0 +1,210 @@
+# Falcon on Kubernetes (adr/0041, docs/operations/deployment.md).
+#
+# These defaults are the single-node deployment: one replica on SQLite and
+# the local filesystem, both on a PersistentVolumeClaim, replaced with the
+# Recreate strategy. values-ha.yaml layers the HA deployment on top:
+#
+#   helm install falcon oci://ghcr.io/justin13888/charts/falcon \
+#     --set masterKey.existingSecret=falcon-master-key \
+#     --set publicOrigin=https://falcon.example.com
+
+replicaCount: 1
+
+image:
+  repository: ghcr.io/justin13888/falcon
+  # Defaults to the chart's appVersion.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+# Falcon's configuration file, verbatim (docs/configuration.md and
+# deploy/falcon.example.toml). The chart sets these keys itself, through
+# FALCON_* variables that override the same keys here: server.bind,
+# server.ops_bind, server.public_origin, server.trusted_proxies, and
+# database.url when `database.existingSecret` is set.
+config: |
+  [database]
+  url = "sqlite:///app/data/falcon.sqlite?mode=rwc"
+
+  [storage.primary]
+  kind = "filesystem"
+  root = "/app/data/segments"
+
+  [storage.encryption]
+  enabled = true
+  [storage.encryption.key_vault]
+  source = "env"
+  var = "FALCON_MASTER_KEY"
+
+# The origin users reach Falcon at, through the Ingress or Gateway. HLS
+# playlists carry absolute URLs built from it.
+publicOrigin: http://localhost:3000
+
+# CIDRs whose X-Forwarded-For Falcon believes: the addresses your ingress
+# controller's pods connect from (docs/operations/reverse-proxy.md). Empty
+# means every request logs the controller's address.
+trustedProxies: []
+
+# The at-rest encryption master key (`falcon generate-key`). The chart never
+# generates one: a key lost with an uninstalled release makes every
+# recording unreadable.
+masterKey:
+  # Off only for a config with [storage.encryption] enabled = false.
+  enabled: true
+  # A Secret you manage, holding the key under `key`. Preferred.
+  existingSecret: ""
+  key: master-key
+  # Or the key itself; the chart then renders a Secret that `helm
+  # uninstall` keeps.
+  value: ""
+
+# PostgreSQL (required for more than one replica, adr/0007): the URL is read
+# from this Secret into database.url. Empty keeps the config's SQLite URL.
+database:
+  existingSecret: ""
+  key: url
+
+# The S3 secret access key, exposed as FALCON_S3_SECRET_KEY for an s3
+# storage block whose `secret_key_env = "FALCON_S3_SECRET_KEY"`.
+s3:
+  existingSecret: ""
+  key: secret-key
+
+# /app/data: the SQLite database, filesystem storage and the chunk spool.
+# Without persistence it is an emptyDir, which is only right when the
+# database and storage live elsewhere (HA): the spool is then pod-local
+# scratch, and deleting a pod loses its unsealed chunks.
+persistence:
+  enabled: true
+  existingClaim: ""
+  # Empty uses the cluster's default StorageClass.
+  storageClass: ""
+  accessModes: [ReadWriteOnce]
+  size: 50Gi
+  annotations: {}
+
+# Empty picks Recreate with a persistent volume (a ReadWriteOnce volume
+# cannot be attached to the old and new pod at once) and RollingUpdate
+# otherwise.
+strategy: {}
+
+service:
+  type: ClusterIP
+  # The main listener: the API, HLS and the ops UI.
+  port: 3000
+  # The ops listener: /metrics and the probes. Unauthenticated; never
+  # route it through the Ingress.
+  opsPort: 9464
+  annotations: {}
+
+ingress:
+  enabled: false
+  className: ""
+  # Turn response buffering off and raise read timeouts for the SSE event
+  # stream and LL-HLS here, in your controller's annotations
+  # (docs/operations/reverse-proxy.md).
+  annotations: {}
+  hosts:
+    - host: falcon.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+  #  - secretName: falcon-tls
+  #    hosts: [falcon.example.com]
+
+# Gateway API, instead of an Ingress.
+httpRoute:
+  enabled: false
+  annotations: {}
+  parentRefs: []
+  #  - name: public-gateway
+  #    namespace: gateway-system
+  hostnames: []
+  # HTTPRoute timeouts; the SSE event stream is held open indefinitely, so
+  # a request timeout must be off ("0s") or longer than its keepalive.
+  timeouts: {}
+
+probes:
+  # /startupz: migrations, model load and key unwrap. A slow first start
+  # (migrations on a large database) gets failureThreshold x periodSeconds.
+  startup:
+    periodSeconds: 5
+    timeoutSeconds: 3
+    failureThreshold: 120
+  # /readyz: database, storage and camera ownership. A failure takes the
+  # pod out of the Service; it never restarts it (adr/0017).
+  readiness:
+    periodSeconds: 10
+    timeoutSeconds: 3
+    failureThreshold: 3
+  # /livez: the process loop. The only probe a restart fixes.
+  liveness:
+    periodSeconds: 10
+    timeoutSeconds: 3
+    failureThreshold: 3
+
+resources: {}
+#  requests:
+#    cpu: "2"
+#    memory: 2Gi
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+
+podAnnotations: {}
+podLabels: {}
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]
+
+extraEnv: []
+extraVolumes: []
+# Models, for example: mount a volume holding the ONNX files at /app/models.
+extraVolumeMounts: []
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+topologySpreadConstraints: []
+terminationGracePeriodSeconds: 30
+
+podDisruptionBudget:
+  enabled: false
+  maxUnavailable: 1
+
+serviceMonitor:
+  enabled: false
+  interval: 30s
+  scrapeTimeout: 10s
+  labels: {}
+
+# An ingress policy for Falcon's pods. Egress stays open: cameras, the
+# database, object storage and an OIDC issuer are wherever they are.
+networkPolicy:
+  enabled: false
+  # Peers allowed to the main port; empty allows every source, which is
+  # what an Ingress needs unless you name its controller here.
+  apiFrom: []
+  # Peers allowed to the ops port (/metrics, probes); empty allows only
+  # pods in the release's namespace. Kubelet probes are not affected.
+  opsFrom: []
+  #  - namespaceSelector:
+  #      matchLabels:
+  #        kubernetes.io/metadata.name: monitoring

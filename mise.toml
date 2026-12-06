@@ -247,7 +247,10 @@ run = "npm run gen:api"
 description = "Fail when the ops UI's API types differ from falcon-api/openapi.json"
 dir = "falcon-server/ui"
 depends = ["ui:install"]
-run = ["npm run gen:api", "git add -N src/api/schema.ts && git diff --exit-code -- src/api/schema.ts"]
+run = [
+    "npm run gen:api",
+    "git add -N src/api/schema.ts && git diff --exit-code -- src/api/schema.ts",
+]
 
 # --- Docs site (falcon-docs) ---------------------------------------------
 # Mirror the `docs-site` job in .github/workflows/ci.yml. `docs` at the root
@@ -277,6 +280,20 @@ description = "Serve the docs site locally with live reload"
 dir = "falcon-docs"
 depends = ["site:install"]
 run = "bun run dev"
+
+# --- Helm chart (deploy/helm/falcon, adr/0041) ----------------------------
+# Master-tier gates (adr/0026), keyed by the `helm` slot in master.yml. Not
+# part of `check`: the PR tier carries no chart gate. Each names its own
+# tools, which the slot job installs and nothing else does.
+
+[tasks."helm:lint"]
+description = "Helm chart: strict lint of both value sets, then the hermetic render tests"
+tools = { helm = "4.3.2" }
+run = [
+    "helm lint --strict deploy/helm/falcon --set masterKey.existingSecret=falcon-key",
+    "helm lint --strict deploy/helm/falcon -f deploy/helm/falcon/values-ha.yaml --set masterKey.existingSecret=falcon-key",
+    "bash deploy/helm/falcon/tests/render_test.sh",
+]
 
 # --- Release gates (.github/workflows/release-pr.yml slots) ---------------
 

@@ -3,7 +3,7 @@ title: "Deployment and build"
 status: draft
 ---
 
-**Owns:** `deploy/Dockerfile`, `deploy/compose.yaml`, `deploy/dev/*`, root `Cargo.toml` (workspace deps/lints/profiles), `rust-toolchain.toml`, `.cargo/config.toml`, `.github/workflows/{ci,pr-title,master,release-pr,release}.yml`, `.github/ci/*`, `mise.toml` (`deploy/Caddyfile` is owned by [reverse-proxy](reverse-proxy.md))
+**Owns:** `deploy/Dockerfile`, `deploy/helm/falcon/*`, `deploy/compose.yaml`, `deploy/dev/*`, root `Cargo.toml` (workspace deps/lints/profiles), `rust-toolchain.toml`, `.cargo/config.toml`, `.github/workflows/{ci,pr-title,master,release-pr,release}.yml`, `.github/ci/*`, `mise.toml` (`deploy/Caddyfile` is owned by [reverse-proxy](reverse-proxy.md))
 **Related:** [configuration](../configuration.md), [server/runtime](../server/runtime.md), [core/observability](../core/observability.md), [api/auth](../api/auth.md), [api/http](../api/http.md), [reverse-proxy](reverse-proxy.md), [host-setup](host-setup.md)
 
 ## Purpose
@@ -312,6 +312,60 @@ never read — `EnvFilter::try_new(config)` is used, not `from_env`
 no `RUST_LOG`; verbosity is overridden per-environment via
 `FALCON_OBSERVABILITY__LOG_FILTER`.
 
+### Kubernetes (`deploy/helm/falcon`)
+
+The first-class deployment (adr/0041). Releases publish the chart to
+`oci://ghcr.io/justin13888/charts/falcon` at the release version, which
+is also its default image tag.
+
+```bash
+kubectl create secret generic falcon-master-key \
+  --from-literal=master-key="$(docker run --rm ghcr.io/justin13888/falcon generate-key)"
+helm install falcon oci://ghcr.io/justin13888/charts/falcon \
+  --set masterKey.existingSecret=falcon-master-key \
+  --set publicOrigin=https://falcon.example.com --set ingress.enabled=true
+```
+
+| Value set | Replicas | Database | Storage | `/app/data` | Strategy | Extras |
+|---|---|---|---|---|---|---|
+| `values.yaml` (single node) | 1 | SQLite | filesystem | PVC, kept on uninstall | `Recreate` | — |
+| `values-ha.yaml` | 2 | PostgreSQL (`database.existingSecret`) | S3 (`s3.existingSecret`) | `emptyDir` (spool only) | `RollingUpdate`, `maxUnavailable: 0` | PDB, NetworkPolicy, spread across nodes |
+
+- **Configuration** is the `config` value: Falcon's TOML file verbatim,
+  mounted from a ConfigMap at `/etc/falcon/config.toml`; a change rolls
+  the pods (`checksum/config`). The chart sets only what it must agree
+  with, as `FALCON_*` variables that override the file: `server.bind` and
+  `server.ops_bind` (from `service.port`, `service.opsPort`),
+  `server.public_origin` (`publicOrigin`), `server.trusted_proxies`
+  (`trustedProxies`), `database.url` (from `database.existingSecret`),
+  `FALCON_MASTER_KEY` and `FALCON_S3_SECRET_KEY`.
+- **The master key** comes from `masterKey.existingSecret`, or
+  `masterKey.value`, which renders a Secret that `helm uninstall` keeps.
+  The chart never generates one: a key deleted with a release makes every
+  recording unreadable.
+- **Probes** are all on the ops port: `startupProbe` `/startupz` (5 s ×
+  120, so a long migration is not killed), `readinessProbe` `/readyz`,
+  `livenessProbe` `/livez` (adr/0017). The Service exposes `http` and
+  `ops`; the Ingress or `HTTPRoute` routes only `http`, and the optional
+  `ServiceMonitor` scrapes `ops` at `/metrics`.
+- **The pod** runs as 65532 with a read-only root filesystem, all
+  capabilities dropped, `RuntimeDefault` seccomp and no service-account
+  token; `/tmp` is an `emptyDir`. Models mount through `extraVolumes` and
+  `extraVolumeMounts` at `/app/models`.
+- **Refusals.** Rendering fails for more than one replica without
+  `database.existingSecret` (SQLite serves one replica, adr/0007) or with
+  a `ReadWriteOnce` data volume, for no master key while
+  `masterKey.enabled`, for both `ingress` and `httpRoute`, for an
+  `httpRoute` without `parentRefs`, and for equal main and ops ports.
+- **The NetworkPolicy** (on in HA) admits the main port from
+  `networkPolicy.apiFrom` (default anywhere) and the ops port from
+  `networkPolicy.opsFrom` (default the release's namespace); egress is
+  left open for cameras, the database, storage and an OIDC issuer.
+
+`mise run helm:lint` lints both value sets strictly and runs
+`deploy/helm/falcon/tests/render_test.sh`, which asserts what each value
+set renders and every refusal above with `helm template` alone.
+
 ### Compose (`deploy/compose.yaml`)
 
 The single-host alternative to the Helm chart (adr/0041): Falcon behind
@@ -493,8 +547,9 @@ they are running.
 
 It publishes to `ghcr.io` the CPU image `:X.Y.Z` for linux/amd64 and
 linux/arm64 (each built natively, joined by digest); static musl `falcon`
-binaries for x86_64 and aarch64; the Helm chart and a per-minor docs deploy
-once their sources exist; and a GitHub release with git-cliff notes, the
+binaries for x86_64 and aarch64; the Helm chart, versioned as the release,
+to `oci://ghcr.io/OWNER/charts/falcon`; a per-minor docs deploy once its
+secrets exist; and a GitHub release with git-cliff notes, the
 binaries and `SHA256SUMS`.
 
 `:latest` moves **only for a plain `vX.Y.Z` tag**. A prerelease
@@ -650,4 +705,8 @@ image.
 
 ## Current deviations
 
-None.
+- **HA replicas each record every camera.** Per-camera leases (adr/0007)
+  are not implemented yet, so with `values-ha.yaml` every replica runs a
+  recording chain for every configured camera. Until they land, run HA
+  with one replica, or with no cameras, and treat the second replica as
+  an API and playback server only.
