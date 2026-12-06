@@ -59,7 +59,7 @@ flowchart LR
   db --> record & live & api
   vision -. DetectionSink / FaceGallery ports .-> db
   record & vision & live & cli --> server
-  media & live & vision --> api --> server
+  vision --> api --> server
 ```
 
 Rules:
@@ -71,8 +71,8 @@ Rules:
   on `falcon-db`, `falcon-ingest`, `falcon-media` and `falcon-storage`;
   `falcon-vision` on `falcon-ingest` and `falcon-media`; `falcon-live` on
   `falcon-db`, `falcon-media` and `falcon-storage`; `falcon-api` on
-  `falcon-db`, `falcon-live`, `falcon-media`, `falcon-storage` and
-  `falcon-vision`. Any other work it needs from a
+  `falcon-db`, `falcon-storage` and `falcon-vision`. Any other work it
+  needs from a
   subsystem goes through a trait instead of that subsystem's crate:
   `falcon-vision` writes detections, face matches and sound events through
   `DetectionSink` and reads enrollments through `FaceGallery`, both in

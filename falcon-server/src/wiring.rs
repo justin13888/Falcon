@@ -51,8 +51,8 @@ pub(crate) enum WiringError {
     #[error("camera row carries an unparsable URL `{url}`: {reason}")]
     InvalidCameraUrl { url: String, reason: String },
     #[error(
-        "camera {camera} carries an invalid zones_json override: {reason}. The zone mutations \
-         validate before writing (api/graphql.md), so this row was edited out of band; clear \
+        "camera {camera} carries an invalid zones_json override: {reason}. The API validates \
+         zones before writing them, so this row was edited out of band; clear \
          cameras.zones_json or fix it"
     )]
     InvalidCameraZones {
@@ -88,6 +88,10 @@ pub(crate) async fn run_server(
     let event_bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(2_048));
 
     let health_handle = wire_db::spawn_health_recorder(&event_bus, &repos, &shutdown);
+    // Journaled from the bus's first event, before any camera starts, so the
+    // event stream can replay everything this process published.
+    let (journal_feed, journal_handle) =
+        wire_api::spawn_event_journal(&event_bus, &repos, &shutdown);
 
     // HLS registry and per-camera assemblers (bootstrapped from DB).
     let hls_registry = HlsRegistry::new();
@@ -157,7 +161,7 @@ pub(crate) async fn run_server(
 
     // The runtime camera registry ([server/wiring] runtime lifecycle): boot
     // populates it below; afterwards it is the single mutation point, driven
-    // by the GraphQL camera mutations through `RegistryCameraLifecycle`.
+    // by the API's camera writes through `RegistryCameraLifecycle`.
     let camera_registry =
         crate::camera_registry::CameraRegistry::new(crate::camera_registry::CameraRegistryDeps {
             repos: repos.clone(),
@@ -229,10 +233,11 @@ pub(crate) async fn run_server(
         repos,
         storage: &storage,
         disk_monitor,
-        event_bus: &event_bus,
         hls_registry: &hls_registry,
         face_matcher,
         camera_registry: &camera_registry,
+        journal_feed,
+        shutdown: &shutdown,
     })
     .await?;
 
@@ -266,6 +271,7 @@ pub(crate) async fn run_server(
     }
     handles.push(pool_metrics_handle);
     handles.push(health_handle);
+    handles.push(journal_handle);
     let pending = await_with_timeout(handles, std::time::Duration::from_secs(30)).await;
     if pending > 0 {
         warn!(

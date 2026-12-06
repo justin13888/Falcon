@@ -15,7 +15,7 @@
 use std::time::Duration;
 
 use assert_matches::assert_matches;
-use falcon_api::{ApiError, OidcVerifier, TokenVerifier};
+use falcon_api::{AuthRejection, OidcInitError, OidcVerifier, TokenVerifier};
 use falcon_core::AuthConfig;
 use testkit::{MockIssuer, TokenBuilder};
 use url::Url;
@@ -82,10 +82,7 @@ async fn wrong_audience_is_rejected() {
     let verifier = verifier_for(&issuer.issuer_url(), "falcon").await;
 
     let token = TokenBuilder::new(issuer.issuer_url(), "someone-else").sign();
-    assert_matches!(
-        verifier.verify(&token).await,
-        Err(ApiError::Unauthorized(_))
-    );
+    assert_matches!(verifier.verify(&token).await, Err(AuthRejection { .. }));
 }
 
 #[tokio::test]
@@ -95,10 +92,7 @@ async fn wrong_issuer_is_rejected() {
 
     // Signature is valid (fixture key, real kid) but the `iss` claim differs.
     let token = TokenBuilder::new("https://evil.example", "falcon").sign();
-    assert_matches!(
-        verifier.verify(&token).await,
-        Err(ApiError::Unauthorized(_))
-    );
+    assert_matches!(verifier.verify(&token).await, Err(AuthRejection { .. }));
 }
 
 #[tokio::test]
@@ -109,10 +103,7 @@ async fn expired_token_is_rejected_without_skew() {
     let token = TokenBuilder::new(issuer.issuer_url(), "falcon")
         .expired(120)
         .sign();
-    assert_matches!(
-        verifier.verify(&token).await,
-        Err(ApiError::Unauthorized(_))
-    );
+    assert_matches!(verifier.verify(&token).await, Err(AuthRejection { .. }));
 }
 
 #[tokio::test]
@@ -146,10 +137,7 @@ async fn unknown_kid_is_rejected() {
     let token = TokenBuilder::new(issuer.issuer_url(), "falcon")
         .kid(Some("no-such-key".to_string()))
         .sign();
-    assert_matches!(
-        verifier.verify(&token).await,
-        Err(ApiError::Unauthorized(_))
-    );
+    assert_matches!(verifier.verify(&token).await, Err(AuthRejection { .. }));
 }
 
 #[tokio::test]
@@ -160,10 +148,7 @@ async fn missing_kid_is_rejected() {
     let token = TokenBuilder::new(issuer.issuer_url(), "falcon")
         .kid(None)
         .sign();
-    assert_matches!(
-        verifier.verify(&token).await,
-        Err(ApiError::Unauthorized(_))
-    );
+    assert_matches!(verifier.verify(&token).await, Err(AuthRejection { .. }));
 }
 
 #[tokio::test]
@@ -207,7 +192,7 @@ async fn jwks_is_refetched_after_ttl_expiry() {
 }
 
 #[tokio::test]
-async fn discovery_failure_surfaces_as_internal_error() {
+async fn discovery_failure_fails_construction() {
     // A bespoke issuer whose discovery endpoint 500s — construction must fail.
     let server = MockServer::start().await;
     Mock::given(method("GET"))
@@ -224,7 +209,7 @@ async fn discovery_failure_surfaces_as_internal_error() {
     );
     assert_matches!(
         OidcVerifier::from_config(&cfg).await,
-        Err(ApiError::Internal(_))
+        Err(OidcInitError { .. })
     );
 }
 
@@ -269,10 +254,7 @@ async fn rotated_jwks_is_picked_up_on_the_next_fetch() {
     let token = TokenBuilder::new(&issuer, "falcon").subject("dave").sign();
 
     // First verify: empty JWKS ⇒ kid not found ⇒ rejected.
-    assert_matches!(
-        verifier.verify(&token).await,
-        Err(ApiError::Unauthorized(_))
-    );
+    assert_matches!(verifier.verify(&token).await, Err(AuthRejection { .. }));
     // Second verify: key has rotated in ⇒ accepted.
     let user = verifier
         .verify(&token)

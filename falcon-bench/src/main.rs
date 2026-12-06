@@ -32,7 +32,7 @@ const YOLO_MODEL_ENV: &str = "FALCON_BENCH_YOLO_MODEL";
     about = "Falcon end-to-end benchmark harness (docs/operations/benchmarks.md)"
 )]
 struct Args {
-    /// Scenario: record-throughput | graphql-search | boot-to-ready | cv |
+    /// Scenario: record-throughput | api-search | boot-to-ready | cv |
     /// crash-recovery | all (`cv` is model-gated: skipped unless
     /// FALCON_BENCH_YOLO_MODEL points at a real ONNX file).
     #[arg(long, default_value = "all")]
@@ -94,13 +94,13 @@ async fn run(args: &Args, data_dir: &Path) -> serde_json::Value {
     if all || args.scenario == "boot-to-ready" {
         results.insert("boot_to_ready".into(), boot_to_ready(args, data_dir).await);
     }
-    if all || args.scenario == "record-throughput" || args.scenario == "graphql-search" {
+    if all || args.scenario == "record-throughput" || args.scenario == "api-search" {
         let (record, search) = record_and_search(args, data_dir).await;
         if all || args.scenario == "record-throughput" {
             results.insert("record_throughput".into(), record);
         }
-        if all || args.scenario == "graphql-search" {
-            results.insert("graphql_search".into(), search);
+        if all || args.scenario == "api-search" {
+            results.insert("api_search".into(), search);
         }
     }
     // `cv` always contributes a result under `all`; it resolves to a skip
@@ -212,35 +212,30 @@ async fn record_and_search(args: &Args, data_dir: &Path) -> (serde_json::Value, 
         server.peak_rss_bytes() / (1024 * 1024)
     );
 
-    // GraphQL latency over the rows the window produced (dev-noauth: no token).
+    // API latency over the rows the window produced (dev-noauth: any token).
     let first_camera = server
-        .graphql("{ cameras { id } }")
+        .api_get("/cameras")
         .await
-        .pointer("/data/cameras/0/id")
+        .pointer("/0/id")
         .and_then(|v| v.as_str().map(str::to_string))
         .expect("at least one camera row");
-    let recordings_query = format!(
-        "{{ recordings(cameraId: \"{first_camera}\", limit: 50) {{ id cameraId status }} }}"
-    );
+    let recordings_path = format!("/cameras/{first_camera}/recordings?limit=50");
     let mut latencies = serde_json::Map::new();
-    for (name, query) in [
-        ("recordings", recordings_query.as_str()),
-        ("cameras", "{ cameras { id name state } }"),
-        (
-            "detection_events",
-            "{ detectionEvents(limit: 50) { id cameraId label occurredAt } }",
-        ),
+    for (name, path) in [
+        ("recordings", recordings_path.as_str()),
+        ("cameras", "/cameras"),
+        ("detection_events", "/detections?limit=50"),
     ] {
         let mut samples = Vec::with_capacity(args.queries as usize);
         for _ in 0..args.queries {
             let started = Instant::now();
-            server.graphql(query).await;
+            server.api_get(path).await;
             samples.push(started.elapsed().as_secs_f64());
         }
         samples.sort_by(f64::total_cmp);
         let pct = |p: f64| samples[((samples.len() - 1) as f64 * p) as usize];
         eprintln!(
-            "graphql-search [{name}]: p50 {:.2}ms p95 {:.2}ms p99 {:.2}ms",
+            "api-search [{name}]: p50 {:.2}ms p95 {:.2}ms p99 {:.2}ms",
             pct(0.50) * 1e3,
             pct(0.95) * 1e3,
             pct(0.99) * 1e3
@@ -498,7 +493,7 @@ async fn crash_recovery(args: &Args, data_dir: &Path) -> serde_json::Value {
 }
 
 /// p50/p95/p99 over raw samples (nearest-rank on the sorted vector, matching
-/// the `graphql-search` percentiles), in the same JSON shape as the `cv`
+/// the `api-search` percentiles), in the same JSON shape as the `cv`
 /// histogram quantiles. `null` when fewer than 2 samples exist.
 fn sample_percentiles(samples: &[f64]) -> serde_json::Value {
     if samples.len() < 2 {
@@ -707,21 +702,17 @@ impl Server {
             .expect("metrics body")
     }
 
-    async fn graphql(&self, query: &str) -> serde_json::Value {
-        let resp: serde_json::Value = reqwest::Client::new()
-            .post(format!("{}/graphql", self.base))
-            .json(&json!({ "query": query }))
+    /// `GET /api{path}`. The bench runs `dev-noauth`, which accepts any
+    /// bearer token but still requires one.
+    async fn api_get(&self, path: &str) -> serde_json::Value {
+        let resp = reqwest::Client::new()
+            .get(format!("{}/api{path}", self.base))
+            .bearer_auth("bench")
             .send()
             .await
-            .expect("graphql request")
-            .json()
-            .await
-            .expect("graphql body");
-        assert!(
-            resp.get("errors").is_none_or(serde_json::Value::is_null),
-            "graphql errors: {resp}"
-        );
-        resp
+            .expect("api request");
+        assert!(resp.status().is_success(), "{path}: {}", resp.status());
+        resp.json().await.expect("api body")
     }
 
     /// utime + stime in clock ticks from `/proc/<pid>/stat`.
@@ -1071,7 +1062,7 @@ falcon_cv_detect_seconds_bucket{detector=\"b\",le=\"+Inf\"} 6
     fn sample_percentiles_null_below_two_samples() {
         assert!(sample_percentiles(&[]).is_null());
         assert!(sample_percentiles(&[1.0]).is_null());
-        // Nearest-rank truncation, matching the graphql-search percentiles:
+        // Nearest-rank truncation, matching the api-search percentiles:
         // with 3 samples p50 → index 1, p99 → index (2 × 0.99) = 1.
         let value = sample_percentiles(&[3.0, 1.0, 2.0]);
         assert_eq!(value["p50_seconds"], 2.0);

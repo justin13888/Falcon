@@ -324,7 +324,7 @@ pub(super) async fn select(config: &FalconConfig, repos: &Repositories) -> eyre:
         None
     };
     // Face matcher: a `CosineFaceMatcher` is built unconditionally so the
-    // GraphQL `enrollFace` / `deleteFaceIdentity` mutations always have a handle
+    // API's face enrollment and deletion always have a handle
     // to `refresh()` after they commit (cv/face.md freshness contract). It is
     // only handed to the scheduler for live matching when `face.enabled`.
     let face_matcher: Arc<dyn FaceMatcher> = Arc::new(CosineFaceMatcher::new(

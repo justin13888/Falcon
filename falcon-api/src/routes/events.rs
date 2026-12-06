@@ -1,0 +1,127 @@
+//! `/api/detections` and `/api/audio-events`: what analysis found, newest
+//! first, and acknowledging it.
+
+use std::sync::Arc;
+
+use falcon_core::EventId;
+use falcon_db::{AudioFilter, DetectionFilter};
+use jiff::Timestamp;
+use kynos::prelude::*;
+use uuid::Uuid;
+
+use crate::context::ApiContext;
+use crate::error::ApiError;
+use crate::routes::Page;
+use crate::security::FalconToken;
+use crate::types::{AudioEvent, DetectionEvent};
+
+/// Which events to list. Every filter is optional; none lists everything.
+#[derive(Debug, Default, Schema, QueryParams)]
+pub(crate) struct EventQuery {
+    /// Only this camera's events.
+    pub camera_id: Option<Uuid>,
+    /// Only events with this label (`person`, `car`, `glass_break`, ...).
+    pub label: Option<String>,
+    /// Only events at or after this instant.
+    pub since: Option<Timestamp>,
+    /// Only events before this instant.
+    pub until: Option<Timestamp>,
+    /// Only events nobody has acknowledged.
+    pub only_unacknowledged: Option<bool>,
+    /// Rows to return: 50 when absent, at most 500.
+    pub limit: Option<u32>,
+    /// Rows to skip: 0 when absent.
+    pub offset: Option<u32>,
+}
+
+impl EventQuery {
+    fn page(&self) -> Page {
+        Page {
+            limit: self.limit,
+            offset: self.offset,
+        }
+    }
+}
+
+/// What `/{kind}/{event_id}/acknowledge` captures.
+#[derive(Debug, Schema, PathParams)]
+pub(crate) struct EventPath {
+    pub event_id: Uuid,
+}
+
+/// Lists detections, newest first.
+#[kynos::get("/detections")]
+pub(crate) async fn list_detections(
+    Auth(_user): Auth<FalconToken>,
+    Inject(api): Inject<Arc<ApiContext>>,
+    Query(query): Query<EventQuery>,
+) -> Result<Json<Vec<DetectionEvent>>, ApiError> {
+    let page = query.page();
+    let filter = DetectionFilter {
+        camera_id: query.camera_id.map(Into::into),
+        label: query.label,
+        since: query.since,
+        until: query.until,
+        only_unacknowledged: query.only_unacknowledged.unwrap_or(false),
+    };
+    let rows = api
+        .repositories
+        .detections
+        .list(&filter, page.limit(), page.offset())
+        .await?;
+    Ok(Json(rows.into_iter().map(DetectionEvent::from).collect()))
+}
+
+/// Marks a detection acknowledged now.
+///
+/// A detection seen live may not be stored yet while the database is
+/// unavailable; acknowledging it then is a 404.
+#[kynos::post("/detections/{event_id}/acknowledge")]
+pub(crate) async fn acknowledge_detection(
+    Auth(_user): Auth<FalconToken>,
+    Inject(api): Inject<Arc<ApiContext>>,
+    Path(path): Path<EventPath>,
+) -> Result<NoContent, ApiError> {
+    api.repositories
+        .detections
+        .acknowledge(EventId::from(path.event_id), Timestamp::now())
+        .await?;
+    Ok(NoContent)
+}
+
+/// Lists sound events, newest first.
+#[kynos::get("/audio-events")]
+pub(crate) async fn list_audio_events(
+    Auth(_user): Auth<FalconToken>,
+    Inject(api): Inject<Arc<ApiContext>>,
+    Query(query): Query<EventQuery>,
+) -> Result<Json<Vec<AudioEvent>>, ApiError> {
+    let page = query.page();
+    let filter = AudioFilter {
+        camera_id: query.camera_id.map(Into::into),
+        label: query.label,
+        since: query.since,
+        until: query.until,
+        only_unacknowledged: query.only_unacknowledged.unwrap_or(false),
+    };
+    let rows = api
+        .repositories
+        .audio
+        .list(&filter, page.limit(), page.offset())
+        .await?;
+    Ok(Json(rows.into_iter().map(AudioEvent::from).collect()))
+}
+
+/// Marks a sound event acknowledged now.
+#[kynos::post("/audio-events/{event_id}/acknowledge")]
+pub(crate) async fn acknowledge_audio_event(
+    Auth(_user): Auth<FalconToken>,
+    Inject(api): Inject<Arc<ApiContext>>,
+    Path(path): Path<EventPath>,
+) -> Result<NoContent, ApiError> {
+    api.repositories
+        .audio
+        .acknowledge(EventId::from(path.event_id), Timestamp::now())
+        .await?;
+    Ok(NoContent)
+}

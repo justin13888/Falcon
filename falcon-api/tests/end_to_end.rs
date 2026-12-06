@@ -1,27 +1,27 @@
-//! End-to-end test: a synthetic camera drives the recorder, segments land
-//! in memory storage and the DB, and GraphQL queries see them.
+//! End-to-end tests: a synthetic camera drives the recorder and analysis,
+//! and the REST API reads what they wrote.
 
-#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+
+mod support;
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use async_graphql::{Request, Variables};
-use falcon_api::{ApiState, GraphQLContext, build_schema};
 use falcon_core::CameraId;
 use falcon_ingest::{CameraIngest, SyntheticCameraIngest};
-use falcon_live::HlsRegistry;
 use falcon_media::{AlwaysRecord, ConcatSegmentMuxer, MotionGate, SegmentMuxer};
 use falcon_record::{Recorder, RecorderConfig};
-use serde_json::json;
+use serde_json::{Value, json};
+use support::{ADMIN, Harness, VIEWER};
 use testkit::TestInfra;
 use tokio_util::sync::CancellationToken;
-use url::Url;
 
 #[tokio::test]
-async fn synthetic_camera_records_then_graphql_observes_segments() {
+async fn synthetic_camera_records_then_the_api_lists_its_segments() {
     // -- shared infra (testkit in-memory bundle) ----------------------------
-    let infra = TestInfra::new().await.unwrap();
+    let h = Harness::new().await;
+    let infra = &h.infra;
     let repos = infra.repos.clone();
     let storage = infra.storage.clone();
     let bus = infra.bus.clone();
@@ -70,161 +70,79 @@ async fn synthetic_camera_records_then_graphql_observes_segments() {
         assert!(!bytes.is_empty());
     }
 
-    // -- build a GraphQL schema over the same repos -------------------------
-    let gctx = GraphQLContext {
-        repositories: repos.clone(),
-        event_bus: bus.clone(),
-        hls_registry: HlsRegistry::new(),
-        public_origin: Url::parse("http://localhost:3000").unwrap(),
-        matcher: Arc::new(falcon_vision::CosineFaceMatcher::new(
-            Arc::new(repos.clone()),
-            0.9,
-        )),
-        camera_lifecycle: Arc::new(falcon_api::NoopCameraLifecycle),
-        discovery: Arc::new(falcon_api::NoDiscovery),
-        config_zones: Arc::new(std::collections::HashMap::new()),
+    // -- read it back through the API ----------------------------------------
+    let get = |path: String| {
+        let client = &h.client;
+        async move {
+            let res = client.get(&path).bearer(VIEWER).send().await;
+            res.assert_status(200);
+            res.json::<Value>()
+        }
     };
-    let schema = build_schema()
-        .data(gctx)
-        .data(falcon_api::User::dev_admin())
-        .finish();
-    let _state_unused = ApiState {
-        schema: schema.clone(),
-        verifier: Arc::new(falcon_api::NoAuthVerifier),
-        metrics: None,
-        dev_noauth: true,
-        readiness: None,
-    };
-
-    // Query cameras
-    let resp = schema
-        .execute(Request::new("{ cameras { id name state } }"))
-        .await;
-    assert!(resp.errors.is_empty(), "errors: {:?}", resp.errors);
-    let data = resp.data.into_json().unwrap();
-    let cameras = data["cameras"].as_array().unwrap();
-    assert_eq!(cameras.len(), 1);
+    let cameras = get("/api/cameras".into()).await;
+    assert_eq!(cameras.as_array().unwrap().len(), 1);
     assert_eq!(cameras[0]["name"], "Front door");
 
-    // Query recordings for this camera
-    let q = format!(r#"{{ recordings(cameraId: "{camera_id}") {{ id status }} }}"#);
-    let resp = schema.execute(Request::new(q)).await;
-    assert!(resp.errors.is_empty(), "errors: {:?}", resp.errors);
-    let recs = resp.data.into_json().unwrap()["recordings"]
-        .as_array()
-        .cloned()
-        .unwrap();
-    assert!(!recs.is_empty());
+    let recordings = get(format!("/api/cameras/{camera_id}/recordings")).await;
+    assert_eq!(recordings[0]["id"], recording_id.to_string());
 
-    // Query segments for the recording
-    let q = format!(
-        r#"{{ segments(recordingId: "{recording_id}") {{ id sequence durationSeconds }} }}"#
-    );
-    let resp = schema.execute(Request::new(q)).await;
-    assert!(resp.errors.is_empty(), "errors: {:?}", resp.errors);
-    let segs = resp.data.into_json().unwrap()["segments"]
-        .as_array()
-        .cloned()
-        .unwrap();
-    assert_eq!(segs.len(), segments.len());
+    let segs = get(format!("/api/recordings/{recording_id}/segments")).await;
+    assert_eq!(segs.as_array().unwrap().len(), segments.len());
 
-    // Live stream URL is generated correctly
-    let q = format!(r#"{{ liveStream(cameraId: "{camera_id}") {{ masterUrl playlistUrl }} }}"#);
-    let resp = schema.execute(Request::new(q)).await;
-    assert!(resp.errors.is_empty(), "errors: {:?}", resp.errors);
-    let data = resp.data.into_json().unwrap();
+    let live = get(format!("/api/cameras/{camera_id}/live")).await;
     assert!(
-        data["liveStream"]["masterUrl"]
+        live["master_url"]
             .as_str()
             .unwrap()
             .contains(&camera_id.to_string())
     );
+    h.client.assert_conformance();
 }
 
-/// S16 freshness contract (cv/face.md, server/wiring.md): the `enrollFace` /
-/// `deleteFaceIdentity` mutations trigger `FaceMatcher::refresh()` after they
-/// commit, so a just-enrolled face is matchable — and a just-deleted one is
-/// un-matchable — with no periodic tick and no process restart. The matcher
-/// handle the mutations refresh is the one carried in `GraphQLContext`, so the
-/// test asserts against that exact handle and never calls `refresh()` itself.
+/// The freshness contract (cv/face.md, server/wiring.md): enrolling and
+/// deleting refresh the context's `FaceMatcher` after they commit, so a
+/// just-enrolled face is matchable, and a just-deleted one is not, with no
+/// periodic tick and no restart. The test never calls `refresh()` itself.
 #[tokio::test]
-async fn face_enrollment_via_graphql_is_matchable_without_restart() {
-    use falcon_vision::FaceMatcher as _;
-
-    let infra = TestInfra::with_capacity(16).await.unwrap();
-    let repos = infra.repos.clone();
-    let bus = infra.bus.clone();
-    // The same matcher handle lives in the context (so mutations refresh it)
-    // and is asserted against directly below.
-    let matcher = Arc::new(falcon_vision::CosineFaceMatcher::new(
-        Arc::new(repos.clone()),
-        0.9,
-    ));
-    let gctx = GraphQLContext {
-        repositories: repos.clone(),
-        event_bus: bus,
-        hls_registry: HlsRegistry::new(),
-        public_origin: Url::parse("http://localhost:3000").unwrap(),
-        matcher: matcher.clone(),
-        camera_lifecycle: Arc::new(falcon_api::NoopCameraLifecycle),
-        discovery: Arc::new(falcon_api::NoDiscovery),
-        config_zones: Arc::new(std::collections::HashMap::new()),
-    };
-    let schema = build_schema()
-        .data(gctx)
-        .data(falcon_api::User::dev_admin())
-        .finish();
+async fn an_enrolled_face_is_matchable_without_restart() {
+    let h = Harness::new().await;
+    let matcher = h.api.context().matcher.clone();
 
     let mut embedding = vec![0.0f32; 512];
     embedding[0] = 1.0;
-
-    // Before enrollment the index is empty, so nothing matches.
     assert!(
         matcher.match_face(&embedding).await.unwrap().is_none(),
         "empty index must not match"
     );
 
-    let mutation = r#"
-        mutation Enroll($input: EnrollFaceInput!) {
-            enrollFace(input: $input) { id name }
-        }
-    "#;
-    let resp = schema
-        .execute(
-            Request::new(mutation).variables(Variables::from_json(json!({
-                "input": {
-                    "name": "Alice",
-                    "embedding": embedding,
-                }
-            }))),
-        )
+    let res = h
+        .client
+        .post("/api/faces/enrollments")
+        .bearer(ADMIN)
+        .json(&json!({ "name": "Alice", "embedding": embedding }))
+        .send()
         .await;
-    assert!(resp.errors.is_empty(), "errors: {:?}", resp.errors);
-    let identity_id = resp.data.into_json().unwrap()["enrollFace"]["id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    assert!(!identity_id.is_empty());
+    res.assert_status(200);
+    let identity_id = res.json::<Value>()["id"].as_str().unwrap().to_owned();
 
-    // The mutation refreshed the context matcher itself: no manual refresh,
-    // no restart, yet the enrollment is already matchable.
     let m = matcher
         .match_face(&embedding)
         .await
         .unwrap()
-        .expect("enrolled face must match after the mutation-triggered refresh");
+        .expect("enrolled face must match after the write-triggered refresh");
     assert!((m.similarity - 1.0).abs() < 1e-6);
 
-    // Deleting the identity refreshes the same handle, dropping the (cascade-
-    // deleted) enrollment from the live index, so the face stops matching.
-    let del = format!(r#"mutation {{ deleteFaceIdentity(id: "{identity_id}") }}"#);
-    let resp = schema.execute(Request::new(del)).await;
-    assert!(resp.errors.is_empty(), "errors: {:?}", resp.errors);
-    assert_eq!(resp.data.into_json().unwrap()["deleteFaceIdentity"], true);
+    h.client
+        .delete(&format!("/api/faces/identities/{identity_id}"))
+        .bearer(ADMIN)
+        .send()
+        .await
+        .assert_status(204);
     assert!(
         matcher.match_face(&embedding).await.unwrap().is_none(),
-        "deleted identity must not match after the mutation-triggered refresh"
+        "deleted identity must not match after the write-triggered refresh"
     );
+    h.client.assert_conformance();
 }
 
 /// S21 (stream/keyframes.md, stream/supervision.md, cv/pipeline.md,
@@ -386,51 +304,38 @@ async fn supervised_camera_feeds_scheduler_and_persists_detections() {
     assert_eq!(rows[0].label, "person");
 }
 
-/// Persisted event identity end-to-end (S10 / api/graphql.md V1): a detection
-/// pushed through the CV scheduler is published on the bus with the DB row's
-/// identity, so the `id` a client sees over the `detectionEvents` subscription
-/// is the same id `acknowledgeDetection` accepts.
+/// Persisted event identity end-to-end: a detection pushed through the CV
+/// scheduler is published with the DB row's identity and journaled, so the
+/// `id` a client reads off the event stream is the one
+/// `POST /api/detections/{id}/acknowledge` accepts.
 #[tokio::test]
-async fn detection_subscription_id_matches_row_and_acknowledges() {
-    use falcon_core::WallClock;
+async fn a_streamed_detection_carries_the_id_acknowledge_accepts() {
+    use falcon_core::{EventPayload, WallClock};
     use falcon_db::DetectionFilter;
     use falcon_vision::{
         BoundingBox, ConstantDecoder, Detection, DetectionScheduler, ObjectDetector,
         SchedulerConfig, SchedulerKeyframe, StubObjectDetector,
     };
-    use futures::StreamExt as _;
 
-    let infra = TestInfra::new().await.unwrap();
-    let repos = infra.repos.clone();
-    let bus = infra.bus.clone();
+    let h = Harness::new().await;
+    let repos = h.infra.repos.clone();
+    let bus = h.infra.bus.clone();
+    let api = h.api.context().clone();
 
-    let gctx = GraphQLContext {
-        repositories: repos.clone(),
-        event_bus: bus.clone(),
-        hls_registry: HlsRegistry::new(),
-        public_origin: Url::parse("http://localhost:3000").unwrap(),
-        matcher: Arc::new(falcon_vision::CosineFaceMatcher::new(
-            Arc::new(repos.clone()),
-            0.9,
-        )),
-        camera_lifecycle: Arc::new(falcon_api::NoopCameraLifecycle),
-        discovery: Arc::new(falcon_api::NoDiscovery),
-        config_zones: Arc::new(std::collections::HashMap::new()),
-    };
-    let schema = build_schema()
-        .data(gctx)
-        .data(falcon_api::User::dev_admin())
-        .finish();
-
-    // Live GraphQL subscription over the shared bus. The first poll of this
-    // stream runs the resolver and subscribes to the bus.
-    let mut sub = schema.execute_stream(Request::new(
-        "subscription { detectionEvents { id occurredAt label } }",
+    // The journal writer, as the server runs it, subscribed before anything
+    // is published.
+    let mut feed = api.feed.subscribe();
+    let writer_cancel = CancellationToken::new();
+    let writer = tokio::spawn(falcon_api::run_journal_writer(
+        bus.subscribe(),
+        api.repositories.journal.clone(),
+        api.feed.clone(),
+        writer_cancel.clone(),
     ));
 
     let camera_id = CameraId::new();
 
-    // CV scheduler wired to the SAME bus + detections repo the schema reads.
+    // CV scheduler wired to the SAME bus + detections repo the API reads.
     let detector: Arc<dyn ObjectDetector> = Arc::new(StubObjectDetector::new(vec![Detection {
         label: "person".into(),
         confidence: 0.9,
@@ -461,33 +366,48 @@ async fn detection_subscription_id_matches_row_and_acknowledges() {
         WallClock::shared(),
     );
 
-    // Drive one keyframe once the subscription is live (below the poll).
-    tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        let keyframes = futures::stream::iter(vec![SchedulerKeyframe {
-            camera_id,
-            codec: falcon_vision::KeyframeCodec::H264,
-            payload: bytes::Bytes::from_static(b"key"),
-            pts: Duration::ZERO,
-        }]);
-        scheduler
-            .run(keyframes, CancellationToken::new())
-            .await
-            .unwrap();
-    });
-
-    // Read the event the subscription delivers.
-    let resp = tokio::time::timeout(Duration::from_secs(3), sub.next())
+    // One keyframe, run to completion.
+    let keyframes = futures::stream::iter(vec![SchedulerKeyframe {
+        camera_id,
+        codec: falcon_vision::KeyframeCodec::H264,
+        payload: bytes::Bytes::from_static(b"key"),
+        pts: Duration::ZERO,
+    }]);
+    scheduler
+        .run(keyframes, CancellationToken::new())
         .await
-        .expect("subscription timed out")
-        .expect("subscription ended without an event");
-    assert!(resp.errors.is_empty(), "errors: {:?}", resp.errors);
-    let data = resp.data.into_json().unwrap();
-    let event = &data["detectionEvents"];
-    assert_eq!(event["label"], "person");
-    let sub_id = event["id"].as_str().unwrap().to_string();
+        .unwrap();
 
-    // The DB row that the scheduler persisted.
+    // Once the detection is journaled, stop the writer.
+    loop {
+        let entry = feed.recv().await.unwrap();
+        if matches!(entry.event.payload, EventPayload::DetectionEvent(_)) {
+            break;
+        }
+    }
+    writer_cancel.cancel();
+    writer.await.unwrap();
+
+    // Replay the whole journal over the event stream; a cancelled shutdown
+    // token ends it once caught up.
+    api.shutdown.cancel();
+    let res = h
+        .client
+        .get("/api/events/stream")
+        .header("last-event-id", "0")
+        .bearer(VIEWER)
+        .send()
+        .await;
+    res.assert_status(200);
+    let events = res.events();
+    let detection = events
+        .iter()
+        .find(|e| e.event.as_deref() == Some("detection"))
+        .expect("the detection is on the stream");
+    let data: Value = detection.json();
+    assert_eq!(data["label"], "person");
+    let streamed_id = data["id"].as_str().unwrap().to_owned();
+
     let rows = repos
         .detections
         .list(&DetectionFilter::default(), 10, 0)
@@ -495,25 +415,23 @@ async fn detection_subscription_id_matches_row_and_acknowledges() {
         .unwrap();
     assert_eq!(rows.len(), 1, "scheduler should persist exactly one row");
     assert_eq!(
-        sub_id,
+        streamed_id,
         rows[0].id.to_string(),
-        "subscription event id must equal the persisted row id"
+        "stream id is the row id"
     );
     assert!(rows[0].acknowledged_at.is_none());
 
-    // The id delivered over the subscription is usable with acknowledgeDetection.
-    let mutation = format!(r#"mutation {{ acknowledgeDetection(eventId: "{sub_id}") }}"#);
-    let resp = schema.execute(Request::new(mutation)).await;
-    assert!(resp.errors.is_empty(), "errors: {:?}", resp.errors);
-    assert_eq!(resp.data.into_json().unwrap()["acknowledgeDetection"], true);
-
+    h.client
+        .post(&format!("/api/detections/{streamed_id}/acknowledge"))
+        .bearer(VIEWER)
+        .send()
+        .await
+        .assert_status(204);
     let rows = repos
         .detections
         .list(&DetectionFilter::default(), 10, 0)
         .await
         .unwrap();
-    assert!(
-        rows[0].acknowledged_at.is_some(),
-        "acknowledgeDetection with the subscription id should mark the row acknowledged"
-    );
+    assert!(rows[0].acknowledged_at.is_some());
+    h.client.assert_conformance();
 }

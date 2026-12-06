@@ -72,7 +72,7 @@ pub(super) async fn start_cameras(
         // motion gate, `Recorder`, `CameraSupervisor` on a child token, and
         // the per-camera keyframe broadcaster + CV feed when teed
         // ([server/wiring] runtime lifecycle; one code path shared with the
-        // GraphQL `addCamera` / `updateCamera` mutations). Boot failures
+        // API's camera create and update). Boot failures
         // abort per D3 (fail fast at boot).
         camera_registry.start(cam_cfg).await?;
         info!(camera = %label, camera_id = %cam_cfg.id, "configured camera chain started");

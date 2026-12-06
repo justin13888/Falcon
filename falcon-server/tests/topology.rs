@@ -45,15 +45,13 @@ const ALLOWED: &[(&str, &[&str])] = &[
     ),
     (
         "falcon-api",
-        // Two edges beyond the issue's list (adr/0029), each carried over
-        // from the moved code rather than added: falcon-media for
-        // `StreamError` in `ApiError`, and falcon-storage for the segment
-        // routes' `Storage`/`StorageKey` and the `DiskMonitor` health report.
+        // falcon-storage is carried over from the moved code (adr/0029): the
+        // readiness probe's `Storage` and `DiskMonitor`. The REST port
+        // (adr/0033) dropped the falcon-live and falcon-media edges: HLS is
+        // mounted by the server, and no API error wraps a `StreamError`.
         &[
             "falcon-core",
             "falcon-db",
-            "falcon-live",
-            "falcon-media",
             "falcon-storage",
             "falcon-vision",
         ],

@@ -85,6 +85,19 @@ description = "rustdoc with warnings denied"
 run = "cargo doc --workspace --no-deps"
 env = { RUSTDOCFLAGS = "-D warnings", CARGO_INCREMENTAL = "0" }
 
+# --- API description (falcon-api/openapi.json, adr/0033) -----------------
+# The committed document is generated from the router. `test` enforces it
+# too (falcon-api/tests/openapi.rs), so CI fails on drift without a step of
+# its own; these are the tasks a developer runs.
+
+[tasks.openapi]
+description = "Regenerate falcon-api/openapi.json from the router"
+run = "cargo run --quiet -p falcon-api --example openapi"
+
+[tasks."openapi:check"]
+description = "Fail when falcon-api/openapi.json differs from the router"
+run = "cargo run --quiet -p falcon-api --example openapi -- --check"
+
 # --- Decision records (adr/) ---------------------------------------------
 # A decision changes only through a record here (CLAUDE.md). `adr:check` is
 # the schema and cross-record gate; the fixtures under adr/fixtures/ are the

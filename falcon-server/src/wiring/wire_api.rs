@@ -1,13 +1,15 @@
-//! HTTP wiring: the GraphQL/HLS/UI router with its middleware, the split
-//! ops listener, and the main listener.
+//! HTTP wiring: the REST API, HLS and UI on one router with its middleware,
+//! the event journal the API's stream replays from, the split ops listener,
+//! and the main listener.
 
 use std::sync::Arc;
 
 use axum::Router;
 use eyre::Context as _;
 use falcon_api::{
-    ApiState, NoAuthVerifier, OidcVerifier, OpsState, ReadinessProbe, TokenVerifier, api_router,
-    build_schema, cors_layer, ops_router, readiness_probe, resolve_client_ip, track_http_metrics,
+    Api, ApiContext, JournalFeed, NoAuthVerifier, OidcVerifier, OpsState, ReadinessProbe,
+    TokenVerifier, cors_layer, ops_router, readiness_probe, resolve_client_ip, run_journal_writer,
+    track_http_metrics, with_api,
 };
 use falcon_core::{
     EventBus, FalconConfig, GracefulShutdown, MetricsHandle, ObservabilityGuard, ServerConfig,
@@ -57,18 +59,40 @@ pub(super) fn resolve_public_origin(server: &ServerConfig) -> Result<Url, Wiring
     })
 }
 
-/// What the router is built over; consumed, because the GraphQL context
-/// takes ownership of the repositories and the face matcher.
+/// Journal every bus event, supervised, and return the feed the event
+/// stream tails (adr/0033). The writer stops when shutdown begins.
+pub(super) fn spawn_event_journal(
+    event_bus: &Arc<dyn EventBus>,
+    repos: &Repositories,
+    shutdown: &GracefulShutdown,
+) -> (JournalFeed, JoinHandle<()>) {
+    let feed = JournalFeed::default();
+    let handle = spawn_supervised_unit(
+        "event-journal",
+        shutdown.clone(),
+        run_journal_writer(
+            event_bus.subscribe(),
+            repos.journal.clone(),
+            feed.clone(),
+            shutdown.child_token(),
+        ),
+    );
+    (feed, handle)
+}
+
+/// What the router is built over; consumed, because the API context takes
+/// ownership of the repositories and the face matcher.
 pub(super) struct RouterParts<'a> {
     pub(super) config: &'a FalconConfig,
     pub(super) guard: &'a ObservabilityGuard,
     pub(super) repos: Repositories,
     pub(super) storage: &'a Arc<dyn Storage>,
     pub(super) disk_monitor: Option<Arc<DiskMonitor>>,
-    pub(super) event_bus: &'a Arc<dyn EventBus>,
     pub(super) hls_registry: &'a HlsRegistry,
     pub(super) face_matcher: Arc<dyn FaceMatcher>,
     pub(super) camera_registry: &'a Arc<CameraRegistry>,
+    pub(super) journal_feed: JournalFeed,
+    pub(super) shutdown: &'a GracefulShutdown,
 }
 
 /// Build the main router, returning it with the metrics handle and the
@@ -82,35 +106,32 @@ pub(super) async fn build_router(
         repos,
         storage,
         disk_monitor,
-        event_bus,
         hls_registry,
         face_matcher,
         camera_registry,
+        journal_feed,
+        shutdown,
     } = parts;
-    // GraphQL + HLS + health + metrics router.
     let public_origin = resolve_public_origin(&config.server)?;
     // Readiness probe over the live dependency handles (pool via the
     // repositories, object storage, disk watermark). Built before `repos` is
-    // moved into the GraphQL context ([api/http] readiness Design).
+    // moved into the API context ([api/http] readiness Design).
     let readiness = readiness_probe(repos.clone(), storage.clone(), disk_monitor);
-    let gctx = falcon_api::GraphQLContext {
+    let context = ApiContext {
         repositories: repos,
-        event_bus: event_bus.clone(),
-        hls_registry: hls_registry.clone(),
         public_origin,
         matcher: face_matcher,
-        // The camera mutations drive the runtime registry after their DB
-        // writes commit ([server/wiring] runtime lifecycle).
+        // Camera writes drive the runtime registry after they commit
+        // ([server/wiring] runtime lifecycle).
         camera_lifecycle: Arc::new(crate::camera_registry::RegistryCameraLifecycle::new(
             camera_registry.clone(),
         )),
-        // WS-Discovery behind the admin-gated `discoverCameras` query
-        // (api/graphql.md discovery, stream/onvif.md).
+        // WS-Discovery behind the admin-gated `POST /api/discovery`
+        // (stream/onvif.md).
         discovery: Arc::new(crate::discovery_backend::OnvifDiscoveryBackend),
-        // The config file's zone lists, snapshotted for the `Camera.zones`
-        // fallback when no `zones_json` override exists (api/graphql.md
-        // zone surface; config is immutable per process, configuration.md
-        // A1).
+        // The config file's zone lists, snapshotted as a camera's zones when
+        // no override is set (config is immutable per process,
+        // configuration.md A1).
         config_zones: Arc::new(
             config
                 .cameras
@@ -118,8 +139,11 @@ pub(super) async fn build_router(
                 .map(|c| (c.id, c.zones.clone()))
                 .collect(),
         ),
+        feed: journal_feed,
+        // Ends open event streams when shutdown begins, so the listener's
+        // graceful drain is not held by a connection that never finishes.
+        shutdown: shutdown.child_token(),
     };
-    let schema = build_schema().data(gctx).finish();
     let verifier: Arc<dyn TokenVerifier> = if config.auth.enabled {
         Arc::new(
             OidcVerifier::from_config(&config.auth)
@@ -136,33 +160,34 @@ pub(super) async fn build_router(
              Refusing to start without auth."
         );
     }
-    let dev_noauth = !config.auth.enabled;
+    let service = falcon_api::service(Api::new(context, verifier))
+        .map_err(|e| eyre::eyre!("api router: {e}"))?;
     // With a split ops bind (`observability.metrics_bind`), `/metrics` exists
-    // only on the ops listener: the main `ApiState` gets no metrics handle, so
-    // `api_router` never mounts the route ([api/http] route table).
+    // only on the ops listener, so the main listener's health routes are
+    // built without a metrics handle ([api/http] route table).
     let metrics = MetricsHandle::new(guard.metrics_handle());
     let split_ops = config.observability.metrics_bind.is_some();
-    let api_state = ApiState {
-        schema,
-        verifier,
+    let health = ops_router(OpsState {
         metrics: if split_ops {
             None
         } else {
             Some(metrics.clone())
         },
-        dev_noauth,
         readiness: Some(readiness.clone()),
-    };
+    });
     // Middleware: an exact-origin CORS allowlist from `server.cors_allow_origins`
     // (empty ⇒ no CORS headers) and request tracing on every route
     // ([server/wiring] HTTP-middleware row, [api/http] CORS policy).
-    let mut router: Router = api_router(api_state).merge(hls_registry.clone().router());
+    let mut router: Router = health.merge(hls_registry.clone().router());
     // Ops UI mounted only when enabled — absent routes 404 (api/http.md D3).
     // The auth section feeds the shell's static PKCE configuration and the
     // issuer entries of the UI's Content-Security-Policy ([server/ops-ui]).
     if config.server.enable_ui {
         router = router.merge(crate::ui::ui_router(&config.auth));
     }
+    // The REST API answers every request no route above matched, unknown
+    // paths included (adr/0033).
+    let router = with_api(router, service);
     // Client-IP resolution through the trusted-proxy allowlist
     // (`server.trusted_proxies`, [api/http]): every main-bind request gets a
     // `ClientIp` extension resolved from the connection's peer address and —

@@ -45,7 +45,7 @@ Scenarios (`falcon-bench --scenario <name>`):
 | Scenario | Measures | Source |
 |---|---|---|
 | `record-throughput` | segments/s, frames recorded/skipped, upload latency over N cameras × T seconds | `/metrics` (`falcon_recorder_*` incl. `falcon_recorder_segment_upload_seconds`) |
-| `graphql-search` | p50/p95/p99 of `recordings` / `detectionEvents` queries over seeded rows | timed reqwest calls |
+| `api-search` | p50/p95/p99 of the cameras, recordings and detections lists over seeded rows | timed reqwest calls |
 | `boot-to-ready` | spawn → `/health/ready` 200 (cold + warm DB); SIGTERM → exit (drain) | wall clock |
 | `cv` | keyframes processed/s, detection events, mean + p50/p95/p99 of whole-keyframe pipeline latency and per-detector inference latency, over N cameras × T seconds with detection enabled | `/metrics` (`falcon_cv_keyframes_processed_total`, `falcon_cv_detection_events_total`, `falcon_cv_keyframe_errors_total`, histograms `falcon_cv_keyframe_total_seconds` + `falcon_cv_detect_seconds`) |
 | `crash-recovery` | crash-to-ready time distribution, DB integrity, storage/DB divergence over N repeated SIGKILLs under recording load | wall clock + `PRAGMA quick_check` + row/object reconciliation |
@@ -141,7 +141,7 @@ and no gating in v1** — numbers are recorded, not judged.
 
 The top-level document is `{ schema, recorded_at, config, results }`. Each
 requested scenario contributes one key under `results`: `boot_to_ready`,
-`record_throughput`, `graphql_search`, `cv`, and `crash_recovery`. Every
+`record_throughput`, `api_search`, `cv`, and `crash_recovery`. Every
 `cv` body carries a `skipped` boolean:
 
 - **Skipped** (`FALCON_BENCH_YOLO_MODEL` unset / not a file):
