@@ -161,9 +161,7 @@ impl OrtYamnetClassifier {
             .first()
             .and_then(|input| input.dtype().tensor_shape())
             .map(|shape| shape.to_vec());
-        let dynamic_batch = shape
-            .as_ref()
-            .is_none_or(|s| s.len() == 2 && s.first().is_some_and(|d| *d < 0));
+        let dynamic_batch = input_is_batchable(shape.as_deref());
         info!(
             model = %handle.path.display(),
             dynamic_batch,
@@ -180,32 +178,56 @@ impl OrtYamnetClassifier {
     /// when the model takes a batch, otherwise one run per window.
     fn score_windows(&self, windows: &[Vec<f32>]) -> Result<Vec<ClassScores>, CvError> {
         let mut session = self.session.lock();
-        let same_length = windows.windows(2).all(|w| match w {
-            [a, b] => a.len() == b.len(),
-            _ => true,
-        });
-        if windows.len() > 1 && same_length && self.dynamic_batch.load(Ordering::Relaxed) {
-            let flat = windows.concat();
-            match run_session(&mut session, &flat, windows.len()) {
-                Ok(rows) => return Ok(rows.iter().map(|r| map_yamnet_scores(r)).collect()),
-                Err(e) => {
-                    warn!(error = %e,
-                        "batched YAMNet run failed; running one window per run from now on");
-                    self.dynamic_batch.store(false, Ordering::Relaxed);
-                }
+        score_with_fallback(windows, &self.dynamic_batch, |samples, n| {
+            run_session(&mut session, samples, n)
+        })
+    }
+}
+
+/// Whether a model whose first input has `shape` takes several windows per
+/// run: a `(batch, samples)` input with a dynamic (negative) batch
+/// dimension. An unknown shape (`None`) is tried, and
+/// [`score_with_fallback`] retreats if the batched run fails.
+fn input_is_batchable(shape: Option<&[i64]>) -> bool {
+    shape.is_none_or(|s| s.len() == 2 && s.first().is_some_and(|d| *d < 0))
+}
+
+/// Score `windows` through `run`, which runs one `(n, samples / n)` input
+/// and returns one 521-score vector per window. Several equal-length
+/// windows go through one run while `dynamic_batch` holds; a batched run
+/// that fails clears it, once, and the same windows are rescored one per
+/// run, so a model that only looked batchable degrades instead of failing
+/// every batch.
+fn score_with_fallback(
+    windows: &[Vec<f32>],
+    dynamic_batch: &AtomicBool,
+    mut run: impl FnMut(&[f32], usize) -> Result<Vec<Vec<f32>>, CvError>,
+) -> Result<Vec<ClassScores>, CvError> {
+    let same_length = windows.windows(2).all(|w| match w {
+        [a, b] => a.len() == b.len(),
+        _ => true,
+    });
+    if windows.len() > 1 && same_length && dynamic_batch.load(Ordering::Relaxed) {
+        let flat = windows.concat();
+        match run(&flat, windows.len()) {
+            Ok(rows) => return Ok(rows.iter().map(|r| map_yamnet_scores(r)).collect()),
+            Err(e) => {
+                warn!(error = %e,
+                    "batched YAMNet run failed; running one window per run from now on");
+                dynamic_batch.store(false, Ordering::Relaxed);
             }
         }
-        windows
-            .iter()
-            .map(|window| {
-                let rows = run_session(&mut session, window, 1)?;
-                let row = rows
-                    .first()
-                    .ok_or_else(|| CvError::Scheduler("no yamnet scores".into()))?;
-                Ok(map_yamnet_scores(row))
-            })
-            .collect()
     }
+    windows
+        .iter()
+        .map(|window| {
+            let rows = run(window, 1)?;
+            let row = rows
+                .first()
+                .ok_or_else(|| CvError::Scheduler("no yamnet scores".into()))?;
+            Ok(map_yamnet_scores(row))
+        })
+        .collect()
 }
 
 impl BatchAudioScorer for OrtYamnetClassifier {
@@ -469,6 +491,102 @@ mod tests {
         let rows = split_scores(&[3, classes], &buf, 1).unwrap();
         assert_eq!(rows.len(), 1);
         assert!(rows[0].iter().all(|&s| (s - 0.2).abs() < 1e-6));
+    }
+
+    #[test]
+    fn only_a_dynamic_two_dimensional_input_is_batchable() {
+        assert!(input_is_batchable(Some(&[-1, 15_360])));
+        assert!(input_is_batchable(None), "an unknown shape is tried");
+        assert!(
+            !input_is_batchable(Some(&[1, 15_360])),
+            "fixed batch of one"
+        );
+        assert!(!input_is_batchable(Some(&[15_360])), "waveform-only input");
+        assert!(!input_is_batchable(Some(&[-1, 1, 15_360])));
+        assert!(!input_is_batchable(Some(&[])));
+    }
+
+    /// A runner standing in for the session: it fails every batched run
+    /// when `batch_fails`, and scores window `i` (its first sample) at
+    /// index 0 (Speech) otherwise. Records each run's window count.
+    fn fake_run(
+        batch_fails: bool,
+        calls: &mut Vec<usize>,
+    ) -> impl FnMut(&[f32], usize) -> Result<Vec<Vec<f32>>, CvError> + '_ {
+        move |samples, n| {
+            calls.push(n);
+            if n > 1 && batch_fails {
+                return Err(CvError::Scheduler("batch rejected".into()));
+            }
+            Ok(samples
+                .chunks_exact(samples.len() / n)
+                .map(|w| {
+                    let mut row = vec![0.0f32; YAMNET_CLASS_COUNT];
+                    row[0] = w[0];
+                    row
+                })
+                .collect())
+        }
+    }
+
+    fn speech(scores: &ClassScores) -> f32 {
+        scores
+            .iter()
+            .find(|(c, _)| *c == AudioClass::Speech)
+            .unwrap()
+            .1
+    }
+
+    #[test]
+    fn a_batchable_model_scores_all_windows_in_one_run() {
+        let windows = vec![vec![0.1f32; 4], vec![0.2; 4], vec![0.3; 4]];
+        let flag = AtomicBool::new(true);
+        let mut calls = Vec::new();
+        let scores = score_with_fallback(&windows, &flag, fake_run(false, &mut calls)).unwrap();
+        assert_eq!(calls, vec![3]);
+        assert!(flag.load(Ordering::Relaxed));
+        let got: Vec<f32> = scores.iter().map(speech).collect();
+        assert_eq!(got, vec![0.1, 0.2, 0.3]);
+    }
+
+    #[test]
+    fn a_failed_batched_run_clears_the_flag_and_rescores_per_window() {
+        let windows = vec![vec![0.1f32; 4], vec![0.2; 4], vec![0.3; 4]];
+        let flag = AtomicBool::new(true);
+        let mut calls = Vec::new();
+        let scores = score_with_fallback(&windows, &flag, fake_run(true, &mut calls)).unwrap();
+        assert_eq!(calls, vec![3, 1, 1, 1], "one failed batch, then per window");
+        assert!(!flag.load(Ordering::Relaxed), "the fallback is sticky");
+        let got: Vec<f32> = scores.iter().map(speech).collect();
+        assert_eq!(got, vec![0.1, 0.2, 0.3], "same results, same order");
+
+        // The next batch never tries the batched run again.
+        let mut calls = Vec::new();
+        score_with_fallback(&windows, &flag, fake_run(true, &mut calls)).unwrap();
+        assert_eq!(calls, vec![1, 1, 1]);
+    }
+
+    #[test]
+    fn unequal_windows_or_a_single_window_never_batch() {
+        let flag = AtomicBool::new(true);
+        let mut calls = Vec::new();
+        let unequal = vec![vec![0.1f32; 4], vec![0.2; 5]];
+        score_with_fallback(&unequal, &flag, fake_run(false, &mut calls)).unwrap();
+        let single = vec![vec![0.1f32; 4]];
+        score_with_fallback(&single, &flag, fake_run(false, &mut calls)).unwrap();
+        assert_eq!(calls, vec![1, 1, 1]);
+        assert!(flag.load(Ordering::Relaxed), "no batch failed");
+    }
+
+    #[test]
+    fn a_per_window_failure_after_the_fallback_is_an_error() {
+        let windows = vec![vec![0.1f32; 4], vec![0.2; 4]];
+        let flag = AtomicBool::new(true);
+        let result = score_with_fallback(&windows, &flag, |_, _| {
+            Err(CvError::Scheduler("model broken".into()))
+        });
+        assert!(result.is_err());
+        assert!(!flag.load(Ordering::Relaxed));
     }
 
     #[test]
