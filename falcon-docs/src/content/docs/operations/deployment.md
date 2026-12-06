@@ -337,8 +337,10 @@ helm install falcon oci://ghcr.io/justin13888/charts/falcon \
   with, as `FALCON_*` variables that override the file: `server.bind` and
   `server.ops_bind` (from `service.port`, `service.opsPort`),
   `server.public_origin` (`publicOrigin`), `server.trusted_proxies`
-  (`trustedProxies`), `database.url` (from `database.existingSecret`),
-  `FALCON_MASTER_KEY` and `FALCON_S3_SECRET_KEY`.
+  (`trustedProxies`), `database.url` (from `database.existingSecret`)
+  and `FALCON_MASTER_KEY`; the S3 secret goes in `S3_SECRET_KEY`, which
+  the s3 block's `secret_key_env` names. No other variable may start with
+  `FALCON_`: Falcon reads each as a config key and refuses unknown ones.
 - **The master key** comes from `masterKey.existingSecret`, or
   `masterKey.value`, which renders a Secret that `helm uninstall` keeps.
   The chart never generates one: a key deleted with a release makes every
@@ -399,12 +401,13 @@ docker compose up -d
 | `postgres` (profile `postgres`) | `postgres:17-alpine` | the database; enable with `--profile postgres`, `POSTGRES_PASSWORD`, and `FALCON_DATABASE_URL=postgres://falcon:PASSWORD@postgres/falcon` |
 | `s3` (profile `s3`) | `versity/versitygw:v1.9.0` | S3-compatible object storage on the `s3-data` volume, bucket `falcon` created at start; enable with `--profile s3`, `S3_SECRET_KEY`, and the example config's commented s3 `[storage.primary]` block |
 
-Compose owns four settings as `FALCON_*` variables, which override the
-config file: `server.public_origin` (`https://${FALCON_DOMAIN}`),
+Compose owns four settings as variables, which override the config
+file: `server.public_origin` (`https://${FALCON_DOMAIN}`),
 `server.trusted_proxies` (the pinned `172.29.0.0/16` network Caddy
 connects from), `database.url` (`FALCON_DATABASE_URL`, default SQLite on
-the data volume) and the S3 secret (`FALCON_S3_SECRET_KEY`, named by the
-s3 block's `secret_key_env`). `FALCON_MASTER_KEY` is **required**: compose
+the data volume) and the S3 secret (`S3_SECRET_KEY`, named by the s3
+block's `secret_key_env`; not `FALCON_`-prefixed, because Falcon reads
+every `FALCON_` variable as a config key). `FALCON_MASTER_KEY` is **required**: compose
 refuses to start without it. A profile's service is waited for only when
 the profile is enabled (`depends_on` with `required: false`, Compose
 2.20 or later). The profiles' passwords use `:-`, not `:?`, because

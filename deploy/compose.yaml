@@ -43,8 +43,9 @@ services:
       # postgres://falcon:PASSWORD@postgres/falcon to use that profile.
       FALCON_DATABASE__URL: "${FALCON_DATABASE_URL:-sqlite:///app/data/falcon.sqlite?mode=rwc}"
       # Named by the commented s3 block's `secret_key_env`; empty unless the
-      # s3 profile is in use.
-      FALCON_S3_SECRET_KEY: "${S3_SECRET_KEY:-}"
+      # s3 profile is in use. Not FALCON_-prefixed: Falcon reads every
+      # FALCON_ variable as a config key and refuses unknown ones.
+      S3_SECRET_KEY: "${S3_SECRET_KEY:-}"
     volumes:
       - falcon-data:/app/data
       - ${FALCON_CONFIG_FILE:-./falcon.example.toml}:/etc/falcon/config.toml:ro

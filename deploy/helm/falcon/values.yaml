@@ -67,8 +67,9 @@ database:
   existingSecret: ""
   key: url
 
-# The S3 secret access key, exposed as FALCON_S3_SECRET_KEY for an s3
-# storage block whose `secret_key_env = "FALCON_S3_SECRET_KEY"`.
+# The S3 secret access key, exposed as S3_SECRET_KEY for an s3 storage
+# block whose `secret_key_env = "S3_SECRET_KEY"`. Not FALCON_-prefixed:
+# Falcon reads every FALCON_ variable as a config key.
 s3:
   existingSecret: ""
   key: secret-key

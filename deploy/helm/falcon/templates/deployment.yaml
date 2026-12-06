@@ -76,7 +76,7 @@ spec:
                   key: {{ $.Values.database.key }}
             {{- end }}
             {{- with .Values.s3.existingSecret }}
-            - name: FALCON_S3_SECRET_KEY
+            - name: S3_SECRET_KEY
               valueFrom:
                 secretKeyRef:
                   name: {{ . }}
