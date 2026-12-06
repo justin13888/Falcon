@@ -187,6 +187,7 @@ impl AnalysisRig {
             faces: self.faces.clone().filter(|_| cfg.face_enabled),
             max_face_attempts: MAX_FACE_ATTEMPTS,
             decode_failure_threshold: self.detection.decode_failure_threshold,
+            motion: falcon_vision::AnalysisMotion::Luma,
         }
     }
 

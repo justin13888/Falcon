@@ -7,6 +7,7 @@
 
 mod camera;
 mod decode;
+mod device_motion;
 mod emit;
 mod faces;
 mod feed;
@@ -19,6 +20,7 @@ mod tracker;
 
 pub use camera::{CameraAnalyzer, CameraAnalyzerConfig};
 pub use decode::{FrameSampler, SubstreamDecoder};
+pub use device_motion::{AnalysisMotion, DeviceMotion, DeviceMotionConfig, DeviceVerdict};
 pub use emit::AnalysisOutputs;
 pub use faces::FaceStack;
 pub use feed::{AnalysisAccessUnit, AnalysisFeed};

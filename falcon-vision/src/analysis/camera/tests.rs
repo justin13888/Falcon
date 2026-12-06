@@ -12,10 +12,13 @@ use image::RgbImage;
 use parking_lot::Mutex;
 
 use super::*;
+use crate::analysis::decode::AccessUnitDecoder;
+use crate::analysis::device_motion::{DeviceMotion, DeviceMotionConfig};
 use crate::analysis::feed::AnalysisFeed;
 use crate::analysis::inference::{BatchDetector, InferenceSchedulerConfig};
 use crate::analysis::test_stream::moving_square_stream;
 use crate::detector::{BoundingBox, Detection};
+use crate::error::CvError;
 use crate::face::{FaceDetection, FaceMatch, FaceMatcher, StubFaceDetector, StubFaceEmbedder};
 
 /// "Detects" a person wherever a crop has near-white pixels.
@@ -110,23 +113,45 @@ impl FaceMatcher for AlwaysMatcher {
     }
 }
 
+/// [`BrightPersonDetector`] that counts the crops it is asked to infer.
+#[derive(Default)]
+struct CountingDetector {
+    crops: Mutex<usize>,
+}
+
+impl BatchDetector for CountingDetector {
+    fn detect_batch(&self, crops: &[RgbImage]) -> Result<Vec<Vec<Detection>>, CvError> {
+        *self.crops.lock() += crops.len();
+        BrightPersonDetector.detect_batch(crops)
+    }
+    fn input_size(&self) -> u32 {
+        BrightPersonDetector.input_size()
+    }
+    fn name(&self) -> &'static str {
+        "counting"
+    }
+}
+
 struct Rig {
     sink: Arc<MemorySink>,
     bus: Arc<dyn EventBus>,
     matcher: Arc<AlwaysMatcher>,
+    detector: Arc<CountingDetector>,
 }
 
 /// Run one analyzer over `units` to completion.
 async fn analyse(units: Vec<AnalysisAccessUnit>, faces: bool) -> Rig {
+    analyse_with(units, faces, AnalysisMotion::Luma).await
+}
+
+/// Run one analyzer following `motion` over `units` to completion.
+async fn analyse_with(units: Vec<AnalysisAccessUnit>, faces: bool, motion: AnalysisMotion) -> Rig {
     let sink = Arc::new(MemorySink::default());
     let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(256));
     let matcher = Arc::new(AlwaysMatcher::default());
+    let detector = Arc::new(CountingDetector::default());
     let scheduler = Arc::new(
-        InferenceScheduler::start(
-            Arc::new(BrightPersonDetector),
-            InferenceSchedulerConfig::default(),
-        )
-        .unwrap(),
+        InferenceScheduler::start(detector.clone(), InferenceSchedulerConfig::default()).unwrap(),
     );
     let outputs = AnalysisOutputs {
         sink: sink.clone(),
@@ -159,6 +184,7 @@ async fn analyse(units: Vec<AnalysisAccessUnit>, faces: bool) -> Rig {
         }),
         max_face_attempts: 3,
         decode_failure_threshold: 3,
+        motion,
     };
     let health = HealthRegistry::new(bus.clone());
     let camera = CameraId::new();
@@ -172,7 +198,12 @@ async fn analyse(units: Vec<AnalysisAccessUnit>, faces: bool) -> Rig {
     }
     drop(tx);
     task.await.unwrap();
-    Rig { sink, bus, matcher }
+    Rig {
+        sink,
+        bus,
+        matcher,
+        detector,
+    }
 }
 
 fn units(stream: Vec<Vec<u8>>) -> Vec<AnalysisAccessUnit> {
@@ -203,6 +234,99 @@ async fn a_moving_person_is_reported_once() {
         y0 >= 70.0 && y1 <= 115.0 && x1 > x0,
         "bbox {:?}",
         rows[0].bbox
+    );
+}
+
+/// A device with `max_alarm`, fed by `notifications` through the sink
+/// interface the ONVIF pull-point driver delivers into.
+fn device_after(notifications: &[bool], max_alarm: Option<Duration>) -> Arc<DeviceMotion> {
+    let device = Arc::new(DeviceMotion::new(
+        CameraId::new(),
+        DeviceMotionConfig {
+            hold: Duration::ZERO,
+            max_alarm,
+        },
+    ));
+    let source: Arc<dyn crate::OnvifMotionSink> = device.clone();
+    for active in notifications {
+        source.motion(*active);
+    }
+    device
+}
+
+fn moving_person() -> Vec<AnalysisAccessUnit> {
+    units(moving_square_stream(320, 192, 12, 24, |i| {
+        (i > 0).then(|| (20 + i * 3, 80))
+    }))
+}
+
+/// A person standing still: luma motion never sees it.
+fn standing_person() -> Vec<AnalysisAccessUnit> {
+    units(moving_square_stream(320, 192, 12, 24, |_| Some((140, 80))))
+}
+
+/// adr/0035: in onvif mode nothing is inferred while the device reports no
+/// motion, even with a person walking through the frame.
+#[tokio::test]
+async fn onvif_mode_infers_nothing_while_the_device_is_still() {
+    let device = device_after(&[true, false], None);
+    let rig = analyse_with(moving_person(), false, AnalysisMotion::Onvif(device)).await;
+    assert_eq!(*rig.detector.crops.lock(), 0);
+    assert!(rig.sink.detections.lock().is_empty());
+}
+
+/// While the device reports motion the whole frame is inferred, so an
+/// object luma motion cannot see is still found.
+#[tokio::test]
+async fn onvif_mode_infers_the_whole_frame_while_the_device_reports_motion() {
+    let luma = analyse(standing_person(), false).await;
+    assert!(
+        luma.sink.detections.lock().is_empty(),
+        "luma sees no motion"
+    );
+
+    let device = device_after(&[true], None);
+    let rig = analyse_with(standing_person(), false, AnalysisMotion::Onvif(device)).await;
+    assert!(*rig.detector.crops.lock() > 0);
+    let rows = rig.sink.detections.lock().clone();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].label, "person");
+}
+
+/// A device stuck on motion-on stops triggering inference at the maximum.
+#[tokio::test]
+async fn a_stuck_device_alarm_expires() {
+    let device = device_after(&[true], Some(Duration::from_millis(1)));
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    // Resent motion-on is not a new alarm.
+    let sink: Arc<dyn crate::OnvifMotionSink> = device.clone();
+    sink.motion(true);
+    let rig = analyse_with(moving_person(), false, AnalysisMotion::Onvif(device)).await;
+    assert_eq!(*rig.detector.crops.lock(), 0);
+}
+
+/// Before the device has said anything, onvif mode analyses as luma does
+/// rather than going blind.
+#[tokio::test]
+async fn onvif_mode_without_a_verdict_analyses_as_luma() {
+    let device = device_after(&[], None);
+    let rig = analyse_with(moving_person(), false, AnalysisMotion::Onvif(device)).await;
+    assert_eq!(rig.sink.detections.lock().len(), 1);
+}
+
+/// In both mode either signal triggers inference.
+#[tokio::test]
+async fn both_mode_infers_on_either_signal() {
+    let still = device_after(&[false], None);
+    let rig = analyse_with(moving_person(), false, AnalysisMotion::Both(still)).await;
+    assert_eq!(rig.sink.detections.lock().len(), 1, "luma motion triggers");
+
+    let moving = device_after(&[true], None);
+    let rig = analyse_with(standing_person(), false, AnalysisMotion::Both(moving)).await;
+    assert_eq!(
+        rig.sink.detections.lock().len(),
+        1,
+        "device motion triggers"
     );
 }
 

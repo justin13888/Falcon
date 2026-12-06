@@ -184,4 +184,55 @@ proptest! {
             prop_assert!(regions.iter().any(|r| r.contains(b)), "{:?} uncovered by {:?}", b, regions);
         }
     }
+
+    /// Whole-frame tiles (adr/0035) stay inside the frame, number at most
+    /// the cap, are never smaller than the detector's input where the frame
+    /// allows it, and leave no pixel uncovered.
+    #[test]
+    fn full_frame_tiles_cover_the_frame_within_the_cap(
+        width in 1u32..2000,
+        height in 1u32..1200,
+        min_side in 1u32..700,
+        max_regions in 0usize..6,
+    ) {
+        let tiles = full_frame_tiles(width, height, min_side, max_regions);
+        prop_assert!(!tiles.is_empty());
+        prop_assert!(tiles.len() <= max_regions.max(1), "{} tiles", tiles.len());
+        for t in &tiles {
+            prop_assert!(t.right() <= width && t.bottom() <= height, "{:?}", t);
+            prop_assert!(t.width >= min_side.min(width), "{:?}", t);
+            prop_assert!(t.height >= min_side.min(height), "{:?}", t);
+        }
+        // Coverage, checked on a lattice that includes the far edges.
+        let xs = (0..width).step_by((width as usize / 37).max(1)).chain([width - 1]);
+        for x in xs {
+            let ys = (0..height).step_by((height as usize / 23).max(1)).chain([height - 1]);
+            for y in ys {
+                let px = PixelRect::new(x, y, 1, 1);
+                prop_assert!(tiles.iter().any(|t| t.contains(&px)), "({}, {}) uncovered by {:?}", x, y, tiles);
+            }
+        }
+    }
+}
+
+/// A 640x360 substream at a 320 input fits four 320 squares; under a
+/// lower cap the side widens to the frame height, two overlapping
+/// squares, and a cap of one is the whole frame.
+#[test]
+fn a_substream_tiles_into_squares_of_the_input_size() {
+    let four = full_frame_tiles(640, 360, 320, 4);
+    assert_eq!(four.len(), 4);
+    assert!(four.iter().all(|t| t.width == 320 && t.height == 320));
+    assert_eq!(
+        full_frame_tiles(640, 360, 320, 3),
+        vec![
+            PixelRect::new(0, 0, 360, 360),
+            PixelRect::new(280, 0, 360, 360)
+        ]
+    );
+    assert_eq!(
+        full_frame_tiles(640, 360, 320, 1),
+        vec![PixelRect::new(0, 0, 640, 360)]
+    );
+    assert!(full_frame_tiles(0, 360, 320, 3).is_empty());
 }
