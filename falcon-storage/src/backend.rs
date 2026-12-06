@@ -302,6 +302,52 @@ impl Storage for OpendalStorage {
         }
     }
 
+    /// A native ranged read: S3 sends a `Range` header and the filesystem
+    /// seeks, so a fragment costs its own bytes rather than its chunk's.
+    #[instrument(skip(self), fields(backend = %self.name, key = %key, offset, len))]
+    async fn get_range(
+        &self,
+        key: &StorageKey,
+        offset: u64,
+        len: u64,
+    ) -> Result<Bytes, StorageError> {
+        let out_of_bounds = |size: u64| StorageError::RangeOutOfBounds {
+            key: key.as_str().to_string(),
+            offset,
+            len,
+            size,
+        };
+        let end = offset.checked_add(len).ok_or_else(|| out_of_bounds(0))?;
+        if len == 0 {
+            // opendal reads an empty range as "to the end"; answer it here,
+            // still refusing an offset past the end of the object.
+            return match self.head(key).await? {
+                Some(meta) if offset <= meta.size => Ok(Bytes::new()),
+                Some(meta) => Err(out_of_bounds(meta.size)),
+                None => Err(StorageError::NotFound {
+                    key: key.as_str().to_string(),
+                }),
+            };
+        }
+        match self.op.read_with(key.as_str()).range(offset..end).await {
+            Ok(buf) if buf.len() as u64 == len => Ok(buf.to_bytes()),
+            // A service may answer a range that overhangs the end with the
+            // bytes it has; the index asked for more than exists.
+            Ok(_) => {
+                let size = self.head(key).await?.map_or(0, |m| m.size);
+                Err(out_of_bounds(size))
+            }
+            Err(e) if e.kind() == opendal::ErrorKind::NotFound => Err(StorageError::NotFound {
+                key: key.as_str().to_string(),
+            }),
+            Err(e) if e.kind() == opendal::ErrorKind::RangeNotSatisfied => {
+                let size = self.head(key).await?.map_or(0, |m| m.size);
+                Err(out_of_bounds(size))
+            }
+            Err(e) => Err(self.map_err(e)),
+        }
+    }
+
     #[instrument(skip(self), fields(backend = %self.name, key = %key))]
     async fn delete(&self, key: &StorageKey) -> Result<(), StorageError> {
         self.op
@@ -413,6 +459,16 @@ mod tests {
             .unwrap();
         let got = storage.get(&key).await.unwrap();
         assert_eq!(&got[..], b"hello");
+        assert_eq!(&storage.get_range(&key, 1, 3).await.unwrap()[..], b"ell");
+        assert_eq!(&storage.get_range(&key, 0, 5).await.unwrap()[..], b"hello");
+        assert!(storage.get_range(&key, 5, 0).await.unwrap().is_empty());
+        for (offset, len) in [(3, 3), (6, 0), (9, 1)] {
+            let err = storage.get_range(&key, offset, len).await.unwrap_err();
+            assert!(
+                matches!(err, StorageError::RangeOutOfBounds { size: 5, .. }),
+                "{offset}+{len}: {err:?}"
+            );
+        }
         let meta = storage.head(&key).await.unwrap().unwrap();
         assert_eq!(meta.size, 5);
         let list = storage.list("dir/".to_string(), None, 10).await.unwrap();
@@ -424,6 +480,8 @@ mod tests {
         storage.delete(&key).await.unwrap();
         assert!(storage.head(&key).await.unwrap().is_none());
         let missing = storage.get(&key).await.unwrap_err();
+        assert!(matches!(missing, StorageError::NotFound { .. }));
+        let missing = storage.get_range(&key, 0, 1).await.unwrap_err();
         assert!(matches!(missing, StorageError::NotFound { .. }));
     }
 

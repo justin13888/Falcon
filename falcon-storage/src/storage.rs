@@ -151,6 +151,23 @@ pub trait Storage: Send + Sync + 'static {
     /// Read an object in full.
     async fn get(&self, key: &StorageKey) -> Result<Bytes, StorageError>;
 
+    /// Read `len` bytes of an object starting at byte `offset`: one fragment
+    /// of a chunk (adr/0008). A range that runs past the end of the object is
+    /// [`StorageError::RangeOutOfBounds`], never a short read, because the
+    /// caller's index claimed bytes the object does not hold.
+    ///
+    /// The default reads the whole object and slices it; backends that can
+    /// read a range natively override it.
+    async fn get_range(
+        &self,
+        key: &StorageKey,
+        offset: u64,
+        len: u64,
+    ) -> Result<Bytes, StorageError> {
+        let body = self.get(key).await?;
+        slice_range(key, body, offset, len)
+    }
+
     /// Delete an object. Idempotent: deleting a non-existent key returns
     /// `Ok(())`.
     async fn delete(&self, key: &StorageKey) -> Result<(), StorageError>;
@@ -172,11 +189,50 @@ pub trait Storage: Send + Sync + 'static {
     ) -> Result<Vec<ObjectMetadata>, StorageError>;
 }
 
+/// `body[offset..offset + len]`, or [`StorageError::RangeOutOfBounds`] when
+/// the range does not lie wholly inside `body`.
+pub(crate) fn slice_range(
+    key: &StorageKey,
+    body: Bytes,
+    offset: u64,
+    len: u64,
+) -> Result<Bytes, StorageError> {
+    let size = body.len() as u64;
+    let out_of_bounds = || StorageError::RangeOutOfBounds {
+        key: key.as_str().to_string(),
+        offset,
+        len,
+        size,
+    };
+    let end = offset.checked_add(len).ok_or_else(out_of_bounds)?;
+    if end > size {
+        return Err(out_of_bounds());
+    }
+    let start = usize::try_from(offset).map_err(|_| out_of_bounds())?;
+    let end = usize::try_from(end).map_err(|_| out_of_bounds())?;
+    Ok(body.slice(start..end))
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn slice_range_refuses_a_range_past_the_end() {
+        let key = StorageKey::new("k").unwrap();
+        let body = Bytes::from_static(b"0123456789");
+        assert_eq!(&slice_range(&key, body.clone(), 2, 3).unwrap()[..], b"234");
+        assert_eq!(slice_range(&key, body.clone(), 10, 0).unwrap().len(), 0);
+        for (offset, len) in [(8, 3), (11, 0), (u64::MAX, 2)] {
+            let err = slice_range(&key, body.clone(), offset, len).unwrap_err();
+            assert!(
+                matches!(err, StorageError::RangeOutOfBounds { size: 10, .. }),
+                "{offset}+{len}: {err:?}"
+            );
+        }
+    }
 
     #[test]
     fn rejects_dangerous_keys() {

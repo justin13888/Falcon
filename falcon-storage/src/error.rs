@@ -34,6 +34,16 @@ pub enum StorageError {
         elapsed: Duration,
     },
 
+    /// A ranged read asked for bytes past the end of the object: the index
+    /// that named the range disagrees with the bytes stored.
+    #[error("range {offset}+{len} is outside {key} ({size} bytes)")]
+    RangeOutOfBounds {
+        key: String,
+        offset: u64,
+        len: u64,
+        size: u64,
+    },
+
     #[error("encryption error: {0}")]
     Encryption(#[from] EncryptionError),
 
