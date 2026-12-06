@@ -380,6 +380,34 @@ async fn a_job_runs_to_ready_and_downloads_its_clip() {
 }
 
 #[tokio::test]
+async fn a_retained_clip_holds_no_fragment_a_download_read() {
+    let rig = rig(&two_recordings(), 2).await;
+    let queue = ExportQueue::new(rig.exporter.clone(), QueueLimits::default());
+    let job = queue.submit("user:a".into(), rig.range(0, 60)).unwrap();
+    queue.run_next().await;
+    // The job's layout is the scan's: the payload starts after its header.
+    let payload = rig.scan(0, 60).await.unwrap().layout.header.len() as u64;
+    // Reading the first payload byte caches its fragment for that
+    // download only.
+    let first = queue.download(job.id).unwrap();
+    let byte = first.read(payload, payload).await.unwrap();
+    for key in &rig.keys {
+        rig.media
+            .delete(&StorageKey::new(key.clone()).unwrap())
+            .await
+            .unwrap();
+    }
+    assert_eq!(first.read(payload, payload).await.unwrap(), byte);
+    // A later download starts with nothing cached, so it reads storage.
+    let second = queue.download(job.id).unwrap();
+    assert!(second.read(payload, payload).await.is_err());
+    // Once a download ends, nothing it read is kept.
+    drop(first);
+    let third = queue.download(job.id).unwrap();
+    assert!(third.read(payload, payload).await.is_err());
+}
+
+#[tokio::test]
 async fn a_job_over_a_range_with_no_footage_fails() {
     let rig = rig(&two_recordings(), 2).await;
     let queue = ExportQueue::new(rig.exporter.clone(), QueueLimits::default());
