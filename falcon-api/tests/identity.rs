@@ -1026,6 +1026,59 @@ async fn hls_streams_need_a_credential_and_a_grant() {
     assert_eq!(status("/other".into(), None).await, 200);
 }
 
+/// The guard reads the camera the handler will serve. axum percent-decodes
+/// the path before `Path<CameraId>` sees it, so an id the guard cannot parse
+/// from the raw path (`%30` for `0`) is refused rather than waved through to
+/// a handler that decodes it into an ungranted camera.
+#[tokio::test]
+async fn hls_refuses_an_id_the_guard_cannot_read() {
+    use tower::ServiceExt as _;
+
+    let h = Harness::new().await;
+    let (mine, theirs) = (h.camera("mine").await, h.camera("theirs").await);
+    let (id, token) = h.account("quin", Role::Viewer).await;
+    h.grant(id, &[mine]).await;
+    let app = axum::Router::new()
+        .route(
+            "/streams/{camera_id}/master.m3u8",
+            axum::routing::get(
+                |axum::extract::Path(camera): axum::extract::Path<CameraId>| async move {
+                    camera.to_string()
+                },
+            ),
+        )
+        .layer(axum::middleware::from_fn_with_state(
+            h.api.context().auth.clone(),
+            falcon_api::require_stream_access,
+        ));
+    let get = |path: String| {
+        let (app, token) = (app.clone(), token.clone());
+        async move {
+            let req = axum::http::Request::builder()
+                .uri(path)
+                .header("authorization", format!("Bearer {token}"))
+                .body(axum::body::Body::empty())
+                .unwrap();
+            app.oneshot(req).await.unwrap().status().as_u16()
+        }
+    };
+    let encode_first = |c: CameraId| {
+        let s = c.to_string();
+        format!("%{:02X}{}", s.as_bytes()[0], &s[1..])
+    };
+    assert_eq!(get(format!("/streams/{mine}/master.m3u8")).await, 200);
+    assert_eq!(get(format!("/streams/{theirs}/master.m3u8")).await, 404);
+    assert_eq!(
+        get(format!("/streams/{}/master.m3u8", encode_first(theirs))).await,
+        404
+    );
+    assert_eq!(
+        get(format!("/streams/{}/master.m3u8", encode_first(mine))).await,
+        404
+    );
+    assert_eq!(get("/streams/nope/master.m3u8".into()).await, 404);
+}
+
 /// Under `auth.enabled = false` (`dev-noauth`) HLS stays open, as it was
 /// before accounts existed: a dev player sends no credential.
 #[tokio::test]
