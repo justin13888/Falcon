@@ -12,7 +12,10 @@ use async_trait::async_trait;
 use falcon_api::{
     AuthFailureReason, AuthRejection, AuthSettings, OidcClaims, PROBLEM_BASE, TokenVerifier,
 };
-use falcon_core::{CameraId, DetectionEventRow, EventId};
+use falcon_core::{
+    AudioEventRow, CameraId, DetectionEventRow, EventId, RecordingId, ReviewItemId, ReviewItemRow,
+    ReviewSeverity,
+};
 use falcon_db::Role;
 use jiff::Timestamp;
 use serde_json::{Value, json};
@@ -396,6 +399,111 @@ async fn camera_grants_are_enforced_across_routes() {
     let me: Value = h.client.get("/api/me").bearer(&token).send().await.json();
     assert_eq!(me["all_cameras"], false);
     assert_eq!(me["cameras"], json!([]));
+    h.client.assert_conformance();
+}
+
+/// Recordings, review items and sound events follow their camera's grant:
+/// an ungranted camera's are 404s on reads and marks, and are left out of
+/// lists, while the granted camera's are served.
+#[tokio::test]
+async fn camera_grants_cover_recordings_review_and_audio() {
+    let h = Harness::new().await;
+    let (mine, theirs) = (h.camera("mine").await, h.camera("theirs").await);
+    let (id, token) = h.account("gina", Role::Operator).await;
+    h.grant(id, &[mine]).await;
+    let now = Timestamp::now();
+    let repos = &h.infra.repos;
+    let recording = |c| async move { repos.recordings.start(c, now).await.unwrap().id };
+    let (my_rec, their_rec) = (recording(mine).await, recording(theirs).await);
+    let review = |camera_id| ReviewItemRow {
+        id: ReviewItemId::new(),
+        camera_id,
+        severity: ReviewSeverity::Alert,
+        started_at: now,
+        ended_at: None,
+        labels: vec!["person".into()],
+        zones: vec![],
+        recording_id: None,
+        segment_id: None,
+        acknowledged_at: None,
+        bookmarked_at: None,
+        false_positive_at: None,
+    };
+    let (my_item, their_item) = (review(mine), review(theirs));
+    let sound = |camera_id| AudioEventRow {
+        id: EventId::new(),
+        camera_id,
+        recording_id: None,
+        segment_id: None,
+        occurred_at: now,
+        label: "glass_break".into(),
+        confidence: 0.9,
+        acknowledged_at: None,
+    };
+    let (my_sound, their_sound) = (sound(mine), sound(theirs));
+    for row in [&my_item, &their_item] {
+        repos.reviews.upsert(row).await.unwrap();
+    }
+    for row in [&my_sound, &their_sound] {
+        repos.audio.insert(row).await.unwrap();
+    }
+
+    let call = |method: &'static str, path: String| {
+        let (h, token) = (&h, token.clone());
+        async move {
+            let req = match method {
+                "GET" => h.client.get(&path),
+                "PUT" => h.client.put(&path),
+                "POST" => h.client.post(&path),
+                _ => h.client.delete(&path),
+            };
+            req.bearer(&token).send().await.status().as_u16()
+        }
+    };
+    let routes = |rec: RecordingId, item: ReviewItemId, sound: EventId| {
+        let mut routes = vec![
+            ("GET", format!("/api/recordings/{rec}")),
+            ("GET", format!("/api/recordings/{rec}/segments")),
+            ("GET", format!("/api/review/{item}")),
+            ("GET", format!("/api/review/{item}/detections")),
+        ];
+        for mark in ["acknowledged", "bookmarked", "false-positive"] {
+            routes.push(("PUT", format!("/api/review/{item}/{mark}")));
+            routes.push(("DELETE", format!("/api/review/{item}/{mark}")));
+        }
+        routes.push(("POST", format!("/api/audio-events/{sound}/acknowledge")));
+        routes
+    };
+    for (method, path) in routes(their_rec, their_item.id, their_sound.id) {
+        assert_eq!(call(method, path.clone()).await, 404, "{method} {path}");
+    }
+    for (method, path) in routes(my_rec, my_item.id, my_sound.id) {
+        let status = call(method, path.clone()).await;
+        assert!((200..300).contains(&status), "{method} {path}: {status}");
+    }
+    // The ungranted camera's rows were left as they were.
+    let theirs_now = repos.reviews.get(their_item.id).await.unwrap().unwrap();
+    assert_eq!(theirs_now, their_item);
+    let sound_now = repos.audio.get(their_sound.id).await.unwrap().unwrap();
+    assert_eq!(sound_now.acknowledged_at, None);
+
+    let listed = |path: &'static str| {
+        let (h, token) = (&h, token.clone());
+        async move {
+            let rows: Vec<Value> = h.client.get(path).bearer(&token).send().await.json();
+            rows.iter()
+                .map(|r| r["id"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(listed("/api/review").await, [my_item.id.to_string()]);
+    assert_eq!(listed("/api/audio-events").await, [my_sound.id.to_string()]);
+    let filtered = format!("/api/review?camera_id={theirs}");
+    let rows: Vec<Value> = h.client.get(&filtered).bearer(&token).send().await.json();
+    assert!(rows.is_empty(), "{rows:?}");
+    let filtered = format!("/api/audio-events?camera_id={theirs}");
+    let rows: Vec<Value> = h.client.get(&filtered).bearer(&token).send().await.json();
+    assert!(rows.is_empty(), "{rows:?}");
     h.client.assert_conformance();
 }
 
