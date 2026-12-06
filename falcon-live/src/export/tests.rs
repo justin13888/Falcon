@@ -292,6 +292,30 @@ async fn only_fragments_overlapping_the_range_are_exported() {
 }
 
 #[tokio::test]
+async fn a_repeated_inline_clip_reuses_its_scan() {
+    let rig = rig(&two_recordings(), 2).await;
+    let queue = ExportQueue::new(rig.exporter.clone(), QueueLimits::default());
+    let first = queue.clip(rig.range(0, 60)).await.unwrap();
+    // With every init segment gone, a new scan would find no footage; a
+    // player's next Range request still gets the clip it started on.
+    for key in &rig.keys {
+        let recording = key.rsplit_once('/').unwrap().0;
+        let _ = rig
+            .media
+            .delete(&StorageKey::new(format!("{recording}/init.m4s")).unwrap())
+            .await;
+    }
+    let again = queue.clip(rig.range(0, 60)).await.unwrap();
+    assert_eq!(again.etag(), first.etag());
+    assert_eq!(again.len(), first.len());
+    // Another range is scanned anew.
+    assert!(matches!(
+        queue.clip(rig.range(0, 5)).await,
+        Err(ExportError::NoFootage)
+    ));
+}
+
+#[tokio::test]
 async fn a_range_with_no_footage_has_no_clip() {
     let rig = rig(&two_recordings(), 2).await;
     assert!(rig.scan(-100, -50).await.is_none());
