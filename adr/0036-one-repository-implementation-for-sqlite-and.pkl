@@ -11,7 +11,8 @@ context {
 }
 decision {
   "Each repository has one sqlx implementation. Its queries use $N placeholders, which both drivers accept, and run against whichever pool the URL chose; rows decode through one function generic over the backend's row."
-  "A query whose SQL differs by dialect branches on the backend inside that method; today that is only the event journal's high-water mark."
+  "A query whose SQL differs by dialect branches on the backend inside that method; today that is only the event journal's high-water mark, its prune, and its append."
+  "A PostgreSQL journal append holds a transaction-scoped advisory lock from drawing its seq to committing, so appends from any number of connections or replicas commit in seq order and a reader paging by seq never passes one still in flight."
   "PostgreSQL stores each value in SQLite's form: UUIDs and fixed-width RFC 3339 timestamps as TEXT, integers as BIGINT, embeddings as BYTEA. Timestamp and sorted name columns are COLLATE \"C\" so they compare byte by byte, as in SQLite."
   "A PostgreSQL migration keeps its SQLite twin's number and produces the same schema, so one ordinal names one change on both backends; each new migration adds both files."
   "The PostgreSQL event journal keeps the highest pruned seq in a one-row table, the role sqlite_sequence plays in SQLite, so latest_seq never falls after a prune and never counts an uncommitted insert."
@@ -19,7 +20,8 @@ decision {
 consequences {
   "A query is written and reviewed once, and the contract suite proves it on both backends."
   "PostgreSQL loses native uuid and timestamptz types; ad-hoc SQL against it compares text, and time arithmetic in SQL needs a cast."
-  "On PostgreSQL a journal seq can skip values, because a conflicting insert still draws from the identity; it still never repeats or decreases."
+  "A journal seq can skip values on both backends, because a refused duplicate append still consumes one; it never repeats or decreases."
+  "PostgreSQL journal appends are serialized database-wide, which bounds their rate by one round trip each; at the event rates of ADR 0011 that is far from a limit."
   "A SQLite-only construct in a shared query fails only on PostgreSQL, so every repository method must stay covered by the contract suite."
 }
 alternatives {

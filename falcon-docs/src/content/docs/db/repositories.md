@@ -243,7 +243,9 @@ the same struct from mocks.
   impossible.
 - **D3 — No multi-statement transactions anywhere.** Every repository
   method is one statement; there is no `begin()`/transaction surface on
-  `Pool`. Consequence accepted deliberately: cross-plane sequences are
+  `Pool`. The one exception is internal: a PostgreSQL journal append takes
+  a transaction-scoped advisory lock before its insert, so appends commit in
+  `seq` order (adr/0036). Consequence accepted deliberately: cross-plane sequences are
   non-atomic — retention deletes the storage object **then** the row
   (`falcon-stream/src/retention.rs:126-129`), and a crash in between leaves
   a row pointing at a deleted object until the next sweep retries
