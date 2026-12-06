@@ -167,3 +167,12 @@ audience = "falcon"
 # name = "porch"
 # polygon = [[0.05, 0.55], [0.95, 0.55], [0.95, 0.98], [0.05, 0.98]]
 # sensitivity = 0.015   # optional; inherits motion_sensitivity when absent
+# objects = ["person"]  # optional; labels that make a review item an alert
+# min_area = 0.01       # optional; smallest box counted, fraction of the frame
+# loitering_seconds = 5 # optional; time in the zone before an object counts
+#
+# Privacy masks (adr/0037): blanked in every analysis frame before motion
+# and inference; recorded footage is not masked.
+# [[cameras.front_door.masks]]
+# name = "neighbour"
+# polygon = [[0.0, 0.0], [0.3, 0.0], [0.3, 0.4], [0.0, 0.4]]
