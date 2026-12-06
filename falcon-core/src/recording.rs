@@ -222,7 +222,8 @@ pub struct RecordingSettings {
     /// `continuous_days`; `0` keeps it forever.
     #[serde(default = "default_event_days")]
     pub event_days: u32,
-    /// Most bytes of sealed footage the camera keeps; `0` is no quota.
+    /// Most bytes of tiered footage the camera keeps; a chunk awaiting its
+    /// tier is not counted. `0` is no quota.
     #[serde(default)]
     pub quota_bytes: u64,
     /// Seconds before a review item or motion whose footage is kept with

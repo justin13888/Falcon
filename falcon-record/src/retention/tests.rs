@@ -475,7 +475,7 @@ async fn the_quota_evicts_non_event_footage_first() {
     let kept: Vec<bool> = futures::future::join_all(c.iter().map(|s| f.exists(s))).await;
     // 600 bytes to 200: the four non-event chunks go, both events stay.
     assert_eq!(kept, [true, false, true, false, false, false]);
-    assert_eq!(f.chunks.sealed_bytes(cam.0).await.unwrap(), 200);
+    assert_eq!(f.chunks.tiered_bytes(cam.0).await.unwrap(), 200);
 
     let s = RecordingSettings {
         quota_bytes: 150,

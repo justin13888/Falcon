@@ -42,8 +42,9 @@ its camera: nothing of it is deleted until it is fixed.
    the longer of `continuous_days` and `event_days` (`0` = forever, never
    listed). A non-event chunk is checked against review items again
    first; one that now overlaps an item is promoted to `event` instead.
-3. **Quota.** While the camera's sealed bytes exceed `quota_bytes`, delete
-   its oldest non-event chunks, then its oldest event chunks.
+3. **Quota.** While the camera's tiered bytes exceed `quota_bytes`, delete
+   its oldest non-event chunks, then its oldest event chunks. A chunk
+   awaiting its tier is neither counted nor deleted.
 
 Every chunk tiered or deleted spends the shared budget; the rest waits for
 the next sweep. Each deletion is **object first, then row** (fragment rows

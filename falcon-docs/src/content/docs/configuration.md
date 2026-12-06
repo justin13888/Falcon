@@ -289,7 +289,7 @@ label, the embedded `id` is the UUID used in the database
 | `recording.mode` | `continuous` | `continuous` \| `motion` \| `events` | what retention keeps outside every schedule window: every chunk, chunks with motion (a motion gate runs), or only chunks overlapping a review item. Every frame is recorded whatever the mode |
 | `recording.continuous_days` | `7` | `[0, 3650]`; `0` = forever | days to keep chunks the mode keeps that overlap no review item |
 | `recording.event_days` | `30` | `[0, 3650]`; `0` = forever | days to keep chunks overlapping a review item (not marked false positive), when longer than `continuous_days` |
-| `recording.quota_bytes` | `0` | u64; `0` = none | most bytes of sealed footage the camera keeps; over it, the oldest non-event chunks go first, then the oldest event chunks |
+| `recording.quota_bytes` | `0` | u64; `0` = none | most bytes of tiered footage the camera keeps (a chunk awaiting its tier is not counted); over it, the oldest non-event chunks go first, then the oldest event chunks |
 | `recording.pre_roll_seconds` | `10` | `[0, 300]` | footage before a review item or motion kept with it |
 | `recording.post_roll_seconds` | `10` | `[0, 300]` | footage after a review item or motion kept with it |
 | `recording.schedule.utc_offset` | `+00:00` | `±HH:MM` or `Z`, at most ±18:00 | the fixed offset schedule windows are read in; it does not follow daylight saving time |

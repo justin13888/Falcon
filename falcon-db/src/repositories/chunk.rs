@@ -56,10 +56,12 @@ pub trait ChunkRepo: Send + Sync + 'static {
         from: Timestamp,
         to: Timestamp,
     ) -> Result<bool, DbError>;
-    /// The bytes of the camera's sealed chunks: what its quota counts.
-    async fn sealed_bytes(&self, camera_id: CameraId) -> Result<u64, DbError>;
-    /// The camera's sealed chunks in quota-eviction order: every non-event
-    /// chunk oldest end first, then the event chunks oldest end first.
+    /// The bytes of the camera's tiered chunks: what its quota counts. A
+    /// sealed chunk still awaiting its tier is not counted (adr/0043).
+    async fn tiered_bytes(&self, camera_id: CameraId) -> Result<u64, DbError>;
+    /// The camera's tiered chunks in quota-eviction order: every non-event
+    /// chunk oldest end first, then the event chunks oldest end first. A
+    /// chunk awaiting its tier is never a candidate (adr/0043).
     async fn list_quota_candidates(
         &self,
         camera_id: CameraId,
@@ -257,10 +259,10 @@ impl ChunkRepo for SqlxChunkRepo {
     }
 
     #[instrument(skip(self), fields(camera_id = %camera_id))]
-    async fn sealed_bytes(&self, camera_id: CameraId) -> Result<u64, DbError> {
+    async fn tiered_bytes(&self, camera_id: CameraId) -> Result<u64, DbError> {
         let total: Option<i64> = on_pool!(self.pool, |p| sqlx::query_scalar(
             "SELECT CAST(SUM(size_bytes) AS BIGINT) FROM chunks \
-             WHERE camera_id = $1 AND state = 'sealed'"
+             WHERE camera_id = $1 AND state = 'sealed' AND tier <> 'pending'"
         )
         .bind(camera_id.to_string())
         .fetch_one(p)
@@ -277,7 +279,7 @@ impl ChunkRepo for SqlxChunkRepo {
         on_pool!(self.pool, |p| sqlx::query(concat!(
             "SELECT ",
             columns!(),
-            " FROM chunks WHERE camera_id = $1 AND state = 'sealed' \
+            " FROM chunks WHERE camera_id = $1 AND state = 'sealed' AND tier <> 'pending' \
              ORDER BY CASE WHEN tier = 'event' THEN 1 ELSE 0 END ASC, ended_at ASC LIMIT $2"
         ))
         .bind(camera_id.to_string())
@@ -351,7 +353,7 @@ mod tests {
         expiry_and_eviction_feeds_take_sealed_chunks_by_end,
         tiers_partition_the_expiry_feed,
         motion_between_sees_only_sealed_chunks_with_motion,
-        quota_counts_sealed_bytes_and_evicts_events_last,
+        quota_counts_tiered_bytes_and_evicts_events_last,
         delete_cascades_to_the_fragment_index,
     );
 
@@ -658,17 +660,19 @@ mod tests {
         );
     }
 
-    /// The quota counts sealed bytes only, and evicts every non-event chunk
-    /// before any event chunk, oldest first within each.
-    async fn quota_counts_sealed_bytes_and_evicts_events_last(pool: Pool) {
+    /// The quota counts tiered sealed bytes only, never takes a chunk
+    /// awaiting its tier, and evicts every non-event chunk before any event
+    /// chunk, oldest first within each.
+    async fn quota_counts_tiered_bytes_and_evicts_events_last(pool: Pool) {
         let (pool, cam, rec) = setup(pool).await;
         let repo = SqlxChunkRepo::new(pool);
-        assert_eq!(repo.sealed_bytes(cam).await.unwrap(), 0);
+        assert_eq!(repo.tiered_bytes(cam).await.unwrap(), 0);
         let base = Timestamp::now() - SignedDuration::from_hours(1);
         let min = |m: i64| base + SignedDuration::from_mins(m);
         let old_event = sealed(&repo, (cam, rec), 0, min(0), 100, true).await;
         let continuous = sealed(&repo, (cam, rec), 1, min(1), 200, true).await;
-        let pending = sealed(&repo, (cam, rec), 2, min(2), 300, true).await;
+        // Sealed but awaiting its tier: neither counted nor a candidate.
+        let _pending = sealed(&repo, (cam, rec), 2, min(2), 300, true).await;
         repo.set_tier(&old_event.storage_key, ChunkTier::Event)
             .await
             .unwrap();
@@ -677,7 +681,7 @@ mod tests {
             .unwrap();
         repo.open(&chunk(cam, rec, 9, min(9))).await.unwrap();
 
-        assert_eq!(repo.sealed_bytes(cam).await.unwrap(), 600);
+        assert_eq!(repo.tiered_bytes(cam).await.unwrap(), 300);
         let order: Vec<_> = repo
             .list_quota_candidates(cam, 10)
             .await
@@ -685,15 +689,8 @@ mod tests {
             .into_iter()
             .map(|c| c.storage_key)
             .collect();
-        assert_eq!(
-            order,
-            [
-                continuous.storage_key,
-                pending.storage_key,
-                old_event.storage_key
-            ]
-        );
-        assert_eq!(repo.sealed_bytes(CameraId::new()).await.unwrap(), 0);
+        assert_eq!(order, [continuous.storage_key, old_event.storage_key]);
+        assert_eq!(repo.tiered_bytes(CameraId::new()).await.unwrap(), 0);
     }
 
     /// Deleting a chunk deletes its fragment rows with it.

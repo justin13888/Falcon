@@ -430,8 +430,10 @@ impl RetentionSweeper {
         Ok(())
     }
 
-    /// Delete the camera's quota candidates until its sealed bytes fit
-    /// `quota`, or the budget runs out.
+    /// Delete the camera's quota candidates until its tiered bytes fit
+    /// `quota`, or the budget runs out. A chunk awaiting its tier is
+    /// neither counted nor deleted: the review items that decide it may not
+    /// be reported yet, so it waits for tiering like any other.
     async fn enforce_quota(
         &self,
         camera_id: CameraId,
@@ -439,7 +441,7 @@ impl RetentionSweeper {
         budget: &mut u32,
         report: &mut SweepReport,
     ) -> Result<(), RecordError> {
-        let mut used = self.chunks.sealed_bytes(camera_id).await?;
+        let mut used = self.chunks.tiered_bytes(camera_id).await?;
         while used > quota && *budget > 0 {
             let batch = self
                 .chunks
