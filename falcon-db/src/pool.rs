@@ -329,9 +329,14 @@ async fn connect_postgres(config: &DatabaseConfig) -> Result<sqlx::PgPool, DbErr
 /// query string (`?password=…` is legal in a PostgreSQL URL) and the
 /// userinfo's password (`postgres://user:secret@host`). A string that is
 /// not a URL may be a libpq keyword/value string (`host=db password=…`), so
-/// its `password` pair is dropped too.
+/// its `password` pair is dropped too. A string is a URL only where what
+/// precedes its first `://` is an RFC 3986 scheme, so a keyword/value
+/// string holding `://` in a value is still read as one.
 fn sanitize_url(url: &str) -> String {
-    let Some((scheme, rest)) = url.split_once("://") else {
+    let Some((scheme, rest)) = url
+        .split_once("://")
+        .filter(|(scheme, _)| is_url_scheme(scheme))
+    else {
         let kept = without_password_pair(url);
         return kept.split('?').next().unwrap_or(&kept).to_owned();
     };
@@ -344,6 +349,14 @@ fn sanitize_url(url: &str) -> String {
         }
         None => format!("{scheme}://{rest}"),
     }
+}
+
+/// Whether `s` is an RFC 3986 scheme: a letter, then letters, digits, `+`,
+/// `-`, or `.`. No scheme holds the `=` or whitespace of a libpq pair.
+fn is_url_scheme(s: &str) -> bool {
+    let mut chars = s.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
 }
 
 /// `s` with every libpq `password = value` pair removed and every other
