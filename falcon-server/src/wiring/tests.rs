@@ -374,11 +374,13 @@ fn motion_zones_resolve_inherited_sensitivity() {
                 name: "explicit".to_string(),
                 polygon: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
                 sensitivity: Some(0.015),
+                ..falcon_core::ZoneConfig::default()
             },
             falcon_core::ZoneConfig {
                 name: "inherits".to_string(),
                 polygon: vec![[0.0, 0.0], [0.5, 0.0], [0.5, 1.0], [0.0, 1.0]],
                 sensitivity: None,
+                ..falcon_core::ZoneConfig::default()
             },
         ],
         ..cfg

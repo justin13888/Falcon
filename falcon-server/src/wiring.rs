@@ -53,9 +53,9 @@ pub(crate) enum WiringError {
     #[error("camera row carries an unparsable URL `{url}`: {reason}")]
     InvalidCameraUrl { url: String, reason: String },
     #[error(
-        "camera {camera} carries an invalid zones_json override: {reason}. The API validates \
-         zones before writing them, so this row was edited out of band; clear \
-         cameras.zones_json or fix it"
+        "camera {camera} carries an invalid zones_json or masks_json override: {reason}. The \
+         API validates zones and masks before writing them, so this row was edited out of \
+         band; clear the column or fix it"
     )]
     InvalidCameraZones {
         camera: falcon_core::CameraId,

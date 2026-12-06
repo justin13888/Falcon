@@ -1,6 +1,6 @@
 //! Cameras, their zones and their live stream.
 
-use falcon_core::ZoneConfig;
+use falcon_core::{MaskConfig, ZoneConfig};
 use jiff::Timestamp;
 use kynos::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -41,8 +41,9 @@ pub enum ZoneSource {
     Api,
 }
 
-/// One motion zone: a polygon in normalized `[0, 1]` frame coordinates,
-/// origin top-left (stream/recording.md "Per-camera polygon zones").
+/// One zone: a polygon in normalized `[0, 1]` frame coordinates, origin
+/// top-left (stream/recording.md "Per-camera polygon zones"), with the
+/// object filters that make a review item an alert (adr/0037).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
 pub struct CameraZone {
     pub name: String,
@@ -51,6 +52,14 @@ pub struct CameraZone {
     /// The fraction of the zone that must change to fire, in `(0, 1]`.
     /// Absent inherits the camera's `motion_sensitivity`.
     pub sensitivity: Option<f64>,
+    /// Object labels the zone counts. Absent or empty counts every label.
+    pub objects: Option<Vec<String>>,
+    /// The smallest object the zone counts, as a fraction of the frame's
+    /// area in `[0, 1)`. Absent is `0`: any size.
+    pub min_area: Option<f64>,
+    /// Seconds an object must stay in the zone before it counts, in
+    /// `[0, 86400]`. Absent is `0`: on entry.
+    pub loitering_seconds: Option<f64>,
 }
 
 impl From<&ZoneConfig> for CameraZone {
@@ -59,6 +68,9 @@ impl From<&ZoneConfig> for CameraZone {
             name: z.name.clone(),
             polygon: z.polygon.clone(),
             sensitivity: z.sensitivity.map(f64::from),
+            objects: Some(z.objects.clone()),
+            min_area: Some(f64::from(z.min_area)),
+            loitering_seconds: Some(z.loitering_seconds),
         }
     }
 }
@@ -70,6 +82,37 @@ impl From<CameraZone> for ZoneConfig {
             name: z.name,
             polygon: z.polygon,
             sensitivity: z.sensitivity.map(|s| s as f32),
+            objects: z.objects.unwrap_or_default(),
+            min_area: z.min_area.map_or(0.0, |a| a as f32),
+            loitering_seconds: z.loitering_seconds.unwrap_or(0.0),
+        }
+    }
+}
+
+/// One analysis mask: a polygon in normalized `[0, 1]` frame coordinates
+/// whose pixels analysis never sees (adr/0037). Recorded footage is not
+/// masked.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
+pub struct CameraMask {
+    pub name: String,
+    /// `[x, y]` vertices, at least three, every coordinate in `[0, 1]`.
+    pub polygon: Vec<[f64; 2]>,
+}
+
+impl From<&MaskConfig> for CameraMask {
+    fn from(m: &MaskConfig) -> Self {
+        Self {
+            name: m.name.clone(),
+            polygon: m.polygon.clone(),
+        }
+    }
+}
+
+impl From<CameraMask> for MaskConfig {
+    fn from(m: CameraMask) -> Self {
+        Self {
+            name: m.name,
+            polygon: m.polygon,
         }
     }
 }
@@ -89,12 +132,30 @@ pub struct Camera {
     /// the config file's, else none (the implicit whole-frame zone).
     pub zones: Vec<CameraZone>,
     pub zones_source: ZoneSource,
+    /// The effective analysis masks, resolved like `zones`.
+    pub masks: Vec<CameraMask>,
+    pub masks_source: ZoneSource,
+}
+
+/// A camera's effective zones and masks, each with where it came from.
+#[derive(Debug, Clone)]
+pub struct CameraRegions {
+    pub zones: Vec<CameraZone>,
+    pub zones_source: ZoneSource,
+    pub masks: Vec<CameraMask>,
+    pub masks_source: ZoneSource,
 }
 
 impl Camera {
-    /// Present a camera row with its effective zones.
+    /// Present a camera row with its effective zones and masks.
     #[must_use]
-    pub fn new(row: falcon_db::Camera, zones: Vec<CameraZone>, zones_source: ZoneSource) -> Self {
+    pub fn new(row: falcon_db::Camera, regions: CameraRegions) -> Self {
+        let CameraRegions {
+            zones,
+            zones_source,
+            masks,
+            masks_source,
+        } = regions;
         Self {
             id: row.id.as_uuid(),
             name: row.name,
@@ -106,6 +167,8 @@ impl Camera {
             updated_at: row.updated_at,
             zones,
             zones_source,
+            masks,
+            masks_source,
         }
     }
 }
@@ -135,6 +198,14 @@ pub struct UpdateCamera {
 #[derive(Debug, Clone, Serialize, Deserialize, Schema)]
 pub struct SetZones {
     pub zones: Vec<CameraZone>,
+}
+
+/// A camera's complete new mask list. It replaces the current list; an empty
+/// list is a legal override meaning "no masks", distinct from clearing the
+/// override.
+#[derive(Debug, Clone, Serialize, Deserialize, Schema)]
+pub struct SetMasks {
+    pub masks: Vec<CameraMask>,
 }
 
 /// Where a camera's live HLS stream is served.

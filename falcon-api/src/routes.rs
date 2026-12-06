@@ -65,6 +65,8 @@ pub(crate) fn router() -> Router<Api> {
                     cameras::remove_camera,
                     cameras::set_camera_zones,
                     cameras::clear_camera_zones,
+                    cameras::set_camera_masks,
+                    cameras::clear_camera_masks,
                     cameras::live_stream,
                 ])
                 .mount(kynos::routes![

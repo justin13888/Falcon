@@ -11,7 +11,8 @@ mod playback;
 mod system;
 
 pub use cameras::{
-    AddCamera, Camera, CameraState, CameraZone, LiveStream, SetZones, UpdateCamera, ZoneSource,
+    AddCamera, Camera, CameraMask, CameraRegions, CameraState, CameraZone, LiveStream, SetMasks,
+    SetZones, UpdateCamera, ZoneSource,
 };
 pub use events::{
     AudioEvent, CameraStateChange, DetectionEvent, SegmentWritten, StreamEvent, SystemHealth,

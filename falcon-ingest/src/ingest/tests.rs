@@ -96,6 +96,7 @@ fn camera_config(url: &str) -> CameraConfig {
         motion_luma_threshold: 12,
         motion_cooldown_seconds: 10.0,
         zones: Vec::new(),
+        masks: Vec::new(),
         detection_enabled: false,
         face_enabled: false,
     }

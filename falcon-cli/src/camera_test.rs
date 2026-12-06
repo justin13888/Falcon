@@ -215,6 +215,7 @@ fn resolve_target(cfg: &FalconConfig, args: &CameraTestArgs) -> Result<ProbeTarg
                 motion_luma_threshold: 12,
                 motion_cooldown_seconds: 10.0,
                 zones: Vec::new(),
+                masks: Vec::new(),
                 detection_enabled: false,
                 face_enabled: false,
             };
