@@ -587,6 +587,13 @@ mod tests {
                 "dbname=postgres://falcon:s3cret password=1@db/falcon",
                 "dbname=postgres://falcon@db/falcon",
             ),
+            // A quoted value holding `://` and a `:` before its closing
+            // quote, then an `@` and a password pair: the userinfo span runs
+            // across the closing quote, and the pair is still dropped.
+            (
+                "application_name='http://host:8080' user=me@corp password=s3cret",
+                "application_name='http://host@corp",
+            ),
         ] {
             let sanitized = sanitize_url(dsn);
             assert_eq!(sanitized, shown, "{dsn}");
