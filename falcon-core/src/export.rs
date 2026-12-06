@@ -1,4 +1,4 @@
-//! The clip export port (adr/0041): a camera's footage over a time range as
+//! The clip export port (adr/0042): a camera's footage over a time range as
 //! one progressive MP4, inline for short ranges and through a bounded job
 //! queue for long ones.
 //!

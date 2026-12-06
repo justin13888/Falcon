@@ -474,7 +474,7 @@ which owns exposing segment time ranges and gaps to the frontend and is
 ### MP4 clip export
 
 A range is also downloadable as one progressive MP4
-(adr/0041-clip-export-as-a-lazily-read-progressive-mp4.pkl), served by the
+(adr/0042-clip-export-as-a-lazily-read-progressive-mp4.pkl), served by the
 REST API rather than these routes:
 
 | Operation | Range | Answers |

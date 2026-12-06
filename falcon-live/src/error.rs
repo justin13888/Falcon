@@ -12,7 +12,7 @@ pub enum LiveError {
     Database(#[from] DbError),
 
     /// A clip's footage was deleted or changed between its scan and a read
-    /// of its bytes (adr/0041).
+    /// of its bytes (adr/0042).
     #[error("the clip's footage was deleted or changed since it was scanned")]
     ClipChanged,
 }

@@ -100,7 +100,7 @@ pub struct ApiContext {
     pub config_masks: Arc<HashMap<CameraId, Vec<MaskConfig>>>,
     /// Live journal entries for the event stream (adr/0033).
     pub feed: JournalFeed,
-    /// Clip export: inline clips and export jobs (adr/0041).
+    /// Clip export: inline clips and export jobs (adr/0042).
     pub exports: Arc<dyn ClipExporter>,
     /// Cancelled at shutdown; ends every open event stream so the host's
     /// graceful drain is not held open by a connection that never finishes.

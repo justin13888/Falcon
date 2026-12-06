@@ -1,4 +1,4 @@
-//! Clip export (adr/0041): a camera's footage over a range as one
+//! Clip export (adr/0042): a camera's footage over a range as one
 //! progressive MP4, inline for up to 10 minutes and through an export job
 //! for up to 6 hours. Both downloads answer `Range` and `If-Range`.
 

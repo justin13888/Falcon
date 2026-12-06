@@ -1,4 +1,4 @@
-//! Clip export (adr/0041): a camera's footage over a time range as one
+//! Clip export (adr/0042): a camera's footage over a time range as one
 //! progressive MP4.
 //!
 //! An export is two passes over the stored fragments. The scan

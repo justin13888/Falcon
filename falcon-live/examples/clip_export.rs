@@ -7,7 +7,7 @@
 //!
 //! The recorder stores footage as fMP4 fragments appended to minute-long
 //! chunks, each fragment indexed by its byte range (adr/0036). A clip is
-//! made in two passes over them (adr/0041):
+//! made in two passes over them (adr/0042):
 //!
 //! 1. **Scan.** Every fragment overlapping the range is read once and only
 //!    its sample table kept, which is enough to lay out `ftyp + moov` with

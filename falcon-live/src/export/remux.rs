@@ -1,4 +1,4 @@
-//! fMP4 fragments to one progressive MP4 (adr/0041).
+//! fMP4 fragments to one progressive MP4 (adr/0042).
 //!
 //! A [`ClipBuilder`] is fed each recording's init segment and then its
 //! fragments, in media order. It keeps only the sample tables; the samples'

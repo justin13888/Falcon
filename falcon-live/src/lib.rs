@@ -1,7 +1,7 @@
 //! Falcon live: the per-camera HLS / LL-HLS assembler and its registry,
 //! serving live edges and recorded playback over HTTP
 //! (adr/0029-crate-topology.pkl), and clip export as progressive MP4
-//! (adr/0041).
+//! (adr/0042).
 
 mod error;
 mod export;

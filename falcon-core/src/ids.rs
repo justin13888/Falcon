@@ -138,7 +138,7 @@ define_id!(
     "ApiTokenId"
 );
 define_id!(
-    /// Identifier for a clip export job (adr/0041).
+    /// Identifier for a clip export job (adr/0042).
     ExportId,
     "ExportId"
 );

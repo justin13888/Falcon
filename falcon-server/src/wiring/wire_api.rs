@@ -126,7 +126,7 @@ pub(super) fn spawn_event_journal(
     (feed, handle)
 }
 
-/// The clip exporter, with its job worker supervised (adr/0041). The worker
+/// The clip exporter, with its job worker supervised (adr/0042). The worker
 /// stops when shutdown begins, abandoning a job in progress.
 pub(super) fn spawn_export_queue(
     media: &Arc<ChunkStore>,
