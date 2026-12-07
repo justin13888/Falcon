@@ -326,7 +326,8 @@ keep secrets.
 
 - **D7 — The client has no configuration surface of its own; consumers own
   their parameter sources.** `camera doctor` takes `--onvif` and the
-  `--user`/`--password-env` pair it shares with RTSP
+  credentials it shares with RTSP (`--user`/`--password-env`, else
+  `--url`'s inline `user:pass@`)
   ([../reference/camera-report-v2.md](../reference/camera-report-v2.md)), with RTSP-host derivation
   as its convenience default. The recording path's endpoint source is the
   **explicit, per-camera `cameras.<label>.onvif_url` config key**

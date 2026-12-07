@@ -1,0 +1,61 @@
+/// The forms `templates:check` must refuse, each fixture breaking one rule,
+/// and the one it must accept. Every refusal is pinned to the rule that
+/// caused it, so a fixture that fails for an unrelated reason (a typo, a
+/// missing key) does not pass as a refusal.
+amends "pkl:test"
+
+import "pkl:test"
+
+import "IssueForm.pkl"
+
+/// A fixture checked as the only file of a template directory, under the
+/// name GitHub would read it by.
+local function checked(fixture: String, name: String): () -> String = () ->
+  IssueForm.check(new Mapping { [name] = read("fixtures/\(fixture).yml") })
+
+local function refusal(fixture: String, rule: String): Boolean =
+  test.catch(checked(fixture, "form.yml")).startsWith(rule)
+
+local function undefined(key: String): String =
+  "Tried to read property `\(key)` but its value is undefined."
+
+facts {
+  ["a form using every element type and key"] {
+    checked("valid", "form.yml").apply() == "form.yml: Valid\n"
+  }
+  ["the committed forms and chooser"] {
+    IssueForm.check(read*("../ISSUE_TEMPLATE/*")).contains("config.yml: template chooser")
+  }
+  ["an unknown key"] { refusal("unknown-key", "`require` is not a key of LengthValidations") }
+  ["a field with no label"] { refusal("missing-label", undefined("label")) }
+  ["an unknown element type"] { refusal("unknown-type", "body element type `text` is not one of") }
+  ["two fields with one id"] {
+    refusal("duplicate-id", "Type constraint `hasUniqueIds(this)` violated.")
+  }
+  ["an id with a space"] {
+    refusal("bad-id", #"Type constraint `matches(Regex("[A-Za-z0-9_-]+"))` violated."#)
+  }
+  ["a form of only markdown"] {
+    refusal("markdown-only", "Type constraint `hasField(this)` violated.")
+  }
+  ["markdown with an id"] { refusal("markdown-with-id", "`id` is not a key of Markdown") }
+  ["a repeated dropdown option"] {
+    refusal("duplicate-option", "Type constraint `isDistinct` violated.")
+  }
+  ["a default past the options"] {
+    refusal("default-out-of-range", "Type constraint `this < options.length` violated.")
+  }
+  ["a default beside a None option"] {
+    refusal("default-with-none", #"Type constraint `!(options.toList().contains("None")"#)
+  }
+  ["a form with no description"] { refusal("missing-description", undefined("description")) }
+  ["a checkbox option with no label"] { refusal("checkbox-without-label", undefined("label")) }
+  ["a contact link with no about"] {
+    test.catch(checked("config-without-about", "config.yml")).startsWith(undefined("about"))
+  }
+  ["two forms with one name"] {
+    test
+      .catch(() -> IssueForm.check(read*("fixtures/duplicate-name/*")))
+      .startsWith("Type constraint `hasUniqueNames(this)` violated.")
+  }
+}

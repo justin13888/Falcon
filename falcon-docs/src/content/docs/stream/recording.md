@@ -357,6 +357,22 @@ in one of two shapes chosen by whether a visual gate exists:
 | yes | `OnvifBackedGate` (composite) | forces `LumaDeltaGate` open for `motion_cooldown_seconds` on a **start** edge, and drives the `OnvifMotionGate` that takes over if the visual gate latches fail-open |
 | no | `OnvifMotionGate` | is the gate: records while the device reports motion, plus `motion_cooldown_seconds` after it stops |
 
+Both windows are over frame **arrival**, like the audio one below: the
+driver stamps each notification with Falcon's own clock as it is delivered
+(never the device's `UtcTime`, which a camera without a working RTC gets
+wrong), and `OnvifMotionGate` keeps the device's edges as windows from a
+start edge to its stop edge plus `motion_cooldown_seconds`. A frame records
+when its `received_at` falls inside one, however late the recorder decides
+it, so a recorder lagging ingest still marks exactly the footage that
+arrived during the motion and its cooldown. The gate also times each
+motion on the monotonic clock, so a wall clock stepping back while motion
+is live splits the window rather than losing it: the part before the step
+covers as long as the motion lasted from its start, and the motion goes
+on from where it opened on the stepped clock, through the cooldown. A
+step during a cooldown already running can still cut it short. Fail-open is the exception: it
+describes the feed now, so while it holds every frame records whatever its
+arrival.
+
 Only the **start** edge forces the visual gate open. A device saying "motion
 ended" must never *close* a gate Falcon's own analysis is still holding open
 — the override is one-way by construction, exactly as the audio one is, and
@@ -397,7 +413,7 @@ a quiet driveway from a disabled rule.
 
 #### Audio-triggered force-open
 
-`LumaDeltaGate::force_open(cooldown)` (`motion.rs`) is the gate's one
+`LumaDeltaGate::force_open(at, cooldown)` (`motion.rs`) is the gate's one
 override input — the receiving end of [audio-triggered
 recording](../cv/audio.md): the audio analyzer calls it (through the
 composition root's `MotionGateDirectory`, which implements falcon-cv's
@@ -405,23 +421,34 @@ composition root's `MotionGateDirectory`, which implements falcon-cv's
 qualifies is owned entirely by [cv/audio](../cv/audio.md). Pinned
 semantics:
 
-- **While armed, `decide` returns `Record` unconditionally** — every frame
-  kind, keyframe or not, with **no visual consultation**: the override is a
-  wall-clock window (`Instant::now() + cooldown`), not a media-time
-  decision, because the triggering sound carries no PTS on this camera's
-  video timeline.
-- **One-way and non-blocking.** `force_open` stores a deadline under the
+- **For a frame that arrived inside the window, `decide` returns `Record`
+  unconditionally** — every frame kind, keyframe or not, with **no visual
+  consultation**. The window is `[at, at + cooldown)` over frame
+  **arrival** (`received_at`, stamped at ingest), with `at` the instant the
+  analyzer emitted the event on the same wall clock. Not media time,
+  because the triggering sound carries no PTS on this camera's video
+  timeline; and not the instant of the decision, which trails arrival by
+  however far the recorder lags ingest, up to the whole write queue
+  (adr/0053) — keyed on that, a lag past the cooldown left the tail of the
+  window unmarked and marked frames from before the sound.
+- **One-way and non-blocking.** `force_open` stores a window under the
   state lock and returns; it cannot close the gate, cannot block a
   `decide`, and cannot fail (D5 does not apply — there is no error path).
   A classifier failure therefore can never stop a recording
   ([cv/audio](../cv/audio.md) D3).
-- **Re-arm replaces.** A further call restarts the window from the new
-  instant; windows never accumulate.
-- **Expiry restores the visual decision with no state carried over.** The
-  luma analysis (`observe_keyframe`) keeps running throughout the window,
-  so at expiry the gate is exactly where visual motion alone would have put
-  it — an `Active` gate stays `Active` on its own cooldown, an `Idle` gate
-  resumes skipping.
+- **Re-arm extends.** A further call adds its own window, merged with one
+  it overlaps; it never shortens or erases a window a lagging recorder has
+  yet to reach. Windows the recorder is a minute past, having decided a
+  frame inside or just before them, are pruned; a frame
+  more than a minute behind the newest decided is the wall clock stepping
+  back, and restarts that horizon from it, so windows opened on the
+  stepped clock still match. At most 64 are held: past that the two oldest merge into the span covering
+  both, recording more rather than less.
+- **Outside every window the visual decision stands, with no state carried
+  over.** The luma analysis (`observe_keyframe`) keeps running throughout
+  the window, so after it the gate is exactly where visual motion alone
+  would have put it — an `Active` gate stays `Active` on its own cooldown,
+  an `Idle` gate resumes skipping.
 - `AlwaysRecord` cameras have no gate registered in the directory; the
   trigger is a no-op there because they already record unconditionally.
 

@@ -362,7 +362,7 @@ fn the_onvif_subscription_also_drives_the_analysis_trigger() {
         .expect("an onvif motion source gets a trigger");
     let sink = motion.onvif_sink.clone().unwrap();
     assert_eq!(device.verdict(), falcon_vision::DeviceVerdict::Unknown);
-    sink.motion(true);
+    sink.motion(true, jiff::Timestamp::now());
     assert_eq!(device.verdict(), falcon_vision::DeviceVerdict::Motion);
     sink.feed_lost();
     assert_eq!(device.verdict(), falcon_vision::DeviceVerdict::Unknown);
@@ -399,7 +399,11 @@ fn the_chain_hands_its_analyzer_the_device_its_driver_feeds() {
                 AnalysisMotion::Onvif(d) | AnalysisMotion::Both(d) => d.clone(),
                 AnalysisMotion::Luma => panic!("{source:?} analysed as luma"),
             };
-            motion.onvif_sink.as_ref().unwrap().motion(true);
+            motion
+                .onvif_sink
+                .as_ref()
+                .unwrap()
+                .motion(true, jiff::Timestamp::now());
             assert_eq!(
                 device.verdict(),
                 DeviceVerdict::Motion,
@@ -659,10 +663,12 @@ async fn recording_trigger_forces_only_the_target_gate() {
     dir.insert(gated, gate.clone());
     dir.insert(other, other_gate.clone());
 
-    dir.force_open(gated, std::time::Duration::from_secs(30));
+    let armed = jiff::Timestamp::now();
+    dir.force_open(gated, armed, std::time::Duration::from_secs(30));
     // An unregistered camera never panics the trigger path.
     dir.force_open(
         falcon_core::CameraId::new(),
+        armed,
         std::time::Duration::from_secs(30),
     );
 
@@ -672,7 +678,7 @@ async fn recording_trigger_forces_only_the_target_gate() {
         pts: std::time::Duration::ZERO,
         dts: std::time::Duration::ZERO,
         is_keyframe: false,
-        received_at: jiff::Timestamp::now(),
+        received_at: armed,
     };
     assert_eq!(
         gate.decide(&frame).await.unwrap(),
@@ -683,6 +689,99 @@ async fn recording_trigger_forces_only_the_target_gate() {
         other_gate.decide(&frame).await.unwrap(),
         MotionDecision::Skip,
         "a neighbor camera's gate is untouched"
+    );
+}
+
+/// One-second chunks of a lagging recorder: which of the chunks starting
+/// `chunks` seconds after `t0` the recorder marks as motion, when it
+/// decides every 100 ms frame they hold only after `gate`'s windows have
+/// long since elapsed on the wall clock. A chunk is marked when any frame in
+/// it is, as the recorder marks one (adr/0044).
+async fn lagging_chunk_marks(
+    gate: &dyn falcon_media::MotionGate,
+    codec: VideoCodec,
+    t0: jiff::Timestamp,
+    chunks: std::ops::Range<i64>,
+) -> Vec<(i64, bool)> {
+    use falcon_media::{FrameKind, MediaFrame, MotionDecision};
+    tokio::time::advance(std::time::Duration::from_secs(120)).await;
+    let mut marks = Vec::new();
+    for chunk in chunks {
+        let mut marked = false;
+        for tenth in 0..10 {
+            let at = t0
+                + jiff::SignedDuration::from_secs(chunk)
+                + jiff::SignedDuration::from_millis(tenth * 100);
+            let frame = MediaFrame {
+                payload: bytes::Bytes::from_static(b"f"),
+                kind: FrameKind::Video(codec),
+                pts: std::time::Duration::ZERO,
+                dts: std::time::Duration::ZERO,
+                is_keyframe: false,
+                received_at: at,
+            };
+            marked |= gate.decide(&frame).await.unwrap() == MotionDecision::Record;
+        }
+        marks.push((chunk, marked));
+    }
+    marks
+}
+
+/// #110 at the wiring level: an H.265 camera on a CPU host gates on its
+/// device through the composite, and a recorder lagging far past the
+/// cooldown still marks every chunk that arrived during the device's motion
+/// plus its cooldown, and none before or after it.
+#[tokio::test(start_paused = true)]
+async fn a_lagging_recorder_marks_every_chunk_of_device_motion_and_cooldown() {
+    let cfg = falcon_core::CameraConfig {
+        recording: falcon_core::RecordingSettings {
+            mode: falcon_core::RecordingMode::Motion,
+            ..falcon_core::RecordingSettings::default()
+        },
+        onvif_events: true,
+        onvif_url: Some(url::Url::parse("http://cam.lan/onvif/device_service").unwrap()),
+        motion_cooldown_seconds: 5.0,
+        ..testkit::synthetic_camera_config(falcon_core::CameraId::new())
+    };
+    let motion = camera_motion(&cfg, &cpu_capability(), false);
+    let sink = motion.onvif_sink.clone().unwrap();
+    let t0 = jiff::Timestamp::now();
+    sink.feed_restored();
+    sink.motion(true, t0);
+    tokio::time::advance(std::time::Duration::from_secs(3)).await;
+    sink.motion(false, t0 + jiff::SignedDuration::from_secs(3));
+
+    let marks = lagging_chunk_marks(&*motion.selected.gate, VideoCodec::H265, t0, -3..12).await;
+    let expected: Vec<(i64, bool)> = (-3..12).map(|c| (c, (0..8).contains(&c))).collect();
+    assert_eq!(
+        marks, expected,
+        "motion [0s, 3s) plus a 5s cooldown marks exactly chunks 0..8"
+    );
+}
+
+/// The audio trigger's window, through the same directory the analyzer
+/// drives, marks every chunk that arrived inside it for a lagging recorder.
+#[tokio::test(start_paused = true)]
+async fn a_lagging_recorder_marks_every_chunk_of_a_sound_triggered_window() {
+    use falcon_vision::RecordingTrigger as _;
+    let cfg = falcon_core::CameraConfig {
+        recording: falcon_core::RecordingSettings {
+            mode: falcon_core::RecordingMode::Motion,
+            ..falcon_core::RecordingSettings::default()
+        },
+        ..testkit::synthetic_camera_config(falcon_core::CameraId::new())
+    };
+    let selected = select_motion_gate(&cfg, &cpu_capability());
+    let dir = MotionGateDirectory::default();
+    dir.insert(cfg.id, selected.luma.clone().unwrap());
+    let t0 = jiff::Timestamp::now();
+    dir.force_open(cfg.id, t0, std::time::Duration::from_secs(5));
+
+    let marks = lagging_chunk_marks(&*selected.gate, VideoCodec::H264, t0, -3..9).await;
+    let expected: Vec<(i64, bool)> = (-3..9).map(|c| (c, (0..5).contains(&c))).collect();
+    assert_eq!(
+        marks, expected,
+        "a 5s window from the sound marks exactly chunks 0..5"
     );
 }
 

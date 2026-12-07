@@ -287,16 +287,18 @@ fn redact_ipv4(text: &str) -> String {
     out
 }
 
-/// Percent-decode a URL component.
-fn percent_decode(raw: &str) -> Result<String, std::string::FromUtf8Error> {
+/// Percent-decode a URL component. An escape is `%` and exactly two hex
+/// digits (RFC 3986 §2.1); any other `%` is kept as written.
+pub(super) fn percent_decode(raw: &str) -> Result<String, std::string::FromUtf8Error> {
     let bytes = raw.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while let Some(&byte) = bytes.get(i) {
-        let hex = bytes
-            .get(i + 1..i + 3)
-            .and_then(|pair| std::str::from_utf8(pair).ok())
-            .and_then(|pair| u8::from_str_radix(pair, 16).ok());
+        let hex = match bytes.get(i + 1..i + 3) {
+            Some(&[high, low]) => hex_digit(high).zip(hex_digit(low)),
+            _ => None,
+        }
+        .map(|(high, low)| high << 4 | low);
         match (byte, hex) {
             (b'%', Some(decoded)) => {
                 out.push(decoded);
@@ -309,6 +311,14 @@ fn percent_decode(raw: &str) -> Result<String, std::string::FromUtf8Error> {
         }
     }
     String::from_utf8(out)
+}
+
+/// The value of one ASCII hex digit; `None` for anything else, a sign
+/// included.
+fn hex_digit(byte: u8) -> Option<u8> {
+    char::from(byte)
+        .to_digit(16)
+        .and_then(|digit| u8::try_from(digit).ok())
 }
 
 /// Hash a serial for publication:

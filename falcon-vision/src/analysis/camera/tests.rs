@@ -372,7 +372,7 @@ fn device_after(notifications: &[bool], max_alarm: Option<Duration>) -> Arc<Devi
     ));
     let source: Arc<dyn crate::OnvifMotionSink> = device.clone();
     for active in notifications {
-        source.motion(*active);
+        source.motion(*active, jiff::Timestamp::now());
     }
     device
 }
@@ -444,7 +444,7 @@ async fn a_stuck_device_alarm_expires() {
     tokio::time::sleep(Duration::from_millis(20)).await;
     // Resent motion-on is not a new alarm.
     let sink: Arc<dyn crate::OnvifMotionSink> = device.clone();
-    sink.motion(true);
+    sink.motion(true, jiff::Timestamp::now());
     let rig = analyse_with(moving_person(), false, AnalysisMotion::Onvif(device)).await;
     assert_eq!(*rig.detector.crops.lock(), 0);
 }

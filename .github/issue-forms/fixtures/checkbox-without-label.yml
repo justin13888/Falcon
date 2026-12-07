@@ -1,0 +1,9 @@
+name: Checkbox without label
+description: Every checkbox option needs a label
+body:
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: Confirm
+      options:
+        - required: true

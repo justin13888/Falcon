@@ -671,11 +671,11 @@ async fn small_source_rebuilds_masks_at_native_dimensions() {
 /// S68 Verify: `force_open` records unconditionally on a visually static
 /// scene — every frame kind, keyframe or not — and after the cooldown the
 /// gate returns to its normal visual decision with no state carried over.
-/// `start_paused`: the force-open window runs on `tokio::time::Instant`, so
-/// the paused virtual clock drives it deterministically — no wall-clock
-/// sleep margins to flake under CI scheduling jitter.
-#[tokio::test(start_paused = true)]
+/// The window is over frame arrival, so the frames carry their own
+/// `received_at` and no clock is raced.
+#[tokio::test]
 async fn force_open_records_a_static_scene_then_releases_after_cooldown() {
+    let ms = jiff::SignedDuration::from_millis;
     let g = gate();
     // Static scene: seeded and Idle.
     observe_and_decide(&g, 0.0, &flat(100)).await;
@@ -684,47 +684,54 @@ async fn force_open_records_a_static_scene_then_releases_after_cooldown() {
         MotionDecision::Skip
     );
 
-    g.force_open(Duration::from_millis(80));
+    let armed = Timestamp::now();
+    g.force_open(armed, Duration::from_millis(80));
     // While armed: keyframes and inter-frames both record, with no analysis
     // rendezvous (the CV feed has not covered these PTS values at all).
+    let keyframe = MediaFrame {
+        received_at: armed + ms(10),
+        ..keyframe_at(4.0)
+    };
+    assert_eq!(g.decide(&keyframe).await.unwrap(), MotionDecision::Record);
     assert_eq!(
-        g.decide(&keyframe_at(4.0)).await.unwrap(),
-        MotionDecision::Record
-    );
-    assert_eq!(
-        g.decide(&inter_frame_at(4.1)).await.unwrap(),
+        g.decide(&inter_frame_received(4.1, armed + ms(20)))
+            .await
+            .unwrap(),
         MotionDecision::Record
     );
 
     // After expiry: back to the normal visual decision — the scene is still
     // static, so Skip.
-    tokio::time::sleep(Duration::from_millis(120)).await;
-    assert_eq!(
-        observe_and_decide(&g, 6.0, &flat(100)).await,
-        MotionDecision::Skip
-    );
+    let keyframe = MediaFrame {
+        received_at: armed + ms(120),
+        ..keyframe_at(6.0)
+    };
+    g.observe_keyframe(keyframe.pts, &flat(100));
+    assert_eq!(g.decide(&keyframe).await.unwrap(), MotionDecision::Skip);
 }
 
-/// A further qualifying event re-arms the window from the new instant
-/// rather than extending it cumulatively. Paused virtual time: the
-/// re-arm/expiry boundaries are exact, not raced against real sleeps.
-#[tokio::test(start_paused = true)]
-async fn force_open_rearms_from_the_new_instant() {
+/// A further qualifying event inside a live window extends it to its own
+/// end, rather than restarting or shortening it.
+#[tokio::test]
+async fn force_open_rearming_extends_the_window() {
+    let ms = jiff::SignedDuration::from_millis;
     let g = gate();
     observe_and_decide(&g, 0.0, &flat(100)).await;
-    g.force_open(Duration::from_millis(40));
-    tokio::time::sleep(Duration::from_millis(25)).await;
-    // Re-arm: the window now runs 80ms from *this* instant.
-    g.force_open(Duration::from_millis(80));
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    let armed = Timestamp::now();
+    g.force_open(armed, Duration::from_millis(40));
+    // Re-armed 25ms in: the window now runs to 105ms.
+    g.force_open(armed + ms(25), Duration::from_millis(80));
     // 75ms after the first arm (past its 40ms), inside the re-armed window.
     assert_eq!(
-        g.decide(&inter_frame_at(1.0)).await.unwrap(),
+        g.decide(&inter_frame_received(1.0, armed + ms(75)))
+            .await
+            .unwrap(),
         MotionDecision::Record
     );
-    tokio::time::sleep(Duration::from_millis(60)).await;
     assert_eq!(
-        g.decide(&inter_frame_at(2.0)).await.unwrap(),
+        g.decide(&inter_frame_received(2.0, armed + ms(105)))
+            .await
+            .unwrap(),
         MotionDecision::Skip
     );
 }
@@ -740,13 +747,104 @@ async fn force_open_never_closes_an_active_gate() {
         observe_and_decide(&g, 2.0, &with_block(100, 200, 80, 40)).await,
         MotionDecision::Record
     );
-    // An already-expired force-open window must not flip the verdict.
-    g.force_open(Duration::ZERO);
+    // An empty force-open window must not flip the verdict.
+    g.force_open(Timestamp::now(), Duration::ZERO);
     assert_eq!(
         g.decide(&inter_frame_at(3.0)).await.unwrap(),
         MotionDecision::Record,
         "the visual Active state stands on its own"
     );
+}
+
+/// An inter-frame at `pts_secs` that reached ingest at `at`.
+fn inter_frame_received(pts_secs: f64, at: Timestamp) -> MediaFrame {
+    MediaFrame {
+        received_at: at,
+        ..inter_frame_at(pts_secs)
+    }
+}
+
+/// #110: a recorder lagging ingest by more than the cooldown decides each
+/// frame after the force-open window has elapsed on the wall clock. The
+/// window must hold for the frames that *arrived* inside it, and only for
+/// them: a frame that arrived before the sound is not forced open just
+/// because it is decided while the window is live.
+#[tokio::test(start_paused = true)]
+async fn a_lagging_recorder_keys_the_force_open_window_on_frame_arrival() {
+    const COOLDOWN: Duration = Duration::from_millis(80);
+    const LAG: Duration = Duration::from_millis(200);
+    let ms = jiff::SignedDuration::from_millis;
+    let g = gate();
+    observe_and_decide(&g, 0.0, &flat(100)).await;
+    assert_eq!(
+        observe_and_decide(&g, 2.0, &flat(100)).await,
+        MotionDecision::Skip
+    );
+
+    let armed = Timestamp::now();
+    g.force_open(armed, COOLDOWN);
+    assert_eq!(
+        g.decide(&inter_frame_received(2.1, armed - ms(1)))
+            .await
+            .unwrap(),
+        MotionDecision::Skip,
+        "a frame that arrived before the sound is not forced open"
+    );
+
+    tokio::time::advance(COOLDOWN + LAG).await;
+    for (pts, offset, expected) in [
+        (2.2, 0, MotionDecision::Record),
+        (2.3, 40, MotionDecision::Record),
+        (2.4, 79, MotionDecision::Record),
+        (2.5, 80, MotionDecision::Skip),
+        (2.6, 200, MotionDecision::Skip),
+    ] {
+        assert_eq!(
+            g.decide(&inter_frame_received(pts, armed + ms(offset)))
+                .await
+                .unwrap(),
+            expected,
+            "a frame that arrived {offset}ms after the arm"
+        );
+    }
+}
+
+/// Later arms extend coverage rather than replace it: a lagging recorder
+/// still owes the frames of an earlier window, so a second sound neither
+/// shortens an overlapping window nor erases a disjoint one.
+#[tokio::test(start_paused = true)]
+async fn a_lagging_recorder_keeps_every_armed_window() {
+    const COOLDOWN: Duration = Duration::from_millis(80);
+    let ms = jiff::SignedDuration::from_millis;
+    let g = gate();
+    observe_and_decide(&g, 0.0, &flat(100)).await;
+
+    let armed = Timestamp::now();
+    // Overlapping: [0, 80) and [50, 130) cover [0, 130).
+    g.force_open(armed, COOLDOWN);
+    g.force_open(armed + ms(50), COOLDOWN);
+    // Disjoint: [300, 380).
+    g.force_open(armed + ms(300), COOLDOWN);
+    tokio::time::advance(Duration::from_secs(1)).await;
+
+    for (pts, offset, expected) in [
+        (1.0, 10, MotionDecision::Record),
+        (1.1, 100, MotionDecision::Record),
+        (1.2, 129, MotionDecision::Record),
+        (1.3, 130, MotionDecision::Skip),
+        (1.4, 250, MotionDecision::Skip),
+        (1.5, 300, MotionDecision::Record),
+        (1.6, 379, MotionDecision::Record),
+        (1.7, 380, MotionDecision::Skip),
+    ] {
+        assert_eq!(
+            g.decide(&inter_frame_received(pts, armed + ms(offset)))
+                .await
+                .unwrap(),
+            expected,
+            "a frame that arrived {offset}ms after the first arm"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------

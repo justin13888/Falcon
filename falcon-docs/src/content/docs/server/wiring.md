@@ -116,9 +116,10 @@ heart of it — the implementation-selection matrix.
     `statvfs` may stall). It feeds the disk gauges and the sweeper's
     eviction, never `/readyz` (adr/0017).
     With encryption on, the supervised `key-provisioner` task stores
-    today's and tomorrow's data key for every camera and `system` at
-    once and then hourly (`PROVISION_INTERVAL`), so a database backup
-    holds the keys of the next day's footage (adr/0051,
+    the data keys of today, tomorrow and the day after for every camera
+    and `system` at once and then hourly (`PROVISION_INTERVAL`), so a
+    database backup taken at any time, even before its day's first pass,
+    holds the keys of the next day's footage (adr/0052,
     [operations/backup-restore](../operations/backup-restore.md)); a
     failed pass is logged and retried.
 13. GraphQL context/schema, token verifier, release-safety guard,

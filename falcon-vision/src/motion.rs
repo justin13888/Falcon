@@ -10,6 +10,7 @@ mod luma;
 pub(crate) mod onvif;
 #[cfg(test)]
 mod tests;
+mod windows;
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
@@ -24,6 +25,7 @@ use tracing::{debug, warn};
 use falcon_media::{FrameKind, MediaFrame, VideoCodec};
 use falcon_media::{MotionDecision, MotionGate, StreamError};
 use luma::LumaFrame;
+use windows::ArrivalWindows;
 
 /// Naive size-delta gate: emits `Record` if the payload size for the
 /// current frame differs from the previous frame's by more than
@@ -193,15 +195,14 @@ struct GateState {
     /// smaller than the analysis buffer, or a resolution rollover). Empty
     /// when no zones are configured. Never rebuilt per frame.
     masks: Vec<ZoneMask>,
-    /// Audio force-open deadline ([stream/recording] "Audio-triggered
-    /// force-open"; cv/audio.md "Audio-triggered recording"): while
-    /// `Instant::now()` is before it, `decide` returns `Record`
-    /// unconditionally. `None` = no override. Wall-clock monotonic time, not
-    /// media time — the sound event that arms it carries no PTS on this
-    /// camera's media timeline. `tokio::time::Instant` (identical to a std
-    /// `Instant` in production) so tests drive the window on the paused
-    /// virtual clock instead of racing real sleeps.
-    forced_open_until: Option<tokio::time::Instant>,
+    /// Audio force-open windows ([stream/recording] "Audio-triggered
+    /// force-open"; cv/audio.md "Audio-triggered recording"): `decide`
+    /// returns `Record` unconditionally for a frame whose `received_at`
+    /// falls inside one. Arrival time, not media time — the sound event that
+    /// arms it carries no PTS on this camera's media timeline — and not the
+    /// instant of the decision, which trails arrival by the recorder's lag
+    /// (#110).
+    forced_open: ArrivalWindows,
     /// Fail-open latch ([stream/recording] D11): `true` once the gate has
     /// concluded its analysis feed can never (or does never) deliver a
     /// verdict — the camera's codec is un-analyzable on the selected decode
@@ -279,7 +280,7 @@ impl LumaDeltaGate {
                 last_confirmed_pts: None,
                 last_analyzed_pts: None,
                 masks,
-                forced_open_until: None,
+                forced_open: ArrivalWindows::default(),
                 fail_open: false,
                 starvation_timeouts: 0,
                 decided_pts: None,
@@ -478,17 +479,21 @@ impl LumaDeltaGate {
         ssim.is_some_and(|s| s < confirm_below)
     }
 
-    /// Force the gate open for `cooldown` from now ([stream/recording]
-    /// "Audio-triggered force-open"): while the window is armed, `decide`
-    /// records unconditionally. A **one-way, non-blocking** override — this
-    /// call can open the gate and do nothing else: it cannot close it,
-    /// cannot block it, and cannot fail. A further call re-arms the window
-    /// from the new instant (replace, not accumulate). When the window
-    /// expires the gate returns to its normal visual decision with no state
+    /// Force the gate open for frames that arrive within `cooldown` of `at`
+    /// ([stream/recording] "Audio-triggered force-open"): `decide` records
+    /// every frame whose `received_at` falls in `[at, at + cooldown)`
+    /// unconditionally, however late the recorder reaches it. A **one-way,
+    /// non-blocking** override — this call can open the gate and do nothing
+    /// else: it cannot close it, cannot block it, and cannot fail. A further
+    /// call adds its own window, extending one it overlaps; it never shortens
+    /// or erases one a lagging recorder has yet to reach. Outside every
+    /// window the gate makes its normal visual decision with no state
     /// carried over — the luma analysis kept running throughout.
-    pub fn force_open(&self, cooldown: Duration) {
-        let until = tokio::time::Instant::now() + cooldown;
-        self.state.lock().forced_open_until = Some(until);
+    pub fn force_open(&self, at: jiff::Timestamp, cooldown: Duration) {
+        self.state
+            .lock()
+            .forced_open
+            .add(at, windows::after(at, cooldown));
         debug!(camera = %self.camera, cooldown_ms = cooldown.as_millis(),
             "motion gate forced open by sound event");
     }
@@ -506,12 +511,9 @@ impl LumaDeltaGate {
         self.state.lock().fail_open
     }
 
-    /// Whether the audio force-open window is currently armed.
-    fn forced_open(&self) -> bool {
-        self.state
-            .lock()
-            .forced_open_until
-            .is_some_and(|until| tokio::time::Instant::now() < until)
+    /// Whether `frame` arrived inside an audio force-open window.
+    fn forced_open(&self, frame: &MediaFrame) -> bool {
+        self.state.lock().forced_open.contains(frame.received_at)
     }
 
     fn verdict(&self) -> MotionDecision {
@@ -631,10 +633,11 @@ impl LumaDeltaGate {
             return MotionDecision::Record;
         }
         // Audio force-open ([stream/recording] "Audio-triggered
-        // force-open"): while armed the gate records unconditionally, with
-        // no visual consultation. Expiry falls through to the normal
-        // decision below.
-        if self.forced_open() {
+        // force-open"): a frame that arrived inside a window records
+        // unconditionally, with no visual consultation, however far the
+        // write queue has let the recorder lag behind its arrival. Outside
+        // every window it falls through to the normal decision below.
+        if self.forced_open(frame) {
             return MotionDecision::Record;
         }
         let video_keyframe = frame.is_keyframe && matches!(frame.kind, FrameKind::Video(_));

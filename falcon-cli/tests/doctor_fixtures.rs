@@ -38,10 +38,11 @@ use image::RgbImage;
 
 /// Media time between frames: 15 fps.
 const FRAME: Duration = Duration::from_millis(66);
-/// Wall time between frames: the fixtures run ~13x faster than real time.
+/// Wall time between frames of a paced fixture: ~13x faster than real time.
 const PACE: Duration = Duration::from_millis(5);
 
-/// A camera serving a fixed GOP-aligned clip on a loop.
+/// A camera serving a fixed GOP-aligned clip on a loop: paced and endless
+/// by default, or a finite burst with `limit`.
 struct FixtureCamera {
     id: CameraId,
     params: StreamParameters,
@@ -53,6 +54,10 @@ struct FixtureCamera {
     refuse: bool,
     /// Frame the session starts at: non-zero joins mid-GOP.
     start_at: u64,
+    /// Serve this many frames as fast as they are pulled, then end the
+    /// stream, so how much media a session carries does not depend on
+    /// wall time. `None` paces an endless stream at [`PACE`].
+    limit: Option<u64>,
 }
 
 #[async_trait]
@@ -68,11 +73,17 @@ impl CameraIngest for FixtureCamera {
         let frames = self.frames.clone();
         let reorder = self.reorder.clone();
         let codec = self.params.video_codec.unwrap();
-        let stream = futures::stream::unfold(self.start_at, move |i| {
+        let start_at = self.start_at;
+        let limit = self.limit;
+        let stream = futures::stream::unfold(start_at, move |i| {
             let frames = frames.clone();
             let reorder = reorder.clone();
             async move {
-                tokio::time::sleep(PACE).await;
+                match limit {
+                    Some(limit) if i - start_at >= limit => return None,
+                    Some(_) => {}
+                    None => tokio::time::sleep(PACE).await,
+                }
                 let n = frames.len() as u64;
                 let (payload, is_keyframe) = frames[(i % n) as usize].clone();
                 let slot = match &reorder {
@@ -153,6 +164,7 @@ fn h264_camera(width: usize, height: usize, gop: usize) -> FixtureCamera {
         reorder: None,
         refuse: false,
         start_at: 0,
+        limit: None,
     }
 }
 
@@ -195,6 +207,7 @@ fn h265_camera(gop: usize) -> FixtureCamera {
         reorder: None,
         refuse: false,
         start_at: 0,
+        limit: None,
     }
 }
 
@@ -231,17 +244,29 @@ impl BatchDetector for WhitePixels {
     }
 }
 
+/// The record window every paced fixture records under.
+const RECORD_WINDOW: Duration = Duration::from_secs(2);
+
 async fn run(
     main: impl CameraIngest,
     sub: Option<FixtureCamera>,
     detector: DetectorPlan,
+) -> (Observations, tempfile::TempDir) {
+    run_windowed(main, sub, detector, RECORD_WINDOW).await
+}
+
+async fn run_windowed(
+    main: impl CameraIngest,
+    sub: Option<FixtureCamera>,
+    detector: DetectorPlan,
+    record_window: Duration,
 ) -> (Observations, tempfile::TempDir) {
     let scratch = tempfile::tempdir().unwrap();
     let plan = DoctorPlan {
         main: Arc::new(main),
         sub: sub.map(|s| Arc::new(s) as Arc<dyn CameraIngest>),
         probe_timeout: Duration::from_secs(10),
-        record_window: Some(Duration::from_secs(2)),
+        record_window: Some(record_window),
         analysis_window: Duration::from_secs(1),
         detector,
         onvif: None,
@@ -371,15 +396,22 @@ async fn joining_a_live_stream_mid_gop_is_not_held_against_the_camera() {
 /// exemption for the first must not hide them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_gop_longer_than_the_max_segment_records_unaligned_fragments() {
-    // 150 frames at 15 fps: a 10 s GOP. Two seconds of wall time carry
-    // about 26 s of media.
-    let (obs, _scratch) = run(
-        h264_camera(160, 96, 150),
+    // 150 frames at 15 fps: a 10 s GOP. 450 unpaced frames are ~29.7 s of
+    // media with keyframes at 0, 150 and 300. The record stage ends when
+    // the stream does, so its window is only an upper bound: it is the
+    // 10 s probe timeout, not the paced fixtures' 2 s, so that a loaded
+    // host's slow recorder setup cannot cut the stream short.
+    let mut main = h264_camera(160, 96, 150);
+    main.limit = Some(450);
+    let (obs, _scratch) = run_windowed(
+        main,
         Some(h264_camera(160, 96, 10)),
         DetectorPlan::None,
+        Duration::from_secs(10),
     )
     .await;
     let record = obs.record.done().unwrap();
+    assert!(record.media_seconds > 16.0, "{record:#?}");
     assert!(record.fragments >= 3, "{record:#?}");
     assert_eq!(record.fragments_verified, record.fragments, "{record:#?}");
     assert!(record.unaligned_fragments > 0, "{record:#?}");
@@ -407,7 +439,8 @@ async fn an_unreachable_camera_fails() {
 // ---------------------------------------------------------------------------
 
 mod onvif {
-    use falcon_cli::doctor::{Redactor, StreamUrls, build_report};
+    use falcon_cli::doctor::{Redactor, StreamUrls, build_report, prepare};
+    use falcon_cli::{DoctorArgs, TransportArg};
     use falcon_core::RtspTransport;
     use falcon_ingest::OnvifClient;
     use url::Url;
@@ -440,17 +473,33 @@ mod onvif {
         subscribe: bool,
         /// `PullMessages` succeeds, with one motion notification.
         pull: bool,
+        /// Answer only requests carrying a WS-UsernameToken digest for this
+        /// user; anything else gets the mock server's 404.
+        login: Option<&'static str>,
     }
 
     const FULL: Device = Device {
         events: true,
         subscribe: true,
         pull: true,
+        login: None,
     };
 
-    async fn answer(server: &MockServer, element: &str, status: u16, body: String) {
-        Mock::given(method("POST"))
-            .and(body_string_contains(element))
+    /// A POST whose body names `element`, signed in as `login` when set.
+    fn request(element: &str, login: Option<&str>) -> wiremock::MockBuilder {
+        let mock = Mock::given(method("POST")).and(body_string_contains(element));
+        match login {
+            Some(user) => mock
+                .and(body_string_contains(format!(
+                    "<wsse:Username>{user}</wsse:Username>"
+                )))
+                .and(body_string_contains("#PasswordDigest")),
+            None => mock,
+        }
+    }
+
+    async fn answer(server: &MockServer, device: Device, element: &str, status: u16, body: String) {
+        request(element, device.login)
             .respond_with(ResponseTemplate::new(status).set_body_raw(body, "application/soap+xml"))
             .mount(server)
             .await;
@@ -464,6 +513,7 @@ mod onvif {
         let fault = envelope("<s:Fault><s:Reason><s:Text>no</s:Text></s:Reason></s:Fault>");
         answer(
             &server,
+            device,
             "<tds:GetDeviceInformation",
             200,
             envelope(
@@ -484,6 +534,7 @@ mod onvif {
         };
         answer(
             &server,
+            device,
             "<tds:GetCapabilities",
             200,
             envelope(&format!(
@@ -495,6 +546,7 @@ mod onvif {
         .await;
         answer(
             &server,
+            device,
             "<tds:GetScopes",
             200,
             envelope(
@@ -506,6 +558,7 @@ mod onvif {
         .await;
         answer(
             &server,
+            device,
             "<trt:GetProfiles",
             200,
             envelope(
@@ -530,6 +583,7 @@ mod onvif {
         };
         answer(
             &server,
+            device,
             "<tev:CreatePullPointSubscription",
             subscribe.0,
             subscribe.1,
@@ -550,10 +604,9 @@ mod onvif {
         } else {
             (500, fault)
         };
-        answer(&server, "<tev:PullMessages", pull.0, pull.1).await;
+        answer(&server, device, "<tev:PullMessages", pull.0, pull.1).await;
         // A subscription that was opened is closed, whatever the pull did.
-        Mock::given(method("POST"))
-            .and(body_string_contains("<wsnt:Unsubscribe"))
+        request("<wsnt:Unsubscribe", device.login)
             .respond_with(ResponseTemplate::new(200).set_body_raw(
                 envelope("<wsnt:UnsubscribeResponse/>"),
                 "application/soap+xml",
@@ -683,6 +736,59 @@ mod onvif {
             (Status::Warn, vec!["onvif_unreachable".to_string()])
         );
         assert_eq!(check(&obs, CheckId::OnvifEvents).0, Status::Skip);
+    }
+
+    /// Issue #107: `rtsp://user:pass@` is the only credential given, and
+    /// the device refuses anonymous requests. The run built from the
+    /// command line signs ONVIF in with the URL's user and password, and
+    /// neither reaches the report.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn inline_rtsp_credentials_sign_in_to_onvif() {
+        let server = serve(Device {
+            login: Some("admin"),
+            ..FULL
+        })
+        .await;
+        // Port 1 refuses at once, so only the ONVIF stage does any work.
+        let args = DoctorArgs {
+            url: Url::parse("rtsp://admin:s3cr%40t@127.0.0.1:1/stream").unwrap(),
+            sub_url: None,
+            user: None,
+            password_env: None,
+            transport: TransportArg::Tcp,
+            timeout: 5,
+            record_seconds: 0,
+            analysis_seconds: 1,
+            model: None,
+            onvif: Some(device_service(&server)),
+            no_onvif: false,
+            events_seconds: 1,
+            snapshot: None,
+            output: None,
+        };
+        let scratch = tempfile::tempdir().unwrap();
+        let (plan, redactor) = prepare(&args, scratch.path()).unwrap();
+        let obs = diagnose(plan).await;
+        assert_eq!(check(&obs, CheckId::OnvifDevice), (Status::Pass, vec![]));
+        assert_eq!(check(&obs, CheckId::OnvifEvents), (Status::Pass, vec![]));
+
+        let urls = StreamUrls {
+            main: args.url.clone(),
+            sub: None,
+            transport: RtspTransport::Tcp,
+        };
+        let report = build_report(
+            &obs,
+            &assess(&obs),
+            &urls,
+            &redactor,
+            "0.0.0",
+            jiff::Timestamp::now(),
+        );
+        let json = serde_json::to_string(&report).unwrap();
+        for secret in ["s3cr@t", "s3cr%40t", "admin"] {
+            assert!(!json.contains(secret), "{secret} leaked: {json}");
+        }
     }
 }
 

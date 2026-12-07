@@ -50,18 +50,29 @@ Four things, in order of pain-if-lost:
 Each camera's footage of a UTC day is sealed under that camera's data key
 for the day, and that key exists only in the database
 ([../storage/encryption.md](../storage/encryption.md)). Falcon makes each
-key a day ahead: hourly, and at boot, it stores today's and tomorrow's
-key for every camera, and a camera's first seal of a day stores the next
-day's. So a snapshot taken during day D holds every key for D and D+1,
-for every camera that existed an hour before it.
+key ahead: at boot, and then hourly, a provisioning pass stores the keys
+of today, tomorrow and the day after for every camera, and a camera's
+first seal of a day stores that day's and the next day's. Passes are not
+aligned to midnight, so the last pass before a snapshot taken during day
+D ran on D or late on D−1, and either way stored the keys of D and D+1.
+So a snapshot of a running server taken during day D holds every key for
+D and D+1, for every camera that existed at the last pass before it
+(passes start hourly).
 
 Restoring that snapshot opens all footage sealed through the end of
 D+1. Footage sealed **on D+2 or later** — on this host or in its
-replicas — needs a key the snapshot lacks and is lost for good, as is the
-D+1 footage of a camera added less than an hour before the snapshot.
-Hence the daily backup: with one each day, a restore loses no footage the
-object backup holds. Keys are never deleted, so a newer snapshot opens
-everything an older one did.
+replicas — needs a key the snapshot lacks and is lost for good. So is
+the footage of a camera added less than an hour before the snapshot
+(after the last pass before it) that it sealed after the snapshot on a
+day whose key none of its seals before the snapshot made: such a camera
+holds only the keys its own seals made, each seal day's and the next. If
+it sealed on D before the snapshot, it loses nothing through D+1; if it
+had not sealed yet, it loses its D and D+1 footage. A pass that fails is logged as
+a warning and retried an hour later; until one succeeds, the window is
+the last successful pass's. Hence the daily backup: with one each day, a
+restore loses no footage the object backup holds, beyond those
+exceptions. Keys are never deleted, so a newer snapshot opens everything
+an older one did.
 
 ### Restore order
 
