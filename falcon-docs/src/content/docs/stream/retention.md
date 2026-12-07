@@ -21,10 +21,10 @@ take effect, and the only component that removes recorded data.
 a shared budget of **200** chunks tiered or deleted per sweep, and a
 decision delay of **10 min** or two chunk lengths, whichever is longer.
 Each sweep reads the cameras and their effective settings afresh through
-`CameraRecordingPolicies`: every camera row, with the `recording_json`
-API override, else `cameras.<label>.recording`, else keep-forever (a
-camera added through the API). An override that no longer parses skips
-its camera: nothing of it is deleted until it is fixed.
+`CameraRecordingPolicies`: every camera row with its stored
+`recording_json` settings, or keep-forever for a camera with none
+(adr/0046). Settings that no longer parse skip their camera: nothing of
+it is deleted until they are fixed.
 
 ### One pass, per camera
 

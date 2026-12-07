@@ -916,32 +916,30 @@ async fn the_budget_caps_work_per_sweep() {
     assert_eq!(deleted, 5);
 }
 
-/// The effective settings: the API override, else the config file's, else
-/// keep-forever for a camera added through the API.
+/// adr/0046: each camera is swept by its stored settings, read afresh
+/// every sweep; a camera with none keeps its footage forever.
 #[tokio::test]
-async fn camera_policies_prefer_the_override_then_the_config() {
+async fn camera_policies_read_each_cameras_stored_settings() {
     let f = Fixture::new().await;
-    let repo = SqlxCameraRepo::new(f.pool.clone());
-    let (overridden, _) = f.camera().await;
-    let (configured, _) = f.camera().await;
-    let (runtime, _) = f.camera().await;
-    let override_settings = settings(RecordingMode::Events, 1, 2);
-    repo.set_recording(overridden, Some(override_settings.clone()))
+    let repo = Arc::new(SqlxCameraRepo::new(f.pool.clone()));
+    let (stored, _) = f.camera().await;
+    let (bare, _) = f.camera().await;
+    let first = settings(RecordingMode::Events, 1, 2);
+    repo.set_recording(stored, Some(first.clone()))
         .await
         .unwrap();
-    let config_settings = settings(RecordingMode::Motion, 3, 4);
-    let policies = CameraRecordingPolicies::new(
-        Arc::new(repo),
-        HashMap::from([
-            (overridden, config_settings.clone()),
-            (configured, config_settings.clone()),
-        ]),
-    );
+    let policies = CameraRecordingPolicies::new(repo.clone());
     let got: HashMap<_, _> = policies.current().await.unwrap().into_iter().collect();
-    assert_eq!(got.len(), 3);
-    assert_eq!(got[&overridden], override_settings);
-    assert_eq!(got[&configured], config_settings);
-    assert_eq!(got[&runtime], RecordingSettings::keep_forever());
+    assert_eq!(got.len(), 2);
+    assert_eq!(got[&stored], first);
+    assert_eq!(got[&bare], RecordingSettings::keep_forever());
+
+    let second = settings(RecordingMode::Motion, 3, 4);
+    repo.set_recording(stored, Some(second.clone()))
+        .await
+        .unwrap();
+    let got: HashMap<_, _> = policies.current().await.unwrap().into_iter().collect();
+    assert_eq!(got[&stored], second, "a change applies at the next sweep");
 }
 
 /// Fake pressure source: reports `initial` until the first `resample`,

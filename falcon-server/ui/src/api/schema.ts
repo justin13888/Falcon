@@ -16,8 +16,8 @@ export interface paths {
         put?: never;
         /**
          * Adds a camera and starts recording it.
-         * @description If its chain cannot start, the camera is removed again and the request
-         *     fails, so a restart cannot resurrect a camera that never ran.
+         * @description Absent settings take their defaults. A camera whose chain cannot start
+         *     is still added, unhealthy, and retried when it is next changed.
          */
         post: operations["add_camera"];
         delete?: never;
@@ -42,9 +42,9 @@ export interface paths {
         options?: never;
         head?: never;
         /**
-         * Changes a camera's name or URL, and rebuilds its running chain.
-         * @description The change is committed and audited even when the rebuild fails; the
-         *     next restart rebuilds from the committed row.
+         * Changes a camera, and rebuilds its running chain on the result.
+         * @description Absent fields keep their value. The change is committed and audited even
+         *     when the rebuild fails; the camera is then unhealthy with the reason.
          */
         patch: operations["update_camera"];
         trace?: never;
@@ -58,14 +58,13 @@ export interface paths {
         };
         get?: never;
         /**
-         * Replaces a camera's motion zones, overriding the config file's, and applies them to the running camera (a recording boundary).
-         * @description Validation is the config loader's: the same rules and messages,
-         *     including the empty-mask rasterization error at the 320x180 analysis
-         *     resolution.
+         * Replaces a camera's motion zones and applies them to the running camera (a recording boundary).
+         * @description Validation is the loader's: the same rules and messages, including the
+         *     empty-mask rasterization error at the 320x180 analysis resolution.
          */
         put: operations["set_camera_zones"];
         post?: never;
-        /** Clears a camera's zone override: its zones return to the config file's, or none. */
+        /** Removes a camera's zones: motion anywhere in the frame counts. */
         delete: operations["clear_camera_zones"];
         options?: never;
         head?: never;
@@ -80,10 +79,10 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Replaces a camera's analysis masks, overriding the config file's, and applies them to the running camera (a recording boundary). Masked pixels never reach motion detection or inference; recorded footage is not masked (adr/0038). */
+        /** Replaces a camera's analysis masks and applies them to the running camera (a recording boundary). Masked pixels never reach motion detection or inference; recorded footage is not masked (adr/0038). */
         put: operations["set_camera_masks"];
         post?: never;
-        /** Clears a camera's mask override: its masks return to the config file's, or none. */
+        /** Removes a camera's masks: analysis sees the whole frame. */
         delete: operations["clear_camera_masks"];
         options?: never;
         head?: never;
@@ -117,14 +116,14 @@ export interface paths {
         /** Reads a camera's recording mode, schedule and retention tiers. */
         get: operations["get_camera_recording"];
         /**
-         * Replaces a camera's recording settings, overriding the config file's, and rebuilds its running chain (a recording boundary).
+         * Replaces a camera's recording settings and rebuilds its running chain (a recording boundary).
          * @description Day windows and the quota apply to existing footage at the next
          *     retention sweep: lowering them deletes footage. A mode or schedule
          *     change applies to footage not yet tiered.
          */
         put: operations["set_camera_recording"];
         post?: never;
-        /** Clears a camera's recording-settings override: its settings return to the config file's. */
+        /** Clears a camera's recording settings: it returns to continuous recording kept forever. */
         delete: operations["clear_camera_recording"];
         options?: never;
         head?: never;
@@ -638,6 +637,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Reads the runtime settings and their revision. */
+        get: operations["get_settings"];
+        /**
+         * Replaces the runtime settings and applies them without a restart.
+         * @description The write is refused with a 409 unless `revision` is the stored one. The
+         *     models, analysis and every camera are rebuilt on the new settings, so
+         *     recordings start a new segment and open event streams end; requests
+         *     arriving meanwhile answer 503 with `Retry-After`. Settings the server
+         *     cannot run, such as a model that does not load, are rolled back and
+         *     answered with a 422.
+         */
+        put: operations["update_settings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/auth/login": {
         parameters: {
             query?: never;
@@ -1057,6 +1082,62 @@ export interface components {
          */
         CameraState: "disabled" | "connecting" | "healthy" | "degraded" | "unhealthy";
         /**
+         * @description Where a camera's motion comes from.
+         * @enum {string}
+         */
+        MotionSource: "luma" | "onvif" | "both";
+        /** @description How a camera records and is analysed (adr/0046). */
+        CameraSettings: {
+            /** @description A lower-resolution stream analysis decodes instead of the main one. */
+            substream_url?: string | null;
+            /** @description The camera's ONVIF device service, `http` or `https`. */
+            onvif_url?: string | null;
+            /** @description Subscribe to the camera's ONVIF events; needs `onvif_url`. */
+            onvif_events: boolean;
+            motion_source: components["schemas"]["MotionSource"];
+            /**
+             * Format: double
+             * @description Seconds an ONVIF motion event holds motion on, 0 to 3600.
+             */
+            onvif_motion_hold_seconds: number;
+            /**
+             * Format: double
+             * @description Longest an ONVIF alarm is believed, 0 to 86400.
+             */
+            onvif_max_alarm_seconds: number;
+            /**
+             * Format: double
+             * @description Target segment length, 1 to 60 seconds.
+             */
+            segment_duration_seconds: number;
+            /** @description Serve low-latency HLS parts. */
+            llhls: boolean;
+            /**
+             * Format: double
+             * @description Low-latency part length, 0.1 to 4 seconds.
+             */
+            part_duration_seconds: number;
+            /**
+             * Format: double
+             * @description Fraction of the frame that must change, above 0 and up to 1.
+             */
+            motion_sensitivity: number;
+            /**
+             * Format: uint8
+             * @description Luma change a pixel needs to count, 1 to 255.
+             */
+            motion_luma_threshold: number;
+            /**
+             * Format: double
+             * @description Seconds recording continues after motion stops, 0 to 3600.
+             */
+            motion_cooldown_seconds: number;
+            /** @description Run object detection, when it is on globally. */
+            detection_enabled: boolean;
+            /** @description Run face recognition, when it is on globally. */
+            face_enabled: boolean;
+        };
+        /**
          * @description One zone: a polygon in normalized `[0, 1]` frame coordinates, origin
          *     top-left (stream/recording.md "Per-camera polygon zones"), with the
          *     object filters that make a review item an alert (adr/0038).
@@ -1087,11 +1168,6 @@ export interface components {
             loitering_seconds?: number | null;
         };
         /**
-         * @description Where a camera's effective zones come from.
-         * @enum {string}
-         */
-        ZoneSource: "config" | "api";
-        /**
          * @description One analysis mask: a polygon in normalized `[0, 1]` frame coordinates
          *     whose pixels analysis never sees (adr/0038). Recorded footage is not
          *     masked.
@@ -1114,43 +1190,87 @@ export interface components {
             created_at: string;
             /** Format: date-time */
             updated_at: string;
-            /**
-             * @description The effective motion zones: the API override when one is set, else
-             *     the config file's, else none (the implicit whole-frame zone).
-             */
+            settings: components["schemas"]["CameraSettings"];
+            /** @description Whether credentials are stored; they are never returned. */
+            has_credentials: boolean;
+            /** @description The motion zones; none is the whole frame. */
             zones: components["schemas"]["CameraZone"][];
-            zones_source: components["schemas"]["ZoneSource"];
-            /** @description The effective analysis masks, resolved like `zones`. */
+            /** @description The analysis masks. */
             masks: components["schemas"]["CameraMask"][];
-            masks_source: components["schemas"]["ZoneSource"];
+        };
+        /**
+         * @description Changes to a camera's settings; each absent field keeps its value, and
+         *     on a new camera its default. A URL field set to `""` clears it.
+         */
+        CameraSettingsPatch: {
+            substream_url?: string | null;
+            onvif_url?: string | null;
+            onvif_events?: boolean | null;
+            motion_source?: components["schemas"]["MotionSource"] | null;
+            /** Format: double */
+            onvif_motion_hold_seconds?: number | null;
+            /** Format: double */
+            onvif_max_alarm_seconds?: number | null;
+            /** Format: double */
+            segment_duration_seconds?: number | null;
+            llhls?: boolean | null;
+            /** Format: double */
+            part_duration_seconds?: number | null;
+            /** Format: double */
+            motion_sensitivity?: number | null;
+            /** Format: uint8 */
+            motion_luma_threshold?: number | null;
+            /** Format: double */
+            motion_cooldown_seconds?: number | null;
+            detection_enabled?: boolean | null;
+            face_enabled?: boolean | null;
+        };
+        /**
+         * @description A camera's username and password. Sealed under the master key when
+         *     written; never returned.
+         */
+        CameraCredentialsInput: {
+            username: string;
+            password: string;
         };
         /** @description A camera to add. It starts recording as soon as it is added. */
         AddCamera: {
             /** @description Unique among cameras. */
             name: string;
-            /** @description An `rtsp://` or `synthetic://` URL. */
+            /** @description An `rtsp://` or `synthetic://` URL, without credentials in it. */
             url: string;
-            /** @description RTSP transport, `tcp` when absent. */
+            /** @description RTSP transport, `tcp` or `udp`; `tcp` when absent. */
             transport?: string | null;
+            /** @description Absent fields take their defaults. */
+            settings?: components["schemas"]["CameraSettingsPatch"] | null;
+            credentials?: components["schemas"]["CameraCredentialsInput"] | null;
         };
         /** @description The fields of a camera to change; absent fields keep their value. */
         UpdateCamera: {
             name?: string | null;
-            /** @description An `rtsp://` or `synthetic://` URL. */
+            /** @description An `rtsp://` or `synthetic://` URL, without credentials in it. */
             url?: string | null;
+            /** @description `tcp` or `udp`. */
+            transport?: string | null;
+            settings?: components["schemas"]["CameraSettingsPatch"] | null;
+            /** @description Replace the stored credentials. */
+            credentials?: components["schemas"]["CameraCredentialsInput"] | null;
+            /**
+             * @description Remove the stored credentials; refused together with
+             *     `credentials`.
+             */
+            clear_credentials?: boolean | null;
         };
         /**
-         * @description A camera's complete new zone list. It replaces the current list; an empty
-         *     list is a legal override meaning "no zones" (the whole frame), distinct
-         *     from clearing the override.
+         * @description A camera's complete new zone list. It replaces the current list; an
+         *     empty list is no zones, the whole frame.
          */
         SetZones: {
             zones: components["schemas"]["CameraZone"][];
         };
         /**
-         * @description A camera's complete new mask list. It replaces the current list; an empty
-         *     list is a legal override meaning "no masks", distinct from clearing the
-         *     override.
+         * @description A camera's complete new mask list. It replaces the current list; an
+         *     empty list is no masks.
          */
         SetMasks: {
             masks: components["schemas"]["CameraMask"][];
@@ -1230,16 +1350,16 @@ export interface components {
              */
             post_roll_seconds: number;
         };
-        /** @description A camera's effective recording settings and where they come from. */
+        /** @description A camera's effective recording settings. */
         CameraRecording: {
             /** Format: uuid */
             camera_id: string;
             settings: components["schemas"]["RecordingSettings"];
             /**
-             * @description `config`: the config file's, or for a camera added through the API,
-             *     continuous recording kept forever. `api`: an override set here.
+             * @description Whether the camera has settings of its own; `false` is the default,
+             *     continuous recording kept forever (adr/0046).
              */
-            source: components["schemas"]["ZoneSource"];
+            stored: boolean;
         };
         /**
          * @description Whether a recording is still being written.
@@ -1678,6 +1798,181 @@ export interface components {
             action: string;
             resource: string;
             resource_id?: string | null;
+        };
+        /** @description RTSP ingest tuning, for every camera. */
+        IngestSettings: {
+            /**
+             * Format: double
+             * @description Budget for each RTSP setup phase. Positive.
+             */
+            connect_timeout_seconds: number;
+            /**
+             * Format: double
+             * @description Silence after which a session is torn down. Positive.
+             */
+            read_timeout_seconds: number;
+            /**
+             * Format: uint32
+             * @description Malformed access units tolerated in a row. At least 1.
+             */
+            max_consecutive_invalid_frames: number;
+        };
+        /**
+         * @description Which ONNX Runtime execution provider runs the detector.
+         * @enum {string}
+         */
+        ExecutionProvider: "auto" | "openvino" | "cpu";
+        /** @description Object detection. */
+        DetectionSettings: {
+            enabled: boolean;
+            /**
+             * Format: double
+             * @description Frames a second each camera's analysis stream is sampled at, 0.5 to
+             *     30.
+             */
+            analysis_fps: number;
+            /** @description The detector ONNX model, as a path on the server. */
+            model_path: string;
+            /** @description Lowercase hex SHA-256 the model must match. */
+            model_sha256?: string | null;
+            /**
+             * Format: uint32
+             * @description The model's square input side: 160 to 1280, a multiple of 32.
+             */
+            input_size: number;
+            execution_provider: components["schemas"]["ExecutionProvider"];
+            /** @description OpenVINO `device_type`: `CPU`, `GPU` or `AUTO`. */
+            openvino_device: string;
+            /**
+             * Format: uint32
+             * @description Cores for inference, up to 256; 0 is every core but one.
+             */
+            inference_threads: number;
+            /**
+             * Format: uint32
+             * @description Motion regions per inference batch, 1 to 32.
+             */
+            max_batch: number;
+            /**
+             * Format: uint32
+             * @description Motion regions one frame submits, 1 to 16.
+             */
+            max_regions_per_frame: number;
+            /**
+             * Format: double
+             * @description Minimum confidence to report, 0 to 1.
+             */
+            confidence_threshold: number;
+            /**
+             * Format: double
+             * @description Debounce per camera and label.
+             */
+            event_debounce_seconds: number;
+            /**
+             * Format: double
+             * @description Quiet time that closes a review item; at least 1.
+             */
+            review_gap_seconds: number;
+            /**
+             * Format: uint32
+             * @description Decode failures in a row before a camera's analysis degrades; 0
+             *     never degrades.
+             */
+            decode_failure_threshold: number;
+            /**
+             * Format: uint32
+             * @description Detection rows held for retry while the database is down.
+             */
+            write_retry_capacity: number;
+            /**
+             * Format: double
+             * @description Age after which a held row is dropped.
+             */
+            write_retry_max_age_seconds: number;
+        };
+        /** @description Face recognition. */
+        FaceSettings: {
+            enabled: boolean;
+            detector_model_path: string;
+            detector_model_sha256?: string | null;
+            embedder_model_path: string;
+            embedder_model_sha256?: string | null;
+            /**
+             * Format: double
+             * @description Cosine similarity at which a face matches, 0 to 1.
+             */
+            match_threshold: number;
+            /**
+             * Format: double
+             * @description Minimum face detection confidence, 0 to 1.
+             */
+            detector_confidence: number;
+        };
+        /** @description Sound-event classification. Off by default. */
+        AudioSettings: {
+            enabled: boolean;
+            model_path: string;
+            model_sha256?: string | null;
+            /**
+             * Format: double
+             * @description Minimum class score to report, 0 to 1.
+             */
+            confidence_threshold: number;
+            /**
+             * Format: uint32
+             * @description Analysis windows per batch, 1 to 64.
+             */
+            max_batch: number;
+            /**
+             * Format: double
+             * @description Debounce per camera and class.
+             */
+            event_debounce_seconds: number;
+            /** @description Let a sound force recording on. */
+            trigger_recording: boolean;
+            /**
+             * @description Classes that may trigger recording: `sharp_sound`, `alarm`,
+             *     `glass_break`, `speech`.
+             */
+            trigger_classes: string[];
+            /**
+             * Format: double
+             * @description How long a trigger holds recording on.
+             */
+            trigger_cooldown_seconds: number;
+        };
+        /** @description The runtime settings, with the revision a write must name. */
+        Settings: {
+            /**
+             * Format: int64
+             * @description Bumped by every save; 0 until the first one, when the defaults
+             *     apply.
+             */
+            revision: number;
+            /**
+             * Format: date-time
+             * @description When the settings were last saved; absent at revision 0.
+             */
+            updated_at?: string | null;
+            ingest: components["schemas"]["IngestSettings"];
+            detection: components["schemas"]["DetectionSettings"];
+            face: components["schemas"]["FaceSettings"];
+            audio: components["schemas"]["AudioSettings"];
+        };
+        /**
+         * @description A whole new settings document. It replaces the stored one only while
+         *     `revision` is still the stored revision; otherwise the write is a 409.
+         */
+        UpdateSettings: {
+            /**
+             * Format: int64
+             * @description The revision the document was read at.
+             */
+            revision: number;
+            ingest: components["schemas"]["IngestSettings"];
+            detection: components["schemas"]["DetectionSettings"];
+            face: components["schemas"]["FaceSettings"];
+            audio: components["schemas"]["AudioSettings"];
         };
         /**
          * @description Where a login's session secret is delivered.
@@ -2173,19 +2468,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -2325,13 +2629,13 @@ export interface operations {
                     };
                 };
             };
-            /** @description Unprocessable Entity */
+            /** @description Unprocessable Entity; Unprocessable */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem"] & {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "about:blank";
                         errors: {
@@ -2339,22 +2643,22 @@ export interface operations {
                             pointer: string;
                             detail: string;
                         }[];
-                    };
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    });
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -2471,19 +2775,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -2598,19 +2911,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -2755,13 +3077,13 @@ export interface operations {
                     };
                 };
             };
-            /** @description Unprocessable Entity */
+            /** @description Unprocessable Entity; Unprocessable */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem"] & {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "about:blank";
                         errors: {
@@ -2769,22 +3091,22 @@ export interface operations {
                             pointer: string;
                             detail: string;
                         }[];
-                    };
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    });
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -2929,13 +3251,13 @@ export interface operations {
                     };
                 };
             };
-            /** @description Unprocessable Entity */
+            /** @description Unprocessable Entity; Unprocessable */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem"] & {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "about:blank";
                         errors: {
@@ -2943,22 +3265,22 @@ export interface operations {
                             pointer: string;
                             detail: string;
                         }[];
-                    };
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    });
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -3075,19 +3397,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -3232,13 +3563,13 @@ export interface operations {
                     };
                 };
             };
-            /** @description Unprocessable Entity */
+            /** @description Unprocessable Entity; Unprocessable */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem"] & {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "about:blank";
                         errors: {
@@ -3246,22 +3577,22 @@ export interface operations {
                             pointer: string;
                             detail: string;
                         }[];
-                    };
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    });
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -3378,19 +3709,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -3507,19 +3847,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -3636,19 +3985,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -3793,13 +4151,13 @@ export interface operations {
                     };
                 };
             };
-            /** @description Unprocessable Entity */
+            /** @description Unprocessable Entity; Unprocessable */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem"] & {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "about:blank";
                         errors: {
@@ -3807,22 +4165,22 @@ export interface operations {
                             pointer: string;
                             detail: string;
                         }[];
-                    };
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    });
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -3939,19 +4297,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -4073,19 +4440,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -4202,19 +4578,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -4336,19 +4721,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -4474,19 +4868,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -4685,19 +5088,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -4842,13 +5254,13 @@ export interface operations {
                     };
                 };
             };
-            /** @description Unprocessable Entity */
+            /** @description Unprocessable Entity; Unprocessable */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem"] & {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "about:blank";
                         errors: {
@@ -4856,22 +5268,22 @@ export interface operations {
                             pointer: string;
                             detail: string;
                         }[];
-                    };
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    });
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -4978,19 +5390,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -5107,19 +5528,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -5234,19 +5664,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -5437,19 +5876,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -5579,19 +6027,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -5706,19 +6163,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -5848,19 +6314,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -5975,19 +6450,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -6110,19 +6594,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -6256,19 +6749,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -6385,19 +6887,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -6514,19 +7025,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -6643,19 +7163,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -6772,19 +7301,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -6901,19 +7439,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -7030,19 +7577,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -7159,19 +7715,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -7288,19 +7853,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -7420,19 +7994,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -7570,13 +8153,13 @@ export interface operations {
                     };
                 };
             };
-            /** @description Unprocessable Entity */
+            /** @description Unprocessable Entity; Unprocessable */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem"] & {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "about:blank";
                         errors: {
@@ -7584,22 +8167,22 @@ export interface operations {
                             pointer: string;
                             detail: string;
                         }[];
-                    };
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    });
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -7714,19 +8297,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -7871,13 +8463,13 @@ export interface operations {
                     };
                 };
             };
-            /** @description Unprocessable Entity */
+            /** @description Unprocessable Entity; Unprocessable */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem"] & {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "about:blank";
                         errors: {
@@ -7885,22 +8477,22 @@ export interface operations {
                             pointer: string;
                             detail: string;
                         }[];
-                    };
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    });
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -8015,19 +8607,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -8149,19 +8750,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -8279,19 +8889,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -8411,19 +9030,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -8543,19 +9171,323 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/internal";
+                    };
+                };
+            };
+            /** @description Service Unavailable; Unavailable */
+            503: {
+                headers: {
+                    /** @description How long to wait before retrying, in seconds or as an HTTP-date */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unavailable";
+                    });
+                };
+            };
+        };
+    };
+    get_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Settings"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/bad-request";
+                    };
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    /**
+                     * @description The challenge the client must answer, per RFC 9110 section 11.6.1.
+                     * @example Bearer
+                     */
+                    "WWW-Authenticate": string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                    };
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    /**
+                     * @description Sent when the credential lacks a required scope, per RFC 6750 section 3.1.
+                     * @example Bearer error="insufficient_scope"
+                     */
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/not-found";
+                    };
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/conflict";
+                    };
+                };
+            };
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/internal";
+                    };
+                };
+            };
+            /** @description Service Unavailable; Unavailable */
+            503: {
+                headers: {
+                    /** @description How long to wait before retrying, in seconds or as an HTTP-date */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unavailable";
+                    });
+                };
+            };
+        };
+    };
+    update_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateSettings"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Settings"];
+                };
+            };
+            /** @description Bad Request; Invalid request */
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/problem+json": (components["schemas"]["Problem"] & {
                         /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
+                        type?: "about:blank";
                     }) | (components["schemas"]["Problem"] & {
                         /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/internal";
+                        type?: "https://falcon.justinchung.net/problems/bad-request";
                     });
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    /**
+                     * @description The challenge the client must answer, per RFC 9110 section 11.6.1.
+                     * @example Bearer
+                     */
+                    "WWW-Authenticate": string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                    };
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    /**
+                     * @description Sent when the credential lacks a required scope, per RFC 6750 section 3.1.
+                     * @example Bearer error="insufficient_scope"
+                     */
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/not-found";
+                    };
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/conflict";
+                    };
+                };
+            };
+            /** @description Payload Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                    };
+                };
+            };
+            /** @description Unsupported Media Type */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                    };
+                };
+            };
+            /** @description Unprocessable Entity; Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "about:blank";
+                        errors: {
+                            /** Format: json-pointer */
+                            pointer: string;
+                            detail: string;
+                        }[];
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    });
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/internal";
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -8688,13 +9620,13 @@ export interface operations {
                     };
                 };
             };
-            /** @description Unprocessable Entity */
+            /** @description Unprocessable Entity; Unprocessable */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem"] & {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "about:blank";
                         errors: {
@@ -8702,7 +9634,10 @@ export interface operations {
                             pointer: string;
                             detail: string;
                         }[];
-                    };
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    });
                 };
             };
             /** @description Too many attempts */
@@ -8719,19 +9654,16 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Unavailable */
@@ -8828,19 +9760,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -8928,19 +9869,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Unavailable */
@@ -9068,13 +10018,13 @@ export interface operations {
                     };
                 };
             };
-            /** @description Unprocessable Entity */
+            /** @description Unprocessable Entity; Unprocessable */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem"] & {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "about:blank";
                         errors: {
@@ -9082,7 +10032,10 @@ export interface operations {
                             pointer: string;
                             detail: string;
                         }[];
-                    };
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    });
                 };
             };
             /** @description Too many attempts */
@@ -9099,19 +10052,16 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Unavailable */
@@ -9300,13 +10250,13 @@ export interface operations {
                     };
                 };
             };
-            /** @description Unprocessable Entity */
+            /** @description Unprocessable Entity; Unprocessable */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem"] & {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "about:blank";
                         errors: {
@@ -9314,7 +10264,10 @@ export interface operations {
                             pointer: string;
                             detail: string;
                         }[];
-                    };
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    });
                 };
             };
             /** @description Too many attempts */
@@ -9331,19 +10284,16 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -9445,19 +10395,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -9567,19 +10526,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -9681,19 +10649,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -9828,13 +10805,13 @@ export interface operations {
                     };
                 };
             };
-            /** @description Unprocessable Entity */
+            /** @description Unprocessable Entity; Unprocessable */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem"] & {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "about:blank";
                         errors: {
@@ -9842,22 +10819,22 @@ export interface operations {
                             pointer: string;
                             detail: string;
                         }[];
-                    };
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    });
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -9967,19 +10944,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -10099,19 +11085,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -10251,13 +11246,13 @@ export interface operations {
                     };
                 };
             };
-            /** @description Unprocessable Entity */
+            /** @description Unprocessable Entity; Unprocessable */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem"] & {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "about:blank";
                         errors: {
@@ -10265,22 +11260,22 @@ export interface operations {
                             pointer: string;
                             detail: string;
                         }[];
-                    };
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    });
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -10397,19 +11392,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -10524,19 +11528,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -10681,13 +11694,13 @@ export interface operations {
                     };
                 };
             };
-            /** @description Unprocessable Entity */
+            /** @description Unprocessable Entity; Unprocessable */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem"] & {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "about:blank";
                         errors: {
@@ -10695,22 +11708,22 @@ export interface operations {
                             pointer: string;
                             detail: string;
                         }[];
-                    };
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    });
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -10827,19 +11840,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -10984,13 +12006,13 @@ export interface operations {
                     };
                 };
             };
-            /** @description Unprocessable Entity */
+            /** @description Unprocessable Entity; Unprocessable */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem"] & {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "about:blank";
                         errors: {
@@ -10998,22 +12020,22 @@ export interface operations {
                             pointer: string;
                             detail: string;
                         }[];
-                    };
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    });
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -11128,19 +12150,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -11247,19 +12278,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -11399,13 +12439,13 @@ export interface operations {
                     };
                 };
             };
-            /** @description Unprocessable Entity */
+            /** @description Unprocessable Entity; Unprocessable */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem"] & {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "about:blank";
                         errors: {
@@ -11413,22 +12453,22 @@ export interface operations {
                             pointer: string;
                             detail: string;
                         }[];
-                    };
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    });
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -11545,19 +12585,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -11702,13 +12751,13 @@ export interface operations {
                     };
                 };
             };
-            /** @description Unprocessable Entity */
+            /** @description Unprocessable Entity; Unprocessable */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem"] & {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "about:blank";
                         errors: {
@@ -11716,22 +12765,22 @@ export interface operations {
                             pointer: string;
                             detail: string;
                         }[];
-                    };
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    });
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -11846,19 +12895,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -11965,19 +13023,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -12117,13 +13184,13 @@ export interface operations {
                     };
                 };
             };
-            /** @description Unprocessable Entity */
+            /** @description Unprocessable Entity; Unprocessable */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem"] & {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "about:blank";
                         errors: {
@@ -12131,22 +13198,22 @@ export interface operations {
                             pointer: string;
                             detail: string;
                         }[];
-                    };
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    });
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -12261,19 +13328,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -12393,19 +13469,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -12522,19 +13607,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -12641,19 +13735,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -12760,19 +13863,28 @@ export interface operations {
                     };
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Unprocessable */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    };
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */
@@ -12910,13 +14022,13 @@ export interface operations {
                     };
                 };
             };
-            /** @description Unprocessable Entity */
+            /** @description Unprocessable Entity; Unprocessable */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem"] & {
+                    "application/problem+json": (components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "about:blank";
                         errors: {
@@ -12924,22 +14036,22 @@ export interface operations {
                             pointer: string;
                             detail: string;
                         }[];
-                    };
+                    }) | (components["schemas"]["Problem"] & {
+                        /** @constant */
+                        type?: "https://falcon.justinchung.net/problems/unprocessable";
+                    });
                 };
             };
-            /** @description Camera chain failed; Internal error */
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": (components["schemas"]["Problem"] & {
-                        /** @constant */
-                        type?: "https://falcon.justinchung.net/problems/camera-chain";
-                    }) | (components["schemas"]["Problem"] & {
+                    "application/problem+json": components["schemas"]["Problem"] & {
                         /** @constant */
                         type?: "https://falcon.justinchung.net/problems/internal";
-                    });
+                    };
                 };
             };
             /** @description Service Unavailable; Unavailable */

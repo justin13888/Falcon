@@ -1,12 +1,20 @@
-//! `/api/cameras`: the cameras Falcon records, their zones and live streams.
+//! `/api/cameras`: the cameras Falcon records, their settings, zones and
+//! live streams.
 //!
-//! Every write commits to the database first and then drives the camera's
-//! running chain through [`CameraLifecycle`](crate::CameraLifecycle), so a
-//! change takes effect without a restart (server/wiring.md).
+//! A camera's whole configuration lives in the database (adr/0046). Every
+//! write commits first and then asks the server's reconciler, through
+//! [`CameraLifecycle`](crate::CameraLifecycle), to make the running camera
+//! match, so a change takes effect without a restart. A camera whose chain
+//! cannot start stays stored, marked unhealthy with the reason.
 
 use std::sync::Arc;
 
-use falcon_core::{CameraId, CameraState as CoreCameraState, MaskConfig, ZoneConfig};
+use falcon_core::{
+    CameraConfig, CameraId, CameraIdentity, CameraPassword, CameraState as CoreCameraState,
+    MaskConfig, RtspTransport, ZoneConfig,
+};
+use falcon_db::{CameraRecord, DbError};
+use falcon_storage::CameraCredentials;
 use jiff::Timestamp;
 use kynos::prelude::*;
 use uuid::Uuid;
@@ -17,8 +25,7 @@ use crate::context::ApiContext;
 use crate::error::ApiError;
 use crate::security::{Admin, Caller, View, principal};
 use crate::types::{
-    AddCamera, Camera, CameraMask, CameraRegions, CameraZone, LiveStream, SetMasks, SetZones,
-    UpdateCamera, ZoneSource,
+    AddCamera, Camera, CameraCredentialsInput, LiveStream, SetMasks, SetZones, UpdateCamera,
 };
 
 /// What `/cameras/{camera_id}` captures.
@@ -27,88 +34,130 @@ pub(crate) struct CameraPath {
     pub camera_id: Uuid,
 }
 
-/// Refuse a camera URL the ingest cannot run before anything is written: the
-/// lifecycle hook builds the ingest from it right after the write, so a bad
-/// scheme would poison a row the server could never start.
-fn validate_camera_url(url: &str) -> Result<(), ApiError> {
+/// Refuse a URL that carries credentials: they belong in the sealed
+/// `credentials`, never in a column read back in clear (adr/0046).
+fn refuse_userinfo(field: &str, url: &url::Url) -> Result<(), ApiError> {
+    if url.username().is_empty() && url.password().is_none() {
+        Ok(())
+    } else {
+        Err(ApiError::BadRequest(format!(
+            "{field} must not carry credentials; send them as `credentials`"
+        )))
+    }
+}
+
+/// Refuse a camera URL the ingest cannot run before anything is written.
+fn validate_camera_url(url: &str) -> Result<url::Url, ApiError> {
     let parsed = url::Url::parse(url)
         .map_err(|e| ApiError::BadRequest(format!("invalid camera url: {e}")))?;
     match parsed.scheme() {
-        "rtsp" | "synthetic" => Ok(()),
+        "rtsp" | "synthetic" => {}
+        _ => {
+            return Err(ApiError::BadRequest(
+                "camera.url scheme must be rtsp or synthetic".into(),
+            ));
+        }
+    }
+    refuse_userinfo("camera.url", &parsed)?;
+    Ok(parsed)
+}
+
+fn parse_transport(transport: &str) -> Result<RtspTransport, ApiError> {
+    match transport {
+        "tcp" => Ok(RtspTransport::Tcp),
+        "udp" => Ok(RtspTransport::Udp),
         _ => Err(ApiError::BadRequest(
-            "camera.url scheme must be rtsp or synthetic".into(),
+            "camera.transport must be tcp or udp".into(),
         )),
     }
 }
 
-/// Run exactly the config loader's zone validation, with its messages: a
-/// polygon refused in `falcon.toml` is refused identically here
-/// (stream/recording.md, configuration.md zone rasterization rule).
-fn validate_zones(zones: &[ZoneConfig]) -> Result<(), ApiError> {
-    falcon_core::validate_camera_zones(zones).map_err(|e| {
+/// A zone or mask rule's failure as the 400 it answers, its message the
+/// rule's.
+macro_rules! rule_error {
+    ($e:expr) => {
         ApiError::BadRequest(
-            e.message
+            $e.message
                 .as_ref()
-                .map_or_else(|| e.code.to_string(), ToString::to_string),
+                .map_or_else(|| $e.code.to_string(), ToString::to_string),
         )
-    })
+    };
+}
+
+/// Run exactly the loader's zone validation, with its messages.
+fn validate_zones(zones: &[ZoneConfig]) -> Result<(), ApiError> {
+    falcon_core::validate_camera_zones(zones).map_err(|e| rule_error!(e))
 }
 
 /// The same validation for masks (adr/0038).
 fn validate_masks(masks: &[MaskConfig]) -> Result<(), ApiError> {
-    falcon_core::validate_camera_masks(masks).map_err(|e| {
-        ApiError::BadRequest(
-            e.message
-                .as_ref()
-                .map_or_else(|| e.code.to_string(), ToString::to_string),
-        )
-    })
+    falcon_core::validate_camera_masks(masks).map_err(|e| rule_error!(e))
 }
 
-/// Present a camera row with its effective zones and masks: the API
-/// override when one is set, else the config file's, else none.
-pub(super) async fn present(api: &ApiContext, row: falcon_db::Camera) -> Result<Camera, ApiError> {
-    let (zones, zones_source) = match api.repositories.cameras.get_zones(row.id).await? {
-        Some(zones) => (
-            zones.iter().map(CameraZone::from).collect(),
-            ZoneSource::Api,
-        ),
-        None => (
-            api.config_zones
-                .get(&row.id)
-                .map(|zones| zones.iter().map(CameraZone::from).collect())
-                .unwrap_or_default(),
-            ZoneSource::Config,
-        ),
-    };
-    let (masks, masks_source) = match api.repositories.cameras.get_masks(row.id).await? {
-        Some(masks) => (
-            masks.iter().map(CameraMask::from).collect(),
-            ZoneSource::Api,
-        ),
-        None => (
-            api.config_masks
-                .get(&row.id)
-                .map(|masks| masks.iter().map(CameraMask::from).collect())
-                .unwrap_or_default(),
-            ZoneSource::Config,
-        ),
-    };
-    Ok(Camera::new(
-        row,
-        CameraRegions {
-            zones,
-            zones_source,
-            masks,
-            masks_source,
+/// Check a record as the reconciler will run it: every range and
+/// cross-field rule of the camera, and no credentials inside any URL.
+fn validate_record(record: &CameraRecord) -> Result<(), ApiError> {
+    let url = validate_camera_url(&record.camera.url)?;
+    let transport = parse_transport(&record.camera.transport)?;
+    for (field, url) in [
+        ("settings.substream_url", &record.settings.substream_url),
+        ("settings.onvif_url", &record.settings.onvif_url),
+    ] {
+        if let Some(url) = url {
+            refuse_userinfo(field, url)?;
+        }
+    }
+    let mut cfg = CameraConfig::from_parts(
+        CameraIdentity {
+            id: record.camera.id,
+            name: record.camera.name.clone(),
+            url,
+            transport,
         },
-    ))
+        record.settings.clone(),
+        record.zones.clone(),
+        record.masks.clone(),
+    );
+    if record.credentials_sealed.is_some() {
+        cfg.username = Some(String::new());
+        cfg.password = Some(CameraPassword::new(String::new()));
+    }
+    cfg.check()
+        .map_err(|e| ApiError::BadRequest(format!("camera settings: {e}")))
 }
 
-async fn load(api: &ApiContext, id: CameraId) -> Result<falcon_db::Camera, ApiError> {
+/// Seal `input` for `camera`, refusing the write when the master key
+/// cannot be read.
+async fn seal(
+    api: &ApiContext,
+    camera: CameraId,
+    input: CameraCredentialsInput,
+) -> Result<Vec<u8>, ApiError> {
+    if input.username.is_empty() {
+        return Err(ApiError::BadRequest(
+            "credentials.username must not be empty".into(),
+        ));
+    }
+    api.credentials.check_key().await.map_err(|e| {
+        ApiError::Unavailable(format!(
+            "camera credentials are sealed under the master key, which cannot be read: {e}. \
+             Configure storage.encryption.key_vault"
+        ))
+    })?;
+    let credentials = CameraCredentials {
+        username: input.username,
+        password: CameraPassword::new(input.password),
+    };
+    api.credentials
+        .seal(camera, &credentials)
+        .await
+        .map_err(|e| ApiError::internal("seal camera credentials", &e))
+}
+
+async fn load(api: &ApiContext, id: CameraId) -> Result<CameraRecord, ApiError> {
     api.repositories
         .cameras
-        .get(id)
+        .get_record(id)
         .await?
         .ok_or_else(|| ApiError::NotFound("camera not found".into()))
 }
@@ -123,7 +172,17 @@ pub(crate) async fn load_visible(
     if !caller.cameras.allows(id) {
         return Err(ApiError::NotFound("camera not found".into()));
     }
-    load(api, id).await
+    Ok(load(api, id).await?.camera)
+}
+
+/// Apply the committed camera, then read it back with the state applying
+/// left. A chain that could not start is not the request's failure: the
+/// camera is stored, unhealthy, with the reason in `state_detail`.
+async fn apply(api: &ApiContext, id: CameraId) -> Result<Camera, ApiError> {
+    if let Err(e) = api.camera_lifecycle.camera_changed(id).await {
+        tracing::warn!(camera_id = %id, error = %e, "camera stored but its chain did not start");
+    }
+    Ok(Camera::new(load(api, id).await?))
 }
 
 /// Lists the cameras the caller may see, ordered by name.
@@ -158,15 +217,18 @@ pub(crate) async fn list_cameras(
     };
     let mut cameras = Vec::with_capacity(rows.len());
     for row in rows {
-        cameras.push(present(&api, row).await?);
+        // A camera deleted between the list and the read is skipped.
+        if let Some(record) = api.repositories.cameras.get_record(row.id).await? {
+            cameras.push(Camera::new(record));
+        }
     }
     Ok(Json(cameras))
 }
 
 /// Adds a camera and starts recording it.
 ///
-/// If its chain cannot start, the camera is removed again and the request
-/// fails, so a restart cannot resurrect a camera that never ran.
+/// Absent settings take their defaults. A camera whose chain cannot start
+/// is still added, unhealthy, and retried when it is next changed.
 #[kynos::post("/cameras")]
 pub(crate) async fn add_camera(
     caller: Scoped<Caller, Admin>,
@@ -174,48 +236,59 @@ pub(crate) async fn add_camera(
     Json(input): Json<AddCamera>,
 ) -> Result<Created<Json<Camera>>, ApiError> {
     let user = principal(caller.into_inner());
-    validate_camera_url(&input.url)?;
+    let AddCamera {
+        name,
+        url,
+        transport,
+        settings,
+        credentials,
+    } = input;
     let now = Timestamp::now();
-    let row = falcon_db::Camera {
-        id: CameraId::new(),
-        name: input.name,
-        url: input.url,
-        transport: input.transport.unwrap_or_else(|| "tcp".to_owned()),
-        state: CoreCameraState::Disabled,
-        state_detail: None,
-        created_at: now,
-        updated_at: now,
+    let id = CameraId::new();
+    let settings = settings
+        .unwrap_or_default()
+        .apply(falcon_core::CameraSettings::default())
+        .map_err(ApiError::BadRequest)?;
+    let mut record = CameraRecord {
+        camera: falcon_db::Camera {
+            id,
+            name,
+            url,
+            transport: transport.unwrap_or_else(|| "tcp".to_owned()),
+            state: CoreCameraState::Disabled,
+            state_detail: None,
+            created_at: now,
+            updated_at: now,
+        },
+        settings,
+        zones: Vec::new(),
+        masks: Vec::new(),
+        credentials_sealed: None,
+        config_revision: 0,
     };
-    api.repositories.cameras.create(&row).await?;
-    if let Err(e) = api.camera_lifecycle.camera_added(&row).await {
-        if let Err(del) = api.repositories.cameras.delete(row.id).await {
-            tracing::warn!(camera_id = %row.id, error = %del,
-                "failed to roll back camera row after chain start failure");
-        }
-        return Err(ApiError::CameraChain(format!(
-            "camera chain failed to start: {e}"
-        )));
+    if credentials.is_some() {
+        // Validated as it will run before the key is touched.
+        record.credentials_sealed = Some(Vec::new());
     }
-    record_audit(
-        &api,
-        &user,
-        "camera.create",
-        "camera",
-        Some(row.id.to_string()),
-    )
-    .await;
-    tracing::info!(camera_id = %row.id, "camera added");
+    validate_record(&record)?;
+    if let Some(credentials) = credentials {
+        record.credentials_sealed = Some(seal(&api, id, credentials).await?);
+    }
+    api.repositories.cameras.create_record(&record).await?;
+    record_audit(&api, &user, "camera.create", "camera", Some(id.to_string())).await;
+    tracing::info!(camera_id = %id, "camera added");
+    let camera = apply(&api, id).await?;
     // `relative_uri` is relative to the group, so the prefix is added here.
     let location = format!(
         "{}{}",
         super::PREFIX,
         get_camera::relative_uri(CameraPath {
-            camera_id: row.id.as_uuid(),
+            camera_id: id.as_uuid(),
         })
     )
     .parse::<http::Uri>()
     .map_err(|e| ApiError::internal("camera location", &e))?;
-    Ok(Created::at(location, Json(present(&api, row).await?)))
+    Ok(Created::at(location, Json(camera)))
 }
 
 /// Reads one camera.
@@ -226,14 +299,17 @@ pub(crate) async fn get_camera(
     Path(path): Path<CameraPath>,
 ) -> Result<Json<Camera>, ApiError> {
     let caller = principal(caller.into_inner());
-    let row = load_visible(&api, &caller, path.camera_id.into()).await?;
-    Ok(Json(present(&api, row).await?))
+    let id = CameraId::from(path.camera_id);
+    if !caller.cameras.allows(id) {
+        return Err(ApiError::NotFound("camera not found".into()));
+    }
+    Ok(Json(Camera::new(load(&api, id).await?)))
 }
 
-/// Changes a camera's name or URL, and rebuilds its running chain.
+/// Changes a camera, and rebuilds its running chain on the result.
 ///
-/// The change is committed and audited even when the rebuild fails; the
-/// next restart rebuilds from the committed row.
+/// Absent fields keep their value. The change is committed and audited even
+/// when the rebuild fails; the camera is then unhealthy with the reason.
 #[kynos::patch("/cameras/{camera_id}")]
 pub(crate) async fn update_camera(
     caller: Scoped<Caller, Admin>,
@@ -243,21 +319,68 @@ pub(crate) async fn update_camera(
 ) -> Result<Json<Camera>, ApiError> {
     let user = principal(caller.into_inner());
     let id = CameraId::from(path.camera_id);
-    let mut row = load(&api, id).await?;
-    if let Some(name) = input.name {
-        row.name = name;
+    let UpdateCamera {
+        name,
+        url,
+        transport,
+        settings,
+        credentials,
+        clear_credentials,
+    } = input;
+    let clear_credentials = clear_credentials.unwrap_or(false);
+    if clear_credentials && credentials.is_some() {
+        return Err(ApiError::BadRequest(
+            "send either credentials or clear_credentials, not both".into(),
+        ));
     }
-    if let Some(url) = input.url {
-        validate_camera_url(&url)?;
-        row.url = url;
+    let mut sealed = None;
+    let mut attempt = 1;
+    loop {
+        let mut record = load(&api, id).await?;
+        if let Some(name) = &name {
+            record.camera.name.clone_from(name);
+        }
+        if let Some(url) = &url {
+            record.camera.url.clone_from(url);
+        }
+        if let Some(transport) = &transport {
+            record.camera.transport.clone_from(transport);
+        }
+        if let Some(patch) = &settings {
+            record.settings = patch
+                .clone()
+                .apply(record.settings)
+                .map_err(ApiError::BadRequest)?;
+        }
+        if clear_credentials {
+            record.credentials_sealed = None;
+        } else if credentials.is_some() && record.credentials_sealed.is_none() {
+            record.credentials_sealed = Some(Vec::new());
+        }
+        validate_record(&record)?;
+        if let Some(credentials) = &credentials {
+            if sealed.is_none() {
+                sealed = Some(seal(&api, id, credentials.clone()).await?);
+            }
+            record.credentials_sealed.clone_from(&sealed);
+        }
+        // The write names the revision the record was read at, so a zones,
+        // masks, credentials or import write in between is never undone:
+        // the patch is applied again to what that write left.
+        match api.repositories.cameras.update_record(&record).await {
+            Ok(_) => break,
+            Err(DbError::Conflict { .. }) if attempt < PATCH_ATTEMPTS => attempt += 1,
+            Err(e) => return Err(e.into()),
+        }
     }
-    row.updated_at = Timestamp::now();
-    api.repositories.cameras.update(&row).await?;
-    let hook = api.camera_lifecycle.camera_updated(&row).await;
     record_audit(&api, &user, "camera.update", "camera", Some(id.to_string())).await;
-    hook.map_err(|e| ApiError::CameraChain(format!("camera chain failed to rebuild: {e}")))?;
-    Ok(Json(present(&api, row).await?))
+    Ok(Json(apply(&api, id).await?))
 }
+
+/// How many times `PATCH /cameras/{id}` re-reads and re-applies itself when
+/// another configuration write lands between its read and its write, before
+/// it answers 409.
+const PATCH_ATTEMPTS: u32 = 3;
 
 /// Removes a camera and stops its chain. Recorded footage stays until
 /// retention removes it.
@@ -270,18 +393,18 @@ pub(crate) async fn remove_camera(
     let user = principal(caller.into_inner());
     let id = CameraId::from(path.camera_id);
     api.repositories.cameras.delete(id).await?;
-    let hook = api.camera_lifecycle.camera_removed(id).await;
     record_audit(&api, &user, "camera.delete", "camera", Some(id.to_string())).await;
-    hook.map_err(|e| ApiError::CameraChain(format!("camera chain failed to stop: {e}")))?;
+    if let Err(e) = api.camera_lifecycle.camera_removed(id).await {
+        tracing::warn!(camera_id = %id, error = %e, "camera deleted but its chain did not stop");
+    }
     Ok(NoContent)
 }
 
-/// Replaces a camera's motion zones, overriding the config file's, and
-/// applies them to the running camera (a recording boundary).
+/// Replaces a camera's motion zones and applies them to the running camera
+/// (a recording boundary).
 ///
-/// Validation is the config loader's: the same rules and messages,
-/// including the empty-mask rasterization error at the 320x180 analysis
-/// resolution.
+/// Validation is the loader's: the same rules and messages, including the
+/// empty-mask rasterization error at the 320x180 analysis resolution.
 #[kynos::put("/cameras/{camera_id}/zones")]
 pub(crate) async fn set_camera_zones(
     caller: Scoped<Caller, Admin>,
@@ -290,46 +413,39 @@ pub(crate) async fn set_camera_zones(
     Json(input): Json<SetZones>,
 ) -> Result<Json<Camera>, ApiError> {
     let zones: Vec<ZoneConfig> = input.zones.into_iter().map(ZoneConfig::from).collect();
-    write_zones(&api, caller, path.camera_id.into(), Some(zones)).await
+    write_zones(&api, caller, path.camera_id.into(), zones).await
 }
 
-/// Clears a camera's zone override: its zones return to the config file's,
-/// or none.
+/// Removes a camera's zones: motion anywhere in the frame counts.
 #[kynos::delete("/cameras/{camera_id}/zones")]
 pub(crate) async fn clear_camera_zones(
     caller: Scoped<Caller, Admin>,
     Inject(api): Inject<Arc<ApiContext>>,
     Path(path): Path<CameraPath>,
 ) -> Result<Json<Camera>, ApiError> {
-    write_zones(&api, caller, path.camera_id.into(), None).await
+    write_zones(&api, caller, path.camera_id.into(), Vec::new()).await
 }
 
-/// Persist (or clear) the override, rebuild the chain, audit. The audit
-/// entry is written before a rebuild failure is answered: the write
-/// committed, and its record must survive.
+/// Persist the zones, audit, apply. The audit entry is written before the
+/// camera is applied: the write committed, and its record must survive.
 async fn write_zones(
     api: &ApiContext,
     caller: Scoped<Caller, Admin>,
     id: CameraId,
-    zones: Option<Vec<ZoneConfig>>,
+    zones: Vec<ZoneConfig>,
 ) -> Result<Json<Camera>, ApiError> {
     let user = principal(caller.into_inner());
     load(api, id).await?;
-    if let Some(zones) = &zones {
-        validate_zones(zones)?;
-    }
+    validate_zones(&zones)?;
+    let zones = (!zones.is_empty()).then_some(zones);
     api.repositories.cameras.set_zones(id, zones).await?;
-    let hook = api.camera_lifecycle.camera_zones_changed(id).await;
     record_audit(api, &user, "camera.zones", "camera", Some(id.to_string())).await;
-    hook.map_err(|e| ApiError::CameraChain(format!("camera chain failed to apply zones: {e}")))?;
-    let row = load(api, id).await?;
-    Ok(Json(present(api, row).await?))
+    Ok(Json(apply(api, id).await?))
 }
 
-/// Replaces a camera's analysis masks, overriding the config file's, and
-/// applies them to the running camera (a recording boundary). Masked pixels
-/// never reach motion detection or inference; recorded footage is not
-/// masked (adr/0038).
+/// Replaces a camera's analysis masks and applies them to the running
+/// camera (a recording boundary). Masked pixels never reach motion
+/// detection or inference; recorded footage is not masked (adr/0038).
 #[kynos::put("/cameras/{camera_id}/masks")]
 pub(crate) async fn set_camera_masks(
     caller: Scoped<Caller, Admin>,
@@ -338,18 +454,17 @@ pub(crate) async fn set_camera_masks(
     Json(input): Json<SetMasks>,
 ) -> Result<Json<Camera>, ApiError> {
     let masks: Vec<MaskConfig> = input.masks.into_iter().map(MaskConfig::from).collect();
-    write_masks(&api, caller, path.camera_id.into(), Some(masks)).await
+    write_masks(&api, caller, path.camera_id.into(), masks).await
 }
 
-/// Clears a camera's mask override: its masks return to the config file's,
-/// or none.
+/// Removes a camera's masks: analysis sees the whole frame.
 #[kynos::delete("/cameras/{camera_id}/masks")]
 pub(crate) async fn clear_camera_masks(
     caller: Scoped<Caller, Admin>,
     Inject(api): Inject<Arc<ApiContext>>,
     Path(path): Path<CameraPath>,
 ) -> Result<Json<Camera>, ApiError> {
-    write_masks(&api, caller, path.camera_id.into(), None).await
+    write_masks(&api, caller, path.camera_id.into(), Vec::new()).await
 }
 
 /// [`write_zones`] for masks.
@@ -357,19 +472,15 @@ async fn write_masks(
     api: &ApiContext,
     caller: Scoped<Caller, Admin>,
     id: CameraId,
-    masks: Option<Vec<MaskConfig>>,
+    masks: Vec<MaskConfig>,
 ) -> Result<Json<Camera>, ApiError> {
     let user = principal(caller.into_inner());
     load(api, id).await?;
-    if let Some(masks) = &masks {
-        validate_masks(masks)?;
-    }
+    validate_masks(&masks)?;
+    let masks = (!masks.is_empty()).then_some(masks);
     api.repositories.cameras.set_masks(id, masks).await?;
-    let hook = api.camera_lifecycle.camera_zones_changed(id).await;
     record_audit(api, &user, "camera.masks", "camera", Some(id.to_string())).await;
-    hook.map_err(|e| ApiError::CameraChain(format!("camera chain failed to apply masks: {e}")))?;
-    let row = load(api, id).await?;
-    Ok(Json(present(api, row).await?))
+    Ok(Json(apply(api, id).await?))
 }
 
 /// Where a camera's live HLS stream is served.
@@ -406,5 +517,27 @@ mod tests {
             validate_camera_url("not a url"),
             Err(ApiError::BadRequest(m)) if m.starts_with("invalid camera url")
         ));
+    }
+
+    /// Credentials inside a URL would be stored in clear (adr/0046).
+    #[test]
+    fn a_url_carrying_credentials_is_refused() {
+        for url in [
+            "rtsp://admin:secret@cam/s",
+            "rtsp://admin@cam/s",
+            "rtsp://:pw@cam/s",
+        ] {
+            assert!(
+                matches!(validate_camera_url(url), Err(ApiError::BadRequest(m)) if m.contains("credentials")),
+                "{url}"
+            );
+        }
+    }
+
+    #[test]
+    fn transports_are_tcp_or_udp() {
+        assert_eq!(parse_transport("tcp").unwrap(), RtspTransport::Tcp);
+        assert_eq!(parse_transport("udp").unwrap(), RtspTransport::Udp);
+        assert!(parse_transport("http").is_err());
     }
 }

@@ -1638,6 +1638,7 @@ dependencies = [
  "url",
  "uuid",
  "validator",
+ "zeroize",
 ]
 
 [[package]]
@@ -1660,6 +1661,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "url",
  "uuid",
 ]
 
@@ -1788,6 +1790,7 @@ dependencies = [
  "figment",
  "futures",
  "hex",
+ "http",
  "image",
  "include_dir",
  "jiff 1.0.2",

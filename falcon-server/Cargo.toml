@@ -51,6 +51,10 @@ figment = { workspace = true }
 axum = { workspace = true }
 include_dir = { workspace = true }
 tower-http = { workspace = true }
+# The main listener hands each request to the current generation's router
+# (adr/0046).
+tower = { workspace = true, features = ["util"] }
+http = { workspace = true }
 serde_json = { workspace = true }
 url = { workspace = true }
 reqwest = { workspace = true }
@@ -69,7 +73,6 @@ image = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 tempfile = { workspace = true }
 bytes = { workspace = true }
-tower = { workspace = true, features = ["util"] }
 reqwest = { workspace = true, features = ["json"] }
 testkit = { workspace = true }
 # The end-to-end smoke test calls the REST API through the generated client

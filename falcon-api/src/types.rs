@@ -13,6 +13,7 @@ mod faces;
 mod identity;
 mod playback;
 mod review;
+mod settings;
 mod system;
 
 pub use alerts::{
@@ -24,8 +25,8 @@ pub use camera_recording::{
     CameraRecording, RecordingMode, RecordingSchedule, RecordingSettings, ScheduleWindow,
 };
 pub use cameras::{
-    AddCamera, Camera, CameraMask, CameraRegions, CameraState, CameraZone, LiveStream, SetMasks,
-    SetZones, UpdateCamera, ZoneSource,
+    AddCamera, Camera, CameraCredentialsInput, CameraMask, CameraSettings, CameraSettingsPatch,
+    CameraState, CameraZone, LiveStream, MotionSource, SetMasks, SetZones, UpdateCamera,
 };
 pub use events::{
     AudioEvent, CameraStateChange, DetectionEvent, SegmentWritten, StreamEvent, SystemHealth,
@@ -42,4 +43,8 @@ pub use playback::{
     Segment,
 };
 pub use review::{ReviewItem, ReviewSeverity};
+pub use settings::{
+    AudioSettings, DetectionSettings, ExecutionProvider, FaceSettings, IngestSettings, Settings,
+    UpdateSettings,
+};
 pub use system::{AuditEntry, BuildIdentity, DiscoveredCamera, HealthStatus};

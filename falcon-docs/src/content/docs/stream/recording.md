@@ -479,20 +479,15 @@ sensitivity = 0.04                 # smaller region, less tolerant of noise
   polygon whose rasterized mask is empty — degenerate or sub-pixel — is a
   load error, not a silently dead zone, because a zone that can never fire
   means a camera that never records.
-- **Two zone sources, one pinned precedence rule.** Zones come from the
-  config file (`cameras.<label>.zones`) **or** from the GraphQL zone
-  mutations, which persist a per-camera override in `cameras.zones_json`
-  ([../api/graphql.md](../api/graphql.md) zone administration,
-  [../db/schema.md](../db/schema.md) migration 0006). **A non-NULL
-  override beats the config file — at runtime and across restarts** — 
-  because the mutation is the later operator intent; a NULL column means
-  config-managed. `clearCameraZones` deletes the override and returns
-  control to the config file. The normalized-coordinate model means the
-  editor writes exactly the values a human hand-edits in the TOML, and a
-  mutation-written zone passes the **same validation** (this section's
-  rules, the empty-mask load-error rule included) before it is accepted.
-  A zone mutation takes effect on the running camera through the
-  registry's rebuild path — a recording boundary, like `updateCamera`
+- **One zone source: the camera's row.** Zones live in
+  `cameras.zones_json` (adr/0046, adr/0047), written by `PUT
+  /api/cameras/{id}/zones` or `falcon config import`; `NULL` means no
+  zones (the implicit whole-frame zone). The normalized-coordinate model
+  means the editor writes exactly the values a human writes in an import
+  file, and both pass the **same validation** (this section's rules, the
+  empty-mask load-error rule included) before anything is stored. A zone
+  write takes effect on the running camera through the reconciler's
+  rebuild path — a recording boundary, like any camera edit
   ([../server/wiring.md](../server/wiring.md) runtime lifecycle) — no
   restart involved.
 
@@ -501,11 +496,10 @@ Wiring (`falcon-server/src/wiring.rs` `select_motion_gate`) maps
 camera's thresholds and its zones (`resolve_motion_zones` fills each
 zone's inherited sensitivity) plus the selected decode backend's
 `AnalysisCapability` (the fail-open latch's codec input, D11), otherwise
-`AlwaysRecord`. Every chain build
-first resolves the effective zone list through the registry's one merge
-point (`config_with_zone_override`, [../server/wiring.md](../server/wiring.md)):
-the DB override when set, the base config's zones otherwise; the
-`recording_json` override replaces the recording settings the same way.
+`AlwaysRecord`. Every chain build reads the camera's zones, masks and
+`recording_json` settings from its row through the reconciler
+([../server/wiring.md](../server/wiring.md)); a camera with no recording
+settings records continuously.
 A camera created at runtime carries no config zones and records
 continuously: a zone mutation on it persists but is inert until a
 `motion` mode is set through `PUT /api/cameras/{id}/recording`.

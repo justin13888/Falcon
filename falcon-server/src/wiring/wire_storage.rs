@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use falcon_core::{FalconConfig, GracefulShutdown, StorageBackendConfig, spawn_supervised_unit};
 use falcon_storage::{
-    ChaCha20Encryption, ChunkStore, DiskMonitor, EncryptedStorage, OpendalStorage,
-    RedundantStorage, Spool, Storage, StorageError, build_key_vault,
+    ChaCha20Encryption, ChunkStore, CredentialSealer, DiskMonitor, EncryptedStorage,
+    OpendalStorage, RedundantStorage, Spool, Storage, StorageError, build_key_vault,
 };
 use tokio::task::JoinHandle;
 
@@ -27,6 +27,10 @@ pub(super) struct StorageStack {
     /// Chunks and init segments: what recorders write and HLS reads
     /// (adr/0008). Over the same backend, sealing per fragment.
     pub media: Arc<ChunkStore>,
+    /// Seals camera credentials under the master key (adr/0046), whether
+    /// or not footage is encrypted. Built without reading the key: a
+    /// deployment without one runs anonymous cameras only.
+    pub sealer: CredentialSealer,
 }
 
 pub(super) async fn build_storage(config: &FalconConfig) -> Result<StorageStack, WiringError> {
@@ -60,6 +64,7 @@ pub(super) async fn build_storage(config: &FalconConfig) -> Result<StorageStack,
         ))
     };
     let media = ChunkStore::new(base.clone(), spool(config));
+    let sealer = CredentialSealer::new(build_key_vault(&config.storage.encryption.key_vault));
     if config.storage.encryption.enabled {
         let vault = build_key_vault(&config.storage.encryption.key_vault);
         // Unwrap the master key once at boot, so an unreadable or malformed
@@ -70,11 +75,13 @@ pub(super) async fn build_storage(config: &FalconConfig) -> Result<StorageStack,
         Ok(StorageStack {
             storage: Arc::new(EncryptedStorage::new(base, enc.clone())),
             media: Arc::new(media.with_encryption(enc)),
+            sealer,
         })
     } else {
         Ok(StorageStack {
             storage: base,
             media: Arc::new(media),
+            sealer,
         })
     }
 }

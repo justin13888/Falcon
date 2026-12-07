@@ -44,6 +44,20 @@ impl GracefulShutdown {
         self.inner.root.child_token()
     }
 
+    /// A shutdown scope nested in this one: it fires when this one does,
+    /// and triggering it fires it alone. The server runs each runtime
+    /// generation under one, so a settings change can drain that generation
+    /// while the process keeps running (adr/0046); the caller decides
+    /// whether a child that fired on its own takes the parent down too.
+    #[must_use]
+    pub fn child(&self) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                root: self.inner.root.child_token(),
+            }),
+        }
+    }
+
     /// True iff shutdown has been requested.
     #[must_use]
     pub fn is_shutting_down(&self) -> bool {
@@ -190,6 +204,26 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;
+
+    /// A child scope follows its parent down, but triggering it leaves the
+    /// parent running (adr/0046 runtime generations).
+    #[test]
+    fn a_child_scope_fires_with_its_parent_and_alone() {
+        let parent = GracefulShutdown::new();
+        let child = parent.child();
+        let grandchild_token = child.child_token();
+        child.trigger();
+        assert!(child.is_shutting_down());
+        assert!(grandchild_token.is_cancelled());
+        assert!(
+            !parent.is_shutting_down(),
+            "a child must not fire its parent"
+        );
+
+        let second = parent.child();
+        parent.trigger();
+        assert!(second.is_shutting_down(), "a parent fires every child");
+    }
 
     #[tokio::test]
     async fn trigger_wakes_child_token() {

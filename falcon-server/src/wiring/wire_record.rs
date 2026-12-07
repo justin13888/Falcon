@@ -1,119 +1,16 @@
-//! Recording wiring: reconciling configured and runtime-created cameras into
-//! running chains, and the retention, orphan and chunk sweepers.
+//! Recording wiring: the retention, orphan and chunk sweepers. Cameras are
+//! started by the reconciler (`crate::reconciler`).
 
 use std::sync::Arc;
 
 use falcon_core::{
-    Clock, EventBus, FalconConfig, GracefulShutdown, spawn_supervised, spawn_supervised_unit,
+    EventBus, FalconConfig, GracefulShutdown, spawn_supervised, spawn_supervised_unit,
 };
 use falcon_db::Repositories;
 use falcon_record::{CameraRecordingPolicies, RetentionConfig, RetentionSweeper};
 use falcon_storage::{ChunkStore, DiskMonitor, Storage};
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
-
-use super::WiringError;
-use crate::camera_registry::CameraRegistry;
-
-/// Reconcile every configured camera into the database and start its chain,
-/// then restore the chains of runtime-created cameras.
-pub(super) async fn start_cameras(
-    config: &FalconConfig,
-    repos: &Repositories,
-    camera_registry: &Arc<CameraRegistry>,
-    clock: &Arc<dyn Clock>,
-) -> Result<(), WiringError> {
-    for (label, cam_cfg) in &config.cameras {
-        // Reconcile the configured camera into the database before anything
-        // else touches it: `recordings`/`segments` rows FK-reference
-        // `cameras`, and the supervisor's `set_state` must have a row to hit.
-        // Config is the source of truth for identity/name/url/transport;
-        // runtime state columns are left alone on update.
-        let transport = match cam_cfg.transport {
-            falcon_core::RtspTransport::Tcp => "tcp",
-            falcon_core::RtspTransport::Udp => "udp",
-        };
-        match repos
-            .cameras
-            .get(cam_cfg.id)
-            .await
-            .map_err(WiringError::Database)?
-        {
-            None => {
-                let now = clock.now();
-                repos
-                    .cameras
-                    .create(&falcon_db::Camera {
-                        id: cam_cfg.id,
-                        name: cam_cfg.name.clone(),
-                        url: cam_cfg.url.to_string(),
-                        transport: transport.to_string(),
-                        state: falcon_core::CameraState::Connecting,
-                        state_detail: None,
-                        created_at: now,
-                        updated_at: now,
-                    })
-                    .await
-                    .map_err(WiringError::Database)?;
-                info!(camera = %label, camera_id = %cam_cfg.id, "configured camera registered in database");
-            }
-            Some(mut row) => {
-                row.name = cam_cfg.name.clone();
-                row.url = cam_cfg.url.to_string();
-                row.transport = transport.to_string();
-                repos
-                    .cameras
-                    .update(&row)
-                    .await
-                    .map_err(WiringError::Database)?;
-            }
-        }
-
-        // The registry builds the whole chain — HLS assembler bootstrap +
-        // register, `SegmentWritten` listener, ingest per URL scheme, muxer,
-        // motion gate, `Recorder`, `CameraSupervisor` on a child token, and
-        // the per-camera keyframe broadcaster + CV feed when teed
-        // ([server/wiring] runtime lifecycle; one code path shared with the
-        // API's camera create and update). Boot failures
-        // abort per D3 (fail fast at boot).
-        camera_registry.start(cam_cfg).await?;
-        info!(camera = %label, camera_id = %cam_cfg.id, "configured camera chain started");
-    }
-
-    // Runtime-created cameras survive restarts: any `cameras` row absent from
-    // the config file was created through `addCamera` in an earlier run, so
-    // rebuild its chain from the row with the pinned runtime defaults
-    // ([server/wiring] runtime lifecycle — config remains the source of truth
-    // for config-declared cameras).
-    let config_ids: std::collections::HashSet<falcon_core::CameraId> =
-        config.cameras.values().map(|c| c.id).collect();
-    let mut db_camera_offset = 0u32;
-    loop {
-        let rows = repos
-            .cameras
-            .list(500, db_camera_offset)
-            .await
-            .map_err(WiringError::Database)?;
-        let page_len = rows.len();
-        for row in rows {
-            if config_ids.contains(&row.id) {
-                continue;
-            }
-            let cfg = crate::camera_registry::camera_config_from_row(&row)?;
-            camera_registry.start(&cfg).await?;
-            info!(
-                camera_id = %row.id,
-                camera = %row.name,
-                "runtime-created camera restored from database"
-            );
-        }
-        if page_len < 500 {
-            break;
-        }
-        db_camera_offset += 500;
-    }
-    Ok(())
-}
 
 /// Start the `retention-sweeper` task (with disk-pressure eviction when a
 /// disk monitor exists and `storage.disk_evict_enabled`).
@@ -126,20 +23,12 @@ pub(super) fn spawn_retention_sweeper(
     shutdown: &GracefulShutdown,
 ) -> JoinHandle<()> {
     // Retention sweeper (adr/0044): one supervised task sweeping every
-    // camera row each tick by its effective recording settings, read afresh
-    // every sweep (the API override, else the config file's, else
-    // keep-forever for a camera added through the API). When
+    // camera row each tick by its stored recording settings, read afresh
+    // every sweep, or keep-forever for a camera with none (adr/0046). When
     // `storage.disk_evict_enabled` and a disk monitor exists, the same task
     // also runs the emergency disk-pressure eviction loop (oldest-first,
     // ignoring every setting, `storage:disk` health component).
-    let policies = CameraRecordingPolicies::new(
-        repos.cameras.clone(),
-        config
-            .cameras
-            .values()
-            .map(|c| (c.id, c.recording.clone()))
-            .collect(),
-    );
+    let policies = CameraRecordingPolicies::new(repos.cameras.clone());
     let mut sweeper = RetentionSweeper::new(
         RetentionConfig::new(config.storage.chunk_duration),
         Arc::new(policies),

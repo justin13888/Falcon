@@ -1,8 +1,8 @@
 //! `/api/cameras/{camera_id}/recording`: a camera's recording mode,
 //! schedule and retention tiers (adr/0044).
 //!
-//! Settings come from the config file until an admin overrides them here;
-//! clearing the override returns them to the config file's. Retention reads
+//! The settings are stored on the camera's row (adr/0046); a camera with
+//! none records continuously and keeps footage forever. Retention reads
 //! them every sweep, and a write rebuilds the camera's chain so its motion
 //! gate follows the mode.
 
@@ -16,26 +16,19 @@ use super::record_audit;
 use crate::context::ApiContext;
 use crate::error::ApiError;
 use crate::security::{Admin, Caller, View, principal};
-use crate::types::{CameraRecording, RecordingSettings, ZoneSource};
+use crate::types::{CameraRecording, RecordingSettings};
 
-/// The camera's effective settings: the override when set, else the config
-/// file's, else, for a camera added through the API, continuous recording
-/// kept forever.
+/// The camera's effective settings: its stored ones, else continuous
+/// recording kept forever.
 async fn present(api: &ApiContext, id: CameraId) -> Result<CameraRecording, ApiError> {
-    let (settings, source) = match api.repositories.cameras.get_recording(id).await? {
-        Some(settings) => (settings, ZoneSource::Api),
-        None => (
-            api.config_recording
-                .get(&id)
-                .cloned()
-                .unwrap_or_else(falcon_core::RecordingSettings::keep_forever),
-            ZoneSource::Config,
-        ),
-    };
+    let stored = api.repositories.cameras.get_recording(id).await?;
+    let settings = stored
+        .clone()
+        .unwrap_or_else(falcon_core::RecordingSettings::keep_forever);
     Ok(CameraRecording {
         camera_id: id.as_uuid(),
         settings: RecordingSettings::from(&settings),
-        source,
+        stored: stored.is_some(),
     })
 }
 
@@ -51,8 +44,8 @@ pub(crate) async fn get_camera_recording(
     Ok(Json(present(&api, row.id).await?))
 }
 
-/// Replaces a camera's recording settings, overriding the config file's,
-/// and rebuilds its running chain (a recording boundary).
+/// Replaces a camera's recording settings and rebuilds its running chain
+/// (a recording boundary).
 ///
 /// Day windows and the quota apply to existing footage at the next
 /// retention sweep: lowering them deletes footage. A mode or schedule
@@ -75,8 +68,8 @@ pub(crate) async fn set_camera_recording(
     write(&api, caller, path.camera_id.into(), Some(settings)).await
 }
 
-/// Clears a camera's recording-settings override: its settings return to
-/// the config file's.
+/// Clears a camera's recording settings: it returns to continuous
+/// recording kept forever.
 #[kynos::delete("/cameras/{camera_id}/recording")]
 pub(crate) async fn clear_camera_recording(
     caller: Scoped<Caller, Admin>,
@@ -86,9 +79,9 @@ pub(crate) async fn clear_camera_recording(
     write(&api, caller, path.camera_id.into(), None).await
 }
 
-/// Persist (or clear) the override, rebuild the chain, audit. The audit
-/// entry is written before a rebuild failure is answered: the write
-/// committed, and its record must survive.
+/// Persist (or clear) the settings, audit, rebuild the chain. A chain that
+/// cannot start is not the request's failure: the write committed, and the
+/// camera is marked unhealthy (adr/0046).
 async fn write(
     api: &ApiContext,
     caller: Scoped<Caller, Admin>,
@@ -99,7 +92,6 @@ async fn write(
     // An admin sees every camera; a missing one is a 404 before any write.
     load_visible(api, &user, id).await?;
     api.repositories.cameras.set_recording(id, settings).await?;
-    let hook = api.camera_lifecycle.camera_recording_changed(id).await;
     record_audit(
         api,
         &user,
@@ -108,10 +100,8 @@ async fn write(
         Some(id.to_string()),
     )
     .await;
-    hook.map_err(|e| {
-        ApiError::CameraChain(format!(
-            "camera chain failed to apply recording settings: {e}"
-        ))
-    })?;
+    if let Err(e) = api.camera_lifecycle.camera_changed(id).await {
+        tracing::warn!(camera_id = %id, error = %e, "recording settings stored but the chain did not start");
+    }
     Ok(Json(present(api, id).await?))
 }
