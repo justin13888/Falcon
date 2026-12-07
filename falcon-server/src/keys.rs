@@ -1,5 +1,8 @@
 //! Envelope keys (adr/0049): the database as the store of wrapped data
-//! keys, and the envelope every sealer of one process shares.
+//! keys, the envelope every sealer of one process shares, and
+//! `falcon keys rotate`.
+
+mod rotate;
 
 use std::sync::Arc;
 
@@ -11,6 +14,7 @@ use falcon_storage::{
 };
 use jiff::Timestamp;
 use jiff::civil::Date;
+pub(crate) use rotate::{KeysCommand, run};
 
 /// The envelope over the configured master key and the database's data
 /// keys. Reads no key until first used.

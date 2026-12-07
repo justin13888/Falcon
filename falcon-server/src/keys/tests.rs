@@ -68,6 +68,86 @@ async fn database_data_keys_round_trip_and_rotate() {
     assert!(envelope_under(1, &infra).check_store().await.is_err());
 }
 
+/// `falcon keys rotate` against a database file, as an operator runs it
+/// after replacing the configured key: a wrong old key moves nothing and
+/// reports the keys as foreign; the right one moves every data key, old
+/// footage opens under the configured key, and a second run moves nothing.
+#[tokio::test]
+async fn keys_rotate_rewraps_the_configured_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = |name: &str, byte: u8| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, [byte; 32]).unwrap();
+        path
+    };
+    let (old_key, new_key, wrong_key) = (key("old", 1), key("new", 2), key("wrong", 3));
+    let mut cfg = testkit::ConfigBuilder::in_memory().build();
+    cfg.database.url = format!(
+        "sqlite://{}?mode=rwc",
+        dir.path().join("falcon.sqlite").display()
+    );
+    cfg.storage.encryption = falcon_core::EncryptionConfig {
+        enabled: true,
+        key_vault: falcon_core::KeyVaultConfig::File { path: new_key },
+    };
+    let pool = falcon_db::Pool::connect(&cfg.database).await.unwrap();
+    pool.migrate().await.unwrap();
+    let repos = Repositories::from_pool(pool);
+    // Sealed by a server that ran under the old key.
+    let sealed = Envelope::new(
+        Arc::new(FixedKeyVault([1; 32])),
+        Arc::new(DbDekStore(repos.data_keys.clone())),
+    )
+    .seal(KeyScope::System, b"footage", b"aad")
+    .await
+    .unwrap();
+    assert!(envelope(&cfg, &repos).check_store().await.is_err());
+
+    let from = |path: &std::path::Path| rotate::RotateArgs {
+        old_key_file: Some(path.to_path_buf()),
+        old_key_env: None,
+    };
+    let wrong = rotate::rotate_database(&cfg, &from(&wrong_key))
+        .await
+        .unwrap();
+    assert_eq!((wrong.rewrapped, wrong.foreign.len()), (0, 1));
+    assert!(rotate::summary(&wrong).contains("under other master keys"));
+
+    let done = rotate::rotate_database(&cfg, &from(&old_key))
+        .await
+        .unwrap();
+    assert_eq!((done.rewrapped, done.already_current), (1, 0));
+    assert!(done.foreign.is_empty());
+    let summary = rotate::summary(&done);
+    assert!(summary.starts_with("re-wrapped 1 data key(s)"), "{summary}");
+    assert!(
+        !summary.contains(&hex::encode([2u8; 32])),
+        "never the key itself"
+    );
+
+    let configured = envelope(&cfg, &repos);
+    configured.check_store().await.unwrap();
+    assert_eq!(configured.open(&sealed, b"aad").await.unwrap(), b"footage");
+
+    let again = rotate::rotate_database(&cfg, &from(&old_key))
+        .await
+        .unwrap();
+    assert_eq!((again.rewrapped, again.already_current), (0, 1));
+}
+
+/// The old key comes from exactly one place.
+#[test]
+fn rotate_takes_exactly_one_old_key_source() {
+    use clap::Parser as _;
+
+    use crate::cli::Cli;
+    let parse = |args: &[&str]| Cli::try_parse_from([&["falcon", "keys", "rotate"], args].concat());
+    assert!(parse(&["--old-key-file", "old.key"]).is_ok());
+    assert!(parse(&["--old-key-env", "OLD_KEY"]).is_ok());
+    assert!(parse(&[]).is_err());
+    assert!(parse(&["--old-key-file", "old.key", "--old-key-env", "OLD_KEY"]).is_err());
+}
+
 /// A row the envelope cannot read back is a store error naming it, not a
 /// panic or a silent miss.
 #[tokio::test]

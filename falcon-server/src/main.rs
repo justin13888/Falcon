@@ -33,6 +33,7 @@ fn main() -> Result<()> {
             config_import::run(args.config.as_deref(), &file)
         }
         Command::GenerateKey => run_generate_key(),
+        Command::Keys(command) => keys::run(args.config, command),
         Command::Healthcheck { url, timeout } => run_healthcheck(args.config, url, timeout),
         Command::Discover(discover_args) => falcon_cli::discover::run(discover_args),
         Command::Camera(camera_args) => match camera_args.command {
