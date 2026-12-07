@@ -455,6 +455,54 @@ fn ipv4_addresses_the_run_never_learnt_are_redacted() {
     }
 }
 
+/// retina quotes both ends of the connection in every RTSP error, the
+/// operator's own address included, and reqwest quotes the URL it failed
+/// to reach, which for an ONVIF service is a host the device chose. The run
+/// learnt none of them.
+#[test]
+fn ipv6_addresses_and_hosts_the_run_never_learnt_stay_out_of_the_report() {
+    let mut obs = healthy();
+    obs.sub = Some(Err("RTSP response error: 454 Session Not Found\n\
+         conn: [fd12:3456:789a::42]:51234(me)->[2001:db8:0:1::7]:554@2026-12-01T12:00:00"
+        .to_string()));
+    obs.onvif = Stage::Done(OnvifObservations {
+        device: onvif_device(),
+        events: Stage::failed(
+            "onvif_events_failed",
+            "error sending request for url \
+             (http://cam-7f3a.vendor.lan:8000/onvif/Subscription?Idx=7): \
+             dns error resolving cam-7f3a.vendor.lan, fe80::1%eth0 unreachable",
+        ),
+    });
+    let json = serde_json::to_string(&report_of(&obs)).unwrap();
+    for leaked in [
+        "fd12:3456:789a::42",
+        "2001:db8:0:1::7",
+        "fe80::1",
+        "cam-7f3a.vendor.lan",
+        ":8000",
+        "Idx=7",
+    ] {
+        assert!(!json.contains(leaked), "{leaked} leaked: {json}");
+    }
+    // What the detail says survives around what was cut out of it.
+    assert!(json.contains("454 Session Not Found"), "{json}");
+    assert!(json.contains("dns error resolving"), "{json}");
+}
+
+#[test]
+fn text_that_only_looks_like_an_address_is_kept() {
+    let r = Redactor::new();
+    for kept in [
+        "falcon_ingest::OnvifError::Transport",
+        "at 12:34:56",
+        "Type::new failed",
+        "ratio 16:9",
+    ] {
+        assert_eq!(r.text(kept), kept);
+    }
+}
+
 #[test]
 fn percent_encoded_credentials_are_redacted_decoded_too() {
     let mut r = Redactor::new();
