@@ -8,7 +8,7 @@
 //! inside its chunk, so one fragment is read without reading its chunk.
 //!
 //! With encryption on, every fragment is sealed on its own under its
-//! camera's data key of the day (adr/0049), with the chunk key and the
+//! camera's data key of the day (adr/0051), with the chunk key and the
 //! fragment's offset as associated data: a fragment opens alone, and a
 //! fragment moved to another camera, chunk or offset does not open. Small
 //! whole objects (a recording's init segment) are sealed whole through

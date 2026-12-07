@@ -1,5 +1,5 @@
 //! [`Storage`] adapter that transparently encrypts on `put` and decrypts on
-//! `get`, under the system's data key of the day (adr/0049). The object's
+//! `get`, under the system's data key of the day (adr/0051). The object's
 //! storage key is bound as associated data, so opening a payload requires
 //! both the key and the original path: a renamed object fails to open.
 //!

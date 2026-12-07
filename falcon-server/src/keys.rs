@@ -1,4 +1,4 @@
-//! Envelope keys (adr/0049): the database as the store of wrapped data
+//! Envelope keys (adr/0051): the database as the store of wrapped data
 //! keys, the envelope every sealer of one process shares, and
 //! `falcon keys rotate`.
 

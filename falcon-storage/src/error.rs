@@ -65,7 +65,7 @@ pub enum EncryptionError {
     #[error("sealed payload too short (got {got} bytes, need at least {need})")]
     PayloadTooShort { got: usize, need: usize },
     /// A sealed payload in a format this build does not read, such as
-    /// footage or credentials sealed before envelope encryption (adr/0049).
+    /// footage or credentials sealed before envelope encryption (adr/0051).
     #[error("sealed payload has unknown format version {0}")]
     UnknownFormat(u8),
     /// A rotation from a master key to itself.

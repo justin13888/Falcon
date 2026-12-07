@@ -444,9 +444,22 @@ saved, which reads as the defaults at revision 0: `document`
 the writer read (`UPDATE … WHERE revision = $expected`, or an `INSERT`
 for revision 0); anything else is `DbError::Conflict`.
 
+### Migration 0017 — camera groups
+
+`0017_camera_groups.sql` (adr/0049) adds `camera_groups` (`name`
+`UNIQUE`, `position` ordering the groups, ties by name),
+`camera_group_members` (`group_id`, `camera_id`, `position` ordering the
+members; a camera may sit in several groups; indexed by `camera_id`) and
+`camera_group_grants` (`user_id`, `group_id`; indexed by `group_id`). A
+group grant is never expanded into `camera_grants`: an account's cameras
+are the union of its camera grants and its granted groups' current
+members, read at each check. `alert_rules` gains `camera_groups_json`
+(`NOT NULL DEFAULT '[]'`), the groups a rule is scoped to beside
+`cameras_json`.
+
 ### Migration 0018 — data keys
 
-`0018_data_keys.sql` (adr/0049, [storage/encryption](../storage/encryption.md))
+`0018_data_keys.sql` (adr/0051, [storage/encryption](../storage/encryption.md))
 adds `data_keys`: `id` (32 hex characters, named in every sealed
 payload), `scope` (a camera id or `system`), `day` (UTC `YYYY-MM-DD`),
 `kek_id` (the wrapping master key's fingerprint), `wrapped`
@@ -473,6 +486,8 @@ then a read, so racing writers share one key; `rewrap` updates only while
 | `face_matches.enrollment_id` | **no FK** (0008, plain TEXT) | (enrollment delete) matches **survive**, keeping a now-dangling reference |
 | `face_matches.camera_id` | **no FK** | face matches survive camera deletion |
 | `camera_grants.camera_id` → `cameras`, `.user_id` → `users` | `ON DELETE CASCADE` | the grant goes with either |
+| `camera_group_members.camera_id` → `cameras`, `.group_id` → `camera_groups` | `ON DELETE CASCADE` | the membership goes with either; the group stays |
+| `camera_group_grants.group_id` → `camera_groups`, `.user_id` → `users` | `ON DELETE CASCADE` | the group grant goes with either |
 | `sessions.user_id`, `api_tokens.user_id` → `users` | `ON DELETE CASCADE` | (account delete) its sessions and tokens go |
 | `alert_rules`, `alert_channels`, `alert_notifications` `.user_id` → `users` | `ON DELETE CASCADE` | (account delete) its rules, channels and notifications go |
 | `alert_notifications.rule_id`, `.camera_id`, `.review_item_id` | **no FK** | notifications survive their rule, camera and review item |

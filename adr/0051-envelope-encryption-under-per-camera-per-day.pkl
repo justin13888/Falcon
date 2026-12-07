@@ -1,6 +1,6 @@
 amends "Adr.pkl"
 
-id = 49
+id = 51
 title = "Envelope encryption under per-camera, per-day data keys"
 status = "accepted"
 date = "2026-12-07"

@@ -1,4 +1,4 @@
--- PostgreSQL twin of sqlite/0018_data_keys.sql (adr/0049). Storage forms:
+-- PostgreSQL twin of sqlite/0018_data_keys.sql (adr/0051). Storage forms:
 -- 0001_init.sql.
 CREATE TABLE data_keys (
     id         TEXT PRIMARY KEY,

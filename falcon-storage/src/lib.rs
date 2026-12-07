@@ -1,7 +1,7 @@
 //! Falcon storage: a backend-agnostic [`Storage`] trait, filesystem and S3
 //! (via `opendal`) implementations, redundant fan-out with synchronous
 //! fallbacks plus best-effort async replicas, envelope encryption under
-//! per-camera, per-day data keys (adr/0049), and
+//! per-camera, per-day data keys (adr/0051), and
 //! the [`ChunkStore`] that records footage as minute-long chunks of
 //! fragments (adr/0008).
 

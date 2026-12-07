@@ -33,7 +33,7 @@ heart of it — the implementation-selection matrix.
 4. `Repositories::from_pool` (`wiring.rs:50`).
 5. Storage stack (`build_storage`, below) (`wiring.rs:53`). With
    encryption on, the master key is read and decoded once here, and every
-   stored data key must be wrapped under it (adr/0049), so a bad or
+   stored data key must be wrapped under it (adr/0051), so a bad or
    unrotated key fails boot; `/startupz` step `keys` done. After the model
    selection in step 8, step `models` is done.
 6. Event bus: `BroadcastEventBus::new(2_048)`; then the supervised

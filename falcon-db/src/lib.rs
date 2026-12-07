@@ -27,6 +27,7 @@ pub use repositories::{
     SqlxReviewRepo, SqlxSegmentRepo, SqlxSessionRepo, SqlxSystemEventRepo, SqlxUserRepo,
     SystemEventRepo, UserChanges, UserRepo,
 };
+pub use repositories::{CameraGroup, CameraGroupRepo, SqlxCameraGroupRepo};
 pub use repositories::{CameraRecord, SettingsRepo, SqlxSettingsRepo, StoredSettings};
 pub use repositories::{DataKey, DataKeyRepo, SqlxDataKeyRepo};
 pub use types::{
@@ -37,6 +38,8 @@ pub use types::{
     parse_camera_db_state,
 };
 
+#[cfg(any(test, feature = "mocks"))]
+pub use repositories::MockCameraGroupRepo;
 #[cfg(any(test, feature = "mocks"))]
 pub use repositories::{
     MockAlertChannelRepo, MockAlertNotificationRepo, MockAlertOutboxRepo, MockAlertRuleRepo,

@@ -44,7 +44,7 @@ pub(crate) enum Command {
     /// to bootstrap the at-rest encryption key, or to make the new key of a
     /// `falcon keys rotate`.
     GenerateKey,
-    /// Manage the data keys sealed under the master key (adr/0049):
+    /// Manage the data keys sealed under the master key (adr/0051):
     /// `falcon keys rotate --old-key-file PATH` re-wraps them under the
     /// master key the configuration names, rewriting no footage.
     #[command(subcommand)]

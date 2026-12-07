@@ -18,7 +18,7 @@ use falcon_api::{
     NoDiscovery, NoopCameraLifecycle, SettingsLifecycle, TokenVerifier, secret_digest,
 };
 use falcon_core::{CameraId, SessionId, UserId};
-use falcon_db::{Role, Session, SessionTransport, User};
+use falcon_db::{CameraRepo, Role, Session, SessionTransport, User};
 use jiff::{SignedDuration, Timestamp};
 use kynos::test::TestClient;
 use testkit::TestInfra;
@@ -52,7 +52,14 @@ pub struct Options {
     /// database without accounts, for first-run setup.
     pub seed: bool,
     pub exports: Arc<exports::FakeExports>,
+    /// Wraps the camera repository the API writes through, for a test that
+    /// acts when the API reaches the store; `infra.repos.cameras` stays the
+    /// plain one, so a test inspects what was really stored.
+    pub cameras: Option<CameraRepoWrapper>,
 }
+
+/// Builds the camera repository the API sees from the real one.
+pub type CameraRepoWrapper = Box<dyn FnOnce(Arc<dyn CameraRepo>) -> Arc<dyn CameraRepo> + Send>;
 
 impl Default for Options {
     fn default() -> Self {
@@ -66,6 +73,7 @@ impl Default for Options {
             settings: AuthSettings::default(),
             seed: true,
             exports: Arc::default(),
+            cameras: None,
         }
     }
 }
@@ -99,8 +107,12 @@ impl Harness {
             }
             None => testkit::credential_sealer(options.master_key),
         };
+        let mut repositories = infra.repos.clone();
+        if let Some(wrap) = options.cameras {
+            repositories.cameras = wrap(repositories.cameras);
+        }
         let context = ApiContext {
-            repositories: infra.repos.clone(),
+            repositories,
             public_origin: Url::parse("https://nvr.example").unwrap(),
             matcher: Arc::new(falcon_vision::CosineFaceMatcher::new(
                 Arc::new(infra.repos.clone()),

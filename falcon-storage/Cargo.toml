@@ -26,7 +26,7 @@ jiff = { workspace = true }
 opendal = { workspace = true }
 rustix = { workspace = true }
 url = { workspace = true }
-# `zeroize`: a cipher wipes its copy of a key on drop (adr/0049).
+# `zeroize`: a cipher wipes its copy of a key on drop (adr/0051).
 chacha20poly1305 = { workspace = true, features = ["zeroize"] }
 hkdf = { workspace = true }
 sha2 = { workspace = true }

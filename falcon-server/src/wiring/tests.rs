@@ -154,7 +154,7 @@ async fn storage_build_reads_the_master_key() {
 
 /// A master key replaced without `falcon keys rotate` does not wrap the
 /// stored data keys: boot fails naming the command, rather than every read
-/// of old footage failing later (adr/0049).
+/// of old footage failing later (adr/0051).
 #[tokio::test]
 async fn storage_build_refuses_a_master_key_that_does_not_wrap_the_data_keys() {
     let dir = tempfile::tempdir().unwrap();

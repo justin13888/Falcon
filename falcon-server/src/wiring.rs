@@ -114,7 +114,7 @@ pub(crate) async fn run_server(
     probes.startup().complete(StartupStep::Migrations);
 
     // Storage backends. With encryption on, this reads the master key and
-    // checks it wraps every stored data key (adr/0049).
+    // checks it wraps every stored data key (adr/0051).
     let wire_storage::StorageStack {
         storage,
         media,

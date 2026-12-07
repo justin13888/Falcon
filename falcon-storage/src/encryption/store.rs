@@ -83,7 +83,7 @@ impl std::fmt::Debug for WrappedDek {
 }
 
 /// Persistence for wrapped data keys. The server's is the database
-/// (`data_keys`, adr/0049); it never sees a key in the clear.
+/// (`data_keys`, adr/0051); it never sees a key in the clear.
 #[async_trait]
 pub trait DekStore: Send + Sync + 'static {
     /// The key with this id, if any.

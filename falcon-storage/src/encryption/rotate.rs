@@ -1,5 +1,5 @@
 //! Master key rotation: re-wrap every DEK from the old master key to the
-//! new one, touching no sealed payload (adr/0049).
+//! new one, touching no sealed payload (adr/0051).
 
 use super::{DekId, DekStore, unwrap, wrap};
 use crate::error::EncryptionError;

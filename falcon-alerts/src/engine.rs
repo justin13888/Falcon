@@ -121,8 +121,16 @@ impl AlertEngine {
         let mut settled: HashSet<UserId> = HashSet::new();
         let mut camera_name = None;
         let mut raised = Vec::new();
-        for rule in self.store.enabled_rules().await? {
-            if settled.contains(&rule.user_id) || !matches(&rule, item, mode) {
+        let rules = self.store.enabled_rules().await?;
+        // The camera's groups as they are now, read once and only when a
+        // rule is scoped by group (adr/0049).
+        let groups = if rules.iter().any(|r| !r.camera_groups.is_empty()) {
+            self.store.camera_groups_of(item.camera_id).await?
+        } else {
+            Vec::new()
+        };
+        for rule in rules {
+            if settled.contains(&rule.user_id) || !matches(&rule, item, &groups, mode) {
                 continue;
             }
             match self

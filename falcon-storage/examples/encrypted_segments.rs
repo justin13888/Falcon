@@ -1,4 +1,4 @@
-//! Envelope encryption end to end: seal, range-read, rotate (adr/0049).
+//! Envelope encryption end to end: seal, range-read, rotate (adr/0051).
 //!
 //! ```text
 //! cargo run -p falcon-storage --example encrypted_segments

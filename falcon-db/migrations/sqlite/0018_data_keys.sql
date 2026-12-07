@@ -1,4 +1,4 @@
--- Envelope encryption (adr/0049): the data keys (DEKs) that seal footage,
+-- Envelope encryption (adr/0051): the data keys (DEKs) that seal footage,
 -- init segments and camera credentials, each wrapped under the master key
 -- (KEK). Footage names its DEK by `id`; rotation rewrites `kek_id` and
 -- `wrapped` and nothing else.

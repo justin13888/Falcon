@@ -28,7 +28,7 @@ pub(super) struct StorageStack {
     /// Chunks and init segments: what recorders write and HLS reads
     /// (adr/0008). Over the same backend, sealing per fragment.
     pub media: Arc<ChunkStore>,
-    /// Seals camera credentials through the envelope (adr/0046, adr/0049),
+    /// Seals camera credentials through the envelope (adr/0046, adr/0051),
     /// whether or not footage is encrypted. Built without reading the key:
     /// a deployment without one runs anonymous cameras only.
     pub sealer: CredentialSealer,

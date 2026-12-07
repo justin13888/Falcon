@@ -1,8 +1,9 @@
 //! `/api/alerts/rules`: the caller's alert rules.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
-use falcon_core::{AlertRuleId, CameraId, UserId};
+use falcon_core::{AlertRuleId, CameraGroupId, CameraId, UserId};
 use jiff::Timestamp;
 use kynos::prelude::*;
 use uuid::Uuid;
@@ -11,6 +12,7 @@ use super::{minute, name, names, offset};
 use crate::auth::Principal;
 use crate::context::ApiContext;
 use crate::error::ApiError;
+use crate::routes::camera_groups::{load_visible, visible};
 use crate::routes::me::account;
 use crate::routes::{PREFIX, record_audit, require_camera};
 use crate::security::{Caller, View, principal};
@@ -25,6 +27,9 @@ const MAX_COOLDOWN_SECONDS: u32 = 86_400;
 
 /// The cooldown a rule that names none gets.
 const DEFAULT_COOLDOWN_SECONDS: u32 = 60;
+
+/// The most camera groups one rule names.
+const MAX_GROUPS: usize = 32;
 
 /// What `/alerts/rules/{rule_id}` captures.
 #[derive(Debug, Schema, PathParams)]
@@ -52,6 +57,22 @@ async fn validate(
         if api.repositories.cameras.get(camera).await?.is_none() {
             return Err(ApiError::NotFound("camera not found".into()));
         }
+    }
+    let mut camera_groups: Vec<CameraGroupId> = input
+        .camera_groups
+        .unwrap_or_default()
+        .into_iter()
+        .map(CameraGroupId::from_uuid)
+        .collect();
+    camera_groups.sort();
+    camera_groups.dedup();
+    if camera_groups.len() > MAX_GROUPS {
+        return Err(ApiError::BadRequest(format!(
+            "camera_groups holds at most {MAX_GROUPS} groups"
+        )));
+    }
+    for &group in &camera_groups {
+        load_visible(api, caller, group).await?;
     }
     let mut severities: Vec<falcon_core::ReviewSeverity> = input
         .severities
@@ -100,6 +121,7 @@ async fn validate(
         name: name("name", &input.name)?,
         enabled: input.enabled.unwrap_or(true),
         cameras,
+        camera_groups,
         labels: names("labels", input.labels)?,
         zones: names("zones", input.zones)?,
         severities,
@@ -138,15 +160,40 @@ pub(crate) async fn list_alert_rules(
         .alert_rules
         .list_for_user(account(&caller)?)
         .await?;
+    let groups = visible_groups(&api, &caller).await?;
     Ok(Json(
-        rules.into_iter().map(|r| present(&caller, r)).collect(),
+        rules
+            .into_iter()
+            .map(|r| present(&caller, &groups, r))
+            .collect(),
     ))
 }
 
+/// The camera groups `caller` may see now: those that exist and, for a
+/// caller restricted to its grants, hold a camera it is granted.
+async fn visible_groups(
+    api: &ApiContext,
+    caller: &Principal,
+) -> Result<HashSet<CameraGroupId>, ApiError> {
+    Ok(api
+        .repositories
+        .camera_groups
+        .list()
+        .await?
+        .into_iter()
+        .filter_map(|g| visible(caller, g))
+        .map(|g| g.id)
+        .collect())
+}
+
 /// `rule` as `caller` may see it: only the cameras they are granted now
-/// (adr/0039).
-fn present(caller: &Principal, rule: falcon_core::AlertRule) -> AlertRule {
-    AlertRule::present(rule, |c| caller.cameras.allows(c))
+/// (adr/0039) and the groups in `groups`, from [`visible_groups`].
+fn present(
+    caller: &Principal,
+    groups: &HashSet<CameraGroupId>,
+    rule: falcon_core::AlertRule,
+) -> AlertRule {
+    AlertRule::present(rule, |c| caller.cameras.allows(c), |g| groups.contains(&g))
 }
 
 /// Creates an alert rule for the caller.
@@ -186,7 +233,8 @@ pub(crate) async fn create_alert_rule(
     )
     .parse::<http::Uri>()
     .map_err(|e| ApiError::internal("alert rule location", &e))?;
-    Ok(Created::at(location, Json(present(&caller, rule))))
+    let groups = visible_groups(&api, &caller).await?;
+    Ok(Created::at(location, Json(present(&caller, &groups, rule))))
 }
 
 /// One of the caller's alert rules.
@@ -198,7 +246,8 @@ pub(crate) async fn get_alert_rule(
 ) -> Result<Json<AlertRule>, ApiError> {
     let caller = principal(caller.into_inner());
     let rule = owned(&api, account(&caller)?, path.rule_id).await?;
-    Ok(Json(present(&caller, rule)))
+    let groups = visible_groups(&api, &caller).await?;
+    Ok(Json(present(&caller, &groups, rule)))
 }
 
 /// Replaces one of the caller's alert rules. Its cooldown carries on from
@@ -226,7 +275,8 @@ pub(crate) async fn update_alert_rule(
         Some(rule.id.to_string()),
     )
     .await;
-    Ok(Json(present(&caller, rule)))
+    let groups = visible_groups(&api, &caller).await?;
+    Ok(Json(present(&caller, &groups, rule)))
 }
 
 /// Deletes one of the caller's alert rules. The notifications it raised
