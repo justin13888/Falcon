@@ -134,8 +134,10 @@ async fn a_stale_revision_is_a_conflict() {
     h.client.assert_conformance();
 }
 
-/// Settings the server cannot run answer 422, and the previous document
-/// is stored again so a restart does not retry them.
+/// Settings the server cannot run answer 422 and audit the rollback. The
+/// handler writes nothing back: storing the previous document again is the
+/// lifecycle's, which does it whether or not the writer still waits
+/// (falcon-server's `wiring::reload`).
 #[tokio::test]
 async fn settings_that_cannot_run_are_rolled_back() {
     let lifecycle = Arc::new(RecordingSettings {
@@ -179,8 +181,16 @@ async fn settings_that_cannot_run_are_rolled_back() {
             .contains("detector model did not load")
     );
     let stored = h.infra.repos.settings.get().await.unwrap();
-    assert!(!stored.settings.detection.enabled, "the previous settings");
-    assert_eq!(stored.revision, 3, "saved, then restored");
+    assert_eq!(
+        stored.revision, 2,
+        "saved; the fake lifecycle restores nothing"
+    );
+    let audit = h.infra.repos.audit.list(None, None, 10, 0).await.unwrap();
+    assert!(
+        audit
+            .iter()
+            .any(|entry| entry.action == "settings.rollback")
+    );
     h.client.assert_conformance();
 }
 

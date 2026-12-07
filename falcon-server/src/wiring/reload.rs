@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use falcon_core::{HealthSignal, RuntimeSettings};
 use falcon_db::SettingsRepo;
+use jiff::Timestamp;
 use tracing::warn;
 
 /// What builds and tears down one generation on a set of settings.
@@ -119,8 +120,9 @@ impl<R: Runtime> SettingsRuntime<R> {
     /// to what runs change nothing.
     ///
     /// Answers `Ok(Ok(()))` when `next` runs, and `Ok(Err(reason))` when
-    /// it did not start and the previous settings run again, with the
-    /// `settings` health component degraded.
+    /// it did not start and the previous settings run again, stored again
+    /// over the failed document, with the `settings` health component
+    /// degraded.
     ///
     /// # Errors
     ///
@@ -146,6 +148,7 @@ impl<R: Runtime> SettingsRuntime<R> {
             }
             Err(e) => {
                 tracing::warn!(error = %e, "the new settings do not start; restoring the previous");
+                self.write_back(&next).await;
                 match self.runtime.start(&self.settings).await {
                     Ok(running) => self.current = Some(running),
                     Err(again) => {
@@ -158,6 +161,31 @@ impl<R: Runtime> SettingsRuntime<R> {
                 ));
                 Ok(Err(e.to_string()))
             }
+        }
+    }
+
+    /// Store the running settings again over `failed`, so a restart runs
+    /// them rather than retrying what just failed. Done here rather than by
+    /// the API writer, which may have disconnected. A document saved after
+    /// `failed` is newer and stays: the write names the revision `failed`
+    /// is stored at, and the poll hands the newer one on.
+    async fn write_back(&mut self, failed: &RuntimeSettings) {
+        let stored = match self.repo.get().await {
+            Ok(stored) if stored.settings == *failed => stored,
+            Ok(_) => return,
+            Err(e) => {
+                tracing::error!(error = %e, "could not read the settings to restore the previous");
+                return;
+            }
+        };
+        match self
+            .repo
+            .put(&self.settings, stored.revision, Timestamp::now())
+            .await
+        {
+            Ok(revision) => self.seen_revision = revision,
+            Err(falcon_db::DbError::Conflict { .. }) => {}
+            Err(e) => tracing::error!(error = %e, "could not restore the previous settings"),
         }
     }
 

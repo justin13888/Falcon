@@ -47,7 +47,9 @@ pub trait CameraLifecycle: Send + Sync {
 pub trait SettingsLifecycle: Send + Sync {
     /// `settings` were saved: rebuild the models, analysis and cameras on
     /// them. Resolves once the new runtime serves, or with the reason it
-    /// could not start, by which time the previous settings run again.
+    /// could not start, by which time the previous settings run again and
+    /// are stored again over `settings`. The implementation does both
+    /// whether or not the caller still waits.
     async fn settings_changed(&self, settings: RuntimeSettings)
     -> Result<(), CameraLifecycleError>;
 }

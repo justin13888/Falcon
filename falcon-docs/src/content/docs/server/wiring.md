@@ -215,7 +215,9 @@ rebuild (`ReloadLifecycle`) and waits for the answer. The loop stops the
 running generation, drains it (30 s), and starts the next. Between the two
 the main listener answers `503` with `Retry-After: 1` (`RouterSlot`). A
 generation that cannot start is rolled back: the previous settings start
-again, the API restores the previous document and answers 422. The loop
+again and the loop stores them again over the failed document unless a
+newer one was saved meanwhile (`reload::SettingsRuntime`), whether or not
+the writer still waits; the API answers 422. The loop
 also polls the stored revision every 10 s, so an import or another
 replica's write applies too; a document equal to the running one is not
 rebuilt. Stored settings that cannot start at boot fall back to the

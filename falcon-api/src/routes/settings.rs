@@ -46,12 +46,11 @@ pub(crate) async fn update_settings(
     settings
         .check()
         .map_err(|e| ApiError::BadRequest(format!("settings: {e}")))?;
-    let previous = api.repositories.settings.get().await?;
-    if previous.revision != expected {
-        return Err(stale(previous.revision));
+    let stored = api.repositories.settings.revision().await?;
+    if stored != expected {
+        return Err(stale(stored));
     }
-    let revision = api
-        .repositories
+    api.repositories
         .settings
         .put(&settings, expected, Timestamp::now())
         .await
@@ -61,16 +60,9 @@ pub(crate) async fn update_settings(
         })?;
     record_audit(&api, &user, "settings.update", "settings", None).await;
     if let Err(e) = api.settings_lifecycle.settings_changed(settings).await {
-        // The server runs the previous settings again; store them again
-        // too, so a restart does not retry what just failed.
-        if let Err(restore) = api
-            .repositories
-            .settings
-            .put(&previous.settings, revision, Timestamp::now())
-            .await
-        {
-            tracing::error!(error = %restore, "could not restore the previous settings");
-        }
+        // The lifecycle runs the previous settings again and stores them
+        // again itself, so the rollback stands even when this writer has
+        // gone (adr/0046).
         record_audit(&api, &user, "settings.rollback", "settings", None).await;
         return Err(ApiError::Unprocessable(format!(
             "the settings could not be applied, and the previous settings run again: {e}"
