@@ -1,0 +1,93 @@
+name: New camera support
+description: A camera Falcon cannot record, or records degraded; starts from a `falcon camera doctor` report
+title: "camera support: "
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Support work starts from what Falcon's own pipeline saw, not from a
+        datasheet. `falcon camera doctor` runs the camera through the
+        recorder, the CPU decoder, motion, inference and ONVIF, and writes a
+        `falcon-camera-report/v2` document that says which check failed and
+        why. **This form needs that report**; without one there is nothing
+        to act on. The [report reference](https://github.com/justin13888/Falcon/blob/master/falcon-docs/src/content/docs/reference/camera-report-v2.md)
+        lists every check and code.
+
+        ```bash
+        CAM_PW=… falcon camera doctor --url rtsp://… --sub-url rtsp://… \
+          --user admin --password-env CAM_PW --output report.json
+        falcon camera verify report.json
+        ```
+
+        The static `falcon` from each release runs it with nothing else
+        installed. Redaction is always on; **checking it is still yours to
+        do.** The `--snapshot` still never belongs here.
+  - type: textarea
+    id: report
+    attributes:
+      label: The `falcon-camera-report/v2` report
+      description: |
+        Attach `report.json` (drag it in), or paste it inside a ```json
+        fence. No RTSP URL, IP, hostname, credential or cleartext serial.
+    validations:
+      required: true
+  - type: checkboxes
+    id: verified
+    attributes:
+      label: Before submitting
+      options:
+        - label: "`falcon camera verify report.json` passes on the report above"
+          required: true
+        - label: I ran this against a physical camera I have access to
+          required: true
+        - label: No RTSP URL, IP, hostname, credential or cleartext serial appears in this issue
+          required: true
+  - type: dropdown
+    id: verdict
+    attributes:
+      label: Verdict
+      description: The report's `verdict`.
+      options:
+        - "fail: Falcon cannot record it"
+        - "warn: it records with something degraded"
+        - "pass: the report is clean but something still goes wrong"
+    validations:
+      required: true
+  - type: input
+    id: codes
+    attributes:
+      label: Codes you want addressed
+      description: >
+        For a `fail` or `warn` report, the `codes` of the checks this issue
+        is about. A `pass` report has none: leave this empty and say what
+        goes wrong below.
+      placeholder: "b_frames_present, analysis_impossible_main_h265"
+  - type: textarea
+    id: camera
+    attributes:
+      label: What the report cannot say
+      description: >
+        For a `pass` report, what goes wrong despite it. Settings you can
+        change on the camera (codec, substream, GOP, B-frames or "smart"
+        codecs), what you already tried, and how the camera behaves in
+        other software. A firmware version that behaved differently matters
+        most.
+  - type: input
+    id: falcon-version
+    attributes:
+      label: Falcon version
+      description: The report's `falcon_version`.
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: retest
+    attributes:
+      label: Can you run the doctor again on a branch?
+      description: A fix for a camera nobody else owns is verified only by its owner.
+      options:
+        - "Yes: I can build or download a branch and rerun the doctor"
+        - "No: report only"
+    validations:
+      required: true

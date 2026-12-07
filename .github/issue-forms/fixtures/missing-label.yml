@@ -1,0 +1,7 @@
+name: Missing label
+description: An input with no label
+body:
+  - type: input
+    id: version
+    attributes:
+      description: The label is required

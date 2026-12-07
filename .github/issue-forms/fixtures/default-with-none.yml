@@ -1,0 +1,9 @@
+name: Default with None
+description: A default forbids None among the options
+body:
+  - type: dropdown
+    id: pick
+    attributes:
+      label: Pick
+      options: [a, None]
+      default: 0

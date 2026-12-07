@@ -1,0 +1,294 @@
+/// GitHub's issue-form schema, as far as it can be checked offline: the
+/// structure, the required keys, the element types and their attributes,
+/// unique ids, and the template chooser's `config.yml`. Whether a label in
+/// `labels` exists needs the live repository, so it is not checked; GitHub
+/// drops a missing label silently.
+///
+/// Sources: docs.github.com "Syntax for issue forms" and "Syntax for
+/// GitHub's form schema". A key the schema does not name is refused, so a
+/// typo such as `require: true` fails here rather than doing nothing on
+/// GitHub.
+module IssueForm
+
+import "pkl:reflect"
+import "pkl:yaml"
+
+/// Non-blank text.
+typealias Text = String(!isBlank)
+
+/// An element id: "Can only use alpha-numeric characters, `-`, and `_`."
+typealias Id = String(matches(Regex("[A-Za-z0-9_-]+")))
+
+/// An array, or a comma-delimited string.
+typealias Names = Listing<Text> | Text
+
+/// One `.github/ISSUE_TEMPLATE/*.yml` issue form.
+class Form {
+  name: Text
+  description: Text
+  title: String?
+  labels: Names?
+  assignees: Names?
+  projects: Names?
+  `type`: Text?
+  body: Listing<Element>(!isEmpty, hasField(this), hasUniqueIds(this))
+}
+
+/// A form of nothing but `markdown` has nothing to submit.
+const function hasField(body: Listing<Element>): Boolean = body.toList().any((e) -> e is Field)
+
+/// "Must be unique in the form definition."
+const function hasUniqueIds(body: Listing<Element>): Boolean =
+  body.toList().filterIsInstance(Field).map((e) -> e.id).filterNonNull().isDistinct
+
+abstract class Element {
+  `type`: String
+}
+
+/// Rendered, never submitted; takes no `id` and no `validations`.
+class Markdown extends Element {
+  `type`: "markdown"
+  attributes: MarkdownAttributes
+}
+
+class MarkdownAttributes {
+  value: Text
+}
+
+abstract class Field extends Element {
+  id: Id?
+}
+
+class Textarea extends Field {
+  `type`: "textarea"
+  attributes: TextareaAttributes
+  validations: LengthValidations?
+}
+
+class Input extends Field {
+  `type`: "input"
+  attributes: InputAttributes
+  validations: LengthValidations?
+}
+
+class Dropdown extends Field {
+  `type`: "dropdown"
+  attributes: DropdownAttributes
+  validations: Validations?
+}
+
+class Checkboxes extends Field {
+  `type`: "checkboxes"
+  attributes: CheckboxesAttributes
+  validations: Validations?
+}
+
+class Upload extends Field {
+  `type`: "upload"
+  attributes: LabelledAttributes
+  validations: Validations?
+}
+
+open class LabelledAttributes {
+  label: Text
+  description: String?
+}
+
+class InputAttributes extends LabelledAttributes {
+  placeholder: String?
+  value: String?
+}
+
+class TextareaAttributes extends LabelledAttributes {
+  placeholder: String?
+  value: String?
+  render: Text?
+}
+
+class DropdownAttributes extends LabelledAttributes {
+  multiple: Boolean?
+  /// "Cannot be empty and all choices must be distinct." With a `default`,
+  /// "you cannot include "None" or "n/a" as options."
+  options: Listing<Text>(!isEmpty, isDistinct)
+  /// `default` in YAML: the index of the preselected option. Renamed
+  /// because Pkl reserves `default`.
+  defaultIndex: UInt(
+    this < options.length,
+    !(options.toList().contains("None") || options.toList().contains("n/a")),
+  )?
+}
+
+class CheckboxesAttributes extends LabelledAttributes {
+  options: Listing<CheckboxOption>(!isEmpty)
+}
+
+class CheckboxOption {
+  label: Text
+  required: Boolean?
+}
+
+open class Validations {
+  required: Boolean?
+}
+
+class LengthValidations extends Validations {
+  min_length: UInt?
+}
+
+/// `.github/ISSUE_TEMPLATE/config.yml`, the template chooser.
+class Config {
+  blank_issues_enabled: Boolean?
+  contact_links: Listing<ContactLink>?
+}
+
+class ContactLink {
+  name: Text
+  url: String(matches(Regex(#"https?://\S+"#)))
+  about: Text
+}
+
+/// Every template in one directory. "Must be unique from all other
+/// templates": a second form with the same `name` is refused.
+class Templates {
+  forms: Mapping<String, Form>(hasUniqueNames(this))
+  config: Config?
+}
+
+const function hasUniqueNames(forms: Mapping<String, Form>): Boolean =
+  forms.toMap().values.map((f) -> f.name).isDistinct
+
+/// Typed templates from a `read*` of a template directory: `config.yml` is
+/// the chooser, every other `.yml` or `.yaml` file a form. Markdown
+/// templates are not forms and are not read.
+function templates(files: Mapping<String, Resource>): Templates = new {
+  forms {
+    for (path, file in files) {
+      when (isForm(path)) {
+        [path] = form(file.text)
+      }
+    }
+  }
+  config =
+    let (c = files.toMap().filter((path, _) -> baseName(path) == "config.yml").values.firstOrNull)
+      if (c == null) null else config(c.text)
+}
+
+/// The chooser from its YAML source.
+function config(source: String): Config =
+  let (m = parse(source))
+    typed(
+      if (m.containsKey("contact_links"))
+        m.put("contact_links", listing(m["contact_links"], (l) -> typed(l, ContactLink)))
+      else
+        m,
+      Config,
+    )
+
+local function baseName(path: String): String = path.split("/").last
+
+local function isForm(path: String): Boolean =
+  baseName(path) != "config.yml" && (path.endsWith(".yml") || path.endsWith(".yaml"))
+
+/// YAML objects as maps: a Pkl `Dynamic` would take a `default` key as its
+/// own default-element function rather than as data.
+local function parse(source: String): Map<String, Any> =
+  object(new yaml.Parser { useMapping = true }.parse(source))
+
+local function object(value: Any): Map<String, Any> =
+  if (value is Mapping) value.toMap() else throw("expected a YAML object, got `\(value)`")
+
+local function listing(value: Any, each: (Any) -> Any): Listing =
+  if (value is Listing)
+    new Listing { for (v in value) { each.apply(v) } }
+  else
+    throw("expected a YAML list, got `\(value)`")
+
+/// YAML key to property name, where Pkl reserves the key's own name.
+local renamed: Map<String, String> = Map("default", "defaultIndex")
+
+/// `toTyped` keeps a key the class does not declare without complaint, so
+/// every key is matched against the class first.
+local function typed(value: Any, cls: Class): Any =
+  let (m = if (value is Map) value else object(value))
+  let (known = reflect.Class(cls).allProperties.keys)
+  let (
+    extra =
+      m.keys.filter((k) -> renamed.containsValue(k) || !known.contains(renamed.getOrNull(k) ?? k))
+  )
+    if (extra.isEmpty)
+      m.mapKeys((k, _) -> renamed.getOrNull(k) ?? k).toDynamic().toTyped(cls)
+    else
+      throw("`\(extra.first)` is not a key of \(cls.simpleName)")
+
+/// Every template in a directory, each evaluated in full (Pkl is lazy: a
+/// property nobody reads is never typed), as one line per template.
+function check(files: Mapping<String, Resource>): String =
+  let (t = templates(files))
+  let (_ = new PcfRenderer {}.renderValue(t))
+    new Listing {
+      for (path, form in t.forms) {
+        "\(baseName(path)): \(form.name)"
+      }
+      when (t.config != null) { "config.yml: template chooser" }
+    }.join("\n") + "\n"
+
+/// One form from its YAML source. Pkl's `toTyped` converts one level, so
+/// each nested object is typed on the way down.
+function form(source: String): Form =
+  let (m = parse(source))
+    typed(
+      if (m.containsKey("body")) m.put("body", listing(m["body"], (e) -> element(e))) else m,
+      Form,
+    )
+
+local elementClasses: Map<String, Class> =
+  Map(
+    "markdown", Markdown,
+    "textarea", Textarea,
+    "input", Input,
+    "dropdown", Dropdown,
+    "checkboxes", Checkboxes,
+    "upload", Upload,
+  )
+
+local attributeClasses: Map<Class, Class> =
+  Map(
+    Markdown, MarkdownAttributes,
+    Textarea, TextareaAttributes,
+    Input, InputAttributes,
+    Dropdown, DropdownAttributes,
+    Checkboxes, CheckboxesAttributes,
+    Upload, LabelledAttributes,
+  )
+
+local function validationClass(cls: Class): Class =
+  if (cls == Textarea || cls == Input) LengthValidations else Validations
+
+local function element(value: Any): Element =
+  let (e = object(value))
+  let (kind = e.getOrNull("type"))
+  let (cls = elementClasses.getOrNull(kind))
+    if (cls == null)
+      throw("body element type `\(kind)` is not one of \(elementClasses.keys.join(", "))")
+    else
+      typed(
+        e.mapValues((k, v) ->
+          if (k == "attributes")
+            attributes(cls, v)
+          else if (k == "validations" && cls != Markdown)
+            typed(v, validationClass(cls))
+          else
+            v
+        ),
+        cls,
+      )
+
+local function attributes(cls: Class, value: Any): Any =
+  if (cls == Checkboxes)
+    let (a = object(value))
+      typed(
+        a.mapValues((k, v) -> if (k == "options") listing(v, (o) -> typed(o, CheckboxOption)) else v),
+        CheckboxesAttributes,
+      )
+  else
+    typed(value, attributeClasses[cls])
