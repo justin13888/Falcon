@@ -34,7 +34,7 @@ consequences {
   "Once warm, a seal or open touches neither the key file nor the database."
   "Losing the database loses the wrapped DEKs and with them every sealed byte, so database backups are as critical as the master key."
   "A restored database backup of a running server opens footage sealed through the end of the UTC day after it was taken and nothing later, so with encryption on the database must be backed up at least daily."
-  "A camera added after the last pass before a backup has only the keys its own seals made by then, each seal day's and the next: its footage sealed after the backup on a day it had not sealed on before it is lost on restore."
+  "A camera added after the last pass before a backup has only the keys its own seals made by then, each seal day's and the next: its footage sealed after the backup is lost on restore only on days whose key none of its earlier seals made, which are D and D+1 when it had not sealed before a backup on D."
   "While passes fail, a backup's window is the last successful pass's."
   "Each scope holds one more unused future DEK than under record 51, and each pass looks up three days per scope instead of two."
   "The server must be stopped to rotate: a running server holds the old KEK, and cannot unwrap a DEK it has not cached once that DEK has moved."

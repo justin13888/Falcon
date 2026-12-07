@@ -64,8 +64,10 @@ D+1. Footage sealed **on D+2 or later** — on this host or in its
 replicas — needs a key the snapshot lacks and is lost for good. So is
 the footage of a camera added less than an hour before the snapshot
 (after the last pass before it) that it sealed after the snapshot on a
-day it had not sealed on before it: such a camera holds only the keys its own
-seals made, each seal day's and the next. A pass that fails is logged as
+day whose key none of its seals before the snapshot made: such a camera
+holds only the keys its own seals made, each seal day's and the next. If
+it sealed on D before the snapshot, it loses nothing through D+1; if it
+had not sealed yet, it loses its D and D+1 footage. A pass that fails is logged as
 a warning and retried an hour later; until one succeeds, the window is
 the last successful pass's. Hence the daily backup: with one each day, a
 restore loses no footage the object backup holds, beyond those

@@ -4,7 +4,7 @@ status: draft
 ---
 
 **Owns:** `falcon-storage/src/encryption.rs` (+ `encryption/`), `falcon-storage/src/key_vault.rs`, `falcon-storage/src/encrypted.rs`, `falcon-storage/src/credentials.rs`
-**Decision:** adr/0051 (supersedes adr/0009).
+**Decision:** adr/0052 (supersedes adr/0051, which superseded adr/0009).
 **Related:** [interface.md](interface.md) (`EncryptionError` taxonomy, key naming scheme), [../configuration.md](../configuration.md) (`EncryptionConfig` / `KeyVaultConfig`), [../server/runtime.md](../server/runtime.md) (`falcon keys rotate`).
 
 ## Purpose
