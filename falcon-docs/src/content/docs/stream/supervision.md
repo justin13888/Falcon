@@ -30,6 +30,7 @@ fast and lets the process restart ([../core/shutdown.md](../core/shutdown.md),
 | `backoff.max` | 60 s |
 | `backoff.multiplier` | 2.0 |
 | `unhealthy_after_failures` | 3 (consecutive) |
+| `write_queue_frames` | 900 |
 
 `compute_next_delay` multiplies the current delay by `multiplier`, capped
 at `max` (`supervisor.rs:203-207`).
@@ -48,8 +49,15 @@ at `max` (`supervisor.rs:203-207`).
    `delay = initial`. When a `KeyframeBroadcaster` was installed via
    `with_keyframe_broadcaster`, wrap the stream with `tee_keyframes` here
    ([keyframes.md](keyframes.md)) so keyframes fan out to the CV pipeline;
-   then hand `(params, stream)` to `Recorder::run` with the same
-   cancellation token (`supervisor.rs`).
+   then pull the stream through the **write queue**
+   (`falcon-record/src/pull_queue.rs`, #31): a task of its own reads the
+   session, tees included, into a queue of `write_queue_frames` (900, 30 s
+   at 30 fps) that `Recorder::run` reads with the same cancellation token.
+   A recorder waiting on storage or the database never stops the session
+   being read. A full queue drops frames, counted in
+   `falcon_recorder_queue_dropped_frames_total`, until the next video
+   keyframe finds room, so the recorder sees a discontinuity and never a
+   group of pictures with a hole in it.
    - `Ok(recording_id)` → clean stream end; log and reconnect (failures
      stay 0).
    - `Err(StreamError::Shutdown)` → mark `Disabled`, return `Ok`.

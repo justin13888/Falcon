@@ -30,6 +30,10 @@ pub struct SupervisorConfig {
     /// After this many *consecutive* failures, mark the camera unhealthy
     /// in the DB so the GraphQL API can surface it.
     pub unhealthy_after_failures: u32,
+    /// Frames the write queue between the pull and the recorder holds
+    /// (#31): how far a stalled recorder may fall behind the camera before
+    /// the pull drops frames to the next keyframe rather than stop reading.
+    pub write_queue_frames: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -55,6 +59,7 @@ impl Default for SupervisorConfig {
             camera_id: CameraId::new(),
             backoff: BackoffConfig::default(),
             unhealthy_after_failures: 3,
+            write_queue_frames: crate::pull_queue::DEFAULT_CAPACITY,
         }
     }
 }
@@ -191,7 +196,25 @@ impl CameraSupervisor {
                         )),
                         None => stream,
                     };
-                    match self.recorder.run(params, stream, cancel.clone()).await {
+                    // The write queue (#31): the stream, tees included, is
+                    // pulled on its own task, so a recorder waiting on
+                    // storage or the database never stops the session from
+                    // being read.
+                    let pull_cancel = cancel.child_token();
+                    let (stream, pull) = crate::pull_queue::spawn(
+                        self.config.camera_id,
+                        stream,
+                        self.config.write_queue_frames,
+                        pull_cancel.clone(),
+                    );
+                    let recorded = self.recorder.run(params, stream, cancel.clone()).await;
+                    pull_cancel.cancel();
+                    if let Err(join) = pull.await
+                        && join.is_panic()
+                    {
+                        std::panic::resume_unwind(join.into_panic());
+                    }
+                    match recorded {
                         Ok(_recording_id) => {
                             info!("ingest ended cleanly; will reconnect");
                         }
@@ -360,6 +383,7 @@ mod tests {
                     multiplier: 1.0,
                 },
                 unhealthy_after_failures: 5,
+                ..SupervisorConfig::default()
             },
             ingest,
             recorder,
@@ -434,6 +458,7 @@ mod tests {
                     multiplier: 1.0,
                 },
                 unhealthy_after_failures: 2,
+                ..SupervisorConfig::default()
             },
             ingest,
             recorder,
@@ -525,6 +550,7 @@ mod tests {
                     multiplier: 1.0,
                 },
                 unhealthy_after_failures: 5,
+                ..SupervisorConfig::default()
             },
             ingest,
             recorder,
@@ -740,6 +766,7 @@ mod tests {
         fn camera_id(&self) -> CameraId {
             self.camera_id
         }
+        #[allow(clippy::panic)]
         async fn start(
             &self,
         ) -> Result<(falcon_media::StreamParameters, FrameStream), StreamError> {
