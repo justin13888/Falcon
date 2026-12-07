@@ -284,6 +284,25 @@ mod tests {
         }
     }
 
+    /// SCRFD's `(x − 127.5) / 128`, pinned as literals rather than the
+    /// formula: 0 → −0.99609375, 127 and 128 straddle zero by 1/256, and
+    /// 255 → +0.99609375. Distinct values per channel pin the RGB plane
+    /// order too, and the zero-padded tail stays 0, not the bias.
+    #[test]
+    fn rgb_to_tensor_scrfd_centres_pixels_on_127_5_over_128() {
+        let mut img = ImageBuffer::from_pixel(2, 1, Rgb([0u8, 128, 255]));
+        img.put_pixel(1, 0, Rgb([127, 127, 127]));
+        let t = rgb_to_tensor_scrfd(&DynamicImage::ImageRgb8(img), 2).unwrap();
+        let close = |got: f32, want: f32| (got - want).abs() < 1e-6;
+        assert!(close(t[[0, 0, 0, 0]], -0.996_093_75), "{}", t[[0, 0, 0, 0]]);
+        assert!(close(t[[0, 1, 0, 0]], 0.003_906_25), "{}", t[[0, 1, 0, 0]]);
+        assert!(close(t[[0, 2, 0, 0]], 0.996_093_75), "{}", t[[0, 2, 0, 0]]);
+        for c in 0..3 {
+            assert!(close(t[[0, c, 0, 1]], -0.003_906_25), "{}", t[[0, c, 0, 1]]);
+            assert!(close(t[[0, c, 1, 0]], 0.0), "padding: {}", t[[0, c, 1, 0]]);
+        }
+    }
+
     #[test]
     fn unletterbox_point_round_trips_center() {
         let img = DynamicImage::new_rgb8(640, 480);
