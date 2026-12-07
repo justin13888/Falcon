@@ -20,6 +20,7 @@ mod audit;
 mod camera;
 mod camera_group;
 mod chunk;
+mod data_key;
 mod detection;
 mod face;
 mod grant;
@@ -46,6 +47,7 @@ pub use audit::{AuditRepo, SqlxAuditRepo};
 pub use camera::{CameraRecord, CameraRepo, SqlxCameraRepo};
 pub use camera_group::{CameraGroup, CameraGroupRepo, SqlxCameraGroupRepo};
 pub use chunk::{ChunkRepo, SqlxChunkRepo};
+pub use data_key::{DataKey, DataKeyRepo, SqlxDataKeyRepo};
 pub use detection::{DetectionFilter, DetectionRepo, SqlxDetectionRepo};
 pub use face::{FaceRepo, SqlxFaceRepo};
 pub use grant::{GrantRepo, SqlxGrantRepo};
@@ -80,6 +82,8 @@ pub use camera::MockCameraRepo;
 pub use camera_group::MockCameraGroupRepo;
 #[cfg(any(test, feature = "mocks"))]
 pub use chunk::MockChunkRepo;
+#[cfg(any(test, feature = "mocks"))]
+pub use data_key::MockDataKeyRepo;
 #[cfg(any(test, feature = "mocks"))]
 pub use detection::MockDetectionRepo;
 #[cfg(any(test, feature = "mocks"))]
@@ -149,6 +153,8 @@ pub struct Repositories {
     pub arming: Arc<dyn ArmingRepo>,
     /// The global runtime settings (adr/0046).
     pub settings: Arc<dyn SettingsRepo>,
+    /// Data keys wrapped under the master key (adr/0051).
+    pub data_keys: Arc<dyn DataKeyRepo>,
 }
 
 impl Repositories {
@@ -177,7 +183,8 @@ impl Repositories {
             alert_notifications: Arc::new(SqlxAlertNotificationRepo::new(pool.clone())),
             alert_outbox: Arc::new(SqlxAlertOutboxRepo::new(pool.clone())),
             arming: Arc::new(SqlxArmingRepo::new(pool.clone())),
-            settings: Arc::new(SqlxSettingsRepo::new(pool)),
+            settings: Arc::new(SqlxSettingsRepo::new(pool.clone())),
+            data_keys: Arc::new(SqlxDataKeyRepo::new(pool)),
         }
     }
 }

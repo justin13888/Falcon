@@ -739,6 +739,7 @@ dependencies = [
  "cipher",
  "cpufeatures 0.3.1",
  "rand_core 0.10.1",
+ "zeroize",
 ]
 
 [[package]]
@@ -751,6 +752,7 @@ dependencies = [
  "chacha20",
  "cipher",
  "poly1305",
+ "zeroize",
 ]
 
 [[package]]
@@ -1824,6 +1826,7 @@ dependencies = [
  "falcon-core",
  "figment",
  "futures",
+ "hex",
  "hkdf",
  "jiff 1.0.2",
  "metrics",

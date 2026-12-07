@@ -124,11 +124,11 @@ fn storage_failure_maps_to_wiring_error_without_fabricated_path() {
     assert!(!msg.contains("read configuration file"), "{msg}");
 }
 
-/// The master key is unwrapped while the storage stack is built, so a key
-/// that cannot be used fails boot before `/startupz` reports `keys` done
+/// The master key is read while the storage stack is built, so a key that
+/// cannot be used fails boot before `/startupz` reports `keys` done
 /// (adr/0017), instead of failing the first recording.
 #[tokio::test]
-async fn storage_build_unwraps_the_master_key() {
+async fn storage_build_reads_the_master_key() {
     let dir = tempfile::tempdir().unwrap();
     let key = dir.path().join("master.key");
     let mut config = testkit::ConfigBuilder::in_memory().build();
@@ -136,15 +136,56 @@ async fn storage_build_unwraps_the_master_key() {
         enabled: true,
         key_vault: falcon_core::KeyVaultConfig::File { path: key.clone() },
     };
+    let infra = testkit::TestInfra::new().await.unwrap();
 
     std::fs::write(&key, [7u8; 31]).unwrap();
-    let Err(err) = super::wire_storage::build_storage(&config).await else {
+    let Err(err) = super::wire_storage::build_storage(&config, &infra.repos).await else {
         panic!("a 31-byte key must fail the storage build");
     };
     assert!(matches!(err, WiringError::Storage(_)), "{err}");
 
     std::fs::write(&key, [7u8; 32]).unwrap();
-    assert!(super::wire_storage::build_storage(&config).await.is_ok());
+    assert!(
+        super::wire_storage::build_storage(&config, &infra.repos)
+            .await
+            .is_ok()
+    );
+}
+
+/// A master key replaced without `falcon keys rotate` does not wrap the
+/// stored data keys: boot fails naming the command, rather than every read
+/// of old footage failing later (adr/0051).
+#[tokio::test]
+async fn storage_build_refuses_a_master_key_that_does_not_wrap_the_data_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = dir.path().join("master.key");
+    let mut config = testkit::ConfigBuilder::in_memory().build();
+    config.storage.encryption = falcon_core::EncryptionConfig {
+        enabled: true,
+        key_vault: falcon_core::KeyVaultConfig::File { path: key.clone() },
+    };
+    let infra = testkit::TestInfra::new().await.unwrap();
+    std::fs::write(&key, [7u8; 32]).unwrap();
+    let stack = super::wire_storage::build_storage(&config, &infra.repos)
+        .await
+        .unwrap();
+    let chunk = falcon_storage::StorageKey::new("cameras/c/chunk").unwrap();
+    stack.media.begin(&chunk).await.unwrap();
+    stack
+        .media
+        .append(
+            &chunk,
+            falcon_core::CameraId::new(),
+            bytes::Bytes::from_static(b"f"),
+        )
+        .await
+        .unwrap();
+
+    std::fs::write(&key, [8u8; 32]).unwrap();
+    let Err(err) = super::wire_storage::build_storage(&config, &infra.repos).await else {
+        panic!("a key that wraps no stored data key must fail the storage build");
+    };
+    assert!(err.to_string().contains("falcon keys rotate"), "{err}");
 }
 
 fn server_config(bind: &str, public_origin: Option<&str>) -> ServerConfig {

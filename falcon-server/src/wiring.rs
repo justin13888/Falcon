@@ -113,12 +113,14 @@ pub(crate) async fn run_server(
     // (`falcon migrate`); a connected pool is then as far as boot can tell.
     probes.startup().complete(StartupStep::Migrations);
 
-    // Storage backends. With encryption on, this unwraps the master key.
+    // Storage backends. With encryption on, this reads the master key and
+    // checks it wraps every stored data key (adr/0051).
     let wire_storage::StorageStack {
         storage,
         media,
         sealer,
-    } = wire_storage::build_storage(&config).await?;
+        envelope,
+    } = wire_storage::build_storage(&config, &repos).await?;
     probes.startup().complete(StartupStep::Keys);
     // Chunks a crash left open are reconciled before any recorder starts
     // appending (adr/0036). A failure here is logged, not fatal: recording
@@ -165,6 +167,10 @@ pub(crate) async fn run_server(
     let orphan_handle = wire_record::spawn_orphan_sweeper(&config, &storage, &repos, &shutdown);
     let chunk_sweep_handle = wire_record::spawn_chunk_sweeper(&media, &repos, &shutdown);
     let disk_handle = wire_storage::spawn_disk_monitor(&disk_monitor, &shutdown);
+    // Today's and tomorrow's data keys, made ahead so a database backup
+    // holds the keys of the next day's footage (adr/0051).
+    let key_handle = envelope
+        .map(|envelope| crate::keys::spawn_provisioner(envelope, repos.cameras.clone(), &shutdown));
     let (exports, export_handle) = wire_api::spawn_export_queue(&media, &repos, &shutdown);
     let exports: Arc<dyn falcon_core::ClipExporter> = exports;
     let alert_engine: Arc<dyn falcon_core::AlertNotifier> = alert_engine;
@@ -294,6 +300,7 @@ pub(crate) async fn run_server(
     handles.push(ops_handle);
     handles.push(heartbeat_handle);
     handles.extend(disk_handle);
+    handles.extend(key_handle);
     handles.push(pool_metrics_handle);
     handles.push(health_handle);
     handles.push(journal_handle);
