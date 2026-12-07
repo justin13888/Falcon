@@ -29,8 +29,9 @@ pub struct CameraRecord {
     /// The username and password sealed under the master key; `None` is
     /// anonymous.
     pub credentials_sealed: Option<Vec<u8>>,
-    /// Read-only: bumped by the store on every configuration write, never
-    /// by a state change. Ignored on write.
+    /// Bumped by the store on every configuration write, never by a state
+    /// change. On `update_record` it is the revision the record was read
+    /// at, which the stored one must still equal; `create_record` ignores it.
     pub config_revision: i64,
 }
 
@@ -42,7 +43,9 @@ pub trait CameraRepo: Send + Sync + 'static {
     async fn create_record(&self, record: &CameraRecord) -> Result<(), DbError>;
     /// Replace a camera's name, URL, transport, settings, zones, masks and
     /// credentials in one statement, leaving its state alone, and return
-    /// the new configuration revision. 0 rows → `NotFound`.
+    /// the new configuration revision. The write happens only while the
+    /// stored revision is still `record.config_revision`; a stale one is
+    /// [`DbError::Conflict`] and writes nothing. No such camera → `NotFound`.
     async fn update_record(&self, record: &CameraRecord) -> Result<i64, DbError>;
     /// A camera's whole stored configuration.
     async fn get_record(&self, id: CameraId) -> Result<Option<CameraRecord>, DbError>;
@@ -142,7 +145,7 @@ impl CameraRepo for SqlxCameraRepo {
             "UPDATE cameras SET name = $1, url = $2, transport = $3, settings_json = $4,
              zones_json = $5, masks_json = $6, credentials_sealed = $7, updated_at = $8,
              config_revision = config_revision + 1
-             WHERE id = $9 RETURNING config_revision",
+             WHERE id = $9 AND config_revision = $10 RETURNING config_revision",
         )
         .bind(&camera.name)
         .bind(&camera.url)
@@ -153,14 +156,29 @@ impl CameraRepo for SqlxCameraRepo {
         .bind(record.credentials_sealed.as_deref())
         .bind(SqlTimestamp(Timestamp::now()))
         .bind(camera.id.to_string())
+        .bind(record.config_revision)
         .fetch_optional(p)
         .await?
         .map(|row| row.column("config_revision"))
         .transpose()?);
-        revision.ok_or_else(|| DbError::NotFound {
-            entity: "camera",
-            id: camera.id.to_string(),
-        })
+        if let Some(revision) = revision {
+            return Ok(revision);
+        }
+        // Nothing matched: either the camera is gone or someone else wrote
+        // its configuration after this record was read.
+        match self.get(camera.id).await? {
+            None => Err(DbError::NotFound {
+                entity: "camera",
+                id: camera.id.to_string(),
+            }),
+            Some(_) => Err(DbError::Conflict {
+                entity: "camera",
+                key: format!(
+                    "{} configuration revision {} is stale",
+                    camera.id, record.config_revision
+                ),
+            }),
+        }
     }
 
     #[instrument(skip(self), fields(camera_id = %id))]

@@ -152,6 +152,9 @@ pub(crate) async fn import_into(
                 record.camera.state = existing.camera.state;
                 record.camera.state_detail = existing.camera.state_detail;
                 record.camera.created_at = existing.camera.created_at;
+                // The import replaces the whole configuration it read; a
+                // write in between is a conflict, not silently undone.
+                record.config_revision = existing.config_revision;
                 repos.cameras.update_record(&record).await.map(|_| false)
             }
             None => repos.cameras.create_record(&record).await.map(|()| true),

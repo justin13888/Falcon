@@ -13,7 +13,7 @@ use falcon_core::{
     CameraConfig, CameraId, CameraIdentity, CameraPassword, CameraState as CoreCameraState,
     MaskConfig, RtspTransport, ZoneConfig,
 };
-use falcon_db::CameraRecord;
+use falcon_db::{CameraRecord, DbError};
 use falcon_storage::CameraCredentials;
 use jiff::Timestamp;
 use kynos::prelude::*;
@@ -333,32 +333,54 @@ pub(crate) async fn update_camera(
             "send either credentials or clear_credentials, not both".into(),
         ));
     }
-    let mut record = load(&api, id).await?;
-    if let Some(name) = name {
-        record.camera.name = name;
+    let mut sealed = None;
+    let mut attempt = 1;
+    loop {
+        let mut record = load(&api, id).await?;
+        if let Some(name) = &name {
+            record.camera.name.clone_from(name);
+        }
+        if let Some(url) = &url {
+            record.camera.url.clone_from(url);
+        }
+        if let Some(transport) = &transport {
+            record.camera.transport.clone_from(transport);
+        }
+        if let Some(patch) = &settings {
+            record.settings = patch
+                .clone()
+                .apply(record.settings)
+                .map_err(ApiError::BadRequest)?;
+        }
+        if clear_credentials {
+            record.credentials_sealed = None;
+        } else if credentials.is_some() && record.credentials_sealed.is_none() {
+            record.credentials_sealed = Some(Vec::new());
+        }
+        validate_record(&record)?;
+        if let Some(credentials) = &credentials {
+            if sealed.is_none() {
+                sealed = Some(seal(&api, id, credentials.clone()).await?);
+            }
+            record.credentials_sealed.clone_from(&sealed);
+        }
+        // The write names the revision the record was read at, so a zones,
+        // masks, credentials or import write in between is never undone:
+        // the patch is applied again to what that write left.
+        match api.repositories.cameras.update_record(&record).await {
+            Ok(_) => break,
+            Err(DbError::Conflict { .. }) if attempt < PATCH_ATTEMPTS => attempt += 1,
+            Err(e) => return Err(e.into()),
+        }
     }
-    if let Some(url) = url {
-        record.camera.url = url;
-    }
-    if let Some(transport) = transport {
-        record.camera.transport = transport;
-    }
-    if let Some(patch) = settings {
-        record.settings = patch.apply(record.settings).map_err(ApiError::BadRequest)?;
-    }
-    if clear_credentials {
-        record.credentials_sealed = None;
-    } else if credentials.is_some() && record.credentials_sealed.is_none() {
-        record.credentials_sealed = Some(Vec::new());
-    }
-    validate_record(&record)?;
-    if let Some(credentials) = credentials {
-        record.credentials_sealed = Some(seal(&api, id, credentials).await?);
-    }
-    api.repositories.cameras.update_record(&record).await?;
     record_audit(&api, &user, "camera.update", "camera", Some(id.to_string())).await;
     Ok(Json(apply(&api, id).await?))
 }
+
+/// How many times `PATCH /cameras/{id}` re-reads and re-applies itself when
+/// another configuration write lands between its read and its write, before
+/// it answers 409.
+const PATCH_ATTEMPTS: u32 = 3;
 
 /// Removes a camera and stops its chain. Recorded footage stays until
 /// retention removes it.
