@@ -6,29 +6,46 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
-description = "Operator subcommands: ONVIF discovery and the camera-compatibility probe"
+description = "Operator subcommands: ONVIF discovery and the camera doctor"
 
 [dependencies]
 falcon-core = { workspace = true }
 falcon-media = { workspace = true }
 falcon-ingest = { workspace = true }
+# The camera doctor runs the server's own record and analysis path
+# (adr/0048): the recorder, its chunk store and fragment index, and the
+# CPU decoder, motion regions and inference scheduler.
+falcon-record = { workspace = true }
+falcon-storage = { workspace = true }
+falcon-db = { workspace = true }
+falcon-vision = { workspace = true }
 tokio = { workspace = true }
+tokio-util = { workspace = true }
 futures = { workspace = true }
+bytes = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 jiff = { workspace = true }
 uuid = { workspace = true }
 eyre = { workspace = true }
+thiserror = { workspace = true }
 tracing = { workspace = true }
 clap = { workspace = true }
 url = { workspace = true }
-# camera-test report v1: serial hashing (sha2 + hex, camera-compatibility.md D2)
+# The doctor's JPEG still.
+image = { workspace = true }
+# The record stage's throwaway chunk store and index.
+tempfile = { workspace = true }
+# Report serial hashing (doctor/redact.rs).
 sha2 = { workspace = true }
 hex = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
-tempfile = { workspace = true }
+async-trait = { workspace = true }
+# Real H.264 for the in-process doctor fixtures.
+openh264 = { workspace = true }
+proptest = { workspace = true }
 
 [lints]
 workspace = true

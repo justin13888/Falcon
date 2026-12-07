@@ -14,6 +14,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use clap::Parser as _;
 use eyre::Result;
+use falcon_cli::CameraCommand;
 use falcon_core::{FalconConfig, init, init_minimal};
 
 use crate::cli::{Cli, Command};
@@ -28,9 +29,10 @@ fn main() -> Result<()> {
         Command::GenerateKey => run_generate_key(),
         Command::Healthcheck { url, timeout } => run_healthcheck(args.config, url, timeout),
         Command::Discover(discover_args) => falcon_cli::discover::run(discover_args),
-        Command::CameraTest(camera_test_args) => {
-            falcon_cli::camera_test::run(args.config, camera_test_args)
-        }
+        Command::Camera(camera_args) => match camera_args.command {
+            CameraCommand::Doctor(doctor_args) => falcon_cli::doctor::run(doctor_args),
+            CameraCommand::Verify(verify_args) => falcon_cli::doctor::run_verify(verify_args),
+        },
         Command::Admin(admin_args) => admin::run(args.config, admin_args),
     }
 }

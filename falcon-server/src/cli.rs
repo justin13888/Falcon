@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
-use falcon_cli::{AdminArgs, CameraTestArgs, DiscoverArgs};
+use falcon_cli::{AdminArgs, CameraArgs, DiscoverArgs};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -23,7 +23,7 @@ pub(crate) struct Cli {
 }
 
 #[derive(Debug, Subcommand)]
-// `CameraTest` carries a full flag struct while the unit variants carry
+// `Camera` carries a full flag struct while the unit variants carry
 // nothing; the enum is parsed exactly once per process, and boxing the
 // variant fights clap's derive for no runtime benefit.
 #[allow(clippy::large_enum_variant)]
@@ -57,13 +57,12 @@ pub(crate) enum Command {
     /// resolves each device's RTSP stream URI and emits ready-to-paste
     /// `[cameras.<label>]` TOML (docs/stream/onvif.md).
     Discover(DiscoverArgs),
-    /// Probe one camera — RTSP stream characteristics plus ONVIF device
-    /// identity — and print a `falcon-camera-report/v1` JSON document to
-    /// stdout for the community compatibility program
-    /// (docs/operations/camera-compatibility.md). `--verify` instead
-    /// validates an existing report against the schema and consistency
-    /// rules.
-    CameraTest(CameraTestArgs),
+    /// Test a camera against Falcon: `falcon camera doctor` runs it
+    /// through the real ingest, record, analysis and ONVIF pipeline and
+    /// prints a redacted `falcon-camera-report/v2` document with a pass,
+    /// warn or fail verdict; `falcon camera verify` checks such a document
+    /// (docs/reference/camera-report-v2.md).
+    Camera(CameraArgs),
     /// Administer accounts directly in the database, for when no admin can
     /// sign in: `falcon admin create <username>` makes a local account
     /// (the first admin by default), reading its password from
