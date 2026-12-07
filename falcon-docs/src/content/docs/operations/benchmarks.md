@@ -27,7 +27,7 @@ reach the bench targets.
 | Bench | Measures | Why it bounds production behavior |
 |---|---|---|
 | `muxer/init_segment`, `muxer/build_segment/2s_30fps_1080p_shape` | fMP4 box assembly + Annex-B→AVCC repackaging over a realistic 60-frame segment (~40 KB key / ~8 KB delta frames) | runs once per segment per camera |
-| `encryption/{seal,open}/{1,4,8}MiB` | XChaCha20-Poly1305 + HKDF subkey derivation at segment sizes | every recorded byte passes through `seal` once |
+| `encryption/{seal,open}/{1,4,8}MiB` | envelope seal/open (XChaCha20-Poly1305 under a cached data key) at segment sizes | every recorded byte passes through `seal` once |
 | `hls/ingest_event_steady_window`, `hls/media_playlist_render` | window advance per `SegmentWritten`; playlist render per client poll | the per-event and per-request HLS costs |
 | `event_bus/publish_and_drain/{1,8,32}` | 64-event fan-out to N subscribers | every segment/detection/state change crosses the bus |
 

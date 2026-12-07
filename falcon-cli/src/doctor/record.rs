@@ -189,7 +189,7 @@ async fn verify(
     for recording in recordings.iter().rev() {
         let init = match &recording.init_storage_key {
             Some(key) => match StorageKey::new(key.clone()) {
-                Ok(key) => media.get_object(&key).await.ok(),
+                Ok(key) => media.get_object(&key, camera_id).await.ok(),
                 Err(_) => None,
             },
             None => None,
@@ -210,7 +210,7 @@ async fn verify(
             };
             let read = match StorageKey::new(segment.storage_key.clone()) {
                 Ok(key) => media
-                    .read_fragment(&key, range)
+                    .read_fragment(&key, camera_id, range)
                     .await
                     .map_err(|e| e.to_string()),
                 Err(e) => Err(e.to_string()),

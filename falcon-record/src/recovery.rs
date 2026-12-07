@@ -13,6 +13,7 @@
 //! chunks whose seal failed at runtime, skipping every chunk a writer
 //! claims ([`ChunkStore::claim`]).
 
+use falcon_core::CameraId;
 use falcon_db::{ChunkRepo, SegmentRepo};
 use falcon_storage::{ChunkStore, FragmentRange, RecoverySource, StorageKey};
 use jiff::{SignedDuration, Timestamp};
@@ -132,8 +133,15 @@ async fn reconcile_unowned(
                 skipped.insert(chunk.storage_key);
                 continue;
             }
-            if let Err(e) =
-                recover_one(media, chunks, segments, &chunk.storage_key, &mut report).await
+            if let Err(e) = recover_one(
+                media,
+                chunks,
+                segments,
+                &chunk.storage_key,
+                chunk.camera_id,
+                &mut report,
+            )
+            .await
             {
                 counter!("falcon_recovery_chunk_failures_total").increment(1);
                 warn!(key = %chunk.storage_key, error = %e,
@@ -153,6 +161,7 @@ async fn recover_one(
     chunks: &dyn ChunkRepo,
     segments: &dyn SegmentRepo,
     key: &str,
+    camera: CameraId,
     report: &mut RecoveryReport,
 ) -> Result<(), RecordError> {
     let storage_key = StorageKey::new(key.to_string())?;
@@ -164,7 +173,7 @@ async fn recover_one(
             len: s.size_bytes,
         })
         .collect();
-    let recovered = media.recover(&storage_key, &ranges).await?;
+    let recovered = media.recover(&storage_key, camera, &ranges).await?;
 
     if let Some(first_lost) = index.get(recovered.kept) {
         let dropped = segments
@@ -303,7 +312,7 @@ mod tests {
         async fn write(&self, key: &StorageKey, sequence: u64, byte: u8, len: usize) -> Segment {
             let range = self
                 .media
-                .append(key, Bytes::from(vec![byte; len]))
+                .append(key, self.camera_id, Bytes::from(vec![byte; len]))
                 .await
                 .unwrap();
             self.index(key, sequence, range).await
@@ -360,6 +369,7 @@ mod tests {
             f.media
                 .read_fragment(
                     &key,
+                    f.camera_id,
                     FragmentRange {
                         offset: 100,
                         len: 50
@@ -381,7 +391,7 @@ mod tests {
         let key = f.open("b").await;
         f.write(&key, 0, 1, 64).await;
         f.media
-            .append(&key, Bytes::from(vec![9u8; 32]))
+            .append(&key, f.camera_id, Bytes::from(vec![9u8; 32]))
             .await
             .unwrap();
 
@@ -461,7 +471,7 @@ mod tests {
         // The seal's spool removal was lost: the entry reappears.
         f.media.begin(&key).await.unwrap();
         f.media
-            .append(&key, Bytes::from_static(b"stale"))
+            .append(&key, f.camera_id, Bytes::from_static(b"stale"))
             .await
             .unwrap();
         // And one naming no chunk at all.
