@@ -75,6 +75,9 @@ tempfile = { workspace = true }
 bytes = { workspace = true }
 reqwest = { workspace = true, features = ["json"] }
 testkit = { workspace = true }
+# The key provisioner's tests run on a paused clock, which a real database's
+# worker thread would let jump ahead (adr/0052).
+falcon-db = { workspace = true, features = ["mocks"] }
 # The end-to-end smoke test calls the REST API through the generated client
 # (adr/0002).
 falcon-client = { workspace = true }

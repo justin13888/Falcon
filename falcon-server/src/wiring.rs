@@ -169,9 +169,9 @@ pub(crate) async fn run_server(
     let disk_handle = wire_storage::spawn_disk_monitor(&disk_monitor, &shutdown);
     // Today's, tomorrow's and the next day's data keys, made ahead so a
     // database backup taken at any time of a day holds the keys of the
-    // day after it (adr/0052).
-    let key_handle = envelope
-        .map(|envelope| crate::keys::spawn_provisioner(envelope, repos.cameras.clone(), &shutdown));
+    // day after it (adr/0052). Only with encryption on.
+    let key_handle =
+        crate::keys::spawn_provisioner(envelope, repos.cameras.clone(), clock.clone(), &shutdown);
     let (exports, export_handle) = wire_api::spawn_export_queue(&media, &repos, &shutdown);
     let exports: Arc<dyn falcon_core::ClipExporter> = exports;
     let alert_engine: Arc<dyn falcon_core::AlertNotifier> = alert_engine;
