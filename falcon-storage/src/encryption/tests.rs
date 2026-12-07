@@ -228,6 +228,31 @@ async fn the_master_key_is_read_once() {
     assert_eq!(vault.reads.load(Ordering::SeqCst), 1);
 }
 
+proptest! {
+    /// Whenever a scope seals on a day, the store already holds that
+    /// scope's DEK for the next day: a database backup taken any time
+    /// after a scope's first seal of a day can open what it seals the next
+    /// day, so restoring it loses none of that footage.
+    #[test]
+    fn a_seal_leaves_the_next_days_dek_in_the_store(
+        days in prop::collection::vec(0i32..40, 1..6),
+        system in any::<bool>(),
+    ) {
+        let store = Arc::new(MemoryDekStore::default());
+        let env = envelope(17, &store);
+        let scope = if system { KeyScope::System } else { KeyScope::Camera(CameraId::new()) };
+        block_on(async {
+            for offset in &days {
+                let day = DAY.checked_add(jiff::Span::new().days(*offset)).unwrap();
+                env.seal_on(scope, day, b"footage", b"").await.unwrap();
+                let next = day.tomorrow().unwrap();
+                let held = store.find(&scope.as_scope_str(), next).await.unwrap();
+                assert!(held.is_some(), "no data key for {next} after a seal on {day}");
+            }
+        });
+    }
+}
+
 /// One DEK per scope and day: shared by that day's seals, distinct across
 /// days and scopes.
 #[tokio::test]
