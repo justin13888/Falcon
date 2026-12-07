@@ -2452,7 +2452,9 @@ export interface components {
             name: string;
             /**
              * Format: uint32
-             * @description Absent: after every other group on create, unchanged on replace.
+             * @description Absent: after every other group on create (at 4294967295, the
+             *     highest, once a group holds it, ties sorting by name), unchanged on
+             *     replace.
              */
             position?: number | null;
             /**

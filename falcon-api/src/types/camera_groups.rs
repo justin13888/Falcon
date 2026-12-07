@@ -40,7 +40,9 @@ impl CameraGroup {
 pub struct CameraGroupInput {
     /// 1 to 64 characters, unique among groups.
     pub name: String,
-    /// Absent: after every other group on create, unchanged on replace.
+    /// Absent: after every other group on create (at 4294967295, the
+    /// highest, once a group holds it, ties sorting by name), unchanged on
+    /// replace.
     pub position: Option<u32>,
     /// The members, in order; at most 256. Each must be an existing
     /// camera; a repeated one is kept at its first place.

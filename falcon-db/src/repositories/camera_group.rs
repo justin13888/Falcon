@@ -47,7 +47,8 @@ pub trait CameraGroupRepo: Send + Sync + 'static {
     /// A missing group is `NotFound`.
     async fn delete(&self, id: CameraGroupId) -> Result<(), DbError>;
     /// One past the highest position held, or 0 with no groups: where a
-    /// group that names no position goes.
+    /// group that names no position goes. Held at `u32::MAX` once a group
+    /// is there, where ties sort by name.
     async fn next_position(&self) -> Result<u32, DbError>;
     /// The groups `camera` belongs to, ordered by id.
     async fn groups_of_camera(&self, camera: CameraId) -> Result<Vec<CameraGroupId>, DbError>;
@@ -248,7 +249,8 @@ impl CameraGroupRepo for SqlxCameraGroupRepo {
         match max {
             None => Ok(0),
             Some(max) => {
-                u32::try_from(max.saturating_add(1)).map_err(|e| invalid(E, "position", e))
+                let max = u32::try_from(max).map_err(|e| invalid(E, "position", e))?;
+                Ok(max.saturating_add(1))
             }
         }
     }

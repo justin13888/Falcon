@@ -30207,7 +30207,7 @@
             "maximum": 4294967295.0,
             "minimum": 0.0,
             "format": "uint32",
-            "description": "Absent: after every other group on create, unchanged on replace."
+            "description": "Absent: after every other group on create (at 4294967295, the\nhighest, once a group holds it, ties sorting by name), unchanged on\nreplace."
           },
           "camera_ids": {
             "items": {
