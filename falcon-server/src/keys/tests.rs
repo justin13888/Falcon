@@ -192,12 +192,28 @@ async fn provisioning_stores_three_days_for_every_scope() {
         .await
         .unwrap();
     assert_eq!(infra.repos.data_keys.list().await.unwrap().len(), 9);
-    // A fresh process the next day: the stored keys are found, not remade,
-    // and only the day after next is added.
-    provision::provision_ahead(&envelope_under(4, &infra), cameras_repo.as_ref(), tomorrow)
+    // The same long-running process the next day: tomorrow is already its
+    // current key, so only the day after next's lookup stores anything,
+    // and it adds exactly that day for every scope.
+    let third = after.tomorrow().unwrap();
+    provision::provision_ahead(&env, cameras_repo.as_ref(), tomorrow)
         .await
         .unwrap();
-    assert_eq!(infra.repos.data_keys.list().await.unwrap().len(), 12);
+    let rows = infra.repos.data_keys.list().await.unwrap();
+    assert_eq!(rows.len(), 12);
+    for scope in &expected {
+        assert!(
+            rows.iter()
+                .any(|r| &r.scope == scope && r.day == third.to_string()),
+            "the next day's pass made no data key for {scope} on {third}"
+        );
+    }
+    // A fresh process the day after: the stored keys are found, not
+    // remade, and only the day after next is added.
+    provision::provision_ahead(&envelope_under(4, &infra), cameras_repo.as_ref(), after)
+        .await
+        .unwrap();
+    assert_eq!(infra.repos.data_keys.list().await.unwrap().len(), 15);
 }
 
 /// The old key comes from exactly one place.
