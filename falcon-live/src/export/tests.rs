@@ -17,8 +17,8 @@ use falcon_db::{
     SqlxChunkRepo, SqlxRecordingRepo, SqlxSegmentRepo,
 };
 use falcon_storage::{
-    ChaCha20Encryption, ContentType, EncryptionError, KeyVault, OpendalStorage, SecretKey, Spool,
-    Storage, StorageKey,
+    ContentType, EncryptionError, Envelope, KeyVault, MemoryDekStore, OpendalStorage, SecretKey,
+    Spool, Storage, StorageKey,
 };
 use jiff::{SignedDuration, Timestamp};
 
@@ -77,8 +77,10 @@ async fn rig_stored(recordings: &[Recording], per_chunk: usize, stored: Stored) 
     let storage: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
     let media = if stored.encrypted {
         Arc::new(
-            ChunkStore::new(storage, Spool::memory())
-                .with_encryption(Arc::new(ChaCha20Encryption::new(Arc::new(StaticVault)))),
+            ChunkStore::new(storage, Spool::memory()).with_encryption(Arc::new(Envelope::new(
+                Arc::new(StaticVault),
+                Arc::new(MemoryDekStore::default()),
+            ))),
         )
     } else {
         media(storage)
@@ -104,6 +106,7 @@ async fn rig_stored(recordings: &[Recording], per_chunk: usize, stored: Stored) 
         media
             .put_object(
                 &StorageKey::new(init_key.clone()).unwrap(),
+                camera,
                 init.clone(),
                 ContentType::video_mp4(),
             )
@@ -133,7 +136,7 @@ async fn rig_stored(recordings: &[Recording], per_chunk: usize, stored: Stored) 
                 .unwrap();
             media.begin(&skey).await.unwrap();
             for bytes in group {
-                let range = media.append(&skey, (*bytes).clone()).await.unwrap();
+                let range = media.append(&skey, camera, (*bytes).clone()).await.unwrap();
                 segments
                     .insert(&Segment {
                         id: falcon_core::SegmentId::new(),

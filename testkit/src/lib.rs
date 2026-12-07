@@ -42,4 +42,4 @@ pub use jwt::{
     EC_CRV, EC_KID, EC_PRIVATE_KEY_PEM, EC_X, EC_Y, JWKS_E, JWKS_N, KID, MockIssuer,
     RSA_PRIVATE_KEY_PEM, TokenBuilder, jwks, signed_token,
 };
-pub use keys::{FixedKeyVault, MissingKeyVault, credential_sealer};
+pub use keys::{FixedKeyVault, MissingKeyVault, credential_sealer, envelope_over};

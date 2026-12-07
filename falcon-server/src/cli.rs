@@ -5,6 +5,8 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand};
 use falcon_cli::{AdminArgs, CameraArgs, DiscoverArgs};
 
+use crate::keys::KeysCommand;
+
 #[derive(Debug, Parser)]
 #[command(
     name = "falcon",
@@ -39,8 +41,14 @@ pub(crate) enum Command {
     #[command(subcommand)]
     Config(ConfigCommand),
     /// Print a base64-encoded random 32-byte master key to stdout. Use this
-    /// to bootstrap the at-rest encryption key.
+    /// to bootstrap the at-rest encryption key, or to make the new key of a
+    /// `falcon keys rotate`.
     GenerateKey,
+    /// Manage the data keys sealed under the master key (adr/0051):
+    /// `falcon keys rotate --old-key-file PATH` re-wraps them under the
+    /// master key the configuration names, rewriting no footage.
+    #[command(subcommand)]
+    Keys(KeysCommand),
     /// Probe the server's own liveness endpoint (`/livez` on the ops
     /// listener) and exit `0` when it answers 200, nonzero otherwise. Written
     /// for exec-form container `HEALTHCHECK` invocation: the distroless image

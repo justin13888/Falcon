@@ -7,10 +7,10 @@ use bytes::Bytes;
 use proptest::prelude::*;
 
 use super::*;
-use crate::OpendalStorage;
-use crate::encryption::ChaCha20Encryption;
+use crate::encryption::{Envelope, MemoryDekStore};
 use crate::error::EncryptionError;
 use crate::key_vault::{KeyVault, SecretKey};
+use crate::{ENVELOPE_OVERHEAD, OpendalStorage};
 
 struct StaticVault;
 
@@ -27,12 +27,21 @@ fn key() -> StorageKey {
     StorageKey::new(KEY).unwrap()
 }
 
+/// The camera every test chunk belongs to.
+fn camera() -> CameraId {
+    static CAMERA: std::sync::LazyLock<CameraId> = std::sync::LazyLock::new(CameraId::new);
+    *CAMERA
+}
+
 /// A store over a fresh memory backend, spooling in `spool_dir`.
 fn store(spool_dir: &std::path::Path, encrypted: bool) -> (ChunkStore, Arc<dyn Storage>) {
     let backend: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
     let mut store = ChunkStore::new(backend.clone(), Spool::dir(spool_dir));
     if encrypted {
-        store = store.with_encryption(Arc::new(ChaCha20Encryption::new(Arc::new(StaticVault))));
+        store = store.with_encryption(Arc::new(Envelope::new(
+            Arc::new(StaticVault),
+            Arc::new(MemoryDekStore::default()),
+        )));
     }
     (store, backend)
 }
@@ -51,7 +60,7 @@ async fn write_chunk(store: &ChunkStore, fragments: &[Vec<u8>]) -> Vec<FragmentR
     for fragment in fragments {
         index.push(
             store
-                .append(&key(), Bytes::from(fragment.clone()))
+                .append(&key(), camera(), Bytes::from(fragment.clone()))
                 .await
                 .unwrap(),
         );
@@ -78,14 +87,14 @@ proptest! {
         runtime().block_on(async {
             let index = write_chunk(&store, &fragments).await;
             for (range, fragment) in index.iter().zip(&fragments) {
-                let read = store.read_fragment(&key(), *range).await.unwrap();
+                let read = store.read_fragment(&key(), camera(),*range).await.unwrap();
                 prop_assert_eq!(&read[..], &fragment[..]);
             }
             let size = store.seal(&key()).await.unwrap();
             prop_assert_eq!(store.spooled().await.unwrap(), Vec::<StorageKey>::new());
             prop_assert_eq!(backend.head(&key()).await.unwrap().unwrap().size, size);
             for (range, fragment) in index.iter().zip(&fragments) {
-                let read = store.read_fragment(&key(), *range).await.unwrap();
+                let read = store.read_fragment(&key(), camera(),*range).await.unwrap();
                 prop_assert_eq!(&read[..], &fragment[..]);
             }
             Ok(())
@@ -95,8 +104,8 @@ proptest! {
     /// The index and the bytes agree: ranges tile the chunk from byte 0 with
     /// no gap or overlap, their total is the sealed object's size, and each
     /// range of the raw object is that fragment's stored form (the fragment
-    /// itself in plaintext, a sealed payload 40 bytes longer when
-    /// encrypted).
+    /// itself in plaintext, a sealed payload `ENVELOPE_OVERHEAD` bytes
+    /// longer when encrypted).
     #[test]
     fn index_tiles_the_chunk_bytes(
         fragments in fragments(),
@@ -112,7 +121,7 @@ proptest! {
             let mut expected_offset = 0;
             for (range, fragment) in index.iter().zip(&fragments) {
                 prop_assert_eq!(range.offset, expected_offset);
-                let overhead = if encrypted { 40 } else { 0 };
+                let overhead = if encrypted { ENVELOPE_OVERHEAD as u64 } else { 0 };
                 prop_assert_eq!(range.len, fragment.len() as u64 + overhead);
                 let stored = &raw[range.offset as usize..range.end() as usize];
                 if encrypted {
@@ -149,7 +158,7 @@ proptest! {
                 .set_len(cut)
                 .unwrap();
 
-            let recovered = store.recover(&key(), &index).await.unwrap();
+            let recovered = store.recover(&key(), camera(),&index).await.unwrap();
             let whole = index.iter().filter(|r| r.end() <= cut).count();
             prop_assert_eq!(recovered.source, RecoverySource::Spool);
             prop_assert_eq!(recovered.kept, whole);
@@ -160,12 +169,12 @@ proptest! {
                 kept_end
             );
             for (range, fragment) in index.iter().zip(&fragments).take(whole) {
-                let read = store.read_fragment(&key(), *range).await.unwrap();
+                let read = store.read_fragment(&key(), camera(),*range).await.unwrap();
                 prop_assert_eq!(&read[..], &fragment[..]);
             }
             // The cut fragments are gone from the bytes, not just the index.
             if let Some(cut_range) = index.get(whole) {
-                prop_assert!(store.read_fragment(&key(), *cut_range).await.is_err());
+                prop_assert!(store.read_fragment(&key(), camera(),*cut_range).await.is_err());
             }
             Ok(())
         })?;
@@ -190,6 +199,77 @@ proptest! {
         let kept = surviving_prefix(&index, len);
         prop_assert!(index[..kept].iter().all(|r| r.end() <= len));
         prop_assert!(index.get(kept).is_none_or(|r| r.end() > len));
+    }
+
+    /// Each fragment of a sealed, encrypted chunk decrypts from a ranged
+    /// read of its own bytes alone, and the same bytes written into
+    /// another chunk, or at another offset, do not open for the same
+    /// camera: the associated data refuses them.
+    #[test]
+    fn a_sealed_fragment_opens_from_its_range_and_nowhere_else(
+        fragments in fragments(),
+        pick in any::<prop::sample::Index>(),
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, backend) = store(dir.path(), true);
+        runtime().block_on(async {
+            let index = write_chunk(&store, &fragments).await;
+            store.seal(&key()).await.unwrap();
+            let i = pick.index(index.len());
+            let range = index[i];
+            let stored = backend.get_range(&key(), range.offset, range.len).await.unwrap();
+            prop_assert_eq!(&store.read_fragment(&key(), camera(),range).await.unwrap()[..], &fragments[i][..]);
+
+            // The same bytes as the first fragment of another chunk, and
+            // of this chunk's own key at another offset.
+            let other = StorageKey::new("cameras/d/segments/recording-r/chunk-00000000.chunk").unwrap();
+            store.begin(&other).await.unwrap();
+            let decoy = store
+                .append(&other, CameraId::new(), Bytes::from(vec![0u8; 1]))
+                .await
+                .unwrap();
+            let mut planted = backend.get(&key()).await.unwrap().to_vec();
+            planted.splice(0..0, std::iter::repeat_n(0u8, 3));
+            backend.put(&key(), Bytes::from(planted), ContentType::octet_stream()).await.unwrap();
+            let moved = FragmentRange { offset: range.offset + 3, len: range.len };
+            prop_assert!(store.read_fragment(&key(), camera(),moved).await.is_err());
+            store.discard_spooled(&other).await.unwrap();
+            backend.put(&other, stored.clone(), ContentType::octet_stream()).await.unwrap();
+            let there = FragmentRange { offset: decoy.offset, len: range.len };
+            prop_assert!(store.read_fragment(&other, camera(), there).await.is_err());
+            Ok(())
+        })?;
+    }
+
+    /// A fragment read for another camera, at its own chunk key and byte
+    /// range, is refused on its data key's scope alone, whether its chunk
+    /// is open or sealed.
+    #[test]
+    fn a_fragment_read_for_another_camera_is_refused_on_its_scope(
+        fragments in fragments(),
+        pick in any::<prop::sample::Index>(),
+        sealed in any::<bool>(),
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _backend) = store(dir.path(), true);
+        runtime().block_on(async {
+            let index = write_chunk(&store, &fragments).await;
+            if sealed {
+                store.seal(&key()).await.unwrap();
+            }
+            let range = index[pick.index(index.len())];
+            let refused = store.read_fragment(&key(), CameraId::new(), range).await;
+            prop_assert!(
+                matches!(
+                    refused,
+                    Err(StorageError::Encryption(EncryptionError::WrongScope { .. }))
+                ),
+                "{:?}",
+                refused
+            );
+            prop_assert!(store.read_fragment(&key(), camera(), range).await.is_ok());
+            Ok(())
+        })?;
     }
 }
 
@@ -219,7 +299,7 @@ async fn recovery_cuts_an_encrypted_fragment_that_does_not_open() {
     }
     std::fs::write(&path, &bytes).unwrap();
 
-    let recovered = store.recover(&key(), &index).await.unwrap();
+    let recovered = store.recover(&key(), camera(), &index).await.unwrap();
     assert_eq!(recovered.kept, 1);
     assert_eq!(recovered.size, index[0].end());
     assert_eq!(std::fs::metadata(&path).unwrap().len(), index[0].end());
@@ -234,7 +314,7 @@ async fn recovery_falls_back_to_the_object_then_to_missing() {
     let (store, _backend) = store(dir.path(), false);
     let index = write_chunk(&store, &[vec![1u8; 8], vec![2u8; 8]]).await;
     store.seal(&key()).await.unwrap();
-    let recovered = store.recover(&key(), &index).await.unwrap();
+    let recovered = store.recover(&key(), camera(), &index).await.unwrap();
     assert_eq!(
         recovered,
         Recovered {
@@ -245,7 +325,7 @@ async fn recovery_falls_back_to_the_object_then_to_missing() {
     );
 
     store.delete(&key()).await.unwrap();
-    let recovered = store.recover(&key(), &index).await.unwrap();
+    let recovered = store.recover(&key(), camera(), &index).await.unwrap();
     assert_eq!(recovered.source, RecoverySource::Missing);
     assert_eq!(recovered.kept, 0);
 }
@@ -261,7 +341,10 @@ async fn a_fragment_does_not_open_at_another_offset() {
     let bytes = std::fs::read(&path).unwrap();
     let (first, second) = bytes.split_at(index[0].len as usize);
     std::fs::write(&path, [second, first].concat()).unwrap();
-    let err = store.read_fragment(&key(), index[0]).await.unwrap_err();
+    let err = store
+        .read_fragment(&key(), camera(), index[0])
+        .await
+        .unwrap_err();
     assert!(matches!(err, StorageError::Encryption(_)), "{err:?}");
 }
 
@@ -273,11 +356,29 @@ async fn whole_objects_are_sealed_with_their_key() {
     let (store, backend) = store(dir.path(), true);
     let init = StorageKey::new("cameras/c/segments/recording-r/init.m4s").unwrap();
     store
-        .put_object(&init, Bytes::from_static(b"init"), ContentType::video_mp4())
+        .put_object(
+            &init,
+            camera(),
+            Bytes::from_static(b"init"),
+            ContentType::video_mp4(),
+        )
         .await
         .unwrap();
     assert_ne!(&backend.get(&init).await.unwrap()[..], b"init");
-    assert_eq!(&store.get_object(&init).await.unwrap()[..], b"init");
+    assert_eq!(
+        &store.get_object(&init, camera()).await.unwrap()[..],
+        b"init"
+    );
+    // Read for another camera, the same object is refused on its key's
+    // scope.
+    let err = store.get_object(&init, CameraId::new()).await.unwrap_err();
+    assert!(
+        matches!(
+            err,
+            StorageError::Encryption(EncryptionError::WrongScope { .. })
+        ),
+        "{err:?}"
+    );
 }
 
 /// A range past the end of an open chunk is refused, not read short.
@@ -287,7 +388,7 @@ async fn an_open_chunk_refuses_a_range_past_its_end() {
     let (store, _backend) = store(dir.path(), false);
     write_chunk(&store, &[vec![1u8; 8]]).await;
     let err = store
-        .read_fragment(&key(), FragmentRange { offset: 4, len: 8 })
+        .read_fragment(&key(), camera(), FragmentRange { offset: 4, len: 8 })
         .await
         .unwrap_err();
     assert!(
@@ -305,7 +406,10 @@ async fn memory_spool_round_trip() {
     let index = write_chunk(&store, &[b"ab".to_vec(), b"cde".to_vec()]).await;
     assert_eq!(store.spooled().await.unwrap(), vec![key()]);
     assert_eq!(
-        &store.read_fragment(&key(), index[1]).await.unwrap()[..],
+        &store
+            .read_fragment(&key(), camera(), index[1])
+            .await
+            .unwrap()[..],
         b"cde"
     );
     assert_eq!(store.seal(&key()).await.unwrap(), 5);
@@ -319,7 +423,7 @@ async fn append_without_begin_is_not_found() {
     let dir = tempfile::tempdir().unwrap();
     let (store, _backend) = store(dir.path(), false);
     let err = store
-        .append(&key(), Bytes::from_static(b"x"))
+        .append(&key(), camera(), Bytes::from_static(b"x"))
         .await
         .unwrap_err();
     assert!(matches!(err, StorageError::NotFound { .. }), "{err:?}");

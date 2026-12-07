@@ -16,6 +16,7 @@
 use std::sync::Arc;
 
 use bytes::Bytes;
+use falcon_core::CameraId;
 use falcon_storage::{ChunkStore, OpendalStorage, Spool, Storage, StorageKey};
 
 #[tokio::main]
@@ -24,6 +25,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let backend: Arc<dyn Storage> = Arc::new(OpendalStorage::memory()?);
     let spool = Spool::dir(spool_dir.path());
     let store = ChunkStore::new(backend.clone(), spool.clone());
+    let camera = CameraId::new();
 
     // An open chunk: fragments land in the spool and are readable at once,
     // which is how the live edge is served before the chunk is uploaded.
@@ -32,12 +34,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut index = Vec::new();
     for second in 0..3u8 {
         let fragment = Bytes::from(vec![second; 1000 + usize::from(second)]);
-        index.push(store.append(&chunk, fragment).await?);
+        index.push(store.append(&chunk, camera, fragment).await?);
     }
     println!("index after three fragments: {index:?}");
     println!(
         "fragment 1 from the spool: {} bytes",
-        store.read_fragment(&chunk, index[1]).await?.len()
+        store.read_fragment(&chunk, camera, index[1]).await?.len()
     );
 
     // Sealing uploads the chunk in one write; reads become ranged reads.
@@ -45,7 +47,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("sealed: one object of {size} bytes in the backend");
     println!(
         "fragment 2 from the backend: {} bytes",
-        store.read_fragment(&chunk, index[2]).await?.len()
+        store.read_fragment(&chunk, camera, index[2]).await?.len()
     );
 
     // A crash mid-chunk: the spool entry is cut part-way through the last
@@ -54,7 +56,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     store.begin(&crashed).await?;
     let mut crashed_index = Vec::new();
     for _ in 0..3 {
-        crashed_index.push(store.append(&crashed, Bytes::from(vec![9u8; 500])).await?);
+        crashed_index.push(
+            store
+                .append(&crashed, camera, Bytes::from(vec![9u8; 500]))
+                .await?,
+        );
     }
     std::fs::OpenOptions::new()
         .write(true)
@@ -64,7 +70,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .ok_or("a directory spool has entry paths")?,
         )?
         .set_len(1_200)?;
-    let recovered = store.recover(&crashed, &crashed_index).await?;
+    let recovered = store.recover(&crashed, camera, &crashed_index).await?;
     println!(
         "recovered {} of {} fragments ({} bytes) from {:?}",
         recovered.kept,

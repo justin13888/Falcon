@@ -3,9 +3,10 @@
 use std::sync::Arc;
 
 use falcon_core::{FalconConfig, GracefulShutdown, StorageBackendConfig, spawn_supervised_unit};
+use falcon_db::Repositories;
 use falcon_storage::{
-    ChaCha20Encryption, ChunkStore, CredentialSealer, DiskMonitor, EncryptedStorage,
-    OpendalStorage, RedundantStorage, Spool, Storage, StorageError, build_key_vault,
+    ChunkStore, CredentialSealer, DiskMonitor, EncryptedStorage, Envelope, OpendalStorage,
+    RedundantStorage, Spool, Storage, StorageError,
 };
 use tokio::task::JoinHandle;
 
@@ -27,13 +28,19 @@ pub(super) struct StorageStack {
     /// Chunks and init segments: what recorders write and HLS reads
     /// (adr/0008). Over the same backend, sealing per fragment.
     pub media: Arc<ChunkStore>,
-    /// Seals camera credentials under the master key (adr/0046), whether
-    /// or not footage is encrypted. Built without reading the key: a
-    /// deployment without one runs anonymous cameras only.
+    /// Seals camera credentials through the envelope (adr/0046, adr/0051),
+    /// whether or not footage is encrypted. Built without reading the key:
+    /// a deployment without one runs anonymous cameras only.
     pub sealer: CredentialSealer,
+    /// The envelope footage is sealed through, when encryption is on: the
+    /// key provisioner makes its data keys a day ahead.
+    pub envelope: Option<Arc<Envelope>>,
 }
 
-pub(super) async fn build_storage(config: &FalconConfig) -> Result<StorageStack, WiringError> {
+pub(super) async fn build_storage(
+    config: &FalconConfig,
+    repos: &Repositories,
+) -> Result<StorageStack, WiringError> {
     let resolver: SecretResolver = Box::new(|name: &str| std::env::var(name).ok());
     let fsync = config.storage.fsync_on_write;
     let primary = OpendalStorage::from_config(&config.storage.primary, resolver.as_ref(), fsync)?;
@@ -64,24 +71,30 @@ pub(super) async fn build_storage(config: &FalconConfig) -> Result<StorageStack,
         ))
     };
     let media = ChunkStore::new(base.clone(), spool(config));
-    let sealer = CredentialSealer::new(build_key_vault(&config.storage.encryption.key_vault));
+    // One envelope, so footage and credentials share the master key read
+    // and the data key cache.
+    let envelope = crate::keys::envelope(config, repos);
+    let sealer = CredentialSealer::new(envelope.clone());
     if config.storage.encryption.enabled {
-        let vault = build_key_vault(&config.storage.encryption.key_vault);
-        // Unwrap the master key once at boot, so an unreadable or malformed
+        // Read the master key once at boot, so an unreadable or malformed
         // key fails startup instead of the first recording, and `/startupz`
-        // can report the key ready (adr/0017).
-        vault.current_key().await.map_err(StorageError::from)?;
-        let enc = Arc::new(ChaCha20Encryption::new(vault));
+        // can report the key ready (adr/0017). A key that does not wrap
+        // the stored data keys (replaced without `falcon keys rotate`)
+        // fails startup too, rather than every read of old footage.
+        envelope.check_key().await.map_err(StorageError::from)?;
+        envelope.check_store().await.map_err(StorageError::from)?;
         Ok(StorageStack {
-            storage: Arc::new(EncryptedStorage::new(base, enc.clone())),
-            media: Arc::new(media.with_encryption(enc)),
+            storage: Arc::new(EncryptedStorage::new(base, envelope.clone())),
+            media: Arc::new(media.with_encryption(envelope.clone())),
             sealer,
+            envelope: Some(envelope),
         })
     } else {
         Ok(StorageStack {
             storage: base,
             media: Arc::new(media),
             sealer,
+            envelope: None,
         })
     }
 }
