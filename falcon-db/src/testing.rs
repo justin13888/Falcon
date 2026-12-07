@@ -5,27 +5,31 @@
 //! once per backend, as `…::tests::sqlite::name` and
 //! `…::tests::postgres::name`, each on a database nothing else touches:
 //! a fresh SQLite file in its own temporary directory, or a fresh
-//! PostgreSQL server in its own container. Nextest runs each test in its own
+//! PostgreSQL database created for it. Nextest runs each test in its own
 //! process, so nothing is shared between tests and their order is
 //! irrelevant.
 //!
-//! The PostgreSQL arm needs a container runtime that testcontainers reaches
-//! through `DOCKER_HOST` or the default Docker socket; without one it fails
-//! rather than skipping, because a skipped contract test proves nothing.
-//! `.config/nextest/container-host.sh` points `DOCKER_HOST` at a rootless
-//! Podman socket when no Docker socket is present.
+//! The PostgreSQL databases live on one server per nextest run, which
+//! `.config/nextest/postgres-server.sh` starts in a container with no
+//! network. Tests reach it through a unix socket in a per-run directory,
+//! which [`SOCKET_DIR_ENV`] names. No TCP port is published, so no test can
+//! lose a race for one. Without that variable (e.g. under `cargo test`)
+//! the PostgreSQL arm fails rather than skipping, because a skipped contract
+//! test proves nothing.
+
+use std::fs::File;
+use std::os::fd::AsRawFd as _;
+use std::path::PathBuf;
 
 use falcon_core::DatabaseConfig;
-use testcontainers_modules::postgres::Postgres;
-use testcontainers_modules::testcontainers::runners::AsyncRunner as _;
-use testcontainers_modules::testcontainers::{ContainerAsync, ImageExt as _};
+use sqlx::{AssertSqlSafe, Connection as _, PgConnection};
+use uuid::Uuid;
 
 use crate::Pool;
 
-/// The PostgreSQL image the suite runs against. The image's default
-/// collation is `en_US.utf8`, not `C`, so the suite also proves the
-/// `COLLATE "C"` columns order as SQLite does.
-const POSTGRES_TAG: &str = "18";
+/// The variable the nextest setup script sets to the server's socket
+/// directory.
+pub(crate) const SOCKET_DIR_ENV: &str = "FALCON_TEST_POSTGRES_SOCKET_DIR";
 
 /// A migrated database for one test, alive as long as this value is.
 pub(crate) struct TestDb {
@@ -34,10 +38,87 @@ pub(crate) struct TestDb {
 }
 
 /// What keeps the database alive: dropping it deletes the SQLite directory
-/// or removes the PostgreSQL container.
+/// or drops the PostgreSQL database.
 enum Owner {
     Sqlite(#[allow(dead_code, reason = "held for its Drop")] tempfile::TempDir),
-    Postgres(#[allow(dead_code, reason = "held for its Drop")] Box<ContainerAsync<Postgres>>),
+    Postgres(#[allow(dead_code, reason = "held for its Drop")] PgDatabase),
+}
+
+/// One test's database on the run's server.
+pub(crate) struct PgDatabase {
+    name: String,
+    /// The socket directory, held open so connections reach it through
+    /// `/proc/self/fd/N`. A socket path is limited to 107 bytes, which a
+    /// directory under a deep checkout's target dir can exceed on its own.
+    socket_dir: File,
+}
+
+impl PgDatabase {
+    /// Create a database of its own on the run's server.
+    #[allow(clippy::unwrap_used, clippy::panic, clippy::expect_used)]
+    async fn create() -> Self {
+        let dir = std::env::var_os(SOCKET_DIR_ENV)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                panic!(
+                    "{SOCKET_DIR_ENV} is unset: the PostgreSQL contract tests need the server \
+                 .config/nextest/postgres-server.sh starts, so run them with cargo nextest"
+                )
+            });
+        let socket_dir = File::open(&dir)
+            .unwrap_or_else(|e| panic!("open the socket directory {}: {e}", dir.display()));
+        let db = Self {
+            // v7's 74 random bits keep concurrent tests' names apart.
+            name: format!("falcon_test_{}", Uuid::now_v7().simple()),
+            socket_dir,
+        };
+        let mut admin = PgConnection::connect(&db.url("postgres"))
+            .await
+            .expect("connect to the run's PostgreSQL server");
+        // The name is generated above: hex digits only.
+        let create = format!("CREATE DATABASE \"{}\"", db.name);
+        sqlx::raw_sql(AssertSqlSafe(create))
+            .execute(&mut admin)
+            .await
+            .unwrap();
+        admin.close().await.unwrap();
+        db
+    }
+
+    /// The URL of `database` on the run's server, over its unix socket.
+    fn url(&self, database: &str) -> String {
+        format!(
+            "postgres:///{database}?user=postgres&host=/proc/self/fd/{}",
+            self.socket_dir.as_raw_fd()
+        )
+    }
+}
+
+impl Drop for PgDatabase {
+    /// Best effort: a database left behind dies with the run's server, whose
+    /// data directory is a tmpfs; dropping it only keeps a long run's memory
+    /// flat. `FORCE` ends whatever connections the test's pool still holds.
+    fn drop(&mut self) {
+        let url = self.url("postgres");
+        let drop = format!("DROP DATABASE IF EXISTS \"{}\" WITH (FORCE)", self.name);
+        // Drop cannot await, and runs on the test's runtime thread, which
+        // cannot block on another future: use a runtime of its own.
+        let _ = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .ok()?;
+            rt.block_on(async {
+                let mut admin = PgConnection::connect(&url).await.ok()?;
+                sqlx::raw_sql(AssertSqlSafe(drop))
+                    .execute(&mut admin)
+                    .await
+                    .ok()?;
+                admin.close().await.ok()
+            })
+        })
+        .join();
+    }
 }
 
 impl TestDb {
@@ -55,20 +136,12 @@ impl TestDb {
         }
     }
 
-    /// A PostgreSQL server of its own, started for this test.
-    #[allow(clippy::unwrap_used)]
+    /// A PostgreSQL database of its own, on the run's server.
     pub(crate) async fn postgres() -> Self {
-        let container = Postgres::default()
-            .with_tag(POSTGRES_TAG)
-            .start()
-            .await
-            .unwrap();
-        let host = container.get_host().await.unwrap();
-        let port = container.get_host_port_ipv4(5432).await.unwrap();
-        let url = format!("postgres://postgres:postgres@{host}:{port}/postgres");
+        let db = PgDatabase::create().await;
         Self {
-            pool: migrated(url).await,
-            _owner: Owner::Postgres(Box::new(container)),
+            pool: migrated(db.url(&db.name)).await,
+            _owner: Owner::Postgres(db),
         }
     }
 }
@@ -116,8 +189,64 @@ mod tests {
     // Under a `postgres` module so the nextest filter that starts the
     // PostgreSQL server selects them.
     mod postgres {
+        use sqlx::{Connection as _, PgConnection};
+
         use crate::pool::Inner;
-        use crate::testing::TestDb;
+        use crate::testing::{Owner, PgDatabase, TestDb};
+
+        #[allow(clippy::panic)]
+        fn pg(db: &TestDb) -> &PgDatabase {
+            match &db._owner {
+                Owner::Postgres(pg) => pg,
+                Owner::Sqlite(_) => panic!("not a PostgreSQL test database"),
+            }
+        }
+
+        #[allow(clippy::unwrap_used, clippy::panic)]
+        async fn current_database(db: &TestDb) -> String {
+            let Inner::Postgres(pool) = db.pool.inner() else {
+                panic!("not a PostgreSQL pool");
+            };
+            sqlx::query_scalar("SELECT current_database()")
+                .fetch_one(pool)
+                .await
+                .unwrap()
+        }
+
+        /// Each test gets a database nothing else touches, never the
+        /// server's shared `postgres` database.
+        #[tokio::test]
+        async fn each_test_db_is_a_database_of_its_own() {
+            let a = TestDb::postgres().await;
+            let b = TestDb::postgres().await;
+            let (a_name, b_name) = (current_database(&a).await, current_database(&b).await);
+            assert_eq!(a_name, pg(&a).name);
+            assert_eq!(b_name, pg(&b).name);
+            assert_ne!(a_name, b_name);
+            assert_ne!(a_name, "postgres");
+        }
+
+        /// Dropping a test database drops it on the server, whether or not
+        /// its pool's connections have closed yet.
+        #[tokio::test]
+        #[allow(clippy::unwrap_used)]
+        async fn dropping_a_test_db_drops_its_database() {
+            let observer = TestDb::postgres().await;
+            let db = TestDb::postgres().await;
+            let name = current_database(&db).await;
+            drop(db);
+
+            let mut admin = PgConnection::connect(&pg(&observer).url("postgres"))
+                .await
+                .unwrap();
+            let left: i64 =
+                sqlx::query_scalar("SELECT count(*) FROM pg_database WHERE datname = $1")
+                    .bind(&name)
+                    .fetch_one(&mut admin)
+                    .await
+                    .unwrap();
+            assert_eq!(left, 0, "{name} outlived its TestDb");
+        }
 
         /// The suite's server publishes no TCP port, so no test can lose a
         /// race for one (issue #115): it is reached only over its unix

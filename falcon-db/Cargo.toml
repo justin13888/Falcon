@@ -39,8 +39,6 @@ mockall = { workspace = true }
 # Asserts the WAL-checkpoint counters land with the labels the metrics
 # catalog pins (docs/core/observability.md).
 metrics-util = { workspace = true }
-# The repository contract suite's PostgreSQL server (src/testing.rs).
-testcontainers-modules = { workspace = true }
 
 [lints]
 workspace = true
