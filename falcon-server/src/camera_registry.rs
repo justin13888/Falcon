@@ -289,12 +289,10 @@ impl CameraRegistry {
                 .as_ref()
                 .filter(|_| plan.source == AnalysisSource::MainKeyframes)
                 .map(|b| b.subscribe());
-            for (name, task) in
+            for (name, factory) in
                 rig.camera_tasks(cfg, substream, keyframes, motion.device.clone(), &token)
             {
-                // The analyzer and its feed own the camera's analysis
-                // channel, which exists once: contained, not restarted.
-                tasks.push(spawn_chain(name, token.clone(), once(task)));
+                tasks.push(spawn_chain(name, token.clone(), factory));
             }
         }
         if let (Some(cv_tx), Some(broadcaster)) = (pump, &broadcaster) {
@@ -486,13 +484,6 @@ where
     let backoff =
         falcon_core::Backoff::new(falcon_core::RESTART_INITIAL, falcon_core::RESTART_MAX, 2.0);
     tokio::spawn(falcon_core::supervise(name, chain_token, backoff, factory).instrument(span))
-}
-
-/// A factory that makes `task` once: for a chain task owning state that
-/// exists once, such as a receiver.
-fn once<Fut>(task: Fut) -> impl FnMut() -> Option<Fut> {
-    let mut task = Some(task);
-    move || task.take()
 }
 
 /// A registry over `infra` for tests, analysing with `analysis` when given.

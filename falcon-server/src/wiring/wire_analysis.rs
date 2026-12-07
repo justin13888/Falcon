@@ -206,11 +206,12 @@ impl AnalysisRig {
         }
     }
 
-    /// The tasks analysing `cfg`, each named for supervision: the analyzer,
-    /// and the task feeding it, from the substream when the camera has one
-    /// and from the main stream's `keyframes` otherwise. Empty when the
-    /// camera opted out of detection. `device` is the camera's
-    /// [`device_motion`], which its ONVIF event driver delivers into.
+    /// The tasks analysing `cfg`, each named for supervision and given as
+    /// the factory supervision makes it with: the analyzer, and the task
+    /// feeding it, from the substream when the camera has one and from the
+    /// main stream's `keyframes` otherwise. Empty when the camera opted out
+    /// of detection. `device` is the camera's [`device_motion`], which its
+    /// ONVIF event driver delivers into.
     pub(crate) fn camera_tasks(
         &self,
         cfg: &CameraConfig,
@@ -218,7 +219,7 @@ impl AnalysisRig {
         keyframes: Option<KeyframeStream>,
         device: Option<Arc<DeviceMotion>>,
         cancel: &CancellationToken,
-    ) -> Vec<(&'static str, BoxFuture<'static, ()>)> {
+    ) -> Vec<(&'static str, ChainTask)> {
         if !cfg.detection_enabled {
             return Vec::new();
         }
@@ -273,7 +274,20 @@ impl AnalysisRig {
             (None, None) => {}
         }
         tasks
+            .into_iter()
+            .map(|(name, task)| (name, once(task)))
+            .collect()
     }
+}
+
+/// A camera-chain task as the factory its supervision makes it with
+/// (adr/0054): `None` once it cannot be made again.
+pub(crate) type ChainTask = Box<dyn FnMut() -> Option<BoxFuture<'static, ()>> + Send>;
+
+/// A factory that makes `task` once.
+fn once(task: BoxFuture<'static, ()>) -> ChainTask {
+    let mut task = Some(task);
+    Box::new(move || task.take())
 }
 
 /// The device-motion state an analysed camera's analyzer follows, for its
