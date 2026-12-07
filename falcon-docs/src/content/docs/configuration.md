@@ -80,8 +80,9 @@ its `id` (the label only names it in errors). A camera's password is read
 once, from the variable `password_env` names, and sealed under the master
 key; a URL carrying credentials is refused. Everything is checked before
 anything is written, and a running server applies the result within its
-10 s poll. `falcon camera-test --camera LABEL --config FILE` reads its
-camera from such a file.
+10 s poll. `falcon camera doctor` reads no such file: it takes a camera's
+URLs and credentials as flags
+([reference/camera-report-v2](reference/camera-report-v2.md)).
 
 The settings document has a revision: `PUT /api/settings` names the
 revision it read and is refused with a 409 when another write landed first.

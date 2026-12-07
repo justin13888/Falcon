@@ -8,7 +8,7 @@ status: draft
 
 ## Purpose
 
-The data table. Every row corresponds to one `falcon camera-test` report
+The data table. Every row corresponds to one `falcon camera doctor` report
 against one physical camera on one firmware version.
 
 **Entries are added only through the verified submission workflow** in
@@ -21,11 +21,11 @@ corresponding report in its merge commit is removed.
 ## Status
 
 **There are no verified entries yet — and submissions are open.** The
-tooling side is complete: the ONVIF client, the `falcon camera-test`
-subcommand, the `falcon-camera-report/v1` schema, and the
-`--verify` validator all exist
-([camera-compatibility.md](../operations/camera-compatibility.md),
-[../server/runtime.md](../server/runtime.md)). Rows appear only as
+tooling side is complete: the ONVIF client, the `falcon camera doctor`
+subcommand, the `falcon-camera-report/v2` schema, and the
+`falcon camera verify` validator all exist
+([camera report v2](../reference/camera-report-v2.md),
+[camera-compatibility.md](../operations/camera-compatibility.md)). Rows appear only as
 reports from real hardware are submitted and reviewed; none are seeded
 from datasheets or simulations. The single row below is an
 **illustrative example showing the column format — it is not a real
@@ -35,34 +35,34 @@ device and no such camera has been tested.**
 
 | Manufacturer | Model | Firmware | Serial hash | Codec / profile | Resolution | FPS | Keyframe interval | Transport | Params | ONVIF profiles | Audio | Status | Falcon version | Notes |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| _ExampleCorp_ ⚠️ **EXAMPLE ROW — NOT A REAL DEVICE** | _EC-2000_ | _V5.7.3_ | _3f2a91c4e7b05d18_ | _h264 / High 8-bit_ | _2560×1440_ | _20_ | _2.0 s (40 f)_ | _tcp_ | _in_band_ | _S, T_ | _aac_ | _ok_ | _0.4.1_ | _Illustrative only. Shows the shape a merged row takes; delete on first real submission._ |
+| _ExampleCorp_ ⚠️ **EXAMPLE ROW — NOT A REAL DEVICE** | _EC-2000_ | _V5.7.3_ | _3f2a91c4e7b05d18_ | _h264 / High 8-bit_ | _2560×1440_ | _20_ | _2.0 s (40 f)_ | _tcp_ | _in_band_ | _S, T_ | _aac_ | _pass_ | _0.4.1_ | _Illustrative only. Shows the shape a merged row takes; delete on first real submission._ |
 
 ### Column meanings
 
-Every column maps to a field of the `falcon-camera-report/v1` document
-([camera-compatibility.md](../operations/camera-compatibility.md)):
+Every column maps to a field of the `falcon-camera-report/v2` document
+([camera report v2](../reference/camera-report-v2.md)):
 
 | Column | Report field |
 |---|---|
 | Manufacturer, Model, Firmware | `device.manufacturer`, `.model`, `.firmware` (ONVIF `GetDeviceInformation`) |
 | Serial hash | `device.serial_hash` — truncated domain-separated SHA-256; **never a cleartext serial** |
-| Codec / profile | `stream.codec`, `stream.profile`, `stream.bit_depth` |
-| Resolution, FPS | `stream.width`×`stream.height`, `stream.framerate` |
-| Keyframe interval | `stream.keyframe_interval_seconds` (`stream.keyframe_interval_frames`) |
-| Transport | `stream.transport` — the transport that actually worked |
-| Params | `stream.parameter_sets` — `in_band` \| `sdp_only` \| `session_start` |
+| Codec / profile | `main.codec`, `main.profile`, `main.bit_depth` |
+| Resolution, FPS | `main.width`×`main.height`, `main.framerate` |
+| Keyframe interval | `main.keyframe_interval_seconds` (`main.keyframe_interval_frames`) |
+| Transport | `main.transport` |
+| Params | `main.parameter_sets` — `in_band` \| `sdp_only` \| `session_start` |
 | ONVIF profiles | `onvif.profiles` |
 | Audio | `onvif.audio_codec` (or `no`) |
-| Status | `result.status` — `ok` \| `degraded` \| `failed` |
+| Status | `verdict` — `pass` \| `warn` \| `fail` |
 | Falcon version | `falcon_version` that produced the report |
-| Notes | `result.warnings` plus submitter prose |
+| Notes | the `codes` of every `warn` or `fail` check, plus submitter prose |
 
 Reading the table for a purchase decision, two columns carry more weight
 than they look like they do:
 
 - **Keyframe interval** above `max_segment_duration` (8 s) means Falcon
   cuts segments without a keyframe ([../stream/recording.md](../stream/recording.md)).
-  Such cameras record, with a `degraded` status and a warning; prefer
+  Such cameras record, with a `warn` verdict; prefer
   2–4 s if the camera lets you configure it.
 - **Codec / profile** of `h265` records but is not analysed; analysis
   needs an H.264 stream ([../cv/pipeline.md](../cv/pipeline.md) D7).
@@ -70,7 +70,7 @@ than they look like they do:
 ## Current deviations
 
 - **V1 — The table has no real entries.** No longer blocked on tooling:
-  `falcon camera-test` and the report schema landed with S76
+  `falcon camera doctor` and the report schema landed with S76
   ([camera-compatibility.md](../operations/camera-compatibility.md) V4 is
   the same residual, seen from the program side), and submissions are
   open. The table stays empty until the first report from a genuinely

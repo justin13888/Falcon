@@ -1,6 +1,7 @@
 //! Ingest selection: which [`CameraIngest`] a camera's configuration
 //! builds ([server/wiring](../../docs/server/wiring.md) selection matrix).
-//! Shared by the server's camera chains and the camera-test CLI.
+//! Used by the server's camera chains; the camera doctor builds its RTSP
+//! ingest directly, since it takes only `rtsp://` URLs.
 
 use std::sync::Arc;
 

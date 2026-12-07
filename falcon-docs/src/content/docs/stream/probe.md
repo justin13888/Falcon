@@ -4,14 +4,14 @@ status: draft
 ---
 
 **Owns:** `falcon-stream/src/probe.rs`, `falcon-stream/src/probe/*.rs`
-**Related:** [../server/runtime.md](../server/runtime.md) (the `falcon camera-test` CLI that drives it), [../operations/camera-compatibility.md](../operations/camera-compatibility.md) (the report document the observations feed), [ingest.md](ingest.md) (`CameraIngest`, the frame contract), [onvif.md](onvif.md) (`OnvifClient`), [recording.md](recording.md) (the segment-cut rule the estimate mirrors)
+**Related:** [../reference/camera-report-v2.md](../reference/camera-report-v2.md) (the `falcon camera doctor` CLI that drives it), [../operations/camera-compatibility.md](../operations/camera-compatibility.md) (the report document the observations feed), [ingest.md](ingest.md) (`CameraIngest`, the frame contract), [onvif.md](onvif.md) (`OnvifClient`), [recording.md](recording.md) (the segment-cut rule the estimate mirrors)
 
 ## Purpose
 
-The observation half of `falcon camera-test`: characterize a live stream
+The observation half of `falcon camera doctor`: characterize a live stream
 and read a device's ONVIF identity, as plain data. The probe knows nothing
 about the report document — assembly, serial hashing, redaction, and exit
-codes live in the CLI ([../server/runtime.md](../server/runtime.md)) — so
+codes live in the CLI ([../reference/camera-report-v2.md](../reference/camera-report-v2.md)) — so
 both probes are testable hermetically against the synthetic ingest and a
 mock ONVIF server.
 

@@ -40,77 +40,106 @@ pub struct DiscoverArgs {
     pub toml: bool,
 }
 
-/// Arguments for `falcon camera-test` (server/runtime.md).
+/// Arguments for `falcon camera`.
 #[derive(Debug, Args)]
-pub struct CameraTestArgs {
-    /// The RTSP stream to probe. Inline `user:pass@` credentials are
-    /// honored and stripped before the report is assembled. Mutually
-    /// exclusive with `--camera`.
-    #[arg(long, conflicts_with_all = ["camera", "verify"])]
-    pub url: Option<Url>,
+pub struct CameraArgs {
+    #[command(subcommand)]
+    pub command: CameraCommand,
+}
 
-    /// Probe a camera declared in a configuration import file (by its
-    /// `[cameras.<label>]` label, the `falcon config import` format) named
-    /// with `--config`, reusing its URL, credentials, and transport.
-    #[arg(long, conflicts_with = "verify")]
-    pub camera: Option<String>,
+/// What `falcon camera` does.
+#[derive(Debug, Subcommand)]
+// `Doctor` carries a full flag struct; the enum is parsed once per process.
+#[allow(clippy::large_enum_variant)]
+pub enum CameraCommand {
+    /// Run a camera through the real ingest, record, analysis and ONVIF
+    /// pipeline and print a redacted `falcon-camera-report/v2` document
+    /// with a pass, warn or fail verdict. Exits 0 on pass, 3 on warn and 2
+    /// on fail (docs/reference/camera-report-v2.md).
+    Doctor(DoctorArgs),
+    /// Check a `falcon-camera-report/v2` document against the schema and
+    /// the rules that span its fields; exits nonzero when it fails.
+    Verify(VerifyArgs),
+}
 
-    /// RTSP lower transport, matching `cameras.*.transport`.
+/// Arguments for `falcon camera doctor`. Nothing is read from a Falcon
+/// configuration file: the doctor runs on a laptop next to the camera.
+#[derive(Debug, Args)]
+pub struct DoctorArgs {
+    /// The main (recorded) RTSP stream. Inline `user:pass@` credentials
+    /// are accepted for RTSP and never reach the report; ONVIF does not
+    /// use them, so an authenticated device needs `--user` and
+    /// `--password-env`.
+    #[arg(long)]
+    pub url: Url,
+
+    /// The analysis substream. Without it the doctor analyses the main
+    /// stream's keyframes, as the server would.
+    #[arg(long)]
+    pub sub_url: Option<Url>,
+
+    /// User name for RTSP and ONVIF, and the only way to give ONVIF
+    /// credentials. The password comes from `--password-env`, never the
+    /// command line: process listings are world-readable.
+    #[arg(long, requires = "password_env")]
+    pub user: Option<String>,
+
+    /// Name of the environment variable holding the password.
+    #[arg(long, requires = "user")]
+    pub password_env: Option<String>,
+
+    /// RTSP lower transport.
     #[arg(long, value_enum, default_value_t = TransportArg::Tcp)]
     pub transport: TransportArg,
 
-    /// Overall deadline for the whole probe, in seconds.
+    /// Deadline for each stream to answer and characterise itself, in
+    /// seconds.
     #[arg(long, default_value_t = 15)]
     pub timeout: u64,
 
-    /// ONVIF device-service URL for `GetDeviceInformation`; defaults to
-    /// `http://{rtsp host}/onvif/device_service`.
+    /// How long to record the main stream through the recorder, in
+    /// seconds; 0 skips the record stage.
+    #[arg(long, default_value_t = 30)]
+    pub record_seconds: u64,
+
+    /// How long to decode the analysis source, in seconds.
+    #[arg(long, default_value_t = 5)]
+    pub analysis_seconds: u64,
+
+    /// A YOLO ONNX model for the inference pass. Needs a loadable ONNX
+    /// Runtime, which the static binary cannot load. Without a model the
+    /// inference check is skipped.
     #[arg(long)]
+    pub model: Option<PathBuf>,
+
+    /// ONVIF device-service URL; defaults to
+    /// `http://{rtsp host}/onvif/device_service`.
+    #[arg(long, conflicts_with = "no_onvif")]
     pub onvif: Option<Url>,
 
-    /// ONVIF username. The password is env-indirect via
-    /// `--onvif-password-env` — never a CLI argument (process listings are
-    /// world-readable).
-    #[arg(long, requires = "onvif_password_env")]
-    pub onvif_user: Option<String>,
-
-    /// Name of the environment variable holding the ONVIF password.
-    #[arg(long, requires = "onvif_user")]
-    pub onvif_password_env: Option<String>,
-
-    /// Skip the ONVIF half; emit an RTSP-only (incomplete) report and exit 3.
+    /// Skip the ONVIF checks.
     #[arg(long)]
     pub no_onvif: bool,
 
-    /// Redact site-identifying data (the ONVIF host) from the report. On by
-    /// default: the report's purpose is public submission. Serials are
-    /// hashed unconditionally — `--no-redact` never reveals them.
-    #[arg(long, overrides_with = "no_redact")]
-    pub redact: bool,
+    /// How long to pull ONVIF events, in seconds.
+    #[arg(long, default_value_t = 5)]
+    pub events_seconds: u64,
 
-    /// Keep the ONVIF device-service host in the report (local diagnostics
-    /// only — never submit an unredacted report).
-    #[arg(long, overrides_with = "redact")]
-    pub no_redact: bool,
+    /// Write the JPEG still here. It shows the camera's scene, so it is
+    /// never part of the report.
+    #[arg(long)]
+    pub snapshot: Option<PathBuf>,
 
-    /// Write the report to a file instead of stdout.
+    /// Write the report here instead of stdout.
     #[arg(long)]
     pub output: Option<PathBuf>,
-
-    /// Validate an existing report JSON against the
-    /// `falcon-camera-report/v1` schema and the consistency rules
-    /// (camera-compatibility.md anti-fraud rule 4); no probe is run. Exits
-    /// nonzero when the report fails.
-    #[arg(long)]
-    pub verify: Option<PathBuf>,
 }
 
-impl CameraTestArgs {
-    /// Effective redaction: on unless `--no-redact` was passed.
-    #[must_use]
-    pub fn redact_effective(&self) -> bool {
-        !self.no_redact
-    }
+/// Arguments for `falcon camera verify`.
+#[derive(Debug, Args)]
+pub struct VerifyArgs {
+    /// The report to check.
+    pub report: PathBuf,
 }
 
 /// `--transport` values, mirroring `falcon_core::RtspTransport`.

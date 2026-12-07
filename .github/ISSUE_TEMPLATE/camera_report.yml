@@ -21,16 +21,16 @@ body:
   - type: textarea
     id: report
     attributes:
-      label: The `falcon-camera-report/v1` JSON
+      label: The `falcon-camera-report/v2` JSON
       description: |
         Produced by:
 
         ```
-        falcon camera-test --url rtsp://… \
-          --onvif-user admin --onvif-password-env CAM_PW
+        falcon camera doctor --url rtsp://… --sub-url rtsp://… \
+          --user admin --password-env CAM_PW
         ```
 
-        Redaction is on by default; **checking it is still yours to do.**
+        Redaction is always on; **checking it is still yours to do.**
         No RTSP URL, IP, hostname, or credential. Serials are hashed
         unconditionally.
       render: json
@@ -41,7 +41,7 @@ body:
     attributes:
       label: Before submitting
       options:
-        - label: "`falcon camera-test --verify report.json` passes"
+        - label: "`falcon camera verify report.json` passes"
           required: true
         - label: I ran this against a physical camera I have access to
           required: true

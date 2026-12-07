@@ -116,7 +116,7 @@ users rather than maintainers, and it is currently **empty** — the tooling
 shipped, the reports have not.
 
 ```bash
-falcon camera-test --url rtsp://… --onvif-user admin --onvif-password-env CAM_PW
+falcon camera doctor --url rtsp://… --sub-url rtsp://… --user admin --password-env CAM_PW --output report.json
 ```
 
 Then open a PR against [`docs/cameras/tested.md`](docs/cameras/tested.md)
@@ -127,14 +127,15 @@ the tool and what it said, which is only worth anything if that stays true.
 Verify your own report before submitting:
 
 ```bash
-falcon camera-test --verify report.json
+falcon camera verify report.json
 ```
 
 The redaction is automatic and the confirmation is yours: check for RTSP
 URLs, IPs, hostnames, and credentials before you paste. Serials are hashed
 unconditionally. Full rules, including the anti-fraud consistency checks a
 reviewer applies, are in
-[operations/camera-compatibility](docs/operations/camera-compatibility.md).
+[operations/camera-compatibility](docs/operations/camera-compatibility.md); the report format is in
+[reference/camera-report-v2](docs/reference/camera-report-v2.md).
 
 ## Security
 

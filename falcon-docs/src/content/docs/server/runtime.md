@@ -91,6 +91,8 @@ scrollback and, under `--toml`, in a config file.
 
 ### `camera-test`
 
+> Replaced by `falcon camera doctor` and `falcon camera verify` ([../reference/camera-report-v2.md](../reference/camera-report-v2.md), ADR 0048): a multi-thread runtime, no configuration file read, and a v2 report. This section describes the removed command.
+
 The community compatibility database is only as good as the reports feeding
 it, and an operator should not have to hand-transcribe codec parameters out
 of `ffprobe` output. `camera-test` probes a single camera and emits a
@@ -104,6 +106,9 @@ falcon camera-test --url rtsp://user:pass@10.0.0.5:554/Streaming/Channels/101 \
                    [--no-onvif] [--redact/--no-redact] [--output report.json]
 falcon camera-test --verify report.json
 ```
+
+The flags of its replacement differ; they are listed in
+[camera report v2](../reference/camera-report-v2.md#running-it).
 
 | Argument / flag | Default | Meaning |
 |---|---|---|

@@ -1,10 +1,68 @@
 //! Reading a fragment's sample runs: every `trun` of every `moof`, with the
 //! `tfhd` and `trex` defaults applied (ISO/IEC 14496-12 8.8).
+//!
+//! [`fragment_samples`] is the same parser for readers outside the
+//! exporter, such as the camera doctor verifying what the recorder wrote:
+//! one fMP4 reader, so a fragment the doctor accepts is one an export can
+//! read.
 
 use std::collections::HashMap;
+use std::ops::Range;
 
 use super::RemuxError;
-use super::parse::{Reader, TrackDefaults, boxes, malformed, require};
+use super::parse::{Init, Reader, TrackDefaults, boxes, malformed, require};
+
+/// One sample of a recorded fragment, located in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FragmentSample {
+    pub track_id: u32,
+    /// Duration in the track's timescale.
+    pub duration: u32,
+    pub sync: bool,
+    /// Where the sample's bytes lie in the fragment.
+    pub range: Range<usize>,
+}
+
+/// Why an init segment or a fragment could not be read.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(transparent)]
+pub struct FragmentError(RemuxError);
+
+/// Every sample of `fragment`, in file order, read with the track
+/// defaults of its recording's `init` segment. Each run is checked to lie
+/// inside one of the fragment's `mdat` bodies.
+///
+/// # Errors
+///
+/// [`FragmentError`] naming the first box of `init` or `fragment` that
+/// does not parse.
+pub fn fragment_samples(
+    init: &[u8],
+    fragment: &[u8],
+) -> Result<Vec<FragmentSample>, FragmentError> {
+    let init = Init::parse(init).map_err(FragmentError)?;
+    let runs = parse_fragment(fragment, &init.defaults).map_err(FragmentError)?;
+    let mut samples = Vec::new();
+    for run in runs {
+        let mut at = run.offset;
+        for sample in run.samples {
+            let end = at + u64::from(sample.size);
+            let range = usize::try_from(at)
+                .ok()
+                .zip(usize::try_from(end).ok())
+                .map(|(start, end)| start..end)
+                .ok_or(FragmentError(malformed("trun")))?;
+            samples.push(FragmentSample {
+                track_id: run.track_id,
+                duration: sample.duration,
+                sync: sample.sync,
+                range,
+            });
+            at = end;
+        }
+    }
+    Ok(samples)
+}
 
 /// One sample of a run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

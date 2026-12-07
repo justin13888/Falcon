@@ -120,7 +120,7 @@ Owns line. This table is the authoritative map.
 | [api/http.md](api/http.md) | `falcon-api/src/routes.rs`, `falcon-api/src/error.rs` |
 | [server/wiring.md](server/wiring.md) | `falcon-server/src/wiring.rs`, `falcon-server/src/camera_registry.rs`, `falcon-server/src/discovery_backend.rs` |
 | [server/ops-ui.md](server/ops-ui.md) | `falcon-server/src/ui.rs`, `falcon-server/ui/**` (the Vite + Svelte + TypeScript frontend source tree with its npm `package-lock.json`, the SHA-256-pinned vendored assets under `falcon-server/ui/vendor/`, and the committed, embedded build output under `falcon-server/ui/dist/`) |
-| [server/runtime.md](server/runtime.md) | `falcon-server/src/main.rs`, `falcon-server/src/cli.rs`, `falcon-server/src/signal.rs`, `falcon-server/src/camera_test.rs`, `falcon-server/src/camera_test/*.rs`, `falcon-server/src/discover.rs`, `falcon-server/src/discover/*.rs` |
+| [server/runtime.md](server/runtime.md) | `falcon-server/src/main.rs`, `falcon-server/src/cli.rs`, `falcon-server/src/signal.rs`, `falcon-server/src/discover.rs`, `falcon-server/src/discover/*.rs` |
 | [operations/deployment.md](operations/deployment.md) | `deploy/Dockerfile`, `deploy/helm/falcon/*`, `deploy/compose.yaml`, `deploy/dev/*`, root `Cargo.toml` (profiles/lints/deps), `rust-toolchain.toml`, `.cargo/config.toml`, `.github/workflows/{ci,pr-title,master,release-pr,release}.yml`, `.github/ci/*`, `mise.toml` |
 | [operations/testing.md](operations/testing.md) | `testkit/src/*.rs`, every crate's `examples/*.rs`, `falcon-api/tests/*.rs`, `falcon-server/tests/*.rs`, `falcon-stream/tests/*.rs`, `falcon-stream/src/test_helpers.rs` + workspace testing conventions |
 | [operations/reverse-proxy.md](operations/reverse-proxy.md) | `deploy/Caddyfile` (the compose edge) + operator guidance: fronting Falcon with a proxy or an ingress |
@@ -129,6 +129,7 @@ Owns line. This table is the authoritative map.
 | [operations/host-setup.md](operations/host-setup.md) | operator guidance: host sizing, filesystem choice, disk layout, encryption posture (no source files) |
 | [operations/camera-compatibility.md](operations/camera-compatibility.md) | operator and community guidance: the tested-camera program, report format, anti-fraud rules (no source files) |
 | [cameras/tested.md](cameras/tested.md) | the tested-camera data table (no source files) |
+| [reference/camera-report-v2.md](reference/camera-report-v2.md) | `falcon-cli/src/doctor.rs`, `falcon-cli/src/doctor/*.rs`, `falcon-cli/tests/doctor_fixtures.rs` |
 
 ## Keeping the docs true
 
