@@ -16,6 +16,7 @@ decision {
   "A camera's `recording` settings hold a mode (`continuous`, `motion` or `events`), weekly schedule windows that each name a mode, `continuous_days`, `event_days`, `quota_bytes`, `pre_roll_seconds` and `post_roll_seconds`."
   "The recorder writes every frame whatever the mode. The motion gate's verdict never drops a frame: it only marks the chunk that holds it as having motion."
   "Each camera's stream is pulled on a task of its own into a write queue of 900 frames the recorder reads. A full queue drops frames until a video keyframe finds room, counted per camera; the pull never waits on the recorder."
+  "While its queue drops frames, a camera's `camera:{id}` health is degraded under the cause `write-queue`, recovering when a keyframe finds room or the session ends; its state stays the session's, since the pull never awaits the database."
   "The motion gate never waits for analysis: it answers each frame with the verdict it holds. Analysis that confirms motion at a frame the gate already answered without it reports that frame's PTS back as late motion."
   "The recorder marks late motion from that PTS on, mapped to wall time through the frame being recorded: the open chunk and segment in memory, and the camera's sealed chunks still awaiting their tier that end after it in the database."
   "A schedule window covers some weekdays from `start` to `end` (`HH:MM`, start before end) in the schedule's fixed `utc_offset`. Outside every window the camera's own mode applies; windows on one day may not overlap."

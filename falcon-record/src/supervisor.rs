@@ -159,10 +159,12 @@ impl CameraSupervisor {
         // Edge-triggered `camera:{id}` health component (core/event-bus.md):
         // one Degraded on crossing `unhealthy_after_failures`, one Up on the
         // reconnect that follows — never a repeat per retry iteration.
-        let health = HealthSignal::new(
+        // The write queue degrades the same signal under its own cause while
+        // it drops frames, so the reconnect recovery below never masks it.
+        let health = Arc::new(HealthSignal::new(
             format!("camera:{}", self.config.camera_id),
             self.event_bus.clone(),
-        );
+        ));
 
         loop {
             if cancel.is_cancelled() {
@@ -225,6 +227,7 @@ impl CameraSupervisor {
                         self.config.camera_id,
                         stream,
                         self.config.write_queue_frames,
+                        health.clone(),
                         pull_cancel.clone(),
                     );
                     // A panic in the recorder or the pull (a demuxer or
@@ -236,6 +239,12 @@ impl CameraSupervisor {
                             .await;
                     pull_cancel.cancel();
                     let pulled = pull.await;
+                    // The session is over, so nothing is being dropped; the
+                    // next session's queue starts empty.
+                    health.recover_cause(
+                        crate::pull_queue::WRITE_QUEUE_CAUSE,
+                        "the session that dropped frames ended",
+                    );
                     let panicked = match (recorded, pulled) {
                         (_, Err(join)) if join.is_panic() => Err(join.into_panic()),
                         (Err(panic), _) => Err(panic),

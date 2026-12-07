@@ -7,8 +7,13 @@
 //! frames rather than wait, and keeps dropping until the next video
 //! keyframe, so the recorder never receives a group of pictures with a
 //! hole in it; it sees a discontinuity, which it already records as one.
+//! While it drops, the camera's `camera:{id}` health component is degraded,
+//! so a store that never recovers shows as a degraded camera rather than a
+//! healthy one silently losing footage.
 
-use falcon_core::CameraId;
+use std::sync::Arc;
+
+use falcon_core::{CameraId, HealthSignal};
 use falcon_ingest::FrameStream;
 use falcon_media::{FrameKind, MediaFrame};
 use futures::StreamExt as _;
@@ -52,14 +57,20 @@ impl Overflow {
     }
 }
 
+/// The cause the pull degrades the camera's `camera:{id}` health under
+/// while it drops frames; it recovers when a keyframe finds room again.
+pub(crate) const WRITE_QUEUE_CAUSE: &str = "write-queue";
+
 /// Pull `frames` on a task of its own into a queue of `capacity` frames,
 /// returning the queue as a stream and the task. The task ends when the
 /// stream ends or fails (the failure is queued last), when `cancel` fires,
-/// or when the returned stream is dropped.
+/// or when the returned stream is dropped. While it drops frames, `health`
+/// is degraded under [`WRITE_QUEUE_CAUSE`]; it never awaits the signal.
 pub(crate) fn spawn(
     camera_id: CameraId,
     mut frames: FrameStream,
     capacity: usize,
+    health: Arc<HealthSignal>,
     cancel: CancellationToken,
 ) -> (FrameStream, JoinHandle<()>) {
     let (tx, mut rx) = mpsc::channel(capacity.max(1));
@@ -90,6 +101,10 @@ pub(crate) fn spawn(
                 Admit::Queue => {
                     if was_dropping {
                         info!(%camera_id, dropped, "write queue drained; recording resumes at a keyframe");
+                        health.recover_cause(
+                            WRITE_QUEUE_CAUSE,
+                            format!("write queue drained after dropping {dropped} frames"),
+                        );
                         dropped = 0;
                     }
                     if tx.try_send(Ok(frame)).is_err() {
@@ -103,6 +118,13 @@ pub(crate) fn spawn(
                             capacity,
                             "write queue full: the recorder is behind the camera; dropping \
                              frames until the next keyframe"
+                        );
+                        health.degrade_cause(
+                            WRITE_QUEUE_CAUSE,
+                            format!(
+                                "write queue full ({capacity} frames): the recorder is behind \
+                                 the camera and footage is being dropped"
+                            ),
                         );
                     }
                     dropped += 1;
@@ -142,6 +164,11 @@ mod tests {
             is_keyframe: keyframe,
             received_at: Timestamp::now(),
         }
+    }
+
+    fn signal() -> Arc<HealthSignal> {
+        let bus: Arc<dyn falcon_core::EventBus> = Arc::new(falcon_core::BroadcastEventBus::new(16));
+        Arc::new(HealthSignal::new("camera:test", bus))
     }
 
     fn audio(n: u64) -> MediaFrame {
@@ -191,7 +218,14 @@ mod tests {
         let camera_id = CameraId::new();
         let (tx, mut rx) = mpsc::channel(16);
         let input: FrameStream = Box::pin(futures::stream::poll_fn(move |cx| rx.poll_recv(cx)));
-        let (mut queued, task) = spawn(camera_id, input, 3, CancellationToken::new());
+        let health = signal();
+        let (mut queued, task) = spawn(
+            camera_id,
+            input,
+            3,
+            health.clone(),
+            CancellationToken::new(),
+        );
         // Frames 0-5 arrive with nothing drained: 0-2 fit, 3-5 drop.
         for n in 0..6 {
             tx.send(Ok(video(n, n == 0))).await.unwrap();
@@ -200,6 +234,10 @@ mod tests {
         for _ in 0..3 {
             got.push(queued.next().await.unwrap().unwrap().pts);
         }
+        assert!(
+            health.is_degraded(),
+            "frames dropped with the camera healthy"
+        );
         // Now there is room, but 6 is mid-GOP; 7 opens the next one.
         tx.send(Ok(video(6, false))).await.unwrap();
         tx.send(Ok(video(7, true))).await.unwrap();
@@ -211,6 +249,10 @@ mod tests {
         task.await.unwrap();
         let ms: Vec<u128> = got.iter().map(Duration::as_millis).collect();
         assert_eq!(ms, [0, 10, 20, 70, 80]);
+        assert!(
+            !health.is_degraded(),
+            "recording resumed but the camera stayed degraded"
+        );
     }
 
     /// The default queue holds 30 s of a 30 fps camera that also sends
@@ -230,7 +272,13 @@ mod tests {
     #[tokio::test]
     async fn the_pull_ends_with_its_reader() {
         let input: FrameStream = Box::pin(futures::stream::pending());
-        let (queued, task) = spawn(CameraId::new(), input, 3, CancellationToken::new());
+        let (queued, task) = spawn(
+            CameraId::new(),
+            input,
+            3,
+            signal(),
+            CancellationToken::new(),
+        );
         drop(queued);
         task.await.unwrap();
     }
@@ -242,7 +290,13 @@ mod tests {
             Ok(video(0, true)),
             Err(falcon_media::StreamError::Ingest("gone".into())),
         ]));
-        let (mut queued, task) = spawn(CameraId::new(), input, 3, CancellationToken::new());
+        let (mut queued, task) = spawn(
+            CameraId::new(),
+            input,
+            3,
+            signal(),
+            CancellationToken::new(),
+        );
         assert!(queued.next().await.unwrap().is_ok());
         assert!(queued.next().await.unwrap().is_err());
         assert!(queued.next().await.is_none());

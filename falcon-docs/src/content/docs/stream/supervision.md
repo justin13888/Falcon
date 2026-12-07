@@ -57,7 +57,10 @@ on a switch reboot, do not reconnect in step (adr/0054).
    being read. A full queue drops frames, counted in
    `falcon_recorder_queue_dropped_frames_total`, until the next video
    keyframe finds room, so the recorder sees a discontinuity and never a
-   group of pictures with a hole in it.
+   group of pictures with a hole in it. While it drops, `camera:{id}` is
+   degraded under the cause `write-queue`, recovered when a keyframe finds
+   room or the session ends; the camera's state stays the session's, since
+   the pull never awaits the database.
    - `Ok(recording_id)` → clean stream end; log and reconnect (failures
      stay 0).
    - `Err(StreamError::Shutdown)` → mark `Disabled`, return `Ok`.
