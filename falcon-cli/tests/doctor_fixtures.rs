@@ -420,6 +420,9 @@ mod mediamtx {
         .unwrap();
         Command::new("mediamtx")
             .arg(&config)
+            // mediamtx writes a self-signed certificate into its working
+            // directory; keep it out of the source tree.
+            .current_dir(dir)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
