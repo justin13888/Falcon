@@ -149,12 +149,14 @@ async fn keys_rotate_rewraps_the_configured_database() {
     assert_eq!((again.rewrapped, again.already_current), (0, 2));
 }
 
-/// A provisioning pass stores today's and tomorrow's data key for every
-/// camera in the database and for `system`, so a backup taken after it
-/// holds them; a second pass the same day stores nothing more, and one the
-/// next day adds only the day after.
+/// A provisioning pass on day D stores the data keys of D, D+1 and D+2 for
+/// every camera in the database and for `system`. Passes are hourly and not
+/// aligned to midnight, so a backup taken early on D+1, before that day's
+/// first pass, holds only what D's last pass stored: it must already
+/// include D+2 (#112). A second pass the same day stores nothing more, and
+/// one the next day adds only the day after next.
 #[tokio::test]
-async fn provisioning_stores_today_and_tomorrow_for_every_scope() {
+async fn provisioning_stores_three_days_for_every_scope() {
     let infra = TestInfra::new().await.unwrap();
     let cameras = [
         infra.insert_camera("front").await.unwrap(),
@@ -162,6 +164,7 @@ async fn provisioning_stores_today_and_tomorrow_for_every_scope() {
     ];
     let today = date(2026, 12, 7);
     let tomorrow = today.tomorrow().unwrap();
+    let after = tomorrow.tomorrow().unwrap();
     let env = envelope_under(4, &infra);
     let cameras_repo = infra.repos.cameras.clone();
     let scopes = provision::provision_ahead(&env, cameras_repo.as_ref(), today)
@@ -174,9 +177,8 @@ async fn provisioning_stores_today_and_tomorrow_for_every_scope() {
         .chain(["system".to_string()])
         .collect();
     let rows = infra.repos.data_keys.list().await.unwrap();
-    assert_eq!(rows.len(), 6);
     for scope in &expected {
-        for day in [today, tomorrow] {
+        for day in [today, tomorrow, after] {
             assert!(
                 rows.iter()
                     .any(|r| &r.scope == scope && r.day == day.to_string()),
@@ -184,16 +186,18 @@ async fn provisioning_stores_today_and_tomorrow_for_every_scope() {
             );
         }
     }
+    assert_eq!(rows.len(), 9);
 
     provision::provision_ahead(&env, cameras_repo.as_ref(), today)
         .await
         .unwrap();
-    assert_eq!(infra.repos.data_keys.list().await.unwrap().len(), 6);
-    // A fresh process the next day: the day's keys are found, not remade.
+    assert_eq!(infra.repos.data_keys.list().await.unwrap().len(), 9);
+    // A fresh process the next day: the stored keys are found, not remade,
+    // and only the day after next is added.
     provision::provision_ahead(&envelope_under(4, &infra), cameras_repo.as_ref(), tomorrow)
         .await
         .unwrap();
-    assert_eq!(infra.repos.data_keys.list().await.unwrap().len(), 9);
+    assert_eq!(infra.repos.data_keys.list().await.unwrap().len(), 12);
 }
 
 /// The old key comes from exactly one place.
