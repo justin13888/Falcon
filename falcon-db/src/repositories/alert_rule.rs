@@ -18,7 +18,7 @@ macro_rules! columns {
     () => {
         "id, user_id, name, enabled, cameras_json, labels_json, zones_json, severities_json, \
          arming_modes_json, cooldown_seconds, quiet_start_minute, quiet_end_minute, \
-         quiet_utc_offset_minutes, created_at, updated_at"
+         quiet_utc_offset_minutes, created_at, updated_at, camera_groups_json"
     };
 }
 
@@ -55,6 +55,7 @@ impl SqlxAlertRuleRepo {
 /// owner.
 struct Encoded {
     cameras: String,
+    camera_groups: String,
     labels: String,
     zones: String,
     severities: String,
@@ -65,6 +66,7 @@ struct Encoded {
 fn encode(rule: &AlertRule) -> Result<Encoded, DbError> {
     Ok(Encoded {
         cameras: to_json(E, &rule.cameras)?,
+        camera_groups: to_json(E, &rule.camera_groups)?,
         labels: to_json(E, &rule.labels)?,
         zones: to_json(E, &rule.zones)?,
         severities: to_json(E, &rule.severities)?,
@@ -89,7 +91,7 @@ impl AlertRuleRepo for SqlxAlertRuleRepo {
         on_pool!(self.pool, |p| sqlx::query(concat!(
             "INSERT INTO alert_rules (",
             columns!(),
-            ") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)"
+            ") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)"
         ))
         .bind(rule.id.to_string())
         .bind(rule.user_id.to_string())
@@ -106,6 +108,7 @@ impl AlertRuleRepo for SqlxAlertRuleRepo {
         .bind(qo)
         .bind(SqlTimestamp(rule.created_at))
         .bind(SqlTimestamp(rule.updated_at))
+        .bind(&enc.camera_groups)
         .execute(p)
         .await
         .map_err(|e| match &e {
@@ -171,7 +174,8 @@ impl AlertRuleRepo for SqlxAlertRuleRepo {
             "UPDATE alert_rules SET name = $1, enabled = $2, cameras_json = $3,
                     labels_json = $4, zones_json = $5, severities_json = $6,
                     arming_modes_json = $7, cooldown_seconds = $8, quiet_start_minute = $9,
-                    quiet_end_minute = $10, quiet_utc_offset_minutes = $11, updated_at = $12
+                    quiet_end_minute = $10, quiet_utc_offset_minutes = $11, updated_at = $12,
+                    camera_groups_json = $14
              WHERE id = $13"
         )
         .bind(&rule.name)
@@ -187,6 +191,7 @@ impl AlertRuleRepo for SqlxAlertRuleRepo {
         .bind(qo)
         .bind(SqlTimestamp(rule.updated_at))
         .bind(rule.id.to_string())
+        .bind(&enc.camera_groups)
         .execute(p)
         .await?
         .rows_affected());
@@ -240,6 +245,7 @@ fn row_to_rule(row: &impl DbRow) -> Result<AlertRule, DbError> {
         name: row.column("name")?,
         enabled: row.column("enabled")?,
         cameras: from_json(E, row, "cameras_json")?,
+        camera_groups: from_json(E, row, "camera_groups_json")?,
         labels: from_json(E, row, "labels_json")?,
         zones: from_json(E, row, "zones_json")?,
         severities: from_json(E, row, "severities_json")?,
@@ -255,7 +261,7 @@ fn row_to_rule(row: &impl DbRow) -> Result<AlertRule, DbError> {
 #[allow(clippy::unwrap_used)]
 pub(crate) mod tests {
     use assert_matches::assert_matches;
-    use falcon_core::{ArmingMode, CameraId, ReviewSeverity};
+    use falcon_core::{ArmingMode, CameraGroupId, CameraId, ReviewSeverity};
     use jiff::Timestamp;
 
     use super::*;
@@ -277,6 +283,7 @@ pub(crate) mod tests {
             name: "porch people".into(),
             enabled: true,
             cameras: vec![CameraId::new()],
+            camera_groups: vec![CameraGroupId::new()],
             labels: vec!["person".into()],
             zones: vec!["porch".into()],
             severities: vec![ReviewSeverity::Alert],

@@ -2929,9 +2929,10 @@ mod tests {
             with_motion.len(),
             keys.len()
         );
-        // Every marked chunk holds a fragment of the motion window: 40 ms
-        // segments, so motion at 800-900 ms falls in segments 19 to 23
-        // whatever the stream's first PTS.
+        // Every marked chunk holds a fragment of the motion window: frame
+        // `n` has PTS `n * 10 ms` (media time, never wall-clock) and a
+        // segment is 4 frames, so motion at 800-900 ms falls in segments
+        // 19 to 23 however late the host delivers each frame.
         for chunk in &with_motion {
             let held: Vec<_> = segs
                 .iter()

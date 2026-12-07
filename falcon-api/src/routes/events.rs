@@ -12,6 +12,7 @@ use uuid::Uuid;
 use crate::context::ApiContext;
 use crate::error::ApiError;
 use crate::routes::Page;
+use crate::routes::camera_groups::camera_filter;
 use crate::security::{Caller, Operate, View, principal};
 use crate::types::{AudioEvent, DetectionEvent};
 
@@ -20,6 +21,9 @@ use crate::types::{AudioEvent, DetectionEvent};
 pub(crate) struct EventQuery {
     /// Only this camera's events.
     pub camera_id: Option<Uuid>,
+    /// Only events of this camera group's members the caller may see; a
+    /// group the caller may not see matches nothing.
+    pub group_id: Option<Uuid>,
     /// Only events with this label (`person`, `car`, `glass_break`, ...).
     pub label: Option<String>,
     /// Only events at or after this instant.
@@ -65,7 +69,7 @@ pub(crate) async fn list_detections(
         until: query.until,
         only_unacknowledged: query.only_unacknowledged.unwrap_or(false),
         review_item_id: None,
-        cameras: caller.cameras.filter(),
+        cameras: camera_filter(&api, &caller, query.group_id).await?,
     };
     let rows = api
         .repositories
@@ -113,7 +117,7 @@ pub(crate) async fn list_audio_events(
         since: query.since,
         until: query.until,
         only_unacknowledged: query.only_unacknowledged.unwrap_or(false),
-        cameras: caller.cameras.filter(),
+        cameras: camera_filter(&api, &caller, query.group_id).await?,
     };
     let rows = api
         .repositories

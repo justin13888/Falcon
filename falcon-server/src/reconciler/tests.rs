@@ -222,6 +222,99 @@ async fn a_camera_that_cannot_start_is_unhealthy_until_it_changes() {
     rig.reconciler.registry().stop(cfg.id).await;
 }
 
+/// Issue 104: a row stored before credentials moved to the sealed field
+/// (migration 0016) may hold them in a URL. It never runs: the camera is
+/// unhealthy with a detail naming the fix, and neither that detail nor the
+/// reason the reconciler logs carries the credentials, even from a URL
+/// that no longer parses.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn credentials_stored_in_a_url_are_refused_without_echoing_them() {
+    let rig = Rig::new().await;
+    for (name, url, substream, onvif) in [
+        ("both", "rtsp://admin:hunter2@cam.lan/main", None, None),
+        ("user-only", "rtsp://hunter2@cam.lan/main", None, None),
+        (
+            "unparsable",
+            "rtsp://admin:hunter2@cam.lan:99999/main",
+            None,
+            None,
+        ),
+        (
+            "substream",
+            "rtsp://cam.lan/main",
+            Some("rtsp://admin:hunter2@cam.lan/sub"),
+            None,
+        ),
+        (
+            "onvif",
+            "rtsp://cam.lan/main",
+            None,
+            Some("http://admin:hunter2@cam.lan/onvif/device_service"),
+        ),
+    ] {
+        let mut cfg = fast_camera(name);
+        cfg.substream_url = substream.map(|s| Url::parse(s).unwrap());
+        cfg.onvif_url = onvif.map(|s| Url::parse(s).unwrap());
+        let mut record = camera_record(&cfg);
+        record.camera.url = url.to_owned();
+        rig.infra
+            .repos
+            .cameras
+            .create_record(&record)
+            .await
+            .unwrap();
+
+        let reason = rig.reconciler.apply(cfg.id).await.unwrap_err();
+        assert!(!reason.contains("hunter2"), "{name}: {reason}");
+        assert_eq!(rig.running(cfg.id).await, None, "{name}: never runs");
+        let row = rig.infra.repos.cameras.get(cfg.id).await.unwrap().unwrap();
+        assert_eq!(row.state, CameraState::Unhealthy, "{name}");
+        let detail = row.state_detail.unwrap();
+        assert!(!detail.contains("hunter2"), "{name}: {detail}");
+        if name != "unparsable" {
+            assert!(
+                detail.contains("must not carry credentials"),
+                "{name}: {detail}"
+            );
+        }
+        if name == "onvif" {
+            assert!(detail.starts_with("settings.onvif_url "), "{detail}");
+        }
+
+        // The fix is an edit that stores every URL without userinfo: the
+        // new revision runs and the camera leaves Unhealthy.
+        let mut record = rig
+            .infra
+            .repos
+            .cameras
+            .get_record(cfg.id)
+            .await
+            .unwrap()
+            .unwrap();
+        record.camera.url = cfg.url.to_string();
+        record.settings.substream_url = None;
+        record.settings.onvif_url = None;
+        rig.infra
+            .repos
+            .cameras
+            .update_record(&record)
+            .await
+            .unwrap();
+        assert_eq!(
+            rig.reconciler.apply(cfg.id).await.unwrap(),
+            Applied::Started,
+            "{name}"
+        );
+        assert_eq!(rig.running(cfg.id).await, Some(2), "{name}");
+        // The supervisor marks the camera healthy on connecting, before
+        // the first segment is written.
+        rig.records_past(cfg.id, 0).await;
+        let row = rig.infra.repos.cameras.get(cfg.id).await.unwrap().unwrap();
+        assert_eq!(row.state, CameraState::Healthy, "{name}");
+        rig.reconciler.registry().stop(cfg.id).await;
+    }
+}
+
 /// Acceptance (issue 44): the chain receives the credentials the database
 /// holds sealed, opened with the master key; another key cannot open them.
 #[tokio::test]

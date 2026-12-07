@@ -133,10 +133,12 @@ impl CameraIngest for SyntheticCameraIngest {
         let total = self.total_frames;
         tokio::spawn(async move {
             let mut sequence: u32 = 0;
-            let start = std::time::Instant::now();
             while sequence < total {
-                let now = std::time::Instant::now();
-                let pts = now.saturating_duration_since(start);
+                // Media time, as a camera's RTP clock gives it: a pure
+                // function of the sequence, so pacing overshoot under load
+                // never moves a frame's PTS (issue #108). The sleep below
+                // only paces delivery.
+                let pts = interval.checked_mul(sequence).unwrap_or(Duration::MAX);
                 let payload = synthetic_nal(sequence);
                 let frame = MediaFrame {
                     payload,

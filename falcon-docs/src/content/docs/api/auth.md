@@ -78,7 +78,12 @@ first line of stdin.
 
 - Each operation declares the permission it needs; lacking it is 403.
 - An admin, or an account with `all_cameras`, sees every camera. Others
-  see only their grants (`PUT /api/users/{id}/cameras`).
+  see only their grants (`PUT /api/users/{id}/cameras`) and the members
+  of the camera groups they are granted
+  (`PUT /api/users/{id}/camera-groups`, adr/0049).
+- A group grant is never copied into camera grants: it resolves to the
+  group's members at each check, so editing the group under
+  `/api/camera-groups` grants or withdraws cameras at once.
 - Grants are read per request. An ungranted camera's resources are 404;
   lists and the event stream are filtered. Listing face matches by
   `identity_id` needs every camera (403 otherwise).
@@ -127,6 +132,8 @@ Written to the audit log, actor `user:<id>` (or `anonymous` for a failed
 sign-in with no such account): `auth.login`, `auth.login_failed` (with
 the attempted username), `auth.logout`, `setup.complete`, `setup.failed`,
 `user.create`, `user.update`, `user.delete`, `user.grants`,
+`user.group_grants`, `camera_group.create`, `camera_group.update`,
+`camera_group.delete`,
 `user.sessions_revoke`, `session.delete`, `token.create`, `token.delete`,
 `password.change`. No entry carries a password or a secret.
 
