@@ -1154,6 +1154,100 @@ mod tests {
         }
     }
 
+    /// Motion opens at wall-clock `T`, and while it is live the wall clock
+    /// steps back by more than the motion so far plus the cooldown, so the
+    /// stop edge is stamped before `T`. A recorder lagging behind all of it
+    /// must still record the motion before the step, the motion after it,
+    /// and the cooldown — as the monotonic deadlines before #110 did.
+    #[tokio::test(start_paused = true)]
+    async fn a_backward_step_inside_motion_keeps_it_for_a_lagging_recorder() {
+        const COOLDOWN: Duration = Duration::from_secs(5);
+        let gate = OnvifMotionGate::new(CameraId::new(), COOLDOWN);
+        gate.feed_restored();
+        let t = Timestamp::now();
+        let step = secs(600);
+
+        gate.motion(true, t);
+        // Live for 4 s, then the clock steps back; live 3 s more on it.
+        tokio::time::advance(Duration::from_secs(7)).await;
+        let landed = t + secs(4) - step;
+        let stop = landed + secs(3);
+        gate.motion(false, stop);
+        tokio::time::advance(Duration::from_secs(60)).await;
+
+        let end = stop + SignedDuration::try_from(COOLDOWN).unwrap();
+        let mut frames = Vec::new();
+        let mut at = t;
+        while at < t + secs(4) {
+            frames.push(("the backlog before the step", at));
+            at += millis(250);
+        }
+        let mut at = landed;
+        while at < end {
+            let what = if at < stop {
+                "motion after the step"
+            } else {
+                "the cooldown"
+            };
+            frames.push((what, at));
+            at += millis(250);
+        }
+        for (what, at) in frames {
+            assert_eq!(
+                verdict_for(&gate, at).await,
+                MotionDecision::Record,
+                "{what}: a frame that arrived at {at}"
+            );
+        }
+        assert_eq!(
+            verdict_for(&gate, end + secs(1)).await,
+            MotionDecision::Skip,
+            "the cooldown still ends"
+        );
+    }
+
+    /// The same step with a recorder that keeps up: it decides the frames
+    /// after the step while the motion is still open, and they record.
+    #[tokio::test(start_paused = true)]
+    async fn a_backward_step_inside_motion_keeps_recording_live_frames() {
+        const COOLDOWN: Duration = Duration::from_secs(5);
+        let gate = OnvifMotionGate::new(CameraId::new(), COOLDOWN);
+        gate.feed_restored();
+        let t = Timestamp::now();
+        let step = secs(600);
+
+        gate.motion(true, t);
+        for s in 0..4 {
+            assert_eq!(
+                verdict_for(&gate, t + secs(s)).await,
+                MotionDecision::Record
+            );
+        }
+        let landed = t + secs(4) - step;
+        for s in 0..3 {
+            assert_eq!(
+                verdict_for(&gate, landed + secs(s)).await,
+                MotionDecision::Record,
+                "a frame {s}s after the step, motion still live"
+            );
+        }
+        tokio::time::advance(Duration::from_secs(7)).await;
+        let stop = landed + secs(3);
+        gate.motion(false, stop);
+        for s in 0..5 {
+            assert_eq!(
+                verdict_for(&gate, stop + secs(s)).await,
+                MotionDecision::Record,
+                "a frame {s}s into the cooldown"
+            );
+        }
+        assert_eq!(
+            verdict_for(&gate, stop + secs(5)).await,
+            MotionDecision::Skip,
+            "the cooldown still ends"
+        );
+    }
+
     /// Two bursts the lagging recorder has not reached yet each keep their
     /// own window; the still gap between them is not recorded, and a later
     /// burst does not erase an earlier one.
