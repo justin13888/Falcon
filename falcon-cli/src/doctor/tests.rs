@@ -426,6 +426,21 @@ fn the_report_holds_no_credential_host_or_serial() {
     );
 }
 
+/// A URL holds its user info percent-encoded; a camera expects it decoded,
+/// so a password holding `@` or `:` authenticates (RFC 3986 §3.2.1).
+#[test]
+fn inline_credentials_leave_the_url_decoded() {
+    let url = Url::parse("rtsp://ad%20min:p%40ss%3Aw0rd@cam.example:554/stream").unwrap();
+    let (clean, inline) = super::split_inline_credentials(&url);
+    assert_eq!(clean.as_str(), "rtsp://cam.example:554/stream");
+    assert_eq!(
+        inline,
+        Some(("ad min".to_string(), "p@ss:w0rd".to_string()))
+    );
+    let bare = Url::parse("rtsp://cam.example/stream").unwrap();
+    assert_eq!(super::split_inline_credentials(&bare), (bare.clone(), None));
+}
+
 #[test]
 fn urls_keep_their_path_and_mark_a_query() {
     let mut r = Redactor::new();

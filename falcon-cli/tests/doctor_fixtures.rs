@@ -407,7 +407,8 @@ async fn an_unreachable_camera_fails() {
 // ---------------------------------------------------------------------------
 
 mod onvif {
-    use falcon_cli::doctor::{Redactor, StreamUrls, build_report};
+    use falcon_cli::doctor::{Redactor, StreamUrls, build_report, prepare};
+    use falcon_cli::{DoctorArgs, TransportArg};
     use falcon_core::RtspTransport;
     use falcon_ingest::OnvifClient;
     use url::Url;
@@ -440,17 +441,33 @@ mod onvif {
         subscribe: bool,
         /// `PullMessages` succeeds, with one motion notification.
         pull: bool,
+        /// Answer only requests carrying a WS-UsernameToken digest for this
+        /// user; anything else gets the mock server's 404.
+        login: Option<&'static str>,
     }
 
     const FULL: Device = Device {
         events: true,
         subscribe: true,
         pull: true,
+        login: None,
     };
 
-    async fn answer(server: &MockServer, element: &str, status: u16, body: String) {
-        Mock::given(method("POST"))
-            .and(body_string_contains(element))
+    /// A POST whose body names `element`, signed in as `login` when set.
+    fn request(element: &str, login: Option<&str>) -> wiremock::MockBuilder {
+        let mock = Mock::given(method("POST")).and(body_string_contains(element));
+        match login {
+            Some(user) => mock
+                .and(body_string_contains(format!(
+                    "<wsse:Username>{user}</wsse:Username>"
+                )))
+                .and(body_string_contains("#PasswordDigest")),
+            None => mock,
+        }
+    }
+
+    async fn answer(server: &MockServer, device: Device, element: &str, status: u16, body: String) {
+        request(element, device.login)
             .respond_with(ResponseTemplate::new(status).set_body_raw(body, "application/soap+xml"))
             .mount(server)
             .await;
@@ -464,6 +481,7 @@ mod onvif {
         let fault = envelope("<s:Fault><s:Reason><s:Text>no</s:Text></s:Reason></s:Fault>");
         answer(
             &server,
+            device,
             "<tds:GetDeviceInformation",
             200,
             envelope(
@@ -484,6 +502,7 @@ mod onvif {
         };
         answer(
             &server,
+            device,
             "<tds:GetCapabilities",
             200,
             envelope(&format!(
@@ -495,6 +514,7 @@ mod onvif {
         .await;
         answer(
             &server,
+            device,
             "<tds:GetScopes",
             200,
             envelope(
@@ -506,6 +526,7 @@ mod onvif {
         .await;
         answer(
             &server,
+            device,
             "<trt:GetProfiles",
             200,
             envelope(
@@ -530,6 +551,7 @@ mod onvif {
         };
         answer(
             &server,
+            device,
             "<tev:CreatePullPointSubscription",
             subscribe.0,
             subscribe.1,
@@ -550,10 +572,9 @@ mod onvif {
         } else {
             (500, fault)
         };
-        answer(&server, "<tev:PullMessages", pull.0, pull.1).await;
+        answer(&server, device, "<tev:PullMessages", pull.0, pull.1).await;
         // A subscription that was opened is closed, whatever the pull did.
-        Mock::given(method("POST"))
-            .and(body_string_contains("<wsnt:Unsubscribe"))
+        request("<wsnt:Unsubscribe", device.login)
             .respond_with(ResponseTemplate::new(200).set_body_raw(
                 envelope("<wsnt:UnsubscribeResponse/>"),
                 "application/soap+xml",
@@ -683,6 +704,59 @@ mod onvif {
             (Status::Warn, vec!["onvif_unreachable".to_string()])
         );
         assert_eq!(check(&obs, CheckId::OnvifEvents).0, Status::Skip);
+    }
+
+    /// Issue #107: `rtsp://user:pass@` is the only credential given, and
+    /// the device refuses anonymous requests. The run built from the
+    /// command line signs ONVIF in with the URL's user and password, and
+    /// neither reaches the report.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn inline_rtsp_credentials_sign_in_to_onvif() {
+        let server = serve(Device {
+            login: Some("admin"),
+            ..FULL
+        })
+        .await;
+        // Port 1 refuses at once, so only the ONVIF stage does any work.
+        let args = DoctorArgs {
+            url: Url::parse("rtsp://admin:s3cr%40t@127.0.0.1:1/stream").unwrap(),
+            sub_url: None,
+            user: None,
+            password_env: None,
+            transport: TransportArg::Tcp,
+            timeout: 5,
+            record_seconds: 0,
+            analysis_seconds: 1,
+            model: None,
+            onvif: Some(device_service(&server)),
+            no_onvif: false,
+            events_seconds: 1,
+            snapshot: None,
+            output: None,
+        };
+        let scratch = tempfile::tempdir().unwrap();
+        let (plan, redactor) = prepare(&args, scratch.path()).unwrap();
+        let obs = diagnose(plan).await;
+        assert_eq!(check(&obs, CheckId::OnvifDevice), (Status::Pass, vec![]));
+        assert_eq!(check(&obs, CheckId::OnvifEvents), (Status::Pass, vec![]));
+
+        let urls = StreamUrls {
+            main: args.url.clone(),
+            sub: None,
+            transport: RtspTransport::Tcp,
+        };
+        let report = build_report(
+            &obs,
+            &assess(&obs),
+            &urls,
+            &redactor,
+            "0.0.0",
+            jiff::Timestamp::now(),
+        );
+        let json = serde_json::to_string(&report).unwrap();
+        for secret in ["s3cr@t", "s3cr%40t", "admin"] {
+            assert!(!json.contains(secret), "{secret} leaked: {json}");
+        }
     }
 }
 
