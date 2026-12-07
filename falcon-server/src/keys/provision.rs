@@ -6,7 +6,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use falcon_core::{GracefulShutdown, spawn_supervised_unit};
+use falcon_core::{GracefulShutdown, spawn_supervised};
 use falcon_db::CameraRepo;
 use falcon_storage::{EncryptionError, Envelope, KeyScope, utc_day};
 use jiff::Timestamp;
@@ -50,18 +50,21 @@ pub(crate) fn spawn_provisioner(
     shutdown: &GracefulShutdown,
 ) -> JoinHandle<()> {
     let cancel = shutdown.child_token();
-    spawn_supervised_unit("key-provisioner", shutdown.clone(), async move {
-        let mut interval = tokio::time::interval(PROVISION_INTERVAL);
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        loop {
-            tokio::select! {
-                () = cancel.cancelled() => break,
-                _ = interval.tick() => {
-                    let day = utc_day(Timestamp::now());
-                    match provision_ahead(&envelope, cameras.as_ref(), day).await {
-                        Ok(scopes) => debug!(scopes, %day, "data keys made ahead"),
-                        Err(e) => warn!(error = %e,
-                            "making tomorrow's data keys failed; retrying next interval"),
+    spawn_supervised("key-provisioner", shutdown.clone(), move || {
+        let (envelope, cameras, cancel) = (envelope.clone(), cameras.clone(), cancel.clone());
+        async move {
+            let mut interval = tokio::time::interval(PROVISION_INTERVAL);
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tokio::select! {
+                    () = cancel.cancelled() => break,
+                    _ = interval.tick() => {
+                        let day = utc_day(Timestamp::now());
+                        match provision_ahead(&envelope, cameras.as_ref(), day).await {
+                            Ok(scopes) => debug!(scopes, %day, "data keys made ahead"),
+                            Err(e) => warn!(error = %e,
+                                "making tomorrow's data keys failed; retrying next interval"),
+                        }
                     }
                 }
             }

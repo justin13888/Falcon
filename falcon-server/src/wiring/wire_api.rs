@@ -16,7 +16,7 @@ use falcon_api::{
 };
 use falcon_core::{
     AlertNotifier, AuthConfig, ClipExporter, EventBus, FalconConfig, GracefulShutdown,
-    MetricsHandle, ServerConfig, spawn_supervised_unit,
+    MetricsHandle, ServerConfig, spawn_supervised,
 };
 use falcon_db::Repositories;
 use falcon_live::{ExportQueue, Exporter, HlsRegistry, QueueLimits};
@@ -116,16 +116,21 @@ pub(super) fn spawn_event_journal(
     shutdown: &GracefulShutdown,
 ) -> (JournalFeed, JoinHandle<()>) {
     let feed = JournalFeed::default();
-    let handle = spawn_supervised_unit(
-        "event-journal",
-        shutdown.clone(),
-        run_journal_writer(
-            event_bus.subscribe(),
-            repos.journal.clone(),
-            feed.clone(),
-            shutdown.child_token(),
-        ),
-    );
+    let handle = spawn_supervised("event-journal", shutdown.clone(), {
+        let (bus, journal, feed) = (event_bus.clone(), repos.journal.clone(), feed.clone());
+        let cancel = shutdown.child_token();
+        // Subscribed now, so nothing published before the task first runs
+        // is missed; a restart subscribes afresh.
+        let mut first = Some(bus.subscribe());
+        move || {
+            run_journal_writer(
+                first.take().unwrap_or_else(|| bus.subscribe()),
+                journal.clone(),
+                feed.clone(),
+                cancel.clone(),
+            )
+        }
+    });
     (feed, handle)
 }
 
@@ -142,11 +147,10 @@ pub(super) fn spawn_export_queue(
         repos.recordings.clone(),
     );
     let queue = ExportQueue::new(exporter, QueueLimits::default());
-    let handle = spawn_supervised_unit(
-        "export-queue",
-        shutdown.clone(),
-        queue.clone().run(shutdown.child_token().cancelled_owned()),
-    );
+    let handle = spawn_supervised("export-queue", shutdown.clone(), {
+        let (queue, cancel) = (queue.clone(), shutdown.child_token());
+        move || queue.clone().run(cancel.clone().cancelled_owned())
+    });
     (queue, handle)
 }
 
@@ -309,8 +313,8 @@ pub(super) async fn spawn_ops_listener(
     probes: Probes,
     shutdown: &GracefulShutdown,
 ) -> eyre::Result<JoinHandle<()>> {
-    // Supervised like every other long-running task, so its death trips
-    // process-wide shutdown.
+    // Supervised like every other long-running task: if it ends, it binds
+    // the address again and serves on (adr/0053).
     let ops_bind = &config.server.ops_bind;
     let ops_router = ops_router(OpsState {
         probes,
@@ -322,18 +326,21 @@ pub(super) async fn spawn_ops_listener(
         .with_context(|| format!("bind {ops_bind} (server.ops_bind)"))?;
     info!(bind = %ops_bind, "starting ops server (/metrics, /livez, /readyz, /startupz)");
     let ops_shutdown = shutdown.clone();
-    Ok(spawn_supervised_unit(
-        "ops-http",
-        shutdown.clone(),
+    let mut bound = Some(ops_listener);
+    let bind = ops_bind.clone();
+    Ok(spawn_supervised("ops-http", shutdown.clone(), move || {
+        let (listener, bind) = (bound.take(), bind.clone());
+        let (router, drain) = (ops_router.clone(), ops_shutdown.clone());
         async move {
-            if let Err(e) = axum::serve(ops_listener, ops_router)
-                .with_graceful_shutdown(async move { ops_shutdown.wait().await })
+            let listener = match listener {
+                Some(listener) => listener,
+                None => tokio::net::TcpListener::bind(&bind).await?,
+            };
+            axum::serve(listener, router)
+                .with_graceful_shutdown(async move { drain.wait().await })
                 .await
-            {
-                warn!(error = %e, "ops server exited with error");
-            }
-        },
-    ))
+        }
+    }))
 }
 
 /// The main listener's current router (adr/0046). The listener outlives
@@ -392,21 +399,24 @@ pub(super) async fn serve(
     // `ConnectInfo<SocketAddr>` feeds the client-IP resolution; without it
     // no `ClientIp` extension is inserted and every downstream consumer
     // (auth-failure log, audit entries) omits the field.
-    Ok(spawn_supervised_unit(
-        "main-http",
-        shutdown.clone(),
+    let mut bound = Some(listener);
+    let bind = config.server.bind.clone();
+    Ok(spawn_supervised("main-http", shutdown.clone(), move || {
+        let (listener, bind) = (bound.take(), bind.clone());
+        let (router, drain) = (router.clone(), drain.clone());
         async move {
-            if let Err(e) = axum::serve(
+            let listener = match listener {
+                Some(listener) => listener,
+                None => tokio::net::TcpListener::bind(&bind).await?,
+            };
+            axum::serve(
                 listener,
                 router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
             )
             .with_graceful_shutdown(async move { drain.wait().await })
             .await
-            {
-                warn!(error = %e, "main server exited with error");
-            }
-        },
-    ))
+        }
+    }))
 }
 
 #[cfg(test)]

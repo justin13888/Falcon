@@ -49,7 +49,9 @@ pub fn retry_delay(attempts: u32) -> Option<SignedDuration> {
     Some(delay.min(MAX_RETRY))
 }
 
-/// Drains the outbox.
+/// Drains the outbox. A clone drains the same outbox, so a supervisor can
+/// run it again after a failure.
+#[derive(Clone)]
 pub struct OutboxWorker {
     outbox: Arc<dyn AlertOutbox>,
     sender: Arc<dyn Sender>,

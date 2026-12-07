@@ -99,7 +99,7 @@ never resurrects deleted footage.
 
 | Failure | Handled by | How |
 |---|---|---|
-| Process crash / panic | **Falcon + orchestrator** | `panic = "abort"` (release profile); any supervised task death trips whole-process shutdown ([../architecture.md](../architecture.md) D5); the orchestrator restarts (`restart: unless-stopped`); boot is crash-safe (migrations + `quick_check`) |
+| Process crash / panic | **Falcon + orchestrator** | `panic = "unwind"` (release profile); a panicking or failing task is restarted alone with jittered backoff and the process keeps running (adr/0053); a process that dies outright is restarted by the orchestrator (`restart: unless-stopped`); boot is crash-safe (migrations + `quick_check`) |
 | Camera flaps | **Falcon** | supervisor reconnect loop with exponential backoff ([../stream/supervision.md](../stream/supervision.md)) |
 | Primary storage backend failure | **Falcon** | synchronous fallbacks within the `fallback_budget`, async replicas ([../storage/redundancy.md](../storage/redundancy.md)) |
 | Disk filling up | **Falcon (signal) + operator (action)** | disk gauges and below-watermark eviction ([../storage/interface.md](../storage/interface.md)); the gauges are the alert channel, `/readyz` never checks disk (adr/0017), recording continues best-effort; freeing space / retention tuning is the operator's move |
@@ -107,7 +107,7 @@ never resurrects deleted footage.
 | SQLite file corruption | **Falcon (detect) + operator (restore)** | boot `quick_check` refuses to start and names this runbook; restore the DB snapshot — segment bytes are unaffected |
 | Corrupted/tampered segment bytes | **Falcon (detect)** | with encryption on, every read is Poly1305-authenticated — corrupt bytes fail loudly (`OpenFailed`), never play garbage ([../storage/encryption.md](../storage/encryption.md)) |
 | Disk/hardware redundancy | **Admin** | RAID/ZFS/battery-backed storage; Falcon's fallbacks/replicas complement, not replace, device redundancy |
-| Memory corruption | **Admin (ECC) + Falcon (containment)** | ECC RAM is the real defense; Falcon's containment is `panic = "abort"` + fail-fast restart + authenticated reads + boot `quick_check` — corrupt state dies with the process instead of persisting |
+| Memory corruption | **Admin (ECC) + Falcon (containment)** | ECC RAM is the real defense; Falcon's containment is per-task restart + authenticated reads + boot `quick_check` — a task's corrupt in-memory state dies with the task instead of persisting |
 | Power loss | **Falcon (bounded window) + admin (hardware)** | a sealed chunk is fsynced on upload; the open chunk lives in the never-fsynced spool and SQLite runs `synchronous=NORMAL` (adr/0036) — a power loss can lose the open chunk's tail and the commits since the last checkpoint, and boot chunk recovery keeps the fragments whose bytes survived whole and seals them; an uploaded object whose row was rolled back is reconciled by the orphan sweeper ([../stream/retention.md](../stream/retention.md)). Admin still owns UPS and honest drive write caches — an fsync a disk lies about is below every software layer |
 | TLS, network policy | **Admin** | reverse proxy + firewall ([reverse-proxy.md](reverse-proxy.md)) |
 
@@ -173,7 +173,7 @@ and accumulate. Live, the same signal is
 2 × `max_segment_duration` while the camera is healthy — usable as an
 alert rule on any Prometheus setup scraping `/metrics`.
 
-What crash-to-ready **does** cover: process exit (panic/abort, SIGKILL,
+What crash-to-ready **does** cover: process exit (abort, SIGKILL,
 OOM kill, host reboot) through orchestrator restart, migrations, boot
 `PRAGMA quick_check` ([../db/repositories.md](../db/repositories.md) D8),
 storage probe, and camera supervisor start. What it **does not** cover:

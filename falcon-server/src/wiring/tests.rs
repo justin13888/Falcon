@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use falcon_core::{
     BroadcastEventBus, EventBus, GracefulShutdown, ServerConfig, await_with_timeout,
-    spawn_supervised, spawn_supervised_unit,
+    spawn_supervised,
 };
 use falcon_db::{DbError, Pool, Repositories, SystemEventSeverity};
 use falcon_media::VideoCodec;
@@ -69,21 +69,31 @@ async fn health_recorder_persists_system_health_events() {
     assert_eq!(row.message, "deferred queue overflow");
 }
 
-/// Mirrors the wiring pattern: a long-running task that exits early (a
-/// dead retention sweeper / CV scheduler) must trip the shared root token
-/// so the whole process winds down rather than running half-alive
-/// ([architecture] D5, [core/shutdown] D1).
-#[tokio::test]
-async fn dead_supervised_task_trips_root_token() {
+/// Mirrors the wiring pattern: a long-running task that dies (a retention
+/// sweeper, a CV scheduler) is made again and run again, and the process
+/// keeps running ([core/shutdown] D1, adr/0053).
+#[tokio::test(start_paused = true)]
+async fn a_dead_supervised_task_restarts_without_tripping_the_root() {
     let shutdown = GracefulShutdown::new();
-    let handle = spawn_supervised("sweeper-like", shutdown.clone(), async {
-        Err::<(), &str>("sweeper died")
+    let (restarted_tx, restarted_rx) = tokio::sync::oneshot::channel();
+    let mut restarted_tx = Some(restarted_tx);
+    let mut runs = 0u32;
+    let handle = spawn_supervised("sweeper-like", shutdown.clone(), move || {
+        runs += 1;
+        if runs == 2
+            && let Some(tx) = restarted_tx.take()
+        {
+            let _ = tx.send(());
+        }
+        async { Err::<(), &str>("sweeper died") }
     });
-    let _ = handle.await;
+    restarted_rx.await.unwrap();
     assert!(
-        shutdown.is_shutting_down(),
-        "a supervised task exit must trip the root token"
+        !shutdown.is_shutting_down(),
+        "a supervised task's death must not trip the root token"
     );
+    shutdown.trigger();
+    handle.await.unwrap();
 }
 
 /// Mirrors the post-serve drain: supervised tasks that honor their child
@@ -95,13 +105,12 @@ async fn drain_joins_cancellation_aware_tasks_within_timeout() {
     let mut handles = Vec::new();
     for _ in 0..3 {
         let token = shutdown.child_token();
-        handles.push(spawn_supervised_unit(
-            "worker",
-            shutdown.clone(),
+        handles.push(spawn_supervised("worker", shutdown.clone(), move || {
+            let token = token.clone();
             async move {
                 token.cancelled().await;
-            },
-        ));
+            }
+        }));
     }
     shutdown.trigger();
     let pending = await_with_timeout(handles, std::time::Duration::from_secs(30)).await;

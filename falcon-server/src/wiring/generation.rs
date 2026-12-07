@@ -218,10 +218,13 @@ impl Generation {
         if let Some(analysis) = &analysis {
             let forget = analysis.clone();
             cv_cleanup.register(move |camera_id| forget.forget(camera_id));
-            handles.push(falcon_core::spawn_supervised_unit(
+            handles.push(falcon_core::spawn_supervised(
                 "analysis-deferred-writes",
                 scope.clone(),
-                analysis.deferred_flusher(scope.child_token()),
+                {
+                    let (analysis, cancel) = (analysis.clone(), scope.child_token());
+                    move || analysis.deferred_flusher(cancel.clone())
+                },
             ));
         }
         wire_vision::register_health_cleanup(&cv_health, &cv_cleanup);

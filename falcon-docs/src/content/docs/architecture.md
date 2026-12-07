@@ -213,16 +213,14 @@ key, and a persisted `SystemHealth` transition surfaced by GraphQL
 
 Falcon is a **single process** supervising a fixed set of long-running
 tokio tasks: one supervisor per camera, the retention sweeper, the CV
-scheduler, the HTTP server, and the signal handler. Supervision is
-deliberately coarse: every long-running task is spawned through
-`spawn_supervised`, which ties it to one root `CancellationToken`, and
-**any supervised task exiting — even cleanly — trips process-wide
-shutdown** (panics are backstopped by `panic = "abort"` in the release
-profile). There is no in-process restart of arbitrary
-tasks (camera reconnects are handled *inside* the camera supervisor, which
-is the one component designed to loop). The process is the unit of
-recovery; the container orchestrator restarts it, driven by a liveness
-healthcheck ([operations/deployment.md](operations/deployment.md)). That
+scheduler, the HTTP server, and the signal handler. Every long-running task is spawned through `spawn_supervised` (camera
+chains through `supervise` under their own token), which ties it to one
+root `CancellationToken` and **restarts it after any exit before shutdown
+— a panic, an error, even a clean return —** after a jittered backoff
+(adr/0030, adr/0053). A task is the unit of recovery: one task's failure
+degrades its component and never stops the process. The container
+orchestrator restarts the process only when it dies outright, driven by a
+liveness healthcheck ([operations/deployment.md](operations/deployment.md)). That
 healthcheck probes **liveness and never readiness** — readiness is an alert
 channel, not a kill switch ([api/http.md](api/http.md)), and a full disk
 must not restart-loop the server at the moment an operator needs it up to
@@ -270,11 +268,11 @@ doc owning it.
   (HLS, subscriptions). Only where ordering/durability matters (segment
   row insert) does the producer call the repository directly, *before*
   publishing the event.
-- **D5 — Fail fast, restart whole.** Coarse supervision (D2's corollary):
-  an unexpected task exit is a bug or an unrecoverable condition; the
-  correct response is a clean process exit and an orchestrator restart,
-  not a half-alive process. Camera reconnection is the sole in-process
-  retry loop, because camera flaps are expected operation, not bugs.
+- **D5 — Restart the task, not the process.** Superseded by adr/0030 and
+  adr/0053: an unexpected task exit, panic included, restarts that task
+  with jittered backoff; one task's failure never stops every camera. Boot
+  still fails fast: a configuration or model that cannot be used stops the
+  process before it serves.
 - **D6 — `falcon-core` has no I/O dependencies.** Keeps compile times sane
   and prevents dependency cycles; it is the vocabulary crate.
 - **D7 — ONVIF Profile S is the camera-integration boundary.** Cameras are

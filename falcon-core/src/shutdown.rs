@@ -5,17 +5,16 @@
 //! (via `child_token`). Tasks must select on `token.cancelled()` and unwind
 //! cleanly when it fires.
 //!
-//! [`spawn_supervised`] is the canonical way to start such a task: panics or
-//! early exits trip the root, so a single component's failure brings the
-//! whole process down rather than degrading silently.
+//! [`crate::spawn_supervised`] is the canonical way to start such a task: a
+//! panic, failure or early exit restarts it (adr/0053), and only a signal or
+//! a fatal boot step trips the root.
 
-use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
-use tracing::{Instrument as _, Span, error, info, warn};
+use tracing::{error, info, warn};
 
 #[derive(Clone, Debug)]
 pub struct GracefulShutdown {
@@ -82,81 +81,6 @@ impl Default for GracefulShutdown {
     fn default() -> Self {
         Self::new()
     }
-}
-
-/// Spawn `fut` under a `tracing` span named after `name`. If the task
-/// returns an `Err` — or returns `Ok` while shutdown is not already in
-/// progress — the root shutdown is tripped so the rest of the system can
-/// wind down rather than running on with a dead subsystem. A panic does
-/// **not** trip the root: the task aborts before the watcher reaches its
-/// match arm; the backstop is `panic = "abort"` in release profiles
-/// (docs/core/shutdown.md).
-///
-/// `fut` is expected to honor `shutdown.child_token()` itself; the caller is
-/// also responsible for putting that token where it's needed.
-#[track_caller]
-pub fn spawn_supervised<F, T, E>(
-    name: &'static str,
-    shutdown: GracefulShutdown,
-    fut: F,
-) -> JoinHandle<()>
-where
-    F: Future<Output = Result<T, E>> + Send + 'static,
-    T: Send + 'static,
-    E: std::fmt::Display + Send + 'static,
-{
-    let span = tracing::info_span!(parent: Span::current(), "supervised", task = name);
-    let shutdown_for_task = shutdown.clone();
-    tokio::spawn(
-        async move {
-            match fut.await {
-                Ok(_) => {
-                    if !shutdown_for_task.is_shutting_down() {
-                        warn!(
-                            task = name,
-                            "supervised task exited Ok unexpectedly; tripping shutdown"
-                        );
-                        shutdown_for_task.trigger();
-                    }
-                }
-                Err(err) => {
-                    error!(task = name, %err, "supervised task failed; tripping shutdown");
-                    shutdown_for_task.trigger();
-                }
-            }
-        }
-        .instrument(span),
-    )
-}
-
-/// Same as [`spawn_supervised`] but for tasks that return `()` rather than
-/// `Result<_, _>`. As there, a panic aborts the task without tripping the
-/// root shutdown — only a return before shutdown does; release builds rely
-/// on `panic = "abort"` (docs/core/shutdown.md).
-#[track_caller]
-pub fn spawn_supervised_unit<F>(
-    name: &'static str,
-    shutdown: GracefulShutdown,
-    fut: F,
-) -> JoinHandle<()>
-where
-    F: Future<Output = ()> + Send + 'static,
-{
-    let span = tracing::info_span!(parent: Span::current(), "supervised", task = name);
-    let shutdown_for_task = shutdown.clone();
-    tokio::spawn(
-        async move {
-            fut.await;
-            if !shutdown_for_task.is_shutting_down() {
-                warn!(
-                    task = name,
-                    "supervised task exited unexpectedly; tripping shutdown"
-                );
-                shutdown_for_task.trigger();
-            }
-        }
-        .instrument(span),
-    )
 }
 
 /// Wait up to `timeout` for the futures returned by `joins` to complete after
@@ -235,24 +159,6 @@ mod tests {
             s2.trigger();
         });
         token.cancelled().await;
-        assert!(s.is_shutting_down());
-    }
-
-    #[tokio::test]
-    async fn supervised_task_trips_root_on_err() {
-        let s = GracefulShutdown::new();
-        let h = spawn_supervised("flaky", s.clone(), async { Err::<(), _>("boom") });
-        h.await.unwrap();
-        assert!(s.is_shutting_down());
-    }
-
-    #[tokio::test]
-    async fn supervised_task_trips_root_on_early_exit() {
-        let s = GracefulShutdown::new();
-        let h = spawn_supervised_unit("transient", s.clone(), async move {
-            // No await -> immediate exit while no shutdown requested.
-        });
-        h.await.unwrap();
         assert!(s.is_shutting_down());
     }
 

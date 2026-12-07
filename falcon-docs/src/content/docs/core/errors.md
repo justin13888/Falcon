@@ -96,10 +96,10 @@ pending-task count ([core/shutdown](shutdown.md) D4).
 
 ## Assumptions
 
-- **A1** — Panics are reserved for programmer errors; release builds abort
-  on panic (root `Cargo.toml:142`) and supervision turns unexpected exits
-  into process shutdown ([core/shutdown](shutdown.md) D1), so error enums
-  never model "impossible" states.
+- **A1** — Panics are reserved for programmer errors; release builds
+  unwind and supervision restarts the task that panicked
+  ([core/shutdown](shutdown.md) D1, adr/0053), so error enums never model
+  "impossible" states.
 - **A2** — Error messages may reach API clients only through `ApiError`'s
   deliberate mapping; other enums' messages are for logs and may name
   paths/keys freely.

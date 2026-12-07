@@ -3,11 +3,10 @@
 //! `ort` is built with `load-dynamic` (workspace manifest), so it resolves
 //! `libonnxruntime.so` with `dlopen` the first time an ORT API is touched.
 //! That path has **no error return**: `ort` panics inside `lib_handle()` when
-//! the library cannot be loaded, and the release profile sets
-//! `panic = "abort"` — so a missing runtime aborts the process outright,
-//! with no typed error, no `SystemHealth` transition, and no graceful
-//! shutdown. The one honest log line an operator would get is a panic
-//! message naming a path.
+//! the library cannot be loaded — so a missing runtime is a panic, with no
+//! typed error and no `SystemHealth` transition, that supervision contains
+//! and restarts into the same panic (adr/0053). The one honest log line an
+//! operator would get is a panic message naming a path.
 //!
 //! This module closes that hole by checking the library is present *before*
 //! any ORT session is constructed, and turning its absence into an ordinary

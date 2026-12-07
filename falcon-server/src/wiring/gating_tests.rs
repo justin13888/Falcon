@@ -26,7 +26,7 @@ fn frame(base: Timestamp, n: u64) -> MediaFrame {
         kind: FrameKind::Video(VideoCodec::H264),
         pts,
         dts: pts,
-        is_keyframe: n % 4 == 0,
+        is_keyframe: n.is_multiple_of(4),
         received_at: base + SignedDuration::try_from(pts).unwrap(),
     }
 }

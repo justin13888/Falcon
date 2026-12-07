@@ -177,8 +177,7 @@ impl AccessUnitDecoder for SubstreamDecoder {
 /// Decode one access unit on a blocking thread, handing the decoder back.
 /// A decoder that panics is replaced by `rebuild`, so the camera resumes
 /// at its next keyframe instead of losing analysis; the access unit counts
-/// as a decode failure. Only where panics unwind: under `panic = "abort"`
-/// the process ends first.
+/// as a decode failure. Panics unwind in every profile (adr/0053).
 pub(crate) async fn decode_blocking<D: AccessUnitDecoder>(
     camera_id: CameraId,
     mut decoder: Box<D>,

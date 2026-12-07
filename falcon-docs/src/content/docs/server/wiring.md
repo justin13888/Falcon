@@ -133,24 +133,21 @@ heart of it — the implementation-selection matrix.
     (`await_with_timeout`, 30s, [core/shutdown](../core/shutdown.md)), then
     drop the observability guard (`wiring.rs`).
 
-Long-running tasks are started with `spawn_supervised` /
-`spawn_supervised_unit` (the signal handler, the retention sweeper, the CV
-scheduler, the
-face-matcher refresh task, the `db-pool-metrics` sampler, the
-`health-recorder`, and — when
+Long-running tasks are started with `spawn_supervised` (the signal
+handler, the retention sweeper, the CV scheduler, the face-matcher refresh
+task, the `db-pool-metrics` sampler, the `health-recorder`, and — when
 configured — the ops listener, the disk monitor, the `orphan-sweeper`
 ([stream/retention](../stream/retention.md)), the audio classification
-consumer ([cv/audio](../cv/audio.md), only when `audio.enabled`)) so any
-task exit trips
-process-wide shutdown
-([architecture](../architecture.md) D5,
-[core/shutdown](../core/shutdown.md)). **Camera-chain tasks** (each camera
-supervisor, HLS bus-listener, and CV keyframe forwarder) use the
-registry's `spawn_chain` variant with one deliberate deviation from that
-contract: an `Ok` exit after the chain's *own* token was cancelled is a
-deliberate removal or rebuild and trips nothing; every other exit —
-an error, or an `Ok` with the chain token intact — still trips
-process-wide shutdown (D5).
+consumer ([cv/audio](../cv/audio.md), only when `audio.enabled`)), from a
+factory, so any exit before shutdown restarts the task after a jittered
+backoff and never stops the process (adr/0053,
+[core/shutdown](../core/shutdown.md)). **Camera-chain tasks** use the
+registry's `spawn_chain`, which runs `supervise` under the chain's *own*
+token, so removing or rebuilding a camera ends them. The camera
+supervisor, the HLS bus listener and the CV keyframe forwarder are made
+again on restart; the camera's analyzer and its feed own state that
+exists once, so a panic there is contained and logged and the task stays
+down until the chain is next rebuilt.
 
 ### Runtime camera lifecycle
 

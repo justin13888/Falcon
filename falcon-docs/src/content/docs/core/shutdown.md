@@ -3,16 +3,16 @@ title: "Graceful shutdown"
 status: draft
 ---
 
-**Owns:** `falcon-core/src/shutdown.rs`
+**Owns:** `falcon-core/src/shutdown.rs`, `falcon-core/src/supervise.rs`
 **Related:** [architecture](../architecture.md), [core/errors](errors.md), [server/wiring](../server/wiring.md), [server/runtime](../server/runtime.md)
 
 ## Purpose
 
-The cooperative-cancellation primitive behind [architecture](../architecture.md)
-D5 ("fail fast, restart whole"): one root token, child tokens for every
-long-running task, and supervision helpers that convert *any* task exit —
-error, panic, or even a clean return — into process-wide shutdown. The
-process is the unit of recovery; the orchestrator restarts it.
+The cooperative-cancellation primitive: one root token, child tokens for
+every long-running task, and the supervision that restarts a task after
+*any* exit before shutdown — error, panic, or even a clean return —
+without taking the process down (adr/0030, adr/0053). A task is the unit
+of recovery; only a signal or a fatal boot step stops the process.
 
 ## Design
 
@@ -35,42 +35,38 @@ supervision helpers, and HTTP server all share clones of it. Cancellation
 flows one way (root → children); children cannot cancel the root — only
 `trigger()` does.
 
-### `spawn_supervised` — exact semantics
+### `supervise` and `spawn_supervised` — exact semantics
 
 ```rust
-pub fn spawn_supervised<F, T, E>(name: &'static str, shutdown: GracefulShutdown, fut: F)
+pub async fn supervise<F, Fut>(name: &'static str, stop: CancellationToken,
+                               backoff: Backoff, factory: F)
+where F: FnMut() -> Option<Fut>, Fut: Future, Fut::Output: TaskExit
+pub fn spawn_supervised<F, Fut>(name: &'static str, shutdown: GracefulShutdown, factory: F)
     -> JoinHandle<()>
-where F: Future<Output = Result<T, E>> + Send + 'static, E: Display + …
+where F: FnMut() -> Fut + Send + 'static, Fut: Future + Send + 'static, Fut::Output: TaskExit
 ```
 
-(`falcon-core/src/shutdown.rs:83-116`.) Spawns `fut` on tokio inside a
-`tracing` span `supervised{task = name}` and watches its outcome:
+`supervise` makes a task with `factory` and runs it under
+`catch_unwind`, until `stop` fires. `TaskExit` is implemented for `()` and
+`Result<T, E: Display>`. Any end before `stop` restarts the task:
 
-- **`Err(e)`** → logs `error!` and calls `shutdown.trigger()`,
-  unconditionally (`falcon-core/src/shutdown.rs:108-111`).
-- **`Ok(_)`** → if shutdown is *not* already in progress, logs `warn!`
-  ("exited Ok unexpectedly") and trips shutdown
-  (`falcon-core/src/shutdown.rs:99-107`). A clean exit during shutdown is
-  the expected wind-down and trips nothing.
-- **Panic** → the task aborts; the spawned watcher never reaches its match
-  arm, so the panic itself does not trigger the root — the process-level
-  backstop is `panic = "abort"` in release profiles (root
-  `Cargo.toml:142`), which kills the whole process. In dev builds a panic
-  in a supervised task is observed only through its `JoinHandle`.
+- **Panic** (in the task, or in `factory` making it) → `error!` with the
+  panic message, `cause="panic"`.
+- **`Err(e)`** → `error!`, `cause="error"`.
+- **Return** → `warn!` ("exited unexpectedly"), `cause="exit"`.
 
-`spawn_supervised_unit` (`falcon-core/src/shutdown.rs:123-146`) is the same
-contract for futures returning `()`: any return before shutdown is
-"unexpected exit", `warn!` + `trigger()`.
+Each restart counts in `falcon_task_restarts_total{task, cause}` and waits
+the `Backoff`'s next delay, raced against `stop`: 1 s doubling to 60 s,
+each jittered uniformly over `[d/2, d]` (`jittered`), and back to 1 s
+after a run of 60 s or more. `factory` returning `None` means the task
+cannot be made again: supervision ends, logged at `error!`.
 
-The invariant both enforce: **a supervised task never ends silently.**
-There is no restart policy here on purpose — the only in-process retry loop
-is the camera supervisor's reconnect backoff, which lives *inside* its
-supervised future ([stream/supervision](../stream/supervision.md)).
-
-Both functions parent their span identically: an `info_span!` explicitly
-parented to `Span::current()` at spawn time, so supervised tasks appear
-under the caller's span. `fut` must honor `shutdown.child_token()` itself;
-the helpers do not inject the token.
+`spawn_supervised` spawns `supervise` for a process-wide worker with
+`stop = shutdown.child_token()`, inside a `tracing` span
+`supervised{task = name}` parented to `Span::current()`. It never calls
+`shutdown.trigger()`. The task must honor `shutdown.child_token()` itself;
+the helper does not inject the token. Camera chains use `supervise` with
+the chain's own token ([server/wiring](../server/wiring.md)).
 
 ### Draining: `await_with_timeout`
 
@@ -93,20 +89,20 @@ logs and the pending count, never via `Result`.
 
 ## Decisions
 
-- **D1 — Any exit trips shutdown, even `Ok`.** Every supervised task in
-  Falcon is conceptually infinite (serve, sweep, supervise, record); a
-  return means either shutdown (fine) or a bug/unrecoverable condition, and
-  a half-alive process that silently lost its retention sweeper is worse
-  than a restart ([architecture](../architecture.md) D5). Rejected:
-  per-task restart policies — they hide bugs and reintroduce the
-  half-alive state this design exists to kill.
+- **D1 — Any exit restarts the task, even `Ok`.** Every supervised task
+  in Falcon is conceptually infinite (serve, sweep, supervise, record); a
+  return before shutdown is a bug or an outage, and restarting the task
+  keeps every camera recording through it (adr/0030, adr/0053). A task
+  that keeps failing is visible in `falcon_task_restarts_total` and the
+  logs, never silent. Rejected: tripping process shutdown, which stopped
+  every camera for any one task's failure.
 - **D2 — `CancellationToken` tree over broadcast channels or aborts.**
   Tokens are level-triggered (late subscribers still see cancellation),
   hierarchical, and cooperative — tasks get to flush segments and close
   the DB cleanly. `JoinHandle::abort` would drop I/O mid-write.
 - **D3 — Supervision is a free function, not a task registry.** The
   composition root owns the list of handles and decides the drain order;
-  the helper only standardizes exit → trigger + span naming. Keeps
+  the helper only standardizes restart + span naming. Keeps
   `falcon-core` free of runtime policy ([architecture](../architecture.md)
   D6).
 - **D4 — Timeout reporting, not enforcement.** `await_with_timeout` never
@@ -119,9 +115,9 @@ logs and the pending count, never via `Result`.
 - **A1** — Every long-running future selects on its child token at its
   loop head; a task that ignores its token turns graceful shutdown into a
   timeout report, not a hang forever (the caller escalates).
-- **A2** — Release builds run with `panic = "abort"` (root
-  `Cargo.toml:142`), making D1's panic story process-fatal by
-  construction.
+- **A2** — Release builds run with `panic = "unwind"` (root
+  `Cargo.toml`), so `catch_unwind` sees every panic; under `abort` D1's
+  restart could never happen.
 - **A3** — `trigger()` may be called from any thread/task at any time,
   including concurrently; idempotence is required and provided.
 

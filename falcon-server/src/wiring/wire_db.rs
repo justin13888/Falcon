@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use falcon_core::{EventBus, FalconConfig, GracefulShutdown, spawn_supervised_unit};
+use falcon_core::{EventBus, FalconConfig, GracefulShutdown, spawn_supervised};
 use falcon_db::{Pool, Repositories, SystemEventRepo, SystemEventRow, SystemEventSeverity};
 use futures::StreamExt as _;
 use tokio::task::JoinHandle;
@@ -34,16 +34,18 @@ pub(super) async fn open(
     // `falcon_db_pool_connections{state}`).
     let pool_for_metrics = pool.clone();
     let pool_metrics_cancel = shutdown.child_token();
-    let pool_metrics_handle =
-        spawn_supervised_unit("db-pool-metrics", shutdown.clone(), async move {
+    let pool_metrics_handle = spawn_supervised("db-pool-metrics", shutdown.clone(), move || {
+        let (pool, cancel) = (pool_for_metrics.clone(), pool_metrics_cancel.clone());
+        async move {
             let mut interval = tokio::time::interval(DB_POOL_SAMPLE_INTERVAL);
             loop {
                 tokio::select! {
-                    () = pool_metrics_cancel.cancelled() => break,
-                    _ = interval.tick() => pool_for_metrics.sample_metrics(),
+                    () = cancel.cancelled() => break,
+                    _ = interval.tick() => pool.sample_metrics(),
                 }
             }
-        });
+        }
+    });
     Ok((pool, repos, pool_metrics_handle))
 }
 
@@ -57,11 +59,13 @@ pub(super) fn spawn_health_recorder(
     // `system_events`, which is what `GET /api/system/health-events` reads —
     // without this task the query would only ever see rows written by hand
     // ([core/event-bus] degradation-signaling convention).
-    let health_sub = event_bus.subscribe();
+    let bus = event_bus.clone();
+    let mut first = Some(bus.subscribe());
     let health_repo = repos.system_events.clone();
     let health_cancel = shutdown.child_token();
-    spawn_supervised_unit("health-recorder", shutdown.clone(), async move {
-        record_health_events(health_sub, health_repo, health_cancel).await;
+    spawn_supervised("health-recorder", shutdown.clone(), move || {
+        let events = first.take().unwrap_or_else(|| bus.subscribe());
+        record_health_events(events, health_repo.clone(), health_cancel.clone())
     })
 }
 

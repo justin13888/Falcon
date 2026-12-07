@@ -3,9 +3,7 @@
 
 use std::sync::Arc;
 
-use falcon_core::{
-    EventBus, FalconConfig, GracefulShutdown, spawn_supervised, spawn_supervised_unit,
-};
+use falcon_core::{EventBus, FalconConfig, GracefulShutdown, spawn_supervised};
 use falcon_db::Repositories;
 use falcon_record::{CameraRecordingPolicies, RetentionConfig, RetentionSweeper};
 use falcon_storage::{ChunkStore, DiskMonitor, Storage};
@@ -56,8 +54,10 @@ pub(super) fn spawn_retention_sweeper(
         (None, _) => {}
     }
     let sweep_cancel = shutdown.child_token();
-    spawn_supervised("retention-sweeper", shutdown.clone(), async move {
-        sweeper.run(sweep_cancel).await
+    let sweeper = Arc::new(sweeper);
+    spawn_supervised("retention-sweeper", shutdown.clone(), move || {
+        let (sweeper, cancel) = (sweeper.clone(), sweep_cancel.clone());
+        async move { sweeper.run(cancel).await }
     })
 }
 
@@ -84,10 +84,14 @@ pub(super) fn spawn_orphan_sweeper(
             repos.recordings.clone(),
         );
         let orphan_cancel = shutdown.child_token();
+        let orphan_sweeper = Arc::new(orphan_sweeper);
         Some(spawn_supervised(
             "orphan-sweeper",
             shutdown.clone(),
-            async move { orphan_sweeper.run(orphan_cancel).await },
+            move || {
+                let (sweeper, cancel) = (orphan_sweeper.clone(), orphan_cancel.clone());
+                async move { sweeper.run(cancel).await }
+            },
         ))
     } else {
         info!("orphan sweep disabled (storage.orphan_sweep_enabled = false)");
@@ -113,23 +117,27 @@ pub(super) fn spawn_chunk_sweeper(
     let chunks = repos.chunks.clone();
     let segments = repos.segments.clone();
     let cancel = shutdown.child_token();
-    spawn_supervised_unit("chunk-sweeper", shutdown.clone(), async move {
-        let mut interval = tokio::time::interval(CHUNK_SWEEP_INTERVAL);
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        // Boot recovery has just run; the first pass waits one interval.
-        interval.tick().await;
-        loop {
-            tokio::select! {
-                () = cancel.cancelled() => break,
-                _ = interval.tick() => {
-                    if let Err(e) = falcon_record::retry_unowned_chunks(
-                        &media,
-                        chunks.as_ref(),
-                        segments.as_ref(),
-                    )
-                    .await
-                    {
-                        warn!(error = %e, "chunk sweep failed; retrying next interval");
+    spawn_supervised("chunk-sweeper", shutdown.clone(), move || {
+        let (media, chunks, segments) = (media.clone(), chunks.clone(), segments.clone());
+        let cancel = cancel.clone();
+        async move {
+            let mut interval = tokio::time::interval(CHUNK_SWEEP_INTERVAL);
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            // Boot recovery has just run; the first pass waits one interval.
+            interval.tick().await;
+            loop {
+                tokio::select! {
+                    () = cancel.cancelled() => break,
+                    _ = interval.tick() => {
+                        if let Err(e) = falcon_record::retry_unowned_chunks(
+                            &media,
+                            chunks.as_ref(),
+                            segments.as_ref(),
+                        )
+                        .await
+                        {
+                            warn!(error = %e, "chunk sweep failed; retrying next interval");
+                        }
                     }
                 }
             }
