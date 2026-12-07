@@ -196,8 +196,6 @@ jobs:
           cat > "$RUNNER_TEMP/smoke.toml" <<'TOML'
           [server]
           bind = "127.0.0.1:38123"
-          [decode]
-          backend = "cpu"
           [database]
           url = "sqlite:///tmp/falcon.sqlite?mode=rwc"
           [storage.primary]
@@ -205,23 +203,34 @@ jobs:
           root = "/tmp/segments"
           [storage]
           disk_min_free_bytes = 0
+          [auth]
+          issuer = "http://127.0.0.1:38124"
+          audience = "falcon"
+          TOML
+          # Runtime settings live in the database (adr/0046): imported into
+          # the running server, which rebuilds its runtime on them.
+          cat > "$RUNNER_TEMP/settings.toml" <<'TOML'
           [detection]
           enabled = true
           model_path = "/models/smoke.onnx"
           [face]
           enabled = false
-          [auth]
-          issuer = "http://127.0.0.1:38124"
-          audience = "falcon"
           TOML
           docker run -d --name falcon-smoke --network host --tmpfs /tmp \
             -v "$RUNNER_TEMP/smoke.toml:/etc/falcon/config.toml:ro" \
+            -v "$RUNNER_TEMP/settings.toml:/etc/falcon/settings.toml:ro" \
             -v "$RUNNER_TEMP/models:/models:ro" falcon:release
           trap 'docker logs falcon-smoke; docker rm -f falcon-smoke >/dev/null; kill "$oidc_pid"' EXIT
           body="$(curl -fsS --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:38123/version)"
           echo "GET /version: $body"
           jq -e --arg v "$VERSION" --arg r "$REVISION" \
             '.version == $v and .revision == $r' <<<"$body"
+          docker exec falcon-smoke falcon config import /etc/falcon/settings.toml
+          # The server polls its stored settings every 10 s.
+          for _ in $(seq 30); do
+            docker logs falcon-smoke 2>&1 | grep -qF "OrtYoloDetector loaded" && break
+            sleep 1
+          done
           docker logs falcon-smoke 2>&1 | grep -F "OrtYoloDetector loaded"
       - id: push
         name: Push the CPU image by digest

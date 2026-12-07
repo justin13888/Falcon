@@ -19,8 +19,3 @@ config: |
   source = "env"
   var = "FALCON_MASTER_KEY"
 
-  [detection]
-  enabled = false
-
-  [face]
-  enabled = false

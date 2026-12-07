@@ -17,6 +17,7 @@ mod faces;
 mod me;
 mod recordings;
 mod review;
+mod settings;
 mod stream;
 mod system;
 mod users;
@@ -140,6 +141,10 @@ pub(crate) fn router() -> Router<Api> {
                     system::discover_cameras,
                     system::system_health,
                     system::audit_log,
+                ])
+                .mount(kynos::routes![
+                    settings::get_settings,
+                    settings::update_settings,
                 ])
                 .mount(kynos::routes![
                     auth::login,

@@ -670,7 +670,7 @@ impl Server {
         let bind = format!("127.0.0.1:{port}");
         let ops_bind = format!("127.0.0.1:{ops_port}");
 
-        let mut builder = ConfigBuilder::in_memory()
+        let builder = ConfigBuilder::in_memory()
             .bind(&bind)
             .ops_bind(&ops_bind)
             .enable_ui(false)
@@ -680,11 +680,33 @@ impl Server {
                 dir.join("falcon.sqlite").display()
             ))
             .storage_filesystem(dir.join("segments"));
-        for (i, cam) in cameras.into_iter().enumerate() {
-            builder = builder.with_camera(format!("bench_{i}"), cam);
-        }
         let cfg_path = dir.join("falcon.toml");
         builder.write_toml(&cfg_path);
+        // Cameras and the detector live in the database (adr/0046): import
+        // them before the server starts, so it boots straight into them.
+        let detection = detection_model.map(|model| falcon_core::DetectionConfig {
+            enabled: true,
+            model_path: model.to_path_buf(),
+            ..falcon_core::DetectionConfig::default()
+        });
+        let import_path =
+            testkit::write_import(dir.join("import.toml"), &cameras, detection.as_ref());
+        let imported = Command::new(&args.falcon_bin)
+            .args([
+                "--config",
+                cfg_path.to_str().expect("utf8 path"),
+                "config",
+                "import",
+                import_path.to_str().expect("utf8 path"),
+            ])
+            .env_remove(YOLO_MODEL_ENV)
+            .output()
+            .unwrap_or_else(|e| panic!("run {} config import: {e}", args.falcon_bin.display()));
+        assert!(
+            imported.status.success(),
+            "config import failed: {}",
+            String::from_utf8_lossy(&imported.stderr)
+        );
 
         let mut command = match pinned {
             Some([wrapper, wrapper_args @ ..]) => {
@@ -702,13 +724,6 @@ impl Server {
             // would otherwise reject it as an unknown config key (the config
             // denies unknown fields). Never leak it into the child.
             .env_remove(YOLO_MODEL_ENV);
-        if let Some(model) = detection_model {
-            // Point the global detector at the real model via the `FALCON_*`
-            // env overlay (the generated TOML carries only the default path).
-            command
-                .env("FALCON_DETECTION__ENABLED", "true")
-                .env("FALCON_DETECTION__MODEL_PATH", model);
-        }
         let child = command.spawn().unwrap_or_else(|e| {
             panic!(
                 "spawn {}: {e}. Build it with: cargo build --release -p falcon-server --features dev-noauth",

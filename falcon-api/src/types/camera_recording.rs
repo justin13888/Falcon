@@ -6,7 +6,7 @@ use kynos::prelude::*;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::{Weekday, ZoneSource};
+use super::Weekday;
 
 /// What footage retention keeps beyond the event tier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schema)]
@@ -143,12 +143,12 @@ impl TryFrom<RecordingSettings> for falcon_core::RecordingSettings {
     }
 }
 
-/// A camera's effective recording settings and where they come from.
+/// A camera's effective recording settings.
 #[derive(Debug, Clone, Serialize, Deserialize, Schema)]
 pub struct CameraRecording {
     pub camera_id: Uuid,
     pub settings: RecordingSettings,
-    /// `config`: the config file's, or for a camera added through the API,
-    /// continuous recording kept forever. `api`: an override set here.
-    pub source: ZoneSource,
+    /// Whether the camera has settings of its own; `false` is the default,
+    /// continuous recording kept forever (adr/0046).
+    pub stored: bool,
 }

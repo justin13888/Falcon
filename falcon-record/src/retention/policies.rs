@@ -1,7 +1,6 @@
 //! Where retention reads each camera's recording settings, every sweep, so
-//! a change through the API applies without a restart (adr/0044).
+//! a change through the API applies without a restart (adr/0044, adr/0046).
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -26,13 +25,11 @@ impl RecordingPolicies for StaticPolicies {
     }
 }
 
-/// Every camera row, each swept by its effective settings: the API
-/// override in `cameras.recording_json` when set, else the config file's
-/// `cameras.<label>.recording`, else, for a camera added through the API,
-/// [`RecordingSettings::keep_forever`].
+/// Every camera row, each swept by its stored settings
+/// (`cameras.recording_json`), or [`RecordingSettings::keep_forever`] for a
+/// camera with none (adr/0046).
 pub struct CameraRecordingPolicies {
     cameras: Arc<dyn CameraRepo>,
-    config: HashMap<CameraId, RecordingSettings>,
 }
 
 /// Camera rows read per page.
@@ -40,15 +37,14 @@ const PAGE: u32 = 500;
 
 impl CameraRecordingPolicies {
     #[must_use]
-    pub fn new(cameras: Arc<dyn CameraRepo>, config: HashMap<CameraId, RecordingSettings>) -> Self {
-        Self { cameras, config }
+    pub fn new(cameras: Arc<dyn CameraRepo>) -> Self {
+        Self { cameras }
     }
 }
 
 impl std::fmt::Debug for CameraRecordingPolicies {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CameraRecordingPolicies")
-            .field("config_cameras", &self.config.len())
             .finish_non_exhaustive()
     }
 }
@@ -64,11 +60,7 @@ impl RecordingPolicies for CameraRecordingPolicies {
             for camera in page {
                 let settings = match self.cameras.get_recording(camera.id).await {
                     Ok(Some(settings)) => settings,
-                    Ok(None) => self
-                        .config
-                        .get(&camera.id)
-                        .cloned()
-                        .unwrap_or_else(RecordingSettings::keep_forever),
+                    Ok(None) => RecordingSettings::keep_forever(),
                     // Deleted between the list and the read.
                     Err(DbError::NotFound { .. }) => continue,
                     // An override that no longer parses is skipped, never

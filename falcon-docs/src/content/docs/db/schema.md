@@ -420,6 +420,29 @@ adds `chunks.motion` (the motion gate saw motion in the chunk) and
 `pending`; existing chunks become `continuous` with motion. Indexed by
 `(camera_id, tier, ended_at)` over sealed chunks. `cameras.recording_json`
 is the API's recording-settings override, `NULL` for the config file's.
+### Migration 0016 — runtime configuration
+
+`0016_runtime_config.sql` (adr/0046) makes a camera its row. `cameras`
+gains `settings_json` (`falcon_core::CameraSettings` as JSON; `NULL`
+reads as the defaults), `credentials_sealed` (`BLOB`/`BYTEA`: username and
+password sealed by falcon-storage's `CredentialSealer`; `NULL` is
+anonymous) and `config_revision` (`NOT NULL DEFAULT 1`), which every
+configuration write bumps — `update`, `update_record`, `set_zones`,
+`set_masks`, `set_recording` — and `set_state` never does, so the server's reconciler
+rebuilds exactly the chains whose configuration changed. With no config
+file beneath them (adr/0047), `NULL` `zones_json`/`masks_json` now mean
+none, and `update_record` writes an empty list as `NULL`.
+`CameraRepo::get_record`/`create_record`/`update_record` read and write
+all of it in one statement; `update_record` writes only while the stored
+`config_revision` is still the record's, and a stale one is a `Conflict`
+that writes nothing. `config_revisions` is the reconciler's poll.
+
+`runtime_settings` is one row (`CHECK (id = 1)`), absent until first
+saved, which reads as the defaults at revision 0: `document`
+(`falcon_core::RuntimeSettings` as JSON), `revision`, `updated_at`.
+`SettingsRepo::put` replaces it only while the stored revision is the one
+the writer read (`UPDATE … WHERE revision = $expected`, or an `INSERT`
+for revision 0); anything else is `DbError::Conflict`.
 
 ### FK / cascade map
 

@@ -1,5 +1,7 @@
-//! Drift guards: the shipped example AND a fully-live fixture must always
-//! pass `falcon config-validate`.
+//! Drift guards: the shipped bootstrap example AND a fully-live fixture
+//! must always pass `falcon config-validate`, and the shipped camera import
+//! example AND a fully-live import fixture must always parse as a
+//! `falcon config import` file (adr/0046).
 //!
 //! The example is the config the compose stack mounts verbatim, so a key that
 //! drifts from `FalconConfig` (or a cross-field combination the validator
@@ -110,6 +112,22 @@ enabled = true
 source = "env"
 var = "FALCON_MASTER_KEY"
 
+[auth]
+enabled = true
+session_ttl = "720h"
+login_max_failures = 5
+login_window = "15m"
+issuer = "https://auth.example.com/realms/falcon"
+audience = "falcon"
+roles_claim = "roles"
+jwks_cache_ttl = "10m"
+clock_skew = "30s"
+browser_client_id = "falcon-web"
+"#;
+
+/// Every section `falcon config import` reads, live at once: the runtime
+/// settings and a camera with zones, credentials and `onvif_url`.
+const IMPORT_FIXTURE: &str = r#"
 [ingest]
 connect_timeout = "10s"
 read_timeout = "30s"
@@ -151,18 +169,6 @@ event_debounce = "30s"
 trigger_recording = true
 trigger_classes = ["sharp_sound", "alarm", "glass_break"]
 trigger_cooldown = "30s"
-
-[auth]
-enabled = true
-session_ttl = "720h"
-login_max_failures = 5
-login_window = "15m"
-issuer = "https://auth.example.com/realms/falcon"
-audience = "falcon"
-roles_claim = "roles"
-jwks_cache_ttl = "10m"
-clock_skew = "30s"
-browser_client_id = "falcon-web"
 
 [cameras.front_door]
 id = "0192f7b8-7c80-7000-8000-000000000001"
@@ -239,24 +245,49 @@ fn s3_primary_fixture_passes_config_validate() {
     assert_config_validates(&path);
 }
 
-/// Negative control: the guard only means something if a stray key in a
-/// deep section actually fails validation — a typoed camera key must be
-/// refused by `deny_unknown_fields`, not silently ignored.
+/// The shipped import example parses and passes every camera rule.
 #[test]
-fn unknown_camera_key_fails_config_validate() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("falcon-bad.toml");
-    let bad = LIVE_FIXTURE.replace("motion_cooldown_seconds", "motion_cooldwn_seconds");
-    assert_ne!(bad, LIVE_FIXTURE, "the fixture must contain the key");
-    std::fs::write(&path, bad).unwrap();
+fn example_import_parses() {
+    let example = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("workspace root")
+        .join("deploy/cameras.example.toml");
+    falcon_core::ConfigImport::load(&example)
+        .unwrap_or_else(|e| panic!("{}: {e}", example.display()));
+}
 
+#[test]
+fn fully_live_import_fixture_parses() {
+    let import = falcon_core::ConfigImport::from_toml_str(IMPORT_FIXTURE).unwrap();
+    assert!(import.has_settings());
+    assert_eq!(import.cameras["front_door"].zones.len(), 2);
+}
+
+/// Negative control: the guard only means something if a stray key in a
+/// deep section actually fails: a typoed camera key must be refused by
+/// `deny_unknown_fields`, not silently ignored.
+#[test]
+fn unknown_camera_key_fails_the_import() {
+    let bad = IMPORT_FIXTURE.replace("motion_cooldown_seconds", "motion_cooldwn_seconds");
+    assert_ne!(bad, IMPORT_FIXTURE, "the fixture must contain the key");
+    assert!(falcon_core::ConfigImport::from_toml_str(&bad).is_err());
+}
+
+/// An old single-file configuration fails `config-validate` naming the
+/// import, and imports as it is.
+#[test]
+fn a_legacy_single_file_points_at_the_import() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("falcon-legacy.toml");
+    let legacy = format!("{LIVE_FIXTURE}\n{IMPORT_FIXTURE}");
+    std::fs::write(&path, &legacy).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_falcon"))
         .args(["--config", path.to_str().unwrap(), "config-validate"])
         .env("FALCON_MASTER_KEY", "drift-guard-placeholder")
         .output()
         .expect("run falcon config-validate");
-    assert!(
-        !output.status.success(),
-        "an unknown camera key must fail validation"
-    );
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("falcon config import"), "{stderr}");
+    falcon_core::ConfigImport::from_toml_str(&legacy).unwrap();
 }

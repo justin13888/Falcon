@@ -2,7 +2,8 @@ amends "Adr.pkl"
 
 id = 38
 title = "Review items, zone object filters and analysis masks"
-status = "accepted"
+status = "superseded"
+supersededBy = 47
 date = "2026-12-06"
 context {
   "Analysis reports one detection row per confirmed track, debounced per label, so a person crossing a yard is several rows with nothing tying them together and nothing to review as one event."

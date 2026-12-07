@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use falcon_core::{CameraConfig, CameraId, IngestConfig, RtspTransport};
+use falcon_core::{CameraConfig, CameraId, CameraPassword, IngestConfig, RtspTransport};
 use futures::{Stream, StreamExt as _};
 use jiff::Timestamp;
 use metrics::counter;
@@ -189,13 +189,13 @@ pub struct RetinaCameraIngest {
     /// Name of the env var holding the password (the password never sits in
     /// config); resolved at `start` time.
     password_env: Option<String>,
-    /// Password provided directly instead of via `password_env`. Only set by
-    /// [`with_inline_credentials`](Self::with_inline_credentials) — the
-    /// `falcon camera-test` path, whose documented `--url` form carries
-    /// inline credentials the operator already typed on the command line
-    /// (server/runtime.md). Config-driven ingest never uses this: the
-    /// config's env-indirect scheme stands (configuration.md D5).
-    inline_password: Option<String>,
+    /// Password provided directly instead of via `password_env`: the
+    /// camera's password unsealed from the database (adr/0046), or the one
+    /// [`with_inline_credentials`](Self::with_inline_credentials) takes from
+    /// a `falcon camera-test --url` the operator typed (server/runtime.md).
+    /// Held as [`CameraPassword`], so it is redacted in `Debug` and zeroized
+    /// on drop.
+    inline_password: Option<CameraPassword>,
     transport: RtspTransport,
     /// Timeouts + invalid-frame budget ([configuration] `[ingest]`).
     ingest_cfg: IngestConfig,
@@ -219,7 +219,9 @@ impl RetinaCameraIngest {
             url: config.url.clone(),
             username: config.username.clone(),
             password_env: config.password_env.clone(),
-            inline_password: None,
+            // A password unsealed from the database (adr/0046) is used as
+            // is; `password_env` remains for the file-declared camera.
+            inline_password: config.password.clone(),
             transport: config.transport,
             ingest_cfg: IngestConfig::default(),
             audio_enabled: false,
@@ -264,7 +266,7 @@ impl RetinaCameraIngest {
         password: impl Into<String>,
     ) -> Self {
         self.username = Some(username.into());
-        self.inline_password = Some(password.into());
+        self.inline_password = Some(CameraPassword::new(password));
         self.password_env = None;
         self
     }
@@ -277,7 +279,7 @@ impl RetinaCameraIngest {
         if let (Some(username), Some(password)) = (&self.username, &self.inline_password) {
             return Ok(Some(Credentials {
                 username: username.clone(),
-                password: password.clone(),
+                password: password.expose().to_owned(),
             }));
         }
         build_credentials(

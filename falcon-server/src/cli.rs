@@ -34,6 +34,10 @@ pub(crate) enum Command {
     Migrate,
     /// Validate the configuration file and exit. Useful in CI.
     ConfigValidate,
+    /// Manage what lives in the database rather than the configuration
+    /// file (adr/0046).
+    #[command(subcommand)]
+    Config(ConfigCommand),
     /// Print a base64-encoded random 32-byte master key to stdout. Use this
     /// to bootstrap the at-rest encryption key.
     GenerateKey,
@@ -69,4 +73,19 @@ pub(crate) enum Command {
     /// (the first admin by default), reading its password from
     /// `--password-env` or standard input.
     Admin(AdminArgs),
+}
+
+/// `falcon config ...`.
+#[derive(Debug, Subcommand)]
+pub(crate) enum ConfigCommand {
+    /// Move cameras and the ingest, detection, face and audio settings from
+    /// a TOML file into the database the configuration names. The file has
+    /// the shape the single configuration file used to have, so an old
+    /// `falcon.toml` imports as it is; each camera's password is read from
+    /// the variable its `password_env` names and sealed under the master
+    /// key. A running server applies the result within ten seconds.
+    Import {
+        /// The file to import.
+        file: PathBuf,
+    },
 }

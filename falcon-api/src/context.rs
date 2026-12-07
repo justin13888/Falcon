@@ -4,14 +4,12 @@
 //! the camera runtime, discovery, the event feed); [`Api`] is the Kynos
 //! context built over it, which also knows how to verify a token.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use falcon_core::{
-    AlertNotifier, CameraId, ClipExporter, MaskConfig, RecordingSettings, ZoneConfig,
-};
-use falcon_db::{Camera, Repositories};
+use falcon_core::{AlertNotifier, CameraId, ClipExporter, RuntimeSettings};
+use falcon_db::Repositories;
+use falcon_storage::CredentialSealer;
 use falcon_vision::FaceMatcher;
 use kynos::di::Provides;
 use kynos::security::Authenticates;
@@ -23,68 +21,59 @@ use crate::discovery::DiscoveryBackend;
 use crate::journal::JournalFeed;
 use crate::security::{BearerAuth, SessionCookie};
 
-/// A camera lifecycle hook failed: the DB write went through but the runtime
-/// chain could not be started, rebuilt or torn down. The message reaches the
-/// client as the problem's `detail`.
+/// Applying a committed change to the running server failed. The message
+/// reaches the client as the problem's `detail`.
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
 pub struct CameraLifecycleError(pub String);
 
-/// The camera operations' bridge to the composition root's runtime camera
-/// registry (server/wiring.md runtime lifecycle): each hook is called **after
-/// the operation's DB write commits** and must start, rebuild, or tear down
-/// that camera's supervised task chain live. The server implements this over
-/// its `CameraRegistry`; tests use [`NoopCameraLifecycle`].
+/// The camera operations' bridge to the server's reconciler (adr/0046):
+/// each hook is called **after the write commits** and returns once the
+/// running camera matches the stored one. A camera that fails to build is
+/// left stored and marked unhealthy; the error says why.
 #[async_trait]
 pub trait CameraLifecycle: Send + Sync {
-    /// `POST /api/cameras` committed `camera`: start its chain. An error
-    /// means the chain never started; the operation compensates by deleting
-    /// the row and answering the error.
-    async fn camera_added(&self, camera: &Camera) -> Result<(), CameraLifecycleError>;
-    /// `PATCH /api/cameras/{id}` committed the new `camera` row: tear the old
-    /// chain down and rebuild it from the updated row (a recording boundary,
-    /// not a data loss — stream/recording.md).
-    async fn camera_updated(&self, camera: &Camera) -> Result<(), CameraLifecycleError>;
-    /// `DELETE /api/cameras/{id}` deleted the row: cancel the chain, await
-    /// it, and release its resources.
+    /// The camera's stored configuration was created or changed: start it,
+    /// or rebuild its running chain (a recording boundary, not a data
+    /// loss).
+    async fn camera_changed(&self, camera_id: CameraId) -> Result<(), CameraLifecycleError>;
+    /// The camera was deleted: stop its chain and release its resources.
     async fn camera_removed(&self, camera_id: CameraId) -> Result<(), CameraLifecycleError>;
-    /// The camera's `zones_json` or `masks_json` override was set or
-    /// cleared: rebuild the running chain so the motion gate and analysis
-    /// pick the new zones and masks up without a restart (a recording
-    /// boundary, exactly like `camera_updated`). A camera with no running
-    /// chain is a no-op — the persisted values apply at its next start.
-    async fn camera_zones_changed(&self, camera_id: CameraId) -> Result<(), CameraLifecycleError>;
-    /// The camera's `recording_json` override was set or cleared (adr/0044):
-    /// rebuild the running chain so its motion gate follows the mode. A
-    /// camera with no running chain is a no-op.
-    async fn camera_recording_changed(
-        &self,
-        camera_id: CameraId,
-    ) -> Result<(), CameraLifecycleError>;
 }
 
-/// Inert [`CameraLifecycle`] for tests and tools that exercise the API
-/// without a running camera runtime.
+/// The settings operation's bridge to the server (adr/0046): rebuild the
+/// runtime on newly saved settings.
+#[async_trait]
+pub trait SettingsLifecycle: Send + Sync {
+    /// `settings` were saved: rebuild the models, analysis and cameras on
+    /// them. Resolves once the new runtime serves, or with the reason it
+    /// could not start, by which time the previous settings run again and
+    /// are stored again over `settings`. The implementation does both
+    /// whether or not the caller still waits.
+    async fn settings_changed(&self, settings: RuntimeSettings)
+    -> Result<(), CameraLifecycleError>;
+}
+
+/// Inert [`CameraLifecycle`] and [`SettingsLifecycle`] for tests and tools
+/// that exercise the API without a running camera runtime.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct NoopCameraLifecycle;
 
 #[async_trait]
 impl CameraLifecycle for NoopCameraLifecycle {
-    async fn camera_added(&self, _camera: &Camera) -> Result<(), CameraLifecycleError> {
-        Ok(())
-    }
-    async fn camera_updated(&self, _camera: &Camera) -> Result<(), CameraLifecycleError> {
+    async fn camera_changed(&self, _camera_id: CameraId) -> Result<(), CameraLifecycleError> {
         Ok(())
     }
     async fn camera_removed(&self, _camera_id: CameraId) -> Result<(), CameraLifecycleError> {
         Ok(())
     }
-    async fn camera_zones_changed(&self, _camera_id: CameraId) -> Result<(), CameraLifecycleError> {
-        Ok(())
-    }
-    async fn camera_recording_changed(
+}
+
+#[async_trait]
+impl SettingsLifecycle for NoopCameraLifecycle {
+    async fn settings_changed(
         &self,
-        _camera_id: CameraId,
+        _settings: RuntimeSettings,
     ) -> Result<(), CameraLifecycleError> {
         Ok(())
     }
@@ -100,23 +89,14 @@ pub struct ApiContext {
     /// [`FaceMatcher::refresh`] after committing, so the change is visible to
     /// matching without a restart (cv/face.md freshness contract).
     pub matcher: Arc<dyn FaceMatcher>,
-    /// Runtime camera registry handle, driven after each camera write
-    /// commits (server/wiring.md).
+    /// The server's reconciler, driven after each camera write commits.
     pub camera_lifecycle: Arc<dyn CameraLifecycle>,
+    /// Rebuilds the runtime after a settings write commits.
+    pub settings_lifecycle: Arc<dyn SettingsLifecycle>,
+    /// Seals camera credentials under the master key (adr/0046).
+    pub credentials: CredentialSealer,
     /// WS-Discovery behind `POST /api/discovery`.
     pub discovery: Arc<dyn DiscoveryBackend>,
-    /// The config file's per-camera zone lists, snapshotted at boot
-    /// (configuration.md A1). A camera's effective zones fall back to these
-    /// when it has no `zones_json` override (stream/recording.md).
-    pub config_zones: Arc<HashMap<CameraId, Vec<ZoneConfig>>>,
-    /// The config file's per-camera analysis masks, snapshotted at boot: a
-    /// camera's effective masks fall back to these when it has no
-    /// `masks_json` override (adr/0038).
-    pub config_masks: Arc<HashMap<CameraId, Vec<MaskConfig>>>,
-    /// The config file's per-camera recording settings, snapshotted at
-    /// boot: a camera's effective settings fall back to these when it has
-    /// no `recording_json` override (adr/0044).
-    pub config_recording: Arc<HashMap<CameraId, RecordingSettings>>,
     /// Live journal entries for the event stream (adr/0033).
     pub feed: JournalFeed,
     /// Clip export: inline clips and export jobs (adr/0042).

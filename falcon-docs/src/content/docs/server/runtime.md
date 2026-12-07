@@ -30,9 +30,10 @@ Subcommands (`cli.rs:24-49`; clap renders variants kebab-case):
 |---|---|---|---|
 | `serve` | load + validate config, init full observability, run [server/wiring](wiring.md) `run_server` until shutdown (`main.rs:32-48`) | **multi-thread** (`main.rs:40-42`) | `init(&cfg.observability)` — fmt + optional OTLP + Prometheus (`main.rs:43-46`) |
 | `migrate` | load config, connect pool, apply embedded migrations, exit (`main.rs:50-61`) | **current-thread** (`main.rs:53-55`) | `init_minimal(&cfg.observability.log_filter)` (`main.rs:52`) |
-| `config-validate` | load + validate config, print `config OK ({n} cameras, bind {bind})` (`main.rs:63-71`) | none | none |
+| `config-validate` | load + validate the bootstrap config, print `config OK (bind {bind})` | none | none |
+| `config import <file>` | read a [`ConfigImport`](../configuration.md#runtime-settings-and-cameras) file (cameras and runtime settings, or an old single-file config), check all of it, then write it into the database (migrating first when `auto_migrate`), sealing each camera password; prints `imported {n} new and {m} updated cameras[ and the settings (revision {r})]`. A running server applies it within 10 s (adr/0046) | **current-thread** | `init_minimal_stderr(&cfg.observability.log_filter)` |
 | `generate-key` | print a base64 (standard alphabet) random 32-byte master key to stdout (`main.rs:73-78`); pairs with the `env` key vault ([storage/encryption](../storage/encryption.md)) | none | none |
-| `discover` | WS-Discovery multicast probe for ONVIF devices; prints a listing, or `[cameras.<label>]` TOML with `--toml` (below) | **multi-thread** | none |
+| `discover` | WS-Discovery multicast probe for ONVIF devices; prints a listing, or `[cameras.<label>]` TOML for `config import` with `--toml` (below) | **multi-thread** | none |
 | `camera-test` | probe one camera and print a structured JSON compatibility report to stdout (below) | **current-thread** | `init_minimal_stderr(&cfg.observability.log_filter)` — logs to **stderr** so the stdout report pipes cleanly (A3) |
 | `admin create <username>` | create a local account (admin by default) directly in the database after migrating; password from `--password-env VAR` or the first stdin line ([api/auth](../api/auth.md)) | **current-thread** | `init_minimal(&cfg.observability.log_filter)` |
 | `healthcheck` | HTTP GET the server's own `/livez` on the ops listener; exit `0` when live, nonzero otherwise (below, `main.rs:87-123`) | **current-thread** (`main.rs:113-115`) | none |
@@ -107,7 +108,7 @@ falcon camera-test --verify report.json
 | Argument / flag | Default | Meaning |
 |---|---|---|
 | `--url <rtsp url>` | — | the stream to probe. Inline `user:pass@` credentials are honored and stripped before the report is assembled (retina refuses userinfo URLs, and nothing site-identifying may reach the report). Mutually exclusive with `--camera`. A `synthetic://` URL selects the synthetic ingest ([server/wiring](wiring.md) matrix) — a hardware-free way to exercise the full report pipeline |
-| `--camera <label>` | — | probe a camera already declared in the config file (by its `[cameras.<label>]` label), reusing its url, transport, and `username`/`password_env` credentials (for both RTSP and ONVIF — the two are configured identically, [stream/onvif](../stream/onvif.md) D3) |
+| `--camera <label>` | — | probe a camera declared in the `config import` file `--config` names (by its `[cameras.<label>]` label), reusing its url, transport, and `username`/`password_env` credentials (for both RTSP and ONVIF — the two are configured identically, [stream/onvif](../stream/onvif.md) D3) |
 | `--transport <tcp\|udp>` | `tcp` | RTSP lower transport for `--url` probes, matching `cameras.*.transport` ([configuration](../configuration.md)) |
 | `--timeout <seconds>` | `15` | overall deadline for the whole probe |
 | `--onvif <device service url>` | derived from the RTSP host (`http://{host}/onvif/device_service`) | ONVIF endpoint for `GetDeviceInformation` |
@@ -117,12 +118,11 @@ falcon camera-test --verify report.json
 | `--output <path>` | stdout | write the report to a file instead |
 | `--verify <path>` | — | validate an existing report instead of probing: schema exactness (unknown or missing fields are rejected — anti-fraud rule 1), the cross-field consistency rules (rule 4), and the redaction/privacy invariants. Exit `0` when clean, `1` with the violations on stderr. This is the automated half of the reviewer checklist ([camera compatibility](../operations/camera-compatibility.md)) |
 
-`--config` is only *required* for `--camera`: a `--url` probe builds no
-server stack, so when no config file is named and the defaults + `FALCON_*`
-overlay do not validate as a full server config, the probe proceeds on
-built-in `[ingest]` defaults (with a stderr notice) rather than demanding
-`auth`/storage settings it will never use. An explicitly passed `--config`
-must always load and validate.
+`--config` is only *required* for `--camera`, and there it names an
+import file, not the bootstrap config: a `--camera` probe takes the file's
+`[ingest]` (or the defaults). A `--url` probe builds no server stack and
+runs on the built-in `[ingest]` defaults; its log filter comes from the
+bootstrap defaults + `FALCON_*` overlay when they validate.
 
 What it probes:
 

@@ -4,8 +4,8 @@
 use std::sync::Arc;
 
 use falcon_core::{
-    Clock, EventBus, FalconConfig, GracefulShutdown, HealthRegistry, HealthSignal,
-    RecordingCursors, spawn_supervised, spawn_supervised_unit,
+    Clock, EventBus, GracefulShutdown, HealthRegistry, HealthSignal, RecordingCursors,
+    RuntimeSettings, spawn_supervised, spawn_supervised_unit,
 };
 use falcon_db::Repositories;
 use falcon_vision::{
@@ -43,7 +43,7 @@ pub(super) const AUDIO_WRITES_CAUSE: &str = "audio-writes";
 /// component is built against.
 #[derive(Clone, Copy)]
 pub(super) struct CvShared<'a> {
-    pub(super) config: &'a FalconConfig,
+    pub(super) config: &'a RuntimeSettings,
     pub(super) repos: &'a Repositories,
     pub(super) event_bus: &'a Arc<dyn EventBus>,
     pub(super) clock: &'a Arc<dyn Clock>,

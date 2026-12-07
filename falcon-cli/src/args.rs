@@ -49,9 +49,9 @@ pub struct CameraTestArgs {
     #[arg(long, conflicts_with_all = ["camera", "verify"])]
     pub url: Option<Url>,
 
-    /// Probe a camera already declared in the config file (by its
-    /// `[cameras.<label>]` label), reusing its URL, credentials, and
-    /// transport.
+    /// Probe a camera declared in a configuration import file (by its
+    /// `[cameras.<label>]` label, the `falcon config import` format) named
+    /// with `--config`, reusing its URL, credentials, and transport.
     #[arg(long, conflicts_with = "verify")]
     pub camera: Option<String>,
 

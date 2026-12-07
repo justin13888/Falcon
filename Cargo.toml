@@ -41,7 +41,10 @@ async-trait = "0.1"
 # Foundational
 bytes = "1"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# `float_roundtrip`: settings stored as JSON in the database (adr/0046) must
+# read back as the exact floats written; the default parser can be one ulp
+# off.
+serde_json = { version = "1", features = ["float_roundtrip"] }
 # Time (adr/0023-chrono-to-jiff.pkl). Only `Timestamp` and `SignedDuration`
 # are used, both in UTC, so no time zone database is compiled in.
 jiff = { version = "1", default-features = false, features = ["std", "serde"] }

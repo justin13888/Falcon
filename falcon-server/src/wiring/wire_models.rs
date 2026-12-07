@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use falcon_core::{AudioConfig, DetectionConfig, FaceConfig, FalconConfig};
+use falcon_core::{AudioConfig, DetectionConfig, FaceConfig, RuntimeSettings};
 use falcon_db::Repositories;
 use falcon_vision::{
     AnalyzerAudioFrame, ArcFaceConfig, AudioBatchConfig, AudioBatchScheduler, AudioClassifier,
@@ -334,7 +334,7 @@ pub(super) struct Models {
 }
 
 /// Resolve every analysis model per the selection matrix.
-pub(super) async fn select(config: &FalconConfig, repos: &Repositories) -> eyre::Result<Models> {
+pub(super) async fn select(config: &RuntimeSettings, repos: &Repositories) -> eyre::Result<Models> {
     // Object detection master switch (adr/0011): `detection.enabled =
     // false`, or a missing model, leaves no camera analysed at all.
     let object_detector: Option<Arc<dyn BatchDetector>> = if config.detection.enabled {

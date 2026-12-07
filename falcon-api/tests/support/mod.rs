@@ -11,14 +11,13 @@
 
 pub mod exports;
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use falcon_api::{
     Api, ApiContext, AuthSettings, Authn, CameraLifecycle, DiscoveryBackend, JournalFeed,
-    NoDiscovery, NoopCameraLifecycle, TokenVerifier, secret_digest,
+    NoDiscovery, NoopCameraLifecycle, SettingsLifecycle, TokenVerifier, secret_digest,
 };
-use falcon_core::{CameraId, MaskConfig, SessionId, UserId, ZoneConfig};
+use falcon_core::{CameraId, SessionId, UserId};
 use falcon_db::{Role, Session, SessionTransport, User};
 use jiff::{SignedDuration, Timestamp};
 use kynos::test::TestClient;
@@ -38,10 +37,14 @@ pub const PASSWORD: &str = "correct horse battery";
 /// What a test may swap out of the context.
 pub struct Options {
     pub lifecycle: Arc<dyn CameraLifecycle>,
+    pub settings_lifecycle: Arc<dyn SettingsLifecycle>,
     pub discovery: Arc<dyn DiscoveryBackend>,
-    pub config_zones: HashMap<CameraId, Vec<ZoneConfig>>,
-    pub config_masks: HashMap<CameraId, Vec<MaskConfig>>,
-    pub config_recording: HashMap<CameraId, falcon_core::RecordingSettings>,
+    /// The master key camera credentials are sealed under; `None` is a
+    /// deployment without one.
+    pub master_key: Option<[u8; 32]>,
+    /// A key vault that replaces `master_key`'s, for a test that acts when
+    /// the key is read.
+    pub key_vault: Option<Arc<dyn falcon_storage::KeyVault>>,
     /// The OIDC verifier; `None` is a local-accounts-only deployment.
     pub oidc: Option<Arc<dyn TokenVerifier>>,
     pub settings: AuthSettings,
@@ -55,10 +58,10 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             lifecycle: Arc::new(NoopCameraLifecycle),
+            settings_lifecycle: Arc::new(NoopCameraLifecycle),
             discovery: Arc::new(NoDiscovery),
-            config_zones: HashMap::new(),
-            config_masks: HashMap::new(),
-            config_recording: HashMap::new(),
+            master_key: Some([7; 32]),
+            key_vault: None,
             oidc: None,
             settings: AuthSettings::default(),
             seed: true,
@@ -92,10 +95,12 @@ impl Harness {
                 0.9,
             )),
             camera_lifecycle: options.lifecycle,
+            settings_lifecycle: options.settings_lifecycle,
+            credentials: match options.key_vault {
+                Some(vault) => falcon_storage::CredentialSealer::new(vault),
+                None => testkit::credential_sealer(options.master_key),
+            },
             discovery: options.discovery,
-            config_zones: Arc::new(options.config_zones),
-            config_masks: Arc::new(options.config_masks),
-            config_recording: Arc::new(options.config_recording),
             feed: JournalFeed::default(),
             exports: options.exports.clone(),
             // The real engine over the harness's database and bus; nothing

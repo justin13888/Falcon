@@ -1,0 +1,60 @@
+amends "Adr.pkl"
+
+id = 47
+title = "Review items, zone object filters and masks held in the database"
+status = "accepted"
+date = "2026-12-06"
+context {
+  "Record 38 decided review items, zone object filters and analysis masks, and configured zones and masks in the config file with a database override."
+  "Record 46 takes cameras out of the config file, so there is no file layer for an override to sit over."
+}
+decision {
+  "A zone gains object filters: objects (labels it counts, empty counts all), min_area (fraction of the frame's area, default 0) and loitering_seconds (default 0)."
+  "A tracked object is in a zone when the bottom centre of its box falls inside the zone's raster at the frame's size: where an object stands, not where its box reaches."
+  "An object counts in a zone once its label passes, its box covers at least min_area, and it has stayed in the zone for loitering_seconds of media time; leaving the zone restarts the wait."
+  "A camera's masks are named polygons whose pixels are set to black in every decoded analysis frame before motion detection and inference; masked pixels never reach either."
+  "Masks apply to analysis only: recorded footage stays passthrough and unmasked, and the recording motion gate keeps following zones."
+  "A review item groups a camera's confirmed tracks: it opens with the first one, takes every track seen while open, and closes once none has been seen for detection.review_gap (default 30 s) or analysis stops."
+  "A review item is an alert once any of its tracks counts in a zone, and a detection otherwise; it never goes back. A camera without zones counts every confirmed track, so its items are alerts."
+  "Each detection row names the review item it was reported under, so an item lists its detections."
+  "Acknowledged, bookmarked and false-positive are independent marks on a review item, each set and cleared over REST; analysis never writes them."
+  "A camera's zones and masks are stored with it, in its zones_json and masks_json columns, and set and cleared over REST or by `falcon config import`; NULL means none. There is no config-file layer beneath them."
+}
+consequences {
+  "Clients review one item per visit instead of one row per label, and can show alerts apart from detections."
+  "Zone filters only decide severity: an object that fails them is still a detection row in a detection-severity item, never dropped."
+  "A masked region produces no motion, so a mask covering a busy tree also saves the inference that tree would cost."
+  "A stationary object that is no longer inferred stops keeping its item open; a parked car is one item, not one item per hour."
+  "Masks hide pixels from analysis only, so the footage itself still shows the masked area to anyone who can play it."
+  "Clearing a camera's zones or masks leaves it with none, not with a list from a file."
+}
+alternatives {
+  new {
+    option = "Drop objects that fail a zone's filters, as Frigate's object filters do"
+    rejectedBecause =
+      "A filter written for alerting would silently delete the record of what was seen; severity keeps it and still separates the noise."
+  }
+  new {
+    option = "Redact masked areas in recorded footage"
+    rejectedBecause =
+      "It needs a decode and re-encode of every main stream, which ADR 0011 and ADR 0013 rule out on the target CPU."
+  }
+  new {
+    option = "Test zone membership with the whole box overlapping the zone"
+    rejectedBecause =
+      "A tall box reaches into a zone the object is not standing in, such as a person on a pavement in front of a driveway zone."
+  }
+  new {
+    option = "Measure loitering and the review gap both in media time"
+    rejectedBecause =
+      "A camera whose analysis stream stops decoding while idle (ADR 0035) would never advance media time, so its item would never close."
+  }
+  new {
+    option = "Keep a file default beneath the zones and masks columns"
+    rejectedBecause =
+      "Record 46 removes cameras from the file, so a file default would describe a camera the file no longer declares."
+  }
+}
+supersedes = 38
+issues { 41; 44 }
+tags { "vision"; "events"; "api" }

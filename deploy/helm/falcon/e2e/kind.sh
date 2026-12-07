@@ -127,11 +127,20 @@ step "single node: probes on the ops port, /metrics only there"
 for probe in livez startupz readyz; do
   get "$ns" "$svc:9464/$probe" >/dev/null || die "/$probe is not 200"
 done
-get "$ns" "$svc:9464/readyz" | grep -q '"cameras":"ok"' || die "/readyz does not report the camera ok"
 [[ $(code "$ns" "$svc:3000/metrics") == 404 ]] || die "/metrics answers on the main port"
 
-step "single node: the synthetic camera records"
+step "single node: a camera imported into the running pod records"
+k -n "$ns" exec -i deploy/single-falcon -- falcon config import /dev/stdin <<'TOML'
+[cameras.e2e]
+id = "0192f7b8-7c80-7000-8000-0000000000e2"
+name = "e2e"
+url = "synthetic://e2e?fps=10&keyframe_every=10"
+recording = { continuous_days = 1 }
+detection_enabled = false
+face_enabled = false
+TOML
 eventually "no frames recorded" recording "$ns" "$svc:9464/metrics"
+get "$ns" "$svc:9464/readyz" | grep -q '"cameras":"ok"' || die "/readyz does not report the camera ok"
 
 step "single node: an account, then the pod is replaced"
 printf 'e2e-password-1\n' | k -n "$ns" exec -i deploy/single-falcon -- falcon admin create e2e --role admin

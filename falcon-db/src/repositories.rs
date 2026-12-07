@@ -27,6 +27,7 @@ mod recording;
 mod review;
 mod segment;
 mod session;
+mod settings;
 mod system_event;
 mod user;
 
@@ -41,7 +42,7 @@ pub use api_token::{ApiTokenRepo, SqlxApiTokenRepo};
 pub use arming::{ArmingRepo, SqlxArmingRepo};
 pub use audio::{AudioFilter, AudioRepo, SqlxAudioRepo};
 pub use audit::{AuditRepo, SqlxAuditRepo};
-pub use camera::{CameraRepo, SqlxCameraRepo};
+pub use camera::{CameraRecord, CameraRepo, SqlxCameraRepo};
 pub use chunk::{ChunkRepo, SqlxChunkRepo};
 pub use detection::{DetectionFilter, DetectionRepo, SqlxDetectionRepo};
 pub use face::{FaceRepo, SqlxFaceRepo};
@@ -51,6 +52,7 @@ pub use recording::{RecordingRepo, SqlxRecordingRepo};
 pub use review::{ReviewFilter, ReviewMark, ReviewRepo, SqlxReviewRepo};
 pub use segment::{SegmentRepo, SegmentWindow, SqlxSegmentRepo};
 pub use session::{SessionRepo, SqlxSessionRepo};
+pub use settings::{SettingsRepo, SqlxSettingsRepo, StoredSettings};
 pub use system_event::{SqlxSystemEventRepo, SystemEventRepo};
 pub use user::{AdminGuarded, SqlxUserRepo, UserChanges, UserRepo};
 
@@ -90,6 +92,8 @@ pub use review::MockReviewRepo;
 pub use segment::MockSegmentRepo;
 #[cfg(any(test, feature = "mocks"))]
 pub use session::MockSessionRepo;
+#[cfg(any(test, feature = "mocks"))]
+pub use settings::MockSettingsRepo;
 #[cfg(any(test, feature = "mocks"))]
 pub use system_event::MockSystemEventRepo;
 #[cfg(any(test, feature = "mocks"))]
@@ -138,6 +142,8 @@ pub struct Repositories {
     pub alert_notifications: Arc<dyn AlertNotificationRepo>,
     pub alert_outbox: Arc<dyn AlertOutboxRepo>,
     pub arming: Arc<dyn ArmingRepo>,
+    /// The global runtime settings (adr/0046).
+    pub settings: Arc<dyn SettingsRepo>,
 }
 
 impl Repositories {
@@ -164,7 +170,8 @@ impl Repositories {
             alert_channels: Arc::new(SqlxAlertChannelRepo::new(pool.clone())),
             alert_notifications: Arc::new(SqlxAlertNotificationRepo::new(pool.clone())),
             alert_outbox: Arc::new(SqlxAlertOutboxRepo::new(pool.clone())),
-            arming: Arc::new(SqlxArmingRepo::new(pool)),
+            arming: Arc::new(SqlxArmingRepo::new(pool.clone())),
+            settings: Arc::new(SqlxSettingsRepo::new(pool)),
         }
     }
 }

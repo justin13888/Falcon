@@ -160,7 +160,9 @@ pub(crate) fn build_onvif_motion_source(
 ) -> Option<falcon_vision::OnvifMotionSource> {
     let url = cfg.onvif_url.clone()?;
     let mut client = falcon_ingest::OnvifClient::new(url);
-    if let (Some(username), Some(password_env)) = (&cfg.username, &cfg.password_env) {
+    if let (Some(username), Some(password)) = (&cfg.username, &cfg.password) {
+        client = client.with_password(username.clone(), password.clone());
+    } else if let (Some(username), Some(password_env)) = (&cfg.username, &cfg.password_env) {
         client = client.with_credentials(username.clone(), password_env.clone());
     }
     Some(falcon_vision::OnvifMotionSource::new(cfg.id, client, sink))
