@@ -126,6 +126,7 @@ fn healthy() -> Observations {
                 motion_notifications: 0,
             }),
         }),
+        addressed: Vec::new(),
     }
 }
 
@@ -447,7 +448,7 @@ fn ipv4_addresses_the_run_never_learnt_are_redacted() {
     let r = Redactor::new();
     assert_eq!(
         r.text("events XAddr http://192.168.1.77:8899/onvif refused 10.0.0.5."),
-        format!("events XAddr http://{REDACTED}:8899/onvif refused {REDACTED}.")
+        format!("events XAddr http://{REDACTED}/onvif refused {REDACTED}.")
     );
     // Not addresses: versions, durations, out-of-range octets.
     for kept in ["firmware 5.7.3", "after 2.5 s", "999.1.1.1", "1.2.3.4.5"] {
@@ -488,6 +489,24 @@ fn ipv6_addresses_and_hosts_the_run_never_learnt_stay_out_of_the_report() {
     // What the detail says survives around what was cut out of it.
     assert!(json.contains("454 Session Not Found"), "{json}");
     assert!(json.contains("dns error resolving"), "{json}");
+}
+
+/// A host named bare, outside any URL, is redacted once the run addressed
+/// it on the device's word.
+#[test]
+fn hosts_the_run_addressed_are_redacted_wherever_a_detail_names_them() {
+    let mut obs = healthy();
+    obs.addressed = vec![Url::parse("http://nvr-backyard.lan:8000/onvif/events?sub=3").unwrap()];
+    obs.onvif = Stage::Done(OnvifObservations {
+        device: onvif_device(),
+        events: Stage::failed(
+            "onvif_events_failed",
+            "dns error: failed to resolve nvr-backyard.lan (sub=3)",
+        ),
+    });
+    let json = serde_json::to_string(&report_of(&obs)).unwrap();
+    assert!(!json.contains("nvr-backyard"), "{json}");
+    assert!(!json.contains("sub=3"), "{json}");
 }
 
 #[test]

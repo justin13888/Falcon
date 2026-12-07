@@ -6,6 +6,7 @@
 
 use falcon_ingest::{OnvifObservation, StreamObservation};
 use falcon_media::VideoCodec;
+use url::Url;
 
 /// How a stage of the run ended.
 #[derive(Debug, Clone, PartialEq)]
@@ -53,6 +54,11 @@ pub struct Observations {
     pub inference: Stage<InferenceObservation>,
     /// ONVIF device identity and capabilities.
     pub onvif: Stage<OnvifObservations>,
+    /// Endpoints the run was sent to that the command line did not name:
+    /// the service XAddrs and pull point an ONVIF device advertised. The
+    /// report redacts everything that identifies them, as it does for the
+    /// URLs it was given.
+    pub addressed: Vec<Url>,
 }
 
 /// B-frame evidence gathered from the main stream's access units.

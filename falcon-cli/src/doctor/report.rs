@@ -164,7 +164,8 @@ pub struct StreamUrls {
     pub transport: RtspTransport,
 }
 
-/// Assemble the report. Every free-text field passes through `redactor`.
+/// Assemble the report. Every free-text field passes through `redactor`,
+/// taught first every endpoint the run addressed on a device's word.
 #[must_use]
 pub fn build_report(
     obs: &Observations,
@@ -174,6 +175,11 @@ pub fn build_report(
     falcon_version: &str,
     now: Timestamp,
 ) -> CameraReport {
+    let mut redactor = redactor.clone();
+    for url in &obs.addressed {
+        redactor.learn_url(url);
+    }
+    let redactor = &redactor;
     let transport = match urls.transport {
         RtspTransport::Tcp => "tcp",
         RtspTransport::Udp => "udp",

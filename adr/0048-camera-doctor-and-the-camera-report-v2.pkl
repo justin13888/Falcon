@@ -21,6 +21,7 @@ decision {
   "Each of 13 checks is pass, warn, fail or skip. Fail means Falcon cannot record the camera, warn that it records with something degraded; skip never counts. The verdict is the worst check."
   "The verdict is a pure function of recorded observations. Exit status is 0 on pass, 3 on warn, 2 on fail and 1 on a usage error; the report is written in all three verdicts."
   "Report URLs keep only scheme and path, with any query replaced; every learnt host, user name, password and query is replaced in free text; serials are hashed as in v1. Redaction cannot be turned off."
+  "Free text also loses what the run never learnt but an error can quote: every endpoint an ONVIF device advertised, the authority and query of any quoted URL and that host anywhere else in the text, and every IPv4 and IPv6 literal, the operator's own address included."
   "The JPEG still never enters the report, which records only its size; it is written only to `--snapshot`."
   "The doctor reads no Falcon configuration: stream URLs, credentials and the model come from flags, the password from an environment variable."
   "Fixture tests run the doctor in process against real H.264 from openh264; the mediamtx and ffmpeg cases are ignored by default and run by `mise run e2e:mediamtx`, the release-PR slot (record 26)."

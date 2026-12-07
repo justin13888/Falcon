@@ -142,6 +142,7 @@ pub async fn diagnose(plan: DoctorPlan) -> Observations {
         analysis: observe::Stage::Skipped("not_run"),
         inference: observe::Stage::Skipped("not_run"),
         onvif: observe::Stage::Skipped("onvif_skipped"),
+        addressed: Vec::new(),
     };
 
     let record = async {
@@ -198,7 +199,7 @@ pub async fn diagnose(plan: DoctorPlan) -> Observations {
     };
 
     if let Some((client, window)) = plan.onvif {
-        obs.onvif = onvif::onvif(client, window).await;
+        obs.onvif = onvif::onvif(client, window, &mut obs.addressed).await;
     }
     obs
 }

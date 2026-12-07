@@ -5,7 +5,13 @@
 //! password or query string. URLs keep their scheme and path, which say
 //! what kind of camera it is. Free text (error details) has every secret
 //! the run learnt replaced, because an RTSP or HTTP error routinely quotes
-//! the address it failed to reach.
+//! the address it failed to reach. It also loses what an error can quote
+//! that the run never learnt: the authority of every URL in it (and that
+//! host wherever else the text names it), and every IPv4 and IPv6 literal,
+//! such as the operator's own address in retina's `conn: <local>(me)->`
+//! line.
+
+use std::ops::Range;
 
 use sha2::{Digest as _, Sha256};
 use url::Url;
@@ -58,15 +64,27 @@ impl Redactor {
         }
     }
 
-    /// `text` with every learnt secret replaced, and every IPv4 address
-    /// too: a device can name hosts the run never learnt (an ONVIF XAddr),
-    /// and an error may quote one.
+    /// `text` with every learnt secret replaced, and what an error can
+    /// quote without the run having learnt it: the authority and query of
+    /// every URL in `text` (its host is then replaced wherever else `text`
+    /// names it), and every IPv4 and IPv6 literal. A device can name hosts the
+    /// run never learnt (an ONVIF XAddr), and the operator's own address
+    /// is never learnt at all.
     #[must_use]
     pub fn text(&self, text: &str) -> String {
-        let text = self.secrets.iter().fold(text.to_string(), |acc, secret| {
-            acc.replace(secret, REDACTED)
-        });
-        redact_ipv4(&text)
+        let mut secrets = self.secrets.clone();
+        for host in quoted_hosts(text) {
+            if !host.is_empty() && !secrets.contains(&host) {
+                secrets.push(host);
+            }
+        }
+        secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
+        let text = secrets
+            .iter()
+            .fold(redact_quoted_urls(text), |acc, secret| {
+                acc.replace(secret.as_str(), REDACTED)
+            });
+        redact_ipv4(&redact_ipv6(&text))
     }
 
     /// `url` as `scheme://<redacted>/path`, with `?<redacted>` when it had a
@@ -86,6 +104,154 @@ impl Redactor {
             self.text(url.path())
         )
     }
+}
+
+/// What of one URL quoted in free text identifies a site.
+struct QuotedUrl {
+    /// `user@host:port`.
+    authority: Range<usize>,
+    /// What follows the `?`, when there is anything.
+    query: Option<Range<usize>>,
+}
+
+/// Every `scheme://` URL quoted in `text`.
+fn quoted_urls(text: &str) -> Vec<QuotedUrl> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(at) = text.get(from..).and_then(|rest| rest.find("://")) {
+        let sep = from + at;
+        let start = sep + 3;
+        from = start;
+        // A scheme is a letter, then letters, digits, `+`, `-` or `.`.
+        let scheme_start = text
+            .get(..sep)
+            .unwrap_or_default()
+            .rfind(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')))
+            .map_or(0, |i| i + 1);
+        if scheme_start == sep || !bytes.get(scheme_start).is_some_and(u8::is_ascii_alphabetic) {
+            continue;
+        }
+        let mut end = start;
+        let mut bracketed = false;
+        while let Some(&b) = bytes.get(end) {
+            match b {
+                b'[' => bracketed = true,
+                b']' if bracketed => bracketed = false,
+                b']' | b'/' | b'?' | b'#' | b')' | b'<' | b'>' | b'"' | b'\'' | b',' | b';' => {
+                    break;
+                }
+                b if b.is_ascii_whitespace() => break,
+                _ => {}
+            }
+            end += 1;
+        }
+        if end == start {
+            continue;
+        }
+        // The path runs to the end of the URL.
+        let url_end = end
+            + bytes
+                .get(end..)
+                .unwrap_or_default()
+                .iter()
+                .take_while(|&&b| !(b.is_ascii_whitespace() || b"#)<>\"'".contains(&b)))
+                .count();
+        let query = text
+            .get(end..url_end)
+            .and_then(|path| path.find('?'))
+            .map(|q| end + q + 1..url_end)
+            .filter(|query| !query.is_empty());
+        out.push(QuotedUrl {
+            authority: start..end,
+            query,
+        });
+        from = url_end;
+    }
+    out
+}
+
+/// The host of each URL `text` quotes, bracketless for IPv6.
+fn quoted_hosts(text: &str) -> Vec<String> {
+    quoted_urls(text)
+        .into_iter()
+        .filter_map(|url| text.get(url.authority))
+        .map(|authority| {
+            let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+            match host_port.strip_prefix('[') {
+                Some(rest) => rest.split(']').next().unwrap_or_default(),
+                None => host_port.split(':').next().unwrap_or_default(),
+            }
+            .to_string()
+        })
+        .collect()
+}
+
+/// `text` with the authority and query of every URL in it replaced.
+fn redact_quoted_urls(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
+    let ranges = quoted_urls(text)
+        .into_iter()
+        .flat_map(|url| std::iter::once(url.authority).chain(url.query));
+    for range in ranges {
+        out.push_str(text.get(copied..range.start).unwrap_or_default());
+        out.push_str(REDACTED);
+        copied = range.end;
+    }
+    out.push_str(text.get(copied..).unwrap_or_default());
+    out
+}
+
+/// `text` with every IPv6 literal replaced, its zone (`%eth0`) too. A
+/// literal stands alone: one glued to a word (`Type::new`) is not one.
+fn redact_ipv6(text: &str) -> String {
+    let in_literal = |b: u8| b.is_ascii_hexdigit() || b == b':' || b == b'.';
+    let word = |b: Option<&u8>| b.is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_');
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        if !bytes.get(i).copied().is_some_and(in_literal) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while bytes.get(i).copied().is_some_and(in_literal) {
+            i += 1;
+        }
+        let literal = text
+            .get(start..i)
+            .unwrap_or_default()
+            .trim_end_matches([':', '.']);
+        let mut end = start + literal.len();
+        if bytes.get(end) == Some(&b'%') {
+            let zone = bytes
+                .get(end + 1..)
+                .unwrap_or_default()
+                .iter()
+                .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+                .count();
+            if zone > 0 {
+                end += 1 + zone;
+            }
+        }
+        let standalone =
+            !word(start.checked_sub(1).and_then(|p| bytes.get(p))) && !word(bytes.get(end));
+        if standalone
+            && literal.contains(':')
+            && literal.bytes().any(|b| b.is_ascii_hexdigit())
+            && literal.parse::<std::net::Ipv6Addr>().is_ok()
+        {
+            out.push_str(text.get(copied..start).unwrap_or_default());
+            out.push_str(REDACTED);
+            copied = end;
+            i = i.max(end);
+        }
+    }
+    out.push_str(text.get(copied..).unwrap_or_default());
+    out
 }
 
 /// `text` with every dotted-quad IPv4 address replaced.
