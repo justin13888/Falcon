@@ -42,6 +42,8 @@ use falcon_ingest::{MotionNotification, OnvifClient, OnvifError, SubscriptionTer
 use falcon_media::MediaFrame;
 use falcon_media::{MotionDecision, MotionGate, StreamError};
 
+use super::windows::{ArrivalWindows, after};
+
 /// How long a subscription is asked to live, and the renewal cadence derived
 /// from it. Short enough that a Falcon crash frees the device's queue
 /// promptly, long enough that renewal is not chatty.
@@ -178,11 +180,13 @@ pub trait OnvifMotionSink: Send + Sync + 'static {
 
 #[derive(Debug)]
 struct GateState {
-    /// The device's last reported edge.
-    active: bool,
-    /// Recording continues until here after motion ends, so a subject that
-    /// pauses does not chop the recording into fragments.
-    cooldown_until: Option<Instant>,
+    /// The device's motion as windows of frame arrival time: each runs from
+    /// a start edge's arrival to its stop edge's plus the cooldown, so a
+    /// subject that pauses does not chop the recording into fragments.
+    /// Keyed on arrival rather than on the instant a frame is decided, so a
+    /// recorder lagging ingest still records exactly what arrived during
+    /// the motion (#110).
+    windows: ArrivalWindows,
     /// The feed is gone; record unconditionally until it returns.
     fail_open: bool,
     /// Whether this gate has ever had a verdict from the device.
@@ -199,9 +203,9 @@ struct GateState {
 
 /// A [`MotionGate`] whose verdict is the camera's own motion detector.
 ///
-/// Used only where no decoding gate can run. It holds no frame state and
-/// decodes nothing — `decide` is a state read, so it costs the recorder
-/// nothing on the hot path.
+/// Used only where no decoding gate can run. It decodes nothing — `decide`
+/// looks the frame's arrival up in a short, bounded list of motion windows,
+/// so it costs the recorder nothing on the hot path.
 #[derive(Debug)]
 pub struct OnvifMotionGate {
     camera: String,
@@ -218,8 +222,7 @@ impl OnvifMotionGate {
             camera: camera_id.to_string(),
             cooldown,
             state: Mutex::new(GateState {
-                active: false,
-                cooldown_until: None,
+                windows: ArrivalWindows::default(),
                 // Until the first notification arrives the gate has no
                 // information, and "no information" must mean "record" —
                 // starting up closed would silently drop footage during
@@ -232,13 +235,12 @@ impl OnvifMotionGate {
 }
 
 impl OnvifMotionSink for OnvifMotionGate {
-    fn motion(&self, active: bool, _at: Timestamp) {
+    fn motion(&self, active: bool, at: Timestamp) {
         let mut state = self.state.lock();
-        state.active = active;
         if active {
-            state.cooldown_until = None;
+            state.windows.open(at);
         } else {
-            state.cooldown_until = Some(Instant::now() + self.cooldown);
+            state.windows.close(at, after(at, self.cooldown));
         }
         // The first delivered verdict is what proves the device's motion
         // rule is live, and it is the only thing that may close the initial
@@ -316,13 +318,14 @@ impl OnvifMotionSink for OnvifMotionGate {
 
 #[async_trait]
 impl MotionGate for OnvifMotionGate {
-    async fn decide(&self, _frame: &MediaFrame) -> Result<MotionDecision, StreamError> {
-        let state = self.state.lock();
-        let recording = state.fail_open
-            || state.active
-            || state
-                .cooldown_until
-                .is_some_and(|until| Instant::now() < until);
+    async fn decide(&self, frame: &MediaFrame) -> Result<MotionDecision, StreamError> {
+        let mut state = self.state.lock();
+        // Fail-open is the feed's state now, not a window: while the gate
+        // has no verdict to gate on, every frame records whenever it
+        // arrived. The windows are still consulted so their pruning horizon
+        // keeps pace with the recorder.
+        let in_window = state.windows.contains(frame.received_at);
+        let recording = state.fail_open || in_window;
         Ok(if recording {
             MotionDecision::Record
         } else {
@@ -984,69 +987,106 @@ mod tests {
     #[tokio::test]
     async fn the_first_notification_is_what_closes_the_gate() {
         let gate = OnvifMotionGate::new(CameraId::new(), Duration::from_secs(5));
+        let t0 = Timestamp::now();
         gate.feed_restored();
-        assert_eq!(verdict(&gate).await, MotionDecision::Record);
-        gate.motion(true, Timestamp::now());
-        gate.motion(false, Timestamp::now());
-        tokio::time::sleep(Duration::from_secs(6)).await;
+        assert_eq!(verdict_for(&gate, t0).await, MotionDecision::Record);
+        gate.motion(true, t0);
+        gate.motion(false, t0);
         assert_eq!(
-            verdict(&gate).await,
+            verdict_for(&gate, t0 + secs(6)).await,
             MotionDecision::Skip,
             "once the device has spoken, a quiet scene must gate closed"
         );
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn motion_start_records_and_stop_releases_after_the_cooldown() {
         let gate = OnvifMotionGate::new(CameraId::new(), Duration::from_secs(5));
+        let t0 = Timestamp::now();
         gate.feed_restored();
-        gate.motion(false, Timestamp::now());
+        gate.motion(false, t0);
         assert_eq!(
-            verdict(&gate).await,
+            verdict_for(&gate, t0).await,
             MotionDecision::Record,
             "the stop edge still opens the cooldown window"
         );
-        tokio::time::advance(Duration::from_secs(6)).await;
-        assert_eq!(verdict(&gate).await, MotionDecision::Skip);
+        assert_eq!(verdict_for(&gate, t0 + secs(6)).await, MotionDecision::Skip);
 
-        gate.motion(true, Timestamp::now());
-        assert_eq!(verdict(&gate).await, MotionDecision::Record);
-        tokio::time::advance(Duration::from_secs(600)).await;
+        let start = t0 + secs(10);
+        gate.motion(true, start);
+        assert_eq!(verdict_for(&gate, start).await, MotionDecision::Record);
         assert_eq!(
-            verdict(&gate).await,
+            verdict_for(&gate, start + secs(600)).await,
             MotionDecision::Record,
             "an unclosed motion event keeps recording; only a stop edge starts the cooldown"
         );
 
-        gate.motion(false, Timestamp::now());
-        tokio::time::advance(Duration::from_secs(4)).await;
+        let stop = start + secs(601);
+        gate.motion(false, stop);
         assert_eq!(
-            verdict(&gate).await,
+            verdict_for(&gate, stop + secs(4)).await,
             MotionDecision::Record,
             "still cooling"
         );
-        tokio::time::advance(Duration::from_secs(2)).await;
-        assert_eq!(verdict(&gate).await, MotionDecision::Skip);
+        assert_eq!(
+            verdict_for(&gate, stop + secs(6)).await,
+            MotionDecision::Skip
+        );
     }
 
     /// A gate whose only sensor has gone away must record, not hold `Skip`
     /// forever — the same principle as the decode-starvation latch
     /// ([stream/recording] D11).
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn a_lost_feed_fails_open_and_a_restored_one_resumes_gating() {
         let gate = OnvifMotionGate::new(CameraId::new(), Duration::from_secs(1));
+        let t0 = Timestamp::now();
         gate.feed_restored();
-        gate.motion(false, Timestamp::now());
-        tokio::time::advance(Duration::from_secs(2)).await;
-        assert_eq!(verdict(&gate).await, MotionDecision::Skip);
+        gate.motion(false, t0);
+        assert_eq!(verdict_for(&gate, t0 + secs(2)).await, MotionDecision::Skip);
 
         gate.feed_lost();
-        assert_eq!(verdict(&gate).await, MotionDecision::Record);
+        assert_eq!(
+            verdict_for(&gate, t0 + secs(3)).await,
+            MotionDecision::Record
+        );
 
         // Unlike D11's permanent latch, this one recovers: a camera reboot
         // must not disable gating for the process lifetime.
         gate.feed_restored();
-        assert_eq!(verdict(&gate).await, MotionDecision::Skip);
+        assert_eq!(verdict_for(&gate, t0 + secs(4)).await, MotionDecision::Skip);
+    }
+
+    /// The windows a recorder has yet to reach are bounded: a device
+    /// flapping far faster than the recorder decides cannot grow the gate
+    /// without limit, and the bound fails toward recording.
+    #[tokio::test]
+    async fn a_flapping_device_keeps_a_bounded_history_that_still_records() {
+        let gate = OnvifMotionGate::new(CameraId::new(), Duration::from_secs(1));
+        let t0 = Timestamp::now();
+        let bursts = i64::try_from(super::super::windows::MAX_WINDOWS).unwrap() * 4;
+        for burst in 0..bursts {
+            gate.motion(true, t0 + secs(burst * 10));
+            gate.motion(false, t0 + secs(burst * 10 + 1));
+        }
+        assert!(
+            gate.state.lock().windows.len() <= super::super::windows::MAX_WINDOWS,
+            "the history is capped"
+        );
+        for burst in 0..bursts {
+            assert_eq!(
+                verdict_for(&gate, t0 + secs(burst * 10)).await,
+                MotionDecision::Record,
+                "burst {burst} still records once the recorder reaches it"
+            );
+        }
+        // Only the bursts within the prune slack of the newest frame decided
+        // remain: starts at newest, newest - 10s, ..., newest - 60s.
+        assert_eq!(
+            gate.state.lock().windows.len(),
+            7,
+            "decided windows are pruned"
+        );
     }
 
     /// A frame that reached ingest at `at`.
