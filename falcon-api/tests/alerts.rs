@@ -170,6 +170,75 @@ async fn a_rule_hides_cameras_whose_grant_was_revoked() {
     assert_eq!(got["cameras"], json!(both));
 }
 
+/// A rule may name camera groups its owner may see (adr/0049); one it may
+/// not see, or an unknown one, is a 404. A group deleted since is withheld
+/// from the rule as it is listed, and counted.
+#[tokio::test]
+async fn a_rule_names_camera_groups_its_owner_may_see() {
+    let h = Harness::new().await;
+    let (mine, theirs) = (h.camera("mine").await, h.camera("theirs").await);
+    let group = |name: &'static str, cameras: Vec<CameraId>| {
+        let h = &h;
+        async move {
+            let res = h
+                .client
+                .post("/api/camera-groups")
+                .bearer(ADMIN)
+                .json(&json!({ "name": name, "camera_ids": cameras }))
+                .send()
+                .await;
+            res.assert_status(201);
+            res.json::<Value>()["id"].as_str().unwrap().to_owned()
+        }
+    };
+    let (outside, hidden) = (
+        group("Outside", vec![mine, theirs]).await,
+        group("Hidden", vec![theirs]).await,
+    );
+    let (user, token) = h.account("nora", Role::Viewer).await;
+    h.grant(user, &[mine]).await;
+
+    let rule = create_rule(
+        &h,
+        &token,
+        json!({ "name": "Outside", "camera_groups": [outside, outside] }),
+    )
+    .await;
+    assert_eq!(rule["camera_groups"], json!([outside]));
+    assert_eq!(rule["withheld_camera_groups"], 0);
+    assert_eq!(rule["cameras"], json!([]));
+    for groups in [json!([hidden]), json!([falcon_core::CameraGroupId::new()])] {
+        let res = h
+            .client
+            .post("/api/alerts/rules")
+            .bearer(&token)
+            .json(&json!({ "name": "No", "camera_groups": groups }))
+            .send()
+            .await;
+        assert_eq!(status(&res), 404, "{groups}");
+    }
+
+    h.client
+        .delete(&format!("/api/camera-groups/{outside}"))
+        .bearer(ADMIN)
+        .send()
+        .await
+        .assert_status(204);
+    let got: Value = h
+        .client
+        .get(&format!(
+            "/api/alerts/rules/{}",
+            rule["id"].as_str().unwrap()
+        ))
+        .bearer(&token)
+        .send()
+        .await
+        .json();
+    assert_eq!(got["camera_groups"], json!([]));
+    assert_eq!(got["withheld_camera_groups"], 1);
+    h.client.assert_conformance();
+}
+
 /// Invalid rules are refused with 400 before anything is stored.
 #[tokio::test]
 async fn invalid_rules_are_refused() {
@@ -183,6 +252,7 @@ async fn invalid_rules_are_refused() {
         json!({ "name": "r", "cooldown_seconds": 86_401 }),
         json!({ "name": "r", "labels": [" "] }),
         json!({ "name": "r", "zones": vec!["z"; 33] }),
+        json!({ "name": "r", "camera_groups": (0..33).map(|_| falcon_core::CameraGroupId::new()).collect::<Vec<_>>() }),
         json!({ "name": "r", "quiet_hours": { "start_minute": 1440, "end_minute": 0, "utc_offset_minutes": 0 } }),
         json!({ "name": "r", "quiet_hours": { "start_minute": 0, "end_minute": 60, "utc_offset_minutes": 1081 } }),
     ] {

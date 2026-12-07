@@ -44,9 +44,7 @@ pub(crate) fn run(config_path: Option<&Path>, file: &Path) -> Result<()> {
             pool.migrate().await?;
         }
         let repos = Repositories::from_pool(pool.clone());
-        let sealer = CredentialSealer::new(falcon_storage::build_key_vault(
-            &cfg.storage.encryption.key_vault,
-        ));
+        let sealer = CredentialSealer::new(crate::keys::envelope(&cfg, &repos));
         let env = |name: &str| std::env::var(name).ok();
         let result = import_into(&repos, &sealer, &import, &env).await;
         pool.shutdown(cfg.database.checkpoint_on_shutdown).await;

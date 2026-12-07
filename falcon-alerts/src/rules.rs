@@ -1,22 +1,34 @@
 //! Whether a rule matches a review item (adr/0043), and what the
 //! notification it raises says.
 
-use falcon_core::{AlertRule, ArmingMode, ReviewItemRow};
+use falcon_core::{AlertRule, ArmingMode, CameraGroupId, ReviewItemRow};
 
 /// Whether `rule` asks to hear about `item` while `mode` is in force: it is
 /// enabled and armed for `mode`, and the item passes each of its filters.
 /// An empty list filter passes everything; a non-empty one needs any of its
 /// values. Off disarms every rule.
+///
+/// The rule's cameras and camera groups are one filter: the item passes
+/// when its camera is named, or is in one of `groups` (the groups the
+/// item's camera belongs to now) that the rule names (adr/0049).
 #[must_use]
-pub fn matches(rule: &AlertRule, item: &ReviewItemRow, mode: ArmingMode) -> bool {
+pub fn matches(
+    rule: &AlertRule,
+    item: &ReviewItemRow,
+    groups: &[CameraGroupId],
+    mode: ArmingMode,
+) -> bool {
     fn any_of(wanted: &[String], have: &[String]) -> bool {
         wanted.is_empty() || wanted.iter().any(|w| have.contains(w))
     }
+    let camera = (rule.cameras.is_empty() && rule.camera_groups.is_empty())
+        || rule.cameras.contains(&item.camera_id)
+        || rule.camera_groups.iter().any(|g| groups.contains(g));
     rule.enabled
         && mode != ArmingMode::Off
         && rule.arming_modes.contains(&mode)
         && rule.severities.contains(&item.severity)
-        && (rule.cameras.is_empty() || rule.cameras.contains(&item.camera_id))
+        && camera
         && any_of(&rule.labels, &item.labels)
         && any_of(&rule.zones, &item.zones)
 }
@@ -57,7 +69,7 @@ pub fn describe(rule: &AlertRule, item: &ReviewItemRow, camera: &str) -> (String
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use falcon_core::{AlertRuleId, CameraId, ReviewItemId, ReviewSeverity, UserId};
+    use falcon_core::{AlertRuleId, CameraGroupId, CameraId, ReviewItemId, ReviewSeverity, UserId};
     use jiff::Timestamp;
     use proptest::prelude::*;
 
@@ -87,6 +99,7 @@ mod tests {
             name: "everything".into(),
             enabled: true,
             cameras: Vec::new(),
+            camera_groups: Vec::new(),
             labels: Vec::new(),
             zones: Vec::new(),
             severities: vec![ReviewSeverity::Alert],
@@ -103,7 +116,7 @@ mod tests {
         let camera = CameraId::new();
         let it = item(camera);
         let base = open_rule();
-        assert!(matches(&base, &it, ArmingMode::Away));
+        assert!(matches(&base, &it, &[], ArmingMode::Away));
 
         let cases: Vec<(AlertRule, bool)> = vec![
             (
@@ -171,15 +184,52 @@ mod tests {
             ),
         ];
         for (rule, want) in cases {
-            assert_eq!(matches(&rule, &it, ArmingMode::Away), want, "{rule:?}");
+            assert_eq!(matches(&rule, &it, &[], ArmingMode::Away), want, "{rule:?}");
         }
+    }
+
+    #[test]
+    fn camera_groups_scope_with_cameras() {
+        let camera = CameraId::new();
+        let it = item(camera);
+        let (outside, garage) = (CameraGroupId::new(), CameraGroupId::new());
+        let by_group = AlertRule {
+            camera_groups: vec![outside],
+            ..open_rule()
+        };
+        assert!(matches(
+            &by_group,
+            &it,
+            &[garage, outside],
+            ArmingMode::Away
+        ));
+        assert!(!matches(&by_group, &it, &[garage], ArmingMode::Away));
+        // A group deleted since, or with the camera removed, matches
+        // nothing: the rule never widens to every camera.
+        assert!(!matches(&by_group, &it, &[], ArmingMode::Away));
+        // A named camera passes whatever its groups.
+        let either = AlertRule {
+            cameras: vec![camera],
+            ..by_group.clone()
+        };
+        assert!(matches(&either, &it, &[], ArmingMode::Away));
+        let other = AlertRule {
+            cameras: vec![CameraId::new()],
+            ..by_group
+        };
+        assert!(!matches(&other, &it, &[garage], ArmingMode::Away));
     }
 
     #[test]
     fn off_disarms_every_rule() {
         let mut rule = open_rule();
         rule.arming_modes.push(ArmingMode::Off);
-        assert!(!matches(&rule, &item(CameraId::new()), ArmingMode::Off));
+        assert!(!matches(
+            &rule,
+            &item(CameraId::new()),
+            &[],
+            ArmingMode::Off
+        ));
     }
 
     #[test]
@@ -217,10 +267,28 @@ mod tests {
         fn widening_a_label_filter_keeps_a_match(extra in "[a-z]{1,8}") {
             let rule = AlertRule { labels: vec!["person".into()], ..open_rule() };
             let it = item(CameraId::new());
-            prop_assert!(matches(&rule, &it, ArmingMode::Home));
+            prop_assert!(matches(&rule, &it, &[], ArmingMode::Home));
             let mut wider = rule.clone();
             wider.labels.push(extra);
-            prop_assert!(matches(&wider, &it, ArmingMode::Home));
+            prop_assert!(matches(&wider, &it, &[], ArmingMode::Home));
+        }
+
+        /// A rule scoped only to groups matches exactly the items whose
+        /// camera belongs now to one of them.
+        #[test]
+        fn a_group_scope_matches_exactly_current_members(
+            named in proptest::collection::vec(0..6usize, 1..4),
+            member_of in proptest::collection::vec(0..6usize, 0..4),
+        ) {
+            let ids: Vec<CameraGroupId> = (0..6).map(|_| CameraGroupId::new()).collect();
+            let pick = |v: &[usize]| v.iter().filter_map(|&i| ids.get(i).copied()).collect::<Vec<_>>();
+            let rule = AlertRule { camera_groups: pick(&named), ..open_rule() };
+            let groups = pick(&member_of);
+            let want = named.iter().any(|n| member_of.contains(n));
+            prop_assert_eq!(
+                matches(&rule, &item(CameraId::new()), &groups, ArmingMode::Home),
+                want
+            );
         }
     }
 }

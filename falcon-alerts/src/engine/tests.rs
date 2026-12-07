@@ -57,6 +57,7 @@ impl Rig {
             name: "Everything".into(),
             enabled: true,
             cameras: Vec::new(),
+            camera_groups: Vec::new(),
             labels: Vec::new(),
             zones: Vec::new(),
             severities: vec![ReviewSeverity::Alert],
@@ -332,6 +333,40 @@ async fn grants_decide_who_hears() {
             .unwrap()
             .is_empty()
     );
+}
+
+/// A rule scoped to a camera group hears about the group's members as they
+/// are when the item is evaluated, and never about anything else, even
+/// once its group is gone.
+#[tokio::test]
+async fn group_scoped_rules_follow_current_membership() {
+    let rig = Rig::new();
+    let outside = falcon_core::CameraGroupId::new();
+    rig.add_rule(AlertRule {
+        camera_groups: vec![outside],
+        ..rig.rule(rig.user)
+    });
+    // Not yet a member: silent.
+    assert!(
+        rig.engine
+            .review_item(&rig.item())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    rig.store
+        .groups
+        .lock()
+        .unwrap()
+        .insert(rig.camera, vec![outside]);
+    assert_eq!(rig.engine.review_item(&rig.item()).await.unwrap().len(), 1);
+    // Removed from the group (or the group deleted): silent again.
+    rig.store.groups.lock().unwrap().remove(&rig.camera);
+    let later = ReviewItemRow {
+        id: ReviewItemId::new(),
+        ..rig.item()
+    };
+    assert!(rig.engine.review_item(&later).await.unwrap().is_empty());
 }
 
 /// A test notification goes to every channel and the stream, and is never

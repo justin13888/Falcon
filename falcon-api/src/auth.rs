@@ -390,7 +390,8 @@ impl Authn {
 }
 
 /// The cameras `user` may see: every one for an admin or an account with
-/// `all_cameras`, else its grants.
+/// `all_cameras`, else its camera grants and the members its granted groups
+/// hold now (adr/0049).
 pub(crate) async fn camera_access(
     repos: &Repositories,
     user: &User,
@@ -398,7 +399,7 @@ pub(crate) async fn camera_access(
     if user.role == Role::Admin || user.all_cameras {
         return Ok(CameraAccess::All);
     }
-    let grants = repos.grants.list_for_user(user.id).await?;
+    let grants = repos.grants.cameras_for_user(user.id).await?;
     Ok(CameraAccess::Only(grants.into_iter().collect()))
 }
 

@@ -91,6 +91,12 @@ define_id!(
     "CameraId"
 );
 define_id!(
+    /// Identifier for a camera group: a named, ordered set of cameras that
+    /// a grant, a filter or an alert rule can name as one.
+    CameraGroupId,
+    "CameraGroupId"
+);
+define_id!(
     /// Identifier for a recording session (one per `start_streaming` invocation per camera).
     RecordingId,
     "RecordingId"

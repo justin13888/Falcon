@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use bytes::Bytes;
-use falcon_core::{ClipBody, ClipRange, PortError, RecordingId};
+use falcon_core::{CameraId, ClipBody, ClipRange, PortError, RecordingId};
 use falcon_db::{RecordingRepo, Segment, SegmentRepo, SegmentWindow};
 use falcon_storage::{ChunkStore, FragmentRange, StorageError, StorageKey};
 use jiff::SignedDuration;
@@ -43,6 +43,7 @@ const PAGE: u32 = 4096;
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct FragmentRef {
     key: StorageKey,
+    camera: CameraId,
     range: FragmentRange,
 }
 
@@ -105,7 +106,11 @@ impl Exporter {
         Ok(rows)
     }
 
-    async fn init(&self, recording: RecordingId) -> Result<Option<Init>, LiveError> {
+    async fn init(
+        &self,
+        recording: RecordingId,
+        camera: CameraId,
+    ) -> Result<Option<Init>, LiveError> {
         let Some(key) = self
             .recordings
             .get(recording)
@@ -115,7 +120,7 @@ impl Exporter {
             return Ok(None);
         };
         let key = StorageKey::new(key)?;
-        let bytes = match self.media.get_object(&key).await {
+        let bytes = match self.media.get_object(&key, camera).await {
             Ok(b) => b,
             Err(StorageError::NotFound { .. }) => return Ok(None),
             Err(e) => return Err(e.into()),
@@ -147,7 +152,7 @@ impl Exporter {
                 return Ok(None);
             }
             if current.map(|(r, _)| r) != Some(row.recording_id) {
-                let init = self.init(row.recording_id).await?;
+                let init = self.init(row.recording_id, row.camera_id).await?;
                 if let Some(init) = &init {
                     builder.begin_recording(init);
                 } else {
@@ -159,6 +164,7 @@ impl Exporter {
             if current.is_some_and(|(_, ok)| ok) {
                 let fragment = FragmentRef {
                     key: StorageKey::new(row.storage_key.clone())?,
+                    camera: row.camera_id,
                     range: FragmentRange {
                         offset: row.byte_offset,
                         len: row.size_bytes,
@@ -166,7 +172,7 @@ impl Exporter {
                 };
                 match self
                     .media
-                    .read_fragment(&fragment.key, fragment.range)
+                    .read_fragment(&fragment.key, fragment.camera, fragment.range)
                     .await
                 {
                     Ok(bytes) => match builder.add_fragment(fragments.len(), &bytes) {
@@ -301,7 +307,7 @@ impl Clip {
         let bytes = self
             .file
             .media
-            .read_fragment(&fragment.key, fragment.range)
+            .read_fragment(&fragment.key, fragment.camera, fragment.range)
             .await
             .map_err(|e| match e {
                 StorageError::NotFound { .. } => LiveError::ClipChanged,

@@ -49,9 +49,9 @@ pub use export::{
     INLINE_CLIP_MAX_SPAN,
 };
 pub use ids::{
-    AlertChannelId, AlertDeliveryId, AlertNotificationId, AlertRuleId, ApiTokenId, CameraId,
-    EventId, ExportId, FaceEnrollmentId, FaceIdentityId, IdParseError, RecordingId, ReviewItemId,
-    SegmentId, SessionId, UserId,
+    AlertChannelId, AlertDeliveryId, AlertNotificationId, AlertRuleId, ApiTokenId, CameraGroupId,
+    CameraId, EventId, ExportId, FaceEnrollmentId, FaceIdentityId, IdParseError, RecordingId,
+    ReviewItemId, SegmentId, SessionId, UserId,
 };
 pub use observability::{
     MetricsHandle, ObservabilityGuard, init, init_minimal, init_minimal_stderr,

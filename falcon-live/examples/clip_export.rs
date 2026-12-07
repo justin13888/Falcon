@@ -76,6 +76,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     media
         .put_object(
             &StorageKey::new(init_key.clone())?,
+            camera,
             muxer.init_segment(&params).await?,
             ContentType::video_mp4(),
         )
@@ -101,7 +102,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let fragment = muxer
             .build_segment(&params, &frames(second), Duration::from_secs(1))
             .await?;
-        let range = media.append(&key, fragment).await?;
+        let range = media.append(&key, camera, fragment).await?;
         segments
             .insert(&Segment {
                 id: SegmentId::new(),

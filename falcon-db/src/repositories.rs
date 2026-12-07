@@ -18,7 +18,9 @@ mod arming;
 mod audio;
 mod audit;
 mod camera;
+mod camera_group;
 mod chunk;
+mod data_key;
 mod detection;
 mod face;
 mod grant;
@@ -43,7 +45,9 @@ pub use arming::{ArmingRepo, SqlxArmingRepo};
 pub use audio::{AudioFilter, AudioRepo, SqlxAudioRepo};
 pub use audit::{AuditRepo, SqlxAuditRepo};
 pub use camera::{CameraRecord, CameraRepo, SqlxCameraRepo};
+pub use camera_group::{CameraGroup, CameraGroupRepo, SqlxCameraGroupRepo};
 pub use chunk::{ChunkRepo, SqlxChunkRepo};
+pub use data_key::{DataKey, DataKeyRepo, SqlxDataKeyRepo};
 pub use detection::{DetectionFilter, DetectionRepo, SqlxDetectionRepo};
 pub use face::{FaceRepo, SqlxFaceRepo};
 pub use grant::{GrantRepo, SqlxGrantRepo};
@@ -75,7 +79,11 @@ pub use audit::MockAuditRepo;
 #[cfg(any(test, feature = "mocks"))]
 pub use camera::MockCameraRepo;
 #[cfg(any(test, feature = "mocks"))]
+pub use camera_group::MockCameraGroupRepo;
+#[cfg(any(test, feature = "mocks"))]
 pub use chunk::MockChunkRepo;
+#[cfg(any(test, feature = "mocks"))]
+pub use data_key::MockDataKeyRepo;
 #[cfg(any(test, feature = "mocks"))]
 pub use detection::MockDetectionRepo;
 #[cfg(any(test, feature = "mocks"))]
@@ -123,6 +131,7 @@ where
 #[derive(Clone)]
 pub struct Repositories {
     pub cameras: Arc<dyn CameraRepo>,
+    pub camera_groups: Arc<dyn CameraGroupRepo>,
     pub recordings: Arc<dyn RecordingRepo>,
     pub chunks: Arc<dyn ChunkRepo>,
     pub segments: Arc<dyn SegmentRepo>,
@@ -144,6 +153,8 @@ pub struct Repositories {
     pub arming: Arc<dyn ArmingRepo>,
     /// The global runtime settings (adr/0046).
     pub settings: Arc<dyn SettingsRepo>,
+    /// Data keys wrapped under the master key (adr/0051).
+    pub data_keys: Arc<dyn DataKeyRepo>,
 }
 
 impl Repositories {
@@ -152,6 +163,7 @@ impl Repositories {
     pub fn from_pool(pool: Pool) -> Self {
         Self {
             cameras: Arc::new(SqlxCameraRepo::new(pool.clone())),
+            camera_groups: Arc::new(SqlxCameraGroupRepo::new(pool.clone())),
             recordings: Arc::new(SqlxRecordingRepo::new(pool.clone())),
             chunks: Arc::new(SqlxChunkRepo::new(pool.clone())),
             segments: Arc::new(SqlxSegmentRepo::new(pool.clone())),
@@ -171,7 +183,8 @@ impl Repositories {
             alert_notifications: Arc::new(SqlxAlertNotificationRepo::new(pool.clone())),
             alert_outbox: Arc::new(SqlxAlertOutboxRepo::new(pool.clone())),
             arming: Arc::new(SqlxArmingRepo::new(pool.clone())),
-            settings: Arc::new(SqlxSettingsRepo::new(pool)),
+            settings: Arc::new(SqlxSettingsRepo::new(pool.clone())),
+            data_keys: Arc::new(SqlxDataKeyRepo::new(pool)),
         }
     }
 }

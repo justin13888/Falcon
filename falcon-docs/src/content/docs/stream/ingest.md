@@ -294,7 +294,9 @@ config load ([../configuration.md](../configuration.md)
 `mpsc::channel` of **capacity 64** (`ingest.rs:118`). Each payload is 11
 bytes: `0x00000001` start code, ASCII `NAL`, then the 4-byte big-endian
 sequence number (`synthetic_nal`, `ingest.rs:150-156`). `pts = dts` =
-monotonic elapsed since `start`.
+`seq × frame_interval`: media time, as a camera's RTP clock gives it, so
+a loaded host that overshoots the pacing sleep delays delivery but never
+moves a frame's PTS.
 
 ### `StreamError` taxonomy
 

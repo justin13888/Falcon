@@ -18,7 +18,7 @@ use falcon_api::{
     NoDiscovery, NoopCameraLifecycle, SettingsLifecycle, TokenVerifier, secret_digest,
 };
 use falcon_core::{CameraId, SessionId, UserId};
-use falcon_db::{Role, Session, SessionTransport, User};
+use falcon_db::{CameraRepo, Role, Session, SessionTransport, User};
 use jiff::{SignedDuration, Timestamp};
 use kynos::test::TestClient;
 use testkit::TestInfra;
@@ -52,7 +52,14 @@ pub struct Options {
     /// database without accounts, for first-run setup.
     pub seed: bool,
     pub exports: Arc<exports::FakeExports>,
+    /// Wraps the camera repository the API writes through, for a test that
+    /// acts when the API reaches the store; `infra.repos.cameras` stays the
+    /// plain one, so a test inspects what was really stored.
+    pub cameras: Option<CameraRepoWrapper>,
 }
+
+/// Builds the camera repository the API sees from the real one.
+pub type CameraRepoWrapper = Box<dyn FnOnce(Arc<dyn CameraRepo>) -> Arc<dyn CameraRepo> + Send>;
 
 impl Default for Options {
     fn default() -> Self {
@@ -66,6 +73,7 @@ impl Default for Options {
             settings: AuthSettings::default(),
             seed: true,
             exports: Arc::default(),
+            cameras: None,
         }
     }
 }
@@ -77,6 +85,9 @@ pub struct Harness {
     pub client: TestClient<Api>,
     pub admin_id: Option<UserId>,
     pub exports: Arc<exports::FakeExports>,
+    /// The sealer the API seals camera credentials with: its data keys
+    /// live in memory, so only it opens what the API sealed.
+    pub credentials: falcon_storage::CredentialSealer,
 }
 
 impl Harness {
@@ -87,8 +98,21 @@ impl Harness {
     pub async fn with(options: Options) -> Self {
         let infra = TestInfra::new().await.unwrap();
         let auth = Authn::new(infra.repos.clone(), options.settings, options.oidc);
+        let credentials = match options.key_vault {
+            Some(vault) => {
+                falcon_storage::CredentialSealer::new(Arc::new(falcon_storage::Envelope::new(
+                    vault,
+                    Arc::new(falcon_storage::MemoryDekStore::default()),
+                )))
+            }
+            None => testkit::credential_sealer(options.master_key),
+        };
+        let mut repositories = infra.repos.clone();
+        if let Some(wrap) = options.cameras {
+            repositories.cameras = wrap(repositories.cameras);
+        }
         let context = ApiContext {
-            repositories: infra.repos.clone(),
+            repositories,
             public_origin: Url::parse("https://nvr.example").unwrap(),
             matcher: Arc::new(falcon_vision::CosineFaceMatcher::new(
                 Arc::new(infra.repos.clone()),
@@ -96,10 +120,7 @@ impl Harness {
             )),
             camera_lifecycle: options.lifecycle,
             settings_lifecycle: options.settings_lifecycle,
-            credentials: match options.key_vault {
-                Some(vault) => falcon_storage::CredentialSealer::new(vault),
-                None => testkit::credential_sealer(options.master_key),
-            },
+            credentials: credentials.clone(),
             discovery: options.discovery,
             feed: JournalFeed::default(),
             exports: options.exports.clone(),
@@ -122,6 +143,7 @@ impl Harness {
             client,
             admin_id: None,
             exports: options.exports,
+            credentials,
         };
         if options.seed {
             h.admin_id = Some(h.account_with("alice", Role::Admin, true, ADMIN).await);

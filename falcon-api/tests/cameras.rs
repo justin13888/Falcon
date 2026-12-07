@@ -8,11 +8,13 @@
 
 mod support;
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use falcon_api::{CameraLifecycle, CameraLifecycleError, PROBLEM_BASE};
 use falcon_core::CameraId;
+use falcon_db::DbError;
 use serde_json::{Value, json};
 use support::{ADMIN, Harness, Options, VIEWER};
 
@@ -778,10 +780,7 @@ async fn settings_and_credentials_are_stored_and_the_password_is_sealed() {
         !sealed.windows(14).any(|w| w == b"hunter2-secret"),
         "the password is not stored in clear"
     );
-    let opened = testkit::credential_sealer(Some([7; 32]))
-        .open(id, &sealed)
-        .await
-        .unwrap();
+    let opened = h.credentials.open(id, &sealed).await.unwrap();
     assert_eq!(opened.username, "viewer");
     assert_eq!(opened.password.expose(), "hunter2-secret");
 
@@ -872,6 +871,179 @@ async fn a_patch_keeps_a_zones_write_that_lands_while_it_runs() {
         record.zones.len(),
         1,
         "the zones written while the patch ran survive it"
+    );
+    h.client.assert_conformance();
+}
+
+/// The camera store, except that a concurrent `PUT zones` lands before
+/// every `update_record`: each write the API makes names a revision that
+/// has just moved on, so every attempt loses the race.
+struct AlwaysRacedCameras {
+    inner: Arc<dyn falcon_db::CameraRepo>,
+    attempts: Arc<AtomicU32>,
+}
+
+#[async_trait]
+impl falcon_db::CameraRepo for AlwaysRacedCameras {
+    async fn create_record(&self, record: &falcon_db::CameraRecord) -> Result<(), DbError> {
+        self.inner.create_record(record).await
+    }
+    async fn update_record(&self, record: &falcon_db::CameraRecord) -> Result<i64, DbError> {
+        self.attempts.fetch_add(1, Ordering::SeqCst);
+        let zone = falcon_core::ZoneConfig {
+            name: "drive".into(),
+            polygon: vec![[0.1, 0.1], [0.9, 0.1], [0.9, 0.9]],
+            ..falcon_core::ZoneConfig::default()
+        };
+        self.inner
+            .set_zones(record.camera.id, Some(vec![zone]))
+            .await?;
+        self.inner.update_record(record).await
+    }
+    async fn get_record(&self, id: CameraId) -> Result<Option<falcon_db::CameraRecord>, DbError> {
+        self.inner.get_record(id).await
+    }
+    async fn config_revisions(&self) -> Result<Vec<(CameraId, i64)>, DbError> {
+        self.inner.config_revisions().await
+    }
+    async fn create(&self, camera: &falcon_db::Camera) -> Result<(), DbError> {
+        self.inner.create(camera).await
+    }
+    async fn update(&self, camera: &falcon_db::Camera) -> Result<(), DbError> {
+        self.inner.update(camera).await
+    }
+    async fn delete(&self, id: CameraId) -> Result<(), DbError> {
+        self.inner.delete(id).await
+    }
+    async fn get(&self, id: CameraId) -> Result<Option<falcon_db::Camera>, DbError> {
+        self.inner.get(id).await
+    }
+    async fn list(&self, limit: u32, offset: u32) -> Result<Vec<falcon_db::Camera>, DbError> {
+        self.inner.list(limit, offset).await
+    }
+    async fn set_state(
+        &self,
+        id: CameraId,
+        state: falcon_core::CameraState,
+        detail: Option<String>,
+    ) -> Result<(), DbError> {
+        self.inner.set_state(id, state, detail).await
+    }
+    async fn get_zones(
+        &self,
+        id: CameraId,
+    ) -> Result<Option<Vec<falcon_core::ZoneConfig>>, DbError> {
+        self.inner.get_zones(id).await
+    }
+    async fn set_zones(
+        &self,
+        id: CameraId,
+        zones: Option<Vec<falcon_core::ZoneConfig>>,
+    ) -> Result<(), DbError> {
+        self.inner.set_zones(id, zones).await
+    }
+    async fn get_masks(
+        &self,
+        id: CameraId,
+    ) -> Result<Option<Vec<falcon_core::MaskConfig>>, DbError> {
+        self.inner.get_masks(id).await
+    }
+    async fn set_masks(
+        &self,
+        id: CameraId,
+        masks: Option<Vec<falcon_core::MaskConfig>>,
+    ) -> Result<(), DbError> {
+        self.inner.set_masks(id, masks).await
+    }
+    async fn get_recording(
+        &self,
+        id: CameraId,
+    ) -> Result<Option<falcon_core::RecordingSettings>, DbError> {
+        self.inner.get_recording(id).await
+    }
+    async fn set_recording(
+        &self,
+        id: CameraId,
+        settings: Option<falcon_core::RecordingSettings>,
+    ) -> Result<(), DbError> {
+        self.inner.set_recording(id, settings).await
+    }
+}
+
+/// A `PATCH` that loses the revision race on every attempt gives up after
+/// its last one with a 409: nothing of it is written, audited or applied,
+/// the configuration writes that beat it stand, and the answer does not
+/// echo the credentials it was sent.
+#[tokio::test]
+async fn a_patch_that_loses_every_revision_race_is_a_conflict() {
+    let lifecycle = Arc::new(RecordingLifecycle::default());
+    let attempts = Arc::new(AtomicU32::new(0));
+    let counted = attempts.clone();
+    let h = Harness::with(Options {
+        lifecycle: lifecycle.clone(),
+        cameras: Some(Box::new(move |inner| {
+            Arc::new(AlwaysRacedCameras {
+                inner,
+                attempts: counted,
+            })
+        })),
+        ..Options::default()
+    })
+    .await;
+    let id = h.camera("gate").await;
+    let before = h.infra.repos.cameras.get_record(id).await.unwrap().unwrap();
+
+    let res = h
+        .client
+        .patch(&format!("/api/cameras/{id}"))
+        .bearer(ADMIN)
+        .json(&json!({ "name": "front gate",
+                       "url": "rtsp://cam.lan/moved",
+                       "credentials": { "username": "racer", "password": "hunter2-secret" } }))
+        .send()
+        .await;
+    res.assert_problem(409, &problem("conflict"));
+    let body = res.text();
+    assert!(
+        !body.contains("hunter2-secret") && !body.contains("racer"),
+        "the conflict echoes no credentials: {body}"
+    );
+    assert_eq!(
+        attempts.load(Ordering::SeqCst),
+        3,
+        "the patch re-applies itself until its attempts run out"
+    );
+
+    let after = h.infra.repos.cameras.get_record(id).await.unwrap().unwrap();
+    assert_eq!(
+        after.camera.name, before.camera.name,
+        "the name is unchanged"
+    );
+    assert_eq!(after.camera.url, before.camera.url, "the URL is unchanged");
+    assert_eq!(after.credentials_sealed, None, "no credentials are stored");
+    assert_eq!(after.zones.len(), 1, "the writes that won stand");
+    assert_eq!(
+        after.config_revision,
+        before.config_revision + 3,
+        "only the three racing writes moved the revision"
+    );
+    let actions: Vec<String> = h
+        .infra
+        .repos
+        .audit
+        .list(None, None, 10, 0)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|a| a.action)
+        .collect();
+    assert!(
+        !actions.iter().any(|a| a == "camera.update"),
+        "a refused patch is not audited: {actions:?}"
+    );
+    assert!(
+        lifecycle.calls().is_empty(),
+        "a refused patch is not applied"
     );
     h.client.assert_conformance();
 }
@@ -1084,7 +1256,8 @@ async fn a_camera_with_credentials_in_its_url_is_fixed_by_a_patch() {
 
     let stored = h.infra.repos.cameras.get_record(id).await.unwrap().unwrap();
     assert_eq!(stored.camera.url, "rtsp://cam.lan/main");
-    let opened = testkit::credential_sealer(Some([7; 32]))
+    let opened = h
+        .credentials
         .open(id, &stored.credentials_sealed.unwrap())
         .await
         .unwrap();
