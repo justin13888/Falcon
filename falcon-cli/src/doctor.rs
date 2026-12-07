@@ -27,7 +27,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use eyre::{Result, WrapErr as _, bail};
-use falcon_core::{CameraConfig, CameraId, RtspTransport};
+use falcon_core::{CameraConfig, CameraId, CameraPassword, RtspTransport};
 use falcon_ingest::{CameraIngest, OnvifClient, RetinaCameraIngest, probe_stream};
 use falcon_media::VideoCodec;
 use falcon_vision::{BatchDetector, ModelStore, OrtYoloDetector, YoloConfig, ensure_ort_runtime};
@@ -318,11 +318,8 @@ pub fn prepare(args: &DoctorArgs, scratch: &Path) -> Result<(DoctorPlan, Redacto
         };
         let mut client =
             OnvifClient::new(endpoint).with_timeout(Duration::from_secs(args.timeout.clamp(1, 10)));
-        // Only the explicit pair: the ONVIF client reads its password from
-        // an environment variable at request time, and inline RTSP
-        // credentials have none (docs/reference/camera-report-v2.md).
-        if let (Some(user), Some(env)) = (&args.user, &args.password_env) {
-            client = client.with_credentials(user.clone(), env.clone());
+        if let Some((user, password)) = onvif_credentials(credentials.as_ref(), &args.url) {
+            client = client.with_password(user, CameraPassword::new(password));
         }
         Some((client, Duration::from_secs(args.events_seconds.max(1))))
     };
@@ -412,14 +409,26 @@ pub fn rtsp_ingest(
     Ok(Arc::new(ingest))
 }
 
-/// Move `user:pass@` out of a URL.
+/// The credentials ONVIF signs in with: those the main stream uses, the
+/// explicit `--user`/`--password-env` pair over `main`'s inline
+/// `user:pass@`; a camera serves RTSP and ONVIF under one account.
+fn onvif_credentials(explicit: Option<&(String, String)>, main: &Url) -> Option<(String, String)> {
+    explicit
+        .cloned()
+        .or_else(|| split_inline_credentials(main).1)
+}
+
+/// Move `user:pass@` out of a URL, percent-decoded: the URL holds them
+/// encoded, the camera expects them as typed.
 fn split_inline_credentials(url: &Url) -> (Url, Option<(String, String)>) {
     if url.username().is_empty() && url.password().is_none() {
         return (url.clone(), None);
     }
+    // Encoded bytes that are not UTF-8 are passed on as written.
+    let decode = |raw: &str| redact::percent_decode(raw).unwrap_or_else(|_| raw.to_string());
     let credentials = Some((
-        url.username().to_string(),
-        url.password().unwrap_or_default().to_string(),
+        decode(url.username()),
+        decode(url.password().unwrap_or_default()),
     ));
     let mut clean = url.clone();
     // Cannot fail for a URL with a host, which every rtsp:// URL has.

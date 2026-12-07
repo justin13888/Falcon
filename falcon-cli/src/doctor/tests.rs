@@ -441,6 +441,28 @@ fn inline_credentials_leave_the_url_decoded() {
     assert_eq!(super::split_inline_credentials(&bare), (bare.clone(), None));
 }
 
+/// ONVIF signs in as the main stream does (#107): the explicit pair over
+/// `--url`'s inline user info, decoded; the substream's never.
+#[test]
+fn onvif_signs_in_with_the_main_streams_credentials() {
+    let inline = Url::parse("rtsp://admin:s3cr%40t@cam.example/stream").unwrap();
+    let bare = Url::parse("rtsp://cam.example/stream").unwrap();
+    let explicit = ("operator".to_string(), "from-env".to_string());
+    assert_eq!(
+        super::onvif_credentials(None, &inline),
+        Some(("admin".to_string(), "s3cr@t".to_string()))
+    );
+    assert_eq!(
+        super::onvif_credentials(Some(&explicit), &inline),
+        Some(explicit.clone())
+    );
+    assert_eq!(
+        super::onvif_credentials(Some(&explicit), &bare),
+        Some(explicit)
+    );
+    assert_eq!(super::onvif_credentials(None, &bare), None);
+}
+
 #[test]
 fn urls_keep_their_path_and_mark_a_query() {
     let mut r = Redactor::new();

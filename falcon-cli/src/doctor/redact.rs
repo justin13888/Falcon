@@ -288,7 +288,7 @@ fn redact_ipv4(text: &str) -> String {
 }
 
 /// Percent-decode a URL component.
-fn percent_decode(raw: &str) -> Result<String, std::string::FromUtf8Error> {
+pub(super) fn percent_decode(raw: &str) -> Result<String, std::string::FromUtf8Error> {
     let bytes = raw.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
