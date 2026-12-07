@@ -1,0 +1,8 @@
+name: Duplicate option
+description: Dropdown choices must be distinct
+body:
+  - type: dropdown
+    id: pick
+    attributes:
+      label: Pick
+      options: [a, a]

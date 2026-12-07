@@ -1,0 +1,41 @@
+name: Documentation
+description: A page is wrong, missing, unclear, or disagrees with the code
+labels: [documentation, area:docs]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Documentation is kept short on purpose: it fills the gaps the API
+        docs leave, such as design decisions and the concepts a newcomer
+        needs. Decisions themselves live in [`adr/`](https://github.com/justin13888/Falcon/tree/master/adr),
+        and where a page disagrees with a record, the record wins.
+
+        If the code is wrong and the page is right, that is a **Bug report**.
+  - type: input
+    id: page
+    attributes:
+      label: Page
+      description: The site URL, or the path under `falcon-docs/src/content/docs/`.
+      placeholder: "operations/host-setup.md"
+    validations:
+      required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What is wrong with it?
+      options:
+        - It disagrees with the code or a decision record
+        - Something is missing
+        - It is unclear
+        - A broken link or example
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What it says, and what it should say
+      description: >
+        Quote the passage. Where the code or a record disagrees, name the
+        file or record that shows it.
+    validations:
+      required: true
