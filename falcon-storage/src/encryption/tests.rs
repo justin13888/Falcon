@@ -429,6 +429,102 @@ async fn rotation_refuses_one_key_and_leaves_a_third_keys_deks() {
     );
 }
 
+/// What a concurrent writer does to a DEK between `rotate` listing it and
+/// `rotate`'s compare-and-set on it.
+#[derive(Clone, Copy)]
+enum Race {
+    /// Another rotation moves it to the same new key first.
+    SameMove,
+    /// Something moves it to a third key first.
+    ThirdKey(KekId),
+    /// It is deleted first.
+    Deleted,
+}
+
+/// A store over which `rotate` loses every compare-and-set: the race
+/// happens just before it, so the set finds the key no longer under the
+/// old master key and reports it was not.
+struct LosingStore {
+    inner: MemoryDekStore,
+    race: Race,
+    deleted: std::sync::Mutex<Vec<DekId>>,
+}
+
+#[async_trait]
+impl DekStore for LosingStore {
+    async fn get(&self, id: DekId) -> Result<Option<WrappedDek>, EncryptionError> {
+        if self.deleted.lock().unwrap().contains(&id) {
+            return Ok(None);
+        }
+        self.inner.get(id).await
+    }
+
+    async fn find(&self, scope: &str, day: Date) -> Result<Option<WrappedDek>, EncryptionError> {
+        self.inner.find(scope, day).await
+    }
+
+    async fn insert_or_get(&self, dek: &WrappedDek) -> Result<WrappedDek, EncryptionError> {
+        self.inner.insert_or_get(dek).await
+    }
+
+    async fn list(&self) -> Result<Vec<WrappedDek>, EncryptionError> {
+        self.inner.list().await
+    }
+
+    async fn rewrap(
+        &self,
+        id: DekId,
+        from: KekId,
+        to: KekId,
+        wrapped: &[u8],
+    ) -> Result<bool, EncryptionError> {
+        match self.race {
+            Race::SameMove => assert!(self.inner.rewrap(id, from, to, wrapped).await?),
+            Race::ThirdKey(third) => assert!(self.inner.rewrap(id, from, third, b"x").await?),
+            Race::Deleted => self.deleted.lock().unwrap().push(id),
+        }
+        Ok(false)
+    }
+}
+
+/// `rotate` that loses its compare-and-set re-reads the key and counts it
+/// by where the winner left it: under the new key it is already current,
+/// under a third key it is foreign, and a deleted key is neither. It is
+/// never counted as re-wrapped.
+#[tokio::test]
+async fn rotation_that_loses_a_race_counts_the_key_where_the_winner_left_it() {
+    let third = KekId::of(&kek(21));
+    for race in [Race::SameMove, Race::ThirdKey(third), Race::Deleted] {
+        let store = Arc::new(LosingStore {
+            inner: MemoryDekStore::default(),
+            race,
+            deleted: std::sync::Mutex::default(),
+        });
+        Envelope::new(vault(19), store.clone())
+            .seal_on(KeyScope::System, DAY, b"p", b"")
+            .await
+            .unwrap();
+        let held = store.list().await.unwrap().len();
+        let rotation = rotate(store.as_ref(), &kek(19), &kek(20)).await.unwrap();
+        assert_eq!(rotation.rewrapped, 0);
+        match race {
+            Race::SameMove => {
+                assert_eq!(rotation.already_current, held);
+                assert!(rotation.foreign.is_empty());
+            }
+            Race::ThirdKey(third) => {
+                assert_eq!(rotation.already_current, 0);
+                assert_eq!(rotation.foreign.len(), held);
+                assert!(rotation.foreign.iter().all(|(_, kek_id)| *kek_id == third));
+            }
+            Race::Deleted => {
+                assert_eq!(rotation.already_current, 0);
+                assert!(rotation.foreign.is_empty());
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn without_a_master_key_nothing_seals() {
     struct NoVault;
