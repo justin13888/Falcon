@@ -18,6 +18,8 @@ mod wire_storage;
 mod wire_vision;
 
 #[cfg(test)]
+mod gating_tests;
+#[cfg(test)]
 mod tests;
 
 use std::sync::Arc;

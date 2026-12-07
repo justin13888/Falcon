@@ -556,4 +556,288 @@ mod tests {
             "supervised chain should broadcast keyframes; saw {keys}"
         );
     }
+
+    /// A backend whose chunk uploads never finish: a store stalled for as
+    /// long as the test runs. Everything else is the in-memory backend.
+    struct StalledStore(OpendalStorage);
+
+    #[async_trait]
+    impl falcon_storage::Storage for StalledStore {
+        fn name(&self) -> &str {
+            "stalled"
+        }
+        async fn put(
+            &self,
+            key: &falcon_storage::StorageKey,
+            body: bytes::Bytes,
+            content_type: falcon_storage::ContentType,
+        ) -> Result<(), falcon_storage::StorageError> {
+            if key.as_str().ends_with(".chunk") {
+                std::future::pending::<()>().await;
+            }
+            self.0.put(key, body, content_type).await
+        }
+        async fn get(
+            &self,
+            key: &falcon_storage::StorageKey,
+        ) -> Result<bytes::Bytes, falcon_storage::StorageError> {
+            self.0.get(key).await
+        }
+        async fn delete(
+            &self,
+            key: &falcon_storage::StorageKey,
+        ) -> Result<(), falcon_storage::StorageError> {
+            self.0.delete(key).await
+        }
+        async fn head(
+            &self,
+            key: &falcon_storage::StorageKey,
+        ) -> Result<Option<falcon_storage::ObjectMetadata>, falcon_storage::StorageError> {
+            self.0.head(key).await
+        }
+        async fn list(
+            &self,
+            prefix: String,
+            after: Option<String>,
+            limit: usize,
+        ) -> Result<Vec<falcon_storage::ObjectMetadata>, falcon_storage::StorageError> {
+            self.0.list(prefix, after, limit).await
+        }
+    }
+
+    /// A camera that serves `frames` frames (10 ms apart, a keyframe every
+    /// fifth) and reports when the last one has been pulled off it.
+    struct CountingIngest {
+        camera_id: CameraId,
+        frames: u32,
+        pulled: Arc<AtomicU32>,
+        drained: Arc<parking_lot::Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
+    }
+
+    #[async_trait]
+    impl CameraIngest for CountingIngest {
+        fn camera_id(&self) -> CameraId {
+            self.camera_id
+        }
+        async fn start(
+            &self,
+        ) -> Result<(falcon_media::StreamParameters, FrameStream), StreamError> {
+            use futures::StreamExt as _;
+            let (params, _) = SyntheticCameraIngest::new(self.camera_id).start().await?;
+            let (pulled, drained, last) = (self.pulled.clone(), self.drained.clone(), self.frames);
+            let stream = futures::stream::iter(1..=self.frames).map(move |n| {
+                pulled.fetch_add(1, Ordering::SeqCst);
+                if n == last
+                    && let Some(tx) = drained.lock().take()
+                {
+                    let _ = tx.send(());
+                }
+                Ok(falcon_media::MediaFrame {
+                    payload: bytes::Bytes::from(n.to_be_bytes().to_vec()),
+                    kind: falcon_media::FrameKind::Video(falcon_media::VideoCodec::H264),
+                    pts: Duration::from_millis(u64::from(n) * 10),
+                    dts: Duration::from_millis(u64::from(n) * 10),
+                    is_keyframe: n % 5 == 1,
+                    received_at: jiff::Timestamp::now(),
+                })
+            });
+            Ok((params, Box::pin(stream)))
+        }
+    }
+
+    /// A recorder over `storage` cutting 40 ms segments into 200 ms chunks.
+    async fn small_chunk_recorder(
+        pool: &Pool,
+        camera_id: CameraId,
+        storage: Arc<dyn falcon_storage::Storage>,
+        bus: Arc<dyn EventBus>,
+    ) -> Arc<Recorder> {
+        Arc::new(Recorder::new(
+            RecorderConfig {
+                target_segment_duration: Duration::from_millis(40),
+                max_segment_duration: Duration::from_millis(200),
+                chunk_duration: Duration::from_millis(200),
+                ..RecorderConfig::defaults_for_camera(camera_id)
+            },
+            Arc::new(ChunkStore::new(storage, Spool::memory())),
+            Arc::new(ConcatSegmentMuxer),
+            Arc::new(AlwaysRecord),
+            Arc::new(SqlxSegmentRepo::new(pool.clone())),
+            Arc::new(SqlxChunkRepo::new(pool.clone())),
+            Arc::new(SqlxRecordingRepo::new(pool.clone())),
+            bus,
+        ))
+    }
+
+    fn fast_backoff(camera_id: CameraId) -> SupervisorConfig {
+        SupervisorConfig {
+            camera_id,
+            backoff: BackoffConfig {
+                initial: Duration::from_millis(10),
+                max: Duration::from_millis(20),
+                multiplier: 1.0,
+            },
+            unhealthy_after_failures: 5,
+            ..SupervisorConfig::default()
+        }
+    }
+
+    /// #31 (a): a store that stops answering must not stall the RTSP pull.
+    /// The recorder blocks on its first chunk upload, yet every frame the
+    /// camera sends is still pulled off the session; a stalled pull is what
+    /// makes a camera drop the session.
+    #[tokio::test]
+    async fn a_stalled_store_does_not_stall_the_pull() {
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let camera_id = CameraId::new();
+        let cams = SqlxCameraRepo::new(pool.clone());
+        insert_camera(&cams, camera_id).await;
+        let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(64));
+        let recorder = small_chunk_recorder(
+            &pool,
+            camera_id,
+            Arc::new(StalledStore(OpendalStorage::memory().unwrap())),
+            bus.clone(),
+        )
+        .await;
+        let (drained_tx, drained_rx) = tokio::sync::oneshot::channel();
+        let pulled = Arc::new(AtomicU32::new(0));
+        let ingest: Arc<dyn CameraIngest> = Arc::new(CountingIngest {
+            camera_id,
+            frames: 600,
+            pulled: pulled.clone(),
+            drained: Arc::new(parking_lot::Mutex::new(Some(drained_tx))),
+        });
+        let supervisor = CameraSupervisor::new(
+            fast_backoff(camera_id),
+            ingest,
+            recorder,
+            Arc::new(cams),
+            bus,
+            WallClock::shared(),
+        );
+        let run = tokio::spawn(async move { supervisor.run(CancellationToken::new()).await });
+
+        let drained = tokio::time::timeout(Duration::from_secs(10), drained_rx).await;
+        run.abort();
+        assert!(
+            matches!(drained, Ok(Ok(()))),
+            "the pull stalled behind the store after {} of 600 frames",
+            pulled.load(Ordering::SeqCst)
+        );
+    }
+
+    /// A camera whose stream panics on its first poll, as a demuxer or
+    /// decoder bug would, and reports its second start.
+    struct PanickingIngest {
+        camera_id: CameraId,
+        starts: AtomicU32,
+        restarted: parking_lot::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    }
+
+    #[async_trait]
+    impl CameraIngest for PanickingIngest {
+        fn camera_id(&self) -> CameraId {
+            self.camera_id
+        }
+        async fn start(
+            &self,
+        ) -> Result<(falcon_media::StreamParameters, FrameStream), StreamError> {
+            if self.starts.fetch_add(1, Ordering::SeqCst) >= 1
+                && let Some(tx) = self.restarted.lock().take()
+            {
+                let _ = tx.send(());
+            }
+            let (params, _) = SyntheticCameraIngest::new(self.camera_id).start().await?;
+            let stream = futures::stream::poll_fn(
+                |_| -> std::task::Poll<Option<Result<falcon_media::MediaFrame, StreamError>>> {
+                    panic!("synthetic decoder panic")
+                },
+            );
+            Ok((params, Box::pin(stream)))
+        }
+    }
+
+    /// #31 (c): a panic in one camera's chain is contained to that camera.
+    /// Its supervisor restarts the chain like any other failure, and the
+    /// camera beside it keeps recording.
+    #[tokio::test]
+    async fn a_panicking_chain_restarts_and_spares_the_other_cameras() {
+        use futures::StreamExt as _;
+
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let cams = SqlxCameraRepo::new(pool.clone());
+        let (broken, healthy) = (CameraId::new(), CameraId::new());
+        insert_camera(&cams, broken).await;
+        insert_camera(&cams, healthy).await;
+        let cams: Arc<dyn CameraRepo> = Arc::new(cams);
+        let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(256));
+        let mut sub = bus.subscribe();
+        let memory =
+            || -> Arc<dyn falcon_storage::Storage> { Arc::new(OpendalStorage::memory().unwrap()) };
+
+        let (restarted_tx, restarted_rx) = tokio::sync::oneshot::channel();
+        let broken_chain = CameraSupervisor::new(
+            fast_backoff(broken),
+            Arc::new(PanickingIngest {
+                camera_id: broken,
+                starts: AtomicU32::new(0),
+                restarted: parking_lot::Mutex::new(Some(restarted_tx)),
+            }),
+            small_chunk_recorder(&pool, broken, memory(), bus.clone()).await,
+            cams.clone(),
+            bus.clone(),
+            WallClock::shared(),
+        );
+        let healthy_chain = CameraSupervisor::new(
+            fast_backoff(healthy),
+            Arc::new(
+                SyntheticCameraIngest::new(healthy)
+                    .with_frame_interval(Duration::from_millis(2))
+                    .with_keyframe_every(5)
+                    .with_total_frames(200),
+            ),
+            small_chunk_recorder(&pool, healthy, memory(), bus.clone()).await,
+            cams,
+            bus,
+            WallClock::shared(),
+        );
+        let cancel = CancellationToken::new();
+        let broken_run = tokio::spawn({
+            let cancel = cancel.clone();
+            async move { broken_chain.run(cancel).await }
+        });
+        let healthy_run = tokio::spawn({
+            let cancel = cancel.clone();
+            async move { healthy_chain.run(cancel).await }
+        });
+
+        let restarted = tokio::time::timeout(Duration::from_secs(10), restarted_rx).await;
+        let recorded = tokio::time::timeout(Duration::from_secs(10), async {
+            while let Some(evt) = sub.next().await {
+                if let falcon_core::EventPayload::SegmentWritten(s) = &evt.payload
+                    && s.camera_id == healthy
+                {
+                    return true;
+                }
+            }
+            false
+        })
+        .await;
+        let broken_alive = !broken_run.is_finished();
+        cancel.cancel();
+        let _ = healthy_run.await;
+        let _ = broken_run.await;
+
+        assert!(
+            matches!(restarted, Ok(Ok(()))),
+            "the panicking camera's chain was never restarted"
+        );
+        assert!(broken_alive, "the panicking camera's supervisor died");
+        assert_eq!(
+            recorded,
+            Ok(true),
+            "the camera beside the panicking one stopped recording"
+        );
+    }
 }

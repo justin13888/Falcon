@@ -916,6 +916,89 @@ async fn the_budget_caps_work_per_sweep() {
     assert_eq!(deleted, 5);
 }
 
+/// #31 (d): eight cameras at the shortest chunk `storage.chunk_duration`
+/// allows (2 s) seal 14,400 chunks an hour. At the production tunables
+/// retention keeps up with them: after every sweep no chunk that has waited
+/// out the decision delay is still waiting for its tier, and an hour of
+/// discarded footage is gone once the last of it has waited.
+#[tokio::test]
+async fn retention_keeps_up_with_eight_cameras_for_an_hour() {
+    const CAMERAS: usize = 8;
+    let chunk = Duration::from_secs(2);
+    let hour = Duration::from_secs(3600);
+    let per_camera = hour.as_secs() / chunk.as_secs();
+
+    let f = Fixture::new().await;
+    let mut cams = Vec::new();
+    for _ in 0..CAMERAS {
+        cams.push(f.camera().await);
+    }
+    let config = RetentionConfig::new(chunk);
+    let (interval, delay) = (config.sweep_interval, config.decision_delay);
+    let events = settings(RecordingMode::Events, 7, 7);
+    let sweeper = RetentionSweeper::new(
+        config,
+        Arc::new(StaticPolicies(
+            cams.iter().map(|c| (c.0, events.clone())).collect(),
+        )),
+        f.storage.clone(),
+        f.chunks.clone(),
+        f.reviews.clone(),
+    );
+
+    // Chunk `k` of every camera ends at `start + k * 2 s`.
+    let start = now() - days(1);
+    let ends = |k: u64| after(start, chunk.saturating_mul(u32::try_from(k).unwrap()));
+    let mut sealed = 0u64;
+    let mut deleted = 0usize;
+    let mut sweep_at = start;
+    while deleted < CAMERAS * usize::try_from(per_camera).unwrap() {
+        sweep_at = after(sweep_at, interval);
+        assert!(
+            sweep_at <= after(start, hour + delay + interval.saturating_mul(2)),
+            "retention fell behind: {deleted} chunks deleted"
+        );
+        // The recorders seal what ended since the last sweep.
+        while sealed < per_camera && ends(sealed + 1) <= sweep_at {
+            sealed += 1;
+            for &(camera_id, recording_id) in &cams {
+                let key = format!("c/{camera_id}/chunk-{sealed:08}.chunk");
+                let ended_at = ends(sealed);
+                f.chunks
+                    .open(&Chunk {
+                        storage_key: key.clone(),
+                        recording_id,
+                        camera_id,
+                        started_at: ends(sealed - 1),
+                        ended_at,
+                        size_bytes: 0,
+                        state: ChunkState::Open,
+                        motion: false,
+                        tier: ChunkTier::Pending,
+                    })
+                    .await
+                    .unwrap();
+                f.chunks.seal(&key, ended_at, 100, false).await.unwrap();
+            }
+        }
+        let report = sweeper.sweep_at(sweep_at).await.unwrap();
+        deleted += report.deleted;
+        for &(camera_id, _) in &cams {
+            let waiting = f
+                .chunks
+                .list_sealed_in_tier(camera_id, ChunkTier::Pending, before(sweep_at, delay), 1)
+                .await
+                .unwrap();
+            assert!(
+                waiting.is_empty(),
+                "a chunk that waited out the decision delay is still pending after the sweep \
+                 at {sweep_at}: {:?}",
+                waiting.first().map(|c| c.ended_at)
+            );
+        }
+    }
+}
+
 /// adr/0046: each camera is swept by its stored settings, read afresh
 /// every sweep; a camera with none keeps its footage forever.
 #[tokio::test]
