@@ -58,19 +58,21 @@ body:
     id: codes
     attributes:
       label: Codes you want addressed
-      description: The `codes` of the `warn` or `fail` checks this issue is about.
+      description: >
+        For a `fail` or `warn` report, the `codes` of the checks this issue
+        is about. A `pass` report has none: leave this empty and say what
+        goes wrong below.
       placeholder: "b_frames_present, analysis_impossible_main_h265"
-    validations:
-      required: true
   - type: textarea
     id: camera
     attributes:
       label: What the report cannot say
       description: >
-        Settings you can change on the camera (codec, substream, GOP,
-        B-frames or "smart" codecs), what you already tried, and how the
-        camera behaves in other software. A firmware version that behaved
-        differently matters most.
+        For a `pass` report, what goes wrong despite it. Settings you can
+        change on the camera (codec, substream, GOP, B-frames or "smart"
+        codecs), what you already tried, and how the camera behaves in
+        other software. A firmware version that behaved differently matters
+        most.
   - type: input
     id: falcon-version
     attributes:
