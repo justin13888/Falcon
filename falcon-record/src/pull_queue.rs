@@ -213,6 +213,19 @@ mod tests {
         assert_eq!(ms, [0, 10, 20, 70, 80]);
     }
 
+    /// The default queue holds 30 s of a 30 fps camera that also sends
+    /// 48 kHz AAC audio (1,024 samples a frame, about 47 frames a second),
+    /// since audio frames take queue slots like video frames do.
+    #[test]
+    fn the_default_queue_holds_30_seconds_of_video_and_audio() {
+        let per_second = 30 + 48_000_usize.div_ceil(1024);
+        assert!(
+            DEFAULT_CAPACITY >= 30 * per_second,
+            "{DEFAULT_CAPACITY} frames is {:.1} s of a 30 fps camera with AAC audio",
+            DEFAULT_CAPACITY as f64 / per_second as f64
+        );
+    }
+
     /// Dropping the queue's reader ends the pull, releasing the session.
     #[tokio::test]
     async fn the_pull_ends_with_its_reader() {

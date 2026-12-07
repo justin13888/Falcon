@@ -784,6 +784,292 @@ mod tests {
         );
     }
 
+    /// #31: a store stalled long enough to fill the write queue degrades
+    /// the camera's `camera:{id}` health component, so footage being
+    /// dropped is visible while the session itself stays connected.
+    #[tokio::test]
+    async fn write_queue_drops_degrade_the_cameras_health() {
+        use futures::StreamExt as _;
+
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let camera_id = CameraId::new();
+        let cams = SqlxCameraRepo::new(pool.clone());
+        insert_camera(&cams, camera_id).await;
+        let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(1024));
+        let mut sub = bus.subscribe();
+        let recorder = small_chunk_recorder(
+            &pool,
+            camera_id,
+            Arc::new(StalledStore(OpendalStorage::memory().unwrap())),
+            bus.clone(),
+        )
+        .await;
+        let ingest: Arc<dyn CameraIngest> = Arc::new(CountingIngest {
+            camera_id,
+            frames: 600,
+            pulled: Arc::new(AtomicU32::new(0)),
+            drained: Arc::new(parking_lot::Mutex::new(None)),
+        });
+        let supervisor = CameraSupervisor::new(
+            SupervisorConfig {
+                write_queue_frames: 8,
+                ..fast_backoff(camera_id)
+            },
+            ingest,
+            recorder,
+            Arc::new(cams),
+            bus,
+            WallClock::shared(),
+        );
+        let run = tokio::spawn(async move { supervisor.run(CancellationToken::new()).await });
+
+        let component = format!("camera:{camera_id}");
+        let degraded = tokio::time::timeout(Duration::from_secs(10), async {
+            while let Some(evt) = sub.next().await {
+                if let falcon_core::EventPayload::SystemHealth(h) = evt.payload
+                    && h.component == component
+                    && h.status == falcon_core::HealthStatus::Degraded
+                {
+                    return true;
+                }
+            }
+            false
+        })
+        .await;
+        run.abort();
+        assert_eq!(
+            degraded,
+            Ok(true),
+            "the write queue dropped frames but the camera stayed healthy"
+        );
+    }
+
+    /// A camera whose first `start` panics, as a malformed DESCRIBE hitting
+    /// a parser bug would, and whose later starts serve a synthetic stream.
+    /// Reports its second start.
+    struct PanickingStartIngest {
+        starts: AtomicU32,
+        inner: SyntheticCameraIngest,
+        restarted: parking_lot::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    }
+
+    #[async_trait]
+    impl CameraIngest for PanickingStartIngest {
+        fn camera_id(&self) -> CameraId {
+            self.inner.camera_id()
+        }
+        #[allow(clippy::panic)]
+        async fn start(
+            &self,
+        ) -> Result<(falcon_media::StreamParameters, FrameStream), StreamError> {
+            if self.starts.fetch_add(1, Ordering::SeqCst) == 0 {
+                panic!("synthetic DESCRIBE parser panic");
+            }
+            if let Some(tx) = self.restarted.lock().take() {
+                let _ = tx.send(());
+            }
+            self.inner.start().await
+        }
+    }
+
+    /// adr/0054: a panic in `ingest.start` is a failed connection. The
+    /// supervisor survives it, reconnects, and records the session after.
+    #[tokio::test]
+    async fn a_panic_in_ingest_start_is_a_failed_connection() {
+        use futures::StreamExt as _;
+
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let camera_id = CameraId::new();
+        let cams = SqlxCameraRepo::new(pool.clone());
+        insert_camera(&cams, camera_id).await;
+        let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(256));
+        let mut sub = bus.subscribe();
+        let recorder = small_chunk_recorder(
+            &pool,
+            camera_id,
+            Arc::new(OpendalStorage::memory().unwrap()),
+            bus.clone(),
+        )
+        .await;
+        let (restarted_tx, restarted_rx) = tokio::sync::oneshot::channel();
+        let ingest: Arc<dyn CameraIngest> = Arc::new(PanickingStartIngest {
+            starts: AtomicU32::new(0),
+            inner: SyntheticCameraIngest::new(camera_id)
+                .with_frame_interval(Duration::from_millis(2))
+                .with_keyframe_every(5)
+                .with_total_frames(200),
+            restarted: parking_lot::Mutex::new(Some(restarted_tx)),
+        });
+        let supervisor = CameraSupervisor::new(
+            fast_backoff(camera_id),
+            ingest,
+            recorder,
+            Arc::new(cams),
+            bus,
+            WallClock::shared(),
+        );
+        let cancel = CancellationToken::new();
+        let run = tokio::spawn({
+            let cancel = cancel.clone();
+            async move { supervisor.run(cancel).await }
+        });
+
+        let restarted = tokio::time::timeout(Duration::from_secs(10), restarted_rx).await;
+        let recorded = tokio::time::timeout(Duration::from_secs(10), async {
+            while let Some(evt) = sub.next().await {
+                if let falcon_core::EventPayload::SegmentWritten(s) = &evt.payload
+                    && s.camera_id == camera_id
+                {
+                    return true;
+                }
+            }
+            false
+        })
+        .await;
+        let alive = !run.is_finished();
+        cancel.cancel();
+        let ended = run.await;
+
+        assert!(
+            matches!(restarted, Ok(Ok(()))),
+            "the camera was never reconnected after its start panicked"
+        );
+        assert!(alive, "the supervisor died with its ingest's start");
+        assert_eq!(recorded, Ok(true), "nothing was recorded after the panic");
+        assert!(matches!(ended, Ok(Ok(()))), "{ended:?}");
+    }
+
+    /// A gate whose first verdict panics, as a gate or muxer bug inside the
+    /// recorder would; every later frame is recorded.
+    #[derive(Default)]
+    struct PanicOnceGate {
+        panicked: std::sync::atomic::AtomicBool,
+    }
+
+    #[async_trait]
+    impl falcon_media::MotionGate for PanicOnceGate {
+        #[allow(clippy::panic)]
+        async fn decide(
+            &self,
+            _frame: &falcon_media::MediaFrame,
+        ) -> Result<falcon_media::MotionDecision, StreamError> {
+            if !self.panicked.swap(true, Ordering::SeqCst) {
+                panic!("synthetic recorder panic");
+            }
+            Ok(falcon_media::MotionDecision::Record)
+        }
+        fn name(&self) -> &'static str {
+            "panic_once"
+        }
+    }
+
+    /// A synthetic camera that reports its second start.
+    struct ReportingIngest {
+        starts: AtomicU32,
+        inner: SyntheticCameraIngest,
+        restarted: parking_lot::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    }
+
+    #[async_trait]
+    impl CameraIngest for ReportingIngest {
+        fn camera_id(&self) -> CameraId {
+            self.inner.camera_id()
+        }
+        async fn start(
+            &self,
+        ) -> Result<(falcon_media::StreamParameters, FrameStream), StreamError> {
+            if self.starts.fetch_add(1, Ordering::SeqCst) >= 1
+                && let Some(tx) = self.restarted.lock().take()
+            {
+                let _ = tx.send(());
+            }
+            self.inner.start().await
+        }
+    }
+
+    /// adr/0054: a panic inside `Recorder::run` itself, not the pull, fails
+    /// the session alone: the supervisor reconnects and records again.
+    #[tokio::test]
+    async fn a_panic_in_the_recorder_fails_only_its_session() {
+        use futures::StreamExt as _;
+
+        let pool = Pool::connect_in_memory_for_tests().await.unwrap();
+        let camera_id = CameraId::new();
+        let cams = SqlxCameraRepo::new(pool.clone());
+        insert_camera(&cams, camera_id).await;
+        let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(256));
+        let mut sub = bus.subscribe();
+        let gate = Arc::new(PanicOnceGate::default());
+        let recorder = Arc::new(Recorder::new(
+            RecorderConfig {
+                target_segment_duration: Duration::from_millis(40),
+                max_segment_duration: Duration::from_millis(200),
+                chunk_duration: Duration::from_millis(200),
+                ..RecorderConfig::defaults_for_camera(camera_id)
+            },
+            Arc::new(ChunkStore::new(
+                Arc::new(OpendalStorage::memory().unwrap()),
+                Spool::memory(),
+            )),
+            Arc::new(ConcatSegmentMuxer),
+            gate.clone(),
+            Arc::new(SqlxSegmentRepo::new(pool.clone())),
+            Arc::new(SqlxChunkRepo::new(pool.clone())),
+            Arc::new(SqlxRecordingRepo::new(pool.clone())),
+            bus.clone(),
+        ));
+        let (restarted_tx, restarted_rx) = tokio::sync::oneshot::channel();
+        let ingest: Arc<dyn CameraIngest> = Arc::new(ReportingIngest {
+            starts: AtomicU32::new(0),
+            inner: SyntheticCameraIngest::new(camera_id)
+                .with_frame_interval(Duration::from_millis(2))
+                .with_keyframe_every(5)
+                .with_total_frames(200),
+            restarted: parking_lot::Mutex::new(Some(restarted_tx)),
+        });
+        let supervisor = CameraSupervisor::new(
+            fast_backoff(camera_id),
+            ingest,
+            recorder,
+            Arc::new(cams),
+            bus,
+            WallClock::shared(),
+        );
+        let cancel = CancellationToken::new();
+        let run = tokio::spawn({
+            let cancel = cancel.clone();
+            async move { supervisor.run(cancel).await }
+        });
+
+        let restarted = tokio::time::timeout(Duration::from_secs(10), restarted_rx).await;
+        let recorded = tokio::time::timeout(Duration::from_secs(10), async {
+            while let Some(evt) = sub.next().await {
+                if let falcon_core::EventPayload::SegmentWritten(s) = &evt.payload
+                    && s.camera_id == camera_id
+                {
+                    return true;
+                }
+            }
+            false
+        })
+        .await;
+        let alive = !run.is_finished();
+        cancel.cancel();
+        let ended = run.await;
+
+        assert!(
+            gate.panicked.load(Ordering::SeqCst),
+            "the recorder never reached its gate"
+        );
+        assert!(
+            matches!(restarted, Ok(Ok(()))),
+            "the camera was never reconnected after its recorder panicked"
+        );
+        assert!(alive, "the supervisor died with its recorder");
+        assert_eq!(recorded, Ok(true), "nothing was recorded after the panic");
+        assert!(matches!(ended, Ok(Ok(()))), "{ended:?}");
+    }
+
     /// A camera whose stream panics on its first poll, as a demuxer or
     /// decoder bug would, and reports its second start.
     struct PanickingIngest {
