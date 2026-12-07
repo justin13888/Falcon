@@ -251,6 +251,27 @@ fn an_unsealed_password_authenticates_without_an_env_var() {
     assert_eq!(creds.password, "from-the-db");
 }
 
+/// The ingest holds a camera password only as the redacting
+/// `CameraPassword` (adr/0046): formatting it never prints the secret,
+/// whether it was unsealed from the database or typed on `camera-test`.
+#[test]
+fn debug_of_the_ingest_never_prints_its_password() {
+    let mut cfg = camera_config("rtsp://cam/db");
+    cfg.username = Some("admin".into());
+    cfg.password = Some(falcon_core::CameraPassword::new("sealed-secret"));
+    let unsealed = RetinaCameraIngest::new(CameraId::new(), &cfg);
+    assert!(!format!("{unsealed:?}").contains("sealed-secret"));
+
+    let typed = RetinaCameraIngest::new(CameraId::new(), &camera_config("rtsp://cam/cli"))
+        .with_inline_credentials("admin", "typed-secret");
+    assert!(!format!("{typed:?}").contains("typed-secret"));
+    let creds = typed
+        .resolve_credentials()
+        .expect("ok")
+        .expect("credentials");
+    assert_eq!(creds.password, "typed-secret");
+}
+
 #[test]
 fn no_credentials_when_anonymous() {
     // No username -> anonymous, and the lookup is never consulted.
