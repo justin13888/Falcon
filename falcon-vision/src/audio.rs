@@ -27,6 +27,7 @@ use falcon_core::{
 };
 use futures::stream::FuturesUnordered;
 use futures::{Stream, StreamExt as _};
+use jiff::Timestamp;
 use metrics::{counter, histogram};
 use parking_lot::Mutex;
 use tokio_util::sync::CancellationToken;
@@ -121,10 +122,10 @@ impl AudioClassifier for StubAudioClassifier {
 /// the composition root over the motion-gate directory) so the analyzer names
 /// no gate type, mirroring [`crate::DecodedKeyframeSink`].
 pub trait RecordingTrigger: Send + Sync + 'static {
-    /// Force the camera's gate open for `cooldown` from now. A further call
-    /// re-arms the window from the new instant. Must be cheap and must never
-    /// block or fail.
-    fn force_open(&self, camera_id: CameraId, cooldown: Duration);
+    /// Force the camera's gate open for `cooldown` from `at`, the instant
+    /// the analyzer emitted the event, on the clock that stamps each frame's
+    /// `received_at` at ingest. Must be cheap and must never block or fail.
+    fn force_open(&self, camera_id: CameraId, at: Timestamp, cooldown: Duration);
 }
 
 /// The per-stream decode configuration one audio frame carries — enough to
@@ -612,7 +613,11 @@ impl AudioAnalyzer {
             if let Some(trigger) = &self.trigger
                 && self.config.trigger_classes.contains(&event.class)
             {
-                trigger.force_open(camera_id, self.config.trigger_cooldown);
+                // Armed from the emitting instant on the analyzer's clock —
+                // the wall clock that stamps frame `received_at` at ingest —
+                // so a recorder deciding frames late still keys the window
+                // on when those frames arrived.
+                trigger.force_open(camera_id, self.clock.now(), self.config.trigger_cooldown);
                 counter!("falcon_cv_audio_triggers_total",
                     "camera" => camera_id.to_string())
                 .increment(1);
@@ -700,11 +705,22 @@ mod tests {
 
     struct RecordingTriggerSpy {
         calls: Mutex<Vec<(CameraId, Duration)>>,
+        armed_at: Mutex<Vec<Timestamp>>,
+    }
+
+    impl RecordingTriggerSpy {
+        fn new() -> Self {
+            Self {
+                calls: Mutex::new(Vec::new()),
+                armed_at: Mutex::new(Vec::new()),
+            }
+        }
     }
 
     impl RecordingTrigger for RecordingTriggerSpy {
-        fn force_open(&self, camera_id: CameraId, cooldown: Duration) {
+        fn force_open(&self, camera_id: CameraId, at: Timestamp, cooldown: Duration) {
             self.calls.lock().push((camera_id, cooldown));
+            self.armed_at.lock().push(at);
         }
     }
 
@@ -837,9 +853,7 @@ mod tests {
             sound(AudioClass::GlassBreak, 0.95),
             sound(AudioClass::Speech, 0.95),
         ]));
-        let spy = Arc::new(RecordingTriggerSpy {
-            calls: Mutex::new(Vec::new()),
-        });
+        let spy = Arc::new(RecordingTriggerSpy::new());
         let cooldown = Duration::from_secs(30);
         let (analyzer, _repo, _bus) = analyzer_with(
             classifier,
@@ -853,16 +867,25 @@ mod tests {
         let analyzer = analyzer.with_trigger(spy.clone());
         let camera_id = CameraId::new();
         let frames = stream::iter(vec![g711_frame(camera_id)]);
+        let before = Timestamp::now();
         analyzer
             .run(frames, CancellationToken::new())
             .await
             .unwrap();
+        let after = Timestamp::now();
 
         let calls = spy.calls.lock();
         assert_eq!(
             *calls,
             vec![(camera_id, cooldown)],
             "glass_break triggers once; speech never triggers"
+        );
+        // The window is armed on the wall clock that stamps frame
+        // `received_at`, at the instant the event was emitted.
+        let armed_at = spy.armed_at.lock();
+        assert!(
+            armed_at.iter().all(|at| (before..=after).contains(at)),
+            "armed at {armed_at:?}, outside the run [{before}, {after}]"
         );
     }
 
@@ -887,9 +910,7 @@ mod tests {
             Arc::new(HealthSignal::new("cv:persistence", bus.clone())),
             "audio-writes",
         ));
-        let spy = Arc::new(RecordingTriggerSpy {
-            calls: Mutex::new(Vec::new()),
-        });
+        let spy = Arc::new(RecordingTriggerSpy::new());
         let analyzer = AudioAnalyzer::new(
             AudioAnalyzerConfig {
                 event_debounce: Duration::ZERO,

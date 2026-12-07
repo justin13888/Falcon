@@ -481,7 +481,7 @@ impl LumaDeltaGate {
     /// from the new instant (replace, not accumulate). When the window
     /// expires the gate returns to its normal visual decision with no state
     /// carried over — the luma analysis kept running throughout.
-    pub fn force_open(&self, cooldown: Duration) {
+    pub fn force_open(&self, _at: jiff::Timestamp, cooldown: Duration) {
         let until = tokio::time::Instant::now() + cooldown;
         self.state.lock().forced_open_until = Some(until);
         debug!(camera = %self.camera, cooldown_ms = cooldown.as_millis(),

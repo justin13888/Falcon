@@ -36,6 +36,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
 use falcon_core::CameraId;
+use jiff::Timestamp;
 
 use falcon_ingest::{MotionNotification, OnvifClient, OnvifError, SubscriptionTerm};
 use falcon_media::MediaFrame;
@@ -158,8 +159,14 @@ const SILENCE_WARN_AFTER: Duration = Duration::from_secs(180);
 /// [`OnvifMotionGate`] for the gate shape, and by the composition root for
 /// the trigger shape ([server/wiring.md]).
 pub trait OnvifMotionSink: Send + Sync + 'static {
-    /// The device reported motion starting (`true`) or ending (`false`).
-    fn motion(&self, active: bool);
+    /// The device reported motion starting (`true`) or ending (`false`),
+    /// delivered to Falcon at `at`.
+    ///
+    /// `at` is Falcon's own arrival stamp, on the clock that stamps each
+    /// frame's `MediaFrame::received_at` at ingest, never the device's
+    /// `UtcTime`: surveillance hardware routinely runs with a skewed or
+    /// absent RTC, and a gate compares this against frame arrival times.
+    fn motion(&self, active: bool, at: Timestamp);
 
     /// The event feed is not delivering and is not expected to shortly.
     /// Consumers that gate on it must fail open.
@@ -225,7 +232,7 @@ impl OnvifMotionGate {
 }
 
 impl OnvifMotionSink for OnvifMotionGate {
-    fn motion(&self, active: bool) {
+    fn motion(&self, active: bool, _at: Timestamp) {
         let mut state = self.state.lock();
         state.active = active;
         if active {
@@ -555,7 +562,7 @@ impl OnvifMotionSource {
                 active = notification.active,
                 "ONVIF motion notification"
             );
-            self.sink.motion(notification.active);
+            self.sink.motion(notification.active, Timestamp::now());
         }
     }
 }
@@ -634,9 +641,9 @@ impl OnvifMotionFanout {
 }
 
 impl OnvifMotionSink for OnvifMotionFanout {
-    fn motion(&self, active: bool) {
+    fn motion(&self, active: bool, at: Timestamp) {
         for sink in &self.sinks {
-            sink.motion(active);
+            sink.motion(active, at);
         }
     }
     fn feed_lost(&self) {
@@ -662,7 +669,7 @@ mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
 
     use bytes::Bytes;
-    use jiff::{SignedDuration, Timestamp};
+    use jiff::SignedDuration;
     use url::Url;
     use wiremock::matchers::{body_string_contains, method};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -979,8 +986,8 @@ mod tests {
         let gate = OnvifMotionGate::new(CameraId::new(), Duration::from_secs(5));
         gate.feed_restored();
         assert_eq!(verdict(&gate).await, MotionDecision::Record);
-        gate.motion(true);
-        gate.motion(false);
+        gate.motion(true, Timestamp::now());
+        gate.motion(false, Timestamp::now());
         tokio::time::sleep(Duration::from_secs(6)).await;
         assert_eq!(
             verdict(&gate).await,
@@ -993,7 +1000,7 @@ mod tests {
     async fn motion_start_records_and_stop_releases_after_the_cooldown() {
         let gate = OnvifMotionGate::new(CameraId::new(), Duration::from_secs(5));
         gate.feed_restored();
-        gate.motion(false);
+        gate.motion(false, Timestamp::now());
         assert_eq!(
             verdict(&gate).await,
             MotionDecision::Record,
@@ -1002,7 +1009,7 @@ mod tests {
         tokio::time::advance(Duration::from_secs(6)).await;
         assert_eq!(verdict(&gate).await, MotionDecision::Skip);
 
-        gate.motion(true);
+        gate.motion(true, Timestamp::now());
         assert_eq!(verdict(&gate).await, MotionDecision::Record);
         tokio::time::advance(Duration::from_secs(600)).await;
         assert_eq!(
@@ -1011,7 +1018,7 @@ mod tests {
             "an unclosed motion event keeps recording; only a stop edge starts the cooldown"
         );
 
-        gate.motion(false);
+        gate.motion(false, Timestamp::now());
         tokio::time::advance(Duration::from_secs(4)).await;
         assert_eq!(
             verdict(&gate).await,
@@ -1029,7 +1036,7 @@ mod tests {
     async fn a_lost_feed_fails_open_and_a_restored_one_resumes_gating() {
         let gate = OnvifMotionGate::new(CameraId::new(), Duration::from_secs(1));
         gate.feed_restored();
-        gate.motion(false);
+        gate.motion(false, Timestamp::now());
         tokio::time::advance(Duration::from_secs(2)).await;
         assert_eq!(verdict(&gate).await, MotionDecision::Skip);
 
@@ -1051,7 +1058,7 @@ mod tests {
     }
 
     impl OnvifMotionSink for RecordingSink {
-        fn motion(&self, active: bool) {
+        fn motion(&self, active: bool, _at: Timestamp) {
             if active {
                 self.starts.fetch_add(1, Ordering::SeqCst);
             } else {

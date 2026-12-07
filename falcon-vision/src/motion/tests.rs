@@ -615,7 +615,7 @@ async fn force_open_records_a_static_scene_then_releases_after_cooldown() {
         MotionDecision::Skip
     );
 
-    g.force_open(Duration::from_millis(80));
+    g.force_open(Timestamp::now(), Duration::from_millis(80));
     // While armed: keyframes and inter-frames both record, with no analysis
     // rendezvous (the CV feed has not covered these PTS values at all).
     assert_eq!(
@@ -643,10 +643,10 @@ async fn force_open_records_a_static_scene_then_releases_after_cooldown() {
 async fn force_open_rearms_from_the_new_instant() {
     let g = gate();
     observe_and_decide(&g, 0.0, &flat(100)).await;
-    g.force_open(Duration::from_millis(40));
+    g.force_open(Timestamp::now(), Duration::from_millis(40));
     tokio::time::sleep(Duration::from_millis(25)).await;
     // Re-arm: the window now runs 80ms from *this* instant.
-    g.force_open(Duration::from_millis(80));
+    g.force_open(Timestamp::now(), Duration::from_millis(80));
     tokio::time::sleep(Duration::from_millis(50)).await;
     // 75ms after the first arm (past its 40ms), inside the re-armed window.
     assert_eq!(
@@ -672,7 +672,7 @@ async fn force_open_never_closes_an_active_gate() {
         MotionDecision::Record
     );
     // An already-expired force-open window must not flip the verdict.
-    g.force_open(Duration::ZERO);
+    g.force_open(Timestamp::now(), Duration::ZERO);
     assert_eq!(
         g.decide(&inter_frame_at(3.0)).await.unwrap(),
         MotionDecision::Record,

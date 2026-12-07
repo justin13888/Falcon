@@ -312,7 +312,7 @@ fn the_onvif_subscription_also_drives_the_analysis_trigger() {
         .expect("an onvif motion source gets a trigger");
     let sink = motion.onvif_sink.clone().unwrap();
     assert_eq!(device.verdict(), falcon_vision::DeviceVerdict::Unknown);
-    sink.motion(true);
+    sink.motion(true, jiff::Timestamp::now());
     assert_eq!(device.verdict(), falcon_vision::DeviceVerdict::Motion);
     sink.feed_lost();
     assert_eq!(device.verdict(), falcon_vision::DeviceVerdict::Unknown);
@@ -349,7 +349,11 @@ fn the_chain_hands_its_analyzer_the_device_its_driver_feeds() {
                 AnalysisMotion::Onvif(d) | AnalysisMotion::Both(d) => d.clone(),
                 AnalysisMotion::Luma => panic!("{source:?} analysed as luma"),
             };
-            motion.onvif_sink.as_ref().unwrap().motion(true);
+            motion
+                .onvif_sink
+                .as_ref()
+                .unwrap()
+                .motion(true, jiff::Timestamp::now());
             assert_eq!(
                 device.verdict(),
                 DeviceVerdict::Motion,
@@ -609,10 +613,12 @@ async fn recording_trigger_forces_only_the_target_gate() {
     dir.insert(gated, gate.clone());
     dir.insert(other, other_gate.clone());
 
-    dir.force_open(gated, std::time::Duration::from_secs(30));
+    let armed = jiff::Timestamp::now();
+    dir.force_open(gated, armed, std::time::Duration::from_secs(30));
     // An unregistered camera never panics the trigger path.
     dir.force_open(
         falcon_core::CameraId::new(),
+        armed,
         std::time::Duration::from_secs(30),
     );
 
@@ -622,7 +628,7 @@ async fn recording_trigger_forces_only_the_target_gate() {
         pts: std::time::Duration::ZERO,
         dts: std::time::Duration::ZERO,
         is_keyframe: false,
-        received_at: jiff::Timestamp::now(),
+        received_at: armed,
     };
     assert_eq!(
         gate.decide(&frame).await.unwrap(),
