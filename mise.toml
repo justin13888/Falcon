@@ -318,13 +318,16 @@ run = "bash deploy/helm/falcon/e2e/kind.sh"
 
 [tasks."bench:cpu-budget"]
 description = "CPU budget (adr/0011): 8 cameras with substreams, 4 pinned cores, no gaps, lag p95 < 2 s, CPU <= 70%"
-# Needs ffmpeg and taskset on PATH, a YOLO ONNX model in
-# FALCON_BENCH_YOLO_MODEL and an ONNX Runtime library ort can load. It
-# fails, never skips, when one is missing: a skipped gate proves nothing.
+# Needs ffmpeg and taskset on PATH and an ONNX Runtime library ort can load.
+# The detector is the pinned default the image ships, installed by the
+# built binary's `falcon models fetch` (adr/0055) unless
+# FALCON_BENCH_YOLO_MODEL names another. It fails, never skips, when one is
+# missing: a skipped gate proves nothing.
 tools = { "github:bluenviron/mediamtx" = "1.22.1" }
 run = [
     "cargo build --release -p falcon-server --features dev-noauth",
-    "cargo run --release -p falcon-bench -- --scenario cpu-budget --duration 60 --falcon-bin target/release/falcon",
+    "target/release/falcon models fetch --dir target/models",
+    "FALCON_BENCH_YOLO_MODEL=\"${FALCON_BENCH_YOLO_MODEL:-target/models/yolo11n.onnx}\" cargo run --release -p falcon-bench -- --scenario cpu-budget --duration 60 --falcon-bin target/release/falcon",
 ]
 
 [tasks."e2e:mediamtx"]
