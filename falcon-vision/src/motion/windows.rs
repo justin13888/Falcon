@@ -22,9 +22,10 @@ pub(super) const MAX_WINDOWS: usize = 64;
 
 /// How far behind the newest frame decided a closed window must end before
 /// it is dropped. Frames are decided in roughly arrival order, but not
-/// exactly: a camera's audio and video interleave, and the wall clock can
-/// step. The slack keeps a window for those stragglers; the cap bounds
-/// memory regardless.
+/// exactly: a camera's audio and video interleave. The slack keeps a window
+/// for those stragglers; the cap bounds memory regardless. A frame further
+/// behind than the slack is the wall clock stepping back, and restarts the
+/// horizon from it.
 pub(super) const PRUNE_SLACK: SignedDuration = SignedDuration::from_secs(60);
 
 /// `at + span`, saturating at the end of time rather than failing: a window
@@ -34,6 +35,12 @@ pub(super) fn after(at: Timestamp, span: Duration) -> Timestamp {
         .ok()
         .and_then(|span| at.checked_add(span).ok())
         .unwrap_or(Timestamp::MAX)
+}
+
+/// The arrival instant before which a closed window can match no frame,
+/// given the newest frame decided.
+fn horizon(newest: Timestamp) -> Timestamp {
+    newest.checked_sub(PRUNE_SLACK).unwrap_or(Timestamp::MIN)
 }
 
 /// One window of arrival instants: `[start, end)`, or open-ended from
@@ -63,9 +70,14 @@ impl Window {
 pub(super) struct ArrivalWindows {
     /// In the order they were opened.
     windows: VecDeque<Window>,
-    /// The latest arrival instant asked about; windows ending well before
-    /// it can no longer match a frame.
+    /// The latest arrival instant asked about since the wall clock last
+    /// stepped back; windows ending well before it can no longer match a
+    /// frame.
     newest_decided: Option<Timestamp>,
+    /// A window was added already behind the horizon: the clock stepped
+    /// back while the recorder still decides frames from before the step.
+    /// Pruning waits until those frames are decided and the step is seen.
+    stepped_back: bool,
 }
 
 impl ArrivalWindows {
@@ -102,11 +114,22 @@ impl ArrivalWindows {
     /// Whether a frame that arrived at `at` falls inside any window. Also
     /// advances the pruning horizon, so call it once per decided frame.
     pub(super) fn contains(&mut self, at: Timestamp) -> bool {
-        let newest = self.newest_decided.map_or(at, |newest| newest.max(at));
+        let newest = match self.newest_decided {
+            // The clock stepped back past the slack: every window opened
+            // since ends behind the old horizon, so start it again here.
+            Some(newest) if at < horizon(newest) => {
+                self.stepped_back = false;
+                at
+            }
+            Some(newest) => newest.max(at),
+            None => at,
+        };
         self.newest_decided = Some(newest);
-        let horizon = newest.checked_sub(PRUNE_SLACK).unwrap_or(Timestamp::MIN);
-        self.windows
-            .retain(|w| w.end.is_none_or(|end| end > horizon));
+        if !self.stepped_back {
+            let horizon = horizon(newest);
+            self.windows
+                .retain(|w| w.end.is_none_or(|end| end > horizon));
+        }
         self.windows.iter().any(|w| w.contains(at))
     }
 
@@ -121,6 +144,11 @@ impl ArrivalWindows {
     }
 
     fn push(&mut self, window: Window) {
+        if let (Some(newest), Some(end)) = (self.newest_decided, window.end)
+            && end <= horizon(newest)
+        {
+            self.stepped_back = true;
+        }
         // A window that starts inside the latest one extends it: re-arming
         // before a window ends lengthens it instead of adding a second.
         if let Some(last) = self.windows.back_mut()
