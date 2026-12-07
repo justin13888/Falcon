@@ -84,13 +84,14 @@ Test modules opt out locally with `#![allow(clippy::unwrap_used, …)]`
 
 | Profile | Settings |
 |---|---|
-| `release` | `lto = "thin"`, `codegen-units = 1`, `panic = "abort"`, `strip = "symbols"`, `opt-level = 3`, `debug = false` |
+| `release` | `lto = "thin"`, `codegen-units = 1`, `panic = "unwind"`, `strip = "symbols"`, `opt-level = 3`, `debug = false` |
 | `dev` | `opt-level = 0`, incremental, `debug = "line-tables-only"` |
 | `dev.package."*"` | `debug = false` — dependencies only, the glob does not match workspace members; **inherited by `test`** |
 | `test` | `opt-level = 1`, `debug = "line-tables-only"` |
 
-`panic = "abort"` is deliberate: it pairs with the fail-fast/restart-whole
-philosophy ([architecture](../architecture.md) D5) and shrinks the binary.
+`panic = "unwind"` is deliberate (adr/0030): a panic is caught at its
+task's boundary and the task restarts, so one camera's codec bug never
+stops the others ([core/shutdown](../core/shutdown.md)).
 Note `tracing` is compiled with `release_max_level_debug`
 (`Cargo.toml:45`): `trace!` sites vanish from release binaries.
 
@@ -197,11 +198,12 @@ produces them (commented `COPY`).
 
 `ort` is built with `load-dynamic` (workspace manifest): the binary contains
 no ONNX Runtime and resolves `libonnxruntime` with `dlopen` on first use.
-That load path has **no error return** — `ort` panics, and the release
-profile's `panic = "abort"` turns that into an immediate process death with
-no typed error, no `SystemHealth` transition, and no graceful shutdown. A
-runtime that is merely absent is therefore not a degraded deployment; it is
-a crash the moment any model is configured.
+That load path has **no error return** — `ort` panics, with no typed
+error and no `SystemHealth` transition. The panic is contained to the task
+that loaded the model, which restarts and panics again once a minute
+(adr/0054). A runtime that is merely absent is therefore not a degraded
+deployment; it is analysis that never runs the moment any model is
+configured.
 
 The image consequently ships the runtime:
 

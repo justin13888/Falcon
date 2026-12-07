@@ -362,7 +362,9 @@ impl MotionGate for OnvifMotionGate {
 ///
 /// Runs as a supervised task ([core/shutdown.md]); `cancel` ends it, and it
 /// unsubscribes on the way out so the device can release its queue rather
-/// than holding it until expiry.
+/// than holding it until expiry. A clone subscribes afresh, so a supervisor
+/// can run it again after a failure.
+#[derive(Clone)]
 pub struct OnvifMotionSource {
     client: OnvifClient,
     camera: String,
@@ -630,6 +632,10 @@ impl MotionGate for OnvifBackedGate {
             return self.onvif.decide(frame).await;
         }
         Ok(visual)
+    }
+
+    fn take_late_motion(&self) -> Option<std::time::Duration> {
+        self.luma.take_late_motion()
     }
 
     fn name(&self) -> &'static str {

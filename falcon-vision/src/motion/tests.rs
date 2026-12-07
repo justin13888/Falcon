@@ -252,34 +252,103 @@ async fn weak_motion_holds_the_gate_but_cannot_arm_it() {
     }
 }
 
-/// The trigger is retroactive to the triggering keyframe: decide() on the
-/// keyframe waits for that keyframe's own analysis, so the IDR that carries
-/// the motion is recorded (skipping it would poison the whole GOP).
+/// adr/0053: decide() never waits for analysis. A keyframe decided before
+/// its analysis gets the held verdict, and the trigger analysis confirms for
+/// it afterwards is reported once as late motion from that keyframe.
 #[tokio::test]
-async fn decide_waits_for_the_keyframes_own_analysis() {
-    let g = std::sync::Arc::new(gate());
-    g.observe_keyframe(Duration::ZERO, &flat(100));
-
-    let g2 = g.clone();
-    let handle = tokio::spawn(async move { g2.decide(&keyframe_at(2.0)).await.unwrap() });
-    // Let decide() start waiting, then land the analysis with the trigger.
-    tokio::time::sleep(Duration::from_millis(20)).await;
+async fn a_trigger_confirmed_after_its_keyframe_was_decided_is_late_motion() {
+    let g = gate();
+    observe_and_decide(&g, 0.0, &flat(100)).await;
+    assert_eq!(g.take_late_motion(), None);
+    // Analysis stalls: keyframes 2 and 4 and the frames between them are
+    // answered at once with the held Idle verdict.
+    for frame in [keyframe_at(2.0), inter_frame_at(3.0), keyframe_at(4.0)] {
+        assert_eq!(g.decide(&frame).await.unwrap(), MotionDecision::Skip);
+    }
+    // Analysis catches up: the subject was there from keyframe 2.
     g.observe_keyframe(Duration::from_secs(2), &with_block(100, 200, 80, 40));
-    assert_eq!(handle.await.unwrap(), MotionDecision::Record);
+    g.observe_keyframe(Duration::from_secs(4), &with_block(100, 200, 80, 40));
+    assert_eq!(g.take_late_motion(), Some(Duration::from_secs(2)));
+    assert_eq!(g.take_late_motion(), None, "taking it clears it");
+    // The gate is armed now, so what follows records on time.
+    assert_eq!(
+        g.decide(&inter_frame_at(4.5)).await.unwrap(),
+        MotionDecision::Record
+    );
+}
+
+/// A trigger analysed before its keyframe is decided is on time, not late,
+/// and so is one landing while the gate already answers Record.
+#[tokio::test]
+async fn a_trigger_the_recorder_has_not_reached_is_not_late() {
+    let g = gate();
+    observe_and_decide(&g, 0.0, &flat(100)).await;
+    // Analysis ahead of the recorder.
+    g.observe_keyframe(Duration::from_secs(2), &with_block(100, 200, 80, 40));
+    assert_eq!(
+        g.decide(&keyframe_at(2.0)).await.unwrap(),
+        MotionDecision::Record
+    );
+    // Armed: a later trigger the recorder already passed was recorded.
+    assert_eq!(
+        g.decide(&keyframe_at(4.0)).await.unwrap(),
+        MotionDecision::Record
+    );
+    g.observe_keyframe(Duration::from_secs(4), &flat(100));
+    assert_eq!(g.take_late_motion(), None);
+}
+
+/// Late motion starts where the Skip answers began when the trigger is
+/// older than them: the frames before were answered Record already.
+#[tokio::test]
+async fn late_motion_starts_no_earlier_than_the_skips() {
+    let block = with_block(100, 200, 80, 40);
+    let g = gate();
+    observe_and_decide(&g, 0.0, &flat(100)).await;
+    g.observe_keyframe(Duration::from_secs(2), &block);
+    // Armed: the recorder runs ahead of analysis through 16 s.
+    for pts in (1..=8).map(|k| f64::from(k) * 2.0) {
+        assert_eq!(
+            g.decide(&keyframe_at(pts)).await.unwrap(),
+            MotionDecision::Record
+        );
+    }
+    // Analysis of 4-14 s: the subject leaves at 4 s and the gate releases
+    // a cooldown later, at 14 s.
+    for k in 2..=7 {
+        g.observe_keyframe(Duration::from_secs(k * 2), &flat(100));
+    }
+    assert_eq!(g.take_late_motion(), None, "every frame so far was Record");
+    assert_eq!(
+        g.decide(&keyframe_at(18.0)).await.unwrap(),
+        MotionDecision::Skip
+    );
+    // The subject is back at 16 s, which was answered Record; 18 s was not.
+    g.observe_keyframe(Duration::from_secs(16), &block);
+    assert_eq!(g.take_late_motion(), Some(Duration::from_secs(18)));
+}
+
+/// A fresh media timeline (a reconnect) forgets late motion found on the
+/// old one: its PTS mean nothing on the new one.
+#[tokio::test]
+async fn a_new_timeline_forgets_late_motion() {
+    let g = gate();
+    observe_and_decide(&g, 0.0, &flat(100)).await;
+    g.decide(&keyframe_at(2.0)).await.unwrap();
+    g.observe_keyframe(Duration::from_secs(2), &with_block(100, 200, 80, 40));
+    g.decide(&keyframe_at(0.5)).await.unwrap();
+    assert_eq!(g.take_late_motion(), None);
 }
 
 /// When no analysis arrives (CV feed stalled or the keyframe was dropped
-/// from the ring), decide() holds the last verdict after the bounded wait
-/// instead of stalling recording.
+/// from the ring), decide() holds the last verdict without waiting.
 #[tokio::test]
-async fn decide_times_out_and_holds_last_verdict() {
-    tokio::time::pause();
+async fn decide_holds_the_last_verdict_without_analysis() {
     let g = gate();
     // Arm the gate first so "last verdict" is observable as Record.
     observe_and_decide(&g, 0.0, &flat(100)).await;
     observe_and_decide(&g, 2.0, &with_block(100, 200, 80, 40)).await;
-    // No analysis for t=4 ever arrives; auto-advanced time trips the
-    // VERDICT_WAIT_TIMEOUT and the armed verdict holds.
+    // No analysis for t=4 ever arrives; the armed verdict holds at once.
     let verdict = g.decide(&keyframe_at(4.0)).await.unwrap();
     assert_eq!(verdict, MotionDecision::Record);
 }

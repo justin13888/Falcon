@@ -7,6 +7,7 @@
 mod chunking;
 mod error;
 mod orphan;
+mod pull_queue;
 mod recorder;
 mod recovery;
 mod retention;

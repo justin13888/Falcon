@@ -25,7 +25,7 @@ use futures::StreamExt as _;
 use tokio::sync::{Mutex, mpsc};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
-use tracing::{Instrument as _, error, info, warn};
+use tracing::{Instrument as _, info, warn};
 
 use falcon_ingest::{build_camera_ingest, build_substream_ingest};
 
@@ -174,30 +174,32 @@ impl CameraRegistry {
         let mut tasks = Vec::new();
 
         // SegmentWritten bus listener keeping the assembler's window current.
-        let bus_sub = self.deps.event_bus.subscribe();
+        // The first subscription is taken here, before the chain records,
+        // so no segment is missed; a restart subscribes afresh.
+        let bus = self.deps.event_bus.clone();
+        let mut first_sub = Some(bus.subscribe());
         let bus_cancel = token.clone();
         let bus_assembler = assembler.clone();
-        tasks.push(spawn_chain_unit(
-            "hls-bus-listener",
-            self.deps.shutdown.clone(),
-            token.clone(),
-            async move {
+        tasks.push(spawn_chain("hls-bus-listener", token.clone(), move || {
+            let bus_sub = first_sub.take().unwrap_or_else(|| bus.subscribe());
+            let (cancel, assembler) = (bus_cancel.clone(), bus_assembler.clone());
+            Some(async move {
                 tokio::pin!(bus_sub);
                 loop {
                     tokio::select! {
-                        () = bus_cancel.cancelled() => break,
+                        () = cancel.cancelled() => break,
                         evt = bus_sub.next() => match evt {
                             Some(evt) => {
                                 if let falcon_core::EventPayload::SegmentWritten(s) = &evt.payload {
-                                    bus_assembler.ingest_event(s);
+                                    assembler.ingest_event(s);
                                 }
                             }
                             None => break,
                         },
                     }
                 }
-            },
-        ));
+            })
+        }));
 
         let muxer = Arc::new(Mp4SegmentMuxer::new());
         if let Some(gate) = motion.selected.luma.clone() {
@@ -210,12 +212,9 @@ impl CameraRegistry {
         // rest of the chain rather than leaking one per rebuild.
         if let Some(source) = motion.onvif_source(cfg) {
             let events_cancel = token.clone();
-            tasks.push(spawn_chain_unit(
-                "onvif-events",
-                self.deps.shutdown.clone(),
-                token.clone(),
-                source.run(events_cancel),
-            ));
+            tasks.push(spawn_chain("onvif-events", token.clone(), move || {
+                Some(source.clone().run(events_cancel.clone()))
+            }));
         }
         let recorder = Arc::new(
             Recorder::new(
@@ -290,62 +289,60 @@ impl CameraRegistry {
                 .as_ref()
                 .filter(|_| plan.source == AnalysisSource::MainKeyframes)
                 .map(|b| b.subscribe());
-            for (name, task) in
+            for (name, factory) in
                 rig.camera_tasks(cfg, substream, keyframes, motion.device.clone(), &token)
             {
-                tasks.push(spawn_chain_unit(
-                    name,
-                    self.deps.shutdown.clone(),
-                    token.clone(),
-                    task,
-                ));
+                tasks.push(spawn_chain(name, token.clone(), factory));
             }
         }
         if let (Some(cv_tx), Some(broadcaster)) = (pump, &broadcaster) {
             {
-                let mut sub = broadcaster.subscribe();
-                let tx = cv_tx.clone();
-                let fw_cancel = token.clone();
-                tasks.push(spawn_chain_unit(
+                let broadcaster = broadcaster.clone();
+                let mut first_sub = Some(broadcaster.subscribe());
+                let (cv_tx, cancel) = (cv_tx.clone(), token.clone());
+                tasks.push(spawn_chain(
                     "cv-keyframe-forwarder",
-                    self.deps.shutdown.clone(),
                     token.clone(),
-                    async move {
-                        loop {
-                            tokio::select! {
-                                () = fw_cancel.cancelled() => break,
-                                notice = sub.next() => match notice {
-                                    Some(n) => {
-                                        let kf = SchedulerKeyframe {
-                                            camera_id: n.camera_id,
-                                            // Exhaustive codec mirror
-                                            // (cv/pipeline.md D1): a new
-                                            // stream codec fails to compile
-                                            // here, never silently
-                                            // misroutes past the codec
-                                            // gate (D7).
-                                            codec: match n.codec {
-                                                VideoCodec::H264 => KeyframeCodec::H264,
-                                                VideoCodec::H265 => KeyframeCodec::H265,
-                                            },
-                                            payload: n.payload,
-                                            pts: n.pts,
-                                        };
-                                        tokio::select! {
-                                            () = fw_cancel.cancelled() => break,
-                                            sent = tx.send(kf) => {
-                                                if sent.is_err() {
-                                                    // Scheduler gone: the
-                                                    // process is unwinding.
-                                                    break;
+                    move || {
+                        let mut sub = first_sub.take().unwrap_or_else(|| broadcaster.subscribe());
+                        let (tx, fw_cancel) = (cv_tx.clone(), cancel.clone());
+                        Some(async move {
+                            loop {
+                                tokio::select! {
+                                    () = fw_cancel.cancelled() => break,
+                                    notice = sub.next() => match notice {
+                                        Some(n) => {
+                                            let kf = SchedulerKeyframe {
+                                                camera_id: n.camera_id,
+                                                // Exhaustive codec mirror
+                                                // (cv/pipeline.md D1): a new
+                                                // stream codec fails to compile
+                                                // here, never silently
+                                                // misroutes past the codec
+                                                // gate (D7).
+                                                codec: match n.codec {
+                                                    VideoCodec::H264 => KeyframeCodec::H264,
+                                                    VideoCodec::H265 => KeyframeCodec::H265,
+                                                },
+                                                payload: n.payload,
+                                                pts: n.pts,
+                                            };
+                                            tokio::select! {
+                                                () = fw_cancel.cancelled() => break,
+                                                sent = tx.send(kf) => {
+                                                    if sent.is_err() {
+                                                        // Scheduler gone: the
+                                                        // process is unwinding.
+                                                        break;
+                                                    }
                                                 }
                                             }
                                         }
-                                    }
-                                    None => break,
-                                },
+                                        None => break,
+                                    },
+                                }
                             }
-                        }
+                        })
                     },
                 ));
             }
@@ -366,12 +363,11 @@ impl CameraRegistry {
         };
 
         let sup_cancel = token.clone();
-        tasks.push(spawn_chain(
-            "camera-supervisor",
-            self.deps.shutdown.clone(),
-            token.clone(),
-            async move { supervisor.run(sup_cancel).await },
-        ));
+        let supervisor = Arc::new(supervisor);
+        tasks.push(spawn_chain("camera-supervisor", token.clone(), move || {
+            let (supervisor, cancel) = (supervisor.clone(), sup_cancel.clone());
+            Some(async move { supervisor.run(cancel).await })
+        }));
 
         chains.insert(
             cfg.id,
@@ -469,59 +465,25 @@ impl CameraRegistry {
     }
 }
 
-/// Supervision for camera-chain tasks, with one deviation from
-/// [`falcon_core::spawn_supervised`]: an `Ok` exit after the chain's **own**
-/// token was cancelled is a deliberate removal / rebuild, not a process
-/// failure, and must not trip the root ([core/shutdown] D1 still holds for
-/// every other exit — an error or an unexpected `Ok` triggers shutdown).
-fn spawn_chain<F, T, E>(
+/// Supervision for a camera-chain task (adr/0054): [`falcon_core::supervise`]
+/// under the chain's **own** token, so a removal or rebuild ends it and any
+/// other exit restarts it with jittered backoff. Every chain task's factory
+/// can make it again, including the analyzer and its feed, which share the
+/// chain's analysis channel behind locks.
+fn spawn_chain<F, Fut>(
     name: &'static str,
-    shutdown: GracefulShutdown,
     chain_token: CancellationToken,
-    fut: F,
+    factory: F,
 ) -> JoinHandle<()>
 where
-    F: Future<Output = Result<T, E>> + Send + 'static,
-    T: Send + 'static,
-    E: std::fmt::Display + Send + 'static,
+    F: FnMut() -> Option<Fut> + Send + 'static,
+    Fut: Future + Send + 'static,
+    Fut::Output: falcon_core::TaskExit,
 {
     let span = tracing::info_span!(parent: tracing::Span::current(), "supervised", task = name);
-    tokio::spawn(
-        async move {
-            match fut.await {
-                Err(e) => {
-                    error!(task = name, error = %e, "supervised task failed; triggering shutdown");
-                    shutdown.trigger();
-                }
-                Ok(_) => {
-                    if !chain_token.is_cancelled() && !shutdown.is_shutting_down() {
-                        warn!(
-                            task = name,
-                            "supervised task exited Ok unexpectedly; triggering shutdown"
-                        );
-                        shutdown.trigger();
-                    }
-                }
-            }
-        }
-        .instrument(span),
-    )
-}
-
-/// [`spawn_chain`] for unit-returning futures (bus listener, CV forwarder).
-fn spawn_chain_unit<F>(
-    name: &'static str,
-    shutdown: GracefulShutdown,
-    chain_token: CancellationToken,
-    fut: F,
-) -> JoinHandle<()>
-where
-    F: Future<Output = ()> + Send + 'static,
-{
-    spawn_chain(name, shutdown, chain_token, async move {
-        fut.await;
-        Ok::<(), std::convert::Infallible>(())
-    })
+    let backoff =
+        falcon_core::Backoff::new(falcon_core::RESTART_INITIAL, falcon_core::RESTART_MAX, 2.0);
+    tokio::spawn(falcon_core::supervise(name, chain_token, backoff, factory).instrument(span))
 }
 
 /// A registry over `infra` for tests, analysing with `analysis` when given.

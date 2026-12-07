@@ -267,17 +267,21 @@ impl Reconciler {
         cancel: CancellationToken,
     ) -> JoinHandle<()> {
         let this = self.clone();
-        falcon_core::spawn_supervised_unit("camera-reconciler", shutdown.clone(), async move {
-            let mut interval = tokio::time::interval(RECONCILE_INTERVAL);
-            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            // Boot has just reconciled; the first poll waits an interval.
-            interval.tick().await;
-            loop {
-                tokio::select! {
-                    () = cancel.cancelled() => break,
-                    _ = interval.tick() => {
-                        if let Err(e) = this.reconcile_all().await {
-                            warn!(error = %e, "camera reconcile failed; retrying next interval");
+        falcon_core::spawn_supervised("camera-reconciler", shutdown.clone(), move || {
+            let (this, cancel) = (this.clone(), cancel.clone());
+            async move {
+                let mut interval = tokio::time::interval(RECONCILE_INTERVAL);
+                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                // Boot has just reconciled; the first poll waits an interval.
+                interval.tick().await;
+                loop {
+                    tokio::select! {
+                        () = cancel.cancelled() => break,
+                        _ = interval.tick() => {
+                            if let Err(e) = this.reconcile_all().await {
+                                warn!(error = %e,
+                                    "camera reconcile failed; retrying next interval");
+                            }
                         }
                     }
                 }

@@ -48,6 +48,14 @@ pub trait ChunkRepo: Send + Sync + 'static {
     ) -> Result<Vec<Chunk>, DbError>;
     /// Record what retention keeps a chunk as. 0 rows → `NotFound`.
     async fn set_tier(&self, key: &str, tier: ChunkTier) -> Result<(), DbError>;
+    /// Mark as having motion the camera's sealed chunks still awaiting
+    /// their tier that end after `after`: motion analysis reported late
+    /// (adr/0053). Returns how many it marked.
+    async fn mark_motion_after(
+        &self,
+        camera_id: CameraId,
+        after: Timestamp,
+    ) -> Result<u64, DbError>;
     /// Whether any of the camera's sealed chunks with motion overlaps
     /// `[from, to]`: the motion-mode pre- and post-roll check.
     async fn motion_between(
@@ -237,6 +245,26 @@ impl ChunkRepo for SqlxChunkRepo {
     }
 
     #[instrument(skip(self), fields(camera_id = %camera_id))]
+    async fn mark_motion_after(
+        &self,
+        camera_id: CameraId,
+        after: Timestamp,
+    ) -> Result<u64, DbError> {
+        Ok(on_pool!(self.pool, |p| sqlx::query(
+            "UPDATE chunks SET motion = $1 \
+             WHERE camera_id = $2 AND state = 'sealed' AND tier = 'pending' \
+             AND ended_at > $3 AND motion = $4"
+        )
+        .bind(true)
+        .bind(camera_id.to_string())
+        .bind(SqlTimestamp(after))
+        .bind(false)
+        .execute(p)
+        .await?
+        .rows_affected()))
+    }
+
+    #[instrument(skip(self), fields(camera_id = %camera_id))]
     async fn motion_between(
         &self,
         camera_id: CameraId,
@@ -353,6 +381,7 @@ mod tests {
         expiry_and_eviction_feeds_take_sealed_chunks_by_end,
         tiers_partition_the_expiry_feed,
         motion_between_sees_only_sealed_chunks_with_motion,
+        late_motion_marks_only_pending_sealed_chunks_ending_after_it,
         quota_counts_tiered_bytes_and_evicts_events_last,
         delete_cascades_to_the_fragment_index,
     );
@@ -657,6 +686,51 @@ mod tests {
                 .motion_between(CameraId::new(), min(0), min(3))
                 .await
                 .unwrap()
+        );
+    }
+
+    /// Late motion (adr/0053) marks the camera's sealed chunks still
+    /// awaiting their tier that end after it, and nothing else: not a chunk
+    /// ending at it, not an open one (the recorder marks that in memory),
+    /// not a tiered one, not another camera's.
+    async fn late_motion_marks_only_pending_sealed_chunks_ending_after_it(pool: Pool) {
+        let (pool, cam, rec) = setup(pool).await;
+        let repo = SqlxChunkRepo::new(pool.clone());
+        let (other, other_rec) = {
+            let (_, c, r) = setup(pool).await;
+            (c, r)
+        };
+        let base = Timestamp::now() - SignedDuration::from_hours(1);
+        let min = |m: i64| base + SignedDuration::from_mins(m);
+        // Chunks span [m, m + 1] minutes.
+        let before = sealed(&repo, (cam, rec), 0, min(0), 1, false).await;
+        let onset = sealed(&repo, (cam, rec), 1, min(1), 1, false).await;
+        let tiered = sealed(&repo, (cam, rec), 2, min(2), 1, false).await;
+        repo.set_tier(&tiered.storage_key, ChunkTier::Continuous)
+            .await
+            .unwrap();
+        let after = sealed(&repo, (cam, rec), 3, min(3), 1, false).await;
+        let open = chunk(cam, rec, 4, min(4));
+        repo.open(&open).await.unwrap();
+        let elsewhere = sealed(&repo, (other, other_rec), 9, min(3), 1, false).await;
+
+        // Motion from the end of chunk 0, inside chunk 1.
+        assert_eq!(repo.mark_motion_after(cam, min(1)).await.unwrap(), 2);
+        let motion = |c: &Chunk| {
+            let repo = repo.clone();
+            let key = c.storage_key.clone();
+            async move { repo.get(&key).await.unwrap().unwrap().motion }
+        };
+        assert!(!motion(&before).await, "a chunk ending at the onset");
+        assert!(motion(&onset).await);
+        assert!(!motion(&tiered).await, "a chunk already tiered");
+        assert!(motion(&after).await);
+        assert!(!motion(&open).await, "an open chunk");
+        assert!(!motion(&elsewhere).await, "another camera's chunk");
+        assert_eq!(
+            repo.mark_motion_after(cam, min(1)).await.unwrap(),
+            0,
+            "marking again changes nothing"
         );
     }
 
