@@ -947,3 +947,149 @@ async fn credentials_need_the_master_key() {
         .assert_status(201);
     h.client.assert_conformance();
 }
+
+/// Issue 104: a row stored before credentials moved to the sealed field
+/// (migration 0016) may hold them in a URL. No answer ever carries them:
+/// every stored URL is answered with its userinfo stripped, even one that
+/// no longer parses.
+#[tokio::test]
+async fn credentials_stored_in_a_url_are_never_answered() {
+    const STORED_ONVIF: &str = "http://admin:hunter2@cam.lan/onvif/device_service";
+    const ANSWERED_ONVIF: &str = "http://cam.lan/onvif/device_service";
+    let lifecycle = Arc::new(RecordingLifecycle::default());
+    let h = harness(&lifecycle).await;
+    // (name, stored url, stored substream, answered url, answered substream)
+    let cases = [
+        (
+            "both",
+            "rtsp://admin:hunter2@cam.lan/main",
+            Some("rtsp://admin:hunter2@cam.lan/sub"),
+            "rtsp://cam.lan/main",
+            Some("rtsp://cam.lan/sub"),
+        ),
+        (
+            "user-only",
+            "rtsp://hunter2@cam.lan/main",
+            None,
+            "rtsp://cam.lan/main",
+            None,
+        ),
+        (
+            "unparsable",
+            "rtsp://admin:hunter2@cam.lan:99999/main",
+            None,
+            "rtsp://cam.lan:99999/main",
+            None,
+        ),
+    ];
+    let mut ids = Vec::new();
+    for (name, url, substream, _, _) in cases {
+        let mut cfg = testkit::synthetic_camera_config(CameraId::new());
+        cfg.name = name.to_owned();
+        cfg.substream_url = substream.map(|s| url::Url::parse(s).unwrap());
+        // The ONVIF URL rides along on every case; `onvif_events` stays off.
+        cfg.onvif_url = Some(url::Url::parse(STORED_ONVIF).unwrap());
+        let mut record = testkit::camera_record(&cfg);
+        record.camera.url = url.to_owned();
+        h.infra.repos.cameras.create_record(&record).await.unwrap();
+        ids.push(cfg.id);
+    }
+
+    let res = h.client.get("/api/cameras").bearer(VIEWER).send().await;
+    res.assert_status(200);
+    let list: Value = res.json();
+    assert!(
+        !list.to_string().contains("hunter2"),
+        "the list answers no stored credentials: {list}"
+    );
+    for ((_, _, _, url, substream), id) in cases.into_iter().zip(ids) {
+        let res = h
+            .client
+            .get(&format!("/api/cameras/{id}"))
+            .bearer(VIEWER)
+            .send()
+            .await;
+        res.assert_status(200);
+        let camera: Value = res.json();
+        assert!(
+            !camera.to_string().contains("hunter2"),
+            "a camera answers no stored credentials: {camera}"
+        );
+        assert_eq!(camera["url"], url);
+        assert_eq!(camera["settings"]["substream_url"], json!(substream));
+        assert_eq!(camera["settings"]["onvif_url"], ANSWERED_ONVIF);
+    }
+    h.client.assert_conformance();
+}
+
+/// Issue 104's recovery: a camera stored with credentials in its URL is
+/// fixed by the existing `PATCH`, the URL without them and the credentials
+/// sealed. A `PATCH` that leaves the URL alone is refused without echoing
+/// it, and no answer on the way carries the credentials.
+#[tokio::test]
+async fn a_camera_with_credentials_in_its_url_is_fixed_by_a_patch() {
+    let lifecycle = Arc::new(RecordingLifecycle::default());
+    let h = harness(&lifecycle).await;
+    let cfg = testkit::synthetic_camera_config(CameraId::new());
+    let mut record = testkit::camera_record(&cfg);
+    record.camera.url = "rtsp://admin:hunter2@cam.lan/main".into();
+    h.infra.repos.cameras.create_record(&record).await.unwrap();
+    let id = cfg.id;
+    let revision = h
+        .infra
+        .repos
+        .cameras
+        .get_record(id)
+        .await
+        .unwrap()
+        .unwrap()
+        .config_revision;
+
+    let res = h
+        .client
+        .patch(&format!("/api/cameras/{id}"))
+        .bearer(ADMIN)
+        .json(&json!({ "name": "porch" }))
+        .send()
+        .await;
+    res.assert_problem(400, &problem("bad-request"));
+    let detail = res.problem().detail.unwrap();
+    assert_eq!(
+        detail,
+        "camera.url must not carry credentials; send them as `credentials`"
+    );
+    assert!(!detail.contains("hunter2"));
+    let stored = h.infra.repos.cameras.get_record(id).await.unwrap().unwrap();
+    assert_eq!(stored.config_revision, revision, "unwritten");
+    assert_eq!(stored.camera.url, record.camera.url);
+    assert!(lifecycle.calls().is_empty());
+
+    let res = h
+        .client
+        .patch(&format!("/api/cameras/{id}"))
+        .bearer(ADMIN)
+        .json(&json!({ "url": "rtsp://cam.lan/main",
+                       "credentials": { "username": "admin", "password": "hunter2" } }))
+        .send()
+        .await;
+    res.assert_status(200);
+    let camera: Value = res.json();
+    assert!(!camera.to_string().contains("hunter2"), "{camera}");
+    assert_eq!(camera["url"], "rtsp://cam.lan/main");
+    assert_eq!(camera["has_credentials"], true);
+    assert_eq!(lifecycle.calls(), [format!("changed:{id}")]);
+
+    let stored = h.infra.repos.cameras.get_record(id).await.unwrap().unwrap();
+    assert_eq!(stored.camera.url, "rtsp://cam.lan/main");
+    let opened = testkit::credential_sealer(Some([7; 32]))
+        .open(id, &stored.credentials_sealed.unwrap())
+        .await
+        .unwrap();
+    assert_eq!(opened.username, "admin");
+    assert_eq!(opened.password.expose(), "hunter2");
+
+    let res = h.client.get("/api/cameras").bearer(VIEWER).send().await;
+    res.assert_status(200);
+    assert!(!res.json::<Value>().to_string().contains("hunter2"));
+    h.client.assert_conformance();
+}
