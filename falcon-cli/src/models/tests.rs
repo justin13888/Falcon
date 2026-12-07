@@ -403,14 +403,62 @@ fn zip_refuses_a_member_over_the_limit() {
     assert!(zip::extract(&archive, "a", HELLO.len() as u64 - 1).is_err());
 }
 
+/// `archive` with the bytes at `field` of its first central directory entry
+/// replaced by `value`.
+fn patch_central(mut archive: Vec<u8>, field: usize, value: &[u8]) -> Vec<u8> {
+    let eocd = archive.len() - 22;
+    let central = u32::from_le_bytes(archive[eocd + 16..eocd + 20].try_into().unwrap()) as usize;
+    archive[central + field..central + field + value.len()].copy_from_slice(value);
+    archive
+}
+
+/// The error `extract` gives for `archive`, which must be one.
+fn zip_error(archive: &[u8]) -> String {
+    format!("{:#}", zip::extract(archive, "a", 1024).unwrap_err())
+}
+
 /// A member whose header understates its size is refused, not truncated.
 #[test]
 fn zip_refuses_a_member_larger_than_recorded() {
-    let mut archive = zip_of(&[("a", HELLO, true)]);
-    let eocd = archive.len() - 22;
-    let central = u32::from_le_bytes(archive[eocd + 16..eocd + 20].try_into().unwrap()) as usize;
-    archive[central + 24..central + 28].copy_from_slice(&3u32.to_le_bytes());
+    let archive = patch_central(zip_of(&[("a", HELLO, true)]), 24, &3u32.to_le_bytes());
     assert!(zip::extract(&archive, "a", 1024).is_err());
+}
+
+/// The archive is untouched but for the refused field: the same archive
+/// reads back, so each refusal is that field's and nothing else's.
+#[test]
+fn zip_refuses_an_encrypted_member() {
+    let archive = zip_of(&[("a", HELLO, false)]);
+    assert_eq!(zip::extract(&archive, "a", 1024).unwrap(), HELLO);
+    let err = zip_error(&patch_central(archive, 8, &1u16.to_le_bytes()));
+    assert!(err.contains("encrypted"), "{err}");
+}
+
+/// A `u32::MAX` compressed size, size, or local header offset is a Zip64
+/// placeholder whose real value sits in an extra field this reader does not
+/// parse; reading it as a 32-bit value would be wrong, so it is refused.
+#[test]
+fn zip_refuses_each_zip64_placeholder() {
+    for field in [20, 24, 42] {
+        let archive = patch_central(
+            zip_of(&[("a", HELLO, false)]),
+            field,
+            &u32::MAX.to_le_bytes(),
+        );
+        let err = zip_error(&archive);
+        assert!(err.contains("Zip64"), "field {field}: {err}");
+    }
+}
+
+#[test]
+fn zip_refuses_an_unsupported_compression_method() {
+    // 12 is bzip2: a real method, but neither stored nor deflated.
+    let archive = patch_central(zip_of(&[("a", HELLO, false)]), 10, &12u16.to_le_bytes());
+    let err = zip_error(&archive);
+    assert!(
+        err.contains("compression method 12 is not supported"),
+        "{err}"
+    );
 }
 
 proptest! {
