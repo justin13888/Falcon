@@ -22,7 +22,8 @@ impl AlertStore for Repositories {
     }
 
     /// An admin, or an account with `all_cameras`, sees every camera; any
-    /// other its grants, read now (adr/0039).
+    /// other its camera grants and its granted groups' current members,
+    /// read now (adr/0039, adr/0049).
     async fn audience(&self, user: UserId) -> Result<Option<AlertAudience>, PortError> {
         let Some(account) = self.users.get(user).await.map_err(PortError::new)? else {
             return Ok(None);
@@ -35,7 +36,7 @@ impl AlertStore for Repositories {
         }
         let grants = self
             .grants
-            .list_for_user(user)
+            .cameras_for_user(user)
             .await
             .map_err(PortError::new)?;
         Ok(Some(AlertAudience::Only(grants.into_iter().collect())))

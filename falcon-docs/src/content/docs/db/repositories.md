@@ -249,7 +249,7 @@ Append-only — no update or delete methods exist by design.
 
 `Repositories` implements the `AlertStore` and `AlertOutbox` ports for
 `falcon-alerts`. Its audience is `None` for a missing or disabled account,
-every camera for an admin or `all_cameras`, else the grants.
+every camera for an admin or `all_cameras`, else `cameras_for_user`.
 
 `DetectionFilter`, `AudioFilter` and `ReviewFilter` also carry `cameras:
 Option<Vec<CameraId>>`, the caller's granted cameras (adr/0005): `None` is
@@ -260,7 +260,8 @@ every camera, an empty set matches no row.
 | Repo | Contract |
 |---|---|
 | `UserRepo` | `create` (taken username or linked OIDC subject → `Conflict("user")`), `get`, `get_by_username` (the caller lowercases), `get_by_oidc(issuer, subject)`, `list` (`ORDER BY username`), `update(id, &UserChanges, updated_at)` (only the columns `UserChanges` sets, so a concurrent write to another column survives; returns the written row; 0 rows → `NotFound`), `delete` (cascades grants, sessions and tokens; 0 rows → `NotFound`), `count` (zero means first run), `count_active_admins`, `update_keeping_an_admin` and `delete_keeping_an_admin` (`AdminGuarded::LastAdmin` instead of leaving no active admin, judged on the stored role and state with the changes applied; one statement on SQLite, under a transaction-scoped advisory lock on PostgreSQL). |
-| `GrantRepo` | `list_for_user` (`ORDER BY camera_id`) and `replace(user, cameras)`, one transaction; duplicates collapse, an unknown camera → `NotFound("camera")` and nothing changes. |
+| `GrantRepo` | `list_for_user` (`ORDER BY camera_id`) and `replace(user, cameras)`, one transaction; duplicates collapse, an unknown camera → `NotFound("camera")` and nothing changes. `list_groups_for_user` and `replace_groups(user, groups)` do the same for group grants (unknown group → `NotFound("camera_group")`). `cameras_for_user` is what access checks read: the camera grants `UNION` the current members of the granted groups (adr/0049). |
+| `CameraGroupRepo` | `create` and `update` write the group and its ordered members in one transaction (taken name → `Conflict("camera_group")`, unknown camera → `NotFound("camera")`, nothing written); `get`; `list` by `position`, then name; `delete` (cascades memberships and group grants; 0 rows → `NotFound`); `next_position`; `groups_of_camera`. |
 | `SessionRepo` | `create`, `get_by_token_hash` (expired rows too: the caller judges expiry), `list_for_user` (newest first), `delete` (0 rows → `NotFound`), `delete_for_user`, `delete_expired(now)`. |
 | `ApiTokenRepo` | `create`, `get_by_token_hash`, `get`, `list_for_user` (newest first), `delete` (0 rows → `NotFound`). |
 
