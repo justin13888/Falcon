@@ -169,12 +169,39 @@ pub struct CameraSettings {
     pub face_enabled: bool,
 }
 
+/// `raw` with any userinfo (`user:password@`) cut from its authority, so a
+/// stored URL is never answered with credentials in it, even one that no
+/// longer parses (issue 104). A URL without userinfo is answered as stored.
+fn without_userinfo(raw: &str) -> String {
+    if let Ok(mut url) = url::Url::parse(raw) {
+        if url.username().is_empty() && url.password().is_none() {
+            return raw.to_owned();
+        }
+        // A URL with userinfo has a host, so neither setter can fail.
+        let _ = url.set_username("");
+        let _ = url.set_password(None);
+        return url.into();
+    }
+    // Where a URL no longer parses, its authority cannot be told from its
+    // path, so everything up to its last `@` is cut: an answer that loses
+    // part of an unusable URL leaks nothing.
+    let start = raw.find("://").map_or(0, |i| i + 3);
+    let (scheme, rest) = raw.split_at(start);
+    match rest.rfind('@') {
+        Some(at) => format!("{scheme}{}", rest.get(at + 1..).unwrap_or_default()),
+        None => raw.to_owned(),
+    }
+}
+
 impl From<&falcon_core::CameraSettings> for CameraSettings {
     fn from(s: &falcon_core::CameraSettings) -> Self {
         use super::settings::wide;
         Self {
-            substream_url: s.substream_url.as_ref().map(ToString::to_string),
-            onvif_url: s.onvif_url.as_ref().map(ToString::to_string),
+            substream_url: s
+                .substream_url
+                .as_ref()
+                .map(|u| without_userinfo(u.as_str())),
+            onvif_url: s.onvif_url.as_ref().map(|u| without_userinfo(u.as_str())),
             onvif_events: s.onvif_events,
             motion_source: s.motion_source.into(),
             onvif_motion_hold_seconds: s.onvif_motion_hold_seconds,
@@ -346,7 +373,7 @@ impl Camera {
         Self {
             id: row.id.as_uuid(),
             name: row.name,
-            url: row.url,
+            url: without_userinfo(&row.url),
             transport: row.transport,
             state: row.state.into(),
             state_detail: row.state_detail,

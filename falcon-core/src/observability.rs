@@ -127,7 +127,7 @@ pub fn init_minimal(filter: &str) -> Result<ObservabilityGuard, ObservabilityErr
 
 /// [`init_minimal`], with the fmt layer writing to **stderr** instead of
 /// stdout. For CLI subcommands whose stdout is reserved for machine-readable
-/// output (`falcon camera-test`'s JSON report — server/runtime.md A3): logs
+/// output (`falcon camera doctor`'s JSON report): logs
 /// stay visible without corrupting a piped report.
 pub fn init_minimal_stderr(filter: &str) -> Result<ObservabilityGuard, ObservabilityError> {
     let filter = build_filter(filter)?;

@@ -315,6 +315,27 @@ run = [
     "cargo run --release -p falcon-bench -- --scenario cpu-budget --duration 60 --falcon-bin target/release/falcon",
 ]
 
+[tasks."e2e:mediamtx"]
+description = "End-to-end against mediamtx: the camera doctor's ffmpeg-published fixtures (adr/0048)"
+# Needs ffmpeg (with libx264 and libx265) on PATH. The cases are #[ignore]d
+# in `mise run test`, which has neither tool; this runs only them.
+tools = { "github:bluenviron/mediamtx" = "1.22.1" }
+run = "cargo nextest run -p falcon-cli --test doctor_fixtures --run-ignored only"
+
+# --- Artefacts ------------------------------------------------------------
+
+[tasks."build:static"]
+description = "Static musl `falcon` for the camera doctor and other CLI uses, as release.yml builds it"
+# zig is the C/C++ toolchain because openh264 is C++ (release.yml). A static
+# binary cannot dlopen ONNX Runtime, so the doctor's inference check fails
+# there when given a model. Needs nasm on PATH.
+tools = { zig = "0.17.1", "aqua:rust-cross/cargo-zigbuild" = "0.24.1" }
+run = [
+    "rustup target add x86_64-unknown-linux-musl",
+    "cargo zigbuild --release --locked --bin falcon --target x86_64-unknown-linux-musl",
+    "file target/x86_64-unknown-linux-musl/release/falcon | grep -Eq 'statically linked|static-pie linked'",
+]
+
 [tasks.check]
 description = "Pre-handoff gate: format, lint, tests, feature union, docs, decision records, commit rule, CI path filters, ops UI, docs site"
 depends = [

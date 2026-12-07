@@ -1,5 +1,5 @@
-//! Camera compatibility probe: the observation half of `falcon camera-test`
-//! (server/runtime.md, operations/camera-compatibility.md).
+//! Camera compatibility probe: the observation half of `falcon camera
+//! doctor` (reference/camera-report-v2.md).
 //!
 //! Two independent probes, matching the report's two evidence sources:
 //!

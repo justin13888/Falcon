@@ -30,7 +30,7 @@ GraphQL surface or the OIDC verification path; encryption weaknesses in
 segment storage or key handling; injection through camera-supplied data
 (RTSP, ONVIF/SOAP responses, media bitstreams), which is attacker-adjacent
 by nature; anything that discloses credentials, tokens, or key material in
-logs, metrics, error responses, or camera-test reports.
+logs, metrics, error responses, or camera doctor reports.
 
 **Out of scope**, because they are deliberate architecture rather than
 defects ([philosophy](docs/philosophy.md) T1, [api/http](docs/api/http.md)):

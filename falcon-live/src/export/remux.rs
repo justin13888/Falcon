@@ -26,6 +26,7 @@ use std::collections::HashMap;
 use bytes::Bytes;
 use jiff::Timestamp;
 
+pub use fragment::{FragmentError, FragmentSample, fragment_samples};
 use fragment::{Sample, parse_fragment};
 pub(crate) use parse::Init;
 use parse::InitTrack;

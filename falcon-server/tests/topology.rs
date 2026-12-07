@@ -59,9 +59,20 @@ const ALLOWED: &[(&str, &[&str])] = &[
     // Generated from falcon-api/openapi.json alone (adr/0002): it speaks
     // the API's wire format and shares no Rust type with the server.
     ("falcon-client", &[]),
+    // The camera doctor runs the server's own record and analysis path,
+    // and reads fragments back with the exporter's parser (adr/0048).
     (
         "falcon-cli",
-        &["falcon-core", "falcon-ingest", "falcon-media"],
+        &[
+            "falcon-core",
+            "falcon-db",
+            "falcon-ingest",
+            "falcon-live",
+            "falcon-media",
+            "falcon-record",
+            "falcon-storage",
+            "falcon-vision",
+        ],
     ),
     (
         "falcon-server",

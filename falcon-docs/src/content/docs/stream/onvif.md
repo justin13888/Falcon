@@ -4,7 +4,7 @@ status: draft
 ---
 
 **Owns:** `falcon-stream/src/onvif.rs`, `falcon-stream/src/onvif/*.rs`
-**Related:** [../architecture.md](../architecture.md) (D7: the camera-integration boundary), [../philosophy.md](../philosophy.md) (T2: hand-rolled minimal SOAP), [../configuration.md](../configuration.md) (the `username`/`password_env` credential scheme), [../api/graphql.md](../api/graphql.md) (`discoverCameras` consumer), [../server/runtime.md](../server/runtime.md) (`falcon camera-test` consumer), [../operations/camera-compatibility.md](../operations/camera-compatibility.md), [ingest.md](ingest.md)
+**Related:** [../architecture.md](../architecture.md) (D7: the camera-integration boundary), [../philosophy.md](../philosophy.md) (T2: hand-rolled minimal SOAP), [../configuration.md](../configuration.md) (the `username`/`password_env` credential scheme), [../api/graphql.md](../api/graphql.md) (`discoverCameras` consumer), [../reference/camera-report-v2.md](../reference/camera-report-v2.md) (`falcon camera doctor` consumer), [../operations/camera-compatibility.md](../operations/camera-compatibility.md), [ingest.md](ingest.md)
 
 ## Purpose
 
@@ -12,9 +12,9 @@ The ONVIF Profile S client is how Falcon talks to cameras about anything
 other than media frames: discovering them, resolving stream URIs, reading
 device identity, and subscribing to the events it publishes. Camera
 control (PTZ) is not supported (adr/0019). Every surface but Events is a
-typed library with no wiring into the recording pipeline — `falcon
-camera-test` consumes it through the compatibility probe
-([probe.md](probe.md), [../server/runtime.md](../server/runtime.md)).
+typed library with no wiring into the recording pipeline — `falcon camera
+doctor` consumes it through the compatibility probe
+([probe.md](probe.md), [../reference/camera-report-v2.md](../reference/camera-report-v2.md)).
 
 ## Design
 
@@ -164,7 +164,7 @@ The client is a typed library; every consumer lives outside this module.
 
 | Surface | Uses |
 |---|---|
-| `falcon camera-test` ([../operations/camera-compatibility.md](../operations/camera-compatibility.md)) | `GetDeviceInformation`, `GetProfiles` |
+| `falcon camera doctor` ([../reference/camera-report-v2.md](../reference/camera-report-v2.md)) | `GetDeviceInformation`, `GetCapabilities`, `GetScopes`, `GetProfiles`, then `CreatePullPointSubscription`, `PullMessages`, `Unsubscribe` |
 | **`falcon discover`** ([../server/runtime.md](../server/runtime.md)) | `discovery::discover`/`probe`, then `GetDeviceInformation`, `GetProfiles`, `GetStreamUri` |
 | **`discoverCameras` query** ([../api/graphql.md](../api/graphql.md)) | `discovery::discover` only |
 
@@ -222,9 +222,9 @@ keep secrets.
   ingest.md D5's "one error enum for the crate" is scoped to the media
   pipeline, whose only error consumer (the supervisor) distinguishes
   `Shutdown` from everything else — coarseness is a feature there. The
-  ONVIF client's consumers need the opposite: `camera-test` maps
-  ONVIF-unreachable to its own exit code
-  ([../server/runtime.md](../server/runtime.md)). ingest.md D5 carries the
+  ONVIF client's consumers need the opposite: `camera doctor` maps
+  ONVIF-unreachable to its own check code
+  ([../reference/camera-report-v2.md](../reference/camera-report-v2.md)). ingest.md D5 carries the
   matching scope note. Rejected: growing `StreamError` with control-plane
   variants no pipeline consumer handles.
 - **D5 — The discovery probe speaks WS-Discovery April 2005, and the
@@ -325,8 +325,9 @@ keep secrets.
     address family the kernel does not translate on `connect`.
 
 - **D7 — The client has no configuration surface of its own; consumers own
-  their parameter sources.** `camera-test` takes `--onvif*` CLI flags
-  ([../server/runtime.md](../server/runtime.md)), with RTSP-host derivation
+  their parameter sources.** `camera doctor` takes `--onvif` and the
+  `--user`/`--password-env` pair it shares with RTSP
+  ([../reference/camera-report-v2.md](../reference/camera-report-v2.md)), with RTSP-host derivation
   as its convenience default. The recording path's endpoint source is the
   **explicit, per-camera `cameras.<label>.onvif_url` config key**
   ([../configuration.md](../configuration.md)), consumed by the pull-point
@@ -350,7 +351,7 @@ keep secrets.
 - **A3** — **Real-hardware verification is outstanding.** S74 was built
   and tested entirely against recorded fixtures, mock HTTP, and local UDP
   sockets (no ONVIF hardware in the development environment). The designed
-  evidence loop now exists end to end — `camera-test` (S76) and the
+  evidence loop now exists end to end — `camera doctor` (ADR 0048) and the
   compatibility program ([../operations/camera-compatibility.md](../operations/camera-compatibility.md))
   are live and accepting submissions — but until reports from real devices
   arrive, camera quirk tolerance (D2, D5's dialect bet, fault-shape

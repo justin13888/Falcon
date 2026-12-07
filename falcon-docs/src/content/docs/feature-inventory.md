@@ -22,7 +22,7 @@ The review covers the repository as of 2026-09-01.
 | Feature | Status | Concrete behavior and evidence |
 |---|---|---|
 | Single-binary server | **Implemented** | One multi-threaded Tokio process composes ingest, storage, metadata, CV, HLS, API, and background jobs (`falcon-server/src/main.rs`, `falcon-server/src/wiring.rs`; [architecture](architecture.md)). |
-| Operational CLI | **Implemented** | `serve`, `migrate`, `config-validate`, `generate-key`, `healthcheck`, and `camera-test` (the compatibility-report probe, [operations/camera-compatibility](operations/camera-compatibility.md)), plus `--config`/`FALCON_CONFIG` (`falcon-server/src/cli.rs`). |
+| Operational CLI | **Implemented** | `serve`, `migrate`, `config-validate`, `generate-key`, `healthcheck`, and `camera doctor` / `camera verify` (the compatibility report, [reference/camera-report-v2](reference/camera-report-v2.md)), plus `--config`/`FALCON_CONFIG` (`falcon-server/src/cli.rs`). |
 | Layered configuration | **Implemented** | Defaults, optional TOML, then `FALCON_` environment overrides with `__` nesting; unknown keys and invalid cross-field combinations fail startup ([configuration](configuration.md)). |
 | Secret indirection | **Implemented** | Camera passwords, S3 secrets, and the default encryption key are sourced indirectly from environment variables rather than stored in TOML ([configuration](configuration.md)). |
 | Live reconfiguration | **Not implemented** | The config *file* is immutable for the process lifetime; only camera pipelines change live, through the GraphQL mutations (`falcon-server/src/wiring.rs`). |
@@ -93,7 +93,7 @@ The review covers the repository as of 2026-09-01.
 | Authorization | **Implemented, coarse** | Authenticated-user and `admin` role checks; no per-camera or granular RBAC. |
 | Development no-auth mode | **Implemented with guard** | Synthetic admin is available only in builds compiled with `dev-noauth`; release-safety validation prevents accidental ordinary use. |
 | Notification delivery (push, webhooks) | **Not implemented yet** | Planned as a built-in alert-rule engine delivering over SSE, UnifiedPush and signed webhooks, with no email and no public push relays (adr/0004). |
-| REST control API, ONVIF | **Partial** | The ONVIF Profile S boundary is implemented in full — WS-Discovery, `GetProfiles`/`GetStreamUri`, `GetDeviceInformation`, and pull-point events ([stream/onvif](stream/onvif.md)) — consumed by `falcon discover`, `falcon camera-test`, and, since S80, by recording itself: `cameras.*.onvif_events` feeds the camera's own motion detector into the gate ([recording](stream/recording.md) "ONVIF-triggered force-open"). Still **Partial** for the other half of the row: there is no general REST management surface beyond GraphQL/HLS/health/metrics, and that remains a deliberate non-goal. Real-hardware verification is outstanding ([stream/onvif](stream/onvif.md) A3, A5). |
+| REST control API, ONVIF | **Partial** | The ONVIF Profile S boundary is implemented in full — WS-Discovery, `GetProfiles`/`GetStreamUri`, `GetDeviceInformation`, and pull-point events ([stream/onvif](stream/onvif.md)) — consumed by `falcon discover`, `falcon camera doctor`, and, since S80, by recording itself: `cameras.*.onvif_events` feeds the camera's own motion detector into the gate ([recording](stream/recording.md) "ONVIF-triggered force-open"). Still **Partial** for the other half of the row: there is no general REST management surface beyond GraphQL/HLS/health/metrics, and that remains a deliberate non-goal. Real-hardware verification is outstanding ([stream/onvif](stream/onvif.md) A3, A5). |
 | PTZ control | **Removed** | The ONVIF PTZ client, API and UI are removed until asked for (adr/0019). |
 | Trusted-proxy client IP | **Implemented** | `X-Forwarded-For` is resolved against `server.trusted_proxies` (default empty, so the header is never honored; untrusted peers are the client, trusted hops are walked right-to-left), feeding auth-failure logs and admin-mutation audit entries (`falcon-api/src/routes.rs`; [api/http](api/http.md) D7, [configuration](configuration.md)). |
 | Auth-failure logging and metrics | **Implemented** | Structured logging of credential rejections with reason and resolved client IP, plus the `falcon_auth_failures_total{reason, transport}` counter (`falcon-api/src/auth.rs`; [api/auth](api/auth.md), [core/observability](core/observability.md)). |
@@ -130,7 +130,7 @@ The review covers the repository as of 2026-09-01.
 | CI automation | **Implemented** | Tiered GitHub Actions CI: PR (`.github/workflows/ci.yml`, `.github/workflows/pr-title.yml`), master (`.github/workflows/master.yml`), release PR (`.github/workflows/release-pr.yml`), and an informational nightly benchmark workflow (`.github/workflows/nightly.yml`); helper scripts in `.github/ci/` ([deployment](operations/deployment.md)). |
 | Capacity planning | **Partial** | Criterion micro-benches and an end-to-end harness driving the release binary with baselines exist (`falcon-bench/`; [benchmarks](operations/benchmarks.md)), but no published CPU/RAM/GPU/disk sizing or camera-density table; architecture assumes units to low tens of cameras. |
 | Reliability targets | **Implemented** | Numeric targets are pinned and measured: the `falcon-bench` `crash-recovery` scenario SIGKILLs the server under recording load and asserts crash-to-ready (measured far under the 30 s target) and the one-in-flight-segment loss bound against a committed baseline, and the power-loss side is bounded by design to the open chunk by boot chunk recovery under `synchronous=NORMAL` (adr/0036) ([backup/restore](operations/backup-restore.md), [benchmarks](operations/benchmarks.md)). |
-| Camera compatibility program | **Partial** | The tooling shipped: `falcon camera-test` probes RTSP + ONVIF and emits the pinned `falcon-camera-report/v1` JSON (serials hashed, `--verify` validator), and submissions are open ([server/runtime](server/runtime.md), [operations/camera-compatibility](operations/camera-compatibility.md)). The tested-camera table itself still has no real entries — the residual is community hardware evidence, not code ([tested cameras](cameras/tested.md)). |
+| Camera compatibility program | **Partial** | The tooling shipped: `falcon camera doctor` runs a camera through the record and analysis pipeline and emits a redacted `falcon-camera-report/v2` with a verdict ([reference](reference/camera-report-v2.md); `falcon camera verify` validates it), and submissions are open ([server/runtime](server/runtime.md), [operations/camera-compatibility](operations/camera-compatibility.md)). The tested-camera table itself still has no real entries — the residual is community hardware evidence, not code ([tested cameras](cameras/tested.md)). |
 
 ## Explicitly planned items
 
@@ -141,7 +141,7 @@ and owned by a document, but with no runtime path today:
 1. Five-point landmark face alignment ([cv/face](cv/face.md) D4).
 2. Opus audio ingest, waiting on a retina RFC 7587 depacketizer (the muxer
    side is ready, [stream/ingest](stream/ingest.md)).
-3. A populated tested-camera table: the `camera-test` tooling shipped and
+3. A populated tested-camera table: the `camera doctor` tooling shipped and
    submissions are open; what remains is verified reports from real
    hardware ([operations/camera-compatibility](operations/camera-compatibility.md),
    [tested cameras](cameras/tested.md)).
@@ -168,7 +168,7 @@ non-goals, as is notification delivery.
   proxy), H.265 ingest/remux/streaming, audio recording and sound-event
   classification, motion gating v2 with polygon zones, historical
   playback, runtime camera lifecycle, the first-party web frontend with
-  PKCE login, ONVIF, and the `camera-test` compatibility tooling.
+  PKCE login, ONVIF, and the `camera doctor` compatibility tooling.
   Each is recorded as **Implemented** (or honestly **Partial**) above.
 - SLICES.md Phase 10 (S78-S83) closed the four issues Phase 9 left
   standing, after auditing which of them the intervening work had already
