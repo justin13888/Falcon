@@ -46,6 +46,8 @@ async-trait = { workspace = true }
 # Real H.264 for the in-process doctor fixtures.
 openh264 = { workspace = true }
 proptest = { workspace = true }
+# The fake ONVIF device the doctor's ONVIF stage is run against.
+wiremock = { workspace = true }
 
 [lints]
 workspace = true

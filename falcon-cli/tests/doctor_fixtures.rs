@@ -4,7 +4,8 @@
 //! Two kinds of fixture. The in-process cameras below are hermetic: they
 //! serve real H.264 encoded with openh264 (and the checked-in HEVC
 //! parameter sets) straight into the doctor's ingest seam, so they run in
-//! every `mise run test`. The `mediamtx_*` cases publish ffmpeg streams to
+//! every `mise run test`, as does a fake ONVIF device served in process
+//! for the ONVIF stage. The `mediamtx_*` cases publish ffmpeg streams to
 //! a mediamtx server and go through real RTSP; they need both tools on
 //! PATH, so they are ignored by default and run by `mise run e2e:mediamtx`
 //! (adr/0048).
@@ -372,6 +373,290 @@ async fn an_unreachable_camera_fails() {
     assert_eq!(assess(&obs).verdict, Verdict::Fail);
     assert_eq!(check(&obs, CheckId::RtspMain).0, Status::Fail);
     assert!(matches!(obs.record, Stage::Skipped("main_unavailable")));
+}
+
+// ---------------------------------------------------------------------------
+// A fake ONVIF device, served in process
+// ---------------------------------------------------------------------------
+
+mod onvif {
+    use falcon_cli::doctor::{Redactor, StreamUrls, build_report};
+    use falcon_core::RtspTransport;
+    use falcon_ingest::OnvifClient;
+    use url::Url;
+    use wiremock::matchers::{body_string_contains, method};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    use super::*;
+
+    fn envelope(body: &str) -> String {
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"
+            xmlns:tds="http://www.onvif.org/ver10/device/wsdl"
+            xmlns:trt="http://www.onvif.org/ver10/media/wsdl"
+            xmlns:tev="http://www.onvif.org/ver10/events/wsdl"
+            xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2"
+            xmlns:wsa="http://www.w3.org/2005/08/addressing"
+            xmlns:tt="http://www.onvif.org/ver10/schema">
+ <s:Body>{body}</s:Body>
+</s:Envelope>"#
+        )
+    }
+
+    /// How the fake device answers the events service.
+    #[derive(Clone, Copy)]
+    struct Device {
+        /// Advertise an Events XAddr in `GetCapabilities`.
+        events: bool,
+        /// `CreatePullPointSubscription` succeeds.
+        subscribe: bool,
+        /// `PullMessages` succeeds, with one motion notification.
+        pull: bool,
+    }
+
+    const FULL: Device = Device {
+        events: true,
+        subscribe: true,
+        pull: true,
+    };
+
+    async fn answer(server: &MockServer, element: &str, status: u16, body: String) {
+        Mock::given(method("POST"))
+            .and(body_string_contains(element))
+            .respond_with(ResponseTemplate::new(status).set_body_raw(body, "application/soap+xml"))
+            .mount(server)
+            .await;
+    }
+
+    /// Serve `device`. The unsubscribe expectation is checked when the
+    /// returned server drops.
+    async fn serve(device: Device) -> MockServer {
+        let server = MockServer::start().await;
+        let uri = server.uri();
+        let fault = envelope("<s:Fault><s:Reason><s:Text>no</s:Text></s:Reason></s:Fault>");
+        answer(
+            &server,
+            "<tds:GetDeviceInformation",
+            200,
+            envelope(
+                "<tds:GetDeviceInformationResponse>\
+                 <tds:Manufacturer>ExampleCorp</tds:Manufacturer>\
+                 <tds:Model>EC-2000</tds:Model>\
+                 <tds:FirmwareVersion>V5.7.3</tds:FirmwareVersion>\
+                 <tds:SerialNumber>EC2K-00042</tds:SerialNumber>\
+                 <tds:HardwareId>EC2000-A</tds:HardwareId>\
+                 </tds:GetDeviceInformationResponse>",
+            ),
+        )
+        .await;
+        let events = if device.events {
+            format!("<tt:Events><tt:XAddr>{uri}/onvif/events</tt:XAddr></tt:Events>")
+        } else {
+            String::new()
+        };
+        answer(
+            &server,
+            "<tds:GetCapabilities",
+            200,
+            envelope(&format!(
+                "<tds:GetCapabilitiesResponse><tds:Capabilities>\
+                 <tt:Media><tt:XAddr>{uri}/onvif/media</tt:XAddr></tt:Media>{events}\
+                 </tds:Capabilities></tds:GetCapabilitiesResponse>"
+            )),
+        )
+        .await;
+        answer(
+            &server,
+            "<tds:GetScopes",
+            200,
+            envelope(
+                "<tds:GetScopesResponse><tds:Scopes><tt:ScopeDef>Fixed</tt:ScopeDef>\
+                 <tt:ScopeItem>onvif://www.onvif.org/Profile/Streaming</tt:ScopeItem>\
+                 </tds:Scopes></tds:GetScopesResponse>",
+            ),
+        )
+        .await;
+        answer(
+            &server,
+            "<trt:GetProfiles",
+            200,
+            envelope(
+                "<trt:GetProfilesResponse><trt:Profiles token=\"main\">\
+                 <tt:Name>main</tt:Name></trt:Profiles></trt:GetProfilesResponse>",
+            ),
+        )
+        .await;
+        let subscribe = if device.subscribe {
+            (
+                200,
+                envelope(&format!(
+                    "<tev:CreatePullPointSubscriptionResponse><tev:SubscriptionReference>\
+                     <wsa:Address>{uri}/onvif/Subscription?Idx=7</wsa:Address>\
+                     </tev:SubscriptionReference>\
+                     <wsnt:TerminationTime>2026-12-01T12:01:00Z</wsnt:TerminationTime>\
+                     </tev:CreatePullPointSubscriptionResponse>"
+                )),
+            )
+        } else {
+            (500, fault.clone())
+        };
+        answer(
+            &server,
+            "<tev:CreatePullPointSubscription",
+            subscribe.0,
+            subscribe.1,
+        )
+        .await;
+        let pull = if device.pull {
+            (
+                200,
+                envelope(
+                    "<tev:PullMessagesResponse><wsnt:NotificationMessage>\
+                     <wsnt:Topic>tns1:RuleEngine/CellMotionDetector/Motion</wsnt:Topic>\
+                     <wsnt:Message><tt:Message UtcTime=\"2026-12-01T12:00:05Z\">\
+                     <tt:Data><tt:SimpleItem Name=\"IsMotion\" Value=\"true\"/></tt:Data>\
+                     </tt:Message></wsnt:Message></wsnt:NotificationMessage>\
+                     </tev:PullMessagesResponse>",
+                ),
+            )
+        } else {
+            (500, fault)
+        };
+        answer(&server, "<tev:PullMessages", pull.0, pull.1).await;
+        // A subscription that was opened is closed, whatever the pull did.
+        Mock::given(method("POST"))
+            .and(body_string_contains("<wsnt:Unsubscribe"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(
+                envelope("<wsnt:UnsubscribeResponse/>"),
+                "application/soap+xml",
+            ))
+            .expect(u64::from(device.events && device.subscribe))
+            .mount(&server)
+            .await;
+        server
+    }
+
+    /// The doctor against an unreachable RTSP camera, so only the ONVIF
+    /// stage does any work.
+    async fn doctor(device_service: Url) -> Observations {
+        let mut main = h264_camera(160, 96, 10);
+        main.refuse = true;
+        let scratch = tempfile::tempdir().unwrap();
+        let client = OnvifClient::new(device_service).with_timeout(Duration::from_secs(5));
+        diagnose(DoctorPlan {
+            main: Arc::new(main),
+            sub: None,
+            probe_timeout: Duration::from_secs(5),
+            record_window: None,
+            analysis_window: Duration::from_secs(1),
+            detector: DetectorPlan::None,
+            onvif: Some((client, Duration::from_secs(1))),
+            snapshot: None,
+            scratch: scratch.path().to_path_buf(),
+        })
+        .await
+    }
+
+    fn device_service(server: &MockServer) -> Url {
+        Url::parse(&format!("{}/onvif/device_service", server.uri())).unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_device_with_pull_point_events_passes_both_onvif_checks() {
+        let server = serve(FULL).await;
+        let obs = doctor(device_service(&server)).await;
+        assert_eq!(check(&obs, CheckId::OnvifDevice), (Status::Pass, vec![]));
+        assert_eq!(check(&obs, CheckId::OnvifEvents), (Status::Pass, vec![]));
+        let onvif = obs.onvif.done().unwrap();
+        assert_eq!(onvif.device.device.manufacturer, "ExampleCorp");
+        assert_eq!(onvif.device.profiles, vec!["S".to_string()]);
+        assert_eq!(onvif.events.done().unwrap().motion_notifications, 1);
+
+        // Everything the device advertised is known to the report, which
+        // redacts it although the command line never named it.
+        let subscription = format!("{}/onvif/Subscription?Idx=7", server.uri());
+        assert!(
+            obs.addressed.iter().any(|u| u.as_str() == subscription),
+            "{:?}",
+            obs.addressed
+        );
+        let urls = StreamUrls {
+            main: Url::parse("rtsp://cam.example/stream").unwrap(),
+            sub: None,
+            transport: RtspTransport::Tcp,
+        };
+        let assessment = assess(&obs);
+        let report = build_report(
+            &obs,
+            &assessment,
+            &urls,
+            &Redactor::new(),
+            "0.0.0",
+            jiff::Timestamp::now(),
+        );
+        let json = serde_json::to_string(&report).unwrap();
+        let host_port = server.uri().trim_start_matches("http://").to_string();
+        assert!(!json.contains(&host_port), "{json}");
+        assert_eq!(report.onvif.events, Some(true));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_device_without_an_events_service_warns() {
+        let server = serve(Device {
+            events: false,
+            ..FULL
+        })
+        .await;
+        let obs = doctor(device_service(&server)).await;
+        assert_eq!(check(&obs, CheckId::OnvifDevice).0, Status::Pass);
+        assert_eq!(
+            check(&obs, CheckId::OnvifEvents),
+            (Status::Warn, vec!["onvif_events_unsupported".to_string()])
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_refused_subscription_warns() {
+        let server = serve(Device {
+            subscribe: false,
+            ..FULL
+        })
+        .await;
+        let obs = doctor(device_service(&server)).await;
+        assert_eq!(
+            check(&obs, CheckId::OnvifEvents),
+            (Status::Warn, vec!["onvif_events_failed".to_string()])
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_pull_warns_and_still_unsubscribes() {
+        let server = serve(Device {
+            pull: false,
+            ..FULL
+        })
+        .await;
+        let obs = doctor(device_service(&server)).await;
+        assert_eq!(
+            check(&obs, CheckId::OnvifEvents),
+            (Status::Warn, vec!["onvif_events_failed".to_string()])
+        );
+        // `serve`'s unsubscribe expectation is verified as `server` drops.
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_unreachable_device_warns_and_skips_events() {
+        let server = MockServer::start().await;
+        let url = device_service(&server);
+        drop(server);
+        let obs = doctor(url).await;
+        assert_eq!(
+            check(&obs, CheckId::OnvifDevice),
+            (Status::Warn, vec!["onvif_unreachable".to_string()])
+        );
+        assert_eq!(check(&obs, CheckId::OnvifEvents).0, Status::Skip);
+    }
 }
 
 // ---------------------------------------------------------------------------
