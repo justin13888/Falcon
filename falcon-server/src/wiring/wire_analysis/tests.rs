@@ -104,6 +104,54 @@ impl BatchDetector for NoDetector {
     }
 }
 
+/// #31, adr/0054: a camera analyzer that dies (a panic unwinds its task,
+/// which drops it as an abort does) is made again on the same analysis
+/// channel, and the outage degrades the camera's `cv:camera:{id}` until the
+/// new analyzer has run stably. Without this an events-mode camera's review
+/// items stop for good while it looks healthy.
+#[tokio::test]
+async fn a_dead_camera_analyzer_is_made_again_and_degrades_the_camera() {
+    let infra = testkit::TestInfra::new().await.unwrap();
+    let rig = test_rig(Arc::new(NoDetector), &infra.repos, &infra.bus);
+    let cfg = testkit::synthetic_camera_config(CameraId::new());
+    // The broadcaster's subscription keeps the feed task, and so the
+    // analysis channel, open.
+    let broadcaster = falcon_ingest::KeyframeBroadcaster::new(8);
+    let cancel = CancellationToken::new();
+    let mut tasks = rig.camera_tasks(&cfg, None, Some(broadcaster.subscribe()), None, &cancel);
+    let (feed_name, mut feed) = tasks.pop().unwrap();
+    let (analyzer_name, mut analyzer) = tasks.pop().unwrap();
+    assert_eq!(
+        (analyzer_name, feed_name),
+        ("camera-analyzer", "analysis-keyframes")
+    );
+    let feed = tokio::spawn(feed().unwrap());
+
+    let first = tokio::spawn(analyzer().unwrap());
+    tokio::task::yield_now().await;
+    first.abort();
+    assert!(first.await.unwrap_err().is_cancelled());
+
+    let signal = rig.health.component(format!("cv:camera:{}", cfg.id));
+    assert!(!signal.is_degraded(), "degraded before any analyzer died");
+    let second = analyzer().expect("the camera's analyzer stays down after it died");
+    assert!(
+        signal.is_degraded(),
+        "the analyzer died with the camera healthy"
+    );
+    let mut second = tokio::spawn(second);
+    // Reading on the same, still open channel, the new analyzer runs on.
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(100), &mut second)
+            .await
+            .is_err(),
+        "the restarted analyzer lost its input"
+    );
+    cancel.cancel();
+    second.await.unwrap();
+    feed.await.unwrap();
+}
+
 /// A camera's motion regions use its own `motion_luma_threshold`, the one
 /// per-pixel noise knob the recording gate also reads.
 #[tokio::test]
