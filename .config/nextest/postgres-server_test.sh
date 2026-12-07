@@ -13,6 +13,8 @@
 # - The stale-server sweep removes only finished runs of this host and PID
 #   namespace: a live run here, and any run labelled with another
 #   namespace's identity, keep their server and socket directory.
+# - The reaper removes the server through the CLI the script resolved, by
+#   absolute path, even once another `docker` is first on PATH.
 set -euo pipefail
 
 root="$(cd -- "$(dirname -- "$0")/../.." && pwd)"
@@ -77,6 +79,7 @@ if [[ $1 == ps ]]; then
     done
   done <"$STUB_CONTAINERS"
 fi
+if [[ $1 == rm && -n ${STUB_REAPED:-} ]]; then echo stub >"$STUB_REAPED"; fi
 STUB
 chmod +x "$tmp/bin/docker"
 
@@ -142,6 +145,46 @@ report "other namespace: sockets kept" yes \
 lacks "live run here: server kept" "$STUB_LOG" "rm -f falcon-test-postgres-$$-live"
 report "live run here: sockets kept" yes \
   "$([[ -d $sockets/$ns/$$-live ]] && echo yes || echo no)"
+
+# The reaper calls the CLI the script resolved, by absolute path, never
+# whatever `docker` names on PATH once the run's owner exits: by then this
+# test's stub may be gone and the name resolve to a real CLI and daemon.
+# A second run whose owner is a subshell held open on a fifo; once the
+# script is done, a decoy `docker` is put ahead of the stub on PATH, then
+# the owner is released and the reaper's `rm` waited for. Stub and decoy
+# both report that call on the `reaped` fifo, so the wait ends either way.
+mkdir -p "$tmp/decoy-bin" "$tmp/workspace2"
+mkfifo "$tmp/done" "$tmp/release" "$tmp/reaped"
+: >"$tmp/calls2"
+: >"$tmp/decoy"
+: >"$tmp/containers2"
+(
+  cd "$tmp/workspace2"
+  export STUB_LOG="$tmp/calls2" STUB_CONTAINERS="$tmp/containers2"
+  export STUB_REAPED="$tmp/reaped" DECOY_LOG="$tmp/decoy" NEXTEST_RUN_ID="run-2"
+  export PATH="$tmp/decoy-bin:$PATH"
+  s=0
+  bash "$script" || s=$?
+  echo "$s" >"$tmp/done"
+  read -r _ <"$tmp/release" || true
+) &
+owner2=$!
+read -r status2 <"$tmp/done"
+report "second run exits 0" 0 "$status2"
+cat >"$tmp/decoy-bin/docker" <<'DECOY'
+#!/usr/bin/env bash
+quoted="$(printf '%q ' "$@")"
+printf '%s\n' "${quoted% }" >>"$DECOY_LOG"
+if [[ $1 == rm ]]; then echo decoy >"$STUB_REAPED"; fi
+DECOY
+chmod +x "$tmp/decoy-bin/docker"
+: >"$tmp/release"
+wait "$owner2" || true
+reaped="$(timeout 30 head -n 1 "$tmp/reaped" || echo "none within 30 s")"
+name2="falcon-test-postgres-$owner2-run-2"
+report "reaper removes the server through the resolved CLI" stub "$reaped"
+has "reaper's removal reached the stub before teardown" "$tmp/calls2" "$(call rm -f "$name2")"
+report "reaper never calls the CLI PATH names after the run" "" "$(cat "$tmp/decoy")"
 
 if ((failures > 0)); then
   echo "$failures postgres-server.sh assertion(s) failed" >&2
