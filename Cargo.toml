@@ -169,6 +169,9 @@ rand = "0.10"
 zeroize = { version = "1", features = ["derive"] }
 base64 = "0.23"
 hex = "0.4"
+# Inflating a pinned model out of its upstream zip (`falcon models fetch`,
+# adr/0055); already in the graph, pure Rust on its default backend.
+flate2 = "1"
 # statvfs for the disk-space monitor: safe syscall wrapper (no unsafe glue,
 # `unsafe_code = "forbid"` workspace-wide rules out raw libc).
 rustix = { version = "1", features = ["fs"] }

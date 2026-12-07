@@ -224,7 +224,7 @@ load with an error naming the keys.
 |---|---|---|---|
 | `enabled` | `true` | — | master switch for object detection |
 | `analysis_fps` | `5.0` | `[0.5, 30.0]` | frames a second each camera's analysis stream is sampled at; every access unit is still decoded ([ADR 0011](/developer/decisions/0011-cpu-only-analysis/)) |
-| `model_path` | `"models/yolo11n-320-int8.onnx"` | — | YOLO11n/YOLOv8n ONNX, INT8, exported at `input_size` |
+| `model_path` | `"models/yolo11n.onnx"` | — | YOLO11n/YOLOv8n ONNX; the default is the pinned, bundled `yolo11n` ([ADR 0055](/developer/decisions/0055-pinned-model-manifest-and-falcon-models-fetch/)) |
 | `input_size` | `320` | `[160, 1280]`, multiple of 32 | square model input side |
 | `execution_provider` | `"auto"` | `auto`, `openvino`, `cpu` | `auto` uses OpenVINO when the runtime has it, else the CPU provider; `openvino` fails startup without it |
 | `openvino_device` | `"AUTO"` | non-empty | OpenVINO `device_type`: `CPU`, `GPU` (Intel iGPU) or `AUTO` |
@@ -244,9 +244,9 @@ load with an error naming the keys.
 | Key | Default | Validation |
 |---|---|---|
 | `enabled` | `true` | — |
-| `detector_model_path` | `"models/retinaface.onnx"` | — |
+| `detector_model_path` | `"models/scrfd-500m.onnx"` | — |
 | `detector_model_sha256` | unset | — |
-| `embedder_model_path` | `"models/arcface.onnx"` | — |
+| `embedder_model_path` | `"models/arcface-mbf.onnx"` | — |
 | `embedder_model_sha256` | unset | — |
 | `match_threshold` | `0.55` | `[0.0, 1.0]` |
 | `detector_confidence` | `0.5` | `[0.0, 1.0]` |

@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
-use falcon_cli::{AdminArgs, CameraArgs, DiscoverArgs};
+use falcon_cli::{AdminArgs, CameraArgs, DiscoverArgs, ModelsArgs};
 
 use crate::keys::KeysCommand;
 
@@ -80,6 +80,10 @@ pub(crate) enum Command {
     /// (the first admin by default), reading its password from
     /// `--password-env` or standard input.
     Admin(AdminArgs),
+    /// Install the pinned ONNX models: `falcon models fetch` downloads each
+    /// from the built-in manifest and installs it only once its SHA-256
+    /// matches (adr/0055).
+    Models(ModelsArgs),
 }
 
 /// `falcon config ...`.

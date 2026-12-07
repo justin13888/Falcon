@@ -41,6 +41,7 @@ fn main() -> Result<()> {
             CameraCommand::Verify(verify_args) => falcon_cli::doctor::run_verify(verify_args),
         },
         Command::Admin(admin_args) => admin::run(args.config, admin_args),
+        Command::Models(models_args) => falcon_cli::models::run(models_args),
     }
 }
 

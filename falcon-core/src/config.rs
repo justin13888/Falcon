@@ -899,8 +899,9 @@ pub struct DetectionConfig {
     /// second reach motion analysis and inference.
     #[validate(range(min = 0.5, max = 30.0))]
     pub analysis_fps: f32,
-    /// Path to the detector ONNX model: a YOLO11n or YOLOv8n export, INT8,
-    /// at `input_size` (adr/0012).
+    /// Path to the detector ONNX model: a YOLO11n or YOLOv8n export. The
+    /// default is the pinned `yolo11n` that `falcon models fetch` installs
+    /// and the image bundles (adr/0055).
     pub model_path: PathBuf,
     /// Optional SHA-256 of the ONNX model (lowercase hex). Verified at startup.
     pub model_sha256: Option<String>,
@@ -958,7 +959,7 @@ impl Default for DetectionConfig {
         Self {
             enabled: true,
             analysis_fps: 5.0,
-            model_path: PathBuf::from("models/yolo11n-320-int8.onnx"),
+            model_path: PathBuf::from("models/yolo11n.onnx"),
             model_sha256: None,
             input_size: 320,
             execution_provider: ExecutionProvider::Auto,
@@ -1014,10 +1015,12 @@ fn validate_input_size(size: u32) -> Result<(), ValidationError> {
 pub struct FaceConfig {
     pub enabled: bool,
     /// Path to the face detector ONNX: SCRFD or RetinaFace, told apart by
-    /// the model's output heads.
+    /// the model's output heads. The default is the pinned `scrfd-500m`,
+    /// which the image does not ship (adr/0055).
     pub detector_model_path: PathBuf,
     pub detector_model_sha256: Option<String>,
-    /// Path to the face embedding ONNX: a 512-d ArcFace.
+    /// Path to the face embedding ONNX: a 512-d ArcFace. The default is the
+    /// pinned `arcface-mbf`, which the image does not ship (adr/0055).
     pub embedder_model_path: PathBuf,
     pub embedder_model_sha256: Option<String>,
     /// Cosine-similarity threshold above which a face matches an identity.
@@ -1032,9 +1035,9 @@ impl Default for FaceConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            detector_model_path: PathBuf::from("models/retinaface.onnx"),
+            detector_model_path: PathBuf::from("models/scrfd-500m.onnx"),
             detector_model_sha256: None,
-            embedder_model_path: PathBuf::from("models/arcface.onnx"),
+            embedder_model_path: PathBuf::from("models/arcface-mbf.onnx"),
             embedder_model_sha256: None,
             match_threshold: 0.55,
             detector_confidence: 0.5,
@@ -1990,17 +1993,15 @@ mod tests {
     }
 
     /// The analysis defaults are the CPU-first ones (adr/0011, adr/0012):
-    /// 5 fps substream sampling, a 320-pixel INT8 detector, OpenVINO when
+    /// 5 fps substream sampling, the pinned detector run at 320 pixels
+    /// (adr/0055; INT8 is issue 116), OpenVINO when
     /// available, every core but one for inference.
     #[test]
     fn detection_defaults_are_cpu_first() {
         let detection = DetectionConfig::default();
         assert!((detection.analysis_fps - 5.0).abs() < f32::EPSILON);
         assert_eq!(detection.input_size, 320);
-        assert_eq!(
-            detection.model_path,
-            PathBuf::from("models/yolo11n-320-int8.onnx")
-        );
+        assert_eq!(detection.model_path, PathBuf::from("models/yolo11n.onnx"));
         assert_eq!(detection.execution_provider, ExecutionProvider::Auto);
         assert_eq!(detection.inference_threads, 0);
         assert!(detection.validate().is_ok());

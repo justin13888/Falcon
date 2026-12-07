@@ -77,8 +77,8 @@ pub(super) async fn select_object_detector(
             warn!(
                 model = %path.display(),
                 "OBJECT DETECTION DISABLED: detection.model_path does not exist — no detection \
-                 or face events will be produced. Provision a YOLO ONNX model at this path, or \
-                 set detection.enabled = false to silence this."
+                 or face events will be produced. Install the pinned detector with `falcon \
+                 models fetch`, or set detection.enabled = false to silence this."
             );
             Ok(None)
         }
@@ -171,7 +171,8 @@ pub(super) async fn select_face_embedder(
                 model = %path.display(),
                 "FACE EMBEDDING DISABLED: face.embedder_model_path does not exist, falling back to \
                  a zero StubFaceEmbedder — faces will be detected but never match an identity. \
-                 Provision an ArcFace ONNX model at this path, or set face.enabled = false."
+                 Fetch the pinned ArcFace model with `falcon models fetch --model arcface-mbf`, \
+                 or set face.enabled = false."
             );
             Ok(Arc::new(StubFaceEmbedder::zeros(512)))
         }
