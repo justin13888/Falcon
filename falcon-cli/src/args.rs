@@ -195,6 +195,47 @@ pub struct CreateAccountArgs {
     pub all_cameras: bool,
 }
 
+/// Arguments for `falcon models` (adr/0055).
+#[derive(Debug, Args)]
+pub struct ModelsArgs {
+    #[command(subcommand)]
+    pub command: ModelsCommand,
+}
+
+/// What `falcon models` does.
+#[derive(Debug, Subcommand)]
+pub enum ModelsCommand {
+    /// Download the pinned ONNX models and install each once its SHA-256
+    /// matches the manifest. Without `--model` or `--all` it installs the
+    /// bundled models, the ones the container image ships. A file already
+    /// present and verified is left alone; one with other bytes is
+    /// replaced. A mismatch installs nothing and exits nonzero.
+    Fetch(FetchArgs),
+}
+
+/// Arguments for `falcon models fetch`.
+#[derive(Debug, Args)]
+pub struct FetchArgs {
+    /// Directory to install into: the `models/` the default model paths
+    /// resolve against from the server's working directory.
+    #[arg(long, default_value = "models")]
+    pub dir: PathBuf,
+
+    /// Install this model; repeatable. Models whose license keeps them out
+    /// of the image are installed only by name or with `--all`.
+    #[arg(long, conflicts_with = "all")]
+    pub model: Vec<String>,
+
+    /// Install every pinned model, whatever its license.
+    #[arg(long)]
+    pub all: bool,
+
+    /// Read this manifest instead of the one built in, e.g. one that points
+    /// at a local mirror for an air-gapped site.
+    #[arg(long)]
+    pub manifest: Option<PathBuf>,
+}
+
 /// `--role` values, mirroring the account roles (adr/0005).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum RoleArg {

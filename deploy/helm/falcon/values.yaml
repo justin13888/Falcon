@@ -178,6 +178,10 @@ securityContext:
 extraEnv: []
 extraVolumes: []
 # Models, for example: mount a volume holding the ONNX files at /app/models.
+# The image already ships the pinned detector there (adr/0055); a volume
+# over /app/models hides it, so install it into the volume too with
+# `falcon models fetch --dir /app/models`, plus `--model scrfd-500m --model
+# arcface-mbf` for faces, whose license keeps them out of the image.
 extraVolumeMounts: []
 
 nodeSelector: {}

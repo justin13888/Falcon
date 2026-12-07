@@ -27,7 +27,7 @@
 enabled = true
 analysis_fps = 5.0
 confidence_threshold = 0.45
-model_path = "/app/models/yolo11n-320-int8.onnx"
+model_path = "/app/models/yolo11n.onnx" # bundled in the image (adr/0055)
 input_size = 320
 # execution_provider = "auto"   # auto | openvino | cpu
 # openvino_device = "AUTO"      # CPU | GPU (Intel iGPU) | AUTO
@@ -39,9 +39,12 @@ input_size = 320
 [face]
 enabled = true
 match_threshold = 0.55
-detector_confidence = 0.7
-detector_model_path = "/app/models/retinaface.onnx"
-embedder_model_path = "/app/models/arcface.onnx"
+detector_confidence = 0.5
+# Not in the image (adr/0055): `falcon models fetch --dir /app/models
+# --model scrfd-500m --model arcface-mbf` installs them. Their license is
+# non-commercial research use only.
+detector_model_path = "/app/models/scrfd-500m.onnx"
+embedder_model_path = "/app/models/arcface-mbf.onnx"
 
 # Sound-event classification (docs/cv/audio.md). OFF BY DEFAULT: many
 # cameras have no microphone, and audio recording is legally restricted in

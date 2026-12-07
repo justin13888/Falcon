@@ -65,6 +65,19 @@ pub(crate) fn rgb_to_tensor_arcface(
     rgb_to_tensor_scaled(image, side, 1.0 / 127.5, -1.0)
 }
 
+/// Convert a letterboxed RGB image into a `(1, 3, H, W)` f32 tensor with
+/// SCRFD's InsightFace normalization `(x − 127.5) / 128`, so `x = 0 → −0.996`
+/// and `x = 255 → +0.996` ([cv/face.md] `OrtScrfdDetector`).
+///
+/// # Errors
+///
+/// [`CvError::InvalidDimensions`] if the image exceeds `side` on either axis
+/// (see [`rgb_to_tensor_scaled`]).
+pub(crate) fn rgb_to_tensor_scrfd(image: &DynamicImage, side: u32) -> Result<Array4<f32>, CvError> {
+    // (x − 127.5)/128 = x * (1/128) − 127.5/128.
+    rgb_to_tensor_scaled(image, side, 1.0 / 128.0, -127.5 / 128.0)
+}
+
 /// Core RGB → `(1, 3, H, W)` CHW tensorizer applying the affine map
 /// `value = x * scale + bias` to every 8-bit channel value. Callers pick the
 /// `(scale, bias)` for their model's normalization ([`rgb_to_tensor`] for
@@ -268,6 +281,25 @@ mod tests {
         let white = DynamicImage::ImageRgb8(ImageBuffer::from_pixel(2, 2, Rgb([255, 255, 255])));
         for v in rgb_to_tensor_arcface(&white, 2).unwrap().iter() {
             assert!((v - 1.0).abs() < 1e-6, "white must map to +1, got {v}");
+        }
+    }
+
+    /// SCRFD's `(x − 127.5) / 128`, pinned as literals rather than the
+    /// formula: 0 → −0.99609375, 127 and 128 straddle zero by 1/256, and
+    /// 255 → +0.99609375. Distinct values per channel pin the RGB plane
+    /// order too, and the zero-padded tail stays 0, not the bias.
+    #[test]
+    fn rgb_to_tensor_scrfd_centres_pixels_on_127_5_over_128() {
+        let mut img = ImageBuffer::from_pixel(2, 1, Rgb([0u8, 128, 255]));
+        img.put_pixel(1, 0, Rgb([127, 127, 127]));
+        let t = rgb_to_tensor_scrfd(&DynamicImage::ImageRgb8(img), 2).unwrap();
+        let close = |got: f32, want: f32| (got - want).abs() < 1e-6;
+        assert!(close(t[[0, 0, 0, 0]], -0.996_093_75), "{}", t[[0, 0, 0, 0]]);
+        assert!(close(t[[0, 1, 0, 0]], 0.003_906_25), "{}", t[[0, 1, 0, 0]]);
+        assert!(close(t[[0, 2, 0, 0]], 0.996_093_75), "{}", t[[0, 2, 0, 0]]);
+        for c in 0..3 {
+            assert!(close(t[[0, c, 0, 1]], -0.003_906_25), "{}", t[[0, c, 0, 1]]);
+            assert!(close(t[[0, c, 1, 0]], 0.0), "padding: {}", t[[0, c, 1, 0]]);
         }
     }
 

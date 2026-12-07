@@ -18,8 +18,10 @@ mod matcher;
 mod model_store;
 mod motion;
 mod ort_arcface;
+mod ort_face;
 mod ort_retinaface;
 mod ort_runtime;
+mod ort_scrfd;
 mod ort_yamnet;
 mod ort_yolo;
 mod pcm;
@@ -57,8 +59,10 @@ pub use motion::{
     MotionZone, PayloadDeltaGate, STARVATION_FAIL_OPEN_KEYFRAMES,
 };
 pub use ort_arcface::{ArcFaceConfig, OrtArcFaceEmbedder};
+pub use ort_face::{FaceDetectorFamily, load_face_detector};
 pub use ort_retinaface::{OrtRetinaFaceDetector, RetinaFaceConfig};
 pub use ort_runtime::{OrtRuntimeProbe, ProviderChoice, SessionTuning, ensure_ort_runtime};
+pub use ort_scrfd::{OrtScrfdDetector, ScrfdConfig};
 pub use ort_yamnet::{
     OrtYamnetClassifier, YAMNET_CLASS_COUNT, YAMNET_CLASS_GROUPS, YamnetConfig, map_yamnet_scores,
 };

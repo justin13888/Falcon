@@ -191,8 +191,10 @@ distroless variant is required for the `libgcc` and `libstdc++` that `ort`,
 ONNX Runtime itself, and the C++ in the dependency tree need (Dockerfile stage-4 comment).
 Database migrations are embedded in the binary at compile time
 (`sqlx::migrate!`, `falcon-db/src/pool.rs:53-54`) — the image copies no
-migration files — and models are vendored under `/app/models` when CI
-produces them (commented `COPY`).
+migration files. The bundled models (adr/0055) are installed under
+`/app/models` by the built binary's own `falcon models fetch` in the build
+stage, so the image build needs network access to GitHub release assets and
+fails when an upstream asset no longer matches its pin.
 
 ### ONNX Runtime provisioning
 
@@ -235,10 +237,22 @@ find out (philosophy.md T2).
 
 ### Model provisioning
 
-ONNX models are provisioned out-of-band onto the local filesystem (volume
-mount, image layer, manual copy) and SHA-256-verified at startup
-([cv/models.md](../cv/models.md) D3, A1); the published image ships none by
-default. For the audio model the licensing review is done and recorded in
+ONNX models live on the local filesystem and are SHA-256-verified at
+startup ([cv/models.md](../cv/models.md)). `falcon models fetch` installs the
+pinned ones from `deploy/models.manifest.toml` (adr/0055):
+
+- The image ships the bundled ones: the `yolo11n` detector (AGPL-3.0), so
+  object detection works out of the box.
+- The face models (`scrfd-500m`, `arcface-mbf`) are licensed for
+  non-commercial research use only and are not in the image. Install them
+  into a volume with `falcon models fetch --dir /app/models --model
+  scrfd-500m --model arcface-mbf`. A volume mounted over `/app/models`
+  hides the bundled detector, so fetch it into the volume too (no `--model`
+  installs the bundled set).
+- `--manifest PATH` reads a manifest that points at a local mirror, for
+  air-gapped sites.
+
+For the audio model the licensing review is done and recorded in
 [cv/audio.md](../cv/audio.md): YAMNet's weights are **Apache-2.0**, its
 training data (Google's AudioSet) imposes no pass-through terms on the
 weights, and an ONNX conversion remains Apache-2.0 — clear to download,
@@ -246,9 +260,9 @@ convert, mount, and (with the license text alongside) redistribute next to an
 AGPL-3.0-only service. There is no Google-published ONNX artefact: operators
 convert the canonical TF Hub / Model Garden release with `tf2onnx` and pin
 `audio.model_sha256`, rather than trusting an unverified third-party
-conversion. If the commented models `COPY` is ever enabled for a release
-image, the vendored artefact's license text (Apache-2.0 for YAMNet) ships in
-the image beside it.
+conversion. YAMNet is not in the manifest, since nothing upstream publishes
+it as ONNX; if it is ever pinned and bundled, its license text
+(Apache-2.0) ships in the image beside it.
 
 ### Container health checking
 

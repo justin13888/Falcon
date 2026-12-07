@@ -80,7 +80,8 @@ frequency, without locking out matchers.
 
 Loaded via `OrtArcFaceEmbedder::load(&ModelHandle, ArcFaceConfig)`
 (`ort_arcface.rs:53`) from `face.embedder_model_path` (default
-`models/arcface.onnx`, `config.rs:347`), integrity-gated by
+`models/arcface-mbf.onnx`, the pinned `arcface-mbf`, `config.rs`
+`FaceConfig`), integrity-gated by
 [models.md](models.md). `ArcFaceConfig` defaults: `input_size` 112,
 `dimension` 512 (`ort_arcface.rs:30`).
 
@@ -101,16 +102,38 @@ Pinned pipeline:
 
 `name()` = `"ort-arcface"` (`ort_arcface.rs:110`).
 
+### Choosing the decoder (`ort_face.rs`)
+
+`load_face_detector(&ModelHandle, confidence)` opens the session once and
+picks the decoder from the model's output count: three heads are
+RetinaFace, six or nine are SCRFD (adr/0055). The configuration names a
+file, never a family. Any other count is a load error.
+
+### `OrtScrfdDetector` (`ort_scrfd.rs`)
+
+The default detector, for InsightFace SCRFD (the pinned SCRFD-500M):
+
+- Score threshold from `face.detector_confidence` (default 0.5, SCRFD's
+  reference threshold; its scores are sigmoid outputs).
+- Letterboxes to a square `input_size` (default 640, a multiple of 32) and
+  tensorizes RGB with `(x − 127.5) / 128`.
+- Decodes the anchor-free heads of strides 8/16/32: per stride a score head
+  `(A, 1)`, a distance head `(A, 4)` and optionally a landmark head
+  `(A, 10)`, with `A = (S / stride)² · 2`. Heads are matched by anchor count
+  and width, so output order is irrelevant. Anchor `i` is centred on cell
+  `i / 2`'s top-left corner times the stride; distances and landmark
+  offsets are in stride units.
+- Un-letterboxes, applies single-class NMS (IoU 0.4) and caps at 100 faces.
+  `name()` = `"ort-scrfd"`.
+
 ### `OrtRetinaFaceDetector` (`ort_retinaface.rs`)
 
-The production ORT `FaceDetector`, loaded via
-`OrtRetinaFaceDetector::load(&ModelHandle, RetinaFaceConfig)`:
+The RetinaFace decoder, chosen for a three-head model:
 
-- Loads `face.detector_model_path` (default `models/retinaface.onnx`,
-  `config.rs:345`) through `ModelStore::ensure` with
+- Loads `face.detector_model_path` through `ModelStore::ensure` with
   `face.detector_model_sha256`.
-- Score threshold from the `face.detector_confidence` config key (default
-  0.7, `config.rs:350`), wired into `RetinaFaceConfig.confidence_threshold`.
+- Score threshold from the `face.detector_confidence` config key, wired
+  into `RetinaFaceConfig.confidence_threshold`.
 - Letterboxes to a square `input_size` (default 640) and tensorizes with the
   shared `[0, 1]` `rgb_to_tensor` (same conventions as
   [detection.md](detection.md)). Decodes the canonical three-head RetinaFace

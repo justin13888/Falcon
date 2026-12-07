@@ -38,9 +38,15 @@ url = { workspace = true }
 image = { workspace = true }
 # The record stage's throwaway chunk store and index.
 tempfile = { workspace = true }
-# Report serial hashing (doctor/redact.rs).
+# Report serial hashing (doctor/redact.rs) and pinned-model digests
+# (models/).
 sha2 = { workspace = true }
 hex = { workspace = true }
+# `falcon models fetch` (adr/0055): the pinned manifest, the download, and
+# the inflate of a model out of its upstream zip.
+toml = { workspace = true }
+reqwest = { workspace = true }
+flate2 = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }

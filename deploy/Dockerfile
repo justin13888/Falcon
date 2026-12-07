@@ -148,12 +148,18 @@ RUN set -eu; \
       echo "FALCON_GIT_SHA must be a full 40-hex commit id" >&2; exit 1; \
     fi; \
     cargo build --release --bin falcon
+# The bundled models (adr/0055), installed by the binary just built from the
+# manifest compiled into it, so the image and `falcon models fetch` can never
+# disagree on a pin. Each is verified against its SHA-256 before it is
+# written; an upstream asset that changed fails the build. Only the bundled
+# set: the face models' license keeps them out of the image.
+RUN ./target/release/falcon models fetch --dir /build/app/models
 # The data directory the runtime stage copies in with the server's owner.
 RUN mkdir -p /build/app/data
 
 # -----------------------------------------------------------------------------
 # 4) Runtime stage: distroless cc with the binary, the ONNX Runtime shared
-#    library, and (later) vendored ONNX models. The cc variant includes
+#    library, and the bundled ONNX models. The cc variant includes
 #    libgcc and libstdc++, which `ort`, ONNX Runtime itself, and the C++ in
 #    the dependency tree need.
 #    Database migrations are embedded in the binary at compile time via
@@ -165,6 +171,10 @@ COPY --from=builder /build/target/release/falcon /usr/local/bin/falcon
 # /app/data (the database, segments and chunk spool by default) owned by
 # the server's user. A named volume mounted there copies this ownership on
 # first use; without it the volume is root's and the server cannot write.
+# /app/models holds the bundled models, where the default model paths
+# (`models/...` from WORKDIR /app) resolve, so detection works out of the
+# box; owned by the server's user so `falcon models fetch` run in the
+# container can add the face models.
 COPY --from=builder --chown=65532:65532 /build/app/ /app/
 # ONNX Runtime. Without it the binary still boots and serves, but every
 # ORT-backed component -- object detection, face recognition, sound-event
@@ -172,8 +182,6 @@ COPY --from=builder --chown=65532:65532 /build/app/ /app/
 # because `ort` is `load-dynamic` and panics rather than erroring when the
 # library is absent. Shipping it is what makes a mounted model work.
 COPY --from=onnxruntime-cpu /opt/onnxruntime/lib/ /usr/local/lib/onnxruntime/
-# Optional: copy vendored ONNX models here when they're produced by CI.
-# COPY models /app/models
 
 # Log verbosity is NOT set via RUST_LOG: the process reads it only from
 # `observability.log_filter` (default `info,falcon=debug`), overridable as
