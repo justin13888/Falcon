@@ -314,7 +314,7 @@ from real cameras arrive (V4).
   ONVIF client, `falcon camera doctor`, the report schema, and the
   `--verify` validator all exist (S74/S76) and **submissions are open**.
   What remains missing is the data itself —
-  [../cameras/tested.md](../cameras/tested.md) still contains only its
-  clearly-marked illustrative row, because no report from real hardware
+  [../cameras/tested.md](../cameras/tested.md) still has no rows,
+  because no report from real hardware
   has been submitted yet and rows are never fabricated (D1). Discharged by
   the first merged community submission, not by any code change.
