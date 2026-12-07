@@ -454,6 +454,24 @@ fn a_signed_pair_after_percent_is_not_an_escape() {
     );
 }
 
+/// What cannot be decoded is forwarded as written: escapes that decode to
+/// bytes that are not UTF-8 leave the whole component raw, and a `%` that
+/// starts no escape stays a literal `%` beside the escapes that decode.
+#[test]
+fn undecodable_inline_credentials_pass_through_as_written() {
+    let not_utf8 = Url::parse("rtsp://ad%FFmin:pa%C3ss@cam.example/stream").unwrap();
+    assert_eq!(
+        super::split_inline_credentials(&not_utf8).1,
+        Some(("ad%FFmin".to_string(), "pa%C3ss".to_string()))
+    );
+    let literal = Url::parse("rtsp://admin:100%zz%25%4@cam.example/stream").unwrap();
+    assert_eq!(literal.password(), Some("100%zz%25%4"));
+    assert_eq!(
+        super::split_inline_credentials(&literal).1,
+        Some(("admin".to_string(), "100%zz%%4".to_string()))
+    );
+}
+
 /// ONVIF signs in as the main stream does (#107): the explicit pair over
 /// `--url`'s inline user info, decoded; the substream's never.
 #[test]
