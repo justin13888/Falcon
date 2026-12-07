@@ -21,21 +21,14 @@ pub struct CameraGroup {
 }
 
 impl CameraGroup {
-    /// `g` with only the members `visible` allows.
-    pub(crate) fn present(
-        g: falcon_db::CameraGroup,
-        visible: impl Fn(falcon_core::CameraId) -> bool,
-    ) -> Self {
+    /// `g` as stored; narrowing its members to a caller's grants is the
+    /// route's job (`routes::camera_groups::visible`).
+    pub(crate) fn present(g: falcon_db::CameraGroup) -> Self {
         Self {
             id: g.id.as_uuid(),
             name: g.name,
             position: g.position,
-            camera_ids: g
-                .cameras
-                .into_iter()
-                .filter(|&c| visible(c))
-                .map(|c| c.as_uuid())
-                .collect(),
+            camera_ids: g.cameras.into_iter().map(|c| c.as_uuid()).collect(),
             created_at: g.created_at,
             updated_at: g.updated_at,
         }

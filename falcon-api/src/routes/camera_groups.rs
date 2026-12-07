@@ -132,7 +132,7 @@ pub(crate) async fn list_camera_groups(
         groups
             .into_iter()
             .filter_map(|g| visible(&caller, g))
-            .map(|g| CameraGroup::present(g, |_| true))
+            .map(CameraGroup::present)
             .collect(),
     ))
 }
@@ -177,10 +177,7 @@ pub(crate) async fn create_camera_group(
     )
     .parse::<http::Uri>()
     .map_err(|e| ApiError::internal("camera group location", &e))?;
-    Ok(Created::at(
-        location,
-        Json(CameraGroup::present(group, |_| true)),
-    ))
+    Ok(Created::at(location, Json(CameraGroup::present(group))))
 }
 
 /// One camera group.
@@ -192,7 +189,7 @@ pub(crate) async fn get_camera_group(
 ) -> Result<Json<CameraGroup>, ApiError> {
     let caller = principal(caller.into_inner());
     let group = load_visible(&api, &caller, path.group_id.into()).await?;
-    Ok(Json(CameraGroup::present(group, |_| true)))
+    Ok(Json(CameraGroup::present(group)))
 }
 
 /// Replaces a camera group's name, position and members. Grants on the
@@ -228,7 +225,7 @@ pub(crate) async fn update_camera_group(
         Some(group.id.to_string()),
     )
     .await;
-    Ok(Json(CameraGroup::present(group, |_| true)))
+    Ok(Json(CameraGroup::present(group)))
 }
 
 /// Deletes a camera group with the grants on it. Its cameras stay.
