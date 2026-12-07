@@ -2030,23 +2030,31 @@ mod tests {
             .with_frame_interval(Duration::from_millis(5))
             .with_keyframe_every(20)
             .with_total_frames(200);
-        let (params, stream) = ingest.start().await.unwrap();
-        recorder
-            .run(params, stream, CancellationToken::new())
-            .await
-            .unwrap();
+        let (params, stream) = ingest.start().await.expect("synthetic ingest starts");
+        if let Err(err) = recorder.run(params, stream, CancellationToken::new()).await {
+            panic!("recorder run failed: {err:?}");
+        }
 
         let published = sink.parts.lock().expect("parts lock");
+        let summary: Vec<(u32, bool, Duration)> = published
+            .iter()
+            .map(|p| (p.index, p.independent, p.duration))
+            .collect();
         let independent: Vec<&MediaPart> = published.iter().filter(|p| p.independent).collect();
-        assert!(!independent.is_empty(), "keyframe-aligned parts exist");
+        assert!(
+            !independent.is_empty(),
+            "keyframe-aligned parts exist; published (index, independent, duration): {summary:?}"
+        );
         assert!(
             independent.iter().all(|p| p.index == 0),
             "only a segment's first part can be independent, since segments \
-             are cut on keyframe boundaries"
+             are cut on keyframe boundaries; published (index, independent, duration): \
+             {summary:?}"
         );
         assert!(
             published.iter().any(|p| !p.independent),
-            "a multi-part segment has dependent continuation parts"
+            "a multi-part segment has dependent continuation parts; published \
+             (index, independent, duration): {summary:?}"
         );
     }
 
