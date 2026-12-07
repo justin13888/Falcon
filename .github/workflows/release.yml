@@ -207,7 +207,7 @@ jobs:
           issuer = "http://127.0.0.1:38124"
           audience = "falcon"
           TOML
-          # Runtime settings live in the database (adr/0044): imported into
+          # Runtime settings live in the database (adr/0046): imported into
           # the running server, which rebuilds its runtime on them.
           cat > "$RUNNER_TEMP/settings.toml" <<'TOML'
           [detection]

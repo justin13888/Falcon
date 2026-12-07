@@ -412,17 +412,25 @@ notification and channel: `state` ∈ {`pending`, `delivered`, `failed`},
 `attempts`, `next_attempt_at` (also the claim lease), `last_error`;
 indexed by `(state, next_attempt_at)`.
 
-### Migration 0015 — runtime configuration
+### Migration 0015 — recording tiers
 
-`0015_runtime_config.sql` (adr/0044) makes a camera its row. `cameras`
+`0015_recording_tiers.sql` (adr/0044, [stream/retention](../stream/retention.md))
+adds `chunks.motion` (the motion gate saw motion in the chunk) and
+`chunks.tier` ∈ {`pending`, `continuous`, `event`, `discard`}, default
+`pending`; existing chunks become `continuous` with motion. Indexed by
+`(camera_id, tier, ended_at)` over sealed chunks. `cameras.recording_json`
+is the API's recording-settings override, `NULL` for the config file's.
+### Migration 0016 — runtime configuration
+
+`0016_runtime_config.sql` (adr/0046) makes a camera its row. `cameras`
 gains `settings_json` (`falcon_core::CameraSettings` as JSON; `NULL`
 reads as the defaults), `credentials_sealed` (`BLOB`/`BYTEA`: username and
 password sealed by falcon-storage's `CredentialSealer`; `NULL` is
 anonymous) and `config_revision` (`NOT NULL DEFAULT 1`), which every
 configuration write bumps — `update`, `update_record`, `set_zones`,
-`set_masks` — and `set_state` never does, so the server's reconciler
+`set_masks`, `set_recording` — and `set_state` never does, so the server's reconciler
 rebuilds exactly the chains whose configuration changed. With no config
-file beneath them (adr/0045), `NULL` `zones_json`/`masks_json` now mean
+file beneath them (adr/0047), `NULL` `zones_json`/`masks_json` now mean
 none, and `update_record` writes an empty list as `NULL`.
 `CameraRepo::get_record`/`create_record`/`update_record` read and write
 all of it in one statement; `config_revisions` is the reconciler's poll.

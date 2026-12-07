@@ -365,6 +365,7 @@ async fn camera_grants_are_enforced_across_routes() {
         format!("/api/cameras/{theirs}"),
         format!("/api/cameras/{theirs}/live"),
         format!("/api/cameras/{theirs}/recordings"),
+        format!("/api/cameras/{theirs}/recording"),
         format!("/api/cameras/{theirs}/timeline?from=2026-01-01T00:00:00Z&to=2026-01-02T00:00:00Z"),
         format!("/api/faces/matches?camera_id={theirs}"),
     ] {

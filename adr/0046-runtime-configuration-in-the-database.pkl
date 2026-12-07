@@ -1,6 +1,6 @@
 amends "Adr.pkl"
 
-id = 44
+id = 46
 title = "Runtime configuration in the database"
 status = "accepted"
 date = "2026-12-06"
@@ -15,7 +15,9 @@ decision {
   "The file is bootstrap only: `server` (the listeners), `database`, `storage` with its encryption key vault (the keys), `auth` (the trust root of the API that edits the rest) and `observability` (needed before the database answers). Any other section is refused at load."
   "Global runtime settings are one document of `ingest`, `detection`, `face` and `audio` in a single-row `settings` table with a revision. `GET` and `PUT /api/settings` read and replace it whole; a `PUT` naming a stale revision is a 409. Both need admin."
   "A camera is its row: name, URL and transport columns, `settings_json` for its per-camera settings (NULL is the defaults), `zones_json`, `masks_json`, sealed credentials, and a `config_revision` every configuration write bumps."
-  "A camera's default settings are 2 s segments, keep forever, motion gating off, detection and faces on, luma motion, no LL-HLS. A camera added through the API carries every setting, its substream included."
+  "A camera's default settings are 2 s segments, detection and faces on, luma motion, no LL-HLS. A camera added through the API carries every setting, its substream included."
+  "A camera's recording settings (record 44) stay in `cameras.recording_json`, now their only source rather than an override of the file. Writing them bumps `config_revision`; with none stored, the camera records continuously and keeps footage forever."
+  "`DELETE /api/cameras/{camera_id}/recording` returns a camera to that default. An import writes each camera's `recording` table, the file defaults included."
   "One reconciler applies cameras: an API write calls it for that camera after committing, and it polls every 10 s, comparing each row's `config_revision` with the running chain's, so a change from a CLI or another replica applies without a restart."
   "A camera whose chain cannot be built is logged and marked unhealthy, and retried only once its revision changes; boot no longer aborts on one bad camera, since only a running server can fix it."
   "A settings change rebuilds, inside the running process, what settings feed: models, the inference scheduler, the audio analyzer, the camera registry with every chain, and the API router. The pool, storage, listeners, event bus, journal, alert engine and sweepers persist."
@@ -24,7 +26,7 @@ decision {
   "A camera's username and password are sealed together: XChaCha20-Poly1305 under a key HKDF-SHA256 derives from the master key with a fresh 24-byte nonce as salt, the camera id as AAD, and a leading format version byte so a later envelope can re-wrap them."
   "Credentials need the key vault whether or not footage is encrypted; a write carrying them without a readable key is refused. Responses carry only `has_credentials`, and a camera URL holding userinfo is refused, so no password lands in a plaintext column."
   "`password_env` is gone: RTSP and ONVIF take the decrypted password. `falcon config import FILE` reads the old sections (`ingest`, `detection`, `face`, `audio`, `cameras.<label>` with `password_env` read then), skips bootstrap ones, and writes the database."
-  "Retention reads each camera's `retention_days` from the database at every sweep, and the motion-gate keyframe feed always exists, so a camera that gains either at runtime is served."
+  "Retention reads each camera's recording settings from the database at every sweep, and the motion-gate keyframe feed always exists, so a camera that gains either at runtime is served."
 }
 consequences {
   "Everything an operator tunes is editable over REST, and an old single-file configuration migrates with one `falcon config import`."

@@ -1,4 +1,4 @@
-//! `falcon config import FILE` (adr/0044): move cameras and runtime
+//! `falcon config import FILE` (adr/0046): move cameras and runtime
 //! settings from a file into the database the bootstrap configuration
 //! names.
 //!
@@ -13,7 +13,9 @@
 use std::path::Path;
 
 use eyre::{Result, WrapErr as _, bail};
-use falcon_core::{CameraConfig, CameraPassword, CameraState, ConfigImport, FalconConfig};
+use falcon_core::{
+    CameraConfig, CameraPassword, CameraState, ConfigImport, FalconConfig, RecordingSettings,
+};
 use falcon_db::{CameraRecord, Repositories};
 use falcon_storage::{CameraCredentials, CredentialSealer};
 use jiff::Timestamp;
@@ -66,6 +68,8 @@ pub(crate) fn run(config_path: Option<&Path>, file: &Path) -> Result<()> {
 struct Prepared {
     label: String,
     record: CameraRecord,
+    /// Written to `recording_json`, the file defaults included (adr/0046).
+    recording: RecordingSettings,
 }
 
 /// Check every camera and resolve every password, then write. Nothing is
@@ -122,6 +126,7 @@ pub(crate) async fn import_into(
         prepared.push(Prepared {
             label: label.clone(),
             record: record(camera, credentials_sealed),
+            recording: camera.recording.clone(),
         });
     }
 
@@ -135,7 +140,12 @@ pub(crate) async fn import_into(
                 .wrap_err("settings changed while importing; run the import again")?,
         );
     }
-    for Prepared { label, mut record } in prepared {
+    for Prepared {
+        label,
+        mut record,
+        recording,
+    } in prepared
+    {
         let id = record.camera.id;
         let written = match repos.cameras.get_record(id).await? {
             Some(existing) => {
@@ -146,7 +156,18 @@ pub(crate) async fn import_into(
             }
             None => repos.cameras.create_record(&record).await.map(|()| true),
         };
-        match written.wrap_err_with(|| format!("cameras.{label}"))? {
+        let created = written.wrap_err_with(|| format!("cameras.{label}"))?;
+        // Unchanged settings are not rewritten, so re-importing a file
+        // does not bump the camera's revision twice.
+        let recording = Some(recording);
+        if repos.cameras.get_recording(id).await.ok() != Some(recording.clone()) {
+            repos
+                .cameras
+                .set_recording(id, recording)
+                .await
+                .wrap_err_with(|| format!("cameras.{label}.recording"))?;
+        }
+        match created {
             true => imported.created += 1,
             false => imported.updated += 1,
         }

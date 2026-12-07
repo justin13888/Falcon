@@ -1,4 +1,4 @@
-//! The camera reconciler (adr/0044): the one place that makes the running
+//! The camera reconciler (adr/0046): the one place that makes the running
 //! cameras match the cameras stored in the database.
 //!
 //! Each camera row carries a `config_revision` the store bumps on every
@@ -21,7 +21,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use falcon_api::{CameraLifecycle, CameraLifecycleError};
 use falcon_core::{
-    CameraConfig, CameraId, CameraIdentity, CameraState, GracefulShutdown, RtspTransport,
+    CameraConfig, CameraId, CameraIdentity, CameraState, GracefulShutdown, RecordingSettings,
+    RtspTransport,
 };
 use falcon_db::{CameraRecord, Repositories};
 use falcon_storage::CredentialSealer;
@@ -52,13 +53,15 @@ pub(crate) enum Applied {
 }
 
 /// Assemble what a stored camera runs with: its columns, its settings, and
-/// its credentials opened with the master key.
+/// its credentials opened with the master key, and its stored recording
+/// settings (`None` records continuously and keeps footage forever).
 ///
 /// # Errors
 ///
 /// Why the camera cannot run, worded for its `state_detail`.
 pub(crate) async fn camera_config(
     record: &CameraRecord,
+    recording: Option<RecordingSettings>,
     sealer: &CredentialSealer,
 ) -> Result<CameraConfig, String> {
     let row = &record.camera;
@@ -79,6 +82,7 @@ pub(crate) async fn camera_config(
         record.zones.clone(),
         record.masks.clone(),
     );
+    cfg.recording = recording.unwrap_or_else(RecordingSettings::keep_forever);
     if let Some(sealed) = &record.credentials_sealed {
         let credentials = sealer.open(row.id, sealed).await.map_err(|e| {
             format!("the camera's credentials cannot be opened with the master key: {e}")
@@ -188,7 +192,18 @@ impl Reconciler {
         if self.failed.lock().await.get(&id) == Some(&revision) {
             return Ok(Applied::Skipped);
         }
-        let built = match camera_config(&record, &self.sealer).await {
+        let recording = match self.repos.cameras.get_recording(id).await {
+            Ok(recording) => recording,
+            // Settings that no longer parse keep the camera recording
+            // continuously: the recorder writes every frame whatever the
+            // mode, and must not stop over a marking choice (adr/0044).
+            Err(e) => {
+                warn!(camera_id = %id, error = %e,
+                    "unreadable recording settings; the camera records continuously");
+                None
+            }
+        };
+        let built = match camera_config(&record, recording, &self.sealer).await {
             Ok(cfg) => {
                 let started = if running.is_some() {
                     self.registry.rebuild(&cfg, revision).await

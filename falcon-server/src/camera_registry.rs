@@ -5,7 +5,7 @@
 //!
 //! The reconciler (`crate::reconciler`) is its only driver: it starts,
 //! rebuilds and stops chains to match the cameras stored in the database
-//! (adr/0044), at boot, after each API write, and on its poll.
+//! (adr/0046), at boot, after each API write, and on its poll.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -69,7 +69,7 @@ pub(crate) struct CameraRegistryDeps {
     /// Per-camera `LumaDeltaGate` map bridging the CV scheduler's
     /// decoded-keyframe feed to the recorders' gates ([server/wiring]
     /// `MotionGateDirectory`); `start` registers a gate per
-    /// `motion_gating = true` chain, `stop` removes it.
+    /// chain whose recording settings use motion mode, `stop` removes it.
     pub motion_gates: Arc<MotionGateDirectory>,
     /// The keyframe decoder's codec capability, handed to every
     /// `LumaDeltaGate` so a camera whose stream codec the backend cannot
@@ -262,9 +262,9 @@ impl CameraRegistry {
         );
 
         // Per-camera keyframe tee ([server/wiring] keyframe-tee row): a
-        // motion-gated camera's keyframes feed the decode pump, since
+        // motion-mode camera's keyframes feed the decode pump, since
         // `LumaDeltaGate` consumes its decoded keyframes ([stream/keyframes]
-        // "Two consumers") and an unfed gate would skip everything forever;
+        // "Two consumers") and an unfed gate would mark no chunk as motion;
         // an analysed camera without a substream is analysed on its
         // main-stream keyframes (adr/0011). Backpressure from a busy pump
         // surfaces as lag on this camera's broadcast ring, degrading
@@ -273,7 +273,7 @@ impl CameraRegistry {
             .deps
             .cv_keyframes
             .as_ref()
-            .filter(|_| cfg.motion_gating);
+            .filter(|_| cfg.recording.uses_motion());
         let plan = chain_analysis(analysed, substream.is_some(), pump.is_some());
         let broadcaster = plan.broadcaster.then(|| {
             Arc::new(
@@ -399,7 +399,7 @@ impl CameraRegistry {
     }
 
     /// The configuration revision each running chain was built from
-    /// (adr/0044): the reconciler rebuilds a chain whose stored revision
+    /// (adr/0046): the reconciler rebuilds a chain whose stored revision
     /// moved on.
     pub(crate) async fn running_revisions(&self) -> HashMap<CameraId, i64> {
         self.chains
@@ -452,7 +452,7 @@ impl CameraRegistry {
     }
 
     /// Stop every chain, releasing what each holds in the process-wide HLS
-    /// registry: the end of a runtime generation (adr/0044).
+    /// registry: the end of a runtime generation (adr/0046).
     pub(crate) async fn stop_all(&self) {
         let ids: Vec<CameraId> = self.chains.lock().await.keys().copied().collect();
         for id in ids {
@@ -848,7 +848,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_camera_without_a_substream_is_analysed_on_its_keyframes() {
         let cfg = fast_camera(CameraId::new(), "keyframes-only");
-        assert!(!cfg.motion_gating);
+        assert!(!cfg.recording.uses_motion());
         assert!(
             analyzer_reports(&cfg, Duration::from_secs(10)).await,
             "the analyzer was never fed"

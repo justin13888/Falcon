@@ -1,7 +1,7 @@
 //! `/api/cameras`: the cameras Falcon records, their settings, zones and
 //! live streams.
 //!
-//! A camera's whole configuration lives in the database (adr/0044). Every
+//! A camera's whole configuration lives in the database (adr/0046). Every
 //! write commits first and then asks the server's reconciler, through
 //! [`CameraLifecycle`](crate::CameraLifecycle), to make the running camera
 //! match, so a change takes effect without a restart. A camera whose chain
@@ -35,7 +35,7 @@ pub(crate) struct CameraPath {
 }
 
 /// Refuse a URL that carries credentials: they belong in the sealed
-/// `credentials`, never in a column read back in clear (adr/0044).
+/// `credentials`, never in a column read back in clear (adr/0046).
 fn refuse_userinfo(field: &str, url: &url::Url) -> Result<(), ApiError> {
     if url.username().is_empty() && url.password().is_none() {
         Ok(())
@@ -497,7 +497,7 @@ mod tests {
         ));
     }
 
-    /// Credentials inside a URL would be stored in clear (adr/0044).
+    /// Credentials inside a URL would be stored in clear (adr/0046).
     #[test]
     fn a_url_carrying_credentials_is_refused() {
         for url in [

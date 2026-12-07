@@ -94,7 +94,7 @@ implementation names, `label` is a COCO class, `result` is the enum below.
 | `falcon_storage_disk_available_bytes` | gauge | `root` | `falcon-storage/src/disk.rs` (`sample_root`) |
 | `falcon_storage_disk_used_ratio` | gauge | `root` | `falcon-storage/src/disk.rs` (`sample_root`) |
 | `falcon_recorder_frames_recorded_total` | counter | `camera` | `falcon-stream/src/recorder.rs:146` |
-| `falcon_recorder_frames_skipped_total` | counter | `camera` | `falcon-stream/src/recorder.rs:142` |
+| `falcon_recorder_frames_without_motion_total` | counter | `camera` | `falcon-record/src/recorder.rs` (frames the motion gate saw no motion in; every frame is recorded, adr/0044) |
 | `falcon_recorder_segment_append_seconds` | histogram | `muxer` | `falcon-record/src/recorder.rs` (`finalize_segment` — one fragment into the open chunk's spool entry, adr/0008) |
 | `falcon_recorder_chunk_seal_seconds` | histogram | — | `falcon-record/src/chunking.rs` (upload of a full chunk: the one backend write per chunk) |
 | `falcon_recorder_chunks_sealed_total` | counter | `camera` | `falcon-record/src/chunking.rs` |
@@ -111,11 +111,13 @@ implementation names, `label` is a COCO class, `result` is the enum below.
 | `falcon_keyframes_lagged_total` | counter | `camera` (absent on unlabelled broadcasters) | `falcon-stream/src/keyframe.rs` (`subscribe` lag adapter, incremented by the lost count; sustained lag also degrades `cv:keyframes:{id}`, [stream/keyframes](../stream/keyframes.md)) |
 | `falcon_ingest_timeouts_total` | counter | `camera`, `phase` ∈ {`describe`, `setup`, `play`, `read`} | `falcon-stream/src/ingest.rs` (`timeout_error` — `[ingest]` timeout expiries, [stream/ingest](../stream/ingest.md)) |
 | `falcon_ingest_invalid_frames_total` | counter | `camera` | `falcon-stream/src/ingest.rs` (invalid-frame gate: every skipped malformed access unit, [stream/ingest](../stream/ingest.md)) |
-| `falcon_retention_deleted_total` | counter | — | `falcon-stream/src/retention.rs:115` |
+| `falcon_retention_deleted_total` | counter | — | `falcon-record/src/retention.rs` (chunks discarded or past their tier's window, adr/0044) |
+| `falcon_retention_tiered_total` | counter | `tier` | `falcon-record/src/retention.rs` (sealed chunks given a retention tier: `continuous`, `event` or `discard`) |
+| `falcon_retention_quota_deleted_total` | counter | `camera` | `falcon-record/src/retention.rs` (chunks deleted to bring a camera under `recording.quota_bytes`) |
 | `falcon_orphans_deleted_total` | counter | — | `falcon-stream/src/orphan.rs` (orphan sweep collected an unreferenced object, [stream/retention](../stream/retention.md)) |
 | `falcon_orphan_sweep_failures_total` | counter | — | `falcon-stream/src/orphan.rs` (pass-level sweep failure; retried next interval) |
 | `falcon_storage_eviction_active` | gauge | — | `falcon-stream/src/retention.rs` (`evict_if_pressured` — 1 while emergency eviction is active, [stream/retention](../stream/retention.md)) |
-| `falcon_storage_evicted_chunks_total` | counter | `camera` | `falcon-record/src/retention.rs` (sealed chunks evicted under disk pressure, overriding `retention_days`) |
+| `falcon_storage_evicted_chunks_total` | counter | `camera` | `falcon-record/src/retention.rs` (sealed chunks evicted under disk pressure, overriding every recording setting) |
 | `falcon_cv_detect_seconds` | histogram | `detector` | `falcon-cv/src/scheduler.rs:160` |
 | `falcon_cv_detection_events_total` | counter | `label` | `falcon-cv/src/scheduler.rs:218` |
 | `falcon_cv_face_matches_total` | counter | — | `falcon-cv/src/scheduler.rs:271` |

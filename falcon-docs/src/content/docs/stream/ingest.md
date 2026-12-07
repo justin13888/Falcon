@@ -83,7 +83,7 @@ feature, so H.265 needs no extra dependency or feature wiring.
   captures the URL, credentials, and transport; no I/O happens until
   `start`. Credentials come from `CameraConfig.username` plus
   `CameraConfig.password`, which the server's reconciler unseals from the
-  camera's row (adr/0044) — the password never sits in TOML or in clear at
+  camera's row (adr/0046) — the password never sits in TOML or in clear at
   rest. Without one, the environment variable named by
   `CameraConfig.password_env` is read (the `camera-test` import-file path);
   a missing/unreadable variable is a `StreamError::Ingest` at `start`

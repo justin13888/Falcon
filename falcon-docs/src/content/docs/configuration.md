@@ -8,7 +8,7 @@ status: draft
 
 ## Purpose
 
-Configuration comes in two parts ([ADR 0044](/developer/decisions/0044-runtime-configuration-in-the-database/)):
+Configuration comes in two parts ([ADR 0046](/developer/decisions/0046-runtime-configuration-in-the-database/)):
 
 - **Bootstrap** (`FalconConfig`): what the process needs before it can
   read its database — `[server]`, `[observability]`, `[storage]` with its
@@ -151,7 +151,7 @@ the proxies that actually front the process
 | `orphan_grace` | `1h` | objects younger than this are never considered orphans — protects in-flight writes |
 | `orphan_sweep_interval` | `6h` | interval between passes after the initial post-boot pass |
 | `orphan_max_delete_per_sweep` | `100` | per-pass deletion cap |
-| `disk_evict_enabled` | `true` | emergency eviction: below `disk_min_free_bytes`, evict oldest ended segments — overriding `retention_days` — until free space clears watermark + hysteresis; loud via the `storage:disk` health component ([stream/retention](stream/retention.md) D5). `false` = readiness degradation only |
+| `disk_evict_enabled` | `true` | emergency eviction: below `disk_min_free_bytes`, evict oldest ended segments — overriding every camera's `recording` settings — until free space clears watermark + hysteresis; loud via the `storage:disk` health component ([stream/retention](stream/retention.md) D5). `false` = readiness degradation only |
 | `disk_evict_hysteresis_bytes` | `536870912` (512 MiB) | margin above the watermark at which eviction stops |
 
 Backend tables are internally tagged with `kind`
@@ -307,7 +307,7 @@ label, the embedded `id` is the UUID used in the database
 | `username` | unset | requires `password_env` | camera credentials, sealed with the password in the database (API: `credentials`; responses show only `has_credentials`) |
 | `password_env` | unset | import only | variable the importer reads the password from; never stored |
 | `onvif_url` | unset | scheme ∈ {http, https} | ONVIF device-service endpoint (conventionally `http://<host>/onvif/device_service`), consumed by the pull-point event subscription (`onvif_events`, [stream/onvif](stream/onvif.md) D7). **ONVIF is opt-in per camera**: unset means Falcon never speaks ONVIF to the camera. ONVIF authenticates with the same `username`/`password_env` pair as RTSP |
-| `onvif_events` | `false` | requires `onvif_url` | subscribe to the camera's ONVIF pull-point event stream and feed its motion into recording ([stream/recording](stream/recording.md) "ONVIF-triggered force-open", [stream/onvif](stream/onvif.md) D6). With `motion_gating = true` the device's motion reinforces Falcon's visual gate and takes over if that analysis proves impossible for the camera's codec; with `motion_gating = false` it becomes the gate. Opt-in per camera for the same reason `onvif_url` is: capability is declared, never guessed |
+| `onvif_events` | `false` | requires `onvif_url` | subscribe to the camera's ONVIF pull-point event stream and feed its motion into recording ([stream/recording](stream/recording.md) "ONVIF-triggered force-open", [stream/onvif](stream/onvif.md) D6). When the camera uses `motion` mode the device's motion reinforces Falcon's visual gate and takes over if that analysis proves impossible for the camera's codec; otherwise it becomes the gate. Opt-in per camera for the same reason `onvif_url` is: capability is declared, never guessed |
 | `motion_source` | `luma` | `luma` \| `onvif` \| `both`; `onvif` and `both` require `onvif_events` | what triggers analysis (adr/0035). `luma`: Falcon's motion regions on every sampled frame. `onvif`: the analysis stream is decoded only while the camera reports motion, and inference covers the whole frame in tiles. `both`: either triggers. Until the camera has sent a motion notification, or while its event feed is lost, `onvif` and `both` analyse as `luma` |
 | `onvif_motion_hold_seconds` | `5.0` | f64, `[0.0, 3600.0]` | how long analysis continues after the camera reports motion ended (`onvif`, `both`) |
 | `onvif_max_alarm_seconds` | `300.0` | f64, `[0.0, 86400.0]`; `0` = never | a camera alarm with no motion-off for this long stops triggering analysis until a fresh motion-start (`onvif`, `both`); recording is unaffected |
@@ -315,8 +315,18 @@ label, the embedded `id` is the UUID used in the database
 | `segment_duration_seconds` | `2.0` | `[1.0, 60.0]` | target segment length; rounded to keyframe boundaries |
 | `llhls` | `false` | bool | serve this camera as Low-Latency HLS ([stream/hls](stream/hls.md) D1). Off by default: turning it on changes the on-disk shape of every segment the camera writes (one `moof`+`mdat` becomes a run of parts) and Falcon has no browser harness, so the format is verified against the RFC and a demuxer rather than a real player. With it off the camera serves a byte-identical plain HLS playlist |
 | `part_duration_seconds` | `0.5` | `[0.1, 4.0]`, `≤ segment_duration_seconds` | target LL-HLS partial-segment length ([stream/hls](stream/hls.md) `EXT-X-PART`) — the live-edge latency floor. Parts are held in memory and never written to storage, so lowering this costs CPU and RAM, never disk writes ([operations/host-setup](operations/host-setup.md) "Write budget") |
-| `retention_days` | required | `[0, 3650]` | `0` = keep forever |
-| `motion_gating` | required | — | gate recording on motion; off = always record |
+| `recording` | see below | table | recording mode, schedule and retention tiers (adr/0044) |
+| `recording.mode` | `continuous` | `continuous` \| `motion` \| `events` | what retention keeps outside every schedule window: every chunk, chunks with motion (a motion gate runs), or only chunks overlapping a review item. Every frame is recorded whatever the mode |
+| `recording.continuous_days` | `7` | `[0, 3650]`; `0` = forever | days to keep chunks the mode keeps that overlap no review item |
+| `recording.event_days` | `30` | `[0, 3650]`; `0` = forever | days to keep chunks overlapping a review item (not marked false positive), when longer than `continuous_days` |
+| `recording.quota_bytes` | `0` | u64; `0` = none | most bytes of tiered footage the camera keeps (a chunk awaiting its tier is not counted); over it, the oldest non-event chunks go first, then the oldest event chunks |
+| `recording.pre_roll_seconds` | `10` | `[0, 300]` | footage before a review item or motion kept with it |
+| `recording.post_roll_seconds` | `10` | `[0, 300]` | footage after a review item or motion kept with it |
+| `recording.schedule.utc_offset` | `+00:00` | `±HH:MM` or `Z`, at most ±18:00 | the fixed offset schedule windows are read in; it does not follow daylight saving time |
+| `recording.schedule.windows` | `[]` | array of tables; windows sharing a day may not overlap | weekly windows that switch the mode |
+| `recording.schedule.windows[].days` | required | non-empty, each of `monday`…`sunday` once | the days the window covers |
+| `recording.schedule.windows[].start` / `end` | required | `HH:MM`, `start < end`, `end` may be `24:00` | the window's span each day; split a window across midnight in two |
+| `recording.schedule.windows[].mode` | required | as `recording.mode` | the mode inside the window |
 | `motion_sensitivity` | `0.02` | f32, `(0.0, 1.0]` | fraction of a zone's pixels that must change before the zone fires ([stream/recording](stream/recording.md)) |
 | `motion_luma_threshold` | `12` | u8, `[1, 255]` | per-pixel luma delta (of 0..255) counted as changed, by the motion gate and by the analysis motion regions; below it is sensor noise |
 | `motion_cooldown_seconds` | `10.0` | f64, `[0.0, 3600.0]` | how long motion must stay absent before the gate returns to idle |
@@ -339,16 +349,13 @@ zone. A zone too small or too degenerate to ever contain a pixel would
 otherwise look configured and detect nothing — the same failure class as a
 camera "recording" a test card.
 
-**Zone precedence:** config-file zones are the default source, but a
-`setCameraZones` GraphQL write persists a per-camera override
-(`cameras.zones_json`) that **beats the config file** until
-`clearCameraZones` removes it ([stream/recording](stream/recording.md),
-[api/graphql](api/graphql.md) zone administration). This is the one
-deliberate exception to "config resolves conflicts at boot"
-([server/wiring](server/wiring.md)) — a zone drawn in the UI must survive
-a restart, and `Camera.zonesSource` keeps the override state visible.
-Masks follow the same rule through `cameras.masks_json`, set and cleared
-with `PUT`/`DELETE /api/cameras/{id}/masks`.
+**Where a camera's keys live (adr/0046):** on its row. Zones and masks
+are `cameras.zones_json` and `cameras.masks_json`, written with
+`PUT`/`DELETE /api/cameras/{id}/zones` and `/masks`; recording settings
+are `cameras.recording_json`, written with
+`PUT`/`DELETE /api/cameras/{id}/recording` (adr/0044). An import writes
+all three. A camera with no recording settings stored records
+continuously and keeps footage forever.
 
 **Review items (adr/0038):** a camera's confirmed objects are grouped
 into one review item until none is seen for `detection.review_gap`. An
@@ -411,7 +418,7 @@ parameters the cadence is one keyframe per target segment duration
 - **D5 — Secrets are never in clear at rest.** TOML never holds a secret:
   S3 secrets via `secret_key_env`, the master key via the `env` key vault.
   Camera passwords are sealed under the master key in the database
-  (`credentials_sealed`, adr/0044); an import reads each from the variable
+  (`credentials_sealed`, adr/0046); an import reads each from the variable
   its `password_env` names. Config files can be committed and shipped in
   images.
 
@@ -421,7 +428,7 @@ parameters the cadence is one keyframe per target segment duration
   changing a key means restarting the process. Everything else lives in
   the database and applies without a restart: camera writes through the
   reconciler, settings writes by rebuilding the runtime generation
-  ([server/wiring](server/wiring.md), adr/0044).
+  ([server/wiring](server/wiring.md), adr/0046).
 - **A2** — The process environment is trusted: anyone able to set
   `FALCON_*` env vars is an operator.
 - **A3** — Defaults are development-oriented (`bind` on 3000, relative

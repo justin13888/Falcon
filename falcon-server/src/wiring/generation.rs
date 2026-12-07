@@ -1,4 +1,4 @@
-//! One runtime generation (adr/0044): everything built from the runtime
+//! One runtime generation (adr/0046): everything built from the runtime
 //! settings — the models, the analysis rig, the CV scheduler and audio
 //! analyzer, the camera registry with its chains and reconciler, and the
 //! router over them. A settings change stops the running generation and

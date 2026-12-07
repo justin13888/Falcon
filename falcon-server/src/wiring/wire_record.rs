@@ -6,8 +6,8 @@ use std::sync::Arc;
 use falcon_core::{
     EventBus, FalconConfig, GracefulShutdown, spawn_supervised, spawn_supervised_unit,
 };
-use falcon_db::{CameraRepo, Repositories};
-use falcon_record::{RetentionConfig, RetentionSweeper};
+use falcon_db::Repositories;
+use falcon_record::{CameraRecordingPolicies, RetentionConfig, RetentionSweeper};
 use falcon_storage::{ChunkStore, DiskMonitor, Storage};
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
@@ -22,18 +22,19 @@ pub(super) fn spawn_retention_sweeper(
     event_bus: &Arc<dyn EventBus>,
     shutdown: &GracefulShutdown,
 ) -> JoinHandle<()> {
-    // Retention sweeper: one supervised task reading every stored camera's
-    // `retention_days` each sweep (0 = keep forever), so a camera added or a
-    // window changed through the API applies at the next sweep (adr/0044,
-    // [stream/retention](../../docs/stream/retention.md)). When
+    // Retention sweeper (adr/0044): one supervised task sweeping every
+    // camera row each tick by its stored recording settings, read afresh
+    // every sweep, or keep-forever for a camera with none (adr/0046). When
     // `storage.disk_evict_enabled` and a disk monitor exists, the same task
     // also runs the emergency disk-pressure eviction loop (oldest-first,
-    // ignoring retention_days, `storage:disk` health component).
-    let windows: Arc<dyn CameraRepo> = repos.cameras.clone();
+    // ignoring every setting, `storage:disk` health component).
+    let policies = CameraRecordingPolicies::new(repos.cameras.clone());
     let mut sweeper = RetentionSweeper::new(
-        RetentionConfig::new(Arc::new(windows), std::time::Duration::from_secs(3600)),
+        RetentionConfig::new(config.storage.chunk_duration),
+        Arc::new(policies),
         storage.clone(),
         repos.chunks.clone(),
+        repos.reviews.clone(),
     );
     match (&disk_monitor, config.storage.disk_evict_enabled) {
         (Some(monitor), true) => {

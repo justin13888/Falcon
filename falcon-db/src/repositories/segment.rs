@@ -365,6 +365,8 @@ mod tests {
                         ended_at: segment.started_at,
                         size_bytes: 0,
                         state: ChunkState::Open,
+                        motion: false,
+                        tier: crate::ChunkTier::Pending,
                     })
                     .await?;
             }

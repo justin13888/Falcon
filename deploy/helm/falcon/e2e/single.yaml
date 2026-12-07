@@ -1,6 +1,6 @@
 # kind e2e overrides for the single-node value set. The bootstrap file
 # only: kind.sh imports one synthetic camera into the database with
-# `falcon config import` (adr/0044), so the e2e proves a camera added to a
+# `falcon config import` (adr/0046), so the e2e proves a camera added to a
 # running pod records, and survives the pod. Detection stays on its
 # defaults; its models are not in the image, so it runs inert.
 config: |

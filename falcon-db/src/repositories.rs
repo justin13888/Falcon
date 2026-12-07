@@ -142,7 +142,7 @@ pub struct Repositories {
     pub alert_notifications: Arc<dyn AlertNotificationRepo>,
     pub alert_outbox: Arc<dyn AlertOutboxRepo>,
     pub arming: Arc<dyn ArmingRepo>,
-    /// The global runtime settings (adr/0044).
+    /// The global runtime settings (adr/0046).
     pub settings: Arc<dyn SettingsRepo>,
 }
 

@@ -65,7 +65,7 @@ pub enum EncryptionError {
     #[error("sealed payload too short (got {got} bytes, need at least {need})")]
     PayloadTooShort { got: usize, need: usize },
     /// Sealed camera credentials in a format this build does not read
-    /// (adr/0044).
+    /// (adr/0046).
     #[error("sealed camera credentials have unknown format version {0}")]
     UnknownCredentialFormat(u8),
     /// Camera credentials that authenticated but do not decode: a bug, not

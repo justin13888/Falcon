@@ -1,7 +1,7 @@
 //! [`FalconConfig`] presets for wiring / server tests, so a test can spin up a
 //! fully-formed bootstrap configuration (in-memory storage, auth off) without
 //! writing a TOML file or hand-assembling every sub-config, and a synthetic
-//! [`CameraConfig`] to store as a camera (adr/0044).
+//! [`CameraConfig`] to store as a camera (adr/0046).
 
 use falcon_core::CameraId;
 use falcon_core::{
@@ -136,7 +136,7 @@ impl ConfigBuilder {
     }
 }
 
-/// Write a `falcon config import` file (adr/0044) carrying `cameras`,
+/// Write a `falcon config import` file (adr/0046) carrying `cameras`,
 /// labelled `camera_0`, `camera_1`, ..., and `detection` when given, for
 /// out-of-process tests that seed a server's database before `serve`.
 ///
@@ -167,7 +167,7 @@ pub fn write_import(
     path
 }
 
-/// `camera` as the record the database stores (adr/0044): anonymous,
+/// `camera` as the record the database stores (adr/0046): anonymous,
 /// disabled until a chain reports, at revision 0 (the store assigns 1).
 #[must_use]
 pub fn camera_record(camera: &CameraConfig) -> CameraRecord {
@@ -196,7 +196,7 @@ pub fn camera_record(camera: &CameraConfig) -> CameraRecord {
 }
 
 /// A single synthetic [`CameraConfig`] (`synthetic://` URL, no credentials,
-/// motion gating off, detection + face on) suitable for wiring tests.
+/// continuous recording, detection + face on) suitable for wiring tests.
 #[must_use]
 pub fn synthetic_camera_config(id: CameraId) -> CameraConfig {
     CameraConfig {
@@ -218,8 +218,7 @@ pub fn synthetic_camera_config(id: CameraId) -> CameraConfig {
         segment_duration_seconds: 2.0,
         llhls: false,
         part_duration_seconds: 0.5,
-        retention_days: 7,
-        motion_gating: false,
+        recording: falcon_core::RecordingSettings::default(),
         motion_sensitivity: 0.02,
         motion_luma_threshold: 12,
         motion_cooldown_seconds: 10.0,

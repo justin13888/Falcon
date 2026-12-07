@@ -1,7 +1,7 @@
 //! Drift guards: the shipped bootstrap example AND a fully-live fixture
 //! must always pass `falcon config-validate`, and the shipped camera import
 //! example AND a fully-live import fixture must always parse as a
-//! `falcon config import` file (adr/0044).
+//! `falcon config import` file (adr/0046).
 //!
 //! The example is the config the compose stack mounts verbatim, so a key that
 //! drifts from `FalconConfig` (or a cross-field combination the validator
@@ -186,13 +186,28 @@ transport = "udp"
 segment_duration_seconds = 2.0
 llhls = true
 part_duration_seconds = 0.5
-retention_days = 30
-motion_gating = true
 motion_sensitivity = 0.02
 motion_luma_threshold = 12
 motion_cooldown_seconds = 10.0
 detection_enabled = true
 face_enabled = true
+
+[cameras.front_door.recording]
+mode = "motion"
+continuous_days = 14
+event_days = 60
+quota_bytes = 536870912000
+pre_roll_seconds = 10
+post_roll_seconds = 10
+
+[cameras.front_door.recording.schedule]
+utc_offset = "-05:00"
+
+[[cameras.front_door.recording.schedule.windows]]
+days = ["monday", "tuesday", "wednesday", "thursday", "friday"]
+start = "08:00"
+end = "18:00"
+mode = "continuous"
 
 [[cameras.front_door.zones]]
 name = "porch"
@@ -253,7 +268,7 @@ fn fully_live_import_fixture_parses() {
 /// `deny_unknown_fields`, not silently ignored.
 #[test]
 fn unknown_camera_key_fails_the_import() {
-    let bad = IMPORT_FIXTURE.replace("motion_gating = true", "motion_gaating = true");
+    let bad = IMPORT_FIXTURE.replace("motion_cooldown_seconds", "motion_cooldwn_seconds");
     assert_ne!(bad, IMPORT_FIXTURE, "the fixture must contain the key");
     assert!(falcon_core::ConfigImport::from_toml_str(&bad).is_err());
 }

@@ -27,7 +27,7 @@ use crate::security::{BearerAuth, SessionCookie};
 #[error("{0}")]
 pub struct CameraLifecycleError(pub String);
 
-/// The camera operations' bridge to the server's reconciler (adr/0044):
+/// The camera operations' bridge to the server's reconciler (adr/0046):
 /// each hook is called **after the write commits** and returns once the
 /// running camera matches the stored one. A camera that fails to build is
 /// left stored and marked unhealthy; the error says why.
@@ -41,7 +41,7 @@ pub trait CameraLifecycle: Send + Sync {
     async fn camera_removed(&self, camera_id: CameraId) -> Result<(), CameraLifecycleError>;
 }
 
-/// The settings operation's bridge to the server (adr/0044): rebuild the
+/// The settings operation's bridge to the server (adr/0046): rebuild the
 /// runtime on newly saved settings.
 #[async_trait]
 pub trait SettingsLifecycle: Send + Sync {
@@ -91,7 +91,7 @@ pub struct ApiContext {
     pub camera_lifecycle: Arc<dyn CameraLifecycle>,
     /// Rebuilds the runtime after a settings write commits.
     pub settings_lifecycle: Arc<dyn SettingsLifecycle>,
-    /// Seals camera credentials under the master key (adr/0044).
+    /// Seals camera credentials under the master key (adr/0046).
     pub credentials: CredentialSealer,
     /// WS-Discovery behind `POST /api/discovery`.
     pub discovery: Arc<dyn DiscoveryBackend>,

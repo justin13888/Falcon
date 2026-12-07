@@ -41,7 +41,7 @@ async-trait = "0.1"
 # Foundational
 bytes = "1"
 serde = { version = "1", features = ["derive"] }
-# `float_roundtrip`: settings stored as JSON in the database (adr/0044) must
+# `float_roundtrip`: settings stored as JSON in the database (adr/0046) must
 # read back as the exact floats written; the default parser can be one ulp
 # off.
 serde_json = { version = "1", features = ["float_roundtrip"] }

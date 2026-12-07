@@ -228,14 +228,17 @@ fn analysis_capability_mirrors_decoder_supports() {
 }
 
 #[test]
-fn motion_gating_on_selects_luma_delta_gate() {
-    // `cameras.*.motion_gating = true` selects the production
+fn motion_mode_selects_luma_delta_gate() {
+    // A camera whose recording settings use motion mode gets the production
     // `LumaDeltaGate` built from the camera's thresholds; the
     // `PayloadDeltaGate` stand-in is never reachable from config
     // ([stream/recording] Design, [server/wiring] matrix).
     let cfg = testkit::synthetic_camera_config(falcon_core::CameraId::new());
     let cfg = falcon_core::CameraConfig {
-        motion_gating: true,
+        recording: falcon_core::RecordingSettings {
+            mode: falcon_core::RecordingMode::Motion,
+            ..falcon_core::RecordingSettings::default()
+        },
         ..cfg
     };
     let selected = select_motion_gate(&cfg, &cpu_capability());
@@ -251,10 +254,13 @@ fn motion_gating_on_selects_luma_delta_gate() {
 /// device-backed gate in hand for the moment analysis turns out to be
 /// impossible ([stream/recording] D11 handover).
 #[test]
-fn onvif_events_with_motion_gating_selects_the_composite() {
+fn onvif_events_with_motion_mode_selects_the_composite() {
     let cfg = testkit::synthetic_camera_config(falcon_core::CameraId::new());
     let cfg = falcon_core::CameraConfig {
-        motion_gating: true,
+        recording: falcon_core::RecordingSettings {
+            mode: falcon_core::RecordingMode::Motion,
+            ..falcon_core::RecordingSettings::default()
+        },
         onvif_events: true,
         onvif_url: Some(url::Url::parse("http://cam.lan/onvif/device_service").unwrap()),
         ..cfg
@@ -275,10 +281,9 @@ fn onvif_events_with_motion_gating_selects_the_composite() {
 /// the shape that gives a camera Falcon cannot decode real gating
 /// instead of unconditional recording.
 #[test]
-fn onvif_events_without_motion_gating_selects_the_onvif_gate() {
+fn onvif_events_without_motion_mode_selects_the_onvif_gate() {
     let cfg = testkit::synthetic_camera_config(falcon_core::CameraId::new());
     let cfg = falcon_core::CameraConfig {
-        motion_gating: false,
         onvif_events: true,
         onvif_url: Some(url::Url::parse("http://cam.lan/onvif/device_service").unwrap()),
         ..cfg
@@ -295,7 +300,6 @@ fn onvif_events_without_motion_gating_selects_the_onvif_gate() {
 fn the_onvif_subscription_also_drives_the_analysis_trigger() {
     let cfg = testkit::synthetic_camera_config(falcon_core::CameraId::new());
     let cfg = falcon_core::CameraConfig {
-        motion_gating: false,
         onvif_events: true,
         motion_source: falcon_core::MotionSource::Onvif,
         onvif_url: Some(url::Url::parse("http://cam.lan/onvif/device_service").unwrap()),
@@ -325,9 +329,15 @@ fn the_chain_hands_its_analyzer_the_device_its_driver_feeds() {
     use falcon_core::MotionSource;
     use falcon_vision::{AnalysisMotion, DeviceVerdict};
     for source in [MotionSource::Onvif, MotionSource::Both] {
-        for motion_gating in [false, true] {
+        for mode in [
+            falcon_core::RecordingMode::Continuous,
+            falcon_core::RecordingMode::Motion,
+        ] {
             let cfg = falcon_core::CameraConfig {
-                motion_gating,
+                recording: falcon_core::RecordingSettings {
+                    mode,
+                    ..falcon_core::RecordingSettings::default()
+                },
                 onvif_events: true,
                 motion_source: source,
                 onvif_url: Some(url::Url::parse("http://cam.lan/onvif/device_service").unwrap()),
@@ -343,7 +353,7 @@ fn the_chain_hands_its_analyzer_the_device_its_driver_feeds() {
             assert_eq!(
                 device.verdict(),
                 DeviceVerdict::Motion,
-                "{source:?} gating={motion_gating}: the driver's motion reaches the analyzer"
+                "{source:?} mode={mode:?}: the driver's motion reaches the analyzer"
             );
         }
     }
@@ -389,7 +399,10 @@ fn no_onvif_events_means_no_driver() {
 fn motion_zones_resolve_inherited_sensitivity() {
     let cfg = testkit::synthetic_camera_config(falcon_core::CameraId::new());
     let cfg = falcon_core::CameraConfig {
-        motion_gating: true,
+        recording: falcon_core::RecordingSettings {
+            mode: falcon_core::RecordingMode::Motion,
+            ..falcon_core::RecordingSettings::default()
+        },
         motion_sensitivity: 0.05,
         zones: vec![
             falcon_core::ZoneConfig {
@@ -422,8 +435,8 @@ fn motion_zones_resolve_inherited_sensitivity() {
 }
 
 #[test]
-fn motion_gating_off_selects_always_record() {
-    // `false` selects the neutral gate, so recording is unconditional.
+fn no_motion_mode_selects_always_record() {
+    // Without motion mode the neutral gate marks every chunk as motion.
     let cfg = testkit::synthetic_camera_config(falcon_core::CameraId::new());
     let selected = select_motion_gate(&cfg, &cpu_capability());
     assert_eq!(selected.gate.name(), "always_record");

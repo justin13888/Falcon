@@ -92,6 +92,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             ended_at: start,
             size_bytes: 0,
             state: ChunkState::Open,
+            motion: false,
+            tier: falcon_db::ChunkTier::Pending,
         })
         .await?;
     media.begin(&key).await?;
@@ -118,7 +120,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let size = media.seal(&key).await?;
     chunks
-        .seal(&chunk_key, start + SignedDuration::from_secs(3), size)
+        .seal(&chunk_key, start + SignedDuration::from_secs(3), size, true)
         .await?;
 
     // Export the whole range and read it back the way a download does.

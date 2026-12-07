@@ -91,8 +91,7 @@ fn camera_config(url: &str) -> CameraConfig {
         part_duration_seconds: 0.5,
         transport: RtspTransport::Tcp,
         segment_duration_seconds: 4.0,
-        retention_days: 7,
-        motion_gating: false,
+        recording: falcon_core::RecordingSettings::default(),
         motion_sensitivity: 0.02,
         motion_luma_threshold: 12,
         motion_cooldown_seconds: 10.0,
@@ -236,7 +235,7 @@ fn username_without_password_env_is_ingest_error() {
     assert!(matches!(err, StreamError::Ingest(_)));
 }
 
-/// A password unsealed from the database (adr/0044) authenticates as is,
+/// A password unsealed from the database (adr/0046) authenticates as is,
 /// with no environment lookup.
 #[test]
 fn an_unsealed_password_authenticates_without_an_env_var() {

@@ -1,4 +1,4 @@
-//! The global runtime settings (adr/0044), read and replaced whole.
+//! The global runtime settings (adr/0046), read and replaced whole.
 //!
 //! The wire shape mirrors `falcon_core::RuntimeSettings` field for field,
 //! with durations as `*_seconds` numbers (millisecond precision) and paths

@@ -47,7 +47,7 @@ impl GracefulShutdown {
     /// A shutdown scope nested in this one: it fires when this one does,
     /// and triggering it fires it alone. The server runs each runtime
     /// generation under one, so a settings change can drain that generation
-    /// while the process keeps running (adr/0044); the caller decides
+    /// while the process keeps running (adr/0046); the caller decides
     /// whether a child that fired on its own takes the parent down too.
     #[must_use]
     pub fn child(&self) -> Self {
@@ -206,7 +206,7 @@ mod tests {
     use super::*;
 
     /// A child scope follows its parent down, but triggering it leaves the
-    /// parent running (adr/0044 runtime generations).
+    /// parent running (adr/0046 runtime generations).
     #[test]
     fn a_child_scope_fires_with_its_parent_and_alone() {
         let parent = GracefulShutdown::new();

@@ -60,7 +60,7 @@ heart of it — the implementation-selection matrix.
 9. The **runtime camera registry** (`CameraRegistry`,
    `falcon-server/src/camera_registry.rs` — the runtime lifecycle below) is
    constructed, then populated by the **reconciler**
-   (`falcon-server/src/reconciler.rs`, adr/0044): every `cameras` row is
+   (`falcon-server/src/reconciler.rs`, adr/0046): every `cameras` row is
    turned into a `CameraConfig` — its stored settings, zones and masks,
    its credentials opened with the master key — and
    `CameraRegistry::start` builds the chain: HLS assembler (bootstrap + register), a `SegmentWritten`
@@ -87,8 +87,9 @@ heart of it — the implementation-selection matrix.
 9a. **A camera that cannot start does not stop the server.** Its row is
    marked `unhealthy` with the reason, and the reconciler leaves it until
    its revision changes.
-10. Retention sweeper, hourly interval (`wiring.rs`). It reads every
-    camera's `retention_days` from the database on each pass.
+10. Retention sweeper, every 5 minutes (`wire_record.rs`, adr/0044). Each
+    sweep reads every camera row and its stored recording settings
+    (`recording_json`), or keep-forever for a camera with none (D6).
 11. The analysis rig (adr/0011), **when object detection runs**: one
     `InferenceScheduler` pool over the detector, shared by every camera's
     analyzer, and the supervised `analysis-deferred-writes` task retrying
@@ -96,8 +97,8 @@ heart of it — the implementation-selection matrix.
     outage every 5 s (cause `analysis-writes` on `cv:persistence`). With
     detection off or its model missing there is no rig and no camera is
     analysed. Separately, the `detection-scheduler` task is the **motion
-    gates' decode pump**, spawned only when some camera has
-    `motion_gating = true`: it consumes the registry's keyframe channel (a
+    gates' decode pump**, spawned only when some camera has a `motion`
+    recording mode: it consumes the registry's keyframe channel (a
     bounded mpsc, `CV_KEYFRAME_QUEUE_CAPACITY = 16`, fed by the gated
     cameras' forwarder tasks, kept alive by a chained `pending()` stream),
     decodes each keyframe once and feeds the `MotionGateDirectory`. Its
@@ -162,7 +163,7 @@ registration, its `KeyframeBroadcaster` when teed, and the
 `config_revision` it was built from).
 
 The database is the source of truth; the **`Reconciler`** makes the
-registry match it (adr/0044). `reconcile(id)` compares the row's
+registry match it (adr/0046). `reconcile(id)` compares the row's
 `config_revision` with the running chain's: absent row ⇒ stop the chain;
 no chain ⇒ start; older revision ⇒ rebuild; equal ⇒ nothing. It runs in
 two ways:
@@ -256,14 +257,14 @@ deviation):
 | Camera ingest | `cameras.*.url` scheme | `RetinaCameraIngest` (`rtsp://`) | `SyntheticCameraIngest` (`synthetic://` only — explicit, never a fallback) | as designed: `build_camera_ingest` three-way dispatch — `rtsp://` ⇒ retina, `synthetic://` ⇒ synthetic with URL-tuned cadence, anything else ⇒ `WiringError::UnsupportedCameraScheme` (defensive; config validation already rejects it, [configuration](../configuration.md)) |
 | Segment muxer | always | `Mp4SegmentMuxer` (fMP4) | — | as designed: `Mp4SegmentMuxer::new()` per camera (`wiring.rs:410`); `ConcatSegmentMuxer` is a test fixture only |
 | Keyframe tee | a motion-gated camera, or an analysed one with no `substream_url` (`chain_analysis`) | `tee_keyframes` wrapping the camera's frame stream, feeding its `KeyframeBroadcaster` | — | as designed: each teed camera's own broadcaster (`for_camera` + `cv:keyframes:{id}` health, `camera_registry.rs`) is handed to its `CameraSupervisor` via `with_keyframe_broadcaster`; a gated camera's forwarder task feeds the decode pump's bounded channel and a keyframe-analysed camera's `analysis-keyframes` task feeds its analyzer, so teed cameras join and leave at runtime |
-| Motion gate | `cameras.*.motion_gating` | `LumaDeltaGate` when `true` — decoded-keyframe luma delta + SSIM built from the camera's `motion_*` thresholds ([stream/recording](../stream/recording.md)) | `AlwaysRecord` when `false` | as designed: `select_motion_gate(&cam_cfg, &analysis_capability)` builds the luma gate — carrying the step-7a decoder's codec capability (`analysis_capability_from_decoder`, exhaustive over `VideoCodec`), so a camera whose stream codec the decoder cannot decode **fails open and records continuously** instead of starving Idle ([stream/recording](../stream/recording.md) D11) — and registers it in the `MotionGateDirectory` (the `DecodedKeyframeSink` the scheduler feeds); `PayloadDeltaGate` is a dev/test stand-in no TOML value reaches; `cameras.*.zones` are resolved by `resolve_motion_zones` (a zone without `sensitivity` inherits `motion_sensitivity`) and rasterized to masks at gate construction — runtime `addCamera` cameras carry no zones ([stream/recording](../stream/recording.md) "Per-camera polygon zones") |
+| Motion gate | the camera's stored recording settings | `LumaDeltaGate` when some mode is `motion` — decoded-keyframe luma delta + SSIM built from the camera's `motion_*` thresholds ([stream/recording](../stream/recording.md)) | `AlwaysRecord` otherwise | as designed: `select_motion_gate(&cam_cfg, &analysis_capability)` builds the luma gate — carrying the step-7a decoder's codec capability (`analysis_capability_from_decoder`, exhaustive over `VideoCodec`), so a camera whose stream codec the decoder cannot decode **fails open and records continuously** instead of starving Idle ([stream/recording](../stream/recording.md) D11) — and registers it in the `MotionGateDirectory` (the `DecodedKeyframeSink` the scheduler feeds); `PayloadDeltaGate` is a dev/test stand-in no TOML value reaches; `cameras.*.zones` are resolved by `resolve_motion_zones` (a zone without `sensitivity` inherits `motion_sensitivity`) and rasterized to masks at gate construction — runtime `addCamera` cameras carry no zones ([stream/recording](../stream/recording.md) "Per-camera polygon zones") |
 | Audio classifier | `audio.enabled` **and** `ModelStore::ensure(audio.model_path, audio.model_sha256)` succeeds ([cv/models](../cv/models.md)) | `OrtYamnetClassifier` | `StubAudioClassifier` + startup `WARN` naming the missing model ([cv/audio](../cv/audio.md#stubaudioclassifier)); **`audio.enabled = false` (the default) skips selection entirely and the audio task is never spawned** | as designed: `build_audio_rig` returns `None` with audio off (no classifier, no frame channel, no ingest audio, no tee, no task); enabled, `select_audio_classifier` runs `ModelStore::ensure` — present ⇒ `OrtYamnetClassifier` (threshold from `audio.confidence_threshold`), `ModelNotFound` ⇒ stub + loud `warn!`, `IntegrityFailed` ⇒ startup aborts. The rig's channel feeds one supervised `audio-analyzer` task fed by every chain's `tee_audio`; `audio.trigger_recording` wires the analyzer's `RecordingTrigger` to the `MotionGateDirectory`'s `force_open` ([stream/recording](../stream/recording.md) "Audio-triggered force-open") |
 | Keyframe decoder | always | `OpenH264Decoder` (CPU, H.264 only) — one decoder handle shared by the CV scheduler and the motion gate | — | as designed: the step-7a decoder (wrapped in `TimedDecoder` for `falcon_cv_decode_seconds`) is the handle the scheduler consumes, and the motion gates ride the scheduler's pre-throttle decode through `with_motion_sink(MotionGateDirectory)` — one decode per keyframe, two consumers |
 | Object detector | `detection.enabled` **and** `ModelStore::ensure(detection.model_path, detection.model_sha256)` succeeds ([cv/models](../cv/models.md)) | `OrtYoloDetector` (batched, on the configured execution provider) | none: no analysis rig, so no camera is analysed, with a startup `WARN` naming the missing model ([cv/detection](../cv/detection.md#missing-model-disables-analysis)) | as designed: `select_object_detector` runs `ModelStore::ensure` — file present ⇒ `OrtYoloDetector`, `ModelNotFound` ⇒ `None` + loud `warn!`, `IntegrityFailed` ⇒ startup aborts; `detection.enabled = false` skips detector selection; faces run only on tracked people, so `face.enabled` without a detector produces nothing (startup `WARN`); a camera is analysed when the rig exists and `cameras.*.detection_enabled` |
 | Face detector | `face.enabled` + model via `ModelStore` (sha-verified) | `OrtRetinaFaceDetector` | `StubFaceDetector` + `WARN` | as designed: `select_face_detector` runs `ModelStore::ensure(face.detector_model_path, face.detector_model_sha256)` — file present ⇒ `OrtRetinaFaceDetector` (score threshold from `face.detector_confidence`), `ModelNotFound` ⇒ `StubFaceDetector` + loud `warn!`, `IntegrityFailed` ⇒ startup aborts; skipped entirely when `face.enabled = false` |
 | Face embedder | `face.enabled` + model via `ModelStore` (sha-verified) | `OrtArcFaceEmbedder` | `StubFaceEmbedder` + `WARN` | as designed: `select_face_embedder` runs `ModelStore::ensure(face.embedder_model_path, face.embedder_model_sha256)` — file present ⇒ `OrtArcFaceEmbedder` (512-d, `[-1, 1]` inputs), `ModelNotFound` ⇒ `StubFaceEmbedder::zeros(512)` + `warn!`, `IntegrityFailed` ⇒ aborts |
 | Face matcher | `face.enabled` | `CosineFaceMatcher` + periodic and mutation-triggered index refresh | — | as designed: matcher built unconditionally and carried in `GraphQLContext`; refreshed at startup, every 60s by a supervised task, and after each `enrollFace`/`deleteFaceIdentity` mutation (`wiring.rs`) |
-| Retention | per camera | one supervised sweeper iterating cameras, each honoring its own `retention_days` (0 = keep forever) | — | as designed (`wiring.rs`; [stream/retention](../stream/retention.md)) |
+| Retention | per camera | one supervised sweeper tiering, expiring and quota-trimming each camera's chunks by its effective recording settings (adr/0044) | — | as designed (`wire_record.rs`; [stream/retention](../stream/retention.md)) |
 | Authentication | `auth.enabled`; OIDC when `auth.issuer` and `auth.audience` are set | `Authn` over the account store, with `OidcVerifier` when OIDC is configured; HLS behind `require_stream_access`; the one-time setup token logged while no account exists | every credential is the development admin (`dev-noauth` builds only) | as designed (`wire_api.rs`, [api/auth](../api/auth.md)) |
 | HTTP middleware | `server.cors_allow_origins` | `CorsLayer` (policy in [api/http](../api/http.md)) + `TraceLayer` | — | as designed: `cors_layer(&server.cors_allow_origins)` + `TraceLayer::new_for_http()` layered on the merged router |
 | `public_origin` | `server.public_origin` | use it verbatim | **required**: startup error when unset and `server.bind` is a wildcard address (`0.0.0.0`/`[::]`) — the fallback `http://{bind}` would be unusable | as designed: `resolve_public_origin` errors on wildcard binds, falls back to `http://{bind}` only for concrete loopback/routable binds |
@@ -322,10 +323,12 @@ The recorder's `target_segment_duration` comes from
   one comparison of revisions, so applying twice is a no-op. Rejected:
   database notifications (`LISTEN`/`NOTIFY` exists on PostgreSQL only).
 - **D6 — Every camera runs its stored settings.** A camera's whole
-  configuration is one `CameraSettings` document on its row (adr/0044);
+  configuration is one `CameraSettings` document on its row (adr/0046);
   an API-added camera without settings gets `CameraSettings::default()`:
-  segment 2 s, `retention_days = 0` (keep forever), motion gating off,
-  detection and face opted in (still gated on the global switches).
+  segment 2 s, detection and face opted in (still gated on the global
+  switches). Its recording settings sit apart in `recording_json`
+  (adr/0044); with none it records continuously and keeps footage
+  forever. An import writes them for every camera it carries.
 - **D7 — The CV scheduler consumes one registry-owned channel, not a
   rebuilt merge.** Rebuilding the scheduler's `select_all` merge on every
   camera change would mean restarting the scheduler (dropping its

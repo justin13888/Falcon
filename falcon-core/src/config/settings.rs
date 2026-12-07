@@ -1,4 +1,4 @@
-//! What the database holds (adr/0044): the global runtime settings and
+//! What the database holds (adr/0046): the global runtime settings and
 //! each camera's settings. The bootstrap file ([`super::FalconConfig`])
 //! holds only what the process needs before it can read either.
 
@@ -14,7 +14,7 @@ use crate::ids::CameraId;
 
 /// The global runtime settings: one document in the `settings` table,
 /// read and replaced whole through `GET`/`PUT /api/settings`. A change
-/// rebuilds the runtime it feeds without a process restart (adr/0044).
+/// rebuilds the runtime it feeds without a process restart (adr/0046).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, Validate)]
 #[serde(deny_unknown_fields, default)]
 pub struct RuntimeSettings {
@@ -65,7 +65,7 @@ impl RuntimeSettings {
 /// camera row's `settings_json`; a NULL column is [`Self::default`].
 ///
 /// The defaults are what a camera added through the API runs with when it
-/// names none (adr/0044): 2 s segments, footage kept forever, motion
+/// names none (adr/0046): 2 s segments, footage kept forever, motion
 /// gating off, detection and faces on, Falcon's own luma motion, no
 /// LL-HLS and no substream.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Validate)]
@@ -97,11 +97,6 @@ pub struct CameraSettings {
     /// Target LL-HLS part length in seconds.
     #[validate(range(min = 0.1, max = 4.0))]
     pub part_duration_seconds: f32,
-    /// Days of footage kept; `0` keeps it forever.
-    #[validate(range(min = 0, max = 3650))]
-    pub retention_days: u32,
-    /// Gate recording on motion; off records continuously.
-    pub motion_gating: bool,
     /// Fraction of the analysis pixels that must change to fire the gate.
     #[validate(range(exclusive_min = 0.0, max = 1.0))]
     pub motion_sensitivity: f32,
@@ -129,8 +124,6 @@ impl Default for CameraSettings {
             segment_duration_seconds: super::default_segment_duration_seconds(),
             llhls: false,
             part_duration_seconds: super::default_part_duration_seconds(),
-            retention_days: 0,
-            motion_gating: false,
             motion_sensitivity: super::default_motion_sensitivity(),
             motion_luma_threshold: super::default_motion_luma_threshold(),
             motion_cooldown_seconds: super::default_motion_cooldown_seconds(),
@@ -176,8 +169,6 @@ impl CameraConfig {
             segment_duration_seconds,
             llhls,
             part_duration_seconds,
-            retention_days,
-            motion_gating,
             motion_sensitivity,
             motion_luma_threshold,
             motion_cooldown_seconds,
@@ -201,8 +192,9 @@ impl CameraConfig {
             segment_duration_seconds,
             llhls,
             part_duration_seconds,
-            retention_days,
-            motion_gating,
+            // Stored apart, in `recording_json` (adr/0046); the
+            // reconciler sets it.
+            recording: crate::RecordingSettings::keep_forever(),
             motion_sensitivity,
             motion_luma_threshold,
             motion_cooldown_seconds,
@@ -254,8 +246,7 @@ impl CameraConfig {
             segment_duration_seconds,
             llhls,
             part_duration_seconds,
-            retention_days,
-            motion_gating,
+            recording: _,
             motion_sensitivity,
             motion_luma_threshold,
             motion_cooldown_seconds,
@@ -274,8 +265,6 @@ impl CameraConfig {
             segment_duration_seconds: *segment_duration_seconds,
             llhls: *llhls,
             part_duration_seconds: *part_duration_seconds,
-            retention_days: *retention_days,
-            motion_gating: *motion_gating,
             motion_sensitivity: *motion_sensitivity,
             motion_luma_threshold: *motion_luma_threshold,
             motion_cooldown_seconds: *motion_cooldown_seconds,

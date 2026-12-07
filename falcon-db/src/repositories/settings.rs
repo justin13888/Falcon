@@ -1,4 +1,4 @@
-//! The global runtime settings (adr/0044): one row, absent until first
+//! The global runtime settings (adr/0046): one row, absent until first
 //! saved, replaced whole under an optimistic revision check.
 
 use async_trait::async_trait;

@@ -95,6 +95,20 @@ impl Weekday {
         let index = usize::try_from((days + 3).rem_euclid(7)).unwrap_or(0);
         Self::ALL.get(index).copied().unwrap_or(Self::Monday)
     }
+
+    /// The weekday of a civil date.
+    #[must_use]
+    pub fn from_jiff(day: jiff::civil::Weekday) -> Self {
+        match day {
+            jiff::civil::Weekday::Monday => Self::Monday,
+            jiff::civil::Weekday::Tuesday => Self::Tuesday,
+            jiff::civil::Weekday::Wednesday => Self::Wednesday,
+            jiff::civil::Weekday::Thursday => Self::Thursday,
+            jiff::civil::Weekday::Friday => Self::Friday,
+            jiff::civil::Weekday::Saturday => Self::Saturday,
+            jiff::civil::Weekday::Sunday => Self::Sunday,
+        }
+    }
 }
 
 /// A scheduled switch of the arming mode: on each of `days`, at `minute`

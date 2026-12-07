@@ -201,7 +201,7 @@ pub struct OnvifClient {
     events_url: Url,
     username: Option<String>,
     password_env: Option<String>,
-    /// A password held in memory, unsealed from the database (adr/0044);
+    /// A password held in memory, unsealed from the database (adr/0046);
     /// it takes precedence over `password_env`.
     password: Option<falcon_core::CameraPassword>,
     timeout: Duration,
@@ -260,7 +260,7 @@ impl OnvifClient {
     }
 
     /// Authenticate as `username` with a password held in memory: a
-    /// camera's credentials unsealed from the database (adr/0044).
+    /// camera's credentials unsealed from the database (adr/0046).
     /// Replaces any [`with_credentials`](Self::with_credentials) pair.
     #[must_use]
     pub fn with_password(
@@ -1100,7 +1100,7 @@ mod tests {
         client.get_device_information().await.unwrap();
     }
 
-    /// A password unsealed from the database (adr/0044) signs requests
+    /// A password unsealed from the database (adr/0046) signs requests
     /// with no environment lookup at all.
     #[tokio::test]
     async fn an_unsealed_password_signs_requests() {

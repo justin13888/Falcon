@@ -27,12 +27,13 @@ use validator::{Validate, ValidationError, ValidationErrors};
 
 use crate::error::ConfigError;
 use crate::ids::CameraId;
+use crate::recording::{RecordingSettings, validate_recording_settings};
 
 mod settings;
 
 pub use settings::{CameraIdentity, CameraSettings, RuntimeSettings};
 
-/// The bootstrap configuration (adr/0044): what the process needs before
+/// The bootstrap configuration (adr/0046): what the process needs before
 /// it can read anything from its database. Mirrors the on-disk TOML 1:1.
 /// Cameras and the runtime settings live in the database
 /// ([`RuntimeSettings`], [`CameraSettings`]); [`ConfigImport`] moves them
@@ -56,7 +57,7 @@ pub struct FalconConfig {
     pub auth: AuthConfig,
 }
 
-/// Top-level keys that moved into the database (adr/0044). Named in the
+/// Top-level keys that moved into the database (adr/0046). Named in the
 /// bootstrap file or a `FALCON_*` variable, each is a pointed load error.
 pub const MOVED_TO_DATABASE: &[&str] = &["ingest", "detection", "face", "audio", "cameras"];
 
@@ -189,7 +190,7 @@ impl FalconConfig {
     }
 }
 
-/// A file `falcon config import` moves into the database (adr/0044): the
+/// A file `falcon config import` moves into the database (adr/0046): the
 /// sections the bootstrap file no longer reads, in the shape it used to
 /// read them, so an old single-file configuration imports as it is.
 ///
@@ -635,7 +636,7 @@ pub struct StorageConfig {
     pub orphan_max_delete_per_sweep: u32,
     /// Emergency disk-pressure eviction: when free space on a filesystem
     /// root falls below `disk_min_free_bytes`, evict the oldest ended
-    /// segments — ignoring `retention_days` — until free space clears the
+    /// segments — ignoring the recording settings' day windows — until free space clears the
     /// watermark plus `disk_evict_hysteresis_bytes`. Loud: degrades the
     /// `storage:disk` health component and counts every evicted segment.
     /// An NVR that stops recording is worse than one trimming its oldest
@@ -1227,13 +1228,13 @@ pub struct CameraConfig {
     #[serde(default)]
     pub substream_url: Option<Url>,
     /// Optional basic/digest credentials, sealed in the database
-    /// (adr/0044).
+    /// (adr/0046).
     pub username: Option<String>,
     /// Import only: `falcon config import` reads the password from the env
     /// var named here and seals it, so it never sits in a file. A camera
     /// read from the database never carries one.
     pub password_env: Option<String>,
-    /// The camera's password, unsealed from the database (adr/0044). Held
+    /// The camera's password, unsealed from the database (adr/0046). Held
     /// in memory only: it is never serialized, and its `Debug` is redacted.
     #[serde(skip)]
     pub password: Option<CameraPassword>,
@@ -1250,9 +1251,9 @@ pub struct CameraConfig {
     /// -triggered force-open"). Requires `onvif_url`: capability is declared,
     /// never guessed from the RTSP host ([stream/onvif] D7).
     ///
-    /// With `motion_gating = true` the device's motion reinforces Falcon's
-    /// own visual gate and takes over if that analysis turns out to be
-    /// impossible for the camera's codec; with `motion_gating = false` it
+    /// When the recording settings use `motion` mode the device's motion
+    /// reinforces Falcon's own visual gate and takes over if that analysis
+    /// turns out to be impossible for the camera's codec; otherwise it
     /// becomes the gate outright.
     #[serde(default)]
     pub onvif_events: bool,
@@ -1279,7 +1280,7 @@ pub struct CameraConfig {
     #[serde(default)]
     pub transport: RtspTransport,
     /// Target segment duration in seconds. Real segment length is rounded to
-    /// the nearest keyframe boundary. Absent: 2 (adr/0044's defaults, the
+    /// the nearest keyframe boundary. Absent: 2 (adr/0046's defaults, the
     /// same an API-added camera gets).
     #[serde(default = "default_segment_duration_seconds")]
     #[validate(range(min = 1.0, max = 60.0))]
@@ -1310,15 +1311,12 @@ pub struct CameraConfig {
     #[serde(default = "default_part_duration_seconds")]
     #[validate(range(min = 0.1, max = 4.0))]
     pub part_duration_seconds: f32,
-    /// Keep at most this many days of recordings. 0 (the default) =
-    /// forever.
+    /// Recording mode, schedule and retention tiers (adr/0044). The recorder
+    /// writes every frame; retention keeps what these settings say. A
+    /// motion gate marking chunks runs whenever the mode, or any schedule
+    /// window's mode, is `motion`.
     #[serde(default)]
-    #[validate(range(min = 0, max = 3650))]
-    pub retention_days: u32,
-    /// Run motion gating before recording? Off (the default) = always
-    /// record.
-    #[serde(default)]
-    pub motion_gating: bool,
+    pub recording: RecordingSettings,
     /// Fraction of the analysis pixels that must change before the gate
     /// fires ([stream/recording] `LumaDeltaGate`). Per-zone overrides arrive
     /// with motion zones; today this is the whole-frame sensitivity.
@@ -1355,7 +1353,7 @@ pub struct CameraConfig {
 }
 
 /// A camera password held in memory: zeroized on drop, redacted in `Debug`
-/// (adr/0044). It reaches RTSP and ONVIF requests and nothing else.
+/// (adr/0046). It reaches RTSP and ONVIF requests and nothing else.
 #[derive(Clone, PartialEq, Eq)]
 pub struct CameraPassword(zeroize::Zeroizing<String>);
 
@@ -1496,6 +1494,7 @@ fn validate_camera_config(camera: &CameraConfig) -> Result<(), ValidationError> 
     }
     validate_camera_zones(&camera.zones)?;
     validate_camera_masks(&camera.masks)?;
+    validate_recording_settings(&camera.recording)?;
     if camera.onvif_events && camera.onvif_url.is_none() {
         return Err(ValidationError::new(
             "camera.onvif_events requires camera.onvif_url",
@@ -1885,8 +1884,6 @@ mod tests {
                     id = "11111111-1111-1111-1111-111111111111"
                     name = "front"
                     url = "rtsp://example/stream"
-                    retention_days = 7
-                    motion_gating = false
                     segment_duration_seconds = 2.0
                     detection_enabled = false
                     face_enabled = false
@@ -1923,8 +1920,7 @@ mod tests {
             segment_duration_seconds: 2.0,
             llhls: false,
             part_duration_seconds: 0.5,
-            retention_days: 1,
-            motion_gating: false,
+            recording: RecordingSettings::default(),
             motion_sensitivity: 0.02,
             motion_luma_threshold: 12,
             motion_cooldown_seconds: 10.0,
@@ -1955,6 +1951,17 @@ mod tests {
         assert!(
             validate_camera_config(&events_without_url).is_err(),
             "onvif_events without onvif_url must be refused"
+        );
+
+        let mut bad_recording = base.clone();
+        bad_recording.recording.event_days = 3651;
+        assert_eq!(
+            validate_camera_config(&bad_recording)
+                .unwrap_err()
+                .code
+                .as_ref(),
+            "recording_days_out_of_range",
+            "a camera's recording settings are validated with it"
         );
 
         assert!(validate_camera_config(&base).is_ok());
@@ -2173,15 +2180,14 @@ mod tests {
                     name = "Front door"
                     url = "rtsp://cam-1.lan:554/h264/main"
                     segment_duration_seconds = 2.0
-                    retention_days = 30
-                    motion_gating = false
+                    recording = { continuous_days = 30 }
                     detection_enabled = true
                     face_enabled = true
                 "#,
             )?;
             // An old single-file configuration: the bootstrap loader refuses
             // its camera, naming the import, and the import reads the
-            // camera while ignoring the bootstrap sections (adr/0044).
+            // camera while ignoring the bootstrap sections (adr/0046).
             let err = FalconConfig::load(Some(Path::new("config.toml"))).unwrap_err();
             assert!(
                 matches!(&err, ConfigError::MovedToDatabase { section } if section == "cameras"),
@@ -2194,7 +2200,7 @@ mod tests {
             let cam = &import.cameras["front_door"];
             assert_eq!(cam.name, "Front door");
             assert_eq!(cam.url.scheme(), "rtsp");
-            assert_eq!(cam.retention_days, 30);
+            assert_eq!(cam.recording.continuous_days, 30);
 
             // Without the camera, the same file is a valid bootstrap file.
             let bootstrap = std::fs::read_to_string("config.toml")
@@ -2214,7 +2220,7 @@ mod tests {
     }
 
     /// Every section that moved into the database is a pointed error in
-    /// the bootstrap file and in the environment (adr/0044).
+    /// the bootstrap file and in the environment (adr/0046).
     #[test]
     fn moved_sections_are_refused_with_the_import_named() {
         for section in MOVED_TO_DATABASE {
@@ -2273,7 +2279,7 @@ mod tests {
     }
 
     /// A camera that names only its identity imports with exactly the
-    /// settings an API-added camera gets (adr/0044).
+    /// settings an API-added camera gets (adr/0046).
     #[test]
     fn a_bare_imported_camera_takes_the_camera_defaults() {
         let import = ConfigImport::from_toml_str(
@@ -2640,8 +2646,6 @@ mod tests {
                     name = "x"
                     url = "ftp://nope/"
                     segment_duration_seconds = 2.0
-                    retention_days = 1
-                    motion_gating = false
                     detection_enabled = false
                     face_enabled = false
                 "#,
@@ -2669,8 +2673,7 @@ mod tests {
                     name = "cam"
                     url = "synthetic://test/stream"
                     segment_duration_seconds = 2.0
-                    retention_days = 1
-                    motion_gating = true
+                    recording = { mode = "motion" }
                     detection_enabled = false
                     face_enabled = false
                 "#,
@@ -2705,8 +2708,6 @@ mod tests {
                     url = "synthetic://test/stream"
                     onvif_url = "http://cam.lan/onvif/device_service"
                     segment_duration_seconds = 2.0
-                    retention_days = 1
-                    motion_gating = false
                     detection_enabled = true
                     face_enabled = false
                     {extra}
@@ -2768,8 +2769,7 @@ mod tests {
                     name = "cam"
                     url = "synthetic://test/stream"
                     segment_duration_seconds = 2.0
-                    retention_days = 1
-                    motion_gating = true
+                    recording = { mode = "motion" }
                     motion_sensitivity = 0.0
                     detection_enabled = false
                     face_enabled = false
@@ -2781,7 +2781,7 @@ mod tests {
         });
     }
 
-    /// A camera used by the zone tests below; `motion_gating = true` with two
+    /// A camera used by the zone tests below; `motion` mode with two
     /// documented-shape zones ([configuration] `cameras.<label>.zones`).
     fn zoned_camera_toml(zones: &str) -> String {
         format!(
@@ -2794,8 +2794,7 @@ mod tests {
                 name = "Driveway"
                 url = "synthetic://test/stream"
                 segment_duration_seconds = 2.0
-                retention_days = 1
-                motion_gating = true
+                recording = {{ mode = "motion" }}
                 detection_enabled = false
                 face_enabled = false
                 {zones}
@@ -3104,8 +3103,6 @@ mod tests {
                     name = "x"
                     url = "https://cam.example/mjpeg"
                     segment_duration_seconds = 2.0
-                    retention_days = 1
-                    motion_gating = false
                     detection_enabled = false
                     face_enabled = false
                 "#,
@@ -3135,8 +3132,6 @@ mod tests {
                     name = "bench"
                     url = "synthetic://cam/stream?fps=12&keyframe_every=24"
                     segment_duration_seconds = 2.0
-                    retention_days = 1
-                    motion_gating = false
                     detection_enabled = false
                     face_enabled = false
                 "#,
@@ -3174,8 +3169,7 @@ mod tests {
                 segment_duration_seconds: 2.0,
                 llhls: false,
                 part_duration_seconds: 0.5,
-                retention_days: 1,
-                motion_gating: false,
+                recording: RecordingSettings::default(),
                 motion_sensitivity: 0.02,
                 motion_luma_threshold: 12,
                 motion_cooldown_seconds: 10.0,
@@ -3206,8 +3200,6 @@ mod tests {
                     url = "rtsp://cam.lan/main"
                     onvif_url = "http://cam.lan/onvif/device_service"
                     segment_duration_seconds = 2.0
-                    retention_days = 1
-                    motion_gating = false
                     detection_enabled = false
                     face_enabled = false
 
@@ -3216,8 +3208,6 @@ mod tests {
                     name = "Back"
                     url = "rtsp://cam2.lan/main"
                     segment_duration_seconds = 2.0
-                    retention_days = 1
-                    motion_gating = false
                     detection_enabled = false
                     face_enabled = false
                 "#,
@@ -3256,8 +3246,7 @@ mod tests {
             segment_duration_seconds: 2.0,
             llhls: false,
             part_duration_seconds: 0.5,
-            retention_days: 1,
-            motion_gating: false,
+            recording: RecordingSettings::default(),
             motion_sensitivity: 0.02,
             motion_luma_threshold: 12,
             motion_cooldown_seconds: 10.0,

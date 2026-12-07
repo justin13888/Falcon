@@ -3,7 +3,7 @@
 //! [`run_server`] fixes the order subsystems start and drain in; each
 //! subsystem's construction lives in its own `wire_*` module
 //! (adr/0029-crate-topology.pkl), and what the runtime settings shape is
-//! one [`generation`] (adr/0044).
+//! one [`generation`] (adr/0046).
 
 mod generation;
 mod wire_alerts;
@@ -86,7 +86,7 @@ enum Next {
 /// engine and sweepers, the credential resolver, and the main listener.
 /// Everything the runtime settings shape is built per generation
 /// ([`generation::Generation`]): a settings change rebuilds it in-process
-/// while the listener answers 503 (adr/0044).
+/// while the listener answers 503 (adr/0046).
 #[instrument(skip_all)]
 pub(crate) async fn run_server(
     config: FalconConfig,

@@ -1,4 +1,4 @@
-//! `/api/settings`: the global runtime settings (adr/0044).
+//! `/api/settings`: the global runtime settings (adr/0046).
 //!
 //! The settings are one document, read and replaced whole under optimistic
 //! concurrency: a write names the revision it read and is refused with a

@@ -126,6 +126,8 @@ async fn rig_stored(recordings: &[Recording], per_chunk: usize, stored: Stored) 
                     ended_at: at(2 * i as i64),
                     size_bytes: 0,
                     state: ChunkState::Open,
+                    motion: false,
+                    tier: falcon_db::ChunkTier::Pending,
                 })
                 .await
                 .unwrap();
@@ -155,7 +157,10 @@ async fn rig_stored(recordings: &[Recording], per_chunk: usize, stored: Stored) 
                 continue;
             }
             let size = media.seal(&skey).await.unwrap();
-            chunks.seal(&key, at(2 * i as i64), size).await.unwrap();
+            chunks
+                .seal(&key, at(2 * i as i64), size, true)
+                .await
+                .unwrap();
         }
     }
     Rig {

@@ -73,7 +73,7 @@ fn run_migrate(config_path: Option<std::path::PathBuf>) -> Result<()> {
 
 fn run_config_validate(config_path: Option<std::path::PathBuf>) -> Result<()> {
     let cfg = FalconConfig::load(config_path.as_deref())?;
-    // Cameras and runtime settings live in the database (adr/0044); this
+    // Cameras and runtime settings live in the database (adr/0046); this
     // checks the bootstrap file alone.
     println!("config OK (bind {})", cfg.server.bind);
     Ok(())

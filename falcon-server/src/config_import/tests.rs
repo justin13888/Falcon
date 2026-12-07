@@ -25,7 +25,7 @@ const FILE: &str = r#"
     substream_url = "rtsp://gate.lan/sub"
     username = "viewer"
     password_env = "GATE_PASSWORD"
-    retention_days = 9
+    recording = { mode = "motion", continuous_days = 9 }
 
     [cameras.yard]
     id = "0192f7b8-7c80-7000-8000-0000000000a2"
@@ -70,7 +70,15 @@ async fn a_legacy_file_imports_and_reimports_in_place() {
 
     let gate = import.cameras["gate"].id;
     let record = infra.repos.cameras.get_record(gate).await.unwrap().unwrap();
-    assert_eq!(record.settings.retention_days, 9);
+    let recording = infra
+        .repos
+        .cameras
+        .get_recording(record.camera.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(recording.mode, falcon_core::RecordingMode::Motion);
+    assert_eq!(recording.continuous_days, 9);
     assert_eq!(
         record.settings.substream_url.unwrap().as_str(),
         "rtsp://gate.lan/sub"
@@ -97,7 +105,10 @@ async fn a_legacy_file_imports_and_reimports_in_place() {
     assert_eq!((again.created, again.updated), (0, 2));
     let record = infra.repos.cameras.get_record(yard).await.unwrap().unwrap();
     assert_eq!(record.camera.state, CameraState::Healthy, "state is kept");
-    assert_eq!(record.config_revision, 2);
+    assert_eq!(
+        record.config_revision, 3,
+        "created, its recording settings written, then updated once"
+    );
 }
 
 /// Every refusal comes before any write: an unset password variable, a

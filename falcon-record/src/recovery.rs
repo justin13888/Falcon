@@ -188,7 +188,9 @@ async fn recover_one(
         RecoverySource::Stored | RecoverySource::Missing => recovered.size,
     };
     let ended_at = fragment_end(last.started_at, last.duration_seconds);
-    chunks.seal(key, ended_at, size).await?;
+    // Whether its writer saw motion died with it: count it as motion, so
+    // a motion-mode camera keeps footage it cannot judge (adr/0044).
+    chunks.seal(key, ended_at, size, true).await?;
     report.sealed += 1;
     counter!("falcon_recovery_chunks_total", "outcome" => "sealed").increment(1);
     Ok(())
@@ -269,6 +271,8 @@ mod tests {
                     ended_at: Timestamp::now(),
                     size_bytes: 0,
                     state: ChunkState::Open,
+                    motion: false,
+                    tier: falcon_db::ChunkTier::Pending,
                 })
                 .await
                 .unwrap();
@@ -451,7 +455,7 @@ mod tests {
         f.write(&key, 0, 1, 8).await;
         f.media.seal(&key).await.unwrap();
         f.chunks
-            .seal(key.as_str(), Timestamp::now(), 8)
+            .seal(key.as_str(), Timestamp::now(), 8, true)
             .await
             .unwrap();
         // The seal's spool removal was lost: the entry reappears.
@@ -612,6 +616,7 @@ mod tests {
                 Timestamp::now(),
                 std::time::Duration::from_secs(2),
                 Bytes::from_static(b"fragment"),
+                false,
             )
             .await
             .unwrap();

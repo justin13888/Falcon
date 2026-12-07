@@ -80,7 +80,7 @@ fn run_verify(path: &Path) -> Result<()> {
 fn run_probe(config_path: Option<PathBuf>, args: CameraTestArgs) -> Result<()> {
     // The probe builds no server, auth, or storage stack, and the documented
     // environment is a laptop on the camera's VLAN (server/runtime.md A4).
-    // Cameras live in a server's database (adr/0044), so `--camera` reads
+    // Cameras live in a server's database (adr/0046), so `--camera` reads
     // its camera, with the file's `[ingest]` tuning, from an import file
     // (`falcon config import` format) named by `--config`; `--url` needs no
     // file at all.
@@ -210,8 +210,7 @@ fn resolve_target(import: &ConfigImport, args: &CameraTestArgs) -> Result<ProbeT
                 segment_duration_seconds: 2.0,
                 llhls: false,
                 part_duration_seconds: 0.5,
-                retention_days: 0,
-                motion_gating: false,
+                recording: falcon_core::RecordingSettings::default(),
                 motion_sensitivity: 0.02,
                 motion_luma_threshold: 12,
                 motion_cooldown_seconds: 10.0,

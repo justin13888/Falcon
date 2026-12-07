@@ -35,7 +35,7 @@ pub(crate) enum Command {
     /// Validate the configuration file and exit. Useful in CI.
     ConfigValidate,
     /// Manage what lives in the database rather than the configuration
-    /// file (adr/0044).
+    /// file (adr/0046).
     #[command(subcommand)]
     Config(ConfigCommand),
     /// Print a base64-encoded random 32-byte master key to stdout. Use this

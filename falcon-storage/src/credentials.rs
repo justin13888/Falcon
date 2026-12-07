@@ -1,4 +1,4 @@
-//! Camera credentials sealed at rest (adr/0044).
+//! Camera credentials sealed at rest (adr/0046).
 //!
 //! A camera's username and password are sealed together into one opaque
 //! blob the database stores in `cameras.credentials_sealed`:

@@ -137,7 +137,7 @@ impl From<MotionSource> for falcon_core::MotionSource {
     }
 }
 
-/// How a camera records and is analysed (adr/0044).
+/// How a camera records and is analysed (adr/0046).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
 pub struct CameraSettings {
     /// A lower-resolution stream analysis decodes instead of the main one.
@@ -157,10 +157,6 @@ pub struct CameraSettings {
     pub llhls: bool,
     /// Low-latency part length, 0.1 to 4 seconds.
     pub part_duration_seconds: f64,
-    /// Days footage is kept, up to 3650; 0 keeps it forever.
-    pub retention_days: u32,
-    /// Record only around motion.
-    pub motion_gating: bool,
     /// Fraction of the frame that must change, above 0 and up to 1.
     pub motion_sensitivity: f64,
     /// Luma change a pixel needs to count, 1 to 255.
@@ -186,8 +182,6 @@ impl From<&falcon_core::CameraSettings> for CameraSettings {
             segment_duration_seconds: wide(s.segment_duration_seconds),
             llhls: s.llhls,
             part_duration_seconds: wide(s.part_duration_seconds),
-            retention_days: s.retention_days,
-            motion_gating: s.motion_gating,
             motion_sensitivity: wide(s.motion_sensitivity),
             motion_luma_threshold: s.motion_luma_threshold,
             motion_cooldown_seconds: s.motion_cooldown_seconds,
@@ -210,8 +204,6 @@ pub struct CameraSettingsPatch {
     pub segment_duration_seconds: Option<f64>,
     pub llhls: Option<bool>,
     pub part_duration_seconds: Option<f64>,
-    pub retention_days: Option<u32>,
-    pub motion_gating: Option<bool>,
     pub motion_sensitivity: Option<f64>,
     pub motion_luma_threshold: Option<u8>,
     pub motion_cooldown_seconds: Option<f64>,
@@ -251,8 +243,6 @@ impl CameraSettingsPatch {
             segment_duration_seconds,
             llhls,
             part_duration_seconds,
-            retention_days,
-            motion_gating,
             motion_sensitivity,
             motion_luma_threshold,
             motion_cooldown_seconds,
@@ -285,12 +275,6 @@ impl CameraSettingsPatch {
         }
         if let Some(v) = part_duration_seconds {
             s.part_duration_seconds = v as f32;
-        }
-        if let Some(v) = retention_days {
-            s.retention_days = v;
-        }
-        if let Some(v) = motion_gating {
-            s.motion_gating = v;
         }
         if let Some(v) = motion_sensitivity {
             s.motion_sensitivity = v as f32;

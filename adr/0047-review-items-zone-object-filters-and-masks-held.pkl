@@ -1,12 +1,12 @@
 amends "Adr.pkl"
 
-id = 45
+id = 47
 title = "Review items, zone object filters and masks held in the database"
 status = "accepted"
 date = "2026-12-06"
 context {
   "Record 38 decided review items, zone object filters and analysis masks, and configured zones and masks in the config file with a database override."
-  "Record 44 takes cameras out of the config file, so there is no file layer for an override to sit over."
+  "Record 46 takes cameras out of the config file, so there is no file layer for an override to sit over."
 }
 decision {
   "A zone gains object filters: objects (labels it counts, empty counts all), min_area (fraction of the frame's area, default 0) and loitering_seconds (default 0)."
@@ -52,7 +52,7 @@ alternatives {
   new {
     option = "Keep a file default beneath the zones and masks columns"
     rejectedBecause =
-      "Record 44 removes cameras from the file, so a file default would describe a camera the file no longer declares."
+      "Record 46 removes cameras from the file, so a file default would describe a camera the file no longer declares."
   }
 }
 supersedes = 38

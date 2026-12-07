@@ -135,7 +135,7 @@ k -n "$ns" exec -i deploy/single-falcon -- falcon config import /dev/stdin <<'TO
 id = "0192f7b8-7c80-7000-8000-0000000000e2"
 name = "e2e"
 url = "synthetic://e2e?fps=10&keyframe_every=10"
-retention_days = 1
+recording = { continuous_days = 1 }
 detection_enabled = false
 face_enabled = false
 TOML

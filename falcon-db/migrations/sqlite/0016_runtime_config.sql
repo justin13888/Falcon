@@ -1,4 +1,4 @@
--- Runtime configuration in the database (adr/0044): a camera is its row,
+-- Runtime configuration in the database (adr/0046): a camera is its row,
 -- and the global runtime settings are one document.
 --
 -- `settings_json` is the camera's settings document (falcon_core

@@ -1,0 +1,64 @@
+amends "Adr.pkl"
+
+id = 44
+title = "Recording modes, schedules and retention tiers decided per chunk"
+status = "accepted"
+date = "2026-12-06"
+supersedes = 14
+context {
+  "Record 14 decides modes (continuous, motion, events), retention tiers (continuous N days, event-overlapping M days, a per-camera quota) and gating at retention time, but not what a chunk is judged on, when, or how a schedule or quota applies (#43)."
+  "The motion gate decides per frame and the recorder drops the frames it skips, so motion onset is lost and an event analysis reports later has no footage."
+  "Footage is stored as sealed chunks of about a minute (record 8), and review items are the events a reviewer sees (record 38)."
+  "Time is UTC throughout and no time zone database is compiled in (record 23)."
+}
+decision {
+  "A camera's `recording` settings hold a mode (`continuous`, `motion` or `events`), weekly schedule windows that each name a mode, `continuous_days`, `event_days`, `quota_bytes`, `pre_roll_seconds` and `post_roll_seconds`."
+  "The recorder writes every frame whatever the mode. The motion gate's verdict no longer drops a frame: it only marks the chunk that holds it as having motion."
+  "A schedule window covers some weekdays from `start` to `end` (`HH:MM`, start before end) in the schedule's fixed `utc_offset`. Outside every window the camera's own mode applies; windows on one day may not overlap."
+  "Once a sealed chunk ended 10 minutes ago, or two chunk lengths if longer, retention gives it a tier: `event`, `continuous` or `discard`. A chunk recovered after a crash counts as having motion."
+  "A chunk is `event` when a review item not marked false positive overlaps it, widened by the pre- and post-roll. Otherwise its mode, the most retentive in force at its start or end, decides."
+  "Continuous mode tiers it `continuous`. Motion mode tiers it `continuous` when it or a chunk within the pre- or post-roll has motion, else `discard`. Events mode tiers it `discard`."
+  "A `continuous` chunk is kept `continuous_days`, an `event` chunk the longer of `continuous_days` and `event_days`, and a `discard` chunk is deleted at the next sweep. A window of 0 days keeps footage forever."
+  "Before a non-event chunk is deleted, past its window or over the quota, its event overlap is checked again; a review item reported since its tiering promotes it to `event` instead."
+  "While a camera's tiered chunks exceed `quota_bytes` (0 is no quota), its oldest non-event chunks are deleted first, then its oldest event chunks. The quota overrides the day windows; disk-pressure eviction overrides both."
+  "A chunk awaiting its tier is neither counted nor deleted by the quota."
+  "The settings come from `cameras.<label>.recording` in the config file; `PUT /api/cameras/{camera_id}/recording` (admin) overrides them in `cameras.recording_json` and `DELETE` reverts. `GET` needs `view` and a grant."
+  "Retention reads the effective settings every sweep, so day windows and quotas apply to existing footage at once; a mode or schedule change applies to chunks not yet tiered and rebuilds the camera's chain."
+  "Retention sweeps every 5 minutes, deleting at most 200 chunks a sweep across cameras and starting at the first camera the last sweep did not reach. Chunks recorded before this record are tiered `continuous`."
+  "A camera added through the API records continuously and keeps its footage forever until its settings are changed."
+}
+consequences {
+  "Analysis latency can no longer drop footage: a chunk is judged after the review items around it have been reported."
+  "Every camera writes all its footage for at least 10 minutes, so an events-mode camera's disk writes match a continuous one's."
+  "Gating is minute-grained: a kept chunk is kept whole, so motion and events keep up to a chunk of footage either side, which is their pre-roll."
+  "A fixed offset does not follow daylight saving time; a schedule is an hour off for part of the year where clocks change."
+  "Lowering `continuous_days` or `event_days`, or setting a quota, deletes existing footage at the next sweep."
+  "Changing a camera's recording settings through the API restarts its recording, a recording boundary."
+}
+alternatives {
+  new {
+    option = "Gate writes on analysis results"
+    rejectedBecause = "It couples the record path to inference latency and loses motion onset."
+  }
+  new {
+    option = "Store a keep-until time per chunk instead of a tier"
+    rejectedBecause = "A changed day window would apply only to footage recorded after the change."
+  }
+  new {
+    option = "Judge every retained chunk afresh at each sweep, storing nothing"
+    rejectedBecause =
+      "A camera keeping 30 days holds about 43,000 chunks, every one re-read and re-checked against review items every sweep."
+  }
+  new {
+    option = "Schedules in IANA time zones"
+    rejectedBecause =
+      "It needs a time zone database in the binary or on the host, which record 23 keeps out and minimal container images lack."
+  }
+  new {
+    option = "Stop the recorder outside a schedule window"
+    rejectedBecause =
+      "An event outside the window would have no footage, and the recorder would again depend on a decision about what matters."
+  }
+}
+issues { 31; 43 }
+tags { "recording"; "storage" }

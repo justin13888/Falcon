@@ -3,67 +3,59 @@ title: "Retention sweeper"
 status: draft
 ---
 
-**Owns:** `falcon-stream/src/retention.rs`, `falcon-stream/src/orphan.rs`
-**Related:** [../db/repositories.md](../db/repositories.md) (`SegmentRepo::list_expired`, non-atomicity), [../storage/interface.md](../storage/interface.md) (`delete`), [../configuration.md](../configuration.md) (`cameras.*.retention_days`), [../server/wiring.md](../server/wiring.md), [../core/shutdown.md](../core/shutdown.md)
+**Owns:** `falcon-record/src/retention.rs`, `falcon-record/src/schedule.rs`, `falcon-record/src/orphan.rs`
+**Related:** [ADR 0044](/developer/decisions/0044-recording-modes-schedules-and-retention-tiers/), [../configuration.md](../configuration.md) (`cameras.*.recording`), [../storage/interface.md](../storage/interface.md) (`delete`), [../server/wiring.md](../server/wiring.md), [../core/shutdown.md](../core/shutdown.md)
 
 ## Purpose
 
-Bound disk usage by deleting segments older than each camera's retention
-window — bytes from object storage, then the row from SQLite. The sweeper
-is the only component that removes recorded data.
+Keep each camera's footage by its recording settings (adr/0044) and
+delete the rest — whole chunks, object then row. The recorder writes every
+frame; this sweeper is where recording modes, schedules, tiers and quotas
+take effect, and the only component that removes recorded data.
 
 ## Design
 
 ### Configuration
 
-`RetentionConfig` (`falcon-stream/src/retention.rs`):
+`RetentionConfig::new(storage.chunk_duration)`: a sweep every **5 min**,
+a shared budget of **200** chunks tiered or deleted per sweep, and a
+decision delay of **10 min** or two chunk lengths, whichever is longer.
+Each sweep reads the cameras and their effective settings afresh through
+`CameraRecordingPolicies`: every camera row with its stored
+`recording_json` settings, or keep-forever for a camera with none
+(adr/0046). Settings that no longer parse skip their camera: nothing of
+it is deleted until they are fixed.
 
-| Field | Value |
-|---|---|
-| `cameras` | `Vec<CameraRetention>` — each camera's `id` + `retention_days`; `retention_days = 0` **keeps that camera forever** |
-| `sweep_interval` | wiring passes **3600 s** (`falcon-server/src/wiring.rs`) |
-| `max_per_sweep` | **200** via `RetentionConfig::new` — a shared budget across all cameras per pass |
+### One pass, per camera
 
-Wiring builds `cameras` from `config.cameras` (`id` +
-`cameras.*.retention_days`, `falcon-core/src/config.rs:445,464`,
-`0 = forever`). Retention is disabled — the whole sweeper parks — only
-when *every* camera opts out (all `retention_days = 0`, or no cameras
-configured).
+1. **Tier.** Sealed `pending` chunks that ended before `now − delay`,
+   oldest first. The mode is the most retentive in force at the chunk's
+   start or end (`schedule::mode_over`: the covering window's mode, else
+   the camera's). A chunk is `event` when a review item not marked false
+   positive overlaps it widened by the post-roll before and the pre-roll
+   after; otherwise continuous mode tiers it `continuous`, motion mode
+   `continuous` when it or a chunk within the rolls has motion, else
+   `discard`, and events mode `discard`. A `discard` chunk is deleted at
+   once.
+2. **Expire.** Per tier, chunks older than its window:
+   `discard` at once, `continuous` after `continuous_days`, `event` after
+   the longer of `continuous_days` and `event_days` (`0` = forever, never
+   listed). A non-event chunk is checked against review items again
+   first; one that now overlaps an item is promoted to `event` instead.
+3. **Quota.** While the camera's tiered bytes exceed `quota_bytes`, delete
+   its oldest non-event chunks, then its oldest event chunks. A chunk
+   awaiting its tier is neither counted nor deleted, and a non-event chunk
+   is checked against review items first, as at expiry.
 
-### Sweep loop
+Every chunk tiered or deleted spends the shared budget; the rest waits for
+the next sweep, which starts at the first camera this one did not reach,
+so one camera's backlog cannot starve the rest. Each deletion is **object first, then row** (fragment rows
+cascade). Counters: `falcon_retention_tiered_total{tier}`,
+`falcon_retention_deleted_total`,
+`falcon_retention_quota_deleted_total{camera}`.
 
-`run(cancel)`: if disabled, park on the cancellation token and return.
-Otherwise tick on a `tokio::time::interval` with
-`MissedTickBehavior::Skip` — a slow sweep never causes a burst of
-catch-up sweeps — in a `biased` select that honors cancellation first. A
-failed sweep pass is logged (`error!`) and the loop continues. One
-sweeper task serves the whole process
-([../core/shutdown.md](../core/shutdown.md) — a single supervised task).
-
-### One pass — `sweep_once`
-
-(Public for tests and a manual sweep.) Each pass iterates the configured
-cameras, honoring each camera's own window against a shared per-pass
-`budget` (initialized to `max_per_sweep = 200`):
-
-1. Skip any camera with `retention_days = 0` (kept forever); stop once the
-   shared `budget` reaches 0.
-2. `cutoff = Timestamp::now() − retention_days(camera)` — computed fresh per
-   camera, per pass.
-3. `ChunkRepo::list_expired_for_camera(camera_id, cutoff, budget)` —
-   that camera's **sealed** chunks whose `ended_at` predates its cutoff,
-   oldest first, capped at the remaining shared budget
-   (`falcon-db/src/repositories/chunk.rs`). Every row fetched decrements
-   `budget`, so total load per pass stays bounded across the fleet. An
-   open chunk is never retention's: its recorder is still appending.
-4. Per chunk, `delete_one`: **object delete first, then the chunk row**,
-   whose fragment rows go with it (`ON DELETE CASCADE`, migration 0010).
-   Retention deletes whole chunks only (adr/0008). Any failure logs a
-   `warn!` and moves on — the chunk still matches next sweep.
-5. Each success increments **`falcon_retention_deleted_total`**.
-
-Backlogs drain at ≤ 200 chunks/hour total per sweeper at the pinned
-wiring interval (a chunk is about a minute of one camera).
+The loop ticks with `MissedTickBehavior::Skip` in a `biased` select that
+honours cancellation first; a failed pass is logged and the loop goes on.
 
 ### Orphan reconciliation — `OrphanSweeper` (`orphan.rs`)
 
@@ -135,7 +127,7 @@ at boot naming the flag.
 
 - **D1 — Storage-first deletion; the DB row is the retry marker.**
   Deleting bytes before the row means a crash or storage failure leaves
-  an *orphaned row*, which `list_expired_for_camera` returns again next
+  an *orphaned row*, which the tier feeds return again next
   sweep — so
   deletion is retried until it sticks and **the sweeper never orphans
   bytes** (a row deleted first would make its bytes invisible and
@@ -156,10 +148,10 @@ at boot naming the flag.
   guarantees sweeps never pile up behind a slow storage backend. Rejected:
   unbounded passes (latency spikes) and `Burst` catch-up (amplifies the
   overload that caused the miss).
-- **D3 — Expiry keyed on `started_at` wall-clock cutoff.** Retention is a
-  user-facing "keep N days" promise, so it uses wall time (architecture
-  A4), computed fresh each pass.
-- **D5 — Eviction deliberately overrides `retention_days` (user-approved
+- **D3 — Expiry keyed on a chunk's `ended_at` against wall-clock time.**
+  Retention is a user-facing "keep N days" promise, so it uses wall time
+  (architecture A4), computed fresh each pass.
+- **D5 — Eviction deliberately overrides every recording setting (user-approved
   default-on).** An NVR that stops recording because the disk filled is
   worse than one that trims its oldest footage: the recording path stays
   alive at the cost of the oldest data, and the override is loud
@@ -178,9 +170,9 @@ at boot naming the flag.
   `delete` of an already-missing key must be idempotent (succeed or
   return not-found without error) for retries to converge — see
   [../storage/interface.md](../storage/interface.md).
-- **A2** — Steady-state expiry rate fits the cap: at ~0.5 segments/s per
-  camera (architecture D3) a low-tens fleet expires fewer than 200
-  segments per hourly sweep once caught up.
+- **A2** — Steady-state work fits the cap: a camera seals a chunk a
+  minute, so eight cameras tier about 40 and delete at most about 40
+  chunks per 5-minute sweep, well under 200.
 - **A3** — Clock sanity: a wall clock jumped far forward mass-expires
   segments (bounded per pass by the cap); jumped backward, it merely
   pauses deletion.

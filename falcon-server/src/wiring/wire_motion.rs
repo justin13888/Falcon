@@ -8,12 +8,12 @@ use falcon_core::CameraConfig;
 use falcon_media::{AlwaysRecord, MotionGate, VideoCodec};
 use falcon_vision::{AnalysisCapability, LumaDeltaConfig, LumaDeltaGate};
 
-/// Select a camera's motion gate from its `cameras.*.motion_gating` flag
-/// ([stream/recording](../../docs/stream/recording.md) Design,
-/// [server/wiring](../../docs/server/wiring.md) matrix): `true` selects the
-/// production `LumaDeltaGate` built from the camera's `motion_*` thresholds,
-/// `false` the neutral `AlwaysRecord` (continuous recording — a legitimate
-/// production configuration, not a degraded mode). `PayloadDeltaGate` is a
+/// Select a camera's motion gate from its recording settings (adr/0044,
+/// [server/wiring](../../docs/server/wiring.md) matrix): a camera whose
+/// mode, or any schedule window's mode, is `motion` gets the production
+/// `LumaDeltaGate` built from its `motion_*` thresholds; any other the
+/// neutral `AlwaysRecord`. The gate never drops a frame: its verdict only
+/// marks the chunk as having motion, which retention reads. `PayloadDeltaGate` is a
 /// dev/test stand-in and is never selected here. Pure so it is unit-testable
 /// without standing up the whole camera chain.
 ///
@@ -48,7 +48,7 @@ pub(crate) fn select_motion_gate(
         .onvif_events
         .then(|| Arc::new(falcon_vision::OnvifMotionGate::new(cfg.id, cooldown)));
 
-    let luma = cfg.motion_gating.then(|| {
+    let luma = cfg.recording.uses_motion().then(|| {
         Arc::new(
             LumaDeltaGate::new(
                 cfg.id,
@@ -243,7 +243,7 @@ pub(super) fn resolve_motion_zones(cfg: &CameraConfig) -> Vec<falcon_vision::Mot
 /// decoded-keyframe feed ([`falcon_vision::DecodedKeyframeSink`]) to the per-camera
 /// gates the recorders consult ([stream/recording] D8,
 /// [stream/keyframes] "Two consumers"). The camera registry inserts a gate
-/// when it starts a `motion_gating = true` chain and removes it on stop, so
+/// when it starts a chain using motion mode and removes it on stop, so
 /// runtime add/rebuild/remove keep the feed correct.
 #[derive(Debug, Default)]
 pub(crate) struct MotionGateDirectory {
@@ -278,8 +278,8 @@ impl falcon_vision::DecodedKeyframeSink for MotionGateDirectory {
 /// The audio analyzer's one-way gate-open signal (cv/audio.md
 /// "Audio-triggered recording") rides the same directory: a qualifying
 /// sound event forces the camera's `LumaDeltaGate` open for the cooldown.
-/// A camera with no registered gate — `motion_gating = false`, i.e.
-/// `AlwaysRecord` — is already recording unconditionally, so the no-op is
+/// A camera with no registered gate — no motion mode, i.e.
+/// `AlwaysRecord` — already marks every chunk as motion, so the no-op is
 /// correct, not a loss.
 impl falcon_vision::RecordingTrigger for MotionGateDirectory {
     fn force_open(&self, camera_id: falcon_core::CameraId, cooldown: std::time::Duration) {

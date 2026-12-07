@@ -3,7 +3,7 @@
 //! This exercises the wiring end-to-end the only way a binary crate's public
 //! surface allows: it spawns the compiled `falcon` executable
 //! (`CARGO_BIN_EXE_falcon`) with a generated TOML config, imports a camera
-//! into its database with `falcon config import` (adr/0044), waits for the
+//! into its database with `falcon config import` (adr/0046), waits for the
 //! HTTP server to answer `/livez`, changes cameras and settings through the
 //! API without a restart, then sends SIGTERM and asserts the process shuts
 //! down gracefully.
@@ -250,7 +250,7 @@ async fn server_boots_serves_livez_and_shuts_down() {
         "removed camera must vanish: {cameras_after:?}"
     );
 
-    // adr/0044: saving the runtime settings rebuilds the runtime in-process.
+    // adr/0046: saving the runtime settings rebuilds the runtime in-process.
     // The imported camera's chain is rebuilt on them, which starts a new
     // recording, and the process never restarts.
     let recordings_before = api

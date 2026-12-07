@@ -238,7 +238,7 @@ async fn sealed_credentials_are_opened_for_the_chain() {
             .await
             .unwrap(),
     );
-    let built = camera_config(&record, &credential_sealer(Some(KEY)))
+    let built = camera_config(&record, None, &credential_sealer(Some(KEY)))
         .await
         .unwrap();
     assert_eq!(built.username.as_deref(), Some("viewer"));
@@ -246,7 +246,7 @@ async fn sealed_credentials_are_opened_for_the_chain() {
     assert!(built.password_env.is_none());
 
     for sealer in [credential_sealer(Some([1; 32])), credential_sealer(None)] {
-        let err = camera_config(&record, &sealer).await.unwrap_err();
+        let err = camera_config(&record, None, &sealer).await.unwrap_err();
         assert!(err.contains("master key"), "{err}");
     }
 }
@@ -257,12 +257,28 @@ async fn sealed_credentials_are_opened_for_the_chain() {
 async fn a_stored_camera_runs_its_own_settings() {
     let mut cfg = fast_camera("drive");
     cfg.substream_url = Some(Url::parse("synthetic://test/sub?fps=200").unwrap());
-    cfg.retention_days = 3;
-    cfg.motion_gating = true;
-    let built = camera_config(&camera_record(&cfg), &credential_sealer(None))
+    cfg.llhls = true;
+    cfg.recording = falcon_core::RecordingSettings {
+        mode: falcon_core::RecordingMode::Motion,
+        ..falcon_core::RecordingSettings::default()
+    };
+    let built = camera_config(
+        &camera_record(&cfg),
+        Some(cfg.recording.clone()),
+        &credential_sealer(None),
+    )
+    .await
+    .unwrap();
+    assert_eq!(built.substream_url, cfg.substream_url);
+    assert_eq!(built.recording, cfg.recording);
+    let bare = camera_config(&camera_record(&cfg), None, &credential_sealer(None))
         .await
         .unwrap();
-    assert_eq!(built.substream_url, cfg.substream_url);
+    assert_eq!(
+        bare.recording,
+        falcon_core::RecordingSettings::keep_forever(),
+        "a camera without recording settings records continuously, kept forever"
+    );
     assert_eq!(built.settings(), cfg.settings());
     assert_eq!(built.identity(), cfg.identity());
 }

@@ -18,6 +18,7 @@ mod export;
 mod ids;
 mod observability;
 mod ports;
+mod recording;
 mod recording_cursor;
 mod records;
 mod shutdown;
@@ -56,6 +57,10 @@ pub use observability::{
     MetricsHandle, ObservabilityGuard, init, init_minimal, init_minimal_stderr,
 };
 pub use ports::{DetectionSink, FaceGallery, PortError, ReviewSink};
+pub use recording::{
+    ClockTime, RecordingMode, RecordingSchedule, RecordingSettings, ScheduleWindow, UtcOffset,
+    validate_recording_settings,
+};
 pub use recording_cursor::{RecordingCursors, RecordingPosition};
 pub use records::{
     AudioEventRow, DetectionEventRow, FaceEnrollment, FaceIdentity, FaceMatchRow, ReviewItemRow,

@@ -64,13 +64,11 @@ fn out_of_range_section_fields_are_refused() {
     assert!(settings.check().is_err());
 }
 
-/// adr/0044 pins what a camera that names no settings runs with.
+/// adr/0046 pins what a camera that names no settings runs with.
 #[test]
 fn camera_settings_defaults_are_pinned() {
     let d = CameraSettings::default();
     assert_eq!(d.segment_duration_seconds, 2.0);
-    assert_eq!(d.retention_days, 0, "footage is kept forever");
-    assert!(!d.motion_gating, "every frame is recorded");
     assert!(d.detection_enabled && d.face_enabled);
     assert_eq!(d.motion_source, MotionSource::Luma);
     assert!(!d.llhls);
@@ -106,8 +104,8 @@ fn a_password_is_redacted_and_never_serialized() {
 
 fn arb_settings() -> impl Strategy<Value = CameraSettings> {
     (
-        (any::<bool>(), any::<bool>(), any::<bool>(), any::<bool>()),
-        (any::<bool>(), 0u32..=3650, 1u8..=255),
+        (any::<bool>(), any::<bool>(), any::<bool>()),
+        (any::<bool>(), 1u8..=255),
         (1.0f32..=60.0, 0.1f32..=4.0, 0.001f32..=1.0),
         (0.0f64..=3600.0, 0.0f64..=86400.0, 0.0f64..=3600.0),
         prop_oneof![
@@ -119,8 +117,8 @@ fn arb_settings() -> impl Strategy<Value = CameraSettings> {
     )
         .prop_map(
             |(
-                (onvif_events, llhls, motion_gating, detection_enabled),
-                (face_enabled, retention_days, motion_luma_threshold),
+                (onvif_events, llhls, detection_enabled),
+                (face_enabled, motion_luma_threshold),
                 (segment, part, sensitivity),
                 (hold, max_alarm, cooldown),
                 motion_source,
@@ -135,8 +133,6 @@ fn arb_settings() -> impl Strategy<Value = CameraSettings> {
                 segment_duration_seconds: segment,
                 llhls,
                 part_duration_seconds: part,
-                retention_days,
-                motion_gating,
                 motion_sensitivity: sensitivity,
                 motion_luma_threshold,
                 motion_cooldown_seconds: cooldown,

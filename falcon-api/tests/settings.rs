@@ -1,4 +1,4 @@
-//! `/api/settings` (adr/0044): one document read and replaced whole by an
+//! `/api/settings` (adr/0046): one document read and replaced whole by an
 //! admin, under optimistic concurrency, applied through
 //! `SettingsLifecycle` and rolled back when it cannot run.
 

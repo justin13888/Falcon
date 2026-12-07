@@ -2,7 +2,7 @@
 //! through `CameraLifecycle`; a chain that cannot start leaves the camera
 //! stored; zones are validated exactly as the loader validates them; the
 //! whole configuration, credentials sealed, lives in the database
-//! (adr/0044).
+//! (adr/0046).
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
@@ -151,7 +151,7 @@ async fn add_update_remove_drive_the_lifecycle_after_each_commit() {
 
 /// A chain that cannot start does not fail the write: the camera stays
 /// stored and audited, and the reconciler retries it when it next changes
-/// (adr/0044).
+/// (adr/0046).
 #[tokio::test]
 async fn a_chain_that_cannot_start_leaves_the_camera_stored() {
     let lifecycle = Arc::new(RecordingLifecycle {
@@ -356,7 +356,7 @@ async fn setting_zones_persists_rebuilds_and_audits() {
 }
 
 /// Clearing a camera's zones and setting an empty list are the same
-/// thing: no zones, stored as NULL (adr/0045).
+/// thing: no zones, stored as NULL (adr/0047).
 #[tokio::test]
 async fn clearing_zones_leaves_none() {
     let lifecycle = Arc::new(RecordingLifecycle::default());
@@ -569,6 +569,146 @@ async fn masks_persist_rebuild_audit_and_clear() {
     h.client.assert_conformance();
 }
 
+/// adr/0044, adr/0046: a camera's recording settings live on its row; a
+/// camera without any records continuously and keeps footage forever. A
+/// write is validated like the import's, bumps the camera's revision,
+/// drives the reconciler, is audited, and clearing it returns the default.
+#[tokio::test]
+async fn recording_settings_store_rebuild_audit_and_clear_to_the_default() {
+    let lifecycle = Arc::new(RecordingLifecycle::default());
+    let h = harness(&lifecycle).await;
+    let id = CameraId::new();
+    h.infra
+        .insert_camera_row(&testkit::camera_row(id, "porch"))
+        .await
+        .unwrap();
+    let path = format!("/api/cameras/{id}/recording");
+    let revision = |h: &Harness| {
+        let repos = h.infra.repos.clone();
+        async move {
+            repos
+                .cameras
+                .get_record(id)
+                .await
+                .unwrap()
+                .unwrap()
+                .config_revision
+        }
+    };
+    let before = revision(&h).await;
+
+    let got: Value = h.client.get(&path).bearer(VIEWER).send().await.json();
+    assert_eq!(got["stored"], false);
+    assert_eq!(got["settings"]["mode"], "continuous");
+    assert_eq!(got["settings"]["continuous_days"], 0);
+    assert_eq!(got["settings"]["schedule"]["utc_offset"], "+00:00");
+
+    let settings = json!({
+        "mode": "events",
+        "schedule": {
+            "utc_offset": "-05:00",
+            "windows": [{ "days": ["monday", "tuesday"], "start": "08:00", "end": "18:30", "mode": "continuous" }],
+        },
+        "continuous_days": 2,
+        "event_days": 60,
+        "quota_bytes": 1_000_000_000u64,
+        "pre_roll_seconds": 5,
+        "post_roll_seconds": 15,
+    });
+    let res = h
+        .client
+        .put(&path)
+        .bearer(ADMIN)
+        .json(&settings)
+        .send()
+        .await;
+    res.assert_status(200);
+    let got: Value = res.json();
+    assert_eq!(got["stored"], true);
+    assert_eq!(got["settings"], settings);
+    assert!(
+        revision(&h).await > before,
+        "a recording write bumps the revision"
+    );
+    let stored = h
+        .infra
+        .repos
+        .cameras
+        .get_recording(id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.mode, falcon_core::RecordingMode::Events);
+    assert_eq!(stored.schedule.windows[0].end.minutes(), 18 * 60 + 30);
+    let audit = h.infra.repos.audit.list(None, None, 10, 0).await.unwrap();
+    assert_eq!(audit[0].action, "camera.recording");
+
+    // Overlapping windows on Monday, and a time that does not parse.
+    let mut overlap = settings.clone();
+    overlap["schedule"]["windows"] = json!([
+        { "days": ["monday"], "start": "08:00", "end": "12:00", "mode": "continuous" },
+        { "days": ["monday"], "start": "11:00", "end": "13:00", "mode": "motion" },
+    ]);
+    let mut bad_time = settings.clone();
+    bad_time["schedule"]["windows"][0]["start"] = json!("25:00");
+    for body in [overlap, bad_time] {
+        h.client
+            .put(&path)
+            .bearer(ADMIN)
+            .json(&body)
+            .send()
+            .await
+            .assert_problem(400, &problem("bad-request"));
+    }
+    h.client
+        .put(&path)
+        .bearer(VIEWER)
+        .json(&settings)
+        .send()
+        .await
+        .assert_status(403);
+
+    let res = h.client.delete(&path).bearer(ADMIN).send().await;
+    res.assert_status(200);
+    let got: Value = res.json();
+    assert_eq!(got["stored"], false);
+    assert_eq!(got["settings"]["mode"], "continuous");
+    assert!(
+        h.infra
+            .repos
+            .cameras
+            .get_recording(id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        lifecycle.calls(),
+        [format!("changed:{id}"), format!("changed:{id}")]
+    );
+
+    // A camera added through the API records continuously, kept forever.
+    let runtime = h.camera("runtime").await;
+    let got: Value = h
+        .client
+        .get(&format!("/api/cameras/{runtime}/recording"))
+        .bearer(ADMIN)
+        .send()
+        .await
+        .json();
+    assert_eq!(got["settings"]["mode"], "continuous");
+    assert_eq!(got["settings"]["continuous_days"], 0);
+    assert_eq!(got["settings"]["event_days"], 0);
+
+    h.client
+        .get(&format!("/api/cameras/{}/recording", CameraId::new()))
+        .bearer(ADMIN)
+        .send()
+        .await
+        .assert_problem(404, &problem("not-found"));
+    h.client.assert_conformance();
+}
+
 #[tokio::test]
 async fn zones_of_an_unknown_camera_are_not_found() {
     let lifecycle = Arc::new(RecordingLifecycle::default());
@@ -591,7 +731,7 @@ async fn zones_of_an_unknown_camera_are_not_found() {
     h.client.assert_conformance();
 }
 
-/// adr/0044: a camera's settings and credentials are written through the
+/// adr/0046: a camera's settings and credentials are written through the
 /// API; the password is sealed under the master key, never stored or
 /// answered in clear.
 #[tokio::test]
@@ -608,8 +748,8 @@ async fn settings_and_credentials_are_stored_and_the_password_is_sealed() {
             "transport": "udp",
             "settings": {
                 "substream_url": "rtsp://cam.lan/sub",
-                "retention_days": 7,
-                "motion_gating": true,
+                "segment_duration_seconds": 4.0,
+                "llhls": true,
             },
             "credentials": { "username": "viewer", "password": "hunter2-secret" },
         }))
@@ -624,15 +764,15 @@ async fn settings_and_credentials_are_stored_and_the_password_is_sealed() {
     assert_eq!(camera["has_credentials"], true);
     assert_eq!(camera["transport"], "udp");
     assert_eq!(camera["settings"]["substream_url"], "rtsp://cam.lan/sub");
-    assert_eq!(camera["settings"]["retention_days"], 7);
+    assert_eq!(camera["settings"]["segment_duration_seconds"], 4.0);
     assert_eq!(
-        camera["settings"]["segment_duration_seconds"], 2.0,
+        camera["settings"]["part_duration_seconds"], 0.5,
         "a default"
     );
     let id: CameraId = camera["id"].as_str().unwrap().parse().unwrap();
 
     let record = h.infra.repos.cameras.get_record(id).await.unwrap().unwrap();
-    assert!(record.settings.motion_gating);
+    assert!(record.settings.llhls);
     let sealed = record.credentials_sealed.unwrap();
     assert!(
         !sealed.windows(14).any(|w| w == b"hunter2-secret"),
@@ -651,11 +791,13 @@ async fn settings_and_credentials_are_stored_and_the_password_is_sealed() {
         .client
         .patch(&format!("/api/cameras/{id}"))
         .bearer(ADMIN)
-        .json(&json!({ "settings": { "retention_days": 30 }, "clear_credentials": true }))
+        .json(
+            &json!({ "settings": { "segment_duration_seconds": 6.0 }, "clear_credentials": true }),
+        )
         .send()
         .await
         .json();
-    assert_eq!(camera["settings"]["retention_days"], 30);
+    assert_eq!(camera["settings"]["segment_duration_seconds"], 6.0);
     assert_eq!(camera["settings"]["substream_url"], "rtsp://cam.lan/sub");
     assert_eq!(camera["has_credentials"], false);
     let record = h.infra.repos.cameras.get_record(id).await.unwrap().unwrap();
@@ -703,7 +845,7 @@ async fn bad_settings_and_credentials_in_urls_are_refused() {
         .post("/api/cameras")
         .bearer(ADMIN)
         .json(&json!({ "name": "x", "url": "rtsp://cam.lan/main",
-                       "settings": { "retention_days": 99999 } }))
+                       "settings": { "segment_duration_seconds": 600.0 } }))
         .send()
         .await
         .assert_problem(400, &problem("bad-request"));

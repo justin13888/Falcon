@@ -1,4 +1,4 @@
--- PostgreSQL twin of sqlite/0015_runtime_config.sql (adr/0044). Storage
+-- PostgreSQL twin of sqlite/0015_runtime_config.sql (adr/0046). Storage
 -- forms: 0001_init.sql.
 ALTER TABLE cameras ADD COLUMN settings_json TEXT;
 ALTER TABLE cameras ADD COLUMN credentials_sealed BYTEA;

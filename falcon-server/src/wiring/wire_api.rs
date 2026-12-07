@@ -232,7 +232,7 @@ pub(super) async fn build_router(parts: RouterParts<'_>) -> eyre::Result<Router>
         public_origin,
         matcher: face_matcher,
         // Camera writes reconcile the camera after they commit, settings
-        // writes rebuild the generation (adr/0044).
+        // writes rebuild the generation (adr/0046).
         camera_lifecycle,
         settings_lifecycle,
         credentials,
@@ -336,7 +336,7 @@ pub(super) async fn spawn_ops_listener(
     ))
 }
 
-/// The main listener's current router (adr/0044). The listener outlives
+/// The main listener's current router (adr/0046). The listener outlives
 /// every runtime generation; while one is replaced the slot is empty and
 /// each request answers 503 with `Retry-After: 1`.
 #[derive(Clone, Default)]
@@ -421,7 +421,7 @@ mod slot_tests {
             .unwrap()
     }
 
-    /// adr/0044: the listener answers 503 with `Retry-After` while the
+    /// adr/0046: the listener answers 503 with `Retry-After` while the
     /// slot is empty, and serves whichever router it holds otherwise.
     #[tokio::test]
     async fn an_empty_slot_answers_retry_after() {

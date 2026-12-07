@@ -32,6 +32,8 @@ async fn seed_segment(
             ended_at: started_at,
             size_bytes: 0,
             state: ChunkState::Open,
+            motion: false,
+            tier: falcon_db::ChunkTier::Pending,
         })
         .await
         .unwrap();

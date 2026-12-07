@@ -286,9 +286,9 @@ with the S77 backend (D8 records why it waited). The shape, pinned:
   zones — a **recording boundary**, exactly like `updateCamera`
   ([server/wiring](../server/wiring.md) runtime lifecycle). A camera with
   no running chain is a no-op; the persisted zones apply at its next
-  start. Zones gate recording only where `cameras.<label>.motion_gating`
-  is `true` — the flag stays config-owned, and a zone write on an ungated
-  camera persists but is inert until gating is enabled.
+  start. Zones shape the motion gate only on a camera with a `motion`
+  recording mode (adr/0044); a zone write on any other camera persists
+  but is inert until such a mode is set.
 
 Camera administration through GraphQL remains what the mutation table
 lists: `addCamera`, `updateCamera`, `removeCamera`, and the zone mutations.
