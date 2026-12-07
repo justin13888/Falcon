@@ -432,8 +432,10 @@ semantics:
   ([cv/audio](../cv/audio.md) D3).
 - **Re-arm extends.** A further call adds its own window, merged with one
   it overlaps; it never shortens or erases a window a lagging recorder has
-  yet to reach. Windows the recorder is a minute past are pruned, and at
-  most 64 are held: past that the two oldest merge into the span covering
+  yet to reach. Windows the recorder is a minute past are pruned; a frame
+  more than a minute behind the newest decided is the wall clock stepping
+  back, and restarts that horizon from it, so windows opened on the
+  stepped clock still match. At most 64 are held: past that the two oldest merge into the span covering
   both, recording more rather than less.
 - **Outside every window the visual decision stands, with no state carried
   over.** The luma analysis (`observe_keyframe`) keeps running throughout
