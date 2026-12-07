@@ -125,6 +125,17 @@ impl ChunkWriter {
         Ok(())
     }
 
+    /// Mark motion analysis reported late (adr/0052), from `after` on: the
+    /// open chunk in memory, since it is the latest and its seal writes the
+    /// mark, and the camera's sealed chunks awaiting their tier that end
+    /// after it. Returns how many sealed chunks were marked.
+    pub(crate) async fn mark_motion_after(&self, after: Timestamp) -> Result<u64, RecordError> {
+        if let Some(chunk) = self.open.lock().await.as_mut() {
+            chunk.motion = true;
+        }
+        Ok(self.chunks.mark_motion_after(self.camera_id, after).await?)
+    }
+
     /// Seal the open chunk, if any: at the end of a recording.
     pub(crate) async fn seal(&self) -> Result<(), RecordError> {
         let mut open = self.open.lock().await;

@@ -100,7 +100,7 @@ pub struct SchedulerKeyframe {
     pub codec: KeyframeCodec,
     pub payload: bytes::Bytes,
     /// The keyframe's presentation timestamp (media time). Forwarded to the
-    /// motion-gate sink, whose verdict rendezvous and cooldown run on PTS
+    /// motion-gate sink, whose late-motion report and cooldown run on PTS
     /// ([stream/recording] `LumaDeltaGate`). Not consulted by inference.
     pub pts: Duration,
 }

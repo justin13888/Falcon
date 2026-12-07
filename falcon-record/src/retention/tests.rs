@@ -708,6 +708,13 @@ impl ChunkRepo for CountingChunks {
     async fn list_oldest_sealed(&self, limit: u32) -> Result<Vec<Chunk>, falcon_db::DbError> {
         self.inner.list_oldest_sealed(limit).await
     }
+    async fn mark_motion_after(
+        &self,
+        camera_id: CameraId,
+        after: Timestamp,
+    ) -> Result<u64, falcon_db::DbError> {
+        self.inner.mark_motion_after(camera_id, after).await
+    }
     async fn list_sealed_in_tier(
         &self,
         camera_id: CameraId,

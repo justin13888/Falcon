@@ -603,6 +603,10 @@ impl MotionGate for OnvifBackedGate {
         Ok(visual)
     }
 
+    fn take_late_motion(&self) -> Option<std::time::Duration> {
+        self.luma.take_late_motion()
+    }
+
     fn name(&self) -> &'static str {
         "onvif_backed_luma"
     }

@@ -98,6 +98,7 @@ implementation names, `label` is a COCO class, `result` is the enum below.
 | `falcon_recorder_segment_append_seconds` | histogram | `muxer` | `falcon-record/src/recorder.rs` (`finalize_segment` — one fragment into the open chunk's spool entry, adr/0008) |
 | `falcon_recorder_chunk_seal_seconds` | histogram | — | `falcon-record/src/chunking.rs` (upload of a full chunk: the one backend write per chunk) |
 | `falcon_recorder_chunks_sealed_total` | counter | `camera` | `falcon-record/src/chunking.rs` |
+| `falcon_recorder_late_motion_total` | counter | `camera` | `falcon-record/src/recorder.rs` (`mark_late_motion` — motion analysis confirmed after the gate had answered without it, marked back to its keyframe, adr/0052) |
 | `falcon_recorder_queue_dropped_frames_total` | counter | `camera` | `falcon-record/src/pull_queue.rs` (frames the pull dropped because the write queue to a stalled recorder was full; dropping lasts to the next keyframe, #31) |
 | `falcon_recovery_chunks_total` | counter | `outcome` ∈ {`sealed`, `deleted`} | `falcon-record/src/recovery.rs` (open chunks reconciled at boot or by the runtime chunk sweep) |
 | `falcon_recovery_fragments_dropped_total` | counter | — | `falcon-record/src/recovery.rs` (index rows whose bytes did not survive a crash) |

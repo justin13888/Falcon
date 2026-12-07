@@ -27,7 +27,7 @@ The broadcast payload (`falcon-stream/src/keyframe.rs:25-36`):
 | `camera_id` | `CameraId` | |
 | `codec` | `VideoCodec` | from the frame's `FrameKind::Video` |
 | `payload` | `Bytes` | the keyframe's Annex-B access unit |
-| `pts` | `Duration` | the keyframe's presentation timestamp (media time), copied from the frame; the motion gate's verdict rendezvous and cooldown key on it ([recording.md](recording.md) `LumaDeltaGate`) |
+| `pts` | `Duration` | the keyframe's presentation timestamp (media time), copied from the frame; the motion gate's late-motion report and cooldown key on it ([recording.md](recording.md) `LumaDeltaGate`) |
 | `received_at` | `Timestamp` | copied from the frame |
 | `params` | `Arc<StreamParameters>` | SPS/PPS the CV decoder needs; cheap to clone (`Bytes` inside are refcounted) |
 
