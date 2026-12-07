@@ -558,6 +558,7 @@ mod tests {
         a_plain_row_reads_as_defaults,
         configuration_writes_bump_the_revision_and_state_does_not,
         update_record_of_an_unknown_camera_is_not_found,
+        update_record_with_a_stale_revision_is_a_conflict_and_writes_nothing,
     );
 
     fn make_record(name: &str) -> CameraRecord {
@@ -684,6 +685,35 @@ mod tests {
             repo.update_record(&make_record("ghost")).await.unwrap_err(),
             DbError::NotFound { .. }
         ));
+    }
+
+    /// `update_record` replaces the whole configuration only while the
+    /// stored revision is still the one the record was read at: a zones,
+    /// masks or credentials write in between is never silently undone.
+    async fn update_record_with_a_stale_revision_is_a_conflict_and_writes_nothing(pool: Pool) {
+        let repo = SqlxCameraRepo::new(pool);
+        let record = make_record("gate");
+        let id = record.camera.id;
+        repo.create_record(&record).await.unwrap();
+        let read = repo.get_record(id).await.unwrap().unwrap();
+
+        // Someone else writes the zones after `read` was taken.
+        repo.set_zones(id, None).await.unwrap();
+
+        let mut stale = read.clone();
+        stale.camera.name = "renamed".into();
+        assert!(matches!(
+            repo.update_record(&stale).await.unwrap_err(),
+            DbError::Conflict { .. }
+        ));
+        let stored = repo.get_record(id).await.unwrap().unwrap();
+        assert_eq!(stored.camera.name, "gate", "a stale write changes nothing");
+        assert!(stored.zones.is_empty(), "the concurrent zones write stands");
+        assert_eq!(stored.config_revision, 2);
+
+        let mut fresh = stored.clone();
+        fresh.camera.name = "renamed".into();
+        assert_eq!(repo.update_record(&fresh).await.unwrap(), 3);
     }
 
     fn make_camera(name: &str) -> Camera {
