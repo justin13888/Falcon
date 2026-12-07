@@ -1,7 +1,10 @@
-//! Data keys made a day ahead (adr/0051): every camera's, and the
-//! system's, DEKs for today and tomorrow are stored at boot and hourly, so
-//! a database backup taken at any time already holds the keys of the next
-//! day's footage, including cameras idle since their last seal.
+//! Data keys made two days ahead (adr/0052): every camera's, and the
+//! system's, DEKs for today, tomorrow and the day after are stored at boot
+//! and hourly. Passes are not aligned to midnight, so a database backup
+//! taken early on a day, before that day's first pass, holds what the
+//! previous day's last pass stored; storing the day after tomorrow makes
+//! that include the keys of the backup's next day, for cameras idle since
+//! their last seal too.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,12 +20,13 @@ use tracing::{debug, warn};
 use super::store_error;
 
 /// How often the keys are made ahead. A camera added since the last pass
-/// has its next day's key from its first seal, or from the next pass.
+/// has only the keys its own seals made (each seal day's and the next),
+/// until the next pass.
 pub(crate) const PROVISION_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
-/// Store the DEKs of `day` and the day after for `system` and for every
-/// camera `cameras` holds, disabled ones included. Returns how many scopes
-/// were provisioned.
+/// Store the DEKs of `day`, the day after and the day after that for
+/// `system` and for every camera `cameras` holds, disabled ones included.
+/// Returns how many scopes were provisioned.
 ///
 /// # Errors
 ///
@@ -34,9 +38,16 @@ pub(crate) async fn provision_ahead(
     day: Date,
 ) -> Result<usize, EncryptionError> {
     let cameras = cameras.config_revisions().await.map_err(store_error)?;
-    envelope.provision(KeyScope::System, day).await?;
-    for (camera, _) in &cameras {
-        envelope.provision(KeyScope::Camera(*camera), day).await?;
+    // `provision` stores a day and the day after, so provisioning today
+    // and tomorrow stores all three. The last representable day has no
+    // tomorrow, and nothing seals after it.
+    let days = [Some(day), day.tomorrow().ok()];
+    let scopes = std::iter::once(KeyScope::System)
+        .chain(cameras.iter().map(|(camera, _)| KeyScope::Camera(*camera)));
+    for scope in scopes {
+        for day in days.iter().flatten() {
+            envelope.provision(scope, *day).await?;
+        }
     }
     Ok(cameras.len() + 1)
 }
@@ -61,7 +72,7 @@ pub(crate) fn spawn_provisioner(
                     match provision_ahead(&envelope, cameras.as_ref(), day).await {
                         Ok(scopes) => debug!(scopes, %day, "data keys made ahead"),
                         Err(e) => warn!(error = %e,
-                            "making tomorrow's data keys failed; retrying next interval"),
+                            "making data keys ahead failed; retrying next interval"),
                     }
                 }
             }

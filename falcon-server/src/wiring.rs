@@ -167,8 +167,9 @@ pub(crate) async fn run_server(
     let orphan_handle = wire_record::spawn_orphan_sweeper(&config, &storage, &repos, &shutdown);
     let chunk_sweep_handle = wire_record::spawn_chunk_sweeper(&media, &repos, &shutdown);
     let disk_handle = wire_storage::spawn_disk_monitor(&disk_monitor, &shutdown);
-    // Today's and tomorrow's data keys, made ahead so a database backup
-    // holds the keys of the next day's footage (adr/0051).
+    // Today's, tomorrow's and the next day's data keys, made ahead so a
+    // database backup taken at any time of a day holds the keys of the
+    // day after it (adr/0052).
     let key_handle = envelope
         .map(|envelope| crate::keys::spawn_provisioner(envelope, repos.cameras.clone(), &shutdown));
     let (exports, export_handle) = wire_api::spawn_export_queue(&media, &repos, &shutdown);
