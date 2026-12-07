@@ -228,7 +228,7 @@ pub(crate) async fn run_server(
             () = shutdown.wait() => Next::Stop,
             () = scope.wait() => {
                 // Supervised tasks restart rather than fire their scope
-                // (adr/0053), so nothing but a reload, handled below, fires a
+                // (adr/0054), so nothing but a reload, handled below, fires a
                 // running generation's scope; one that fires anyway leaves no
                 // generation to serve from, and the process goes down.
                 tracing::error!("the runtime generation stopped on its own; shutting down");

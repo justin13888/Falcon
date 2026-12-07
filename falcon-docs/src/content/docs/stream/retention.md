@@ -21,7 +21,7 @@ take effect, and the only component that removes recorded data.
 a shared budget of chunks tiered or deleted per sweep, and a decision
 delay of **10 min** or two chunk lengths, whichever is longer. The
 budget is the larger of **200** and four sweep intervals' worth of
-chunks per camera (adr/0052): 200 for up to ten cameras at the default
+chunks per camera (adr/0053): 200 for up to ten cameras at the default
 one-minute chunk, 4,800 for eight cameras at the shortest (2 s).
 Each sweep reads the cameras and their effective settings afresh through
 `CameraRecordingPolicies`: every camera row with its stored

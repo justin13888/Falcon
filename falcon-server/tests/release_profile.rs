@@ -1,4 +1,4 @@
-//! The release profile unwinds panics (adr/0030, adr/0053): supervision
+//! The release profile unwinds panics (adr/0030, adr/0054): supervision
 //! catches a panic at its task's boundary and restarts the task, which
 //! `panic = "abort"` would turn into the death of the whole process.
 

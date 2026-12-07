@@ -1,6 +1,6 @@
 amends "Adr.pkl"
 
-id = 52
+id = 53
 title = "Recording decoupled from analysis and storage, retention sized to the fleet"
 status = "accepted"
 date = "2026-12-07"

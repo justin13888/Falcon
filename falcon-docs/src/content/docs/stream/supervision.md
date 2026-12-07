@@ -13,7 +13,7 @@ chain alive across camera flaps and panics: reconnect with jittered
 exponential backoff, persist the camera's health state to the DB, and
 publish state transitions so the GraphQL API and health surface stay
 truthful. The supervisor itself runs under the chain's supervised restart
-([../core/shutdown.md](../core/shutdown.md), adr/0053).
+([../core/shutdown.md](../core/shutdown.md), adr/0054).
 
 ## Design
 
@@ -34,7 +34,7 @@ truthful. The supervisor itself runs under the chain's supervised restart
 The delays come from `falcon_core::Backoff`: the base starts at `initial`,
 is multiplied by `multiplier` after each delay up to `max`, and each delay
 is drawn uniformly from `[base / 2, base]`, so cameras that drop together,
-on a switch reboot, do not reconnect in step (adr/0053).
+on a switch reboot, do not reconnect in step (adr/0054).
 
 ### The loop
 
@@ -114,7 +114,7 @@ tests (`supervisor.rs:229-249`) and exercises the restart/backoff path.
   malformed stream can panic a parser: each is a failed session that
   reconnects with backoff and counts toward the unhealthy threshold. An
   error or panic escaping `run` itself is restarted by the chain's
-  supervision (adr/0053), never the process.
+  supervision (adr/0054), never the process.
 - **D2 — Threshold-then-alarm.** Transient failures (< 3) only show as
   `Degraded`; the `SystemHealth{Degraded}` event and `Unhealthy` state
   fire at 3 consecutive failures, so one missed heartbeat never pages

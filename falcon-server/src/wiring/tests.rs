@@ -71,7 +71,7 @@ async fn health_recorder_persists_system_health_events() {
 
 /// Mirrors the wiring pattern: a long-running task that dies (a retention
 /// sweeper, a CV scheduler) is made again and run again, and the process
-/// keeps running ([core/shutdown] D1, adr/0053).
+/// keeps running ([core/shutdown] D1, adr/0054).
 #[tokio::test(start_paused = true)]
 async fn a_dead_supervised_task_restarts_without_tripping_the_root() {
     let shutdown = GracefulShutdown::new();

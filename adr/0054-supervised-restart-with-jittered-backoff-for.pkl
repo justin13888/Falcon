@@ -1,6 +1,6 @@
 amends "Adr.pkl"
 
-id = 53
+id = 54
 title = "Supervised restart with jittered backoff for workers and camera chains"
 status = "accepted"
 date = "2026-12-07"

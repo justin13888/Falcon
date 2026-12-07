@@ -5,7 +5,7 @@ title = "Recording modes, schedules and retention tiers decided per chunk"
 status = "superseded"
 date = "2026-12-07"
 supersedes = 14
-supersededBy = 52
+supersededBy = 53
 context {
   "Record 14 decides modes (continuous, motion, events), retention tiers (continuous N days, event-overlapping M days, a per-camera quota) and gating at retention time, but not what a chunk is judged on, when, or how a schedule or quota applies (#43)."
   "The motion gate decides per frame and the recorder drops the frames it skips, so motion onset is lost and an event analysis reports later has no footage."

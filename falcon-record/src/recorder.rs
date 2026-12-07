@@ -385,7 +385,7 @@ impl Recorder {
                             .await?;
                         }
                         // The verdict marks the frame's chunk; it never
-                        // drops the frame (adr/0052). The gate answers
+                        // drops the frame (adr/0053). The gate answers
                         // without waiting on analysis.
                         let motion =
                             matches!(self.motion.decide(&frame).await?, MotionDecision::Record);
@@ -492,7 +492,7 @@ impl Recorder {
     }
 
     /// Mark the footage from `late`, a PTS analysis confirmed motion at
-    /// after the gate had answered without it (adr/0052): the part and
+    /// after the gate had answered without it (adr/0053): the part and
     /// segment being cut, the open chunk, and the sealed chunks awaiting
     /// their tier that end after it. The PTS maps to wall time through
     /// `frame`, the frame being recorded. A failed database mark is logged

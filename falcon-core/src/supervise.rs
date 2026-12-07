@@ -1,4 +1,4 @@
-//! Supervised restart (adr/0030, adr/0053).
+//! Supervised restart (adr/0030, adr/0054).
 //!
 //! Every long-running task runs under [`supervise`]: a panic is caught at
 //! the task's boundary, and a panic, an error or an exit nobody asked for

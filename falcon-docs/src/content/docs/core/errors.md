@@ -98,7 +98,7 @@ pending-task count ([core/shutdown](shutdown.md) D4).
 
 - **A1** — Panics are reserved for programmer errors; release builds
   unwind and supervision restarts the task that panicked
-  ([core/shutdown](shutdown.md) D1, adr/0053), so error enums never model
+  ([core/shutdown](shutdown.md) D1, adr/0054), so error enums never model
   "impossible" states.
 - **A2** — Error messages may reach API clients only through `ApiError`'s
   deliberate mapping; other enums' messages are for logs and may name

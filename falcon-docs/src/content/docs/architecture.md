@@ -217,7 +217,7 @@ scheduler, the HTTP server, and the signal handler. Every long-running task is s
 chains through `supervise` under their own token), which ties it to one
 root `CancellationToken` and **restarts it after any exit before shutdown
 — a panic, an error, even a clean return —** after a jittered backoff
-(adr/0030, adr/0053). A task is the unit of recovery: one task's failure
+(adr/0030, adr/0054). A task is the unit of recovery: one task's failure
 degrades its component and never stops the process. The container
 orchestrator restarts the process only when it dies outright, driven by a
 liveness healthcheck ([operations/deployment.md](operations/deployment.md)). That
@@ -269,7 +269,7 @@ doc owning it.
   row insert) does the producer call the repository directly, *before*
   publishing the event.
 - **D5 — Restart the task, not the process.** Superseded by adr/0030 and
-  adr/0053: an unexpected task exit, panic included, restarts that task
+  adr/0054: an unexpected task exit, panic included, restarts that task
   with jittered backoff; one task's failure never stops every camera. Boot
   still fails fast: a configuration or model that cannot be used stops the
   process before it serves.

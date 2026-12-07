@@ -57,7 +57,7 @@ impl Default for BackoffConfig {
 
 impl BackoffConfig {
     /// The reconnect delays: exponential, each jittered over the upper half
-    /// so cameras that drop together do not reconnect in step (adr/0053).
+    /// so cameras that drop together do not reconnect in step (adr/0054).
     #[must_use]
     pub fn start(&self) -> Backoff {
         Backoff::new(self.initial, self.max, self.multiplier)
@@ -173,7 +173,7 @@ impl CameraSupervisor {
 
             self.mark_state(CameraState::Connecting, None).await;
             // A panic in `start` (a malformed DESCRIBE, a parser bug) is a
-            // failed connection like any other (adr/0053).
+            // failed connection like any other (adr/0054).
             let started = match AssertUnwindSafe(self.ingest.start()).catch_unwind().await {
                 Ok(started) => started,
                 Err(panic) => Err(StreamError::Ingest(format!(
@@ -229,7 +229,7 @@ impl CameraSupervisor {
                     );
                     // A panic in the recorder or the pull (a demuxer or
                     // muxer bug) fails this session alone: the camera
-                    // reconnects and its neighbours never notice (adr/0053).
+                    // reconnects and its neighbours never notice (adr/0054).
                     let recorded =
                         AssertUnwindSafe(self.recorder.run(params, stream, cancel.clone()))
                             .catch_unwind()

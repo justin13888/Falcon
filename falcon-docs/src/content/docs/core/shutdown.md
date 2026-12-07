@@ -11,7 +11,7 @@ status: draft
 The cooperative-cancellation primitive: one root token, child tokens for
 every long-running task, and the supervision that restarts a task after
 *any* exit before shutdown — error, panic, or even a clean return —
-without taking the process down (adr/0030, adr/0053). A task is the unit
+without taking the process down (adr/0030, adr/0054). A task is the unit
 of recovery; only a signal or a fatal boot step stops the process.
 
 ## Design
@@ -92,7 +92,7 @@ logs and the pending count, never via `Result`.
 - **D1 — Any exit restarts the task, even `Ok`.** Every supervised task
   in Falcon is conceptually infinite (serve, sweep, supervise, record); a
   return before shutdown is a bug or an outage, and restarting the task
-  keeps every camera recording through it (adr/0030, adr/0053). A task
+  keeps every camera recording through it (adr/0030, adr/0054). A task
   that keeps failing is visible in `falcon_task_restarts_total` and the
   logs, never silent. Rejected: tripping process shutdown, which stopped
   every camera for any one task's failure.

@@ -125,7 +125,7 @@ impl ChunkWriter {
         Ok(())
     }
 
-    /// Mark motion analysis reported late (adr/0052), from `after` on: the
+    /// Mark motion analysis reported late (adr/0053), from `after` on: the
     /// open chunk in memory, since it is the latest and its seal writes the
     /// mark, and the camera's sealed chunks awaiting their tier that end
     /// after it. Returns how many sealed chunks were marked.

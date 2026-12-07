@@ -50,7 +50,7 @@ pub trait ChunkRepo: Send + Sync + 'static {
     async fn set_tier(&self, key: &str, tier: ChunkTier) -> Result<(), DbError>;
     /// Mark as having motion the camera's sealed chunks still awaiting
     /// their tier that end after `after`: motion analysis reported late
-    /// (adr/0052). Returns how many it marked.
+    /// (adr/0053). Returns how many it marked.
     async fn mark_motion_after(
         &self,
         camera_id: CameraId,
@@ -689,7 +689,7 @@ mod tests {
         );
     }
 
-    /// Late motion (adr/0052) marks the camera's sealed chunks still
+    /// Late motion (adr/0053) marks the camera's sealed chunks still
     /// awaiting their tier that end after it, and nothing else: not a chunk
     /// ending at it, not an open one (the recorder marks that in memory),
     /// not a tiered one, not another camera's.

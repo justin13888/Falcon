@@ -234,7 +234,7 @@ result_large_err = "allow" # figment::Error is intrinsically large; not worth bo
 lto = "thin"
 codegen-units = 1
 # Panics unwind so supervision contains each to its task (adr/0030,
-# adr/0053); `abort` would take the process, and every camera, with it.
+# adr/0054); `abort` would take the process, and every camera, with it.
 panic = "unwind"
 strip = "symbols"
 opt-level = 3

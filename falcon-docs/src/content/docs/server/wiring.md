@@ -140,7 +140,7 @@ configured — the ops listener, the disk monitor, the `orphan-sweeper`
 ([stream/retention](../stream/retention.md)), the audio classification
 consumer ([cv/audio](../cv/audio.md), only when `audio.enabled`)), from a
 factory, so any exit before shutdown restarts the task after a jittered
-backoff and never stops the process (adr/0053,
+backoff and never stops the process (adr/0054,
 [core/shutdown](../core/shutdown.md)). **Camera-chain tasks** use the
 registry's `spawn_chain`, which runs `supervise` under the chain's *own*
 token, so removing or rebuilding a camera ends them. The camera

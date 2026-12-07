@@ -6,7 +6,7 @@
 //! cleanly when it fires.
 //!
 //! [`crate::spawn_supervised`] is the canonical way to start such a task: a
-//! panic, failure or early exit restarts it (adr/0053), and only a signal or
+//! panic, failure or early exit restarts it (adr/0054), and only a signal or
 //! a fatal boot step trips the root.
 
 use std::sync::Arc;

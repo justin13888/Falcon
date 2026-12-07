@@ -467,7 +467,7 @@ impl CameraRegistry {
     }
 }
 
-/// Supervision for a camera-chain task (adr/0053): [`falcon_core::supervise`]
+/// Supervision for a camera-chain task (adr/0054): [`falcon_core::supervise`]
 /// under the chain's **own** token, so a removal or rebuild ends it and any
 /// other exit restarts it with jittered backoff. A task `factory` cannot
 /// make again returns `None` after its first run: its failure is contained

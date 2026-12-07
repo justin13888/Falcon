@@ -201,7 +201,7 @@ no ONNX Runtime and resolves `libonnxruntime` with `dlopen` on first use.
 That load path has **no error return** — `ort` panics, with no typed
 error and no `SystemHealth` transition. The panic is contained to the task
 that loaded the model, which restarts and panics again once a minute
-(adr/0053). A runtime that is merely absent is therefore not a degraded
+(adr/0054). A runtime that is merely absent is therefore not a degraded
 deployment; it is analysis that never runs the moment any model is
 configured.
 

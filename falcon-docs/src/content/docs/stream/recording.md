@@ -272,7 +272,7 @@ subject who pauses. The gate is a two-state machine:
 
 - `Idle → Active` on a **confirmed** trigger. The transition is
   retroactive to the triggering keyframe, however late analysis finds it
-  (adr/0052). The analysis runs on the CV feed, asynchronous to the
+  (adr/0053). The analysis runs on the CV feed, asynchronous to the
   recorder, and `decide` **never waits** for it: it answers with the
   verdict the gate holds. When analysis then confirms a trigger at a
   keyframe `decide` had already answered `Skip` for, the gate reports

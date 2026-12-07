@@ -5,7 +5,7 @@
 //! That path has **no error return**: `ort` panics inside `lib_handle()` when
 //! the library cannot be loaded — so a missing runtime is a panic, with no
 //! typed error and no `SystemHealth` transition, that supervision contains
-//! and restarts into the same panic (adr/0053). The one honest log line an
+//! and restarts into the same panic (adr/0054). The one honest log line an
 //! operator would get is a panic message naming a path.
 //!
 //! This module closes that hole by checking the library is present *before*

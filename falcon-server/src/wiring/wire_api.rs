@@ -314,7 +314,7 @@ pub(super) async fn spawn_ops_listener(
     shutdown: &GracefulShutdown,
 ) -> eyre::Result<JoinHandle<()>> {
     // Supervised like every other long-running task: if it ends, it binds
-    // the address again and serves on (adr/0053).
+    // the address again and serves on (adr/0054).
     let ops_bind = &config.server.ops_bind;
     let ops_router = ops_router(OpsState {
         probes,
