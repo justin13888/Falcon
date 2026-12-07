@@ -13,7 +13,8 @@ context {
 }
 decision {
   "The master key (KEK) only wraps data keys (DEKs). Its id is the first 8 bytes of HKDF-SHA256 over it with info `falcon-kek-id-v1`, as hex: a fingerprint needing no configuration that reveals nothing of the key."
-  "One DEK per scope and UTC day, made by the first seal of that scope that day: a scope is a camera, or `system` for objects no camera owns. The day is the day of the seal, not of the footage."
+  "One DEK per scope and UTC day: a scope is a camera, or `system` for objects no camera owns. The day is the day of the seal, not of the footage."
+  "DEKs are made a day ahead: at boot and hourly the server stores today's and tomorrow's DEK for every camera and `system`, and a scope's first seal of a day stores the next day's. A database backup thus holds the keys for footage sealed through the day after it."
   "A DEK is 32 random bytes with a random 16-byte id, wrapped with XChaCha20-Poly1305 under the KEK; the wrap's AAD binds the KEK id and the DEK's id, scope and day. Rows live in `data_keys` (migration 0018), unique by scope and day."
   "A sealed payload is `[format 2 | 16-byte DEK id | 24-byte nonce | ciphertext | 16-byte tag]`, 57 bytes of overhead, XChaCha20-Poly1305 under the DEK with no subkey derivation."
   "Its AAD binds the format, the DEK id, the DEK's scope and day, then the caller's context: `fragment`, chunk key and offset for a fragment; `object` and storage key for a whole object; `credentials` and camera id for credentials."
@@ -32,11 +33,22 @@ consequences {
   "Rotating the master key costs one row update per camera per day of footage, not a rewrite of the footage."
   "Once warm, a seal or open touches neither the key file nor the database."
   "Losing the database loses the wrapped DEKs and with them every sealed byte, so database backups are as critical as the master key."
+  "A restored database backup opens footage sealed through the end of the UTC day after it was taken and nothing later, so with encryption on the database must be backed up at least daily."
   "The server must be stopped to rotate: a running server holds the old KEK, and cannot unwrap a DEK it has not cached once that DEK has moved."
   "A day's DEK can be destroyed to shred that camera's day of footage, but nothing does so yet; doing so would also shred credentials written that day."
   "Existing encrypted footage and sealed camera credentials are unreadable after upgrade; credentials are re-entered through the API."
 }
 alternatives {
+  new {
+    option = "Make each day's DEK only at that day's first seal"
+    rejectedBecause =
+      "A database backup taken before that seal lacks the key, so restoring it loses that day's footage, replicas included, for good."
+  }
+  new {
+    option = "Make DEKs a week or more ahead"
+    rejectedBecause =
+      "It widens the restore window only for sites that back up less than daily, and leaves more unused keys to rotate."
+  }
   new {
     option = "Keep HKDF subkeys of the master key per object, as before"
     rejectedBecause =

@@ -269,7 +269,33 @@ async fn one_dek_per_scope_and_day() {
     assert_ne!(seal(camera, DAY.tomorrow().unwrap()).await, today);
     assert_ne!(seal(KeyScope::System, DAY).await, today);
     assert_ne!(seal(KeyScope::Camera(CameraId::new()), DAY).await, today);
-    assert_eq!(store.list().await.unwrap().len(), 4);
+    // Each scope's days, and the day after its last: the camera's three,
+    // two each for the system and the other camera.
+    assert_eq!(store.list().await.unwrap().len(), 7);
+}
+
+/// Provisioning a scope's day stores that day's DEK and the next day's,
+/// once however often it runs, and seals that day and the next use them.
+#[tokio::test]
+async fn provision_stores_the_day_and_the_next_and_seals_use_them() {
+    let store = Arc::new(MemoryDekStore::default());
+    let env = envelope(18, &store);
+    let camera = KeyScope::Camera(CameraId::new());
+    let today = env.provision(camera, DAY).await.unwrap();
+    assert_eq!(env.provision(camera, DAY).await.unwrap(), today);
+    let held = store.list().await.unwrap();
+    assert_eq!(held.len(), 2);
+    let tomorrow = held.iter().find(|k| k.day != DAY).unwrap();
+    assert_eq!(tomorrow.day, DAY.tomorrow().unwrap());
+    // Another process, as after a restore, seals under the stored keys.
+    let other = envelope(18, &store);
+    let sealed = other.seal_on(camera, DAY, b"p", b"").await.unwrap();
+    assert_eq!(dek_id_of(&sealed), *today.as_bytes());
+    let sealed = other
+        .seal_on(camera, DAY.tomorrow().unwrap(), b"p", b"")
+        .await
+        .unwrap();
+    assert_eq!(dek_id_of(&sealed), *tomorrow.id.as_bytes());
 }
 
 /// Two envelopes over one store, as two replicas, agree on the day's DEK.
@@ -287,7 +313,8 @@ async fn envelopes_sharing_a_store_share_the_days_dek() {
         .collect();
     let sealed = futures::future::try_join_all(tasks).await.unwrap();
     assert!(sealed.iter().all(|s| dek_id_of(s) == dek_id_of(&sealed[0])));
-    assert_eq!(store.list().await.unwrap().len(), 1);
+    // The day's, and the next day's made ahead.
+    assert_eq!(store.list().await.unwrap().len(), 2);
 }
 
 /// A stored DEK edited onto another day or scope does not unwrap.
@@ -298,7 +325,11 @@ async fn a_dek_moved_to_another_day_or_scope_does_not_unwrap() {
         .seal_on(KeyScope::System, DAY, b"p", b"")
         .await
         .unwrap();
-    let original = store.list().await.unwrap().remove(0);
+    let original = store
+        .find(&KeyScope::System.as_scope_str(), DAY)
+        .await
+        .unwrap()
+        .unwrap();
     for edit in [
         WrappedDek {
             day: DAY.tomorrow().unwrap(),
@@ -387,9 +418,15 @@ async fn rotation_refuses_one_key_and_leaves_a_third_keys_deks() {
         .await
         .unwrap();
     let rotation = rotate(store.as_ref(), &kek(13), &kek(15)).await.unwrap();
-    assert_eq!(rotation.rewrapped, 1);
-    assert_eq!(rotation.foreign.len(), 1);
-    assert_eq!(rotation.foreign[0].1, KekId::of(&kek(14)));
+    // Each seal stored its day's DEK and the next day's.
+    assert_eq!(rotation.rewrapped, 2);
+    assert_eq!(rotation.foreign.len(), 2);
+    assert!(
+        rotation
+            .foreign
+            .iter()
+            .all(|(_, kek_id)| *kek_id == KekId::of(&kek(14)))
+    );
 }
 
 #[tokio::test]

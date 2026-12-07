@@ -26,7 +26,9 @@ Four things, in order of pain-if-lost:
    replace the key only through `falcon keys rotate`. Store the key in a
    secret manager or offline,
    never alongside the backups it protects.
-2. **The SQLite database.** The one supported online method is:
+2. **The SQLite database** — **at least once per UTC day** when
+   encryption is on (see *The data-key window* below). The one supported
+   online method is:
 
    ```sql
    VACUUM INTO '/backup/falcon-YYYY-MM-DD.sqlite';
@@ -42,6 +44,24 @@ Four things, in order of pain-if-lost:
    `data/segments`) or the S3 bucket. Bytes are sealed at rest when
    encryption is on, so the backup medium needs no additional trust.
 4. **The config TOML** (and any env files feeding `FALCON_*` variables).
+
+### The data-key window
+
+Each camera's footage of a UTC day is sealed under that camera's data key
+for the day, and that key exists only in the database
+([../storage/encryption.md](../storage/encryption.md)). Falcon makes each
+key a day ahead: hourly, and at boot, it stores today's and tomorrow's
+key for every camera, and a camera's first seal of a day stores the next
+day's. So a snapshot taken during day D holds every key for D and D+1,
+for every camera that existed an hour before it.
+
+Restoring that snapshot opens all footage sealed through the end of
+D+1. Footage sealed **on D+2 or later** — on this host or in its
+replicas — needs a key the snapshot lacks and is lost for good, as is the
+D+1 footage of a camera added less than an hour before the snapshot.
+Hence the daily backup: with one each day, a restore loses no footage the
+object backup holds. Keys are never deleted, so a newer snapshot opens
+everything an older one did.
 
 ### Restore order
 
@@ -254,6 +274,11 @@ recorder is capturing again inside half a minute.
   [benchmarks.md](benchmarks.md) V2); it assumes fsync reaches stable
   media — a drive cache that lies about flushes is the admin's problem
   in the failure model above, below every software layer.
+
+- **A4 — Database backups run at least daily when encryption is on.**
+  Data keys are made one UTC day ahead, so a snapshot opens footage
+  sealed through the end of the day after it was taken, and no later
+  (*The data-key window*).
 
 ## Current deviations
 

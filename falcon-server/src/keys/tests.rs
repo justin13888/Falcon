@@ -38,8 +38,9 @@ async fn database_data_keys_round_trip_and_rotate() {
         // Same scope and day: the same data key, not another row.
         old.seal_on(camera, first, b"more", b"aad").await.unwrap();
     }
+    // The days sealed on, and the day after each scope's last, made ahead.
     let rows = infra.repos.data_keys.list().await.unwrap();
-    assert_eq!(rows.len(), 3);
+    assert_eq!(rows.len(), 5);
 
     let reader = envelope_under(1, &infra);
     for (scope, bytes) in &sealed {
@@ -57,7 +58,7 @@ async fn database_data_keys_round_trip_and_rotate() {
     )
     .await
     .unwrap();
-    assert_eq!(rotation.rewrapped, 3);
+    assert_eq!(rotation.rewrapped, 5);
     let rotated = infra.repos.data_keys.list().await.unwrap();
     for (before, after) in rows.iter().zip(&rotated) {
         assert_eq!(
@@ -99,7 +100,8 @@ async fn keys_rotate_rewraps_the_configured_database() {
     let pool = falcon_db::Pool::connect(&cfg.database).await.unwrap();
     pool.migrate().await.unwrap();
     let repos = Repositories::from_pool(pool);
-    // Sealed by a server that ran under the old key.
+    // Sealed by a server that ran under the old key: the day's data key
+    // and the next day's.
     let sealed = Envelope::new(
         Arc::new(FixedKeyVault([1; 32])),
         Arc::new(DbDekStore(repos.data_keys.clone())),
@@ -116,16 +118,16 @@ async fn keys_rotate_rewraps_the_configured_database() {
     let wrong = rotate::rotate_database(&cfg, &from(&wrong_key))
         .await
         .unwrap();
-    assert_eq!((wrong.rewrapped, wrong.foreign.len()), (0, 1));
+    assert_eq!((wrong.rewrapped, wrong.foreign.len()), (0, 2));
     assert!(rotate::summary(&wrong).contains("under other master keys"));
 
     let done = rotate::rotate_database(&cfg, &from(&old_key))
         .await
         .unwrap();
-    assert_eq!((done.rewrapped, done.already_current), (1, 0));
+    assert_eq!((done.rewrapped, done.already_current), (2, 0));
     assert!(done.foreign.is_empty());
     let summary = rotate::summary(&done);
-    assert!(summary.starts_with("re-wrapped 1 data key(s)"), "{summary}");
+    assert!(summary.starts_with("re-wrapped 2 data key(s)"), "{summary}");
     assert!(
         !summary.contains(&hex::encode([2u8; 32])),
         "never the key itself"
@@ -144,7 +146,54 @@ async fn keys_rotate_rewraps_the_configured_database() {
     let again = rotate::rotate_database(&cfg, &from(&old_key))
         .await
         .unwrap();
-    assert_eq!((again.rewrapped, again.already_current), (0, 1));
+    assert_eq!((again.rewrapped, again.already_current), (0, 2));
+}
+
+/// A provisioning pass stores today's and tomorrow's data key for every
+/// camera in the database and for `system`, so a backup taken after it
+/// holds them; a second pass the same day stores nothing more, and one the
+/// next day adds only the day after.
+#[tokio::test]
+async fn provisioning_stores_today_and_tomorrow_for_every_scope() {
+    let infra = TestInfra::new().await.unwrap();
+    let cameras = [
+        infra.insert_camera("front").await.unwrap(),
+        infra.insert_camera("back").await.unwrap(),
+    ];
+    let today = date(2026, 12, 7);
+    let tomorrow = today.tomorrow().unwrap();
+    let env = envelope_under(4, &infra);
+    let cameras_repo = infra.repos.cameras.clone();
+    let scopes = provision::provision_ahead(&env, cameras_repo.as_ref(), today)
+        .await
+        .unwrap();
+    assert_eq!(scopes, 3);
+    let expected: Vec<String> = cameras
+        .iter()
+        .map(ToString::to_string)
+        .chain(["system".to_string()])
+        .collect();
+    let rows = infra.repos.data_keys.list().await.unwrap();
+    assert_eq!(rows.len(), 6);
+    for scope in &expected {
+        for day in [today, tomorrow] {
+            assert!(
+                rows.iter()
+                    .any(|r| &r.scope == scope && r.day == day.to_string()),
+                "no data key for {scope} on {day}"
+            );
+        }
+    }
+
+    provision::provision_ahead(&env, cameras_repo.as_ref(), today)
+        .await
+        .unwrap();
+    assert_eq!(infra.repos.data_keys.list().await.unwrap().len(), 6);
+    // A fresh process the next day: the day's keys are found, not remade.
+    provision::provision_ahead(&envelope_under(4, &infra), cameras_repo.as_ref(), tomorrow)
+        .await
+        .unwrap();
+    assert_eq!(infra.repos.data_keys.list().await.unwrap().len(), 9);
 }
 
 /// The old key comes from exactly one place.

@@ -5,8 +5,8 @@ use std::sync::Arc;
 use falcon_core::{FalconConfig, GracefulShutdown, StorageBackendConfig, spawn_supervised_unit};
 use falcon_db::Repositories;
 use falcon_storage::{
-    ChunkStore, CredentialSealer, DiskMonitor, EncryptedStorage, OpendalStorage, RedundantStorage,
-    Spool, Storage, StorageError,
+    ChunkStore, CredentialSealer, DiskMonitor, EncryptedStorage, Envelope, OpendalStorage,
+    RedundantStorage, Spool, Storage, StorageError,
 };
 use tokio::task::JoinHandle;
 
@@ -32,6 +32,9 @@ pub(super) struct StorageStack {
     /// whether or not footage is encrypted. Built without reading the key:
     /// a deployment without one runs anonymous cameras only.
     pub sealer: CredentialSealer,
+    /// The envelope footage is sealed through, when encryption is on: the
+    /// key provisioner makes its data keys a day ahead.
+    pub envelope: Option<Arc<Envelope>>,
 }
 
 pub(super) async fn build_storage(
@@ -82,14 +85,16 @@ pub(super) async fn build_storage(
         envelope.check_store().await.map_err(StorageError::from)?;
         Ok(StorageStack {
             storage: Arc::new(EncryptedStorage::new(base, envelope.clone())),
-            media: Arc::new(media.with_encryption(envelope)),
+            media: Arc::new(media.with_encryption(envelope.clone())),
             sealer,
+            envelope: Some(envelope),
         })
     } else {
         Ok(StorageStack {
             storage: base,
             media: Arc::new(media),
             sealer,
+            envelope: None,
         })
     }
 }

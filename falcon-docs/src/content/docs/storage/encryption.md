@@ -22,9 +22,14 @@ rewriting footage.
 | KEK id | first 8 bytes of HKDF-SHA256(KEK, info `falcon-kek-id-v1`), hex | each `data_keys` row |
 | Data key (DEK) | 32 random bytes, id = 16 random bytes | `data_keys`, wrapped under the KEK |
 
-One DEK per **scope** (a camera id, or `system`) and **UTC day**, made by
-the first seal of that scope that day. Two processes racing to make it
-both use the row that won (`UNIQUE (scope, day)`).
+One DEK per **scope** (a camera id, or `system`) and **UTC day**, made a
+day ahead: `Envelope::provision(scope, day)` stores the day's DEK and the
+next day's, the server runs it for today on every camera and `system` at
+boot and hourly, and a scope's first seal of a day does it too. A
+database backup therefore holds the keys of the day after it was taken
+([../operations/backup-restore.md](../operations/backup-restore.md)).
+Two processes racing to make a DEK both use the row that won
+(`UNIQUE (scope, day)`).
 
 The wrap is XChaCha20-Poly1305 under the KEK, `[24-byte nonce | sealed
 key | 16-byte tag]`, AAD `falcon-dek-wrap-v1 ‖ KEK id ‖ DEK id ‖ scope ‖
@@ -102,7 +107,8 @@ errors name keys by id only.
 - **A1** — The KEK is 32 bytes of high-entropy random material.
 - **A2** — The OS RNG is sound; nonce and id uniqueness rest on it.
 - **A3** — Losing the database loses the wrapped DEKs and with them all
-  sealed data: back it up with the master key.
+  sealed data: back it up with the master key, at least daily, since a
+  backup holds DEKs only through the day after it was taken.
 
 ## Current deviations
 

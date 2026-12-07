@@ -115,6 +115,12 @@ heart of it — the implementation-selection matrix.
     `disk-monitor` task (on `spawn_blocking` — a dying disk is when
     `statvfs` may stall). It feeds the disk gauges and the sweeper's
     eviction, never `/readyz` (adr/0017).
+    With encryption on, the supervised `key-provisioner` task stores
+    today's and tomorrow's data key for every camera and `system` at
+    once and then hourly (`PROVISION_INTERVAL`), so a database backup
+    holds the keys of the next day's footage (adr/0051,
+    [operations/backup-restore](../operations/backup-restore.md)); a
+    failed pass is logged and retried.
 13. GraphQL context/schema, token verifier, release-safety guard,
     `ApiState`, router = API merged with the HLS router, plus the ops-UI
     router when `server.enable_ui`

@@ -1,9 +1,11 @@
 //! Envelope encryption (adr/0051).
 //!
 //! The master key (KEK) wraps data keys (DEKs); DEKs seal data. There is
-//! one DEK per [`KeyScope`] (a camera, or the system) and UTC day, made the
-//! first time that scope seals something that day, wrapped under the KEK
-//! and kept in a [`DekStore`] (the database's `data_keys`). The KEK is read
+//! one DEK per [`KeyScope`] (a camera, or the system) and UTC day, made a
+//! day ahead ([`Envelope::provision`], and by the scope's first seal of the
+//! day before) so a database backup already holds the next day's keys,
+//! wrapped under the KEK and kept in a [`DekStore`] (the database's
+//! `data_keys`). The KEK is read
 //! from its vault once, and unwrapped DEKs are cached, so a seal or open
 //! touches neither the key file nor the database once warm. Every key held
 //! in memory zeroizes on drop.
@@ -285,7 +287,23 @@ impl Envelope {
             .await
     }
 
+    /// Make sure the DEKs `scope` seals with on `day` and on the day after
+    /// exist, making whichever does not; returns `day`'s. A database
+    /// backup taken after this holds the key for everything `scope` seals
+    /// through the end of the next day, so restoring it opens that
+    /// footage. The server runs this for every camera ahead of time;
+    /// every seal does it too.
+    ///
+    /// # Errors
+    ///
+    /// The vault's or the store's error.
+    pub async fn provision(&self, scope: KeyScope, day: Date) -> Result<DekId, EncryptionError> {
+        Ok(self.sealing_dek(scope, day).await?.0)
+    }
+
     /// The DEK `scope` seals with on `day`: cached, else stored, else made.
+    /// The first time this process looks it up, the next day's DEK is
+    /// looked up, or made, too.
     async fn sealing_dek(
         &self,
         scope: KeyScope,
@@ -300,25 +318,14 @@ impl Envelope {
             return Ok(found);
         }
         let kek = self.kek().await?;
-        let stored = match self.store.find(&slot.0, day).await? {
-            Some(stored) => stored,
-            None => {
-                let fresh = SecretKey::generate();
-                let id = DekId::random();
-                let made = WrappedDek {
-                    id,
-                    scope: slot.0.clone(),
-                    day,
-                    kek_id: kek.id,
-                    wrapped: wrap(&kek.key, kek.id, id, &slot.0, day, &fresh)?,
-                };
-                // Another process may have made the day's DEK meanwhile:
-                // the store keeps the first, and so does everyone.
-                let kept = self.store.insert_or_get(&made).await?;
-                debug!(dek = %kept.id, scope = %kept.scope, %day, "data key made");
-                kept
-            }
-        };
+        let stored = self.stored_or_made(kek, &slot.0, day).await?;
+        // Made ahead, so a backup taken from now on holds the key the next
+        // day's footage seals under. It is stored, not remembered as
+        // current: that day's first seal comes through here again and
+        // makes the day after. The last representable day has none.
+        if let Ok(next) = day.tomorrow() {
+            self.stored_or_made(kek, &slot.0, next).await?;
+        }
         let id = stored.id;
         let dek = self.unwrap_into_cache(kek, &stored)?;
         self.current
@@ -326,6 +333,33 @@ impl Envelope {
             .unwrap_or_else(PoisonError::into_inner)
             .insert(slot, id);
         Ok((id, dek))
+    }
+
+    /// The stored DEK of `scope` for `day`, made and stored when there is
+    /// none. The caller holds `minting`.
+    async fn stored_or_made(
+        &self,
+        kek: &Kek,
+        scope: &str,
+        day: Date,
+    ) -> Result<WrappedDek, EncryptionError> {
+        if let Some(stored) = self.store.find(scope, day).await? {
+            return Ok(stored);
+        }
+        let fresh = SecretKey::generate();
+        let id = DekId::random();
+        let made = WrappedDek {
+            id,
+            scope: scope.to_string(),
+            day,
+            kek_id: kek.id,
+            wrapped: wrap(&kek.key, kek.id, id, scope, day, &fresh)?,
+        };
+        // Another process may have made the day's DEK meanwhile: the store
+        // keeps the first, and so does everyone.
+        let kept = self.store.insert_or_get(&made).await?;
+        debug!(dek = %kept.id, scope = %kept.scope, %day, "data key made");
+        Ok(kept)
     }
 
     fn cached_current(&self, slot: &(String, Date)) -> Option<(DekId, Arc<Dek>)> {
