@@ -125,7 +125,8 @@ Always on. Nothing in a report identifies the site or unlocks the camera:
 - URLs keep scheme and path: `rtsp://<redacted>/path`, with
   `?<redacted>` for a query.
 - Every host, `host:port`, user name, password and query the run saw,
-  raw and percent-decoded, is replaced with `<redacted>` in error details.
+  raw and percent-decoded, is replaced with `<redacted>` in error details,
+  as is any other IPv4 address (a device can name hosts of its own).
 - Serials are published only as `serial_hash`: the first 16 hex digits of
   `SHA-256("falcon-camera-serial-v1" ‖ manufacturer ‖ 0x00 ‖ model ‖ 0x00 ‖ serial)`,
   unchanged from v1.

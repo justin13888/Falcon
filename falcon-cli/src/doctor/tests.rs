@@ -443,6 +443,19 @@ fn urls_keep_their_path_and_mark_a_query() {
 }
 
 #[test]
+fn ipv4_addresses_the_run_never_learnt_are_redacted() {
+    let r = Redactor::new();
+    assert_eq!(
+        r.text("events XAddr http://192.168.1.77:8899/onvif refused 10.0.0.5."),
+        format!("events XAddr http://{REDACTED}:8899/onvif refused {REDACTED}.")
+    );
+    // Not addresses: versions, durations, out-of-range octets.
+    for kept in ["firmware 5.7.3", "after 2.5 s", "999.1.1.1", "1.2.3.4.5"] {
+        assert_eq!(r.text(kept), kept);
+    }
+}
+
+#[test]
 fn percent_encoded_credentials_are_redacted_decoded_too() {
     let mut r = Redactor::new();
     r.learn_url(&Url::parse("rtsp://ad%40min:p%40ss@cam.local/s").unwrap());

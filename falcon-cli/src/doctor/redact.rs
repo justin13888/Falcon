@@ -58,12 +58,15 @@ impl Redactor {
         }
     }
 
-    /// `text` with every learnt secret replaced.
+    /// `text` with every learnt secret replaced, and every IPv4 address
+    /// too: a device can name hosts the run never learnt (an ONVIF XAddr),
+    /// and an error may quote one.
     #[must_use]
     pub fn text(&self, text: &str) -> String {
-        self.secrets.iter().fold(text.to_string(), |acc, secret| {
+        let text = self.secrets.iter().fold(text.to_string(), |acc, secret| {
             acc.replace(secret, REDACTED)
-        })
+        });
+        redact_ipv4(&text)
     }
 
     /// `url` as `scheme://<redacted>/path`, with `?<redacted>` when it had a
@@ -83,6 +86,39 @@ impl Redactor {
             self.text(url.path())
         )
     }
+}
+
+/// `text` with every dotted-quad IPv4 address replaced.
+fn redact_ipv4(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find(|c: char| c.is_ascii_digit()) {
+        let (before, from) = rest.split_at(start);
+        out.push_str(before);
+        let run = from
+            .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+            .unwrap_or(from.len());
+        let (candidate, after) = from.split_at(run);
+        let octets: Vec<&str> = candidate.trim_end_matches('.').split('.').collect();
+        let is_ipv4 = octets.len() == 4
+            && octets
+                .iter()
+                .all(|o| !o.is_empty() && o.len() <= 3 && o.parse::<u8>().is_ok());
+        if is_ipv4 {
+            out.push_str(REDACTED);
+            // Keep a sentence-ending dot.
+            out.push_str(
+                candidate
+                    .get(candidate.trim_end_matches('.').len()..)
+                    .unwrap_or_default(),
+            );
+        } else {
+            out.push_str(candidate);
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Percent-decode a URL component.
