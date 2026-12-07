@@ -201,7 +201,7 @@ async fn verify(
             .list_for_recording(recording.id, PAGE, 0)
             .await
             .map_err(|e| e.to_string())?;
-        for segment in segments {
+        for (index, segment) in segments.into_iter().enumerate() {
             obs.fragments += 1;
             chunks.insert(segment.storage_key.clone());
             let range = FragmentRange {
@@ -226,10 +226,10 @@ async fn verify(
                     obs.samples += samples.len() as u64;
                     obs.media_seconds += samples.iter().map(|s| f64::from(s.duration)).sum::<f64>()
                         / VIDEO_TIMESCALE;
-                    if !samples.first().is_some_and(|s| s.sync) {
+                    if index > 0 && !samples.first().is_some_and(|s| s.sync) {
                         obs.unaligned_fragments += 1;
                     }
-                    if first_fragment.is_none() {
+                    if first_fragment.is_none() && samples.first().is_some_and(|s| s.sync) {
                         first_fragment = Some(sample_bytes(&fragment, &samples));
                     }
                 }

@@ -71,12 +71,17 @@ pub(crate) async fn analyse(plan: AnalysisPlan) -> (Stage<AnalysisObservation>, 
 
     let deadline = tokio::time::Instant::now() + plan.window;
     let mut fed = 0u64;
+    let mut started = false;
     while let Ok(Some(item)) = tokio::time::timeout_at(deadline, frames.next()).await {
         let Ok(frame) = item else { break };
         if !matches!(frame.kind, FrameKind::Video(_)) {
             continue;
         }
-        if source == AnalysisSource::MainKeyframes && !frame.is_keyframe {
+        // Units before the first keyframe reference pictures this session
+        // never saw: the session joined mid-GOP, which is not the camera's
+        // fault, so they are not fed.
+        started |= frame.is_keyframe;
+        if !started || (source == AnalysisSource::MainKeyframes && !frame.is_keyframe) {
             continue;
         }
         let payload = if frame.is_keyframe {

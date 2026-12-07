@@ -97,7 +97,9 @@ pub struct RecordObservation {
     pub fragments_verified: u32,
     /// Video samples the demuxed fragments hold.
     pub samples: u64,
-    /// Fragments whose first sample is not a sync sample.
+    /// Fragments after the first of their recording whose first sample is
+    /// not a sync sample. A recording's first fragment may start mid-GOP:
+    /// the session joined a live stream between keyframes.
     pub unaligned_fragments: u32,
     /// Media time the demuxed fragments cover, in seconds.
     pub media_seconds: f64,

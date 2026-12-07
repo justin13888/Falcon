@@ -249,11 +249,11 @@ pub fn run(args: DoctorArgs) -> Result<()> {
     }
 
     let credentials = args.user.clone().zip(password);
-    let main = stream_ingest(&args.url, transport, credentials.as_ref())?;
+    let main = rtsp_ingest(&args.url, transport, credentials.as_ref())?;
     let sub = args
         .sub_url
         .as_ref()
-        .map(|url| stream_ingest(url, transport, credentials.as_ref()))
+        .map(|url| rtsp_ingest(url, transport, credentials.as_ref()))
         .transpose()?;
 
     let onvif = if args.no_onvif {
@@ -355,7 +355,7 @@ pub fn run_verify(args: VerifyArgs) -> Result<()> {
 
 /// An RTSP ingest for `url`. Inline credentials are moved out of the URL
 /// (retina refuses them there); explicit ones win over inline ones.
-fn stream_ingest(
+pub fn rtsp_ingest(
     url: &Url,
     transport: RtspTransport,
     credentials: Option<&(String, String)>,
