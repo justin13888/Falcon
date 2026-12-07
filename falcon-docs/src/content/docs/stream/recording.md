@@ -364,7 +364,12 @@ wrong), and `OnvifMotionGate` keeps the device's edges as windows from a
 start edge to its stop edge plus `motion_cooldown_seconds`. A frame records
 when its `received_at` falls inside one, however late the recorder decides
 it, so a recorder lagging ingest still marks exactly the footage that
-arrived during the motion and its cooldown. Fail-open is the exception: it
+arrived during the motion and its cooldown. The gate also times each
+motion on the monotonic clock, so a wall clock stepping back while motion
+is live splits the window rather than losing it: the part before the step
+covers as long as the motion lasted from its start, and the motion goes
+on from where it opened on the stepped clock, through the cooldown. A
+step during a cooldown already running can still cut it short. Fail-open is the exception: it
 describes the feed now, so while it holds every frame records whatever its
 arrival.
 
@@ -432,7 +437,8 @@ semantics:
   ([cv/audio](../cv/audio.md) D3).
 - **Re-arm extends.** A further call adds its own window, merged with one
   it overlaps; it never shortens or erases a window a lagging recorder has
-  yet to reach. Windows the recorder is a minute past are pruned; a frame
+  yet to reach. Windows the recorder is a minute past, having decided a
+  frame inside or just before them, are pruned; a frame
   more than a minute behind the newest decided is the wall clock stepping
   back, and restarts that horizon from it, so windows opened on the
   stepped clock still match. At most 64 are held: past that the two oldest merge into the span covering

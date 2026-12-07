@@ -187,6 +187,10 @@ struct GateState {
     /// recorder lagging ingest still records exactly what arrived during
     /// the motion (#110).
     windows: ArrivalWindows,
+    /// When the open motion started on the monotonic clock: how long it
+    /// lasted is what places it on a wall clock that stepped while it was
+    /// live.
+    opened: Option<Instant>,
     /// The feed is gone; record unconditionally until it returns.
     fail_open: bool,
     /// Whether this gate has ever had a verdict from the device.
@@ -210,6 +214,9 @@ struct GateState {
 pub struct OnvifMotionGate {
     camera: String,
     cooldown: Duration,
+    /// The clock that stamps frame arrivals and motion edges, read to see
+    /// it step while motion is live.
+    wall_clock: fn() -> Timestamp,
     state: Mutex<GateState>,
 }
 
@@ -221,8 +228,10 @@ impl OnvifMotionGate {
         Self {
             camera: camera_id.to_string(),
             cooldown,
+            wall_clock: Timestamp::now,
             state: Mutex::new(GateState {
                 windows: ArrivalWindows::default(),
+                opened: None,
                 // Until the first notification arrives the gate has no
                 // information, and "no information" must mean "record" —
                 // starting up closed would silently drop footage during
@@ -238,9 +247,14 @@ impl OnvifMotionSink for OnvifMotionGate {
     fn motion(&self, active: bool, at: Timestamp) {
         let mut state = self.state.lock();
         if active {
+            state.opened.get_or_insert_with(Instant::now);
             state.windows.open(at);
         } else {
-            state.windows.close(at, after(at, self.cooldown));
+            let lasted = state
+                .opened
+                .take()
+                .map_or(Duration::ZERO, |opened| opened.elapsed());
+            state.windows.close(at, after(at, self.cooldown), lasted);
         }
         // The first delivered verdict is what proves the device's motion
         // rule is live, and it is the only thing that may close the initial
@@ -324,6 +338,11 @@ impl MotionGate for OnvifMotionGate {
         // has no verdict to gate on, every frame records whenever it
         // arrived. The windows are still consulted so their pruning horizon
         // keeps pace with the recorder.
+        if let Some(opened) = state.opened {
+            // A wall clock that stepped back while the motion is live moves
+            // where the frames arriving now are stamped.
+            state.windows.observe((self.wall_clock)(), opened.elapsed());
+        }
         let in_window = state.windows.contains(frame.received_at);
         let recording = state.fail_open || in_window;
         Ok(if recording {
@@ -1206,14 +1225,39 @@ mod tests {
         );
     }
 
+    /// A wall clock that follows tokio's paused one from where it started on
+    /// this test's thread, and steps when told to.
+    mod stepped_clock {
+        use std::cell::Cell;
+
+        use jiff::{SignedDuration, Timestamp};
+        use tokio::time::Instant;
+
+        thread_local! {
+            static ORIGIN: (Timestamp, Instant) = (Timestamp::now(), Instant::now());
+            static STEPPED: Cell<SignedDuration> = const { Cell::new(SignedDuration::ZERO) };
+        }
+
+        pub(super) fn now() -> Timestamp {
+            let (wall, mono) = ORIGIN.with(|origin| *origin);
+            let ran = SignedDuration::try_from(mono.elapsed()).unwrap();
+            wall + ran + STEPPED.with(Cell::get)
+        }
+
+        pub(super) fn step(by: SignedDuration) {
+            STEPPED.with(|stepped| stepped.set(stepped.get() + by));
+        }
+    }
+
     /// The same step with a recorder that keeps up: it decides the frames
     /// after the step while the motion is still open, and they record.
     #[tokio::test(start_paused = true)]
     async fn a_backward_step_inside_motion_keeps_recording_live_frames() {
         const COOLDOWN: Duration = Duration::from_secs(5);
-        let gate = OnvifMotionGate::new(CameraId::new(), COOLDOWN);
+        let mut gate = OnvifMotionGate::new(CameraId::new(), COOLDOWN);
+        gate.wall_clock = stepped_clock::now;
         gate.feed_restored();
-        let t = Timestamp::now();
+        let t = stepped_clock::now();
         let step = secs(600);
 
         gate.motion(true, t);
@@ -1222,16 +1266,19 @@ mod tests {
                 verdict_for(&gate, t + secs(s)).await,
                 MotionDecision::Record
             );
+            tokio::time::advance(Duration::from_secs(1)).await;
         }
+        stepped_clock::step(-step);
         let landed = t + secs(4) - step;
+        assert_eq!(stepped_clock::now(), landed);
         for s in 0..3 {
             assert_eq!(
                 verdict_for(&gate, landed + secs(s)).await,
                 MotionDecision::Record,
                 "a frame {s}s after the step, motion still live"
             );
+            tokio::time::advance(Duration::from_secs(1)).await;
         }
-        tokio::time::advance(Duration::from_secs(7)).await;
         let stop = landed + secs(3);
         gate.motion(false, stop);
         for s in 0..5 {
