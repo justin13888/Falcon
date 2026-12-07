@@ -8,7 +8,7 @@ status: draft
 
 ## Purpose
 
-The data table. Every row corresponds to one `falcon camera-test` report
+The data table. Every row corresponds to one `falcon camera doctor` report
 against one physical camera on one firmware version.
 
 **Entries are added only through the verified submission workflow** in
@@ -21,7 +21,7 @@ corresponding report in its merge commit is removed.
 ## Status
 
 **There are no verified entries yet — and submissions are open.** The
-tooling side is complete: the ONVIF client, the `falcon camera-test`
+tooling side is complete: the ONVIF client, the `falcon camera doctor`
 subcommand, the `falcon-camera-report/v1` schema, and the
 `--verify` validator all exist
 ([camera-compatibility.md](../operations/camera-compatibility.md),
@@ -70,7 +70,7 @@ than they look like they do:
 ## Current deviations
 
 - **V1 — The table has no real entries.** No longer blocked on tooling:
-  `falcon camera-test` and the report schema landed with S76
+  `falcon camera doctor` and the report schema landed with S76
   ([camera-compatibility.md](../operations/camera-compatibility.md) V4 is
   the same residual, seen from the program side), and submissions are
   open. The table stays empty until the first report from a genuinely

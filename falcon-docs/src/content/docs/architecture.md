@@ -292,7 +292,7 @@ doc owning it.
   brand-specific integrations are an unbounded, untestable support matrix,
   and firmware management is a security liability that belongs to vendor
   tools. Rejected: per-brand "optimized" API clients, automatic firmware
-  updates. The `falcon camera-test` compatibility program
+  updates. The `falcon camera doctor` compatibility program
   ([operations/camera-compatibility.md](operations/camera-compatibility.md)),
   depends on it: it uses ONVIF `GetDeviceInformation` to make community
   compatibility reports verifiable rather than self-asserted.
