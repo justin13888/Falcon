@@ -98,13 +98,16 @@ of `ffprobe` output. `camera-test` probes a single camera and emits a
 machine-readable report the operator can review and submit.
 
 ```
-falcon camera doctor --url rtsp://user:pass@10.0.0.5:554/Streaming/Channels/101 \
+falcon camera-test --url rtsp://user:pass@10.0.0.5:554/Streaming/Channels/101 \
                    [--transport tcp|udp] [--timeout 15] \
                    [--onvif http://10.0.0.5/onvif/device_service] \
                    [--onvif-user admin --onvif-password-env FALCON_ONVIF_PASSWORD] \
                    [--no-onvif] [--redact/--no-redact] [--output report.json]
-falcon camera verify report.json
+falcon camera-test --verify report.json
 ```
+
+The flags of its replacement differ; they are listed in
+[camera report v2](../reference/camera-report-v2.md#running-it).
 
 | Argument / flag | Default | Meaning |
 |---|---|---|
