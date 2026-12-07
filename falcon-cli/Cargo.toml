@@ -19,6 +19,8 @@ falcon-record = { workspace = true }
 falcon-storage = { workspace = true }
 falcon-db = { workspace = true }
 falcon-vision = { workspace = true }
+# Recorded fragments are read back with the exporter's fMP4 parser.
+falcon-live = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
 futures = { workspace = true }

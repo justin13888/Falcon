@@ -215,10 +215,13 @@ async fn verify(
                     .map_err(|e| e.to_string()),
                 Err(e) => Err(e.to_string()),
             };
-            let samples = read.and_then(|fragment| {
-                video_samples(&fragment)
+            // A fragment is read as a player reads it: with its
+            // recording's init segment, or not at all.
+            let samples = read.and_then(|fragment| match &init {
+                Some(init) => video_samples(init, &fragment)
                     .map(|samples| (fragment, samples))
-                    .map_err(|e| e.to_string())
+                    .map_err(|e| e.to_string()),
+                None => Err("no readable init segment".to_string()),
             });
             match samples {
                 Ok((fragment, samples)) => {

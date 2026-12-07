@@ -1562,6 +1562,7 @@ dependencies = [
  "falcon-core",
  "falcon-db",
  "falcon-ingest",
+ "falcon-live",
  "falcon-media",
  "falcon-record",
  "falcon-storage",

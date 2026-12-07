@@ -716,7 +716,9 @@ fn encoded(frames: usize, gop: usize) -> Vec<Vec<u8>> {
         .collect()
 }
 
-async fn segment(frames: &[Vec<u8>]) -> (Bytes, usize) {
+/// One recorded fragment of `frames`: its init segment, its bytes and its
+/// frame count.
+async fn segment(frames: &[Vec<u8>]) -> (Bytes, Bytes, usize) {
     let sets =
         falcon_media::nal::extract_inband_parameter_sets(VideoCodec::H264, &frames[0]).unwrap();
     let params = StreamParameters {
@@ -737,7 +739,7 @@ async fn segment(frames: &[Vec<u8>]) -> (Bytes, usize) {
         })
         .collect();
     let muxer = Mp4SegmentMuxer::new();
-    muxer.init_segment(&params).await.unwrap();
+    let init = muxer.init_segment(&params).await.unwrap();
     let bytes = muxer
         .build_segment(
             &params,
@@ -746,13 +748,13 @@ async fn segment(frames: &[Vec<u8>]) -> (Bytes, usize) {
         )
         .await
         .unwrap();
-    (bytes, media.len())
+    (init, bytes, media.len())
 }
 
 #[tokio::test]
 async fn a_muxed_segment_demuxes_into_its_samples() {
-    let (bytes, count) = segment(&encoded(12, 6)).await;
-    let samples = video_samples(&bytes).unwrap();
+    let (init, bytes, count) = segment(&encoded(12, 6)).await;
+    let samples = video_samples(&init, &bytes).unwrap();
     assert_eq!(samples.len(), count);
     assert!(samples[0].sync);
     assert!(samples[6].sync);
@@ -762,9 +764,10 @@ async fn a_muxed_segment_demuxes_into_its_samples() {
 
 #[tokio::test]
 async fn a_damaged_segment_is_refused_not_misread() {
-    let (bytes, _) = segment(&encoded(6, 6)).await;
-    assert!(video_samples(&bytes[..bytes.len() - 3]).is_err());
-    assert!(video_samples(&[]).is_err());
+    let (init, bytes, _) = segment(&encoded(6, 6)).await;
+    assert!(video_samples(&init, &bytes[..bytes.len() - 3]).is_err());
+    assert!(video_samples(&init, &[]).is_err());
+    assert!(video_samples(&[], &bytes).is_err(), "no init, no read");
 }
 
 proptest! {
@@ -772,12 +775,12 @@ proptest! {
     #[test]
     fn demux_never_panics_on_damage(cut in 0usize..2000, flip in 0usize..2000, byte in any::<u8>()) {
         let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
-        let (bytes, _) = runtime.block_on(segment(&encoded(3, 3)));
+        let (init, bytes, _) = runtime.block_on(segment(&encoded(3, 3)));
         let mut damaged = bytes.to_vec();
         if let Some(b) = damaged.get_mut(flip % bytes.len()) {
             *b ^= byte;
         }
         damaged.truncate(cut % (bytes.len() + 1));
-        let _ = video_samples(&damaged);
+        let _ = video_samples(&init, &damaged);
     }
 }
