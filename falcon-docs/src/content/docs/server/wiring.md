@@ -32,8 +32,9 @@ heart of it — the implementation-selection matrix.
    `/startupz` step `migrations` done.
 4. `Repositories::from_pool` (`wiring.rs:50`).
 5. Storage stack (`build_storage`, below) (`wiring.rs:53`). With
-   encryption on, the master key is read and decoded once here, so a bad
-   key fails boot; `/startupz` step `keys` done. After the model
+   encryption on, the master key is read and decoded once here, and every
+   stored data key must be wrapped under it (adr/0049), so a bad or
+   unrotated key fails boot; `/startupz` step `keys` done. After the model
    selection in step 8, step `models` is done.
 6. Event bus: `BroadcastEventBus::new(2_048)`; then the supervised
    `health-recorder` task (`record_health_events`), which persists every
@@ -234,7 +235,9 @@ bare primary is used directly; otherwise everything is wrapped in
 `RedundantStorage::new(primary, fallbacks, replicas,
 storage.fallback_budget)`. Finally, iff `storage.encryption.enabled`, the
 whole stack is wrapped in
-`EncryptedStorage::new(base, ChaCha20Encryption::new(build_key_vault(…)))`
+`EncryptedStorage::new(base, envelope)`, the chunk store seals through the
+same `Envelope` (over the master key and the `data_keys` repository), and
+the credential sealer shares it whether or not footage is encrypted
 (`wiring.rs:325-331`) — encryption sits **outside** redundancy (D2).
 
 ### Release-safety guard

@@ -20,10 +20,11 @@ Four things, in order of pain-if-lost:
 
 1. **`FALCON_MASTER_KEY`** (or the key file, for the `file` vault). With
    encryption enabled, **losing the master key loses all encrypted
-   footage** — there is no recovery path, and because the AAD is the
-   storage key ([../storage/encryption.md](../storage/encryption.md) D3),
-   sealed objects cannot even be re-homed under a different key without
-   decrypt-and-re-encrypt. Store the key in a secret manager or offline,
+   footage** — there is no recovery path. It wraps the data keys in the
+   database's `data_keys` table, so **losing the database loses the
+   footage too** ([../storage/encryption.md](../storage/encryption.md));
+   replace the key only through `falcon keys rotate`. Store the key in a
+   secret manager or offline,
    never alongside the backups it protects.
 2. **The SQLite database.** The one supported online method is:
 

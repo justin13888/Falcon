@@ -2,8 +2,9 @@ amends "Adr.pkl"
 
 id = 9
 title = "Envelope encryption with per-fragment sealing and key rotation"
-status = "accepted"
-date = "2026-11-21"
+status = "superseded"
+date = "2026-12-07"
+supersededBy = 49
 context {
   "The key file is re-read on every seal and open, and there is no way to rotate the master key."
   "Chunked storage serves byte ranges, so each range must be decryptable on its own."

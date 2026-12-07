@@ -444,6 +444,18 @@ saved, which reads as the defaults at revision 0: `document`
 the writer read (`UPDATE … WHERE revision = $expected`, or an `INSERT`
 for revision 0); anything else is `DbError::Conflict`.
 
+### Migration 0018 — data keys
+
+`0018_data_keys.sql` (adr/0049, [storage/encryption](../storage/encryption.md))
+adds `data_keys`: `id` (32 hex characters, named in every sealed
+payload), `scope` (a camera id or `system`), `day` (UTC `YYYY-MM-DD`),
+`kek_id` (the wrapping master key's fingerprint), `wrapped`
+(`BLOB`/`BYTEA`), `created_at`; `UNIQUE (scope, day)`, indexed by
+`kek_id`. No FK: a removed camera's footage still needs its keys.
+`DataKeyRepo::insert_or_get` is `ON CONFLICT (scope, day) DO NOTHING`
+then a read, so racing writers share one key; `rewrap` updates only while
+`kek_id` is still the old key's.
+
 ### FK / cascade map
 
 | Table | FK | On camera delete… |

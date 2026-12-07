@@ -42,7 +42,7 @@ raw TB = cameras × bitrate_Mbit_s × 10.8 × continuous_days / 1000
 | Per camera per day | 4 × 10.8 = **43.2 GB** |
 | 50 cameras per day | **2.16 TB/day** |
 | × 30 days retention | **64.8 TB** of footage |
-| + encryption overhead | +40 bytes/segment — **negligible** (≈ 0.00002 %; a 2 s 4 Mbit/s segment is ~1 MB) |
+| + encryption overhead | +57 bytes/segment — **negligible** (≈ 0.00003 %; a 2 s 4 Mbit/s segment is ~1 MB) |
 | + fMP4 container overhead | ~1–2 % |
 | + free-space headroom for `storage.disk_min_free_bytes` and the sweeper's lag | +10 % |
 | **Usable capacity required** | **≈ 73 TB** |
@@ -239,8 +239,9 @@ container ([deployment.md](deployment.md) A1).
 
 ### Encryption: LUKS is optional
 
-**Falcon already encrypts segments at rest** with XChaCha20-Poly1305 and
-per-segment HKDF subkeys ([../storage/encryption.md](../storage/encryption.md)).
+**Falcon already encrypts segments at rest** with XChaCha20-Poly1305 under
+per-camera, per-day data keys wrapped by the master key
+([../storage/encryption.md](../storage/encryption.md)).
 Footage on a stolen or RMA'd drive is unreadable without
 `FALCON_MASTER_KEY`. **Full-disk encryption is therefore defense in depth,
 not a requirement.**
