@@ -101,6 +101,7 @@ mod tests {
                 name: "All".into(),
                 enabled: true,
                 cameras: Vec::new(),
+                camera_groups: Vec::new(),
                 labels: Vec::new(),
                 zones: Vec::new(),
                 severities: vec![ReviewSeverity::Alert],

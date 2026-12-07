@@ -32,7 +32,7 @@ analysis ──upsert──▶ PublishingReviewSink ──▶ review_items
 
 | Concept | Meaning |
 |---|---|
-| Rule | A user's filter over review items: cameras, labels, zones, severities, each empty for "any"; the arming modes it fires in; a cooldown; optional quiet hours. |
+| Rule | A user's filter over review items: cameras and camera groups (one filter, both empty for "any"; a group matches its members at evaluation, adr/0049), labels, zones, severities, each empty for "any"; the arming modes it fires in; a cooldown; optional quiet hours. |
 | Arming | One household mode, `home`, `away` or `off`, set by hand or by a weekly schedule; the later of the two is in force. `off` silences every rule. A fresh install is `away`. |
 | Notification | One per user per review item, raised by the user's oldest matching rule. A test notification has no rule or item. |
 | Channel | Where a user's notifications go: a `webhook` (needs `admin`) or a `unified_push` endpoint. SSE needs no channel. |
@@ -87,7 +87,7 @@ receiver.
 
 | Route | Permission | |
 |---|---|---|
-| `GET`/`POST /api/alerts/rules`, `GET`/`PUT`/`DELETE /api/alerts/rules/{rule_id}` | `view` | own rules; ungranted cameras answer 404; a revoked camera is left out of `cameras` and counted in `withheld_cameras` |
+| `GET`/`POST /api/alerts/rules`, `GET`/`PUT`/`DELETE /api/alerts/rules/{rule_id}` | `view` | own rules; ungranted cameras and groups the owner may not see answer 404; a revoked camera is left out of `cameras` and counted in `withheld_cameras`, a deleted or hidden group likewise in `withheld_camera_groups` |
 | `GET`/`POST /api/alerts/channels`, `DELETE /api/alerts/channels/{channel_id}` | `view`; `admin` for a webhook | secret answered only on create |
 | `GET /api/alerts/notifications`, `GET /api/alerts/notifications/{notification_id}` | `view` | own, with each delivery's state |
 | `POST /api/alerts/test` | `view` | a test through every channel |

@@ -18,8 +18,8 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AlertChannelId, AlertDeliveryId, AlertNotificationId, AlertRuleId, CameraId, PortError,
-    ReviewItemId, ReviewSeverity, UserId,
+    AlertChannelId, AlertDeliveryId, AlertNotificationId, AlertRuleId, CameraGroupId, CameraId,
+    PortError, ReviewItemId, ReviewSeverity, UserId,
 };
 
 /// Minutes in a day: every minute-of-day field is below this.
@@ -170,7 +170,14 @@ pub struct AlertRule {
     pub user_id: UserId,
     pub name: String,
     pub enabled: bool,
+    /// Cameras the item's camera may be. With `camera_groups`, one filter:
+    /// the item passes when its camera is named here or belongs now to a
+    /// group named there, and both empty pass every camera.
     pub cameras: Vec<CameraId>,
+    /// Camera groups (adr/0049) whose current members the item's camera
+    /// may be. A group deleted since matches nothing.
+    #[serde(default)]
+    pub camera_groups: Vec<CameraGroupId>,
     /// Object labels, any of which the item must have tracked.
     pub labels: Vec<String>,
     /// Zones, any of which an object of the item must have counted in.
@@ -341,6 +348,8 @@ pub trait AlertStore: Send + Sync + 'static {
     async fn arming(&self) -> Result<ArmingState, PortError>;
     /// A camera's name, or `None` when it no longer exists.
     async fn camera_name(&self, camera: CameraId) -> Result<Option<String>, PortError>;
+    /// The camera groups `camera` belongs to now (adr/0049).
+    async fn camera_groups_of(&self, camera: CameraId) -> Result<Vec<CameraGroupId>, PortError>;
     /// When `rule` last notified about `camera`.
     async fn last_notified(
         &self,
