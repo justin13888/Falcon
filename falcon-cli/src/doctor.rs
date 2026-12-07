@@ -225,6 +225,57 @@ async fn load_detector(
 /// `falcon camera doctor`.
 pub fn run(args: DoctorArgs) -> Result<()> {
     let _guard = falcon_core::init_minimal_stderr("warn")?;
+    let scratch = tempfile::Builder::new()
+        .prefix("falcon-doctor-")
+        .tempdir()
+        .wrap_err("cannot create a temporary directory for the record stage")?;
+    let (plan, redactor) = prepare(&args, scratch.path())?;
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?;
+    let obs = runtime.block_on(diagnose(plan));
+    drop(runtime);
+    drop(scratch);
+
+    let assessment = assess(&obs);
+    let urls = StreamUrls {
+        main: args.url.clone(),
+        sub: args.sub_url.clone(),
+        transport: RtspTransport::from(args.transport),
+    };
+    let report = build_report(
+        &obs,
+        &assessment,
+        &urls,
+        &redactor,
+        env!("CARGO_PKG_VERSION"),
+        jiff::Timestamp::now(),
+    );
+    emit(&report, args.output.as_deref())?;
+    for check in &report.checks {
+        if matches!(check.status, Status::Warn | Status::Fail) {
+            eprintln!(
+                "camera doctor: {:?} {:?}: {}",
+                check.status,
+                check.id,
+                check.codes.join(", ")
+            );
+        }
+    }
+    eprintln!("camera doctor: verdict {:?}", report.verdict);
+    match report.verdict {
+        Verdict::Pass => Ok(()),
+        Verdict::Warn => std::process::exit(EXIT_WARN),
+        Verdict::Fail => std::process::exit(EXIT_FAIL),
+    }
+}
+
+/// The plan [`run`] diagnoses for `args`, with the record stage writing
+/// under `scratch`, and the redactor that has learnt every secret and host
+/// the command line names. Reads the `--password-env` variable.
+pub fn prepare(args: &DoctorArgs, scratch: &Path) -> Result<(DoctorPlan, Redactor)> {
     let password = match &args.password_env {
         Some(name) => Some(
             std::env::var(name)
@@ -276,10 +327,6 @@ pub fn run(args: DoctorArgs) -> Result<()> {
         Some((client, Duration::from_secs(args.events_seconds.max(1))))
     };
 
-    let scratch = tempfile::Builder::new()
-        .prefix("falcon-doctor-")
-        .tempdir()
-        .wrap_err("cannot create a temporary directory for the record stage")?;
     let plan = DoctorPlan {
         main,
         sub,
@@ -292,48 +339,9 @@ pub fn run(args: DoctorArgs) -> Result<()> {
             .map_or(DetectorPlan::None, DetectorPlan::Model),
         onvif,
         snapshot: args.snapshot.clone(),
-        scratch: scratch.path().to_path_buf(),
+        scratch: scratch.to_path_buf(),
     };
-
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()?;
-    let obs = runtime.block_on(diagnose(plan));
-    drop(runtime);
-    drop(scratch);
-
-    let assessment = assess(&obs);
-    let urls = StreamUrls {
-        main: args.url.clone(),
-        sub: args.sub_url.clone(),
-        transport,
-    };
-    let report = build_report(
-        &obs,
-        &assessment,
-        &urls,
-        &redactor,
-        env!("CARGO_PKG_VERSION"),
-        jiff::Timestamp::now(),
-    );
-    emit(&report, args.output.as_deref())?;
-    for check in &report.checks {
-        if matches!(check.status, Status::Warn | Status::Fail) {
-            eprintln!(
-                "camera doctor: {:?} {:?}: {}",
-                check.status,
-                check.id,
-                check.codes.join(", ")
-            );
-        }
-    }
-    eprintln!("camera doctor: verdict {:?}", report.verdict);
-    match report.verdict {
-        Verdict::Pass => Ok(()),
-        Verdict::Warn => std::process::exit(EXIT_WARN),
-        Verdict::Fail => std::process::exit(EXIT_FAIL),
-    }
+    Ok((plan, redactor))
 }
 
 /// `falcon camera verify`.
