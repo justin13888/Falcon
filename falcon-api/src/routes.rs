@@ -9,6 +9,7 @@
 
 mod alerts;
 mod auth;
+mod camera_groups;
 mod camera_recording;
 mod cameras;
 mod events;
@@ -185,6 +186,16 @@ pub(crate) fn router() -> Router<Api> {
                     alerts::send_test_alert,
                     alerts::get_arming,
                     alerts::set_arming,
+                ])
+                // Mounted last so the committed document grows at its end.
+                .mount(kynos::routes![
+                    camera_groups::list_camera_groups,
+                    camera_groups::create_camera_group,
+                    camera_groups::get_camera_group,
+                    camera_groups::update_camera_group,
+                    camera_groups::delete_camera_group,
+                    users::get_user_camera_groups,
+                    users::set_user_camera_groups,
                 ]),
         )
         .mount(kynos::routes![system::version])
