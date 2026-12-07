@@ -253,7 +253,7 @@ fn an_unsealed_password_authenticates_without_an_env_var() {
 
 /// The ingest holds a camera password only as the redacting
 /// `CameraPassword` (adr/0046): formatting it never prints the secret,
-/// whether it was unsealed from the database or typed on `camera-test`.
+/// whether it was unsealed from the database or typed on `camera doctor`.
 #[test]
 fn debug_of_the_ingest_never_prints_its_password() {
     let mut cfg = camera_config("rtsp://cam/db");

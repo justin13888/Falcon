@@ -56,8 +56,8 @@ never OTLP — so it stays callable with no runtime at all.
 
 `init_minimal_stderr(filter: &str)` is `init_minimal` with the fmt layer
 writing to **stderr**, for subcommands whose stdout is reserved for
-machine-readable output — `falcon camera-test`'s JSON report
-([../server/runtime.md](../server/runtime.md) A3) pipes cleanly while its
+machine-readable output — `falcon camera doctor`'s JSON report
+([../reference/camera-report-v2.md](../reference/camera-report-v2.md)) pipes cleanly while its
 logs stay visible.
 
 ### `ObservabilityGuard`
