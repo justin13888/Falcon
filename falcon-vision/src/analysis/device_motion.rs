@@ -145,7 +145,11 @@ impl DeviceMotion {
 }
 
 impl OnvifMotionSink for DeviceMotion {
-    fn motion(&self, active: bool) {
+    /// The analyzer asks for its verdict live, as each access unit arrives
+    /// ([`DeviceMotion::verdict`]), so its edges stay on the same monotonic
+    /// clock as that question rather than on the arrival stamp the recording
+    /// gates compare against lagging frames.
+    fn motion(&self, active: bool, _at: jiff::Timestamp) {
         self.record_at(active, Instant::now());
     }
 

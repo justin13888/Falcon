@@ -289,10 +289,11 @@ When `audio.trigger_recording` is `true` and an emitted event's class is in
 `audio.trigger_classes` (default: `sharp_sound`, `alarm`, `glass_break` —
 **not** `speech`, which is far too common to gate recording on), the camera's
 motion gate is **forced open** for `audio.trigger_cooldown` (default 30 s) from
-the event instant. While forced open the gate records unconditionally; a
-further qualifying event re-arms the window from the new instant rather than
-extending it cumulatively. When the window expires the gate returns to its
-normal visual decision with no state carried over.
+the event instant: every frame that reached ingest inside that window records
+unconditionally, however late the recorder decides it. A further qualifying
+event adds its own window, extending one it overlaps and never erasing one.
+Outside every window the gate makes its normal visual decision with no state
+carried over.
 
 The mechanism is a one-way, non-blocking signal *into* the gate — the audio
 path can open the gate and can do nothing else. It cannot close it, cannot

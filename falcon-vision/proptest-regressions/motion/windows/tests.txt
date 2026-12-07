@@ -1,0 +1,16 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 9aca926f2f7204967cb852efebf6d1144077a3ad0e8a9856e3edd59fa83e28de # shrinks to runs = [(0, [(false, 0, 1)]), (-107682, [(true, 0, 2087), (false, 0, 1)])]
+cc f75fb053fde54b4dbefa3c5093dda438cc36f1417969e4874ea71813e7faf518 # shrinks to edges = [(Frame, 0), (Step(-69900), 0), (Stop, 0), (Frame, 0), (Frame, 0), (Frame, 0)]
+cc 8e605d1d4e3c1d2cb5f45d4853735011c6bad46065e04033a3a2d10c22ce6f16 # shrinks to edges = [(Start, 0), (Step(-5427), 0), (Frame, 0), (Step(1), 0), (Decide(0), 0)]
+cc eb748cf892cee5b0df4a773fb1905327799dfe950992ea1c52626050ed4a8d6c # shrinks to edges = [(Start, 0), (Step(2359), 0), (Frame, 0), (Step(-7359), 0), (Stop, 0)]
+cc 5f8f3c7c0a96aa8f41c9ea09a362a9b0e96aae518ff55904f434a4275a8b6de3 # shrinks to edges = [(Frame, 0), (Frame, 0), (Frame, 0), (Frame, 0), (Frame, 0), (Frame, 0), (Frame, 0), (Frame, 0), (Start, 0), (Frame, 0), (Decide(0), 0), (Frame, 0), (Decide(0), 0), (Frame, 0), (Frame, 0)]
+cc 18755d751590f097ddaf76a28532810ec41f67d961caff7e7eb6d049761f7b02 # shrinks to edges = [(Start, 0), (Frame, 2665), (Start, 2169), (Start, 1818), (Frame, 682), (Frame, 588), (Frame, 1285), (Frame, 2212), (Frame, 1671), (Frame, 2366), (Frame, 2860), (Frame, 669), (Step(-17233), 0), (Frame, 0), (Decide(0), 0), (Frame, 0), (Frame, 0), (Frame, 0), (Stop, 0)]
+cc dc8c7ea6c5a663f606780e19a7a5c55dfd2769c1c91526f32c7a3f8b5a3ddd86 # shrinks to edges = [(Frame, 0), (Step(179610), 1000), (Frame, 1566), (Frame, 278), (Start, 778), (Step(-123233), 0), (Frame, 0), (Frame, 0), (Frame, 0), (Frame, 0), (Stop, 0), (Stop, 0)]
+cc 8682ec0d56331c1da86de0012f0deaf055e1472253df8886202fa0638a572dc3 # shrinks to mut edges = [(Start, 0), (Frame, 205), (Start, 1066), (Frame, 2422), (Frame, 1726), (Start, 657), (Decide(0), 2180), (Frame, 642), (Decide(0), 1529), (Frame, 1178), (Decide(0), 1265), (Frame, 695), (Frame, 2717), (Frame, 579), (Stop, 653), (Frame, 0), (Frame, 0), (Frame, 0), (Frame, 0), (Frame, 0), (Frame, 0), (Frame, 0), (Frame, 0), (Frame, 0), (Frame, 0), (Frame, 0), (Frame, 0), (Frame, 0), (Frame, 0), (Frame, 0), (Frame, 0), (Frame, 0), (Frame, 0), (Frame, 0), (Frame, 0), (Frame, 0)], step = Some((Index(498560650640798693), -206))
+cc fbff252a300c3ba55dff73f56e1805efae5af677f0b9d219151bf4442cb9c167 # shrinks to mut edges = [(Frame, 0), (Frame, 0), (Start, 0), (Decide(0), 1282), (Frame, 1326), (Frame, 2616), (Frame, 309), (Decide(0), 2689), (Frame, 2778), (Frame, 1083), (Stop, 2413), (Frame, 776), (Start, 1144), (Stop, 0), (Decide(4), 0), (Frame, 0), (Frame, 0), (Frame, 0), (Frame, 0), (Frame, 0), (Frame, 0), (Frame, 0), (Frame, 0), (Frame, 0), (Frame, 0), (Frame, 0), (Frame, 0), (Frame, 0), (Frame, 0), (Frame, 0), (Frame, 0)], step = Some((Index(6341068275337658368), -9334))
+cc 409bd500fb9f2252cd61022aafe2f3cd321615647ca8a7f131445f6d615c93e3 # shrinks to mut edges = [(Frame, 0), (Stop, 0)], step = None

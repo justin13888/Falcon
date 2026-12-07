@@ -95,9 +95,9 @@ pub(crate) struct LumaForceOpen {
 }
 
 impl falcon_vision::OnvifMotionSink for LumaForceOpen {
-    fn motion(&self, active: bool) {
+    fn motion(&self, active: bool, at: jiff::Timestamp) {
         if active {
-            self.gate.force_open(self.cooldown);
+            self.gate.force_open(at, self.cooldown);
         }
     }
 
@@ -282,10 +282,15 @@ impl falcon_vision::DecodedKeyframeSink for MotionGateDirectory {
 /// `AlwaysRecord` — already marks every chunk as motion, so the no-op is
 /// correct, not a loss.
 impl falcon_vision::RecordingTrigger for MotionGateDirectory {
-    fn force_open(&self, camera_id: falcon_core::CameraId, cooldown: std::time::Duration) {
+    fn force_open(
+        &self,
+        camera_id: falcon_core::CameraId,
+        at: jiff::Timestamp,
+        cooldown: std::time::Duration,
+    ) {
         let gate = self.gates.read().get(&camera_id).cloned();
         if let Some(gate) = gate {
-            gate.force_open(cooldown);
+            gate.force_open(at, cooldown);
         }
     }
 }
