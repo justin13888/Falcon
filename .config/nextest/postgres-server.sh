@@ -40,7 +40,10 @@ fi
 
 run_id="${NEXTEST_RUN_ID:-$(cat /proc/sys/kernel/random/uuid)}"
 name="$prefix-$owner-$run_id"
-sockets_root="${CARGO_TARGET_DIR:-$PWD/target}/$prefix"
+# Absolute: nextest runs this script from the workspace root but each test
+# from its package's directory, so a relative CARGO_TARGET_DIR would name a
+# different directory for the tests than the one created here.
+sockets_root="$(realpath -m -- "${CARGO_TARGET_DIR:-$PWD/target}")/$prefix"
 dir="$sockets_root/$owner-$run_id"
 
 # A server is named `$prefix-<owner pid>-<run id>` and its socket directory

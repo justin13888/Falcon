@@ -106,13 +106,15 @@ status=0
 (cd "$ws" && exec bash "$script") || status=$?
 report "script exits 0" 0 "$status"
 
-dir="$sockets/$ns/$$-run-under-test"
+dir="$(sed -n 's/^FALCON_TEST_POSTGRES_SOCKET_DIR=//p' "$NEXTEST_ENV")"
 name="falcon-test-postgres-$$-run-under-test"
 
-has "socket dir handed to tests is absolute" "$NEXTEST_ENV" \
-  "FALCON_TEST_POSTGRES_SOCKET_DIR=$dir"
+report "socket dir handed to tests is under the absolute target dir" yes \
+  "$([[ $dir == "$sockets/"* ]] && echo yes || echo "no ($dir)")"
 report "socket dir exists" yes "$([[ -d $dir ]] && echo yes || echo no)"
-report "socket dir is writable by the container user" 777 "$(stat -c %a "$dir" 2>/dev/null || echo missing)"
+# The permission bits only: a setgid parent directory passes its bit on.
+mode="$(stat -c %a "$dir" 2>/dev/null || echo missing)"
+report "socket dir is writable by the container user" 777 "${mode: -3}"
 
 begins "docker run command line" "$STUB_LOG" "$(call run --detach --rm \
   --name "$name" \
@@ -128,6 +130,7 @@ lacks "no port is published" "$STUB_LOG" "--publish"
 has "readiness probed over the socket" "$STUB_LOG" \
   "$(call exec "$name" pg_isready --quiet --host=/var/run/postgresql)"
 
+report "socket dir is filed under this namespace" "$sockets/$ns/$$-run-under-test" "$dir"
 has "sweep lists only this namespace's servers" "$STUB_LOG" \
   "$(call ps -a --filter "label=falcon.test-postgres=$ns" --format '{{.Names}}')"
 has "finished run here: server removed" "$STUB_LOG" "$(call rm -f "falcon-test-postgres-$dead-old")"
