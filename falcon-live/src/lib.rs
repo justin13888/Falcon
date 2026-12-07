@@ -11,5 +11,7 @@ mod hls;
 mod test_helpers;
 
 pub use error::LiveError;
-pub use export::{Clip, ExportQueue, Exporter, QueueLimits};
+pub use export::{
+    Clip, ExportQueue, Exporter, FragmentError, FragmentSample, QueueLimits, fragment_samples,
+};
 pub use hls::{HlsAssembler, HlsRegistry, WindowEntry};

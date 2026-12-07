@@ -26,6 +26,7 @@ use metrics::counter;
 use tracing::warn;
 
 pub use queue::{ExportQueue, QueueLimits};
+pub use remux::{FragmentError, FragmentSample, fragment_samples};
 
 use crate::error::LiveError;
 use remux::{ClipBuilder, ClipLayout, Init};

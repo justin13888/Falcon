@@ -721,6 +721,32 @@ fn a_run_pointing_outside_its_mdat_is_refused_and_adds_nothing() {
 }
 
 #[test]
+fn fragment_samples_locates_every_sample_of_a_recorded_fragment() {
+    let footage = record(&[video_only(&[&[10, 3, 7], &[5, 9]])]);
+    let mut got = Vec::new();
+    for (_, fragment) in &footage.fragments {
+        for sample in fragment_samples(&footage.inits[0], fragment).unwrap() {
+            assert_eq!(sample.track_id, 1);
+            assert!(sample.duration > 0);
+            got.push((fragment[sample.range].to_vec(), sample.sync));
+        }
+    }
+    assert_eq!(got, footage.expected.video);
+}
+
+#[test]
+fn fragment_samples_refuses_a_run_outside_its_mdat_and_a_missing_init() {
+    let footage = record(&[one(&[10, 3])]);
+    let mut bad = footage.fragments[0].1.to_vec();
+    let mdat = bad.windows(4).position(|w| w == b"mdat").unwrap() - 4;
+    let short = u32::try_from(bad.len() - mdat - 3).unwrap();
+    bad[mdat..mdat + 4].copy_from_slice(&short.to_be_bytes());
+    bad.truncate(bad.len() - 3);
+    assert!(fragment_samples(&footage.inits[0], &bad).is_err());
+    assert!(fragment_samples(&[], &footage.fragments[0].1).is_err());
+}
+
+#[test]
 fn chunk_at_maps_file_offsets_to_chunks() {
     let footage = record(&[one(&[10, 3]), one(&[11])]);
     let mut builder = ClipBuilder::new();
