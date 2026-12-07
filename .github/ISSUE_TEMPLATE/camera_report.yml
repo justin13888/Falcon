@@ -64,8 +64,9 @@ body:
       description: >
         Quirks, non-default camera settings it needed, a firmware version
         that broke something, awkward-but-working traits like a 10 s GOP.
-        The codes of every `warn` or `fail` check must be reflected
-        in the table notes rather than dropped, so say what you saw.
+        The table's Codes column is copied from the report's `warn` and
+        `fail` checks and holds no free text, so what you saw beyond those
+        codes is recorded here, in this issue, and nowhere else.
   - type: dropdown
     id: onvif
     attributes:
