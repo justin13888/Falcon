@@ -5,11 +5,14 @@
 use std::sync::Arc;
 
 use axum::Router;
+use axum::extract::Request;
+use axum::response::{IntoResponse as _, Response};
 use eyre::Context as _;
 use falcon_api::{
-    Api, ApiContext, AuthSettings, Authn, CameraOwnership, JournalFeed, OidcVerifier, OpsState,
-    OwnershipProbe, Probes, TokenVerifier, cors_layer, ops_router, readiness_probe,
-    require_stream_access, resolve_client_ip, run_journal_writer, track_http_metrics, with_api,
+    Api, ApiContext, AuthSettings, Authn, CameraLifecycle, CameraOwnership, JournalFeed,
+    OidcVerifier, OpsState, OwnershipProbe, Probes, SettingsLifecycle, TokenVerifier, cors_layer,
+    ops_router, readiness_probe, require_stream_access, resolve_client_ip, run_journal_writer,
+    track_http_metrics, with_api,
 };
 use falcon_core::{
     AlertNotifier, AuthConfig, ClipExporter, EventBus, FalconConfig, GracefulShutdown,
@@ -17,7 +20,7 @@ use falcon_core::{
 };
 use falcon_db::Repositories;
 use falcon_live::{ExportQueue, Exporter, HlsRegistry, QueueLimits};
-use falcon_storage::{ChunkStore, Storage};
+use falcon_storage::{ChunkStore, CredentialSealer, Storage};
 use falcon_vision::FaceMatcher;
 use tokio::task::JoinHandle;
 use tower_http::trace::TraceLayer;
@@ -147,8 +150,8 @@ pub(super) fn spawn_export_queue(
     (queue, handle)
 }
 
-/// What the router is built over; consumed, because the API context takes
-/// ownership of the repositories and the face matcher.
+/// What the router is built over: the process's lasting handles and the
+/// generation's models and cameras.
 pub(super) struct RouterParts<'a> {
     pub(super) config: &'a FalconConfig,
     pub(super) probes: &'a Probes,
@@ -157,9 +160,14 @@ pub(super) struct RouterParts<'a> {
     pub(super) hls_registry: &'a HlsRegistry,
     pub(super) face_matcher: Arc<dyn FaceMatcher>,
     pub(super) camera_registry: &'a Arc<CameraRegistry>,
+    pub(super) camera_lifecycle: Arc<dyn CameraLifecycle>,
+    pub(super) settings_lifecycle: Arc<dyn SettingsLifecycle>,
+    pub(super) credentials: CredentialSealer,
+    pub(super) authn: Authn,
     pub(super) journal_feed: JournalFeed,
     pub(super) exports: Arc<dyn ClipExporter>,
     pub(super) alerts: Arc<dyn AlertNotifier>,
+    /// The generation's scope: open event streams end when it does.
     pub(super) shutdown: &'a GracefulShutdown,
 }
 
@@ -200,6 +208,10 @@ pub(super) async fn build_router(parts: RouterParts<'_>) -> eyre::Result<Router>
         hls_registry,
         face_matcher,
         camera_registry,
+        camera_lifecycle,
+        settings_lifecycle,
+        credentials,
+        authn,
         journal_feed,
         exports,
         alerts,
@@ -214,52 +226,26 @@ pub(super) async fn build_router(parts: RouterParts<'_>) -> eyre::Result<Router>
         storage.clone(),
         camera_ownership(&repos, camera_registry),
     ));
-    #[cfg(not(feature = "dev-noauth"))]
-    if !config.auth.enabled {
-        eyre::bail!(
-            "auth.enabled = false but the `dev-noauth` feature is not compiled in. \
-             Refusing to start without auth."
-        );
-    }
-    let authn = authenticator(&config.auth, &config.server, repos.clone()).await?;
-    announce_setup(&authn).await;
     let context = ApiContext {
         auth: authn.clone(),
         repositories: repos,
         public_origin,
         matcher: face_matcher,
-        // Camera writes drive the runtime registry after they commit
-        // ([server/wiring] runtime lifecycle).
-        camera_lifecycle: Arc::new(crate::camera_registry::RegistryCameraLifecycle::new(
-            camera_registry.clone(),
-        )),
+        // Camera writes reconcile the camera after they commit, settings
+        // writes rebuild the generation (adr/0044).
+        camera_lifecycle,
+        settings_lifecycle,
+        credentials,
         // WS-Discovery behind the admin-gated `POST /api/discovery`
         // (stream/onvif.md).
         discovery: Arc::new(crate::discovery_backend::OnvifDiscoveryBackend),
-        // The config file's zone lists, snapshotted as a camera's zones when
-        // no override is set (config is immutable per process,
-        // configuration.md A1).
-        config_zones: Arc::new(
-            config
-                .cameras
-                .values()
-                .map(|c| (c.id, c.zones.clone()))
-                .collect(),
-        ),
-        // The config file's analysis masks, the same way (adr/0038).
-        config_masks: Arc::new(
-            config
-                .cameras
-                .values()
-                .map(|c| (c.id, c.masks.clone()))
-                .collect(),
-        ),
         feed: journal_feed,
         exports,
         // Test notifications go through the running engine (adr/0043).
         alerts,
-        // Ends open event streams when shutdown begins, so the listener's
-        // graceful drain is not held by a connection that never finishes.
+        // Ends open event streams when the generation ends, so neither a
+        // settings change nor the listener's graceful drain is held by a
+        // connection that never finishes.
         shutdown: shutdown.child_token(),
     };
     let service =
@@ -350,29 +336,116 @@ pub(super) async fn spawn_ops_listener(
     ))
 }
 
-/// Serve `router` on `server.bind` until the shutdown root fires.
+/// The main listener's current router (adr/0044). The listener outlives
+/// every runtime generation; while one is replaced the slot is empty and
+/// each request answers 503 with `Retry-After: 1`.
+#[derive(Clone, Default)]
+pub(super) struct RouterSlot(Arc<parking_lot::RwLock<Option<Router>>>);
+
+impl RouterSlot {
+    /// Serve `router` from now on; `None` answers 503.
+    pub(super) fn set(&self, router: Option<Router>) {
+        *self.0.write() = router;
+    }
+
+    /// A router that hands every request to the current one.
+    pub(super) fn router(&self) -> Router {
+        let slot = self.clone();
+        Router::new().fallback(move |request: Request| {
+            let current = slot.0.read().clone();
+            async move {
+                match current {
+                    Some(router) => {
+                        let Ok(response) = tower::ServiceExt::oneshot(router, request).await;
+                        response
+                    }
+                    None => swapping(),
+                }
+            }
+        })
+    }
+}
+
+/// The answer while the runtime is rebuilt on new settings.
+fn swapping() -> Response {
+    (
+        http::StatusCode::SERVICE_UNAVAILABLE,
+        [(http::header::RETRY_AFTER, "1")],
+        "the server is applying new settings; retry shortly",
+    )
+        .into_response()
+}
+
+/// Bind `server.bind` and serve whatever `slot` holds until the shutdown
+/// root fires. Binding happens here, so a taken port fails boot.
 pub(super) async fn serve(
     config: &FalconConfig,
-    router: Router,
+    slot: &RouterSlot,
     shutdown: &GracefulShutdown,
-) -> eyre::Result<()> {
+) -> eyre::Result<JoinHandle<()>> {
     info!(bind = %config.server.bind, "starting axum server");
     let listener = tokio::net::TcpListener::bind(&config.server.bind)
         .await
         .with_context(|| format!("bind {}", config.server.bind))?;
-    // `ConnectInfo<SocketAddr>` feeds the client-IP resolution above; without
-    // it no `ClientIp` extension is inserted and every downstream consumer
+    let router = slot.router();
+    let drain = shutdown.clone();
+    // `ConnectInfo<SocketAddr>` feeds the client-IP resolution; without it
+    // no `ClientIp` extension is inserted and every downstream consumer
     // (auth-failure log, audit entries) omits the field.
-    axum::serve(
-        listener,
-        router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-    )
-    .with_graceful_shutdown({
-        let shutdown = shutdown.clone();
+    Ok(spawn_supervised_unit(
+        "main-http",
+        shutdown.clone(),
         async move {
-            shutdown.wait().await;
-        }
-    })
-    .await?;
-    Ok(())
+            if let Err(e) = axum::serve(
+                listener,
+                router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .with_graceful_shutdown(async move { drain.wait().await })
+            .await
+            {
+                warn!(error = %e, "main server exited with error");
+            }
+        },
+    ))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod slot_tests {
+    use super::*;
+
+    fn get() -> http::Request<axum::body::Body> {
+        http::Request::builder()
+            .uri("/probe")
+            .body(axum::body::Body::empty())
+            .unwrap()
+    }
+
+    /// adr/0044: the listener answers 503 with `Retry-After` while the
+    /// slot is empty, and serves whichever router it holds otherwise.
+    #[tokio::test]
+    async fn an_empty_slot_answers_retry_after() {
+        let slot = RouterSlot::default();
+        let router = slot.router();
+        let res = tower::ServiceExt::oneshot(router.clone(), get())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), http::StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(res.headers()[http::header::RETRY_AFTER], "1");
+
+        slot.set(Some(
+            Router::new().route("/probe", axum::routing::get(|| async { "one" })),
+        ));
+        let res = tower::ServiceExt::oneshot(router.clone(), get())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), http::StatusCode::OK);
+
+        slot.set(Some(
+            Router::new().route("/probe", axum::routing::get(|| async { "two" })),
+        ));
+        let res = tower::ServiceExt::oneshot(router, get()).await.unwrap();
+        let body = axum::body::to_bytes(res.into_body(), 64).await.unwrap();
+        assert_eq!(&body[..], b"two");
+    }
 }

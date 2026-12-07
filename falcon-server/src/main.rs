@@ -5,7 +5,9 @@
 mod admin;
 mod camera_registry;
 mod cli;
+mod config_import;
 mod discovery_backend;
+mod reconciler;
 mod signal;
 mod ui;
 mod wiring;
@@ -16,7 +18,7 @@ use clap::Parser as _;
 use eyre::Result;
 use falcon_core::{FalconConfig, init, init_minimal};
 
-use crate::cli::{Cli, Command};
+use crate::cli::{Cli, Command, ConfigCommand};
 
 fn main() -> Result<()> {
     color_eyre::install()?;
@@ -25,6 +27,9 @@ fn main() -> Result<()> {
         Command::Serve => run_serve(args.config),
         Command::Migrate => run_migrate(args.config),
         Command::ConfigValidate => run_config_validate(args.config),
+        Command::Config(ConfigCommand::Import { file }) => {
+            config_import::run(args.config.as_deref(), &file)
+        }
         Command::GenerateKey => run_generate_key(),
         Command::Healthcheck { url, timeout } => run_healthcheck(args.config, url, timeout),
         Command::Discover(discover_args) => falcon_cli::discover::run(discover_args),
@@ -68,11 +73,9 @@ fn run_migrate(config_path: Option<std::path::PathBuf>) -> Result<()> {
 
 fn run_config_validate(config_path: Option<std::path::PathBuf>) -> Result<()> {
     let cfg = FalconConfig::load(config_path.as_deref())?;
-    println!(
-        "config OK ({} cameras, bind {})",
-        cfg.cameras.len(),
-        cfg.server.bind
-    );
+    // Cameras and runtime settings live in the database (adr/0044); this
+    // checks the bootstrap file alone.
+    println!("config OK (bind {})", cfg.server.bind);
     Ok(())
 }
 

@@ -12,7 +12,6 @@ use falcon_storage::StorageError;
 use falcon_vision::{
     AnalysisCapability, AudioStreamSpec, CvError, G711Law, LumaDeltaConfig, LumaDeltaGate,
 };
-use futures::StreamExt as _;
 use url::Url;
 
 use super::WiringError;

@@ -8,8 +8,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use async_trait::async_trait;
 use falcon_core::{CameraId, HealthSignal};
-use falcon_db::{Chunk, ChunkRepo};
+use falcon_db::{CameraRepo, Chunk, ChunkRepo};
 use falcon_storage::{DiskPressure, Storage, StorageKey};
 use jiff::{SignedDuration, Timestamp};
 use metrics::{counter, gauge};
@@ -39,12 +40,61 @@ pub struct CameraRetention {
     pub retention_days: u32,
 }
 
+/// Where the sweeper reads each camera's window from, once per sweep, so a
+/// camera added or a window changed while the server runs takes effect at
+/// the next sweep (adr/0044).
+#[async_trait]
+pub trait RetentionWindows: Send + Sync {
+    /// Every camera's current window.
+    ///
+    /// # Errors
+    ///
+    /// The store could not be read; the sweep is skipped and retried.
+    async fn windows(&self) -> Result<Vec<CameraRetention>, RecordError>;
+}
+
+/// A fixed set of windows.
+#[async_trait]
+impl RetentionWindows for Vec<CameraRetention> {
+    async fn windows(&self) -> Result<Vec<CameraRetention>, RecordError> {
+        Ok(self.clone())
+    }
+}
+
+/// The windows the stored cameras carry (`retention_days` in each camera's
+/// settings).
+#[async_trait]
+impl RetentionWindows for Arc<dyn CameraRepo> {
+    async fn windows(&self) -> Result<Vec<CameraRetention>, RecordError> {
+        const PAGE: u32 = 500;
+        let mut windows = Vec::new();
+        let mut offset = 0;
+        loop {
+            let rows = self.list(PAGE, offset).await?;
+            let full = rows.len() == PAGE as usize;
+            for row in rows {
+                // A camera deleted mid-listing has no window left to apply.
+                if let Some(record) = self.get_record(row.id).await? {
+                    windows.push(CameraRetention {
+                        camera_id: row.id,
+                        retention_days: record.settings.retention_days,
+                    });
+                }
+            }
+            if !full {
+                return Ok(windows);
+            }
+            offset += PAGE;
+        }
+    }
+}
+
 /// Tunables for the sweeper.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct RetentionConfig {
-    /// Per-camera retention windows. Retention is disabled only when *every*
-    /// camera opts out (`retention_days = 0`, or no cameras configured).
-    pub cameras: Vec<CameraRetention>,
+    /// Per-camera retention windows, read every sweep. A camera with
+    /// `retention_days = 0` keeps its footage forever.
+    pub cameras: Arc<dyn RetentionWindows>,
     /// How often to run a sweep.
     pub sweep_interval: Duration,
     /// Maximum chunks deleted per sweep pass, shared across all cameras.
@@ -52,22 +102,23 @@ pub struct RetentionConfig {
 }
 
 impl RetentionConfig {
-    /// Build a config from the configured cameras. `max_per_sweep` defaults to
-    /// 200.
+    /// Build a config over `cameras`. `max_per_sweep` defaults to 200.
     #[must_use]
-    pub fn new(cameras: Vec<CameraRetention>, sweep_interval: Duration) -> Self {
+    pub fn new(cameras: Arc<dyn RetentionWindows>, sweep_interval: Duration) -> Self {
         Self {
             cameras,
             sweep_interval,
             max_per_sweep: 200,
         }
     }
+}
 
-    /// Retention runs only if at least one camera keeps its footage for a
-    /// bounded window.
-    #[must_use]
-    fn enabled(&self) -> bool {
-        self.cameras.iter().any(|c| c.retention_days > 0)
+impl std::fmt::Debug for RetentionConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RetentionConfig")
+            .field("sweep_interval", &self.sweep_interval)
+            .field("max_per_sweep", &self.max_per_sweep)
+            .finish_non_exhaustive()
     }
 }
 
@@ -103,7 +154,6 @@ pub struct RetentionSweeper {
 impl std::fmt::Debug for RetentionSweeper {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RetentionSweeper")
-            .field("cameras", &self.config.cameras.len())
             .field("interval", &self.config.sweep_interval)
             .finish()
     }
@@ -147,16 +197,8 @@ impl RetentionSweeper {
     /// Run the sweeper until `cancel` fires.
     #[instrument(skip_all)]
     pub async fn run(&self, cancel: CancellationToken) -> Result<(), RecordError> {
-        let retention_enabled = self.config.enabled();
-        if !retention_enabled && self.eviction.is_none() {
-            info!("retention disabled (every camera keeps its footage forever)");
-            cancel.cancelled().await;
-            return Ok(());
-        }
         info!(
-            cameras = self.config.cameras.len(),
             interval_secs = self.config.sweep_interval.as_secs(),
-            retention_enabled,
             eviction = self.eviction.is_some(),
             "retention sweeper started"
         );
@@ -171,7 +213,7 @@ impl RetentionSweeper {
                     debug!("retention sweeper cancelled");
                     return Ok(());
                 }
-                _ = ticker.tick(), if retention_enabled => {
+                _ = ticker.tick() => {
                     if let Err(e) = self.sweep_once().await {
                         error!(error = %e, "retention sweep failed");
                     }
@@ -287,7 +329,7 @@ impl RetentionSweeper {
     pub async fn sweep_once(&self) -> Result<usize, RecordError> {
         let mut budget = self.config.max_per_sweep;
         let mut deleted = 0usize;
-        for cam in &self.config.cameras {
+        for cam in self.config.cameras.windows().await? {
             if budget == 0 {
                 break;
             }
@@ -468,10 +510,10 @@ mod tests {
 
         let sweeper = RetentionSweeper::new(
             RetentionConfig {
-                cameras: vec![CameraRetention {
+                cameras: Arc::new(vec![CameraRetention {
                     camera_id: cam,
                     retention_days: 7,
-                }],
+                }]),
                 sweep_interval: Duration::from_secs(60),
                 max_per_sweep: 10,
             },
@@ -504,7 +546,7 @@ mod tests {
 
         let sweeper = RetentionSweeper::new(
             RetentionConfig {
-                cameras: vec![
+                cameras: Arc::new(vec![
                     CameraRetention {
                         camera_id: short_cam,
                         retention_days: 1,
@@ -517,7 +559,7 @@ mod tests {
                         camera_id: forever_cam,
                         retention_days: 0,
                     },
-                ],
+                ]),
                 sweep_interval: Duration::from_secs(60),
                 max_per_sweep: 100,
             },
@@ -543,10 +585,10 @@ mod tests {
         }
         let sweeper = RetentionSweeper::new(
             RetentionConfig {
-                cameras: vec![CameraRetention {
+                cameras: Arc::new(vec![CameraRetention {
                     camera_id: cam,
                     retention_days: 7,
-                }],
+                }]),
                 sweep_interval: Duration::from_secs(60),
                 max_per_sweep: 3,
             },
@@ -642,10 +684,10 @@ mod tests {
         let health_sub = bus.subscribe();
         let sweeper = RetentionSweeper::new(
             RetentionConfig {
-                cameras: vec![CameraRetention {
+                cameras: Arc::new(vec![CameraRetention {
                     camera_id: cam_id,
                     retention_days: 0, // keep forever — eviction must ignore this
-                }],
+                }]),
                 sweep_interval: Duration::from_secs(3600),
                 max_per_sweep: 100,
             },
@@ -748,10 +790,10 @@ mod tests {
         let f = Fixture::new().await;
         let sweeper = RetentionSweeper::new(
             RetentionConfig {
-                cameras: vec![CameraRetention {
+                cameras: Arc::new(vec![CameraRetention {
                     camera_id: CameraId::new(),
                     retention_days: 0,
-                }],
+                }]),
                 sweep_interval: Duration::from_secs(60),
                 max_per_sweep: 10,
             },
@@ -765,5 +807,35 @@ mod tests {
             token.cancel();
         });
         sweeper.run(cancel).await.unwrap();
+    }
+
+    /// adr/0044: the windows are the stored cameras' `retention_days`, read
+    /// fresh, so a change made while the server runs applies at the next
+    /// sweep; a camera with no settings stored keeps its footage forever.
+    #[tokio::test]
+    async fn stored_windows_follow_each_cameras_settings() {
+        let f = Fixture::new().await;
+        let repo: Arc<dyn CameraRepo> = Arc::new(SqlxCameraRepo::new(f.pool.clone()));
+        let (a, b) = (CameraId::new(), CameraId::new());
+        insert_camera(&SqlxCameraRepo::new(f.pool.clone()), a).await;
+        insert_camera(&SqlxCameraRepo::new(f.pool.clone()), b).await;
+        let windows = |w: Vec<CameraRetention>| {
+            let mut w: Vec<(CameraId, u32)> = w
+                .into_iter()
+                .map(|c| (c.camera_id, c.retention_days))
+                .collect();
+            w.sort();
+            w
+        };
+        let mut want = vec![(a, 0), (b, 0)];
+        want.sort();
+        assert_eq!(windows(repo.windows().await.unwrap()), want);
+
+        let mut record = repo.get_record(a).await.unwrap().unwrap();
+        record.settings.retention_days = 14;
+        repo.update_record(&record).await.unwrap();
+        let mut want = vec![(a, 14), (b, 0)];
+        want.sort();
+        assert_eq!(windows(repo.windows().await.unwrap()), want);
     }
 }

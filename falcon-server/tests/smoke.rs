@@ -2,9 +2,11 @@
 //!
 //! This exercises the wiring end-to-end the only way a binary crate's public
 //! surface allows: it spawns the compiled `falcon` executable
-//! (`CARGO_BIN_EXE_falcon`) with a generated TOML config, waits for the HTTP
-//! server to answer `/livez`, then sends SIGTERM and asserts the process
-//! shuts down gracefully.
+//! (`CARGO_BIN_EXE_falcon`) with a generated TOML config, imports a camera
+//! into its database with `falcon config import` (adr/0044), waits for the
+//! HTTP server to answer `/livez`, changes cameras and settings through the
+//! API without a restart, then sends SIGTERM and asserts the process shuts
+//! down gracefully.
 //!
 //! The config enables OIDC auth pointed at a `testkit::MockIssuer` (a
 //! `wiremock`-backed discovery + JWKS endpoint). Auth-on is deliberate: a plain
@@ -54,15 +56,46 @@ async fn server_boots_serves_livez_and_shuts_down() {
     let issuer_url = url::Url::parse(&issuer.issuer_url()).expect("issuer url");
     ConfigBuilder::in_memory()
         .with_auth(issuer_url, "falcon")
-        .with_synthetic_camera("front")
         .bind(&bind)
         .ops_bind(&ops_bind)
         .public_origin(url::Url::parse(&format!("http://{bind}")).unwrap())
         .database_url(format!("sqlite://{}?mode=rwc", db_path.display()))
         .write_toml(&cfg_path);
 
-    // Spawn the real binary: `falcon --config <path> serve`.
+    // Cameras live in the database: import one before boot.
     let exe = env!("CARGO_BIN_EXE_falcon");
+    let import_path = tmp.path().join("cameras.toml");
+    std::fs::write(
+        &import_path,
+        r#"
+            [cameras.front]
+            id = "0192f7b8-7c80-7000-8000-0000000000f1"
+            name = "Front"
+            url = "synthetic://front/stream?fps=30&keyframe_every=5"
+        "#,
+    )
+    .expect("write import file");
+    let imported = Command::new(exe)
+        .args([
+            "--config",
+            cfg_path.to_str().unwrap(),
+            "config",
+            "import",
+            import_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run config import");
+    assert!(
+        imported.status.success(),
+        "config import failed: {}",
+        String::from_utf8_lossy(&imported.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&imported.stdout).trim(),
+        "imported 1 new and 0 updated cameras"
+    );
+
+    // Spawn the real binary: `falcon --config <path> serve`.
     let mut child = Command::new(exe)
         .args(["--config", cfg_path.to_str().unwrap(), "serve"])
         .stdout(Stdio::null())
@@ -135,6 +168,7 @@ async fn server_boots_serves_livez_and_shuts_down() {
     // reconciliation fix every config-declared camera retry-looped on
     // FOREIGN KEY failures without ever recording.
     let token = testkit::signed_token(&issuer.issuer_url(), "falcon", "smoke", &["admin"]);
+    let bearer = token.clone();
     // The REST calls go through the client generated from the committed
     // spec (adr/0002), so a route this test depends on that drifts from the
     // document fails to compile here rather than at run time.
@@ -214,6 +248,66 @@ async fn server_boots_serves_livez_and_shuts_down() {
     assert!(
         !still_listed,
         "removed camera must vanish: {cameras_after:?}"
+    );
+
+    // adr/0044: saving the runtime settings rebuilds the runtime in-process.
+    // The imported camera's chain is rebuilt on them, which starts a new
+    // recording, and the process never restarts.
+    let recordings_before = api
+        .list_recordings(
+            camera_id,
+            Some(falcon_client::ListRecordingsParams::default().limit(50)),
+        )
+        .await
+        .expect("list recordings before the settings change")
+        .into_inner()
+        .len();
+    let settings: serde_json::Value = client
+        .get(format!("http://{bind}/api/settings"))
+        .bearer_auth(&bearer)
+        .send()
+        .await
+        .expect("get settings")
+        .json()
+        .await
+        .expect("settings body");
+    let mut update = settings.clone();
+    update.as_object_mut().unwrap().remove("updated_at");
+    update["ingest"]["read_timeout_seconds"] = serde_json::json!(25.0);
+    let saved = client
+        .put(format!("http://{bind}/api/settings"))
+        .bearer_auth(&bearer)
+        .json(&update)
+        .send()
+        .await
+        .expect("put settings");
+    assert_eq!(saved.status(), reqwest::StatusCode::OK);
+    let saved: serde_json::Value = saved.json().await.expect("saved settings body");
+    assert_eq!(saved["revision"], 1);
+    assert_eq!(saved["ingest"]["read_timeout_seconds"], 25.0);
+    let rebuilt_deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let recordings = api
+            .list_recordings(
+                camera_id,
+                Some(falcon_client::ListRecordingsParams::default().limit(50)),
+            )
+            .await
+            .expect("list recordings after the settings change")
+            .into_inner();
+        if recordings.len() > recordings_before {
+            break; // the rebuilt chain is recording
+        }
+        if Instant::now() >= rebuilt_deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the camera never recorded again after the settings change");
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert!(
+        child.try_wait().expect("poll child").is_none(),
+        "the settings change must not restart the process"
     );
 
     // Ops UI is on by default (`server.enable_ui`): `/ui` serves the embedded

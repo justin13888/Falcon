@@ -44,9 +44,11 @@ S3-compatible storage (docs/operations/deployment.md).
 ### Local development stack (Falcon + RTSP + OIDC + Prometheus + OTel)
 
 ```bash
-# compose mounts deploy/falcon.example.toml as the config —
-# edit it in place (cameras, storage, auth), or point the
-# volume in deploy/dev/compose.yaml at your own file
+# compose mounts deploy/falcon.example.toml as the bootstrap config —
+# edit it in place (storage, auth), or point the volume in
+# deploy/dev/compose.yaml at your own file. Cameras and detection
+# settings live in the database: add them in the UI or the API, or
+# `falcon config import` a file like deploy/cameras.example.toml
 export FALCON_MASTER_KEY=$(cargo run -p falcon-server --bin falcon -- generate-key)
 docker compose -f deploy/dev/compose.yaml up --build
 ```
@@ -60,12 +62,14 @@ Then:
 - HLS (per camera): `ffplay http://localhost:3000/streams/<camera_id>/master.m3u8`
 
 Object and face detection use the ORT-backed detectors when the ONNX model
-files named in `[detection]` / `[face]` are present; absent a model, that
-detector falls back to a synthetic stub and logs a warning at startup.
+files named in the `detection` / `face` settings are present; absent a
+model, that detector is off and a warning is logged.
 
-Validate a config without booting: `falcon config-validate --config <path>`.
-See [`deploy/falcon.example.toml`](deploy/falcon.example.toml) for the full
-config shape.
+Validate a bootstrap config without booting:
+`falcon config-validate --config <path>`. See
+[`deploy/falcon.example.toml`](deploy/falcon.example.toml) for its shape,
+and [`deploy/cameras.example.toml`](deploy/cameras.example.toml) for the
+cameras and runtime settings `falcon config import` reads.
 
 ## Documentation
 

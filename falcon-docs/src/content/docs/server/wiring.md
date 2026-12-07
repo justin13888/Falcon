@@ -3,7 +3,7 @@ title: "Server wiring"
 status: draft
 ---
 
-**Owns:** `falcon-server/src/wiring.rs`, `falcon-server/src/camera_registry.rs`
+**Owns:** `falcon-server/src/wiring.rs`, `falcon-server/src/wiring/generation.rs`, `falcon-server/src/camera_registry.rs`, `falcon-server/src/reconciler.rs`, `falcon-server/src/config_import.rs`
 **Related:** [server/runtime](runtime.md), [configuration](../configuration.md), [architecture](../architecture.md), [core/shutdown](../core/shutdown.md), [core/event-bus](../core/event-bus.md), [stream/hls](../stream/hls.md), [stream/supervision](../stream/supervision.md), [stream/retention](../stream/retention.md), [cv/pipeline](../cv/pipeline.md), [cv/models](../cv/models.md), [api/http](../api/http.md), [api/auth](../api/auth.md), [storage/redundancy](../storage/redundancy.md), [storage/encryption](../storage/encryption.md)
 
 ## Purpose
@@ -59,14 +59,11 @@ heart of it — the implementation-selection matrix.
    subscription, no `audio_events` writes.
 9. The **runtime camera registry** (`CameraRegistry`,
    `falcon-server/src/camera_registry.rs` — the runtime lifecycle below) is
-   constructed, then populated. Per configured camera: **database
-   reconciliation first** — the camera's row is created (state
-   `connecting`) or, if present, its name/url/transport refreshed from
-   config, *before* anything else runs, because `recordings`/`segments`
-   rows FK-reference `cameras` and the supervisor's `set_state` must have
-   a row to hit (config is the identity source of truth; runtime state
-   columns are untouched on update). Then `CameraRegistry::start` builds
-   the chain: HLS assembler (bootstrap + register), a `SegmentWritten`
+   constructed, then populated by the **reconciler**
+   (`falcon-server/src/reconciler.rs`, adr/0044): every `cameras` row is
+   turned into a `CameraConfig` — its stored settings, zones and masks,
+   its credentials opened with the master key — and
+   `CameraRegistry::start` builds the chain: HLS assembler (bootstrap + register), a `SegmentWritten`
    bus-listener task feeding it, ingest +
    muxer + motion gate + `Recorder`, all owned by a `CameraSupervisor`
    spawned on a child token. A teed camera gets **its own**
@@ -85,16 +82,13 @@ heart of it — the implementation-selection matrix.
    `cameras.*.detection_enabled`: its chain adds a `camera-analyzer` task
    fed by an `analysis-substream` task reading `substream_url`, or, with
    no substream, by an `analysis-keyframes` task reading the broadcaster.
-   Runtime cameras have no substream and are analysed on keyframes. A
-   camera neither gated nor analysed records normally and is never teed.
-9a. **Runtime-camera resurrection.** Every `cameras` row absent from the
-   config map — created through `addCamera` in an earlier run — gets a
-   chain too, built from the row with the pinned runtime defaults (D6), so
-   a camera added through the admin surface keeps recording across
-   restarts. Any start failure aborts boot (D3).
-10. Retention sweeper, hourly interval (`wiring.rs`). Its camera set is the
-    **config-declared** cameras; runtime-added cameras carry
-    `retention_days = 0` (D6), which the sweeper would skip anyway.
+   A camera neither gated nor analysed records normally and is never
+   teed.
+9a. **A camera that cannot start does not stop the server.** Its row is
+   marked `unhealthy` with the reason, and the reconciler leaves it until
+   its revision changes.
+10. Retention sweeper, hourly interval (`wiring.rs`). It reads every
+    camera's `retention_days` from the database on each pass.
 11. The analysis rig (adr/0011), **when object detection runs**: one
     `InferenceScheduler` pool over the detector, shared by every camera's
     analyzer, and the supervised `analysis-deferred-writes` task retrying
@@ -164,59 +158,68 @@ The composition root therefore keeps a **`CameraRegistry`**
 from `camera_id` to that camera's chain handle (its child
 `CancellationToken`, the join handles of its `CameraSupervisor`,
 bus-listener, and — when teed — CV-forwarder tasks, its HLS assembler
-registration, and its `KeyframeBroadcaster` when
-teed). Boot populates it by running the per-camera step (step 9)
-for every configured camera and step 9a for every runtime-created DB row;
-afterwards it is the single mutation point.
-It reaches the GraphQL layer as the **`CameraLifecycle`** trait handle in
-`GraphQLContext` (`falcon-api/src/context.rs`; the server-side impl is
-`RegistryCameraLifecycle`), so the camera
-mutations act on it after their DB write commits
-([api/graphql](../api/graphql.md)). The CV side is dynamic by
-construction: the scheduler consumes one bounded mpsc channel owned by the
-registry, and each teed camera runs a forwarder task pumping its own
-broadcaster subscription into it — adding or removing a camera adds or
-removes a sender, never touches the scheduler. A full channel
-backpressures the forwarder so the loss lands on that camera's broadcast
-ring, preserving per-camera `cv:keyframes:{id}` lag accounting.
+registration, its `KeyframeBroadcaster` when teed, and the
+`config_revision` it was built from).
 
-| Mutation | Effect after the DB write commits |
+The database is the source of truth; the **`Reconciler`** makes the
+registry match it (adr/0044). `reconcile(id)` compares the row's
+`config_revision` with the running chain's: absent row ⇒ stop the chain;
+no chain ⇒ start; older revision ⇒ rebuild; equal ⇒ nothing. It runs in
+two ways:
+
+- **After an API write**, through the **`CameraLifecycle`** trait handle in
+  `ApiContext` (`falcon-api/src/context.rs`; the server-side impl is
+  `ReconcilerLifecycle`): `camera_changed(id)` / `camera_removed(id)`.
+- **On a 10 s poll** (`RECONCILE_INTERVAL`), which picks up a write made
+  elsewhere — `falcon config import`, another replica, a direct edit.
+
+The CV side is dynamic by construction: the scheduler consumes one bounded
+mpsc channel owned by the registry, and each teed camera runs a forwarder
+task pumping its own broadcaster subscription into it — adding or removing
+a camera adds or removes a sender, never touches the scheduler. A full
+channel backpressures the forwarder so the loss lands on that camera's
+broadcast ring, preserving per-camera `cv:keyframes:{id}` lag accounting.
+
+| Change | Effect |
 |---|---|
-| `addCamera` | Build the chain exactly as step 9 does — ingest per URL scheme, muxer, motion gate, `Recorder`, HLS assembler bootstrap + register, `SegmentWritten` listener — on a **new child token** of the root, and insert the handle. If the camera qualifies for teeing (`(detection.enabled && detection_enabled) \|\| (face.enabled && face_enabled) \|\| motion_gating` — runtime cameras carry `motion_gating = false` per D6), its `KeyframeBroadcaster` is created and its subscription added to the scheduler's merged stream. |
-| `updateCamera` | **Teardown then rebuild**, not in-place mutation: cancel the camera's child token, await its chain with the same bounded timeout as shutdown, deregister its assembler, then build a fresh chain from the updated row. A URL, transport, segment-duration, or CV-opt-in change touches every stage of the chain; rebuilding is one code path shared with add, whereas selective reconfiguration would be a matrix of partial-restart cases each with its own way to be subtly wrong. The rebuild is a **recording boundary**, not a data loss: the closed recording ends and a new one opens ([stream/recording](../stream/recording.md)). |
-| `removeCamera` | Cancel the child token, await the chain, deregister the HLS assembler, drop the broadcaster and its scheduler subscription, and remove the handle. Segments already written are **not** deleted by the mutation; retention owns byte deletion ([stream/retention](../stream/retention.md)). |
-| `setCameraZones` / `clearCameraZones` | **Rebuild from the stored base config** (`CameraRegistry::rebuild_current` via `camera_zones_changed`): every chain stores the base `CameraConfig` it was requested with, and `start` resolves the effective zones through the one merge point (`config_with_zone_override`) — the committed `zones_json` override when set, the base zones otherwise ([stream/recording](../stream/recording.md) precedence rule). Rebuilding from the *base* (not the previously merged config) is what makes clearing work: a deleted override falls back to config zones, never to a stale copy. Same recording boundary as `updateCamera`; a camera with no running chain is a no-op and the persisted zones apply at its next start. An override that fails zone validation (out-of-band edit) refuses the chain build loudly. |
+| camera added | Build the chain exactly as step 9 does on a **new child token** of the generation, and insert the handle. |
+| camera edited (any field, zones, masks, credentials) | **Teardown then rebuild**, not in-place mutation: cancel the camera's child token, await its chain with the same bounded timeout as shutdown, deregister its assembler, then build a fresh chain from the row. Rebuilding is one code path shared with add, whereas selective reconfiguration would be a matrix of partial-restart cases each with its own way to be subtly wrong. The rebuild is a **recording boundary**, not a data loss: the closed recording ends and a new one opens ([stream/recording](../stream/recording.md)). |
+| camera removed | Cancel the child token, await the chain, deregister the HLS assembler, drop the broadcaster and its scheduler subscription, and remove the handle. Segments already written are **not** deleted; retention owns byte deletion ([stream/retention](../stream/retention.md)). |
 
 Pinned properties:
 
 - **The chain is cancelled, never detached.** Every rebuild and removal
   goes through the child token and awaits the join, so a camera can never
   have two concurrent chains writing segments under the same `camera_id`.
-- **Failure to start is a mutation error, not a process failure.** A
-  camera whose ingest cannot be constructed (unsupported scheme) returns a
-  GraphQL error and leaves the registry
-  untouched — construction is fallible *before* anything registers or
-  spawns, and `addCamera` additionally compensates by deleting the
-  just-created row so no poison row survives for the next boot. The
-  mutations also refuse an unparsable or non-`rtsp`/`synthetic` URL up
-  front ([api/graphql](../api/graphql.md)), so the chain-start failure
-  path is defensive, not routine. The D3 fail-fast-at-boot rule governs
-  *boot*, and one bad
-  admin form submission must not take down a recording server. A camera
-  that starts and *then* fails (unresolvable host, dead camera) is
-  ordinary supervision
-  ([stream/supervision](../stream/supervision.md)) — it flaps and retries
-  like any other.
-- **Config is still the boot source of truth** — for identity. The
-  reconciliation in step 9 continues to refresh config-declared cameras'
-  name/url/transport on startup. A camera created at runtime and absent
-  from the config file survives restarts because it is a `cameras` row —
-  step 9a rebuilds its chain from the row with the pinned runtime defaults
-  (D6); a camera whose config entry and DB row disagree resolves to config
-  at boot, unchanged. The one pinned exception is **zones**: reconciliation
-  never touches `cameras.zones_json`, and a non-NULL override beats the
-  config file's zones at every chain build
-  ([stream/recording](../stream/recording.md) precedence rule).
+- **Failure to start is a camera state, not a request or process
+  failure.** The API write has already committed; a chain that cannot be
+  built marks the camera `unhealthy` with the reason, and the reconciler
+  remembers the failed revision so the poll does not retry it every 10 s.
+  The next edit retries. A camera that starts and *then* fails
+  (unresolvable host, dead camera) is ordinary supervision
+  ([stream/supervision](../stream/supervision.md)).
+
+### Runtime generations (`wiring/generation.rs`)
+
+The settings document (`[ingest]`, `[detection]`, `[face]`, `[audio]`)
+feeds the models, the analysis rig, the audio rig, the scheduler and every
+chain, so a settings change rebuilds them all as one **generation**: a
+child shutdown scope holding the registry, the reconciler and its poll,
+the analysis and audio tasks, and the API router. What does not depend on
+settings — the pool, storage, the event bus, the HLS registry, auth, the
+alerts dispatcher, the listeners — lasts across generations (`Lasting`).
+
+`PUT /api/settings` saves the document, then asks the serve loop to
+rebuild (`ReloadLifecycle`) and waits for the answer. The loop stops the
+running generation, drains it (30 s), and starts the next. Between the two
+the main listener answers `503` with `Retry-After: 1` (`RouterSlot`). A
+generation that cannot start is rolled back: the previous settings start
+again, the API restores the previous document and answers 422. The loop
+also polls the stored revision every 10 s, so an import or another
+replica's write applies too; a document equal to the running one is not
+rebuilt. Stored settings that cannot start at boot fall back to the
+defaults with the `settings` health component degraded, rather than
+refusing to start.
 
 ### Storage stack (`build_storage`, `wiring.rs:288-332`)
 
@@ -275,7 +278,8 @@ deviation):
 | Audio frame channel capacity | 256 | `AUDIO_FRAME_QUEUE_CAPACITY`, `wiring.rs` — the tees' shared hand-off to the `audio-analyzer`; `try_send`, drops shed analysis copies only ([cv/audio](../cv/audio.md) D3) |
 | HLS window size | 12 segments | `HLS_WINDOW_SEGMENTS`, `camera_registry.rs` ([stream/hls](../stream/hls.md)) |
 | HLS target duration | `ceil(cameras.*.segment_duration_seconds)` as u32 | `camera_registry.rs` |
-| Runtime-camera defaults | segment 2 s, retention 0, gating off, CV opted in | `camera_config_from_row`, `camera_registry.rs` (D6) |
+| Camera defaults | segment 2 s, retention 0, gating off, CV opted in | `CameraSettings::default`, `falcon-core/src/config/settings.rs` (D6) |
+| Reconcile and settings poll | 10 s | `RECONCILE_INTERVAL`, `reconciler.rs`; `wiring.rs` |
 | Chain drain timeout (remove/rebuild) | 30 s | `CHAIN_DRAIN_TIMEOUT`, `camera_registry.rs` |
 | Synthetic ingest cadence | default: keyframe every 30 frames, frame interval `segment_duration/30` (one keyframe per segment); overridden by `synthetic://…?fps=` (frame interval `1/fps`) and `?keyframe_every=` (`synthetic_cadence`) | `wiring.rs` |
 | Retention sweep interval | 3 600 s | `wiring.rs` |
@@ -311,27 +315,17 @@ The recorder's `target_segment_duration` comes from
   off runtime config (URL scheme, `enabled` flags, model presence), so
   one binary serves dev, test, and prod. The only server cargo feature is
   `dev-noauth` (safety gate, [server/runtime](runtime.md)).
-- **D5 — Camera mutations reach the registry through a trait handle, not a
-  command channel.** `GraphQLContext` carries `Arc<dyn CameraLifecycle>`
-  (`falcon-api`), implemented by the server's `RegistryCameraLifecycle`
-  over the `CameraRegistry`. A trait call gives the mutation a synchronous
-  `Result` — "camera chain failed to start" surfaces as the mutation's own
-  field error — which a fire-and-forget command channel cannot without
-  reinventing request/response on top. Rejected: an mpsc command channel
-  (loses the error path), and putting the registry type itself in the
-  context (would drag `falcon-server` internals into `falcon-api`).
-- **D6 — Runtime cameras run on pinned defaults.** `addCamera` carries
-  only name/url/transport, so a DB-only camera runs with
-  `camera_config_from_row`'s pinned values: segment duration 2 s,
-  `retention_days = 0` (keep forever — an admin-created camera is never
-  silently deleted), motion gating off (always record), detection and face
-  opted in (still gated on the global `detection.enabled` /
-  `face.enabled`). Declaring the camera in the config file overrides all
-  of this at the next boot (config resolves conflicts, pinned above).
-  Rejected: widening `AddCameraInput` to the full config shape now — the
-  admin UI that would exercise it ships later
-  (`SLICES.md` S73), and a guessed input shape would freeze into a public
-  contract.
+- **D5 — Camera writes reach the registry through a trait handle and a
+  poll.** `ApiContext` carries `Arc<dyn CameraLifecycle>` (`falcon-api`),
+  implemented by the server's `ReconcilerLifecycle`, so a write applies at
+  once; the reconciler's poll covers every other writer. Both converge on
+  one comparison of revisions, so applying twice is a no-op. Rejected:
+  database notifications (`LISTEN`/`NOTIFY` exists on PostgreSQL only).
+- **D6 — Every camera runs its stored settings.** A camera's whole
+  configuration is one `CameraSettings` document on its row (adr/0044);
+  an API-added camera without settings gets `CameraSettings::default()`:
+  segment 2 s, `retention_days = 0` (keep forever), motion gating off,
+  detection and face opted in (still gated on the global switches).
 - **D7 — The CV scheduler consumes one registry-owned channel, not a
   rebuilt merge.** Rebuilding the scheduler's `select_all` merge on every
   camera change would mean restarting the scheduler (dropping its

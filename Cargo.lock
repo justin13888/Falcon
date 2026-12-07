@@ -1777,6 +1777,7 @@ dependencies = [
  "figment",
  "futures",
  "hex",
+ "http",
  "image",
  "include_dir",
  "jiff 1.0.2",

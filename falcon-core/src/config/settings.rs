@@ -126,7 +126,7 @@ impl Default for CameraSettings {
             motion_source: MotionSource::Luma,
             onvif_motion_hold_seconds: super::default_onvif_motion_hold_seconds(),
             onvif_max_alarm_seconds: super::default_onvif_max_alarm_seconds(),
-            segment_duration_seconds: 2.0,
+            segment_duration_seconds: super::default_segment_duration_seconds(),
             llhls: false,
             part_duration_seconds: super::default_part_duration_seconds(),
             retention_days: 0,
@@ -211,6 +211,16 @@ impl CameraConfig {
             detection_enabled,
             face_enabled,
         }
+    }
+
+    /// Every range and cross-field rule a camera must pass to run: what the
+    /// import, the API and the reconciler each check.
+    ///
+    /// # Errors
+    ///
+    /// The broken rules.
+    pub fn check(&self) -> Result<(), ValidationErrors> {
+        self.validate()
     }
 
     /// The camera's identity columns.

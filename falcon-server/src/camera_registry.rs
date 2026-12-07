@@ -3,20 +3,16 @@
 //! camera's supervised chain (child cancellation token, task join handles,
 //! HLS assembler registration, keyframe broadcaster + CV feed when teed).
 //!
-//! Boot populates it — once per configured camera, then once per DB-only
-//! camera row created through the API in an earlier run — and afterwards it
-//! is the **single mutation point**: the API's camera writes reach it
-//! through the [`falcon_api::CameraLifecycle`] handle in `ApiContext`
-//! and start, rebuild, or tear down chains while the process keeps running.
+//! The reconciler (`crate::reconciler`) is its only driver: it starts,
+//! rebuilds and stops chains to match the cameras stored in the database
+//! (adr/0044), at boot, after each API write, and on its poll.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use async_trait::async_trait;
-use falcon_api::{CameraLifecycle, CameraLifecycleError};
 use falcon_core::{
     CameraConfig, CameraId, Clock, EventBus, GracefulShutdown, HealthSignal, IngestConfig,
-    RecordingCursors, RtspTransport, await_with_timeout,
+    RecordingCursors, await_with_timeout,
 };
 use falcon_db::Repositories;
 use falcon_ingest::KeyframeBroadcaster;
@@ -30,7 +26,6 @@ use tokio::sync::{Mutex, mpsc};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::{Instrument as _, error, info, warn};
-use url::Url;
 
 use falcon_ingest::{build_camera_ingest, build_substream_ingest};
 
@@ -51,72 +46,6 @@ const HLS_WINDOW_SEGMENTS: usize = 12;
 /// same figure as the process-wide shutdown drain ([core/shutdown],
 /// server/wiring.md runtime lifecycle).
 const CHAIN_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-
-/// Pinned settings for a camera that exists only as a DB row (created through
-/// `addCamera`, which carries just name/url/transport). Config-declared
-/// cameras never use these — the config file is their source of truth.
-///
-/// - segment duration 2 s (the testkit/dev default),
-/// - `retention_days = 0` (keep forever — a runtime camera is never silently
-///   deleted; declare it in config to opt into retention),
-/// - motion gating off (always record — the safe default),
-/// - detection and face opted **in** (still gated on the global
-///   `detection.enabled` / `face.enabled` switches).
-pub(crate) const RUNTIME_CAMERA_SEGMENT_DURATION_SECONDS: f32 = 2.0;
-
-/// LL-HLS part target for a DB-only camera, matching the config default
-/// (configuration.md `cameras.*.part_duration_seconds`).
-pub(crate) const RUNTIME_CAMERA_PART_DURATION_SECONDS: f32 = 0.5;
-
-/// Build the [`CameraConfig`] a DB-only camera row runs with (see
-/// [`RUNTIME_CAMERA_SEGMENT_DURATION_SECONDS`] for the pinned defaults).
-pub(crate) fn camera_config_from_row(row: &falcon_db::Camera) -> Result<CameraConfig, WiringError> {
-    let url = Url::parse(&row.url).map_err(|e| WiringError::InvalidCameraUrl {
-        url: row.url.clone(),
-        reason: e.to_string(),
-    })?;
-    Ok(CameraConfig {
-        id: row.id,
-        name: row.name.clone(),
-        url,
-        // A camera row carries one URL, so a runtime camera is analysed on
-        // its main-stream keyframes; give it a substream through the config
-        // file (configuration.md `substream_url`) until camera settings
-        // move into the database.
-        substream_url: None,
-        username: None,
-        password_env: None,
-        password: None,
-        // Runtime cameras have no ONVIF endpoint: pull-point events are
-        // configured per camera in the config file only
-        // (configuration.md `onvif_url`).
-        onvif_url: None,
-        onvif_events: false,
-        motion_source: falcon_core::MotionSource::Luma,
-        onvif_motion_hold_seconds: 5.0,
-        onvif_max_alarm_seconds: 300.0,
-        transport: match row.transport.as_str() {
-            "udp" => RtspTransport::Udp,
-            _ => RtspTransport::Tcp,
-        },
-        segment_duration_seconds: RUNTIME_CAMERA_SEGMENT_DURATION_SECONDS,
-        llhls: false,
-        part_duration_seconds: RUNTIME_CAMERA_PART_DURATION_SECONDS,
-        retention_days: 0,
-        motion_gating: false,
-        motion_sensitivity: 0.02,
-        motion_luma_threshold: 12,
-        motion_cooldown_seconds: 10.0,
-        // `addCamera` carries no zones: a runtime camera runs zoneless (the
-        // implicit whole-frame zone — moot while `motion_gating` is pinned
-        // off). Declare the camera in config to give it zones. Masks set
-        // through the API apply at start like zone overrides.
-        zones: Vec::new(),
-        masks: Vec::new(),
-        detection_enabled: true,
-        face_enabled: true,
-    })
-}
 
 /// Everything a camera chain is built from. One instance, owned by the
 /// registry; the composition root fills it in during boot.
@@ -165,16 +94,11 @@ pub(crate) struct CameraRegistryDeps {
     pub recording_cursors: RecordingCursors,
 }
 
-/// A running camera's handles: its chain token (a child of the root shutdown
-/// token), every task spawned for it, and the **base** configuration the
-/// chain was requested with — config-file values for declared cameras, the
-/// pinned runtime defaults for DB-only ones, *without* the `zones_json`
-/// override baked in. `rebuild_current` restarts from this base so
-/// [`CameraRegistry::start`] re-reads the override fresh (a cleared override
-/// must fall back to the base zones, not to a stale copy of the old
-/// override).
+/// A running camera's handles: its chain token (a child of the generation's
+/// shutdown token), every task spawned for it, and the stored configuration
+/// revision it was built from.
 struct CameraChain {
-    base_cfg: CameraConfig,
+    revision: i64,
     token: CancellationToken,
     tasks: Vec<JoinHandle<()>>,
 }
@@ -200,13 +124,7 @@ impl CameraRegistry {
     ///
     /// A construction failure (unsupported scheme) returns before anything is
     /// registered or spawned, so the registry is left untouched.
-    pub(crate) async fn start(&self, base_cfg: &CameraConfig) -> Result<(), WiringError> {
-        // Apply the camera's `zones_json` override, when one is set: DB
-        // zones written by `setCameraZones` are authoritative over the
-        // base (config-file) zones (stream/recording.md precedence rule).
-        // Every chain build — boot, addCamera, rebuild — goes through this
-        // one merge point.
-        let cfg = &self.config_with_zone_override(base_cfg).await?;
+    pub(crate) async fn start(&self, cfg: &CameraConfig, revision: i64) -> Result<(), WiringError> {
         // Fallible construction first: nothing is registered until the ingest
         // exists, so an error here leaves no trace. Ingest audio demux is on
         // iff the audio subsystem is (`audio.enabled` ⇒ `audio_frames`
@@ -458,7 +376,7 @@ impl CameraRegistry {
         chains.insert(
             cfg.id,
             CameraChain {
-                base_cfg: base_cfg.clone(),
+                revision,
                 token,
                 tasks,
             },
@@ -468,87 +386,28 @@ impl CameraRegistry {
         Ok(())
     }
 
-    /// Resolve the camera's effective configuration: when the `cameras` row
-    /// carries a `zones_json` override (written by `setCameraZones`), it
-    /// replaces the base config's zone list — DB zones are authoritative
-    /// over config zones until cleared (stream/recording.md precedence
-    /// rule). The override is re-validated with the config loader's own
-    /// zone rules: the mutations validate before writing, so a failure here
-    /// means an out-of-band edit, and a zone that could never fire must
-    /// abort the chain build rather than silently never record. The
-    /// `masks_json` override (adr/0038) replaces the base masks the same way.
-    async fn config_with_zone_override(
-        &self,
-        base_cfg: &CameraConfig,
-    ) -> Result<CameraConfig, WiringError> {
-        let zones = match self.deps.repos.cameras.get_zones(base_cfg.id).await {
-            Ok(zones) => zones,
-            // No row yet (defensive: boot reconciles rows before starting
-            // chains) — nothing to override.
-            Err(falcon_db::DbError::NotFound { .. }) => None,
-            Err(e) => return Err(WiringError::Database(e)),
-        };
-        // The mask override (adr/0038) follows the same precedence rule.
-        let masks = match self.deps.repos.cameras.get_masks(base_cfg.id).await {
-            Ok(masks) => masks,
-            Err(falcon_db::DbError::NotFound { .. }) => None,
-            Err(e) => return Err(WiringError::Database(e)),
-        };
-        let invalid = |reason: String| WiringError::InvalidCameraZones {
-            camera: base_cfg.id,
-            reason,
-        };
-        let mut cfg = base_cfg.clone();
-        if let Some(zones) = zones {
-            falcon_core::validate_camera_zones(&zones).map_err(|e| {
-                invalid(
-                    e.message
-                        .as_ref()
-                        .map_or_else(|| e.code.to_string(), std::string::ToString::to_string),
-                )
-            })?;
-            cfg.zones = zones;
-        }
-        if let Some(masks) = masks {
-            falcon_core::validate_camera_masks(&masks).map_err(|e| {
-                invalid(
-                    e.message
-                        .as_ref()
-                        .map_or_else(|| e.code.to_string(), std::string::ToString::to_string),
-                )
-            })?;
-            cfg.masks = masks;
-        }
-        Ok(cfg)
-    }
-
     /// Teardown-then-rebuild — not in-place mutation (server/wiring.md): the
     /// old chain is cancelled and awaited, then a fresh chain is built from
     /// `cfg`. The rebuild is a recording boundary, not a data loss.
-    pub(crate) async fn rebuild(&self, cfg: &CameraConfig) -> Result<(), WiringError> {
+    pub(crate) async fn rebuild(
+        &self,
+        cfg: &CameraConfig,
+        revision: i64,
+    ) -> Result<(), WiringError> {
         self.stop(cfg.id).await;
-        self.start(cfg).await
+        self.start(cfg, revision).await
     }
 
-    /// Rebuild a running camera from its stored **base** config — the zone
-    /// mutations' hook: `start` re-reads `zones_json`, so the fresh chain
-    /// picks up the new (or cleared) override. Returns whether a chain was
-    /// running; a stopped camera is a no-op and the persisted zones apply at
-    /// its next start.
-    pub(crate) async fn rebuild_current(&self, id: CameraId) -> Result<bool, WiringError> {
-        let base_cfg = self
-            .chains
+    /// The configuration revision each running chain was built from
+    /// (adr/0044): the reconciler rebuilds a chain whose stored revision
+    /// moved on.
+    pub(crate) async fn running_revisions(&self) -> HashMap<CameraId, i64> {
+        self.chains
             .lock()
             .await
-            .get(&id)
-            .map(|chain| chain.base_cfg.clone());
-        match base_cfg {
-            Some(cfg) => {
-                self.rebuild(&cfg).await?;
-                Ok(true)
-            }
-            None => Ok(false),
-        }
+            .iter()
+            .map(|(id, chain)| (*id, chain.revision))
+            .collect()
     }
 
     /// Cancel the camera's child token, await its chain with the bounded
@@ -590,6 +449,15 @@ impl CameraRegistry {
     #[cfg(test)]
     pub(crate) async fn is_running(&self, id: CameraId) -> bool {
         self.chains.lock().await.contains_key(&id)
+    }
+
+    /// Stop every chain, releasing what each holds in the process-wide HLS
+    /// registry: the end of a runtime generation (adr/0044).
+    pub(crate) async fn stop_all(&self) {
+        let ids: Vec<CameraId> = self.chains.lock().await.keys().copied().collect();
+        for id in ids {
+            self.stop(id).await;
+        }
     }
 
     /// Hand every remaining chain's join handles to the process-wide drain.
@@ -656,55 +524,35 @@ where
     })
 }
 
-/// The [`CameraLifecycle`] implementation handed to the API: maps
-/// the committed DB row onto a [`CameraConfig`] (config-declared fields for
-/// runtime cameras come from the pinned defaults) and drives the registry.
-pub(crate) struct RegistryCameraLifecycle {
-    registry: Arc<CameraRegistry>,
-}
-
-impl RegistryCameraLifecycle {
-    pub(crate) fn new(registry: Arc<CameraRegistry>) -> Self {
-        Self { registry }
-    }
-}
-
-#[async_trait]
-impl CameraLifecycle for RegistryCameraLifecycle {
-    async fn camera_added(&self, camera: &falcon_db::Camera) -> Result<(), CameraLifecycleError> {
-        let cfg =
-            camera_config_from_row(camera).map_err(|e| CameraLifecycleError(e.to_string()))?;
-        self.registry
-            .start(&cfg)
-            .await
-            .map_err(|e| CameraLifecycleError(e.to_string()))
-    }
-
-    async fn camera_updated(&self, camera: &falcon_db::Camera) -> Result<(), CameraLifecycleError> {
-        let cfg =
-            camera_config_from_row(camera).map_err(|e| CameraLifecycleError(e.to_string()))?;
-        self.registry
-            .rebuild(&cfg)
-            .await
-            .map_err(|e| CameraLifecycleError(e.to_string()))
-    }
-
-    async fn camera_removed(&self, camera_id: CameraId) -> Result<(), CameraLifecycleError> {
-        // Removing a camera that never ran (or already stopped) is a no-op.
-        self.registry.stop(camera_id).await;
-        Ok(())
-    }
-
-    async fn camera_zones_changed(&self, camera_id: CameraId) -> Result<(), CameraLifecycleError> {
-        // Rebuild from the stored base config; `start` re-reads the
-        // committed `zones_json`. A camera with no running chain is a no-op
-        // — the persisted zones apply at its next start.
-        self.registry
-            .rebuild_current(camera_id)
-            .await
-            .map(|_| ())
-            .map_err(|e| CameraLifecycleError(e.to_string()))
-    }
+/// A registry over `infra` for tests, analysing with `analysis` when given.
+#[cfg(test)]
+pub(crate) fn test_registry(
+    infra: &testkit::TestInfra,
+    shutdown: &GracefulShutdown,
+    analysis: Option<Arc<crate::wiring::AnalysisRig>>,
+) -> Arc<CameraRegistry> {
+    CameraRegistry::new(CameraRegistryDeps {
+        repos: infra.repos.clone(),
+        media: infra.media.clone(),
+        chunk_duration: std::time::Duration::from_secs(60),
+        event_bus: infra.bus.clone(),
+        hls_registry: HlsRegistry::new(),
+        clock: falcon_core::WallClock::shared(),
+        ingest: IngestConfig::default(),
+        shutdown: shutdown.clone(),
+        cv_keyframes: None,
+        analysis,
+        motion_gates: Arc::new(MotionGateDirectory::default()),
+        // Test chains run synthetic H.264 streams on the CPU backend's
+        // capability, so no gate ever fails open for codec reasons.
+        analysis_capability: falcon_vision::AnalysisCapability {
+            backend: "openh264".to_string(),
+            codecs: vec![VideoCodec::H264],
+        },
+        audio_frames: None,
+        cv_cleanup: Arc::default(),
+        recording_cursors: RecordingCursors::new(),
+    })
 }
 
 #[cfg(test)]
@@ -712,8 +560,8 @@ impl CameraLifecycle for RegistryCameraLifecycle {
 mod tests {
     use std::time::Duration;
 
-    use falcon_core::WallClock;
     use testkit::{TestInfra, synthetic_camera_config};
+    use url::Url;
 
     use super::*;
 
@@ -736,28 +584,7 @@ mod tests {
         shutdown: &GracefulShutdown,
         analysis: Option<Arc<crate::wiring::AnalysisRig>>,
     ) -> Arc<CameraRegistry> {
-        CameraRegistry::new(CameraRegistryDeps {
-            repos: infra.repos.clone(),
-            media: infra.media.clone(),
-            chunk_duration: std::time::Duration::from_secs(60),
-            event_bus: infra.bus.clone(),
-            hls_registry: HlsRegistry::new(),
-            clock: WallClock::shared(),
-            ingest: IngestConfig::default(),
-            shutdown: shutdown.clone(),
-            cv_keyframes: None,
-            analysis,
-            motion_gates: Arc::new(MotionGateDirectory::default()),
-            // Test chains run synthetic H.264 streams on the CPU backend's
-            // capability, so no gate ever fails open for codec reasons.
-            analysis_capability: falcon_vision::AnalysisCapability {
-                backend: "openh264".to_string(),
-                codecs: vec![VideoCodec::H264],
-            },
-            audio_frames: None,
-            cv_cleanup: Arc::default(),
-            recording_cursors: RecordingCursors::new(),
-        })
+        test_registry(infra, shutdown, analysis)
     }
 
     async fn segment_count(infra: &TestInfra, id: CameraId) -> usize {
@@ -810,7 +637,7 @@ mod tests {
             .await
             .unwrap();
 
-        registry.start(&cfg).await.unwrap();
+        registry.start(&cfg, 1).await.unwrap();
         assert!(registry.is_running(id).await);
         assert!(registry.deps.hls_registry.get(id).is_some());
 
@@ -836,7 +663,7 @@ mod tests {
             .insert_camera_row(&testkit::camera_row(id, "doomed"))
             .await
             .unwrap();
-        registry.start(&fast_camera(id, "doomed")).await.unwrap();
+        registry.start(&fast_camera(id, "doomed"), 1).await.unwrap();
         wait_for_segments(&infra, id, 2).await;
 
         assert!(registry.stop(id).await, "a running chain was removed");
@@ -877,15 +704,15 @@ mod tests {
                 .await
                 .unwrap();
         }
-        registry.start(&fast_camera(a, "cam-a")).await.unwrap();
-        registry.start(&fast_camera(b, "cam-b")).await.unwrap();
+        registry.start(&fast_camera(a, "cam-a"), 1).await.unwrap();
+        registry.start(&fast_camera(b, "cam-b"), 1).await.unwrap();
         wait_for_segments(&infra, a, 2).await;
         let b_before = wait_for_segments(&infra, b, 2).await;
 
         // Reconfigure A (new name → new chain); B must keep recording.
         let mut new_cfg = fast_camera(a, "cam-a-renamed");
         new_cfg.segment_duration_seconds = 0.5;
-        registry.rebuild(&new_cfg).await.unwrap();
+        registry.rebuild(&new_cfg, 2).await.unwrap();
 
         // A records again after the rebuild, into a *fresh* recording row —
         // the rebuild is a recording boundary, not silent continuation. The
@@ -931,7 +758,7 @@ mod tests {
         let mut cfg = fast_camera(id, "bad");
         cfg.url = Url::parse("http://cam.example/mjpeg").unwrap();
 
-        let err = registry.start(&cfg).await.expect_err("must refuse");
+        let err = registry.start(&cfg, 1).await.expect_err("must refuse");
         assert!(matches!(err, WiringError::UnsupportedCameraScheme(_)));
         assert!(!registry.is_running(id).await);
         assert!(registry.deps.hls_registry.get(id).is_none());
@@ -951,242 +778,13 @@ mod tests {
             .insert_camera_row(&testkit::camera_row(id, "dup"))
             .await
             .unwrap();
-        registry.start(&fast_camera(id, "dup")).await.unwrap();
+        registry.start(&fast_camera(id, "dup"), 1).await.unwrap();
         let err = registry
-            .start(&fast_camera(id, "dup"))
+            .start(&fast_camera(id, "dup"), 1)
             .await
             .expect_err("second start must fail");
         assert!(matches!(err, WiringError::CameraAlreadyRunning(_)));
         registry.stop(id).await;
-    }
-
-    fn zone(name: &str, sensitivity: Option<f32>) -> falcon_core::ZoneConfig {
-        falcon_core::ZoneConfig {
-            name: name.to_string(),
-            polygon: vec![[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]],
-            sensitivity,
-            ..falcon_core::ZoneConfig::default()
-        }
-    }
-
-    /// S77 precedence rule (stream/recording.md): a `zones_json` override
-    /// replaces the base config's zones; clearing it falls back to the base
-    /// — never to a stale copy of the old override.
-    #[tokio::test]
-    async fn db_zone_override_wins_and_clearing_restores_config_zones() {
-        let infra = TestInfra::new().await.unwrap();
-        let shutdown = GracefulShutdown::new();
-        let registry = registry_over(&infra, &shutdown).await;
-
-        let id = CameraId::new();
-        infra
-            .insert_camera_row(&testkit::camera_row(id, "zoned"))
-            .await
-            .unwrap();
-        let mut base = fast_camera(id, "zoned");
-        base.zones = vec![zone("config-zone", None)];
-
-        // No override: the base (config) zones stand.
-        let effective = registry.config_with_zone_override(&base).await.unwrap();
-        assert_eq!(effective.zones.len(), 1);
-        assert_eq!(effective.zones[0].name, "config-zone");
-
-        // Override set: DB zones win.
-        infra
-            .repos
-            .cameras
-            .set_zones(id, Some(vec![zone("db-zone", Some(0.05))]))
-            .await
-            .unwrap();
-        let effective = registry.config_with_zone_override(&base).await.unwrap();
-        assert_eq!(effective.zones.len(), 1);
-        assert_eq!(effective.zones[0].name, "db-zone");
-        assert_eq!(effective.zones[0].sensitivity, Some(0.05));
-
-        // Cleared: back to the config zones.
-        infra.repos.cameras.set_zones(id, None).await.unwrap();
-        let effective = registry.config_with_zone_override(&base).await.unwrap();
-        assert_eq!(effective.zones[0].name, "config-zone");
-    }
-
-    /// adr/0038: a `masks_json` override replaces the config masks, leaves
-    /// the zones alone, and clearing it restores the config masks; an
-    /// invalid one refuses the chain build.
-    #[tokio::test]
-    async fn db_mask_override_wins_and_clearing_restores_config_masks() {
-        let infra = TestInfra::new().await.unwrap();
-        let shutdown = GracefulShutdown::new();
-        let registry = registry_over(&infra, &shutdown).await;
-        let id = CameraId::new();
-        infra
-            .insert_camera_row(&testkit::camera_row(id, "masked"))
-            .await
-            .unwrap();
-        let mask = |name: &str| falcon_core::MaskConfig {
-            name: name.to_string(),
-            polygon: vec![[0.1, 0.1], [0.9, 0.1], [0.9, 0.9]],
-        };
-        let mut base = fast_camera(id, "masked");
-        base.zones = vec![zone("config-zone", None)];
-        base.masks = vec![mask("config-mask")];
-
-        let effective = registry.config_with_zone_override(&base).await.unwrap();
-        assert_eq!(effective.masks, vec![mask("config-mask")]);
-
-        let cameras = &infra.repos.cameras;
-        cameras
-            .set_masks(id, Some(vec![mask("db-mask")]))
-            .await
-            .unwrap();
-        let effective = registry.config_with_zone_override(&base).await.unwrap();
-        assert_eq!(effective.masks, vec![mask("db-mask")]);
-        assert_eq!(effective.zones[0].name, "config-zone");
-
-        cameras.set_masks(id, None).await.unwrap();
-        let effective = registry.config_with_zone_override(&base).await.unwrap();
-        assert_eq!(effective.masks, vec![mask("config-mask")]);
-
-        let broken = falcon_core::MaskConfig {
-            name: "line".into(),
-            polygon: vec![[0.0, 0.0], [1.0, 1.0]],
-        };
-        cameras.set_masks(id, Some(vec![broken])).await.unwrap();
-        assert!(matches!(
-            registry.config_with_zone_override(&base).await.unwrap_err(),
-            WiringError::InvalidCameraZones { .. }
-        ));
-    }
-
-    /// An out-of-band `zones_json` override that fails the config loader's
-    /// zone validation aborts the chain build loudly — a zone that could
-    /// never fire must not silently never record.
-    #[tokio::test]
-    async fn invalid_db_zone_override_refuses_chain_start() {
-        let infra = TestInfra::new().await.unwrap();
-        let shutdown = GracefulShutdown::new();
-        let registry = registry_over(&infra, &shutdown).await;
-
-        let id = CameraId::new();
-        infra
-            .insert_camera_row(&testkit::camera_row(id, "bad-zones"))
-            .await
-            .unwrap();
-        // A two-vertex "polygon" would be refused at config load; the repo
-        // stores what it is given (validation is the mutations' contract).
-        infra
-            .repos
-            .cameras
-            .set_zones(
-                id,
-                Some(vec![falcon_core::ZoneConfig {
-                    name: "line".into(),
-                    polygon: vec![[0.0, 0.0], [1.0, 1.0]],
-                    sensitivity: None,
-                    ..falcon_core::ZoneConfig::default()
-                }]),
-            )
-            .await
-            .unwrap();
-
-        let err = registry
-            .start(&fast_camera(id, "bad-zones"))
-            .await
-            .expect_err("invalid override must refuse the chain");
-        assert!(
-            matches!(err, WiringError::InvalidCameraZones { .. }),
-            "{err}"
-        );
-        assert!(!registry.is_running(id).await);
-        assert!(!shutdown.is_shutting_down());
-    }
-
-    /// S77: `rebuild_current` (the `camera_zones_changed` hook) rebuilds a
-    /// RUNNING camera so a zone write takes effect without a restart — a
-    /// recording boundary, like `updateCamera` — and no-ops for a camera
-    /// with no chain.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn zone_change_rebuilds_the_running_camera() {
-        let infra = TestInfra::new().await.unwrap();
-        let shutdown = GracefulShutdown::new();
-        let registry = registry_over(&infra, &shutdown).await;
-
-        let id = CameraId::new();
-        infra
-            .insert_camera_row(&testkit::camera_row(id, "live-zoned"))
-            .await
-            .unwrap();
-        registry
-            .start(&fast_camera(id, "live-zoned"))
-            .await
-            .unwrap();
-        wait_for_segments(&infra, id, 2).await;
-
-        // The mutation's write path: persist the override, then the hook.
-        infra
-            .repos
-            .cameras
-            .set_zones(id, Some(vec![zone("driveway", Some(0.03))]))
-            .await
-            .unwrap();
-        assert!(
-            registry.rebuild_current(id).await.unwrap(),
-            "a running camera was rebuilt"
-        );
-        assert!(registry.is_running(id).await);
-
-        // The rebuild is a recording boundary: a fresh recording row opens.
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        loop {
-            let recordings = infra
-                .repos
-                .recordings
-                .list_for_camera(id, 50, 0)
-                .await
-                .unwrap();
-            if recordings.len() >= 2 {
-                break;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "no new recording opened after the zone rebuild"
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        assert!(!shutdown.is_shutting_down());
-        registry.stop(id).await;
-
-        // No chain: the hook is a no-op (zones apply at the next start).
-        assert!(!registry.rebuild_current(id).await.unwrap());
-    }
-
-    /// The DB-row → CameraConfig mapping pins the runtime-camera defaults.
-    #[test]
-    fn camera_config_from_row_uses_pinned_defaults() {
-        let row = testkit::camera_row(CameraId::new(), "from-row");
-        let cfg = camera_config_from_row(&row).unwrap();
-        assert_eq!(cfg.id, row.id);
-        assert_eq!(cfg.name, "from-row");
-        assert_eq!(cfg.url.as_str(), row.url);
-        assert_eq!(
-            cfg.segment_duration_seconds,
-            RUNTIME_CAMERA_SEGMENT_DURATION_SECONDS
-        );
-        assert_eq!(cfg.retention_days, 0, "runtime cameras keep forever");
-        assert!(!cfg.motion_gating, "always record by default");
-        assert!(
-            cfg.substream_url.is_none(),
-            "a runtime camera is analysed on its main-stream keyframes"
-        );
-        assert!(cfg.detection_enabled);
-        assert!(cfg.face_enabled);
-    }
-
-    #[test]
-    fn camera_config_from_row_refuses_unparsable_urls() {
-        let mut row = testkit::camera_row(CameraId::new(), "bad-url");
-        row.url = "not a url".into();
-        let err = camera_config_from_row(&row).expect_err("must refuse");
-        assert!(matches!(err, WiringError::InvalidCameraUrl { .. }));
     }
 
     /// Detects nothing: these chains never decode a real picture.
@@ -1226,7 +824,7 @@ mod tests {
             .unwrap();
         let component = format!("cv:camera:{}", cfg.id);
         let mut events = infra.bus.subscribe();
-        registry.start(cfg).await.unwrap();
+        registry.start(cfg, 1).await.unwrap();
         let reported = tokio::time::timeout(within, async {
             while let Some(evt) = events.next().await {
                 if let falcon_core::EventPayload::SystemHealth(h) = &evt.payload

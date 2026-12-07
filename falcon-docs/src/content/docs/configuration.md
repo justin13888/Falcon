@@ -3,16 +3,27 @@ title: "Configuration"
 status: draft
 ---
 
-**Owns:** `falcon-core/src/config.rs`, `falcon-core/src/zones.rs`, `deploy/falcon.example.toml`
+**Owns:** `falcon-core/src/config.rs`, `falcon-core/src/config/settings.rs`, `falcon-core/src/zones.rs`, `deploy/falcon.example.toml`, `deploy/cameras.example.toml`
 **Related:** [architecture](architecture.md), [core/errors](core/errors.md), [storage/encryption](storage/encryption.md), [api/auth](api/auth.md), [api/http](api/http.md), [server/wiring](server/wiring.md), [server/runtime](server/runtime.md), [cv/pipeline](cv/pipeline.md), [cv/audio](cv/audio.md), [stream/recording](stream/recording.md)
 
 ## Purpose
 
-One typed configuration tree (`FalconConfig`) is the sole input to the
-composition root: every tunable in the system is a key in this tree, loaded
-once at startup, validated before any service starts, and then passed down
-by value. This document is the complete key reference — sections, defaults,
-validation rules, and the duration string format.
+Configuration comes in two parts ([ADR 0044](/developer/decisions/0044-runtime-configuration-in-the-database/)):
+
+- **Bootstrap** (`FalconConfig`): what the process needs before it can
+  read its database — `[server]`, `[observability]`, `[storage]` with its
+  key vault, `[database]` and `[auth]`. Loaded once at startup from a TOML
+  file and `FALCON_*` variables; changing it means a restart.
+- **Runtime** (in the database): the global settings document
+  (`RuntimeSettings`: `[ingest]`, `[detection]`, `[face]`, `[audio]`) and
+  every camera (`CameraSettings`, zones, masks, sealed credentials). Edited
+  through `/api/settings` and `/api/cameras` and applied without a
+  restart; seeded or migrated from a file with `falcon config import`.
+
+This document is the complete key reference — sections, defaults,
+validation rules, and the duration string format. The runtime sections keep
+their file shape because that is the import format; the API carries the
+same fields with durations as `*_seconds` numbers.
 
 ## Design
 
@@ -42,21 +53,40 @@ filesystem `root`. A layer naming the same variant, or no tag (e.g.
 `FALCON_STORAGE__PRIMARY__ROOT` alone), still merges key by key. Errors
 still name the layer (file or env) a bad value came from.
 
-After extraction, `load` runs `validator::Validate` on the tree, then
-explicitly validates each `cameras.*` entry (because `#[validate(nested)]`
-does not descend into map values), surfacing the first failure with the
-offending camera key (`falcon-core/src/config.rs:67-81`). `load` also
-validates the encryption section via `EncryptionConfig::check()` and enforces
-the `[auth]` rules below.
+Before extraction, `load` refuses any section that moved into the
+database (`ingest`, `detection`, `face`, `audio`, `cameras`) in the file or
+a `FALCON_*` variable, with `ConfigError::MovedToDatabase` naming the
+section and `falcon config import`. After extraction it runs
+`validator::Validate` on the tree, validates the encryption section via
+`EncryptionConfig::check()` and enforces the `[auth]` rules below.
 `cargo run -- config-validate` exercises exactly this path
 (`falcon-server/src/main.rs:63-71`).
 
 Every struct in the tree is `#[serde(deny_unknown_fields, default)]`
 (`falcon-core/src/config.rs:28` and all sections): a misspelled key is a
-load error, and any omitted key falls back to its default. The one
-exception is `CameraConfig`, which is `deny_unknown_fields` **without**
-`default` — its fields are required per the camera table below, so an
-omitted camera key is a load error, not a fallback.
+load error, and any omitted key falls back to its default. A camera in an
+import file requires `id`, `name` and `url`; every other key falls back to
+the same default an API-added camera gets.
+
+### Runtime settings and cameras
+
+`falcon config import FILE` (`falcon-server/src/config_import.rs`) reads a
+file shaped like the single configuration file used to be
+(`ConfigImport`), so an old `falcon.toml` imports as it is and its
+bootstrap sections are ignored. Each of `[ingest]`, `[detection]`,
+`[face]`, `[audio]` present replaces that section of the stored settings;
+one absent is left alone. Each `[cameras.<label>]` is created or updated by
+its `id` (the label only names it in errors). A camera's password is read
+once, from the variable `password_env` names, and sealed under the master
+key; a URL carrying credentials is refused. Everything is checked before
+anything is written, and a running server applies the result within its
+10 s poll. `falcon camera-test --camera LABEL --config FILE` reads its
+camera from such a file.
+
+The settings document has a revision: `PUT /api/settings` names the
+revision it read and is refused with a 409 when another write landed first.
+A saved document rebuilds the runtime in-process; one that cannot start
+(a model that does not load) is rolled back and answered with a 422.
 
 **Every key is consumed by exactly one component or does not exist.** A key
 the wiring never reads is a bug in either the config or the wiring.
@@ -274,15 +304,15 @@ label, the embedded `id` is the UUID used in the database
 | `name` | required | length ≥ 1 | display name |
 | `url` | required | scheme ∈ {rtsp, synthetic} | frame source: `rtsp://` = production RTSP ingest; `synthetic://` = built-in test-pattern ingest (dev/test/bench) |
 | `substream_url` | unset | scheme ∈ {rtsp, synthetic} | the low-resolution H.264 substream (about 640x360) motion and object detection analyse instead of `url`; same credentials. Unset, analysis sees only the main stream's keyframes |
-| `username` | unset | requires `password_env` | camera credentials |
-| `password_env` | unset | — | env var holding the password |
+| `username` | unset | requires `password_env` | camera credentials, sealed with the password in the database (API: `credentials`; responses show only `has_credentials`) |
+| `password_env` | unset | import only | variable the importer reads the password from; never stored |
 | `onvif_url` | unset | scheme ∈ {http, https} | ONVIF device-service endpoint (conventionally `http://<host>/onvif/device_service`), consumed by the pull-point event subscription (`onvif_events`, [stream/onvif](stream/onvif.md) D7). **ONVIF is opt-in per camera**: unset means Falcon never speaks ONVIF to the camera. ONVIF authenticates with the same `username`/`password_env` pair as RTSP |
 | `onvif_events` | `false` | requires `onvif_url` | subscribe to the camera's ONVIF pull-point event stream and feed its motion into recording ([stream/recording](stream/recording.md) "ONVIF-triggered force-open", [stream/onvif](stream/onvif.md) D6). With `motion_gating = true` the device's motion reinforces Falcon's visual gate and takes over if that analysis proves impossible for the camera's codec; with `motion_gating = false` it becomes the gate. Opt-in per camera for the same reason `onvif_url` is: capability is declared, never guessed |
 | `motion_source` | `luma` | `luma` \| `onvif` \| `both`; `onvif` and `both` require `onvif_events` | what triggers analysis (adr/0035). `luma`: Falcon's motion regions on every sampled frame. `onvif`: the analysis stream is decoded only while the camera reports motion, and inference covers the whole frame in tiles. `both`: either triggers. Until the camera has sent a motion notification, or while its event feed is lost, `onvif` and `both` analyse as `luma` |
 | `onvif_motion_hold_seconds` | `5.0` | f64, `[0.0, 3600.0]` | how long analysis continues after the camera reports motion ended (`onvif`, `both`) |
 | `onvif_max_alarm_seconds` | `300.0` | f64, `[0.0, 86400.0]`; `0` = never | a camera alarm with no motion-off for this long stops triggering analysis until a fresh motion-start (`onvif`, `both`); recording is unaffected |
 | `transport` | `tcp` | `tcp` \| `udp` | preferred RTP transport (`falcon-core/src/config.rs:437-443`) |
-| `segment_duration_seconds` | required | `[1.0, 60.0]` | target segment length; rounded to keyframe boundaries |
+| `segment_duration_seconds` | `2.0` | `[1.0, 60.0]` | target segment length; rounded to keyframe boundaries |
 | `llhls` | `false` | bool | serve this camera as Low-Latency HLS ([stream/hls](stream/hls.md) D1). Off by default: turning it on changes the on-disk shape of every segment the camera writes (one `moof`+`mdat` becomes a run of parts) and Falcon has no browser harness, so the format is verified against the RFC and a demuxer rather than a real player. With it off the camera serves a byte-identical plain HLS playlist |
 | `part_duration_seconds` | `0.5` | `[0.1, 4.0]`, `≤ segment_duration_seconds` | target LL-HLS partial-segment length ([stream/hls](stream/hls.md) `EXT-X-PART`) — the live-edge latency floor. Parts are held in memory and never written to storage, so lowering this costs CPU and RAM, never disk writes ([operations/host-setup](operations/host-setup.md) "Write budget") |
 | `retention_days` | required | `[0, 3650]` | `0` = keep forever |
@@ -376,27 +406,28 @@ parameters the cadence is one keyframe per target segment duration
   Bare-seconds integers plus one suffix (`ms`/`s`/`m`/`h`/`d`) covers every
   real key without another dependency (`falcon-core/src/config.rs:446-448`).
   Compound durations are rejected on purpose: one format, one parse.
-- **D4 — `BTreeMap` for `cameras`.** Deterministic iteration order makes
-  wiring, logs, and tests reproducible: camera chains start, log, and shut
-  down in a stable order across restarts.
-- **D5 — Secrets are env-indirect.** TOML never holds a secret: S3 secrets
-  via `secret_key_env`, camera passwords via `password_env`, master key via
-  the `env` key vault. Config files can be committed and shipped in images.
+- **D4 — `BTreeMap` for an import's `cameras`.** Deterministic order
+  makes imports, logs and tests reproducible.
+- **D5 — Secrets are never in clear at rest.** TOML never holds a secret:
+  S3 secrets via `secret_key_env`, the master key via the `env` key vault.
+  Camera passwords are sealed under the master key in the database
+  (`credentials_sealed`, adr/0044); an import reads each from the variable
+  its `password_env` names. Config files can be committed and shipped in
+  images.
 
 ## Assumptions
 
-- **A1** — The configuration *file* is immutable for the process lifetime;
-  there is no reload, and changing a key means restarting the process
-  ([architecture](architecture.md) D5 makes restarts cheap). The deliberate
-  exception is the camera set: GraphQL camera mutations act live through
-  the runtime registry, and a persisted zone override can supersede
-  `cameras.*.zones` without a restart
-  ([server/wiring](server/wiring.md), [api/graphql](api/graphql.md)).
+- **A1** — The bootstrap *file* is immutable for the process lifetime;
+  changing a key means restarting the process. Everything else lives in
+  the database and applies without a restart: camera writes through the
+  reconciler, settings writes by rebuilding the runtime generation
+  ([server/wiring](server/wiring.md), adr/0044).
 - **A2** — The process environment is trusted: anyone able to set
   `FALCON_*` env vars is an operator.
 - **A3** — Defaults are development-oriented (`bind` on 3000, relative
   `data/` paths, ops UI on); production deployments always supply a
-  TOML file (`deploy/falcon.example.toml` is the template).
+  TOML file (`deploy/falcon.example.toml` is the template;
+  `deploy/cameras.example.toml` is the import template).
 
 ## Current deviations
 

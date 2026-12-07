@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use eyre::{Result, WrapErr as _, bail};
-use falcon_core::{CameraConfig, CameraId, FalconConfig, RtspTransport};
+use falcon_core::{CameraConfig, CameraId, ConfigImport, FalconConfig, RtspTransport};
 use falcon_ingest::{CameraIngest, OnvifClient, RetinaCameraIngest};
 use falcon_ingest::{probe_onvif, probe_stream};
 use tracing::warn;
@@ -78,40 +78,40 @@ fn run_verify(path: &Path) -> Result<()> {
 }
 
 fn run_probe(config_path: Option<PathBuf>, args: CameraTestArgs) -> Result<()> {
-    // The probe consumes only `[ingest]` tuning (and `--camera` lookups); it
-    // builds no server, auth, or storage stack. A `--url` probe therefore
-    // must not require a fully valid server configuration — the documented
-    // environment is a laptop on the camera's VLAN (server/runtime.md A4) —
-    // so when no config file was named and none is needed, an unloadable
-    // default+env overlay falls back to plain defaults.
-    let cfg = match FalconConfig::load(config_path.as_deref()) {
-        Ok(cfg) => cfg,
-        Err(err) if config_path.is_none() && args.camera.is_none() => {
-            eprintln!(
-                "camera-test: default configuration does not validate ({err}); \
-                 probing with built-in [ingest] defaults"
-            );
-            FalconConfig::default()
-        }
-        Err(err) => return Err(err.into()),
+    // The probe builds no server, auth, or storage stack, and the documented
+    // environment is a laptop on the camera's VLAN (server/runtime.md A4).
+    // Cameras live in a server's database (adr/0044), so `--camera` reads
+    // its camera, with the file's `[ingest]` tuning, from an import file
+    // (`falcon config import` format) named by `--config`; `--url` needs no
+    // file at all.
+    let import = match (&args.camera, &config_path) {
+        (Some(_), Some(path)) => ConfigImport::load(path)?,
+        (Some(_), None) => bail!(
+            "--camera reads the camera from a configuration import file; name it with --config"
+        ),
+        (None, _) => ConfigImport::default(),
     };
+    let ingest = import.ingest.clone().unwrap_or_default();
     // Logs go to stderr: stdout is reserved for the JSON report so it can
     // be piped or redirected without filtering (server/runtime.md A3).
-    let _guard = falcon_core::init_minimal_stderr(&cfg.observability.log_filter)?;
+    let log_filter = FalconConfig::load(None)
+        .map(|cfg| cfg.observability.log_filter)
+        .unwrap_or_else(|_| FalconConfig::default().observability.log_filter);
+    let _guard = falcon_core::init_minimal_stderr(&log_filter)?;
 
-    let target = resolve_target(&cfg, &args)?;
+    let target = resolve_target(&import, &args)?;
     let deadline = Duration::from_secs(args.timeout.max(1));
 
     let ingest: Arc<dyn CameraIngest> = match &target.inline_credentials {
         Some((username, password)) => Arc::new(
             RetinaCameraIngest::new(target.camera.id, &target.camera)
-                .with_ingest_config(cfg.ingest.clone())
+                .with_ingest_config(ingest.clone())
                 .with_inline_credentials(username.clone(), password.clone()),
         ),
         // The probe never demuxes audio: it reports the video stream's
         // properties, and audio capture is opt-in for legal reasons
         // (cv/audio.md D7).
-        None => falcon_ingest::build_camera_ingest(&target.camera, &cfg.ingest, false)
+        None => falcon_ingest::build_camera_ingest(&target.camera, &ingest, false)
             .map_err(|err| eyre::eyre!("{err}"))?,
     };
 
@@ -185,10 +185,10 @@ struct ProbeTarget {
     onvif_credentials: Option<(String, String)>,
 }
 
-/// Resolve `--url` / `--camera` into a [`ProbeTarget`]. Usage errors —
-/// neither flag, an unknown label, an unsupported scheme — are `Err`
-/// (exit 1).
-fn resolve_target(cfg: &FalconConfig, args: &CameraTestArgs) -> Result<ProbeTarget> {
+/// Resolve `--url` / `--camera` into a [`ProbeTarget`], a `--camera`
+/// label from `import`'s cameras. Usage errors — neither flag, an unknown
+/// label, an unsupported scheme — are `Err` (exit 1).
+fn resolve_target(import: &ConfigImport, args: &CameraTestArgs) -> Result<ProbeTarget> {
     let (camera, inline_credentials, transport) = match (&args.url, &args.camera) {
         (Some(url), None) => {
             let (clean_url, inline) = split_inline_credentials(url);
@@ -223,9 +223,9 @@ fn resolve_target(cfg: &FalconConfig, args: &CameraTestArgs) -> Result<ProbeTarg
             (camera, inline, transport)
         }
         (None, Some(label)) => {
-            let camera = cfg.cameras.get(label).cloned().ok_or_else(|| {
-                let known: Vec<&str> = cfg.cameras.keys().map(String::as_str).collect();
-                eyre::eyre!("no camera {label:?} in the configuration (known: {known:?})")
+            let camera = import.cameras.get(label).cloned().ok_or_else(|| {
+                let known: Vec<&str> = import.cameras.keys().map(String::as_str).collect();
+                eyre::eyre!("no camera {label:?} in the import file (known: {known:?})")
             })?;
             let transport = camera.transport;
             (camera, None, transport)

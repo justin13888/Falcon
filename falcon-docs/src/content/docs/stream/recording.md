@@ -476,20 +476,15 @@ sensitivity = 0.04                 # smaller region, less tolerant of noise
   polygon whose rasterized mask is empty — degenerate or sub-pixel — is a
   load error, not a silently dead zone, because a zone that can never fire
   means a camera that never records.
-- **Two zone sources, one pinned precedence rule.** Zones come from the
-  config file (`cameras.<label>.zones`) **or** from the GraphQL zone
-  mutations, which persist a per-camera override in `cameras.zones_json`
-  ([../api/graphql.md](../api/graphql.md) zone administration,
-  [../db/schema.md](../db/schema.md) migration 0006). **A non-NULL
-  override beats the config file — at runtime and across restarts** — 
-  because the mutation is the later operator intent; a NULL column means
-  config-managed. `clearCameraZones` deletes the override and returns
-  control to the config file. The normalized-coordinate model means the
-  editor writes exactly the values a human hand-edits in the TOML, and a
-  mutation-written zone passes the **same validation** (this section's
-  rules, the empty-mask load-error rule included) before it is accepted.
-  A zone mutation takes effect on the running camera through the
-  registry's rebuild path — a recording boundary, like `updateCamera`
+- **One zone source: the camera's row.** Zones live in
+  `cameras.zones_json` (adr/0044, adr/0045), written by `PUT
+  /api/cameras/{id}/zones` or `falcon config import`; `NULL` means no
+  zones (the implicit whole-frame zone). The normalized-coordinate model
+  means the editor writes exactly the values a human writes in an import
+  file, and both pass the **same validation** (this section's rules, the
+  empty-mask load-error rule included) before anything is stored. A zone
+  write takes effect on the running camera through the reconciler's
+  rebuild path — a recording boundary, like any camera edit
   ([../server/wiring.md](../server/wiring.md) runtime lifecycle) — no
   restart involved.
 

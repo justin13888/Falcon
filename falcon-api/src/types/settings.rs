@@ -1,0 +1,407 @@
+//! The global runtime settings (adr/0044), read and replaced whole.
+//!
+//! The wire shape mirrors `falcon_core::RuntimeSettings` field for field,
+//! with durations as `*_seconds` numbers (millisecond precision) and paths
+//! as strings. Every field is required on the way in: a client reads the
+//! document, changes what it needs and writes all of it back with the
+//! revision it read.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use falcon_core::{AudioConfig, DetectionConfig, FaceConfig, IngestConfig, RuntimeSettings};
+use jiff::Timestamp;
+use kynos::prelude::*;
+use serde::{Deserialize, Serialize};
+
+/// The runtime settings, with the revision a write must name.
+#[derive(Debug, Clone, Serialize, Deserialize, Schema)]
+pub struct Settings {
+    /// Bumped by every save; 0 until the first one, when the defaults
+    /// apply.
+    pub revision: i64,
+    /// When the settings were last saved; absent at revision 0.
+    pub updated_at: Option<Timestamp>,
+    pub ingest: IngestSettings,
+    pub detection: DetectionSettings,
+    pub face: FaceSettings,
+    pub audio: AudioSettings,
+}
+
+/// A whole new settings document. It replaces the stored one only while
+/// `revision` is still the stored revision; otherwise the write is a 409.
+#[derive(Debug, Clone, Serialize, Deserialize, Schema)]
+pub struct UpdateSettings {
+    /// The revision the document was read at.
+    pub revision: i64,
+    pub ingest: IngestSettings,
+    pub detection: DetectionSettings,
+    pub face: FaceSettings,
+    pub audio: AudioSettings,
+}
+
+/// RTSP ingest tuning, for every camera.
+#[derive(Debug, Clone, Serialize, Deserialize, Schema)]
+pub struct IngestSettings {
+    /// Budget for each RTSP setup phase. Positive.
+    pub connect_timeout_seconds: f64,
+    /// Silence after which a session is torn down. Positive.
+    pub read_timeout_seconds: f64,
+    /// Malformed access units tolerated in a row. At least 1.
+    pub max_consecutive_invalid_frames: u32,
+}
+
+/// Which ONNX Runtime execution provider runs the detector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[serde(rename_all = "lowercase")]
+pub enum ExecutionProvider {
+    /// OpenVINO when the runtime offers it, else the CPU.
+    Auto,
+    /// OpenVINO only.
+    Openvino,
+    /// The CPU only.
+    Cpu,
+}
+
+/// Object detection.
+#[derive(Debug, Clone, Serialize, Deserialize, Schema)]
+pub struct DetectionSettings {
+    pub enabled: bool,
+    /// Frames a second each camera's analysis stream is sampled at, 0.5 to
+    /// 30.
+    pub analysis_fps: f64,
+    /// The detector ONNX model, as a path on the server.
+    pub model_path: String,
+    /// Lowercase hex SHA-256 the model must match.
+    pub model_sha256: Option<String>,
+    /// The model's square input side: 160 to 1280, a multiple of 32.
+    pub input_size: u32,
+    pub execution_provider: ExecutionProvider,
+    /// OpenVINO `device_type`: `CPU`, `GPU` or `AUTO`.
+    pub openvino_device: String,
+    /// Cores for inference, up to 256; 0 is every core but one.
+    pub inference_threads: u32,
+    /// Motion regions per inference batch, 1 to 32.
+    pub max_batch: u32,
+    /// Motion regions one frame submits, 1 to 16.
+    pub max_regions_per_frame: u32,
+    /// Minimum confidence to report, 0 to 1.
+    pub confidence_threshold: f64,
+    /// Debounce per camera and label.
+    pub event_debounce_seconds: f64,
+    /// Quiet time that closes a review item; at least 1.
+    pub review_gap_seconds: f64,
+    /// Decode failures in a row before a camera's analysis degrades; 0
+    /// never degrades.
+    pub decode_failure_threshold: u32,
+    /// Detection rows held for retry while the database is down.
+    pub write_retry_capacity: u32,
+    /// Age after which a held row is dropped.
+    pub write_retry_max_age_seconds: f64,
+}
+
+/// Face recognition.
+#[derive(Debug, Clone, Serialize, Deserialize, Schema)]
+pub struct FaceSettings {
+    pub enabled: bool,
+    pub detector_model_path: String,
+    pub detector_model_sha256: Option<String>,
+    pub embedder_model_path: String,
+    pub embedder_model_sha256: Option<String>,
+    /// Cosine similarity at which a face matches, 0 to 1.
+    pub match_threshold: f64,
+    /// Minimum face detection confidence, 0 to 1.
+    pub detector_confidence: f64,
+}
+
+/// Sound-event classification. Off by default.
+#[derive(Debug, Clone, Serialize, Deserialize, Schema)]
+pub struct AudioSettings {
+    pub enabled: bool,
+    pub model_path: String,
+    pub model_sha256: Option<String>,
+    /// Minimum class score to report, 0 to 1.
+    pub confidence_threshold: f64,
+    /// Analysis windows per batch, 1 to 64.
+    pub max_batch: u32,
+    /// Debounce per camera and class.
+    pub event_debounce_seconds: f64,
+    /// Let a sound force recording on.
+    pub trigger_recording: bool,
+    /// Classes that may trigger recording: `sharp_sound`, `alarm`,
+    /// `glass_break`, `speech`.
+    pub trigger_classes: Vec<String>,
+    /// How long a trigger holds recording on.
+    pub trigger_cooldown_seconds: f64,
+}
+
+/// An `f32` as the `f64` it prints as, so `0.45` reads back as `0.45`
+/// rather than `0.44999998807907104`.
+pub(crate) fn wide(value: f32) -> f64 {
+    value
+        .to_string()
+        .parse()
+        .unwrap_or_else(|_| f64::from(value))
+}
+
+/// A wire number back to the `f32` the settings hold.
+#[allow(clippy::cast_possible_truncation)]
+pub(crate) fn narrow(value: f64) -> f32 {
+    value as f32
+}
+
+fn seconds(value: Duration) -> f64 {
+    value.as_secs_f64()
+}
+
+/// A wire duration, rounded to the millisecond the stored form keeps.
+/// Negative, non-finite or absurd values are refused, naming `field`.
+pub(crate) fn duration(field: &str, value: f64) -> Result<Duration, String> {
+    if !value.is_finite() || value < 0.0 || value > 1.0e9 {
+        return Err(format!(
+            "{field} must be a finite number of seconds, 0 or more"
+        ));
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let millis = (value * 1000.0).round() as u64;
+    Ok(Duration::from_millis(millis))
+}
+
+impl From<&IngestConfig> for IngestSettings {
+    fn from(c: &IngestConfig) -> Self {
+        Self {
+            connect_timeout_seconds: seconds(c.connect_timeout),
+            read_timeout_seconds: seconds(c.read_timeout),
+            max_consecutive_invalid_frames: c.max_consecutive_invalid_frames,
+        }
+    }
+}
+
+impl IngestSettings {
+    fn into_config(self) -> Result<IngestConfig, String> {
+        Ok(IngestConfig {
+            connect_timeout: duration(
+                "ingest.connect_timeout_seconds",
+                self.connect_timeout_seconds,
+            )?,
+            read_timeout: duration("ingest.read_timeout_seconds", self.read_timeout_seconds)?,
+            max_consecutive_invalid_frames: self.max_consecutive_invalid_frames,
+        })
+    }
+}
+
+impl From<falcon_core::ExecutionProvider> for ExecutionProvider {
+    fn from(p: falcon_core::ExecutionProvider) -> Self {
+        match p {
+            falcon_core::ExecutionProvider::Auto => Self::Auto,
+            falcon_core::ExecutionProvider::Openvino => Self::Openvino,
+            falcon_core::ExecutionProvider::Cpu => Self::Cpu,
+        }
+    }
+}
+
+impl From<ExecutionProvider> for falcon_core::ExecutionProvider {
+    fn from(p: ExecutionProvider) -> Self {
+        match p {
+            ExecutionProvider::Auto => Self::Auto,
+            ExecutionProvider::Openvino => Self::Openvino,
+            ExecutionProvider::Cpu => Self::Cpu,
+        }
+    }
+}
+
+fn path(p: &std::path::Path) -> String {
+    p.to_string_lossy().into_owned()
+}
+
+impl From<&DetectionConfig> for DetectionSettings {
+    fn from(c: &DetectionConfig) -> Self {
+        Self {
+            enabled: c.enabled,
+            analysis_fps: wide(c.analysis_fps),
+            model_path: path(&c.model_path),
+            model_sha256: c.model_sha256.clone(),
+            input_size: c.input_size,
+            execution_provider: c.execution_provider.into(),
+            openvino_device: c.openvino_device.clone(),
+            inference_threads: c.inference_threads,
+            max_batch: c.max_batch,
+            max_regions_per_frame: c.max_regions_per_frame,
+            confidence_threshold: wide(c.confidence_threshold),
+            event_debounce_seconds: seconds(c.event_debounce),
+            review_gap_seconds: seconds(c.review_gap),
+            decode_failure_threshold: c.decode_failure_threshold,
+            write_retry_capacity: c.write_retry_capacity,
+            write_retry_max_age_seconds: seconds(c.write_retry_max_age),
+        }
+    }
+}
+
+impl DetectionSettings {
+    fn into_config(self) -> Result<DetectionConfig, String> {
+        Ok(DetectionConfig {
+            enabled: self.enabled,
+            analysis_fps: narrow(self.analysis_fps),
+            model_path: PathBuf::from(self.model_path),
+            model_sha256: self.model_sha256,
+            input_size: self.input_size,
+            execution_provider: self.execution_provider.into(),
+            openvino_device: self.openvino_device,
+            inference_threads: self.inference_threads,
+            max_batch: self.max_batch,
+            max_regions_per_frame: self.max_regions_per_frame,
+            confidence_threshold: narrow(self.confidence_threshold),
+            event_debounce: duration(
+                "detection.event_debounce_seconds",
+                self.event_debounce_seconds,
+            )?,
+            review_gap: duration("detection.review_gap_seconds", self.review_gap_seconds)?,
+            decode_failure_threshold: self.decode_failure_threshold,
+            write_retry_capacity: self.write_retry_capacity,
+            write_retry_max_age: duration(
+                "detection.write_retry_max_age_seconds",
+                self.write_retry_max_age_seconds,
+            )?,
+        })
+    }
+}
+
+impl From<&FaceConfig> for FaceSettings {
+    fn from(c: &FaceConfig) -> Self {
+        Self {
+            enabled: c.enabled,
+            detector_model_path: path(&c.detector_model_path),
+            detector_model_sha256: c.detector_model_sha256.clone(),
+            embedder_model_path: path(&c.embedder_model_path),
+            embedder_model_sha256: c.embedder_model_sha256.clone(),
+            match_threshold: wide(c.match_threshold),
+            detector_confidence: wide(c.detector_confidence),
+        }
+    }
+}
+
+impl FaceSettings {
+    fn into_config(self) -> FaceConfig {
+        FaceConfig {
+            enabled: self.enabled,
+            detector_model_path: PathBuf::from(self.detector_model_path),
+            detector_model_sha256: self.detector_model_sha256,
+            embedder_model_path: PathBuf::from(self.embedder_model_path),
+            embedder_model_sha256: self.embedder_model_sha256,
+            match_threshold: narrow(self.match_threshold),
+            detector_confidence: narrow(self.detector_confidence),
+        }
+    }
+}
+
+impl From<&AudioConfig> for AudioSettings {
+    fn from(c: &AudioConfig) -> Self {
+        Self {
+            enabled: c.enabled,
+            model_path: path(&c.model_path),
+            model_sha256: c.model_sha256.clone(),
+            confidence_threshold: wide(c.confidence_threshold),
+            max_batch: c.max_batch,
+            event_debounce_seconds: seconds(c.event_debounce),
+            trigger_recording: c.trigger_recording,
+            trigger_classes: c.trigger_classes.clone(),
+            trigger_cooldown_seconds: seconds(c.trigger_cooldown),
+        }
+    }
+}
+
+impl AudioSettings {
+    fn into_config(self) -> Result<AudioConfig, String> {
+        Ok(AudioConfig {
+            enabled: self.enabled,
+            model_path: PathBuf::from(self.model_path),
+            model_sha256: self.model_sha256,
+            confidence_threshold: narrow(self.confidence_threshold),
+            max_batch: self.max_batch,
+            event_debounce: duration("audio.event_debounce_seconds", self.event_debounce_seconds)?,
+            trigger_recording: self.trigger_recording,
+            trigger_classes: self.trigger_classes,
+            trigger_cooldown: duration(
+                "audio.trigger_cooldown_seconds",
+                self.trigger_cooldown_seconds,
+            )?,
+        })
+    }
+}
+
+impl Settings {
+    /// Present stored settings.
+    #[must_use]
+    pub fn new(stored: &falcon_db::StoredSettings) -> Self {
+        let s = &stored.settings;
+        Self {
+            revision: stored.revision,
+            updated_at: stored.updated_at,
+            ingest: (&s.ingest).into(),
+            detection: (&s.detection).into(),
+            face: (&s.face).into(),
+            audio: (&s.audio).into(),
+        }
+    }
+}
+
+impl UpdateSettings {
+    /// The settings document this write carries. Field rules are checked
+    /// by the caller with `RuntimeSettings::check`; this only refuses what
+    /// cannot be represented, such as a negative duration.
+    ///
+    /// # Errors
+    ///
+    /// The first field that cannot be represented, named.
+    pub fn into_settings(self) -> Result<RuntimeSettings, String> {
+        Ok(RuntimeSettings {
+            ingest: self.ingest.into_config()?,
+            detection: self.detection.into_config()?,
+            face: self.face.into_config(),
+            audio: self.audio.into_config()?,
+        })
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// What GET returns, PUT accepts back unchanged: the defaults survive
+    /// the wire, floats and durations included.
+    #[test]
+    fn the_wire_form_round_trips_the_settings() {
+        let mut settings = RuntimeSettings::default();
+        settings.ingest.read_timeout = Duration::from_millis(1_250);
+        settings.detection.confidence_threshold = 0.45;
+        settings.audio.enabled = true;
+        let shown = Settings::new(&falcon_db::StoredSettings {
+            settings: settings.clone(),
+            revision: 3,
+            updated_at: None,
+        });
+        assert_eq!(shown.detection.confidence_threshold, 0.45);
+        assert_eq!(shown.ingest.read_timeout_seconds, 1.25);
+        let back = UpdateSettings {
+            revision: shown.revision,
+            ingest: shown.ingest,
+            detection: shown.detection,
+            face: shown.face,
+            audio: shown.audio,
+        }
+        .into_settings()
+        .unwrap();
+        assert_eq!(back, settings);
+    }
+
+    #[test]
+    fn durations_round_to_the_millisecond_and_refuse_nonsense() {
+        assert_eq!(duration("x", 1.2344).unwrap(), Duration::from_millis(1_234));
+        assert_eq!(duration("x", 0.0).unwrap(), Duration::ZERO);
+        for bad in [-1.0, f64::NAN, f64::INFINITY, 1.0e12] {
+            let err = duration("ingest.read_timeout_seconds", bad).unwrap_err();
+            assert!(err.contains("ingest.read_timeout_seconds"), "{err}");
+        }
+    }
+}

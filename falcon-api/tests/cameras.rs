@@ -1,18 +1,18 @@
 //! `/api/cameras`: each write commits, then drives the camera's chain
-//! through `CameraLifecycle`; a chain that cannot start rolls its row back;
-//! zones are validated exactly as the config loader validates them.
+//! through `CameraLifecycle`; a chain that cannot start leaves the camera
+//! stored; zones are validated exactly as the loader validates them; the
+//! whole configuration, credentials sealed, lives in the database
+//! (adr/0044).
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 mod support;
 
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use falcon_api::{CameraLifecycle, CameraLifecycleError, PROBLEM_BASE};
-use falcon_core::{CameraId, MaskConfig, ZoneConfig};
-use falcon_db::Camera;
+use falcon_core::CameraId;
 use serde_json::{Value, json};
 use support::{ADMIN, Harness, Options, VIEWER};
 
@@ -36,15 +36,11 @@ impl RecordingLifecycle {
 
 #[async_trait]
 impl CameraLifecycle for RecordingLifecycle {
-    async fn camera_added(&self, camera: &Camera) -> Result<(), CameraLifecycleError> {
-        self.push(format!("added:{}", camera.id));
+    async fn camera_changed(&self, camera_id: CameraId) -> Result<(), CameraLifecycleError> {
+        self.push(format!("changed:{camera_id}"));
         if self.fail_add {
             return Err(CameraLifecycleError("synthetic start failure".into()));
         }
-        Ok(())
-    }
-    async fn camera_updated(&self, camera: &Camera) -> Result<(), CameraLifecycleError> {
-        self.push(format!("updated:{}:{}", camera.id, camera.name));
         Ok(())
     }
     async fn camera_removed(&self, camera_id: CameraId) -> Result<(), CameraLifecycleError> {
@@ -52,10 +48,6 @@ impl CameraLifecycle for RecordingLifecycle {
         if self.fail_remove {
             return Err(CameraLifecycleError("synthetic stop failure".into()));
         }
-        Ok(())
-    }
-    async fn camera_zones_changed(&self, camera_id: CameraId) -> Result<(), CameraLifecycleError> {
-        self.push(format!("zones:{camera_id}"));
         Ok(())
     }
 }
@@ -133,8 +125,8 @@ async fn add_update_remove_drive_the_lifecycle_after_each_commit() {
     assert_eq!(
         lifecycle.calls(),
         [
-            format!("added:{id}"),
-            format!("updated:{id}:front porch"),
+            format!("changed:{id}"),
+            format!("changed:{id}"),
             format!("removed:{id}"),
         ]
     );
@@ -157,10 +149,11 @@ async fn add_update_remove_drive_the_lifecycle_after_each_commit() {
     h.client.assert_conformance();
 }
 
-/// A chain that cannot start is a failed request, and its row is rolled
-/// back so a restart cannot resurrect a camera that never ran.
+/// A chain that cannot start does not fail the write: the camera stays
+/// stored and audited, and the reconciler retries it when it next changes
+/// (adr/0044).
 #[tokio::test]
-async fn a_chain_that_cannot_start_rolls_the_camera_back() {
+async fn a_chain_that_cannot_start_leaves_the_camera_stored() {
     let lifecycle = Arc::new(RecordingLifecycle {
         fail_add: true,
         ..RecordingLifecycle::default()
@@ -173,28 +166,15 @@ async fn a_chain_that_cannot_start_rolls_the_camera_back() {
         .json(&json!({ "name": "porch", "url": "rtsp://cam.lan/main" }))
         .send()
         .await;
-    res.assert_problem(500, &problem("camera-chain"));
-    assert!(
-        res.problem()
-            .detail
-            .unwrap()
-            .starts_with("camera chain failed to start")
-    );
-    assert!(h.infra.repos.cameras.list(10, 0).await.unwrap().is_empty());
-    assert!(
-        h.infra
-            .repos
-            .audit
-            .list(None, None, 10, 0)
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    res.assert_status(201);
+    assert_eq!(h.infra.repos.cameras.list(10, 0).await.unwrap().len(), 1);
+    let audit = h.infra.repos.audit.list(None, None, 10, 0).await.unwrap();
+    assert_eq!(audit[0].action, "camera.create");
     h.client.assert_conformance();
 }
 
 /// The delete committed even though the chain could not be stopped: the
-/// failure is reported, and the audit record of the delete survives.
+/// delete answers, and its audit record survives.
 #[tokio::test]
 async fn a_chain_that_cannot_stop_still_audits_the_delete() {
     let lifecycle = Arc::new(RecordingLifecycle {
@@ -208,7 +188,7 @@ async fn a_chain_that_cannot_stop_still_audits_the_delete() {
         .bearer(ADMIN)
         .send()
         .await
-        .assert_problem(500, &problem("camera-chain"));
+        .assert_status(204);
     assert!(h.infra.repos.cameras.get(id).await.unwrap().is_none());
     let audit = h.infra.repos.audit.list(None, None, 10, 0).await.unwrap();
     assert_eq!(audit[0].action, "camera.delete");
@@ -340,8 +320,8 @@ async fn live_stream_names_the_hls_playlists() {
     h.client.assert_conformance();
 }
 
-/// The write persists as the override, rebuilds the running camera after
-/// the commit, reports `zones_source: api`, and is audited.
+/// The write persists, rebuilds the running camera after the commit, and
+/// is audited.
 #[tokio::test]
 async fn setting_zones_persists_rebuilds_and_audits() {
     let lifecycle = Arc::new(RecordingLifecycle::default());
@@ -358,7 +338,6 @@ async fn setting_zones_persists_rebuilds_and_audits() {
         .await;
     res.assert_status(200);
     let camera: Value = res.json();
-    assert_eq!(camera["zones_source"], "api");
     assert_eq!(camera["zones"][0]["name"], "driveway");
     assert_eq!(camera["zones"][0]["polygon"][0], json!([0.1, 0.1]));
 
@@ -366,7 +345,7 @@ async fn setting_zones_persists_rebuilds_and_audits() {
     assert_eq!(stored[0].name, "driveway");
     assert_eq!(stored[0].polygon.len(), 4);
     assert_eq!(stored[0].sensitivity, Some(0.03));
-    assert_eq!(lifecycle.calls(), [format!("zones:{id}")]);
+    assert_eq!(lifecycle.calls(), [format!("changed:{id}")]);
     let audit = h.infra.repos.audit.list(None, None, 10, 0).await.unwrap();
     assert_eq!(audit[0].action, "camera.zones");
     assert_eq!(
@@ -376,40 +355,27 @@ async fn setting_zones_persists_rebuilds_and_audits() {
     h.client.assert_conformance();
 }
 
-/// Without an override a camera reports the config file's zones; clearing
-/// the override returns to exactly that. An explicit empty list is an
-/// override of its own ("no zones").
+/// Clearing a camera's zones and setting an empty list are the same
+/// thing: no zones, stored as NULL (adr/0045).
 #[tokio::test]
-async fn config_zones_are_the_fallback_and_clearing_restores_them() {
+async fn clearing_zones_leaves_none() {
     let lifecycle = Arc::new(RecordingLifecycle::default());
-    let id = CameraId::new();
-    let config = ZoneConfig {
-        name: "config-porch".into(),
-        polygon: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]],
-        sensitivity: None,
-        ..ZoneConfig::default()
-    };
-    let h = Harness::with(Options {
-        lifecycle: lifecycle.clone(),
-        config_zones: HashMap::from([(id, vec![config])]),
-        ..Options::default()
-    })
-    .await;
-    h.infra
-        .insert_camera_row(&testkit::camera_row(id, "porch"))
-        .await
-        .unwrap();
+    let h = harness(&lifecycle).await;
+    let id = h.camera("porch").await;
     let path = format!("/api/cameras/{id}/zones");
-
     let camera: Value = h
         .client
-        .get(&format!("/api/cameras/{id}"))
-        .bearer(VIEWER)
+        .put(&path)
+        .bearer(ADMIN)
+        .json(&json!({ "zones": [{ "name": "porch", "polygon": square() }] }))
         .send()
         .await
         .json();
-    assert_eq!(camera["zones_source"], "config");
-    assert_eq!(camera["zones"][0]["name"], "config-porch");
+    assert_eq!(camera["zones"][0]["name"], "porch");
+
+    let camera: Value = h.client.delete(&path).bearer(ADMIN).send().await.json();
+    assert_eq!(camera["zones"], json!([]));
+    assert!(h.infra.repos.cameras.get_zones(id).await.unwrap().is_none());
 
     let camera: Value = h
         .client
@@ -419,23 +385,9 @@ async fn config_zones_are_the_fallback_and_clearing_restores_them() {
         .send()
         .await
         .json();
-    assert_eq!(
-        (&camera["zones_source"], &camera["zones"]),
-        (&json!("api"), &json!([]))
-    );
-    assert_eq!(
-        h.infra.repos.cameras.get_zones(id).await.unwrap(),
-        Some(Vec::new())
-    );
-
-    let camera: Value = h.client.delete(&path).bearer(ADMIN).send().await.json();
-    assert_eq!(camera["zones_source"], "config");
-    assert_eq!(camera["zones"][0]["name"], "config-porch");
+    assert_eq!(camera["zones"], json!([]));
     assert!(h.infra.repos.cameras.get_zones(id).await.unwrap().is_none());
-    assert_eq!(
-        lifecycle.calls(),
-        [format!("zones:{id}"), format!("zones:{id}")]
-    );
+    assert_eq!(lifecycle.calls().len(), 3);
     h.client.assert_conformance();
 }
 
@@ -552,38 +504,14 @@ async fn zone_object_filters_round_trip_and_are_validated() {
     h.client.assert_conformance();
 }
 
-/// adr/0038: masks persist as their own override, rebuild the chain, are
-/// audited, fall back to the config file's when cleared, need admin, and
-/// are validated with the config loader's messages.
+/// adr/0038: masks persist, rebuild the chain, are audited, clear to none,
+/// need admin, and are validated with the loader's messages.
 #[tokio::test]
-async fn masks_persist_rebuild_audit_and_clear_to_config() {
+async fn masks_persist_rebuild_audit_and_clear() {
     let lifecycle = Arc::new(RecordingLifecycle::default());
-    let id = CameraId::new();
-    let config_mask = MaskConfig {
-        name: "config-mask".into(),
-        polygon: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]],
-    };
-    let h = Harness::with(Options {
-        lifecycle: lifecycle.clone(),
-        config_masks: HashMap::from([(id, vec![config_mask])]),
-        ..Options::default()
-    })
-    .await;
-    h.infra
-        .insert_camera_row(&testkit::camera_row(id, "porch"))
-        .await
-        .unwrap();
+    let h = harness(&lifecycle).await;
+    let id = h.camera("porch").await;
     let path = format!("/api/cameras/{id}/masks");
-
-    let camera: Value = h
-        .client
-        .get(&format!("/api/cameras/{id}"))
-        .bearer(VIEWER)
-        .send()
-        .await
-        .json();
-    assert_eq!(camera["masks_source"], "config");
-    assert_eq!(camera["masks"][0]["name"], "config-mask");
 
     let res = h
         .client
@@ -594,9 +522,8 @@ async fn masks_persist_rebuild_audit_and_clear_to_config() {
         .await;
     res.assert_status(200);
     let camera: Value = res.json();
-    assert_eq!(camera["masks_source"], "api");
     assert_eq!(camera["masks"][0]["name"], "neighbour");
-    assert_eq!(camera["zones_source"], "config", "masks leave zones alone");
+    assert_eq!(camera["zones"], json!([]), "masks leave zones alone");
     let stored = h.infra.repos.cameras.get_masks(id).await.unwrap().unwrap();
     assert_eq!(stored[0].name, "neighbour");
     let audit = h.infra.repos.audit.list(None, None, 10, 0).await.unwrap();
@@ -627,12 +554,11 @@ async fn masks_persist_rebuild_audit_and_clear_to_config() {
     let res = h.client.delete(&path).bearer(ADMIN).send().await;
     res.assert_status(200);
     let camera: Value = res.json();
-    assert_eq!(camera["masks_source"], "config");
-    assert_eq!(camera["masks"][0]["name"], "config-mask");
+    assert_eq!(camera["masks"], json!([]));
     assert!(h.infra.repos.cameras.get_masks(id).await.unwrap().is_none());
     assert_eq!(
         lifecycle.calls(),
-        [format!("zones:{id}"), format!("zones:{id}")]
+        [format!("changed:{id}"), format!("changed:{id}")]
     );
     h.client
         .delete(&format!("/api/cameras/{}/masks", CameraId::new()))
@@ -662,5 +588,157 @@ async fn zones_of_an_unknown_camera_are_not_found() {
         .await
         .assert_problem(404, &problem("not-found"));
     assert!(lifecycle.calls().is_empty());
+    h.client.assert_conformance();
+}
+
+/// adr/0044: a camera's settings and credentials are written through the
+/// API; the password is sealed under the master key, never stored or
+/// answered in clear.
+#[tokio::test]
+async fn settings_and_credentials_are_stored_and_the_password_is_sealed() {
+    let lifecycle = Arc::new(RecordingLifecycle::default());
+    let h = harness(&lifecycle).await;
+    let res = h
+        .client
+        .post("/api/cameras")
+        .bearer(ADMIN)
+        .json(&json!({
+            "name": "gate",
+            "url": "rtsp://cam.lan/main",
+            "transport": "udp",
+            "settings": {
+                "substream_url": "rtsp://cam.lan/sub",
+                "retention_days": 7,
+                "motion_gating": true,
+            },
+            "credentials": { "username": "viewer", "password": "hunter2-secret" },
+        }))
+        .send()
+        .await;
+    res.assert_status(201);
+    let camera: Value = res.json();
+    assert!(
+        !camera.to_string().contains("hunter2-secret"),
+        "the password is never answered"
+    );
+    assert_eq!(camera["has_credentials"], true);
+    assert_eq!(camera["transport"], "udp");
+    assert_eq!(camera["settings"]["substream_url"], "rtsp://cam.lan/sub");
+    assert_eq!(camera["settings"]["retention_days"], 7);
+    assert_eq!(
+        camera["settings"]["segment_duration_seconds"], 2.0,
+        "a default"
+    );
+    let id: CameraId = camera["id"].as_str().unwrap().parse().unwrap();
+
+    let record = h.infra.repos.cameras.get_record(id).await.unwrap().unwrap();
+    assert!(record.settings.motion_gating);
+    let sealed = record.credentials_sealed.unwrap();
+    assert!(
+        !sealed.windows(14).any(|w| w == b"hunter2-secret"),
+        "the password is not stored in clear"
+    );
+    let opened = testkit::credential_sealer(Some([7; 32]))
+        .open(id, &sealed)
+        .await
+        .unwrap();
+    assert_eq!(opened.username, "viewer");
+    assert_eq!(opened.password.expose(), "hunter2-secret");
+
+    // A settings patch keeps what it does not name; clearing credentials
+    // removes them.
+    let camera: Value = h
+        .client
+        .patch(&format!("/api/cameras/{id}"))
+        .bearer(ADMIN)
+        .json(&json!({ "settings": { "retention_days": 30 }, "clear_credentials": true }))
+        .send()
+        .await
+        .json();
+    assert_eq!(camera["settings"]["retention_days"], 30);
+    assert_eq!(camera["settings"]["substream_url"], "rtsp://cam.lan/sub");
+    assert_eq!(camera["has_credentials"], false);
+    let record = h.infra.repos.cameras.get_record(id).await.unwrap().unwrap();
+    assert!(record.credentials_sealed.is_none());
+    assert_eq!(record.config_revision, 2);
+    assert_eq!(
+        lifecycle.calls(),
+        [format!("changed:{id}"), format!("changed:{id}")]
+    );
+    h.client.assert_conformance();
+}
+
+/// Credentials never ride in a URL, settings are checked with the
+/// camera's own rules, and nothing is written when either is refused.
+#[tokio::test]
+async fn bad_settings_and_credentials_in_urls_are_refused() {
+    let lifecycle = Arc::new(RecordingLifecycle::default());
+    let h = harness(&lifecycle).await;
+    for (body, detail) in [
+        (
+            json!({ "name": "x", "url": "rtsp://admin:pw@cam.lan/main" }),
+            "camera.url must not carry credentials; send them as `credentials`",
+        ),
+        (
+            json!({ "name": "x", "url": "rtsp://cam.lan/main",
+                    "settings": { "substream_url": "rtsp://admin:pw@cam.lan/sub" } }),
+            "settings.substream_url must not carry credentials; send them as `credentials`",
+        ),
+        (
+            json!({ "name": "x", "url": "rtsp://cam.lan/main", "transport": "http" }),
+            "camera.transport must be tcp or udp",
+        ),
+    ] {
+        let res = h
+            .client
+            .post("/api/cameras")
+            .bearer(ADMIN)
+            .json(&body)
+            .send()
+            .await;
+        res.assert_problem(400, &problem("bad-request"));
+        assert_eq!(res.problem().detail.as_deref(), Some(detail));
+    }
+    h.client
+        .post("/api/cameras")
+        .bearer(ADMIN)
+        .json(&json!({ "name": "x", "url": "rtsp://cam.lan/main",
+                       "settings": { "retention_days": 99999 } }))
+        .send()
+        .await
+        .assert_problem(400, &problem("bad-request"));
+    assert!(lifecycle.calls().is_empty());
+    assert!(h.infra.repos.cameras.list(10, 0).await.unwrap().is_empty());
+    h.client.assert_conformance();
+}
+
+/// Without a readable master key, credentials cannot be sealed, so a write
+/// carrying them is refused and nothing is stored; anonymous cameras still
+/// work.
+#[tokio::test]
+async fn credentials_need_the_master_key() {
+    let lifecycle = Arc::new(RecordingLifecycle::default());
+    let h = Harness::with(Options {
+        lifecycle: lifecycle.clone(),
+        master_key: None,
+        ..Options::default()
+    })
+    .await;
+    h.client
+        .post("/api/cameras")
+        .bearer(ADMIN)
+        .json(&json!({ "name": "x", "url": "rtsp://cam.lan/main",
+                       "credentials": { "username": "u", "password": "p" } }))
+        .send()
+        .await
+        .assert_problem(503, &problem("unavailable"));
+    assert!(h.infra.repos.cameras.list(10, 0).await.unwrap().is_empty());
+    h.client
+        .post("/api/cameras")
+        .bearer(ADMIN)
+        .json(&json!({ "name": "x", "url": "rtsp://cam.lan/main" }))
+        .send()
+        .await
+        .assert_status(201);
     h.client.assert_conformance();
 }

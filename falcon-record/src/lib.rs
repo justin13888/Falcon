@@ -18,5 +18,7 @@ pub use error::RecordError;
 pub use orphan::{OrphanConfig, OrphanSweeper};
 pub use recorder::{Recorder, RecorderConfig};
 pub use recovery::{RecoveryReport, recover_open_chunks, retry_unowned_chunks};
-pub use retention::{CameraRetention, EvictionConfig, RetentionConfig, RetentionSweeper};
+pub use retention::{
+    CameraRetention, EvictionConfig, RetentionConfig, RetentionSweeper, RetentionWindows,
+};
 pub use supervisor::{BackoffConfig, CameraSupervisor, SupervisorConfig};

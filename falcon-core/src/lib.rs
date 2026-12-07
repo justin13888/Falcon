@@ -32,10 +32,10 @@ pub use build_info::{BuildInfo, LICENSE, REVISION, SOURCE_URL, VERSION};
 pub use clock::{Clock, WallClock};
 pub use config::{
     AudioConfig, AuthConfig, CameraConfig, CameraIdentity, CameraPassword, CameraSettings,
-    DatabaseConfig, DetectionConfig, EncryptionConfig, ExecutionProvider, FaceConfig, FalconConfig,
-    IngestConfig, KeyVaultConfig, MaskConfig, MotionSource, ObservabilityConfig, RtspTransport,
-    RuntimeSettings, ServerConfig, StorageBackendConfig, StorageConfig, ZoneConfig,
-    parse_trusted_proxies, validate_camera_masks, validate_camera_zones,
+    ConfigImport, DatabaseConfig, DetectionConfig, EncryptionConfig, ExecutionProvider, FaceConfig,
+    FalconConfig, IngestConfig, KeyVaultConfig, MOVED_TO_DATABASE, MaskConfig, MotionSource,
+    ObservabilityConfig, RtspTransport, RuntimeSettings, ServerConfig, StorageBackendConfig,
+    StorageConfig, ZoneConfig, parse_trusted_proxies, validate_camera_masks, validate_camera_zones,
 };
 pub use error::{ConfigError, ObservabilityError};
 pub use event_bus::{

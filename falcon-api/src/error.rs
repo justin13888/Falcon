@@ -45,12 +45,12 @@ pub enum ApiError {
     #[problem(status = 409, title = "Conflict")]
     Conflict(String),
 
-    /// The database write committed, but the camera's running chain could
-    /// not be started, rebuilt or stopped. The detail says which; the
-    /// committed state is what the next restart applies.
+    /// The request is valid, but the server could not run what it asks
+    /// for, such as settings naming a model that does not load. Nothing it
+    /// asked for stays in effect.
     #[error("{0}")]
-    #[problem(status = 500, title = "Camera chain failed")]
-    CameraChain(String),
+    #[problem(status = 422, title = "Unprocessable")]
+    Unprocessable(String),
 
     /// Something failed that the caller cannot act on. Opaque by design.
     #[error("internal error")]

@@ -29,15 +29,17 @@ pub mod clock;
 pub mod config;
 pub mod infra;
 pub mod jwt;
+pub mod keys;
 
 pub use camera::{
     access_units, camera_row, idr_access_unit, media_frame, non_idr_access_unit, pps, sps,
     stream_parameters, synthetic_ingest,
 };
 pub use clock::TestClock;
-pub use config::{ConfigBuilder, synthetic_camera_config};
+pub use config::{ConfigBuilder, camera_record, synthetic_camera_config, write_import};
 pub use infra::{InfraError, TestInfra};
 pub use jwt::{
     EC_CRV, EC_KID, EC_PRIVATE_KEY_PEM, EC_X, EC_Y, JWKS_E, JWKS_N, KID, MockIssuer,
     RSA_PRIVATE_KEY_PEM, TokenBuilder, jwks, signed_token,
 };
+pub use keys::{FixedKeyVault, MissingKeyVault, credential_sealer};
