@@ -5,7 +5,8 @@
 //! Rules, channels and notifications belong to one account: another
 //! user's answers 404, whatever the caller's role, and the development
 //! principal, which has no account, is refused. A rule may name only
-//! cameras its owner is granted (adr/0039).
+//! cameras its owner is granted (adr/0039) and camera groups its owner may
+//! see (adr/0049).
 
 mod arming;
 mod channels;

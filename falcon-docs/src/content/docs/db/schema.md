@@ -453,7 +453,9 @@ members; a camera may sit in several groups; indexed by `camera_id`) and
 `camera_group_grants` (`user_id`, `group_id`; indexed by `group_id`). A
 group grant is never expanded into `camera_grants`: an account's cameras
 are the union of its camera grants and its granted groups' current
-members, read at each check.
+members, read at each check. `alert_rules` gains `camera_groups_json`
+(`NOT NULL DEFAULT '[]'`), the groups a rule is scoped to beside
+`cameras_json`.
 
 ### FK / cascade map
 

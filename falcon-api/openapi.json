@@ -29690,7 +29690,7 @@
               "format": "uuid"
             },
             "type": "array",
-            "description": "Only these cameras; empty is every camera the owner may see. Lists\nonly cameras the owner is granted now (adr/0039)."
+            "description": "Only these cameras; empty, with no `camera_groups`, is every camera\nthe owner may see. Lists only cameras the owner is granted now\n(adr/0039)."
           },
           "withheld_cameras": {
             "type": "integer",
@@ -29698,6 +29698,21 @@
             "minimum": 0.0,
             "format": "uint32",
             "description": "How many more cameras the rule names that its owner may no longer\nsee. They stay silent, so a rule whose cameras are all withheld\nmatches nothing; replacing the rule drops them."
+          },
+          "camera_groups": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "description": "Only cameras that belong, when the item is evaluated, to one of\nthese groups (adr/0049); with `cameras`, one filter that passes a\ncamera named in either. Lists only groups that still exist and that\nthe owner may see now."
+          },
+          "withheld_camera_groups": {
+            "type": "integer",
+            "maximum": 4294967295.0,
+            "minimum": 0.0,
+            "format": "uint32",
+            "description": "How many more groups the rule names that were deleted or that its\nowner may no longer see. They match nothing, so a rule whose\ncameras and groups are all withheld matches nothing."
           },
           "labels": {
             "items": {
@@ -29760,6 +29775,8 @@
           "enabled",
           "cameras",
           "withheld_cameras",
+          "camera_groups",
+          "withheld_camera_groups",
           "labels",
           "zones",
           "severities",
@@ -29792,7 +29809,18 @@
               "array",
               "null"
             ],
-            "description": "Absent or empty: every camera the owner may see. Each must be one\nthe owner is granted."
+            "description": "Absent or empty, with no `camera_groups`: every camera the owner may\nsee. Each must be one the owner is granted."
+          },
+          "camera_groups": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": [
+              "array",
+              "null"
+            ],
+            "description": "Camera groups whose current members the rule hears about, besides\n`cameras`; at most 32. Each must be a group the owner may see."
           },
           "labels": {
             "items": {

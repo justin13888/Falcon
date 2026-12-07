@@ -165,13 +165,23 @@ pub struct AlertRule {
     pub id: Uuid,
     pub name: String,
     pub enabled: bool,
-    /// Only these cameras; empty is every camera the owner may see. Lists
-    /// only cameras the owner is granted now (adr/0039).
+    /// Only these cameras; empty, with no `camera_groups`, is every camera
+    /// the owner may see. Lists only cameras the owner is granted now
+    /// (adr/0039).
     pub cameras: Vec<Uuid>,
     /// How many more cameras the rule names that its owner may no longer
     /// see. They stay silent, so a rule whose cameras are all withheld
     /// matches nothing; replacing the rule drops them.
     pub withheld_cameras: u32,
+    /// Only cameras that belong, when the item is evaluated, to one of
+    /// these groups (adr/0049); with `cameras`, one filter that passes a
+    /// camera named in either. Lists only groups that still exist and that
+    /// the owner may see now.
+    pub camera_groups: Vec<Uuid>,
+    /// How many more groups the rule names that were deleted or that its
+    /// owner may no longer see. They match nothing, so a rule whose
+    /// cameras and groups are all withheld matches nothing.
+    pub withheld_camera_groups: u32,
     /// Only items that tracked one of these labels.
     pub labels: Vec<String>,
     /// Only items with an object counted in one of these zones.
@@ -189,20 +199,26 @@ pub struct AlertRule {
 }
 
 impl AlertRule {
-    /// `r` as its owner sees it: only the cameras `visible` allows are
-    /// named, the rest counted in `withheld_cameras`.
+    /// `r` as its owner sees it: only the cameras `visible` allows and the
+    /// groups `visible_group` allows are named, the rest counted in
+    /// `withheld_cameras` and `withheld_camera_groups`.
     pub(crate) fn present(
         r: falcon_core::AlertRule,
         visible: impl Fn(falcon_core::CameraId) -> bool,
+        visible_group: impl Fn(falcon_core::CameraGroupId) -> bool,
     ) -> Self {
         let (cameras, withheld): (Vec<_>, Vec<_>) =
             r.cameras.into_iter().partition(|&c| visible(c));
+        let (groups, withheld_groups): (Vec<_>, Vec<_>) =
+            r.camera_groups.into_iter().partition(|&g| visible_group(g));
         Self {
             id: r.id.as_uuid(),
             name: r.name,
             enabled: r.enabled,
             cameras: cameras.into_iter().map(|c| c.as_uuid()).collect(),
             withheld_cameras: u32::try_from(withheld.len()).unwrap_or(u32::MAX),
+            camera_groups: groups.into_iter().map(|g| g.as_uuid()).collect(),
+            withheld_camera_groups: u32::try_from(withheld_groups.len()).unwrap_or(u32::MAX),
             labels: r.labels,
             zones: r.zones,
             severities: r.severities.into_iter().map(Into::into).collect(),
@@ -222,9 +238,12 @@ pub struct AlertRuleInput {
     pub name: String,
     /// Absent: enabled.
     pub enabled: Option<bool>,
-    /// Absent or empty: every camera the owner may see. Each must be one
-    /// the owner is granted.
+    /// Absent or empty, with no `camera_groups`: every camera the owner may
+    /// see. Each must be one the owner is granted.
     pub cameras: Option<Vec<Uuid>>,
+    /// Camera groups whose current members the rule hears about, besides
+    /// `cameras`; at most 32. Each must be a group the owner may see.
+    pub camera_groups: Option<Vec<Uuid>>,
     /// At most 32, each 1 to 64 characters.
     pub labels: Option<Vec<String>>,
     /// At most 32, each 1 to 64 characters.

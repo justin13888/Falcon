@@ -2236,8 +2236,9 @@ export interface components {
             name: string;
             enabled: boolean;
             /**
-             * @description Only these cameras; empty is every camera the owner may see. Lists
-             *     only cameras the owner is granted now (adr/0039).
+             * @description Only these cameras; empty, with no `camera_groups`, is every camera
+             *     the owner may see. Lists only cameras the owner is granted now
+             *     (adr/0039).
              */
             cameras: string[];
             /**
@@ -2247,6 +2248,20 @@ export interface components {
              *     matches nothing; replacing the rule drops them.
              */
             withheld_cameras: number;
+            /**
+             * @description Only cameras that belong, when the item is evaluated, to one of
+             *     these groups (adr/0049); with `cameras`, one filter that passes a
+             *     camera named in either. Lists only groups that still exist and that
+             *     the owner may see now.
+             */
+            camera_groups: string[];
+            /**
+             * Format: uint32
+             * @description How many more groups the rule names that were deleted or that its
+             *     owner may no longer see. They match nothing, so a rule whose
+             *     cameras and groups are all withheld matches nothing.
+             */
+            withheld_camera_groups: number;
             /** @description Only items that tracked one of these labels. */
             labels: string[];
             /** @description Only items with an object counted in one of these zones. */
@@ -2274,10 +2289,15 @@ export interface components {
             /** @description Absent: enabled. */
             enabled?: boolean | null;
             /**
-             * @description Absent or empty: every camera the owner may see. Each must be one
-             *     the owner is granted.
+             * @description Absent or empty, with no `camera_groups`: every camera the owner may
+             *     see. Each must be one the owner is granted.
              */
             cameras?: string[] | null;
+            /**
+             * @description Camera groups whose current members the rule hears about, besides
+             *     `cameras`; at most 32. Each must be a group the owner may see.
+             */
+            camera_groups?: string[] | null;
             /** @description At most 32, each 1 to 64 characters. */
             labels?: string[] | null;
             /** @description At most 32, each 1 to 64 characters. */

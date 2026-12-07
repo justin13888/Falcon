@@ -5,7 +5,8 @@
 use async_trait::async_trait;
 use falcon_core::{
     AlertAudience, AlertChannel, AlertDelivery, AlertDeliveryId, AlertNotification, AlertOutbox,
-    AlertRule, AlertRuleId, AlertStore, ArmingState, CameraId, DueDelivery, PortError, UserId,
+    AlertRule, AlertRuleId, AlertStore, ArmingState, CameraGroupId, CameraId, DueDelivery,
+    PortError, UserId,
 };
 use jiff::Timestamp;
 
@@ -53,6 +54,13 @@ impl AlertStore for Repositories {
             .await
             .map_err(PortError::new)?
             .map(|c| c.name))
+    }
+
+    async fn camera_groups_of(&self, camera: CameraId) -> Result<Vec<CameraGroupId>, PortError> {
+        self.camera_groups
+            .groups_of_camera(camera)
+            .await
+            .map_err(PortError::new)
     }
 
     async fn last_notified(
@@ -203,5 +211,39 @@ mod tests {
             Some("porch")
         );
         assert_eq!(repos.camera_name(CameraId::new()).await.unwrap(), None);
+
+        // A group grant adds the group's current members to the audience,
+        // and the camera's groups are read as they are now (adr/0049).
+        let other = crate::types::Camera {
+            id: CameraId::new(),
+            name: "yard".into(),
+            ..camera.clone()
+        };
+        repos.cameras.create(&other).await.unwrap();
+        let group = crate::CameraGroup {
+            id: CameraGroupId::new(),
+            name: "Outside".into(),
+            position: 0,
+            cameras: vec![other.id],
+            created_at: now,
+            updated_at: now,
+        };
+        repos.camera_groups.create(&group).await.unwrap();
+        repos
+            .grants
+            .replace_groups(granted.id, &[group.id])
+            .await
+            .unwrap();
+        assert_eq!(
+            repos.audience(granted.id).await.unwrap(),
+            Some(AlertAudience::Only(
+                [camera.id, other.id].into_iter().collect()
+            ))
+        );
+        assert_eq!(
+            repos.camera_groups_of(other.id).await.unwrap(),
+            vec![group.id]
+        );
+        assert!(repos.camera_groups_of(camera.id).await.unwrap().is_empty());
     }
 }

@@ -28,3 +28,5 @@ CREATE TABLE camera_group_grants (
     FOREIGN KEY (group_id) REFERENCES camera_groups(id) ON DELETE CASCADE
 );
 CREATE INDEX idx_camera_group_grants_group ON camera_group_grants(group_id);
+
+ALTER TABLE alert_rules ADD COLUMN camera_groups_json TEXT NOT NULL DEFAULT '[]';

@@ -249,7 +249,9 @@ Append-only — no update or delete methods exist by design.
 
 `Repositories` implements the `AlertStore` and `AlertOutbox` ports for
 `falcon-alerts`. Its audience is `None` for a missing or disabled account,
-every camera for an admin or `all_cameras`, else `cameras_for_user`.
+every camera for an admin or `all_cameras`, else `cameras_for_user`;
+`camera_groups_of` is `CameraGroupRepo::groups_of_camera`, read once per
+review item when a rule is scoped by group.
 
 `DetectionFilter`, `AudioFilter` and `ReviewFilter` also carry `cameras:
 Option<Vec<CameraId>>`, the caller's granted cameras (adr/0005), which

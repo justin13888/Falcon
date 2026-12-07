@@ -86,6 +86,7 @@ async fn a_review_item_reaches_a_webhook_and_a_unified_push_distributor() {
             name: "People".into(),
             enabled: true,
             cameras: vec![camera.id],
+            camera_groups: Vec::new(),
             labels: vec!["person".into()],
             zones: Vec::new(),
             severities: vec![ReviewSeverity::Alert],
