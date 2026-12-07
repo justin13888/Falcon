@@ -18,8 +18,11 @@ take effect, and the only component that removes recorded data.
 ### Configuration
 
 `RetentionConfig::new(storage.chunk_duration)`: a sweep every **5 min**,
-a shared budget of **200** chunks tiered or deleted per sweep, and a
-decision delay of **10 min** or two chunk lengths, whichever is longer.
+a shared budget of chunks tiered or deleted per sweep, and a decision
+delay of **10 min** or two chunk lengths, whichever is longer. The
+budget is the larger of **200** and four sweep intervals' worth of
+chunks per camera (adr/0052): 200 for up to ten cameras at the default
+one-minute chunk, 4,800 for eight cameras at the shortest (2 s).
 Each sweep reads the cameras and their effective settings afresh through
 `CameraRecordingPolicies`: every camera row with its stored
 `recording_json` settings, or keep-forever for a camera with none
@@ -143,8 +146,10 @@ at boot naming the flag.
   mtime only *delays* collection past the grace window, and the delete
   decision itself rests on row existence, so a wrong mtime can defer but
   never misdelete. Unknown age ⇒ skip.
-- **D2 — Fixed-cap batches with skipped ticks.** `max_per_sweep = 200`
-  bounds each pass's storage/DB load, and `MissedTickBehavior::Skip`
+- **D2 — Fleet-sized batches with skipped ticks.** `RetentionConfig::budget`
+  bounds each pass's storage/DB load in proportion to what the cameras
+  write (a fixed 200 left 2 s chunks from eight cameras, 14,400 an hour,
+  forever behind, #31), and `MissedTickBehavior::Skip`
   guarantees sweeps never pile up behind a slow storage backend. Rejected:
   unbounded passes (latency spikes) and `Burst` catch-up (amplifies the
   overload that caused the miss).
@@ -170,9 +175,9 @@ at boot naming the flag.
   `delete` of an already-missing key must be idempotent (succeed or
   return not-found without error) for retries to converge — see
   [../storage/interface.md](../storage/interface.md).
-- **A2** — Steady-state work fits the cap: a camera seals a chunk a
-  minute, so eight cameras tier about 40 and delete at most about 40
-  chunks per 5-minute sweep, well under 200.
+- **A2** — Steady-state work fits the budget: each camera tiers and at
+  most deletes one sweep interval's chunks per sweep, half of what the
+  budget grants it, so a backlog drains as fast again.
 - **A3** — Clock sanity: a wall clock jumped far forward mass-expires
   segments (bounded per pass by the cap); jumped backward, it merely
   pauses deletion.

@@ -180,11 +180,12 @@ impl Fixture {
     fn sweeper_with(
         &self,
         cameras: Vec<(CameraId, RecordingSettings)>,
-        max_per_sweep: u32,
+        budget: u32,
     ) -> RetentionSweeper {
         RetentionSweeper::new(
             RetentionConfig {
-                max_per_sweep,
+                min_per_sweep: budget,
+                per_camera_per_sweep: 0,
                 ..RetentionConfig::new(Duration::from_secs(60))
             },
             Arc::new(StaticPolicies(cameras)),
@@ -218,6 +219,34 @@ fn the_decision_delay_is_ten_minutes_or_two_chunks() {
         RetentionConfig::new(Duration::from_secs(60)).sweep_interval,
         Duration::from_secs(300)
     );
+}
+
+proptest::proptest! {
+    /// A sweep's budget covers, twice over, tiering and deleting every
+    /// chunk the fleet seals between sweeps, whatever the chunk length and
+    /// fleet size, and never falls below the 200-chunk floor.
+    #[test]
+    fn the_budget_outpaces_what_the_fleet_writes(
+        chunk_secs in 2u64..=300,
+        cameras in 0usize..64,
+    ) {
+        let config = RetentionConfig::new(Duration::from_secs(chunk_secs));
+        let budget = u64::from(config.budget(cameras));
+        let sealed = (cameras as u64)
+            * config.sweep_interval.as_secs().div_ceil(chunk_secs);
+        proptest::prop_assert!(budget >= 200);
+        proptest::prop_assert!(budget >= 2 * 2 * sealed, "{budget} for {sealed} chunks");
+    }
+}
+
+/// At the default one-minute chunk a fleet of up to ten cameras keeps the
+/// 200-chunk budget adr/0044 set.
+#[test]
+fn a_small_fleet_of_minute_chunks_keeps_the_fixed_budget() {
+    let config = RetentionConfig::new(Duration::from_secs(60));
+    assert_eq!(config.budget(0), 200);
+    assert_eq!(config.budget(10), 200);
+    assert_eq!(config.budget(11), 220);
 }
 
 /// Continuous mode: a chunk is tiered only once it has waited out the

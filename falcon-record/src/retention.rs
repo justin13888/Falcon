@@ -49,23 +49,45 @@ const QUOTA_BATCH: u32 = 16;
 pub struct RetentionConfig {
     /// How often to run a sweep.
     pub sweep_interval: Duration,
-    /// Chunks tiered or deleted per sweep, shared across all cameras.
-    pub max_per_sweep: u32,
+    /// The least a sweep's budget is: chunks tiered or deleted per sweep,
+    /// shared across all cameras.
+    pub min_per_sweep: u32,
+    /// The budget each swept camera adds, so the budget grows with the
+    /// fleet: [`Self::budget`].
+    pub per_camera_per_sweep: u32,
     /// How long ago a sealed chunk must have ended before it is tiered.
     pub decision_delay: Duration,
 }
 
 impl RetentionConfig {
-    /// The production tunables (adr/0044): a sweep every 5 minutes, 200
-    /// chunks a sweep, and a decision delay of 10 minutes or two chunk
-    /// lengths, whichever is longer.
+    /// The production tunables (adr/0052): a sweep every 5 minutes, a
+    /// decision delay of 10 minutes or two chunk lengths, whichever is
+    /// longer, and a budget of at least 200 chunks a sweep that grows by
+    /// four sweep intervals' worth of chunks per camera. A chunk costs the
+    /// budget twice, once to tier it and once to delete it, so a fleet's
+    /// steady state spends half its budget and a backlog drains at the
+    /// same rate again.
     #[must_use]
     pub fn new(chunk_duration: Duration) -> Self {
+        let sweep_interval = Duration::from_secs(300);
+        let per_interval = sweep_interval
+            .as_millis()
+            .div_ceil(chunk_duration.as_millis().max(1));
         Self {
-            sweep_interval: Duration::from_secs(300),
-            max_per_sweep: 200,
+            sweep_interval,
+            min_per_sweep: 200,
+            per_camera_per_sweep: u32::try_from(per_interval.saturating_mul(4)).unwrap_or(u32::MAX),
             decision_delay: MIN_DECISION_DELAY.max(chunk_duration.saturating_mul(2)),
         }
+    }
+
+    /// The chunks a sweep over `cameras` cameras may tier or delete.
+    #[must_use]
+    pub fn budget(&self, cameras: usize) -> u32 {
+        let fleet = u32::try_from(cameras)
+            .unwrap_or(u32::MAX)
+            .saturating_mul(self.per_camera_per_sweep);
+        self.min_per_sweep.max(fleet)
     }
 }
 
@@ -120,7 +142,8 @@ impl std::fmt::Debug for RetentionSweeper {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RetentionSweeper")
             .field("interval", &self.config.sweep_interval)
-            .field("max_per_sweep", &self.config.max_per_sweep)
+            .field("min_per_sweep", &self.config.min_per_sweep)
+            .field("per_camera_per_sweep", &self.config.per_camera_per_sweep)
             .finish_non_exhaustive()
     }
 }
@@ -360,13 +383,14 @@ impl RetentionSweeper {
     /// One sweep as of `now`: per camera, tier its pending chunks, delete
     /// the chunks whose tier's window has passed, then enforce its quota.
     /// Every chunk tiered or deleted counts against the shared per-sweep
-    /// budget, so one pass's storage and database load stays bounded across
-    /// the fleet; the remainder goes next sweep, which starts at the first
-    /// camera this one did not reach.
+    /// budget, which grows with the fleet ([`RetentionConfig::budget`]), so
+    /// one pass's storage and database load stays proportional to what the
+    /// cameras write; the remainder goes next sweep, which starts at the
+    /// first camera this one did not reach.
     pub(crate) async fn sweep_at(&self, now: Timestamp) -> Result<SweepReport, RecordError> {
-        let mut budget = self.config.max_per_sweep;
         let mut report = SweepReport::default();
         let cameras = self.policies.current().await?;
+        let mut budget = self.config.budget(cameras.len());
         let start = self
             .next_start
             .load(Ordering::Relaxed)
