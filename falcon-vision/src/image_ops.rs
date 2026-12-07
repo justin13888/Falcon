@@ -65,6 +65,19 @@ pub(crate) fn rgb_to_tensor_arcface(
     rgb_to_tensor_scaled(image, side, 1.0 / 127.5, -1.0)
 }
 
+/// Convert a letterboxed RGB image into a `(1, 3, H, W)` f32 tensor with
+/// SCRFD's InsightFace normalization `(x − 127.5) / 128`, so `x = 0 → −0.996`
+/// and `x = 255 → +0.996` ([cv/face.md] `OrtScrfdDetector`).
+///
+/// # Errors
+///
+/// [`CvError::InvalidDimensions`] if the image exceeds `side` on either axis
+/// (see [`rgb_to_tensor_scaled`]).
+pub(crate) fn rgb_to_tensor_scrfd(image: &DynamicImage, side: u32) -> Result<Array4<f32>, CvError> {
+    // (x − 127.5)/128 = x * (1/128) − 127.5/128.
+    rgb_to_tensor_scaled(image, side, 1.0 / 128.0, -127.5 / 128.0)
+}
+
 /// Core RGB → `(1, 3, H, W)` CHW tensorizer applying the affine map
 /// `value = x * scale + bias` to every 8-bit channel value. Callers pick the
 /// `(scale, bias)` for their model's normalization ([`rgb_to_tensor`] for

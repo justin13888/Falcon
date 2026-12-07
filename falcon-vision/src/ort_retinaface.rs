@@ -83,10 +83,14 @@ impl OrtRetinaFaceDetector {
     pub fn load(handle: &ModelHandle, config: RetinaFaceConfig) -> Result<Self, CvError> {
         let session = Session::builder(crate::ort_runtime::ort_environment()?)?
             .commit_from_file(&handle.path)?;
-        Ok(Self {
+        Ok(Self::from_session(session, config))
+    }
+
+    pub(crate) fn from_session(session: Session, config: RetinaFaceConfig) -> Self {
+        Self {
             session: Arc::new(Mutex::new(session)),
             config,
-        })
+        }
     }
 }
 

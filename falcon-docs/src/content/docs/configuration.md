@@ -249,7 +249,7 @@ load with an error naming the keys.
 | `embedder_model_path` | `"models/arcface.onnx"` | — |
 | `embedder_model_sha256` | unset | — |
 | `match_threshold` | `0.55` | `[0.0, 1.0]` |
-| `detector_confidence` | `0.7` | `[0.0, 1.0]` |
+| `detector_confidence` | `0.5` | `[0.0, 1.0]` |
 
 ### `[audio]`
 

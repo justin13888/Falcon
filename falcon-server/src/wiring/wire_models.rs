@@ -10,9 +10,8 @@ use falcon_vision::{
     AnalyzerAudioFrame, ArcFaceConfig, AudioBatchConfig, AudioBatchScheduler, AudioClassifier,
     AudioStreamSpec, BatchAudioScorer, BatchDetector, CosineFaceMatcher, CvError, FaceDetector,
     FaceEmbedder, FaceMatcher, G711Law, ModelHandle, ModelStore, OrtArcFaceEmbedder,
-    OrtRetinaFaceDetector, OrtYamnetClassifier, OrtYoloDetector, RetinaFaceConfig, SessionTuning,
-    StubAudioClassifier, StubFaceDetector, StubFaceEmbedder, YamnetConfig, YoloConfig,
-    ensure_ort_runtime,
+    OrtYamnetClassifier, OrtYoloDetector, SessionTuning, StubAudioClassifier, StubFaceDetector,
+    StubFaceEmbedder, YamnetConfig, YoloConfig, ensure_ort_runtime, load_face_detector,
 };
 use tracing::{info, warn};
 
@@ -94,7 +93,8 @@ pub(super) async fn select_object_detector(
 /// when set:
 ///
 /// - **file present (and, if a hash is configured, verified)** → the production
-///   [`OrtRetinaFaceDetector`], its score threshold wired from
+///   SCRFD or RetinaFace decoder [`load_face_detector`] picks from the
+///   model's output heads, its score threshold wired from
 ///   `face.detector_confidence`;
 /// - **file absent** (`CvError::ModelNotFound`) → an inert [`StubFaceDetector`]
 ///   with an empty face list and a prominent startup `warn!`;
@@ -111,27 +111,24 @@ pub(super) async fn select_face_detector(
     {
         Ok(handle) => {
             ensure_ort_runtime()?;
-            let detector = OrtRetinaFaceDetector::load(
-                &handle,
-                RetinaFaceConfig {
-                    confidence_threshold: face.detector_confidence,
-                    ..RetinaFaceConfig::default()
-                },
-            )?;
+            let (detector, family) = load_face_detector(&handle, face.detector_confidence)?;
             info!(
                 model = %handle.path.display(),
                 sha256 = %handle.sha256,
                 size = handle.size,
-                "face detection: OrtRetinaFaceDetector loaded"
+                ?family,
+                "face detection: {} loaded",
+                detector.name()
             );
-            Ok(Arc::new(detector))
+            Ok(detector)
         }
         Err(CvError::ModelNotFound { path }) => {
             warn!(
                 model = %path.display(),
                 "FACE DETECTION DISABLED: face.detector_model_path does not exist, falling back to \
-                 an inert StubFaceDetector — no faces will be detected or matched. Provision a \
-                 RetinaFace ONNX model at this path, or set face.enabled = false to silence this."
+                 an inert StubFaceDetector — no faces will be detected or matched. Fetch the \
+                 pinned SCRFD model with `falcon models fetch --model scrfd-500m`, or set \
+                 face.enabled = false to silence this."
             );
             Ok(Arc::new(StubFaceDetector { faces: vec![] }))
         }

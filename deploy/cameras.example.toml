@@ -39,7 +39,7 @@ input_size = 320
 [face]
 enabled = true
 match_threshold = 0.55
-detector_confidence = 0.7
+detector_confidence = 0.5
 detector_model_path = "/app/models/retinaface.onnx"
 embedder_model_path = "/app/models/arcface.onnx"
 

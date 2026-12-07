@@ -1013,10 +1013,11 @@ fn validate_input_size(size: u32) -> Result<(), ValidationError> {
 #[serde(deny_unknown_fields, default)]
 pub struct FaceConfig {
     pub enabled: bool,
-    /// Path to the face detector ONNX (e.g. RetinaFace or BlazeFace).
+    /// Path to the face detector ONNX: SCRFD or RetinaFace, told apart by
+    /// the model's output heads.
     pub detector_model_path: PathBuf,
     pub detector_model_sha256: Option<String>,
-    /// Path to the face embedding ONNX (e.g. ArcFace).
+    /// Path to the face embedding ONNX: a 512-d ArcFace.
     pub embedder_model_path: PathBuf,
     pub embedder_model_sha256: Option<String>,
     /// Cosine-similarity threshold above which a face matches an identity.
@@ -1036,7 +1037,7 @@ impl Default for FaceConfig {
             embedder_model_path: PathBuf::from("models/arcface.onnx"),
             embedder_model_sha256: None,
             match_threshold: 0.55,
-            detector_confidence: 0.7,
+            detector_confidence: 0.5,
         }
     }
 }
