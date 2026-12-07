@@ -2026,27 +2026,67 @@ mod tests {
         )
         .with_parts(sink.clone());
 
-        let ingest = SyntheticCameraIngest::new(camera_id)
-            .with_frame_interval(Duration::from_millis(5))
-            .with_keyframe_every(20)
-            .with_total_frames(200);
-        let (params, stream) = ingest.start().await.unwrap();
+        // 200 frames 5 ms apart in media time, a keyframe every 20 (100 ms):
+        // the same timeline `SyntheticCameraIngest` would produce, but
+        // prebuilt and served as fast as the recorder pulls it, so no
+        // producer task, channel, or real sleep sits between the frames and
+        // the cut logic (issue #111).
+        let frames: Vec<MediaFrame> = (0u32..200)
+            .map(|i| {
+                let pts = Duration::from_millis(5) * i;
+                let mut payload = vec![0x00, 0x00, 0x00, 0x01, b'N', b'A', b'L'];
+                payload.extend_from_slice(&i.to_be_bytes());
+                MediaFrame {
+                    payload: Bytes::from(payload),
+                    kind: FrameKind::Video(VideoCodec::H264),
+                    pts,
+                    dts: pts,
+                    is_keyframe: i % 20 == 0,
+                    received_at: Timestamp::now(),
+                }
+            })
+            .collect();
+        let stream: FrameStream = Box::pin(futures::stream::iter(frames.into_iter().map(Ok)));
+        let params = StreamParameters {
+            video_codec: Some(VideoCodec::H264),
+            sps: vec![Bytes::from_static(&[
+                0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0x00, 0x1f,
+            ])],
+            pps: vec![Bytes::from_static(&[
+                0x00, 0x00, 0x00, 0x01, 0x68, 0xce, 0x3c, 0x80,
+            ])],
+            width: Some(640),
+            height: Some(480),
+            framerate: Some(200.0),
+            ..StreamParameters::default()
+        };
+        // `expect` prints the error's Debug form, so a failing run names
+        // its cause rather than only that it failed.
         recorder
             .run(params, stream, CancellationToken::new())
             .await
-            .unwrap();
+            .expect("recorder run completes over a finite stream");
 
         let published = sink.parts.lock().expect("parts lock");
+        let summary: Vec<(u32, bool, Duration)> = published
+            .iter()
+            .map(|p| (p.index, p.independent, p.duration))
+            .collect();
         let independent: Vec<&MediaPart> = published.iter().filter(|p| p.independent).collect();
-        assert!(!independent.is_empty(), "keyframe-aligned parts exist");
+        assert!(
+            !independent.is_empty(),
+            "keyframe-aligned parts exist; published (index, independent, duration): {summary:?}"
+        );
         assert!(
             independent.iter().all(|p| p.index == 0),
             "only a segment's first part can be independent, since segments \
-             are cut on keyframe boundaries"
+             are cut on keyframe boundaries; published (index, independent, duration): \
+             {summary:?}"
         );
         assert!(
             published.iter().any(|p| !p.independent),
-            "a multi-part segment has dependent continuation parts"
+            "a multi-part segment has dependent continuation parts; published \
+             (index, independent, duration): {summary:?}"
         );
     }
 
