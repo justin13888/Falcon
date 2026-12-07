@@ -433,7 +433,9 @@ rebuilds exactly the chains whose configuration changed. With no config
 file beneath them (adr/0047), `NULL` `zones_json`/`masks_json` now mean
 none, and `update_record` writes an empty list as `NULL`.
 `CameraRepo::get_record`/`create_record`/`update_record` read and write
-all of it in one statement; `config_revisions` is the reconciler's poll.
+all of it in one statement; `update_record` writes only while the stored
+`config_revision` is still the record's, and a stale one is a `Conflict`
+that writes nothing. `config_revisions` is the reconciler's poll.
 
 `runtime_settings` is one row (`CHECK (id = 1)`), absent until first
 saved, which reads as the defaults at revision 0: `document`
