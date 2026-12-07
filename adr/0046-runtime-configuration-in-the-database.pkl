@@ -13,7 +13,7 @@ context {
 }
 decision {
   "The file is bootstrap only: `server` (the listeners), `database`, `storage` with its encryption key vault (the keys), `auth` (the trust root of the API that edits the rest) and `observability` (needed before the database answers). Any other section is refused at load."
-  "Global runtime settings are one document of `ingest`, `detection`, `face` and `audio` in a single-row `settings` table with a revision. `GET` and `PUT /api/settings` read and replace it whole; a `PUT` naming a stale revision is a 409. Both need admin."
+  "Global runtime settings are one document of `ingest`, `detection`, `face` and `audio` in a single-row `runtime_settings` table with a revision. `GET` and `PUT /api/settings` read and replace it whole; a `PUT` naming a stale revision is a 409. Both need admin."
   "A camera is its row: name, URL and transport columns, `settings_json` for its per-camera settings (NULL is the defaults), `zones_json`, `masks_json`, sealed credentials, and a `config_revision` every configuration write bumps."
   "A camera's default settings are 2 s segments, detection and faces on, luma motion, no LL-HLS. A camera added through the API carries every setting, its substream included."
   "A camera's recording settings (record 44) stay in `cameras.recording_json`, now their only source rather than an override of the file. Writing them bumps `config_revision`; with none stored, the camera records continuously and keeps footage forever."
