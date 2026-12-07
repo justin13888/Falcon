@@ -67,7 +67,9 @@ pub enum CameraCommand {
 #[derive(Debug, Args)]
 pub struct DoctorArgs {
     /// The main (recorded) RTSP stream. Inline `user:pass@` credentials
-    /// are accepted and never reach the report.
+    /// are accepted for RTSP and never reach the report; ONVIF does not
+    /// use them, so an authenticated device needs `--user` and
+    /// `--password-env`.
     #[arg(long)]
     pub url: Url,
 
@@ -76,9 +78,9 @@ pub struct DoctorArgs {
     #[arg(long)]
     pub sub_url: Option<Url>,
 
-    /// User name for RTSP and ONVIF. The password comes from
-    /// `--password-env`, never the command line: process listings are
-    /// world-readable.
+    /// User name for RTSP and ONVIF, and the only way to give ONVIF
+    /// credentials. The password comes from `--password-env`, never the
+    /// command line: process listings are world-readable.
     #[arg(long, requires = "password_env")]
     pub user: Option<String>,
 

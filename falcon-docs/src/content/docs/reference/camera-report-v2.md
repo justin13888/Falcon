@@ -19,9 +19,9 @@ CAM_PW=… falcon camera doctor \
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
-| `--url` | required | Main (recorded) stream. Inline `user:pass@` is accepted. |
+| `--url` | required | Main (recorded) stream. Inline `user:pass@` is accepted for RTSP only. |
 | `--sub-url` | none | Analysis substream. Without it, main-stream keyframes are analysed, as the server does. |
-| `--user`, `--password-env` | none | RTSP and ONVIF credentials; the password is read from the named variable. |
+| `--user`, `--password-env` | none | RTSP and ONVIF credentials; the password is read from the named variable. The only way to authenticate to ONVIF: without them ONVIF is probed anonymously, and a device that requires a login warns `onvif_unreachable`. |
 | `--transport` | `tcp` | `tcp` or `udp`. |
 | `--timeout` | 15 | Seconds for each stream to open and characterise itself. |
 | `--record-seconds` | 30 | Seconds recorded through the recorder; `0` skips the stage. |

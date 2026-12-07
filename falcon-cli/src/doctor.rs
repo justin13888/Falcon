@@ -267,6 +267,9 @@ pub fn run(args: DoctorArgs) -> Result<()> {
         };
         let mut client =
             OnvifClient::new(endpoint).with_timeout(Duration::from_secs(args.timeout.clamp(1, 10)));
+        // Only the explicit pair: the ONVIF client reads its password from
+        // an environment variable at request time, and inline RTSP
+        // credentials have none (docs/reference/camera-report-v2.md).
         if let (Some(user), Some(env)) = (&args.user, &args.password_env) {
             client = client.with_credentials(user.clone(), env.clone());
         }
