@@ -950,3 +950,72 @@ async fn credentials_need_the_master_key() {
         .assert_status(201);
     h.client.assert_conformance();
 }
+
+/// Issue 104: a row stored before credentials moved to the sealed field
+/// (migration 0016) may hold them in a URL. No answer ever carries them:
+/// every stored URL is answered with its userinfo stripped, even one that
+/// no longer parses.
+#[tokio::test]
+async fn credentials_stored_in_a_url_are_never_answered() {
+    let lifecycle = Arc::new(RecordingLifecycle::default());
+    let h = harness(&lifecycle).await;
+    // (name, stored url, stored substream, answered url, answered substream)
+    let cases = [
+        (
+            "both",
+            "rtsp://admin:hunter2@cam.lan/main",
+            Some("rtsp://admin:hunter2@cam.lan/sub"),
+            "rtsp://cam.lan/main",
+            Some("rtsp://cam.lan/sub"),
+        ),
+        (
+            "user-only",
+            "rtsp://hunter2@cam.lan/main",
+            None,
+            "rtsp://cam.lan/main",
+            None,
+        ),
+        (
+            "unparsable",
+            "rtsp://admin:hunter2@cam.lan:99999/main",
+            None,
+            "rtsp://cam.lan:99999/main",
+            None,
+        ),
+    ];
+    let mut ids = Vec::new();
+    for (name, url, substream, _, _) in cases {
+        let mut cfg = testkit::synthetic_camera_config(CameraId::new());
+        cfg.name = name.to_owned();
+        cfg.substream_url = substream.map(|s| url::Url::parse(s).unwrap());
+        let mut record = testkit::camera_record(&cfg);
+        record.camera.url = url.to_owned();
+        h.infra.repos.cameras.create_record(&record).await.unwrap();
+        ids.push(cfg.id);
+    }
+
+    let res = h.client.get("/api/cameras").bearer(VIEWER).send().await;
+    res.assert_status(200);
+    let list: Value = res.json();
+    assert!(
+        !list.to_string().contains("hunter2"),
+        "the list answers no stored credentials: {list}"
+    );
+    for ((_, _, _, url, substream), id) in cases.into_iter().zip(ids) {
+        let res = h
+            .client
+            .get(&format!("/api/cameras/{id}"))
+            .bearer(VIEWER)
+            .send()
+            .await;
+        res.assert_status(200);
+        let camera: Value = res.json();
+        assert!(
+            !camera.to_string().contains("hunter2"),
+            "a camera answers no stored credentials: {camera}"
+        );
+        assert_eq!(camera["url"], url);
+        assert_eq!(camera["settings"]["substream_url"], json!(substream));
+    }
+    h.client.assert_conformance();
+}
