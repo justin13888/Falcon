@@ -1,10 +1,16 @@
 #![allow(clippy::unwrap_used)]
 
-use falcon_core::CameraId;
-use falcon_storage::{KeyScope, SecretKey, rotate};
-use jiff::civil::date;
-use testkit::{FixedKeyVault, TestInfra};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
+use falcon_core::{CameraId, GracefulShutdown, RESTART_INITIAL};
+use falcon_db::{CameraRepo, MockCameraRepo};
+use falcon_storage::{KeyScope, KeyVault, MemoryDekStore, SecretKey, rotate};
+use jiff::civil::date;
+use testkit::{FixedKeyVault, TestClock, TestInfra};
+use tokio::task::JoinHandle;
+
+use super::provision::PROVISION_INTERVAL;
 use super::*;
 
 fn envelope_under(key: u8, infra: &TestInfra) -> Envelope {
@@ -252,4 +258,190 @@ async fn a_malformed_row_is_a_store_error() {
         .await
         .unwrap_err();
     assert!(matches!(err, EncryptionError::KeyStore(_)), "{err}");
+}
+
+/// Whether a provisioning pass's camera list answers on its `n`th call
+/// (from 0): `Ok` lists the one camera.
+type Answer = fn(usize) -> Result<(), DbError>;
+
+fn unavailable() -> Result<(), DbError> {
+    Err(DbError::NotFound {
+        entity: "camera list",
+        id: "unavailable".into(),
+    })
+}
+
+/// A running provisioner over data keys in memory and a camera list the
+/// test answers, on a wall clock the test sets. Nothing here waits on a
+/// thread outside the runtime, so a paused tokio clock advances only once
+/// every pass in flight has finished.
+struct Provisioner {
+    camera: CameraId,
+    store: Arc<MemoryDekStore>,
+    /// Calls to the camera list: one per pass.
+    passes: Arc<AtomicUsize>,
+    clock: TestClock,
+    shutdown: GracefulShutdown,
+    handle: JoinHandle<()>,
+}
+
+/// Noon UTC on 2026-12-07.
+const BOOT: Timestamp = Timestamp::constant(1_796_644_800, 0);
+
+/// A master key whose first read panics; every later read answers it.
+#[derive(Default)]
+struct PanicsOnceVault(std::sync::atomic::AtomicBool);
+
+#[async_trait]
+impl KeyVault for PanicsOnceVault {
+    #[allow(clippy::panic)]
+    async fn current_key(&self) -> Result<SecretKey, EncryptionError> {
+        if !self.0.swap(true, Ordering::SeqCst) {
+            panic!("the key vault panicked");
+        }
+        SecretKey::from_slice(&[5; 32])
+    }
+}
+
+impl Provisioner {
+    fn start(answer: Answer) -> Self {
+        Self::start_under(answer, Arc::new(FixedKeyVault([5; 32])))
+    }
+
+    fn start_under(answer: Answer, vault: Arc<dyn KeyVault>) -> Self {
+        let camera = CameraId::new();
+        let passes = Arc::new(AtomicUsize::new(0));
+        let mut cameras = MockCameraRepo::new();
+        cameras.expect_config_revisions().returning({
+            let passes = passes.clone();
+            move || {
+                let n = passes.fetch_add(1, Ordering::SeqCst);
+                answer(n).map(|()| vec![(camera, 1)])
+            }
+        });
+        let store = Arc::new(MemoryDekStore::default());
+        let clock = TestClock::starting_at(BOOT);
+        let shutdown = GracefulShutdown::new();
+        let handle = spawn_provisioner(
+            Some(Arc::new(Envelope::new(vault, store.clone()))),
+            Arc::new(cameras),
+            clock.shared(),
+            &shutdown,
+        )
+        .unwrap();
+        Self {
+            camera,
+            store,
+            passes,
+            clock,
+            shutdown,
+            handle,
+        }
+    }
+
+    fn passes(&self) -> usize {
+        self.passes.load(Ordering::SeqCst)
+    }
+
+    /// The days `system` and the camera each hold a data key for; the two
+    /// must agree.
+    async fn days(&self) -> Vec<Date> {
+        let keys = self.store.list().await.unwrap();
+        let days_of = |scope: KeyScope| {
+            let mut days: Vec<Date> = keys
+                .iter()
+                .filter(|k| k.scope == scope.as_scope_str())
+                .map(|k| k.day)
+                .collect();
+            days.sort();
+            days
+        };
+        let system = days_of(KeyScope::System);
+        assert_eq!(system, days_of(KeyScope::Camera(self.camera)));
+        assert_eq!(keys.len(), system.len() * 2, "no other scope has keys");
+        system
+    }
+}
+
+fn days(from: Date, count: usize) -> Vec<Date> {
+    from.series(jiff::ToSpan::day(1)).take(count).collect()
+}
+
+/// The first pass runs at boot, for the injected clock's UTC day; the next
+/// waits a whole [`PROVISION_INTERVAL`], and takes its day from the clock
+/// again.
+#[tokio::test(start_paused = true)]
+async fn the_provisioner_passes_at_boot_and_then_hourly() {
+    let p = Provisioner::start(|_| Ok(()));
+    tokio::time::sleep(PROVISION_INTERVAL - Duration::from_secs(1)).await;
+    assert_eq!(p.passes(), 1, "one pass at boot, none before the interval");
+    assert_eq!(p.days().await, days(date(2026, 12, 7), 3));
+
+    // The wall clock crossed midnight; the next pass makes the new day after
+    // next.
+    p.clock.set_now(BOOT + jiff::SignedDuration::from_hours(24));
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(p.passes(), 2);
+    assert_eq!(p.days().await, days(date(2026, 12, 7), 4));
+}
+
+/// A failed pass stores nothing and ends nothing: the task keeps running,
+/// does not trip shutdown, and the pass is retried at the next interval,
+/// not sooner.
+#[tokio::test(start_paused = true)]
+async fn a_failed_pass_is_retried_at_the_next_interval() {
+    let p = Provisioner::start(|n| if n == 0 { unavailable() } else { Ok(()) });
+    tokio::time::sleep(PROVISION_INTERVAL - Duration::from_secs(1)).await;
+    assert_eq!(
+        p.passes(),
+        1,
+        "a failure is not retried before the interval"
+    );
+    assert!(p.days().await.is_empty());
+    assert!(!p.handle.is_finished());
+    assert!(!p.shutdown.is_shutting_down());
+
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(p.passes(), 2);
+    assert_eq!(p.days().await, days(date(2026, 12, 7), 3));
+}
+
+/// A pass that panics is contained by supervision (adr/0054): the task is
+/// made again after the first restart delay, and its fresh interval passes
+/// at once, well before the hour.
+#[tokio::test(start_paused = true)]
+async fn a_panicking_pass_is_restarted_by_its_supervisor() {
+    let p = Provisioner::start_under(|_| Ok(()), Arc::new(PanicsOnceVault::default()));
+    tokio::time::sleep(RESTART_INITIAL + Duration::from_secs(1)).await;
+    assert_eq!(p.passes(), 2, "restarted and passed again");
+    assert_eq!(p.days().await, days(date(2026, 12, 7), 3));
+    assert!(!p.shutdown.is_shutting_down());
+}
+
+/// Shutdown ends the task between passes; no pass runs after it.
+#[tokio::test(start_paused = true)]
+async fn the_provisioner_exits_on_shutdown() {
+    let p = Provisioner::start(|_| Ok(()));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(p.passes(), 1);
+    p.shutdown.trigger();
+    tokio::time::timeout(Duration::from_secs(1), p.handle)
+        .await
+        .unwrap() // A provisioner still running after a second times out.
+        .unwrap();
+    tokio::time::sleep(PROVISION_INTERVAL * 3).await;
+    assert_eq!(p.passes.load(Ordering::SeqCst), 1);
+}
+
+/// With encryption off the storage stack has no envelope: no task is
+/// spawned, and the camera list is never read.
+#[tokio::test(start_paused = true)]
+async fn no_provisioner_runs_with_encryption_off() {
+    let mut cameras = MockCameraRepo::new();
+    cameras.expect_config_revisions().never();
+    let cameras: Arc<dyn CameraRepo> = Arc::new(cameras);
+    let shutdown = GracefulShutdown::new();
+    let handle = spawn_provisioner(None, cameras, TestClock::new().shared(), &shutdown);
+    assert!(handle.is_none());
+    tokio::time::sleep(PROVISION_INTERVAL * 2).await;
 }
