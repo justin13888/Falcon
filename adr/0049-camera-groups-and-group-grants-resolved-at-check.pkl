@@ -1,0 +1,46 @@
+amends "Adr.pkl"
+
+id = 49
+title = "Camera groups, and group grants resolved at check time"
+status = "accepted"
+date = "2026-12-07"
+context {
+  "Operators think of cameras in sets, such as Outside or Garage: the live grid, review filters and alert rules each want to name a set, and granting a sitter every outdoor camera one by one goes stale the day a camera is added."
+  "Record 39 decides that an account without `all_cameras` sees only its grants, read on every request, and that ungranted cameras answer 404 and are filtered out of lists."
+  "Frigate keys its camera groups by name with an order and a camera list; ZoneMinder's Groups let a monitor belong to several groups."
+}
+decision {
+  "A camera group is a database resource: a unique name, a position that orders the groups, and an ordered list of member cameras. A camera may belong to any number of groups."
+  "Admins create, replace and delete groups under `/api/camera-groups`; any caller with `view` lists and reads them."
+  "A group is listed to a caller only with the members that caller may see; a group with none they may see answers 404 and is left out of the list, unless the caller sees every camera."
+  "Deleting a camera drops its memberships; deleting a group drops its memberships, the grants on it and nothing else."
+  "An admin may grant an account a group (`PUT /api/users/{id}/camera-groups`) alongside its camera grants. The grant is stored as the group, never as a copy of its members."
+  "An account's cameras are its camera grants together with the members its granted groups hold when access is read: on every request, and when the alert engine reads a rule owner's audience."
+  "Review item, detection and sound event lists take a `group_id` filter, which narrows to the group's members that the caller may see; it never widens what the caller's grants allow."
+  "An alert rule may name camera groups alongside cameras. An item matches when its camera is named or is a current member of a named group; a rule naming neither matches every camera its owner may see. A deleted group matches nothing."
+}
+consequences {
+  "Adding a camera to a granted group grants it at the next request, and removing it withdraws it, with no grant to rewrite."
+  "An account's camera access costs one indexed union query instead of one lookup."
+  "Group names are visible to any viewer who may see one of the group's members, so a name should not itself be confidential."
+  "An alert rule whose only named group is deleted stays silent until it is replaced, rather than widening to every camera."
+}
+alternatives {
+  new {
+    option = "Expand a group grant into camera grants when it is made"
+    rejectedBecause =
+      "The copy goes stale as membership changes: a removed camera would stay granted, which is exactly the widening a group grant must never do."
+  }
+  new {
+    option = "Store groups in the bootstrap configuration file"
+    rejectedBecause =
+      "Record 46 keeps cameras and everything about them in the database, editable over the API without a restart; groups name cameras, so they live beside them."
+  }
+  new {
+    option = "Let a group filter on review and events widen to every member"
+    rejectedBecause =
+      "A filter is a narrowing; letting it reach cameras the caller is not granted would bypass record 39's grant enforcement."
+  }
+}
+issues { 75 }
+tags { "auth"; "api"; "db"; "alerts" }
