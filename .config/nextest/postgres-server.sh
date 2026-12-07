@@ -12,8 +12,9 @@
 #
 # The server lives as long as the nextest process that ran this script: a
 # detached reaper removes it when that process exits, and every run first
-# removes the servers and socket directories of runs whose nextest process is
-# gone (a reaper that was itself killed).
+# removes the servers and socket directories of runs, on this host and in
+# this PID namespace, whose nextest process is gone (a reaper that was itself
+# killed).
 #
 # Docker is used when its CLI is present, rootless Podman otherwise;
 # FALCON_TEST_CONTAINER_CLI overrides the choice.
@@ -43,13 +44,23 @@ name="$prefix-$owner-$run_id"
 # Absolute: nextest runs this script from the workspace root but each test
 # from its package's directory, so a relative CARGO_TARGET_DIR would name a
 # different directory for the tests than the one created here.
-sockets_root="$(realpath -m -- "${CARGO_TARGET_DIR:-$PWD/target}")/$prefix"
+# Where a pid means anything: this host and PID namespace. The container
+# daemon and the target dir can be shared with runs in other namespaces (a
+# devcontainer on the host's Docker socket, containerised CI runners), whose
+# pids /proc here cannot see; their servers and sockets carry another
+# identity and are never swept from here.
+pid_ns="$(readlink /proc/self/ns/pid)"
+pid_ns="${pid_ns//[^0-9]/}"
+ns="$(uname -n)-$pid_ns"
+sockets_root="$(realpath -m -- "${CARGO_TARGET_DIR:-$PWD/target}")/$prefix/$ns"
 dir="$sockets_root/$owner-$run_id"
 
-# A server is named `$prefix-<owner pid>-<run id>` and its socket directory
-# `<owner pid>-<run id>`; the run is over when no process has that pid. Both
-# sweeps only ever remove what a finished run left behind, so a concurrent
-# run's server and sockets are never touched.
+# A server is named `$prefix-<owner pid>-<run id>` and labelled with its
+# run's namespace identity, and its socket directory is
+# `<identity>/<owner pid>-<run id>`; a run of this namespace is over when no
+# process here has that pid. Both sweeps only ever remove what a finished run
+# of this namespace left behind, so a concurrent run's server and sockets are
+# never touched.
 finished() {
   local pid="${1%%-*}"
   [[ ! -d "/proc/$pid" ]]
@@ -58,7 +69,7 @@ while read -r stale; do
   if [[ -n "$stale" ]] && finished "${stale#"$prefix"-}"; then
     "$cli" rm -f "$stale" >/dev/null 2>&1 || true
   fi
-done < <("$cli" ps -a --filter "label=$label" --format '{{.Names}}')
+done < <("$cli" ps -a --filter "label=$label=$ns" --format '{{.Names}}')
 for stale in "$sockets_root"/*/; do
   if [[ -d "$stale" ]] && finished "$(basename "$stale")"; then
     rm -rf "$stale"
@@ -78,7 +89,7 @@ chmod 0777 "$dir"
 # directory is a tmpfs: nothing a test writes outlives the run.
 "$cli" run --detach --rm \
   --name "$name" \
-  --label "$label=$owner" \
+  --label "$label=$ns" \
   --network none \
   --user postgres \
   --stop-signal SIGINT \
