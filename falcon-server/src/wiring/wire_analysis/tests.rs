@@ -150,6 +150,10 @@ async fn a_dead_camera_analyzer_is_made_again_and_degrades_the_camera() {
     cancel.cancel();
     second.await.unwrap();
     feed.await.unwrap();
+    assert!(
+        !signal.is_degraded(),
+        "a stopped analyzer left the camera degraded"
+    );
 }
 
 /// A camera's motion regions use its own `motion_luma_threshold`, the one

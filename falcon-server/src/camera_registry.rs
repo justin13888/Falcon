@@ -467,9 +467,9 @@ impl CameraRegistry {
 
 /// Supervision for a camera-chain task (adr/0054): [`falcon_core::supervise`]
 /// under the chain's **own** token, so a removal or rebuild ends it and any
-/// other exit restarts it with jittered backoff. A task `factory` cannot
-/// make again returns `None` after its first run: its failure is contained
-/// and logged, and it stays down until the chain is rebuilt.
+/// other exit restarts it with jittered backoff. Every chain task's factory
+/// can make it again, including the analyzer and its feed, which share the
+/// chain's analysis channel behind locks.
 fn spawn_chain<F, Fut>(
     name: &'static str,
     chain_token: CancellationToken,

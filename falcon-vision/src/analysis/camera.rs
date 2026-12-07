@@ -125,10 +125,11 @@ impl CameraAnalyzer {
         }
     }
 
-    /// Analyse until `cancel` fires or the feed closes.
+    /// Analyse until `cancel` fires or the feed closes. `input` is borrowed
+    /// so an analyzer made again after one died reads on where it stopped.
     pub async fn run(
         self,
-        mut input: mpsc::Receiver<AnalysisAccessUnit>,
+        input: &mut mpsc::Receiver<AnalysisAccessUnit>,
         cancel: CancellationToken,
     ) {
         let mut state = State::new(&self);

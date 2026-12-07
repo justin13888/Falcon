@@ -144,10 +144,14 @@ backoff and never stops the process (adr/0054,
 [core/shutdown](../core/shutdown.md)). **Camera-chain tasks** use the
 registry's `spawn_chain`, which runs `supervise` under the chain's *own*
 token, so removing or rebuilding a camera ends them. The camera
-supervisor, the HLS bus listener and the CV keyframe forwarder are made
-again on restart; the camera's analyzer and its feed own state that
-exists once, so a panic there is contained and logged and the task stays
-down until the chain is next rebuilt.
+supervisor, the HLS bus listener, the CV keyframe forwarder, and the
+camera's analyzer and its feed are all made again on restart. The
+analysis channel exists once per chain, so its sender and receiver sit
+behind locks and a new feed or analyzer carries on where the dead one
+stopped (`AnalysisRig::camera_tasks`). A restarted analyzer degrades
+`cv:camera:{id}` under the cause `analyzer-restart` until it has run
+60 s without ending, and first closes the review items the dead one
+left open.
 
 ### Runtime camera lifecycle
 

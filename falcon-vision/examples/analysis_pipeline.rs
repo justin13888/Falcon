@@ -235,8 +235,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &HealthRegistry::new(bus),
     );
 
-    let (tx, rx) = tokio::sync::mpsc::channel(16);
-    let task = tokio::spawn(analyzer.run(rx, CancellationToken::new()));
+    let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+    let task = tokio::spawn(async move { analyzer.run(&mut rx, CancellationToken::new()).await });
     let units = substream(12)?;
     println!("feeding {} access units of camera {camera}", units.len());
     for (i, au) in units.into_iter().enumerate() {

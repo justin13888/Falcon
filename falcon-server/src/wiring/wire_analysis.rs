@@ -223,72 +223,134 @@ impl AnalysisRig {
         if !cfg.detection_enabled {
             return Vec::new();
         }
-        let (mut feed, rx) = AnalysisFeed::channel(cfg.id, ANALYSIS_FEED_CAPACITY);
-        let analyzer = CameraAnalyzer::new(
-            cfg.id,
-            self.analyzer_config(cfg, device),
-            self.scheduler.clone(),
-            self.outputs.clone(),
-            &self.health,
-        );
-        let mut tasks: Vec<(&'static str, BoxFuture<'static, ()>)> = vec![(
-            "camera-analyzer",
-            Box::pin(analyzer.run(rx, cancel.clone())),
-        )];
-        match (substream, keyframes) {
+        // The analysis channel exists once per chain. Its feed and its
+        // receiver sit behind locks so a feed or an analyzer made again
+        // after one died sends and reads on where the last one stopped,
+        // as the process-wide scheduler and audio analyzer do.
+        let (feed, rx) = AnalysisFeed::channel(cfg.id, ANALYSIS_FEED_CAPACITY);
+        let feed = Arc::new(parking_lot::Mutex::new(feed));
+        let feed_task: (&'static str, ChainTask) = match (substream, keyframes) {
             (Some(ingest), _) => {
                 let cancel = cancel.clone();
-                tasks.push((
+                (
                     "analysis-substream",
-                    Box::pin(run_substream(
-                        ingest,
-                        SubstreamBackoff::default(),
-                        cancel,
-                        move |frame| {
-                            if let Some(unit) = unit_from_frame(frame) {
-                                feed.push(unit);
-                            }
-                        },
-                    )),
-                ));
-            }
-            (None, Some(mut keyframes)) => {
-                let cancel = cancel.clone();
-                tasks.push((
-                    "analysis-keyframes",
-                    Box::pin(async move {
-                        loop {
-                            tokio::select! {
-                                () = cancel.cancelled() => break,
-                                notice = keyframes.next() => match notice {
-                                    Some(n) => {
-                                        feed.push(unit_from_keyframe(&n));
-                                    }
-                                    None => break,
-                                },
-                            }
-                        }
+                    Box::new(move || {
+                        let feed = feed.clone();
+                        Some(Box::pin(run_substream(
+                            ingest.clone(),
+                            SubstreamBackoff::default(),
+                            cancel.clone(),
+                            move |frame| {
+                                if let Some(unit) = unit_from_frame(frame) {
+                                    feed.lock().push(unit);
+                                }
+                            },
+                        )) as BoxFuture<'static, ()>)
                     }),
-                ));
+                )
             }
-            (None, None) => {}
-        }
-        tasks
-            .into_iter()
-            .map(|(name, task)| (name, once(task)))
-            .collect()
+            (None, Some(keyframes)) => {
+                let cancel = cancel.clone();
+                let keyframes = Arc::new(tokio::sync::Mutex::new(keyframes));
+                (
+                    "analysis-keyframes",
+                    Box::new(move || {
+                        let (feed, keyframes) = (feed.clone(), keyframes.clone());
+                        let cancel = cancel.clone();
+                        Some(Box::pin(async move {
+                            let mut keyframes = keyframes.lock_owned().await;
+                            loop {
+                                tokio::select! {
+                                    () = cancel.cancelled() => break,
+                                    notice = keyframes.next() => match notice {
+                                        Some(n) => {
+                                            feed.lock().push(unit_from_keyframe(&n));
+                                        }
+                                        None => break,
+                                    },
+                                }
+                            }
+                        }) as BoxFuture<'static, ()>)
+                    }),
+                )
+            }
+            // Nothing to analyse: an analyzer with no feed would end at
+            // once and be made again for ever.
+            (None, None) => return Vec::new(),
+        };
+        let analyzer =
+            self.restartable_analyzer(cfg.id, self.analyzer_config(cfg, device), rx, cancel);
+        vec![("camera-analyzer", analyzer), feed_task]
+    }
+
+    /// The camera's analyzer as a factory that makes a fresh analyzer over
+    /// the shared `rx` each time supervision asks (#31, adr/0054). Every
+    /// analyzer after the first degrades `cv:camera:{id}` under
+    /// [`ANALYZER_RESTART_CAUSE`] until it has run [`falcon_core::RESTART_MAX`]
+    /// without ending; a new analyzer closes the review items the dead one
+    /// left open before writing its own.
+    fn restartable_analyzer(
+        &self,
+        camera: CameraId,
+        config: CameraAnalyzerConfig,
+        rx: tokio::sync::mpsc::Receiver<AnalysisAccessUnit>,
+        cancel: &CancellationToken,
+    ) -> ChainTask {
+        let rx = Arc::new(tokio::sync::Mutex::new(rx));
+        let signal = self.health.component(format!("cv:camera:{camera}"));
+        let (scheduler, outputs, health) = (
+            self.scheduler.clone(),
+            self.outputs.clone(),
+            self.health.clone(),
+        );
+        let cancel = cancel.clone();
+        let mut made = false;
+        Box::new(move || {
+            let restarted = std::mem::replace(&mut made, true);
+            if restarted {
+                signal.degrade_cause(
+                    ANALYZER_RESTART_CAUSE,
+                    "camera analyzer ended unexpectedly and was restarted",
+                );
+            }
+            let analyzer = CameraAnalyzer::new(
+                camera,
+                config.clone(),
+                scheduler.clone(),
+                outputs.clone(),
+                &health,
+            );
+            let (rx, cancel, signal) = (rx.clone(), cancel.clone(), signal.clone());
+            Some(Box::pin(async move {
+                let mut rx = rx.lock_owned().await;
+                let run = analyzer.run(&mut rx, cancel);
+                tokio::pin!(run);
+                if restarted {
+                    let stable = tokio::select! {
+                        () = &mut run => false,
+                        () = tokio::time::sleep(falcon_core::RESTART_MAX) => true,
+                    };
+                    signal.recover_cause(
+                        ANALYZER_RESTART_CAUSE,
+                        "restarted camera analyzer ran stably or stopped",
+                    );
+                    if !stable {
+                        return;
+                    }
+                }
+                run.await;
+            }))
+        })
     }
 }
 
-/// A camera-chain task as the factory its supervision makes it with
-/// (adr/0054): `None` once it cannot be made again.
-pub(crate) type ChainTask = Box<dyn FnMut() -> Option<BoxFuture<'static, ()>> + Send>;
+/// The cause a restarted camera analyzer degrades `cv:camera:{id}` under,
+/// distinct from the analyzer's own decode and codec causes.
+pub(crate) const ANALYZER_RESTART_CAUSE: &str = "analyzer-restart";
 
-/// A factory that makes `task` once.
-fn once(task: BoxFuture<'static, ()>) -> ChainTask {
-    let mut task = Some(task);
-    Box::new(move || task.take())
-}
+/// A camera-chain task as the factory its supervision makes it with
+/// (adr/0054).
+pub(crate) type ChainTask = Box<dyn FnMut() -> Option<BoxFuture<'static, ()>> + Send>;
 
 /// The device-motion state an analysed camera's analyzer follows, for its
 /// ONVIF event driver to deliver into (adr/0035); `None` when its motion
