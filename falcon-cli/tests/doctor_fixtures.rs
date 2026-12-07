@@ -365,6 +365,33 @@ async fn joining_a_live_stream_mid_gop_is_not_held_against_the_camera() {
     assert_eq!(analysis.decode_errors, 0);
 }
 
+/// The first fragment of a recording may start mid-GOP (the session joined
+/// one); a later one may not. A GOP longer than the recorder's 8 s
+/// maximum segment forces later fragments to start mid-GOP, and the
+/// exemption for the first must not hide them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_gop_longer_than_the_max_segment_records_unaligned_fragments() {
+    // 150 frames at 15 fps: a 10 s GOP. Two seconds of wall time carry
+    // about 26 s of media.
+    let (obs, _scratch) = run(
+        h264_camera(160, 96, 150),
+        Some(h264_camera(160, 96, 10)),
+        DetectorPlan::None,
+    )
+    .await;
+    let record = obs.record.done().unwrap();
+    assert!(record.fragments >= 3, "{record:#?}");
+    assert_eq!(record.fragments_verified, record.fragments, "{record:#?}");
+    assert!(record.unaligned_fragments > 0, "{record:#?}");
+    assert_eq!(
+        check(&obs, CheckId::Record),
+        (
+            Status::Warn,
+            vec!["fragments_not_keyframe_aligned".to_string()]
+        )
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unreachable_camera_fails() {
     let mut main = h264_camera(160, 96, 10);
