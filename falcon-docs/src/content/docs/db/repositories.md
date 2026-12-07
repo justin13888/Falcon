@@ -252,7 +252,9 @@ Append-only — no update or delete methods exist by design.
 every camera for an admin or `all_cameras`, else `cameras_for_user`.
 
 `DetectionFilter`, `AudioFilter` and `ReviewFilter` also carry `cameras:
-Option<Vec<CameraId>>`, the caller's granted cameras (adr/0005): `None` is
+Option<Vec<CameraId>>`, the caller's granted cameras (adr/0005), which
+the API narrows to a camera group's visible members for a `group_id`
+filter (adr/0049): `None` is
 every camera, an empty set matches no row.
 
 **Identity** (migration 0013, adr/0005, adr/0039):

@@ -1,14 +1,18 @@
 //! `/api/camera-groups` (adr/0049): group CRUD, member lists filtered
-//! through the caller's grants, and grants on a group that follow its
-//! current members.
+//! through the caller's grants, grants on a group that follow its current
+//! members, and the group filter on review and event lists.
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 mod support;
 
 use falcon_api::PROBLEM_BASE;
-use falcon_core::{CameraGroupId, CameraId};
+use falcon_core::{
+    AudioEventRow, CameraGroupId, CameraId, DetectionEventRow, EventId, ReviewItemId,
+    ReviewItemRow, ReviewSeverity,
+};
 use falcon_db::Role;
+use jiff::Timestamp;
 use serde_json::{Value, json};
 use support::{ADMIN, Harness, VIEWER};
 
@@ -376,5 +380,148 @@ async fn group_grants_are_admin_only_and_checked() {
         audit.iter().all(|e| e["action"] != "user.group_grants"),
         "a refused write is not audited"
     );
+    h.client.assert_conformance();
+}
+
+// --- Group filters -----------------------------------------------------------
+
+fn review_item(camera_id: CameraId) -> ReviewItemRow {
+    ReviewItemRow {
+        id: ReviewItemId::new(),
+        camera_id,
+        severity: ReviewSeverity::Alert,
+        started_at: Timestamp::now(),
+        ended_at: None,
+        labels: vec!["person".into()],
+        zones: vec![],
+        recording_id: None,
+        segment_id: None,
+        acknowledged_at: None,
+        bookmarked_at: None,
+        false_positive_at: None,
+    }
+}
+
+fn detection(camera_id: CameraId) -> DetectionEventRow {
+    DetectionEventRow {
+        id: EventId::new(),
+        camera_id,
+        recording_id: None,
+        segment_id: None,
+        occurred_at: Timestamp::now(),
+        label: "person".into(),
+        confidence: 0.8,
+        bbox: [0.0, 0.0, 0.5, 0.5],
+        acknowledged_at: None,
+        review_item_id: None,
+    }
+}
+
+fn sound(camera_id: CameraId) -> AudioEventRow {
+    AudioEventRow {
+        id: EventId::new(),
+        camera_id,
+        recording_id: None,
+        segment_id: None,
+        occurred_at: Timestamp::now(),
+        label: "glass_break".into(),
+        confidence: 0.9,
+        acknowledged_at: None,
+    }
+}
+
+/// The cameras of the rows `path` lists to `token`, sorted.
+async fn listed_cameras(h: &Harness, token: &str, path: &str) -> Vec<String> {
+    let res = h.client.get(path).bearer(token).send().await;
+    res.assert_status(200);
+    let rows: Vec<Value> = res.json();
+    let mut cameras: Vec<String> = rows
+        .iter()
+        .map(|r| r["camera_id"].as_str().unwrap().to_owned())
+        .collect();
+    cameras.sort();
+    cameras
+}
+
+/// `group_id` narrows review items, detections and sound events to the
+/// group's members, within the caller's grants: it never reaches a member
+/// the caller is not granted, and a group the caller may not see, or an
+/// unknown one, matches nothing.
+#[tokio::test]
+async fn review_and_event_lists_filter_by_group_within_grants() {
+    let h = Harness::new().await;
+    let (a, b, c) = (
+        h.camera("a").await,
+        h.camera("b").await,
+        h.camera("c").await,
+    );
+    let repos = &h.infra.repos;
+    for camera in [a, b, c] {
+        repos.reviews.upsert(&review_item(camera)).await.unwrap();
+        repos.detections.insert(&detection(camera)).await.unwrap();
+        repos.audio.insert(&sound(camera)).await.unwrap();
+    }
+    let ab = create(&h, "AB", &[a, b]).await;
+    let only_c = create(&h, "C", &[c]).await;
+    let empty = create(&h, "Empty", &[]).await;
+    let (ab, only_c, empty) = (
+        ab["id"].as_str().unwrap().to_owned(),
+        only_c["id"].as_str().unwrap().to_owned(),
+        empty["id"].as_str().unwrap().to_owned(),
+    );
+    let (id, token) = h.account("gina", Role::Viewer).await;
+    h.grant(id, &[a, c]).await;
+
+    for list in ["/api/review", "/api/detections", "/api/audio-events"] {
+        // A caller with every camera gets the whole group.
+        assert_eq!(
+            listed_cameras(&h, VIEWER, &format!("{list}?group_id={ab}")).await,
+            sorted(&[a, b]),
+            "{list}"
+        );
+        assert!(
+            listed_cameras(&h, VIEWER, &format!("{list}?group_id={empty}"))
+                .await
+                .is_empty(),
+            "{list}"
+        );
+        // A restricted caller gets only the members it is granted.
+        assert_eq!(
+            listed_cameras(&h, &token, &format!("{list}?group_id={ab}")).await,
+            sorted(&[a]),
+            "{list}"
+        );
+        assert_eq!(
+            listed_cameras(&h, &token, &format!("{list}?group_id={only_c}")).await,
+            sorted(&[c]),
+            "{list}"
+        );
+        // The group and camera filters both apply.
+        assert!(
+            listed_cameras(&h, &token, &format!("{list}?group_id={ab}&camera_id={c}"))
+                .await
+                .is_empty(),
+            "{list}"
+        );
+        // An unknown group matches nothing rather than everything.
+        let unknown = CameraGroupId::new();
+        assert!(
+            listed_cameras(&h, &token, &format!("{list}?group_id={unknown}"))
+                .await
+                .is_empty(),
+            "{list}"
+        );
+    }
+
+    // A group with no member the caller may see matches nothing.
+    put_members(&h, &json!({ "id": only_c, "name": "C" }), &[b]).await;
+    for list in ["/api/review", "/api/detections", "/api/audio-events"] {
+        assert!(
+            listed_cameras(&h, &token, &format!("{list}?group_id={only_c}"))
+                .await
+                .is_empty(),
+            "{list}"
+        );
+    }
     h.client.assert_conformance();
 }

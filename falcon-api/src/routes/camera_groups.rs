@@ -72,6 +72,30 @@ pub(crate) async fn load_visible(
         .ok_or_else(not_found)
 }
 
+/// The cameras a list filtered by `group` may return to `caller`: its
+/// grants, narrowed to the group's members when a group is named. `None`
+/// is every camera. A group the caller may not see narrows to nothing, as
+/// a `camera_id` filter naming an ungranted camera does, so a filter never
+/// reveals that a group exists and never widens the caller's grants.
+pub(crate) async fn camera_filter(
+    api: &ApiContext,
+    caller: &Principal,
+    group: Option<Uuid>,
+) -> Result<Option<Vec<CameraId>>, ApiError> {
+    let Some(group) = group else {
+        return Ok(caller.cameras.filter());
+    };
+    let members = api
+        .repositories
+        .camera_groups
+        .get(group.into())
+        .await?
+        .and_then(|g| visible(caller, g))
+        .map(|g| g.cameras)
+        .unwrap_or_default();
+    Ok(Some(members))
+}
+
 /// The name trimmed and checked, and the members in order with repeats
 /// dropped.
 fn validate(input: &CameraGroupInput) -> Result<(String, Vec<CameraId>), ApiError> {

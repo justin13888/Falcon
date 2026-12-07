@@ -7652,6 +7652,16 @@
             }
           },
           {
+            "name": "group_id",
+            "in": "query",
+            "description": "Only events of this camera group's members the caller may see; a\ngroup the caller may not see matches nothing.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
             "name": "label",
             "in": "query",
             "description": "Only events with this label (`person`, `car`, `glass_break`, ...).",
@@ -8283,6 +8293,16 @@
             "name": "camera_id",
             "in": "query",
             "description": "Only this camera's events.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "group_id",
+            "in": "query",
+            "description": "Only events of this camera group's members the caller may see; a\ngroup the caller may not see matches nothing.",
             "required": false,
             "schema": {
               "type": "string",
@@ -9240,6 +9260,16 @@
             "name": "camera_id",
             "in": "query",
             "description": "Only this camera's items.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "group_id",
+            "in": "query",
+            "description": "Only items of this camera group's members the caller may see; a\ngroup the caller may not see matches nothing.",
             "required": false,
             "schema": {
               "type": "string",

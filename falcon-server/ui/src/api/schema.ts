@@ -6021,6 +6021,11 @@ export interface operations {
             query?: {
                 /** @description Only this camera's events. */
                 camera_id?: string;
+                /**
+                 * @description Only events of this camera group's members the caller may see; a
+                 *     group the caller may not see matches nothing.
+                 */
+                group_id?: string;
                 /** @description Only events with this label (`person`, `car`, `glass_break`, ...). */
                 label?: string;
                 /** @description Only events at or after this instant. */
@@ -6308,6 +6313,11 @@ export interface operations {
             query?: {
                 /** @description Only this camera's events. */
                 camera_id?: string;
+                /**
+                 * @description Only events of this camera group's members the caller may see; a
+                 *     group the caller may not see matches nothing.
+                 */
+                group_id?: string;
                 /** @description Only events with this label (`person`, `car`, `glass_break`, ...). */
                 label?: string;
                 /** @description Only events at or after this instant. */
@@ -6739,6 +6749,11 @@ export interface operations {
             query?: {
                 /** @description Only this camera's items. */
                 camera_id?: string;
+                /**
+                 * @description Only items of this camera group's members the caller may see; a
+                 *     group the caller may not see matches nothing.
+                 */
+                group_id?: string;
                 /** @description Only alerts, or only detections. */
                 severity?: components["schemas"]["ReviewSeverity"];
                 /** @description Only items that started at or after this instant. */
