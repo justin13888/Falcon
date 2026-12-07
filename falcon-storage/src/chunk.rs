@@ -7,10 +7,11 @@
 //! database's fragment index records each fragment's [`FragmentRange`]
 //! inside its chunk, so one fragment is read without reading its chunk.
 //!
-//! With encryption on, every fragment is sealed on its own, with the chunk
-//! key and the fragment's offset as associated data: a fragment opens
-//! alone, and a fragment moved to another chunk or offset does not open.
-//! Small whole objects (a recording's init segment) are sealed whole through
+//! With encryption on, every fragment is sealed on its own under its
+//! camera's data key of the day (adr/0049), with the chunk key and the
+//! fragment's offset as associated data: a fragment opens alone, and a
+//! fragment moved to another camera, chunk or offset does not open. Small
+//! whole objects (a recording's init segment) are sealed whole through
 //! [`ChunkStore::put_object`].
 //!
 //! A crash can leave an open chunk whose spool entry and index disagree.
@@ -25,13 +26,14 @@ mod tests;
 use std::sync::Arc;
 
 use bytes::Bytes;
+use falcon_core::CameraId;
 use tracing::{debug, instrument};
 
 pub use claim::ChunkClaim;
 pub use spool::{OWNED_SUBDIR as SPOOL_SUBDIR, Spool};
 
-use crate::encrypted::EncryptedStorage;
-use crate::encryption::SegmentEncryption;
+use crate::encrypted::object_aad;
+use crate::encryption::{Envelope, KeyScope};
 use crate::error::{BackendError, StorageError};
 use crate::storage::{ContentType, Storage, StorageKey};
 
@@ -40,8 +42,8 @@ use crate::storage::{ContentType, Storage, StorageKey};
 pub struct FragmentRange {
     /// Byte offset of the fragment's first stored byte.
     pub offset: u64,
-    /// Stored length: the fragment's bytes, plus the seal's nonce and tag
-    /// when encryption is on.
+    /// Stored length: the fragment's bytes, plus the seal's header and tag
+    /// ([`crate::ENVELOPE_OVERHEAD`]) when encryption is on.
     pub len: u64,
 }
 
@@ -99,12 +101,10 @@ pub fn surviving_prefix(index: &[FragmentRange], len: u64) -> usize {
 /// and small whole objects through the backend.
 #[derive(Clone)]
 pub struct ChunkStore {
-    /// The backend as configured, holding chunks as written.
+    /// The backend as configured, holding chunks and objects as written.
     raw: Arc<dyn Storage>,
-    /// `raw`, sealing whole objects when encryption is on.
-    objects: Arc<dyn Storage>,
     spool: Spool,
-    encryption: Option<Arc<dyn SegmentEncryption>>,
+    encryption: Option<Arc<Envelope>>,
     /// Shared by every clone, so a writer's claim is seen by the sweep.
     claims: claim::Claims,
 }
@@ -124,7 +124,6 @@ impl ChunkStore {
     #[must_use]
     pub fn new(storage: Arc<dyn Storage>, spool: Spool) -> Self {
         Self {
-            objects: storage.clone(),
             raw: storage,
             spool,
             encryption: None,
@@ -147,11 +146,10 @@ impl ChunkStore {
         self.claims.is_claimed(key)
     }
 
-    /// Seal every fragment and whole object with `encryption`.
+    /// Seal every fragment and whole object with `envelope`.
     #[must_use]
-    pub fn with_encryption(mut self, encryption: Arc<dyn SegmentEncryption>) -> Self {
-        self.objects = Arc::new(EncryptedStorage::new(self.raw.clone(), encryption.clone()));
-        self.encryption = Some(encryption);
+    pub fn with_encryption(mut self, envelope: Arc<Envelope>) -> Self {
+        self.encryption = Some(envelope);
         self
     }
 
@@ -161,20 +159,33 @@ impl ChunkStore {
         &self.raw
     }
 
-    /// Write a small object whole, sealed with its key as associated data
-    /// when encryption is on.
+    /// Write `camera`'s small object whole, sealed under the camera's data
+    /// key with its storage key as associated data when encryption is on.
     pub async fn put_object(
         &self,
         key: &StorageKey,
+        camera: CameraId,
         body: Bytes,
         content_type: ContentType,
     ) -> Result<(), StorageError> {
-        self.objects.put(key, body, content_type).await
+        let stored = match &self.encryption {
+            Some(envelope) => Bytes::from(
+                envelope
+                    .seal(KeyScope::Camera(camera), &body, &object_aad(key))
+                    .await?,
+            ),
+            None => body,
+        };
+        self.raw.put(key, stored, content_type).await
     }
 
     /// Read a whole object written by [`put_object`](Self::put_object).
     pub async fn get_object(&self, key: &StorageKey) -> Result<Bytes, StorageError> {
-        self.objects.get(key).await
+        let stored = self.raw.get(key).await?;
+        match &self.encryption {
+            Some(envelope) => Ok(Bytes::from(envelope.open(&stored, &object_aad(key)).await?)),
+            None => Ok(stored),
+        }
     }
 
     /// Open a chunk: an empty spool entry that fragments are appended to.
@@ -183,12 +194,14 @@ impl ChunkStore {
         self.spool.create(key).await.map_err(spool_error)
     }
 
-    /// Append one fragment to an open chunk and return where its stored
-    /// bytes lie. Single writer per chunk: the recorder that began it.
+    /// Append one of `camera`'s fragments to an open chunk and return where
+    /// its stored bytes lie. Single writer per chunk: the recorder that
+    /// began it.
     #[instrument(skip(self, fragment), fields(key = %key, len = fragment.len()))]
     pub async fn append(
         &self,
         key: &StorageKey,
+        camera: CameraId,
         fragment: Bytes,
     ) -> Result<FragmentRange, StorageError> {
         let offset = self
@@ -200,7 +213,15 @@ impl ChunkStore {
                 key: key.as_str().to_string(),
             })?;
         let stored = match &self.encryption {
-            Some(enc) => enc.seal(fragment, &fragment_aad(key, offset)).await?,
+            Some(envelope) => Bytes::from(
+                envelope
+                    .seal(
+                        KeyScope::Camera(camera),
+                        &fragment,
+                        &fragment_aad(key, offset),
+                    )
+                    .await?,
+            ),
             None => fragment,
         };
         let len = stored.len() as u64;
@@ -274,7 +295,11 @@ impl ChunkStore {
             Err(e) => return Err(spool_error(e)),
         };
         match &self.encryption {
-            Some(enc) => Ok(enc.open(stored, &fragment_aad(key, range.offset)).await?),
+            Some(envelope) => Ok(Bytes::from(
+                envelope
+                    .open(&stored, &fragment_aad(key, range.offset))
+                    .await?,
+            )),
             None => Ok(stored),
         }
     }
@@ -358,9 +383,14 @@ impl ChunkStore {
     }
 }
 
-/// A fragment's associated data: its chunk and its place in it.
+/// A fragment's associated data: its chunk and its place in it. The camera
+/// is bound by the data key that seals it.
 fn fragment_aad(key: &StorageKey, offset: u64) -> Vec<u8> {
-    format!("{key}#{offset}").into_bytes()
+    let mut aad = b"fragment\0".to_vec();
+    aad.extend_from_slice(key.as_str().as_bytes());
+    aad.push(0);
+    aad.extend_from_slice(&offset.to_be_bytes());
+    aad
 }
 
 fn spool_error(source: std::io::Error) -> StorageError {

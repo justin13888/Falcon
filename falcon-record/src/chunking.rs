@@ -99,7 +99,7 @@ impl ChunkWriter {
             *open = Some(self.begin(recording_id, sequence, started_at).await?);
         }
         let chunk = open.as_mut().unwrap_or_else(|| unreachable!());
-        let range = self.media.append(&chunk.key, body).await?;
+        let range = self.media.append(&chunk.key, self.camera_id, body).await?;
         chunk.media = chunk.media.saturating_add(duration);
         chunk.motion |= motion;
         chunk.ended_at = started_at

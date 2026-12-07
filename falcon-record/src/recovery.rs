@@ -303,7 +303,7 @@ mod tests {
         async fn write(&self, key: &StorageKey, sequence: u64, byte: u8, len: usize) -> Segment {
             let range = self
                 .media
-                .append(key, Bytes::from(vec![byte; len]))
+                .append(key, self.camera_id, Bytes::from(vec![byte; len]))
                 .await
                 .unwrap();
             self.index(key, sequence, range).await
@@ -381,7 +381,7 @@ mod tests {
         let key = f.open("b").await;
         f.write(&key, 0, 1, 64).await;
         f.media
-            .append(&key, Bytes::from(vec![9u8; 32]))
+            .append(&key, f.camera_id, Bytes::from(vec![9u8; 32]))
             .await
             .unwrap();
 
@@ -461,7 +461,7 @@ mod tests {
         // The seal's spool removal was lost: the entry reappears.
         f.media.begin(&key).await.unwrap();
         f.media
-            .append(&key, Bytes::from_static(b"stale"))
+            .append(&key, f.camera_id, Bytes::from_static(b"stale"))
             .await
             .unwrap();
         // And one naming no chunk at all.

@@ -113,12 +113,13 @@ pub(crate) async fn run_server(
     // (`falcon migrate`); a connected pool is then as far as boot can tell.
     probes.startup().complete(StartupStep::Migrations);
 
-    // Storage backends. With encryption on, this unwraps the master key.
+    // Storage backends. With encryption on, this reads the master key and
+    // checks it wraps every stored data key (adr/0049).
     let wire_storage::StorageStack {
         storage,
         media,
         sealer,
-    } = wire_storage::build_storage(&config).await?;
+    } = wire_storage::build_storage(&config, &repos).await?;
     probes.startup().complete(StartupStep::Keys);
     // Chunks a crash left open are reconciled before any recorder starts
     // appending (adr/0036). A failure here is logged, not fatal: recording

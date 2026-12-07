@@ -7,6 +7,7 @@ mod camera_registry;
 mod cli;
 mod config_import;
 mod discovery_backend;
+mod keys;
 mod reconciler;
 mod signal;
 mod ui;

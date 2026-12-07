@@ -778,10 +778,7 @@ async fn settings_and_credentials_are_stored_and_the_password_is_sealed() {
         !sealed.windows(14).any(|w| w == b"hunter2-secret"),
         "the password is not stored in clear"
     );
-    let opened = testkit::credential_sealer(Some([7; 32]))
-        .open(id, &sealed)
-        .await
-        .unwrap();
+    let opened = h.credentials.open(id, &sealed).await.unwrap();
     assert_eq!(opened.username, "viewer");
     assert_eq!(opened.password.expose(), "hunter2-secret");
 

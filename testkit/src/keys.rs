@@ -1,10 +1,12 @@
 //! Master-key fixtures: a vault that always answers one key, and one that
-//! never answers, for tests of what is sealed under the master key.
+//! never answers, for tests of what is sealed through the envelope.
 
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use falcon_storage::{CredentialSealer, EncryptionError, KeyVault, SecretKey};
+use falcon_storage::{
+    CredentialSealer, DekStore, EncryptionError, Envelope, KeyVault, MemoryDekStore, SecretKey,
+};
 
 /// A key vault holding one fixed key.
 #[derive(Debug, Clone, Copy)]
@@ -28,11 +30,20 @@ impl KeyVault for MissingKeyVault {
     }
 }
 
-/// A credential sealer under `key`, or with no readable key at all.
+/// An envelope under `key`, or with no readable key at all, keeping its
+/// data keys in `store`.
+#[must_use]
+pub fn envelope_over(key: Option<[u8; 32]>, store: Arc<dyn DekStore>) -> Arc<Envelope> {
+    let vault: Arc<dyn KeyVault> = match key {
+        Some(key) => Arc::new(FixedKeyVault(key)),
+        None => Arc::new(MissingKeyVault),
+    };
+    Arc::new(Envelope::new(vault, store))
+}
+
+/// A credential sealer under `key`, or with no readable key at all, with
+/// data keys of its own in memory.
 #[must_use]
 pub fn credential_sealer(key: Option<[u8; 32]>) -> CredentialSealer {
-    match key {
-        Some(key) => CredentialSealer::new(Arc::new(FixedKeyVault(key))),
-        None => CredentialSealer::new(Arc::new(MissingKeyVault)),
-    }
+    CredentialSealer::new(envelope_over(key, Arc::new(MemoryDekStore::default())))
 }

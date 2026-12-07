@@ -1,4 +1,7 @@
-//! Master-key storage for at-rest encryption.
+//! The master key (KEK) for at-rest encryption, and where it is read from.
+//!
+//! The master key only wraps data keys (adr/0049): it never seals footage
+//! or credentials itself. [`KekId`] names it without revealing it.
 
 use std::path::PathBuf;
 
@@ -6,6 +9,8 @@ use async_trait::async_trait;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use falcon_core::KeyVaultConfig;
+use hkdf::Hkdf;
+use sha2::Sha256;
 use zeroize::Zeroize;
 
 use crate::error::EncryptionError;
@@ -30,6 +35,14 @@ impl SecretKey {
         Ok(key)
     }
 
+    /// A fresh random key, from the operating system's generator.
+    #[must_use]
+    pub fn generate() -> Self {
+        let mut key = Box::new([0u8; 32]);
+        rand::fill(key.as_mut());
+        Self(key)
+    }
+
     /// Useful inside `seal` / `open` where we need a `&[u8; 32]`.
     pub fn as_bytes(&self) -> &[u8; 32] {
         &self.0
@@ -50,12 +63,65 @@ impl std::fmt::Debug for SecretKey {
     }
 }
 
-/// Source of the master key used by [`crate::ChaCha20Encryption`].
+/// The id of a master key: the first 8 bytes of HKDF-SHA-256 over the key
+/// with a fixed `info`, as 16 lowercase hex characters. A fingerprint, so
+/// it needs no configuration and two different keys have different ids;
+/// one-way, so it reveals nothing of the key.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct KekId([u8; 8]);
+
+const KEK_ID_INFO: &[u8] = b"falcon-kek-id-v1";
+
+impl KekId {
+    /// The id of `kek`.
+    #[must_use]
+    pub fn of(kek: &SecretKey) -> Self {
+        let hk = Hkdf::<Sha256>::new(None, kek.as_bytes());
+        let mut id = [0u8; 8];
+        if hk.expand(KEK_ID_INFO, &mut id).is_err() {
+            unreachable!("HKDF-SHA-256 expand of 8 bytes is infallible");
+        }
+        Self(id)
+    }
+
+    /// The raw 8 bytes, as bound into a wrapped key's associated data.
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8; 8] {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for KekId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&hex::encode(self.0))
+    }
+}
+
+impl std::fmt::Debug for KekId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "KekId({self})")
+    }
+}
+
+impl std::str::FromStr for KekId {
+    type Err = EncryptionError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let mut id = [0u8; 8];
+        hex::decode_to_slice(s, &mut id).map_err(|e| {
+            EncryptionError::KeyStore(format!("malformed master key id {s:?}: {e}"))
+        })?;
+        Ok(Self(id))
+    }
+}
+
+/// Source of the master key the envelope ([`crate::Envelope`]) wraps data
+/// keys under.
 #[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
 #[async_trait]
 pub trait KeyVault: Send + Sync + 'static {
     /// Returns the current master key. May fetch from disk / KMS / env on
-    /// each call; callers cache as needed.
+    /// each call; [`crate::Envelope`] reads it once and caches it.
     async fn current_key(&self) -> Result<SecretKey, EncryptionError>;
 }
 
@@ -158,6 +224,26 @@ mod tests {
             assert_eq!(secret.as_bytes(), &key);
             Ok(())
         });
+    }
+
+    #[test]
+    fn a_kek_id_is_stable_distinct_and_round_trips_as_hex() {
+        let a = SecretKey::from_slice(&[1u8; 32]).unwrap();
+        let b = SecretKey::from_slice(&[2u8; 32]).unwrap();
+        assert_eq!(KekId::of(&a), KekId::of(&a));
+        assert_ne!(KekId::of(&a), KekId::of(&b));
+        let text = KekId::of(&a).to_string();
+        assert_eq!(text.len(), 16);
+        assert_eq!(text.parse::<KekId>().unwrap(), KekId::of(&a));
+        assert!("not-hex".parse::<KekId>().is_err());
+    }
+
+    #[test]
+    fn generated_keys_differ() {
+        assert_ne!(
+            SecretKey::generate().as_bytes(),
+            SecretKey::generate().as_bytes()
+        );
     }
 
     #[tokio::test]

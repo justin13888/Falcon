@@ -64,10 +64,29 @@ pub enum EncryptionError {
     OpenFailed,
     #[error("sealed payload too short (got {got} bytes, need at least {need})")]
     PayloadTooShort { got: usize, need: usize },
-    /// Sealed camera credentials in a format this build does not read
-    /// (adr/0046).
-    #[error("sealed camera credentials have unknown format version {0}")]
-    UnknownCredentialFormat(u8),
+    /// A sealed payload in a format this build does not read, such as
+    /// footage or credentials sealed before envelope encryption (adr/0049).
+    #[error("sealed payload has unknown format version {0}")]
+    UnknownFormat(u8),
+    /// A rotation from a master key to itself.
+    #[error("the old and new master keys are the same key ({0})")]
+    SameKek(String),
+    /// The store of wrapped data keys failed.
+    #[error("data key store failed: {0}")]
+    KeyStore(String),
+    /// A sealed payload names a data key the store does not hold.
+    #[error("data key {0} is not in the database")]
+    UnknownDek(String),
+    /// A data key is wrapped under another master key than the configured
+    /// one: the configured key was replaced without `falcon keys rotate`.
+    #[error(
+        "data key {dek} is wrapped under master key {wrapped_under}, but the configured master key is {configured}; run `falcon keys rotate` with the old key"
+    )]
+    ForeignKek {
+        dek: String,
+        wrapped_under: String,
+        configured: String,
+    },
     /// Camera credentials that authenticated but do not decode: a bug, not
     /// a wrong key.
     #[error("sealed camera credentials decode to a malformed record")]

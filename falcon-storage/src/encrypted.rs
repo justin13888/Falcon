@@ -1,7 +1,7 @@
 //! [`Storage`] adapter that transparently encrypts on `put` and decrypts on
-//! `get`. The `aad` is the storage key string itself, so opening a payload
-//! requires both the encryption key AND the original key path -- a renamed
-//! file fails authentication.
+//! `get`, under the system's data key of the day (adr/0049). The object's
+//! storage key is bound as associated data, so opening a payload requires
+//! both the key and the original path: a renamed object fails to open.
 //!
 //! The whole object is one seal, so a ranged read opens all of it and slices
 //! the plaintext (the [`Storage::get_range`] default). Chunks, which are read
@@ -14,19 +14,26 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use tracing::instrument;
 
-use crate::encryption::SegmentEncryption;
+use crate::encryption::{Envelope, KeyScope};
 use crate::error::StorageError;
 use crate::storage::{ContentType, ObjectMetadata, Storage, StorageKey};
+
+/// A whole object's associated data: its storage key.
+pub(crate) fn object_aad(key: &StorageKey) -> Vec<u8> {
+    let mut aad = b"object\0".to_vec();
+    aad.extend_from_slice(key.as_str().as_bytes());
+    aad
+}
 
 #[derive(Clone)]
 pub struct EncryptedStorage {
     inner: Arc<dyn Storage>,
-    enc: Arc<dyn SegmentEncryption>,
+    envelope: Arc<Envelope>,
 }
 
 impl EncryptedStorage {
-    pub fn new(inner: Arc<dyn Storage>, enc: Arc<dyn SegmentEncryption>) -> Self {
-        Self { inner, enc }
+    pub fn new(inner: Arc<dyn Storage>, envelope: Arc<Envelope>) -> Self {
+        Self { inner, envelope }
     }
 }
 
@@ -51,14 +58,19 @@ impl Storage for EncryptedStorage {
         body: Bytes,
         content_type: ContentType,
     ) -> Result<(), StorageError> {
-        let sealed = self.enc.seal(body, key.as_str().as_bytes()).await?;
-        self.inner.put(key, sealed, content_type).await
+        let sealed = self
+            .envelope
+            .seal(KeyScope::System, &body, &object_aad(key))
+            .await?;
+        self.inner.put(key, Bytes::from(sealed), content_type).await
     }
 
     #[instrument(skip(self))]
     async fn get(&self, key: &StorageKey) -> Result<Bytes, StorageError> {
         let sealed = self.inner.get(key).await?;
-        Ok(self.enc.open(sealed, key.as_str().as_bytes()).await?)
+        Ok(Bytes::from(
+            self.envelope.open(&sealed, &object_aad(key)).await?,
+        ))
     }
 
     async fn delete(&self, key: &StorageKey) -> Result<(), StorageError> {
@@ -90,7 +102,7 @@ mod tests {
 
     use super::*;
     use crate::OpendalStorage;
-    use crate::encryption::ChaCha20Encryption;
+    use crate::encryption::MemoryDekStore;
     use crate::key_vault::{KeyVault, SecretKey};
 
     struct StaticVault;
@@ -101,11 +113,17 @@ mod tests {
         }
     }
 
+    fn envelope() -> Arc<Envelope> {
+        Arc::new(Envelope::new(
+            Arc::new(StaticVault),
+            Arc::new(MemoryDekStore::default()),
+        ))
+    }
+
     #[tokio::test]
     async fn put_seals_get_opens() {
         let inner: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
-        let enc = Arc::new(ChaCha20Encryption::new(Arc::new(StaticVault)));
-        let store = EncryptedStorage::new(inner.clone(), enc);
+        let store = EncryptedStorage::new(inner.clone(), envelope());
         let key = StorageKey::new("camera-1/segment-1.m4s").unwrap();
         let plaintext = Bytes::from_static(b"the original video bytes");
         store
@@ -127,8 +145,7 @@ mod tests {
     #[tokio::test]
     async fn rename_breaks_authentication() {
         let inner: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
-        let enc = Arc::new(ChaCha20Encryption::new(Arc::new(StaticVault)));
-        let store = EncryptedStorage::new(inner.clone(), enc.clone());
+        let store = EncryptedStorage::new(inner.clone(), envelope());
         let key_a = StorageKey::new("camera-1/segment-1.m4s").unwrap();
         let key_b = StorageKey::new("camera-1/segment-2.m4s").unwrap();
         let plaintext = Bytes::from_static(b"v");

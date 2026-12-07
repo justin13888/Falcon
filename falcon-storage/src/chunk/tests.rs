@@ -7,10 +7,10 @@ use bytes::Bytes;
 use proptest::prelude::*;
 
 use super::*;
-use crate::OpendalStorage;
-use crate::encryption::ChaCha20Encryption;
+use crate::encryption::{Envelope, MemoryDekStore};
 use crate::error::EncryptionError;
 use crate::key_vault::{KeyVault, SecretKey};
+use crate::{ENVELOPE_OVERHEAD, OpendalStorage};
 
 struct StaticVault;
 
@@ -27,12 +27,21 @@ fn key() -> StorageKey {
     StorageKey::new(KEY).unwrap()
 }
 
+/// The camera every test chunk belongs to.
+fn camera() -> CameraId {
+    static CAMERA: std::sync::LazyLock<CameraId> = std::sync::LazyLock::new(CameraId::new);
+    *CAMERA
+}
+
 /// A store over a fresh memory backend, spooling in `spool_dir`.
 fn store(spool_dir: &std::path::Path, encrypted: bool) -> (ChunkStore, Arc<dyn Storage>) {
     let backend: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
     let mut store = ChunkStore::new(backend.clone(), Spool::dir(spool_dir));
     if encrypted {
-        store = store.with_encryption(Arc::new(ChaCha20Encryption::new(Arc::new(StaticVault))));
+        store = store.with_encryption(Arc::new(Envelope::new(
+            Arc::new(StaticVault),
+            Arc::new(MemoryDekStore::default()),
+        )));
     }
     (store, backend)
 }
@@ -51,7 +60,7 @@ async fn write_chunk(store: &ChunkStore, fragments: &[Vec<u8>]) -> Vec<FragmentR
     for fragment in fragments {
         index.push(
             store
-                .append(&key(), Bytes::from(fragment.clone()))
+                .append(&key(), camera(), Bytes::from(fragment.clone()))
                 .await
                 .unwrap(),
         );
@@ -95,8 +104,8 @@ proptest! {
     /// The index and the bytes agree: ranges tile the chunk from byte 0 with
     /// no gap or overlap, their total is the sealed object's size, and each
     /// range of the raw object is that fragment's stored form (the fragment
-    /// itself in plaintext, a sealed payload 40 bytes longer when
-    /// encrypted).
+    /// itself in plaintext, a sealed payload `ENVELOPE_OVERHEAD` bytes
+    /// longer when encrypted).
     #[test]
     fn index_tiles_the_chunk_bytes(
         fragments in fragments(),
@@ -112,7 +121,7 @@ proptest! {
             let mut expected_offset = 0;
             for (range, fragment) in index.iter().zip(&fragments) {
                 prop_assert_eq!(range.offset, expected_offset);
-                let overhead = if encrypted { 40 } else { 0 };
+                let overhead = if encrypted { ENVELOPE_OVERHEAD as u64 } else { 0 };
                 prop_assert_eq!(range.len, fragment.len() as u64 + overhead);
                 let stored = &raw[range.offset as usize..range.end() as usize];
                 if encrypted {
@@ -190,6 +199,45 @@ proptest! {
         let kept = surviving_prefix(&index, len);
         prop_assert!(index[..kept].iter().all(|r| r.end() <= len));
         prop_assert!(index.get(kept).is_none_or(|r| r.end() > len));
+    }
+
+    /// Each fragment of a sealed, encrypted chunk decrypts from a ranged
+    /// read of its own bytes alone, and the same bytes written into
+    /// another camera's chunk, or at another offset, do not open.
+    #[test]
+    fn a_sealed_fragment_opens_from_its_range_and_nowhere_else(
+        fragments in fragments(),
+        pick in any::<prop::sample::Index>(),
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, backend) = store(dir.path(), true);
+        runtime().block_on(async {
+            let index = write_chunk(&store, &fragments).await;
+            store.seal(&key()).await.unwrap();
+            let i = pick.index(index.len());
+            let range = index[i];
+            let stored = backend.get_range(&key(), range.offset, range.len).await.unwrap();
+            prop_assert_eq!(&store.read_fragment(&key(), range).await.unwrap()[..], &fragments[i][..]);
+
+            // The same bytes as the first fragment of another camera's
+            // chunk, and of this chunk's own key at another offset.
+            let other = StorageKey::new("cameras/d/segments/recording-r/chunk-00000000.chunk").unwrap();
+            store.begin(&other).await.unwrap();
+            let decoy = store
+                .append(&other, CameraId::new(), Bytes::from(vec![0u8; 1]))
+                .await
+                .unwrap();
+            let mut planted = backend.get(&key()).await.unwrap().to_vec();
+            planted.splice(0..0, std::iter::repeat_n(0u8, 3));
+            backend.put(&key(), Bytes::from(planted), ContentType::octet_stream()).await.unwrap();
+            let moved = FragmentRange { offset: range.offset + 3, len: range.len };
+            prop_assert!(store.read_fragment(&key(), moved).await.is_err());
+            store.discard_spooled(&other).await.unwrap();
+            backend.put(&other, stored.clone(), ContentType::octet_stream()).await.unwrap();
+            let there = FragmentRange { offset: decoy.offset, len: range.len };
+            prop_assert!(store.read_fragment(&other, there).await.is_err());
+            Ok(())
+        })?;
     }
 }
 
@@ -273,7 +321,12 @@ async fn whole_objects_are_sealed_with_their_key() {
     let (store, backend) = store(dir.path(), true);
     let init = StorageKey::new("cameras/c/segments/recording-r/init.m4s").unwrap();
     store
-        .put_object(&init, Bytes::from_static(b"init"), ContentType::video_mp4())
+        .put_object(
+            &init,
+            camera(),
+            Bytes::from_static(b"init"),
+            ContentType::video_mp4(),
+        )
         .await
         .unwrap();
     assert_ne!(&backend.get(&init).await.unwrap()[..], b"init");
@@ -319,7 +372,7 @@ async fn append_without_begin_is_not_found() {
     let dir = tempfile::tempdir().unwrap();
     let (store, _backend) = store(dir.path(), false);
     let err = store
-        .append(&key(), Bytes::from_static(b"x"))
+        .append(&key(), camera(), Bytes::from_static(b"x"))
         .await
         .unwrap_err();
     assert!(matches!(err, StorageError::NotFound { .. }), "{err:?}");

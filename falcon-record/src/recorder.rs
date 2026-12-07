@@ -498,7 +498,12 @@ impl Recorder {
         );
         let key = StorageKey::new(key_str.clone()).map_err(RecordError::Storage)?;
         self.media
-            .put_object(&key, body, ContentType::new(self.muxer.content_type()))
+            .put_object(
+                &key,
+                self.config.camera_id,
+                body,
+                ContentType::new(self.muxer.content_type()),
+            )
             .await?;
         debug!(%key, "uploaded init segment");
         // Record the init key on the recording row so HLS resolves it from

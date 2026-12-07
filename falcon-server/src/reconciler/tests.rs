@@ -232,20 +232,20 @@ async fn sealed_credentials_are_opened_for_the_chain() {
         username: "viewer".into(),
         password: CameraPassword::new("hunter2"),
     };
-    record.credentials_sealed = Some(
-        credential_sealer(Some(KEY))
-            .seal(cfg.id, &credentials)
-            .await
-            .unwrap(),
-    );
-    let built = camera_config(&record, None, &credential_sealer(Some(KEY)))
+    // One store of data keys, as one database: the sealer that writes and
+    // the one that reads share it.
+    let deks: Arc<dyn falcon_storage::DekStore> =
+        Arc::new(falcon_storage::MemoryDekStore::default());
+    let over = |key| CredentialSealer::new(testkit::envelope_over(key, deks.clone()));
+    record.credentials_sealed = Some(over(Some(KEY)).seal(cfg.id, &credentials).await.unwrap());
+    let built = camera_config(&record, None, &over(Some(KEY)))
         .await
         .unwrap();
     assert_eq!(built.username.as_deref(), Some("viewer"));
     assert_eq!(built.password.unwrap().expose(), "hunter2");
     assert!(built.password_env.is_none());
 
-    for sealer in [credential_sealer(Some([1; 32])), credential_sealer(None)] {
+    for sealer in [over(Some([1; 32])), over(None)] {
         let err = camera_config(&record, None, &sealer).await.unwrap_err();
         assert!(err.contains("master key"), "{err}");
     }

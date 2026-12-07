@@ -1,32 +1,19 @@
-//! Camera credentials sealed at rest (adr/0046).
+//! Camera credentials sealed at rest (adr/0046, adr/0049).
 //!
 //! A camera's username and password are sealed together into one opaque
-//! blob the database stores in `cameras.credentials_sealed`:
-//!
-//! `[ 1 byte format version | 24 bytes nonce | ciphertext + 16-byte tag ]`
-//!
-//! The key is HKDF-SHA-256 over the master key, salted with the nonce and
-//! bound to the camera by `info`; the camera id is also the AEAD's
-//! associated data, so a blob copied onto another camera's row fails to
-//! open. The version byte lets a later key-ID'd envelope re-wrap these.
+//! blob the database stores in `cameras.credentials_sealed`: an envelope
+//! payload ([`crate::Envelope`]) under the camera's data key of the day it
+//! was written, with the camera id as associated data, so a blob copied onto
+//! another camera's row fails to open. Rotating the master key re-wraps the
+//! data key and leaves the blob as it is.
 
 use std::sync::Arc;
 
-use chacha20poly1305::aead::{Aead, KeyInit, Payload};
-use chacha20poly1305::{Key, XChaCha20Poly1305, XNonce};
 use falcon_core::{CameraId, CameraPassword};
-use hkdf::Hkdf;
-use sha2::Sha256;
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::encryption::{Envelope, KeyScope};
 use crate::error::EncryptionError;
-use crate::key_vault::KeyVault;
-
-/// The only format this build writes and reads.
-const FORMAT_V1: u8 = 1;
-const NONCE_LEN: usize = 24;
-const TAG_LEN: usize = 16;
-const HKDF_INFO_V1: &[u8] = b"falcon-camera-credentials-v1";
 
 /// A camera's username and password, as the API takes them and the ingest
 /// uses them.
@@ -36,10 +23,10 @@ pub struct CameraCredentials {
     pub password: CameraPassword,
 }
 
-/// Seals and opens [`CameraCredentials`] under the master key.
+/// Seals and opens [`CameraCredentials`] through the envelope.
 #[derive(Clone)]
 pub struct CredentialSealer {
-    vault: Arc<dyn KeyVault>,
+    envelope: Arc<Envelope>,
 }
 
 impl std::fmt::Debug for CredentialSealer {
@@ -48,10 +35,17 @@ impl std::fmt::Debug for CredentialSealer {
     }
 }
 
+/// The associated data binding a blob to its camera.
+fn credentials_aad(camera: CameraId) -> Vec<u8> {
+    let mut aad = b"credentials\0".to_vec();
+    aad.extend_from_slice(camera.as_uuid().as_bytes());
+    aad
+}
+
 impl CredentialSealer {
     #[must_use]
-    pub fn new(vault: Arc<dyn KeyVault>) -> Self {
-        Self { vault }
+    pub fn new(envelope: Arc<Envelope>) -> Self {
+        Self { envelope }
     }
 
     /// Whether the master key can be read now: a write carrying
@@ -61,40 +55,28 @@ impl CredentialSealer {
     ///
     /// The key vault's error.
     pub async fn check_key(&self) -> Result<(), EncryptionError> {
-        self.vault.current_key().await.map(drop)
+        self.envelope.check_key().await.map(drop)
     }
 
     /// Seal `credentials` for `camera`.
     ///
     /// # Errors
     ///
-    /// The key vault's error, or [`EncryptionError::SealFailed`].
+    /// The key vault's or the data key store's error, or
+    /// [`EncryptionError::SealFailed`].
     pub async fn seal(
         &self,
         camera: CameraId,
         credentials: &CameraCredentials,
     ) -> Result<Vec<u8>, EncryptionError> {
-        let master = self.vault.current_key().await?;
-        let mut nonce = [0u8; NONCE_LEN];
-        rand::fill(&mut nonce);
-        let key = derive_key(master.as_bytes(), &nonce, camera);
-        let cipher = XChaCha20Poly1305::new(<&Key>::from(&*key));
         let plaintext = encode(credentials);
-        let aad = camera.as_uuid().into_bytes();
-        let ciphertext = cipher
-            .encrypt(
-                <&XNonce>::from(&nonce),
-                Payload {
-                    msg: &plaintext,
-                    aad: &aad,
-                },
+        self.envelope
+            .seal(
+                KeyScope::Camera(camera),
+                &plaintext,
+                &credentials_aad(camera),
             )
-            .map_err(|_| EncryptionError::SealFailed)?;
-        let mut out = Vec::with_capacity(1 + NONCE_LEN + ciphertext.len());
-        out.push(FORMAT_V1);
-        out.extend_from_slice(&nonce);
-        out.extend_from_slice(&ciphertext);
-        Ok(out)
+            .await
     }
 
     /// Open a blob [`Self::seal`] wrote for `camera`.
@@ -102,60 +84,17 @@ impl CredentialSealer {
     /// # Errors
     ///
     /// [`EncryptionError::PayloadTooShort`] or
-    /// [`EncryptionError::UnknownCredentialFormat`] for a blob this build
-    /// did not write, [`EncryptionError::OpenFailed`] for a wrong key, a
-    /// wrong camera or a tampered blob, and the key vault's error.
+    /// [`EncryptionError::UnknownFormat`] for a blob this build did not
+    /// write, [`EncryptionError::OpenFailed`] for a wrong camera or a
+    /// tampered blob, and the envelope's key errors.
     pub async fn open(
         &self,
         camera: CameraId,
         sealed: &[u8],
     ) -> Result<CameraCredentials, EncryptionError> {
-        let need = 1 + NONCE_LEN + TAG_LEN;
-        if sealed.len() < need {
-            return Err(EncryptionError::PayloadTooShort {
-                got: sealed.len(),
-                need,
-            });
-        }
-        let (version, rest) = sealed.split_at(1);
-        if version != [FORMAT_V1] {
-            return Err(EncryptionError::UnknownCredentialFormat(
-                version.first().copied().unwrap_or_default(),
-            ));
-        }
-        let (nonce, ciphertext) = rest.split_at(NONCE_LEN);
-        let nonce: [u8; NONCE_LEN] = nonce.try_into().map_err(|_| EncryptionError::OpenFailed)?;
-        let master = self.vault.current_key().await?;
-        let key = derive_key(master.as_bytes(), &nonce, camera);
-        let cipher = XChaCha20Poly1305::new(<&Key>::from(&*key));
-        let aad = camera.as_uuid().into_bytes();
-        let plaintext = Zeroizing::new(
-            cipher
-                .decrypt(
-                    <&XNonce>::from(&nonce),
-                    Payload {
-                        msg: ciphertext,
-                        aad: &aad,
-                    },
-                )
-                .map_err(|_| EncryptionError::OpenFailed)?,
-        );
+        let plaintext = Zeroizing::new(self.envelope.open(sealed, &credentials_aad(camera)).await?);
         decode(&plaintext)
     }
-}
-
-/// The per-blob key: HKDF-SHA-256 over the master key, salted with the
-/// blob's nonce, with the camera id in `info`.
-fn derive_key(master: &[u8; 32], nonce: &[u8; NONCE_LEN], camera: CameraId) -> Zeroizing<[u8; 32]> {
-    let hk = Hkdf::<Sha256>::new(Some(nonce), master);
-    let mut info = Vec::with_capacity(HKDF_INFO_V1.len() + 16);
-    info.extend_from_slice(HKDF_INFO_V1);
-    info.extend_from_slice(camera.as_uuid().as_bytes());
-    let mut key = Zeroizing::new([0u8; 32]);
-    if hk.expand(&info, key.as_mut()).is_err() {
-        unreachable!("HKDF-SHA-256 expand of 32 bytes is infallible");
-    }
-    key
 }
 
 /// `[u32 BE username length | username | password]`, wiped on drop.
@@ -200,7 +139,8 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::key_vault::SecretKey;
+    use crate::encryption::{MemoryDekStore, rotate};
+    use crate::key_vault::{KeyVault, SecretKey};
 
     struct FixedVault([u8; 32]);
 
@@ -222,8 +162,15 @@ mod tests {
         }
     }
 
+    fn sealer_over(key: u8, store: &Arc<MemoryDekStore>) -> CredentialSealer {
+        CredentialSealer::new(Arc::new(Envelope::new(
+            Arc::new(FixedVault([key; 32])),
+            store.clone(),
+        )))
+    }
+
     fn sealer(key: u8) -> CredentialSealer {
-        CredentialSealer::new(Arc::new(FixedVault([key; 32])))
+        sealer_over(key, &Arc::new(MemoryDekStore::default()))
     }
 
     fn creds(username: &str, password: &str) -> CameraCredentials {
@@ -252,7 +199,7 @@ mod tests {
             let camera = CameraId::new();
             let c = creds(&username, &password);
             let sealed = block_on(s.seal(camera, &c)).unwrap();
-            prop_assert_eq!(sealed[0], FORMAT_V1);
+            prop_assert_eq!(sealed[0], 2, "the envelope format");
             let hay = sealed.windows(password.len()).any(|w| w == password.as_bytes());
             prop_assert!(!hay, "the password is visible in the sealed blob");
             prop_assert_eq!(block_on(s.open(camera, &sealed)).unwrap(), c);
@@ -284,43 +231,65 @@ mod tests {
 
     #[tokio::test]
     async fn another_master_key_or_a_flipped_bit_fails_to_open() {
+        let store = Arc::new(MemoryDekStore::default());
         let camera = CameraId::new();
-        let sealed = sealer(3)
+        let sealed = sealer_over(3, &store)
             .seal(camera, &creds("admin", "pw-123456"))
             .await
             .unwrap();
         assert_matches!(
-            sealer(4).open(camera, &sealed).await,
-            Err(EncryptionError::OpenFailed)
+            sealer_over(4, &store).open(camera, &sealed).await,
+            Err(EncryptionError::ForeignKek { .. })
         );
         let mut tampered = sealed.clone();
         let last = tampered.len() - 1;
         tampered[last] ^= 1;
         assert_matches!(
-            sealer(3).open(camera, &tampered).await,
+            sealer_over(3, &store).open(camera, &tampered).await,
             Err(EncryptionError::OpenFailed)
         );
     }
 
+    /// Rotating the master key leaves sealed credentials as they are, and
+    /// they open under the new key.
     #[tokio::test]
-    async fn an_unknown_version_or_a_short_blob_is_refused() {
+    async fn credentials_survive_a_master_key_rotation() {
+        let store = Arc::new(MemoryDekStore::default());
+        let camera = CameraId::new();
+        let c = creds("admin", "pw-123456");
+        let sealed = sealer_over(5, &store).seal(camera, &c).await.unwrap();
+        let old = SecretKey::from_slice(&[5; 32]).unwrap();
+        let new = SecretKey::from_slice(&[6; 32]).unwrap();
+        rotate(store.as_ref(), &old, &new).await.unwrap();
+        assert_eq!(
+            sealer_over(6, &store).open(camera, &sealed).await.unwrap(),
+            c
+        );
+    }
+
+    #[tokio::test]
+    async fn a_pre_envelope_or_a_short_blob_is_refused() {
         let s = sealer(5);
         let camera = CameraId::new();
         let mut sealed = s.seal(camera, &creds("u", "pw-123456")).await.unwrap();
-        sealed[0] = 2;
+        // The format adr/0046 wrote.
+        sealed[0] = 1;
         assert_matches!(
             s.open(camera, &sealed).await,
-            Err(EncryptionError::UnknownCredentialFormat(2))
+            Err(EncryptionError::UnknownFormat(1))
         );
         assert_matches!(
-            s.open(camera, &[FORMAT_V1; 10]).await,
+            s.open(camera, &[2; 10]).await,
             Err(EncryptionError::PayloadTooShort { .. })
         );
     }
 
     #[tokio::test]
     async fn without_a_master_key_nothing_is_sealed() {
-        let s = CredentialSealer::new(Arc::new(NoVault));
+        let s = CredentialSealer::new(Arc::new(Envelope::new(
+            Arc::new(NoVault),
+            Arc::new(MemoryDekStore::default()),
+        )));
         assert_matches!(s.check_key().await, Err(EncryptionError::KeyVault(_)));
         assert_matches!(
             s.seal(CameraId::new(), &creds("u", "p")).await,
