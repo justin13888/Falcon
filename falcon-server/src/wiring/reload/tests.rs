@@ -185,6 +185,51 @@ async fn a_failed_reload_restores_the_previous_generation_degraded() {
     assert!(runtime.health.is_degraded());
 }
 
+/// The serve loop, not the API writer, stores the previous settings again
+/// over a document that failed: a writer that disconnected mid-rebuild
+/// still leaves a store whose next boot runs what ran, not the defaults.
+#[tokio::test]
+async fn a_failed_reload_writes_the_previous_settings_back() {
+    let rig = Rig::new().await;
+    rig.save(&with_audio()).await;
+    let fake = FakeRuntime::failing(&[&no_detection()]);
+    let mut runtime = rig.boot(&fake).await.unwrap();
+
+    let failed_at = rig.save(&no_detection()).await;
+    runtime.reload(no_detection()).await.unwrap().unwrap_err();
+    let stored = rig.repo.get().await.unwrap();
+    assert_eq!(
+        stored.settings,
+        with_audio(),
+        "the previous settings are stored"
+    );
+    assert_eq!(stored.revision, failed_at + 1);
+    assert_eq!(runtime.poll().await, None, "the restore is not a change");
+
+    // The next boot runs them, healthy.
+    let next = FakeRuntime::failing(&[&no_detection()]);
+    let rebooted = rig.boot(&next).await.unwrap();
+    assert_eq!(rebooted.running(), Some(&with_audio()));
+    assert!(!rebooted.health.is_degraded());
+}
+
+/// A document saved after the one that failed is newer than the restore:
+/// it is never overwritten, and the poll hands it on.
+#[tokio::test]
+async fn a_failed_reload_never_overwrites_a_newer_save() {
+    let rig = Rig::new().await;
+    let fake = FakeRuntime::failing(&[&no_detection()]);
+    let mut runtime = rig.boot(&fake).await.unwrap();
+
+    rig.save(&no_detection()).await;
+    let newer_at = rig.save(&with_audio()).await;
+    runtime.reload(no_detection()).await.unwrap().unwrap_err();
+    let stored = rig.repo.get().await.unwrap();
+    assert_eq!(stored.settings, with_audio());
+    assert_eq!(stored.revision, newer_at);
+    assert_eq!(runtime.poll().await, Some(with_audio()));
+}
+
 #[tokio::test]
 async fn a_reload_whose_previous_settings_no_longer_start_is_fatal() {
     let rig = Rig::new().await;
