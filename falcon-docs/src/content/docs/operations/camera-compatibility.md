@@ -214,9 +214,12 @@ Falcon holds, which the submitter also controls, which attests nothing.
    (`.github/ISSUE_TEMPLATE/camera_report.yml`) carries the same checklist
    and is the route for a submitter who would rather not open a PR; a
    maintainer adds the row from it.
-5. Note anything the report cannot capture: quirks, firmware versions that
-   broke, whether the camera needed a non-default
-   `CameraConfig` setting.
+5. Put anything the report cannot capture — quirks, firmware versions
+   that broke, a non-default `CameraConfig` setting the camera needed —
+   in the camera report issue (or the PR description), not in the table.
+   The table has no notes column: every cell is copied from a report
+   field, and the row's **Codes** cell already names each `warn` and
+   `fail` check.
 
 What a reviewer checks (the first three are automated — run
 `falcon camera verify <report.json>` over the pasted JSON,
@@ -231,7 +234,7 @@ What a reviewer checks (the first three are automated — run
   two.
 - No RTSP URL, IP, hostname, credential, or cleartext serial anywhere in
   the PR.
-- `result.warnings` are reflected in the row's notes rather than dropped —
+- Every `warn` check is in the row's **Codes** cell rather than dropped —
   a camera with a 10 s GOP is *supported* and *awkward*, and the list must
   say so.
 
@@ -259,7 +262,8 @@ from real cameras arrive (V4).
 
 - **D1 — Compatibility evidence is machine-generated, never
   self-reported.** Every field in the report comes from the device or the
-  bitstream; the submitter contributes prose notes only. A list of
+  bitstream; the submitter contributes prose notes only, in the camera
+  report issue or PR, never in the table. A list of
   hand-typed claims has the reliability of a forum thread, which is what
   the ecosystem already has too much of. Rejected: a web form or an issue
   template with free-text fields (cheap to build, worthless to trust).
@@ -306,7 +310,7 @@ from real cameras arrive (V4).
   automated as `falcon camera verify`
   ([../server/runtime.md](../server/runtime.md)), which the reviewer runs
   over the pasted JSON; the judgment half (does the row match the JSON,
-  are warnings reflected in the notes) stays human.
+  are warnings reflected in the Codes cell) stays human.
 
 ## Current deviations
 

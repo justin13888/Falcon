@@ -49,7 +49,9 @@ Each column is copied from one report field; nothing is edited by hand.
 
 `main.url`, `sub.url`, `device.hardware_id`, `onvif.device_service`, the
 snapshot size and the motion counts stay in the attached report: they
-describe the run, not the camera.
+describe the run, not the camera. There is no notes column: quirks, broken
+firmware and non-default `CameraConfig` settings live in the camera report
+issue or PR the row came from.
 
 Two columns decide a purchase more than they look:
 
