@@ -1049,6 +1049,139 @@ mod tests {
         assert_eq!(verdict(&gate).await, MotionDecision::Skip);
     }
 
+    /// A frame that reached ingest at `at`.
+    fn frame_received(at: Timestamp) -> MediaFrame {
+        MediaFrame {
+            received_at: at,
+            ..frame()
+        }
+    }
+
+    async fn verdict_for(gate: &OnvifMotionGate, at: Timestamp) -> MotionDecision {
+        gate.decide(&frame_received(at)).await.unwrap()
+    }
+
+    fn secs(s: i64) -> SignedDuration {
+        SignedDuration::from_secs(s)
+    }
+
+    fn millis(ms: i64) -> SignedDuration {
+        SignedDuration::from_millis(ms)
+    }
+
+    /// #110: a recorder `LAG` behind ingest decides each frame long after it
+    /// arrived. The window it records must be the one the frame arrived in —
+    /// motion plus cooldown — not the one in force when it is decided:
+    /// otherwise the tail of real motion goes unmarked once the lag exceeds
+    /// the cooldown, and frames from before the motion are marked while it
+    /// is still live.
+    #[tokio::test(start_paused = true)]
+    async fn a_lagging_recorder_records_what_arrived_inside_motion_and_cooldown() {
+        const COOLDOWN: Duration = Duration::from_secs(5);
+        const LAG: Duration = Duration::from_secs(10);
+        let gate = OnvifMotionGate::new(CameraId::new(), COOLDOWN);
+        gate.feed_restored();
+        let t0 = Timestamp::now();
+        let t1 = t0 + secs(3);
+
+        gate.motion(true, t0);
+        assert_eq!(
+            verdict_for(&gate, t0 - secs(1)).await,
+            MotionDecision::Skip,
+            "a frame that arrived before the motion started is not motion, even while it is live"
+        );
+        tokio::time::advance(Duration::from_secs(3)).await;
+        gate.motion(false, t1);
+
+        // The recorder reaches these frames only after the cooldown has long
+        // since elapsed on the wall clock.
+        tokio::time::advance(COOLDOWN + LAG).await;
+        let end = t1 + SignedDuration::try_from(COOLDOWN).unwrap();
+        let mut at = t0 - secs(1);
+        while at <= end + secs(1) {
+            let expected = if at >= t0 && at < end {
+                MotionDecision::Record
+            } else {
+                MotionDecision::Skip
+            };
+            assert_eq!(
+                verdict_for(&gate, at).await,
+                expected,
+                "a frame that arrived {} after the motion started",
+                at.duration_since(t0),
+            );
+            at += millis(250);
+        }
+    }
+
+    /// Two bursts the lagging recorder has not reached yet each keep their
+    /// own window; the still gap between them is not recorded, and a later
+    /// burst does not erase an earlier one.
+    #[tokio::test(start_paused = true)]
+    async fn a_lagging_recorder_keeps_each_burst_and_skips_the_gap() {
+        const COOLDOWN: Duration = Duration::from_secs(5);
+        let gate = OnvifMotionGate::new(CameraId::new(), COOLDOWN);
+        gate.feed_restored();
+        let t0 = Timestamp::now();
+        for (start, stop) in [(0, 2), (20, 22)] {
+            gate.motion(true, t0 + secs(start));
+            gate.motion(false, t0 + secs(stop));
+        }
+        tokio::time::advance(Duration::from_secs(60)).await;
+
+        for at in -1..30 {
+            let in_burst = (0..7).contains(&at) || (20..27).contains(&at);
+            let expected = if in_burst {
+                MotionDecision::Record
+            } else {
+                MotionDecision::Skip
+            };
+            assert_eq!(
+                verdict_for(&gate, t0 + secs(at)).await,
+                expected,
+                "a frame that arrived {at}s after the first burst started"
+            );
+        }
+    }
+
+    /// Fail-open is a statement about the feed now, not about when a frame
+    /// arrived: while the gate is starting up or its feed is lost, every
+    /// frame records whatever its arrival time, and a restored feed gates
+    /// on the device's edges again.
+    #[tokio::test(start_paused = true)]
+    async fn fail_open_records_every_arrival_time_and_recovers_to_edges() {
+        const COOLDOWN: Duration = Duration::from_secs(1);
+        let gate = OnvifMotionGate::new(CameraId::new(), COOLDOWN);
+        let t0 = Timestamp::now();
+        gate.feed_restored();
+        assert_eq!(
+            verdict_for(&gate, t0 - secs(60)).await,
+            MotionDecision::Record,
+            "a subscription that has delivered nothing must not close the gate"
+        );
+
+        gate.motion(false, t0);
+        tokio::time::advance(Duration::from_secs(10)).await;
+        assert_eq!(verdict_for(&gate, t0 + secs(5)).await, MotionDecision::Skip);
+
+        gate.feed_lost();
+        for at in [-60, 0, 5, 60] {
+            assert_eq!(
+                verdict_for(&gate, t0 + secs(at)).await,
+                MotionDecision::Record,
+                "a lost feed records a frame that arrived at {at}s"
+            );
+        }
+
+        gate.feed_restored();
+        assert_eq!(
+            verdict_for(&gate, t0 + millis(500)).await,
+            MotionDecision::Record,
+            "inside the cooldown of the stop edge"
+        );
+        assert_eq!(verdict_for(&gate, t0 + secs(5)).await, MotionDecision::Skip);
+    }
+
     #[derive(Debug, Default)]
     struct RecordingSink {
         starts: AtomicU32,

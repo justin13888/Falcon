@@ -680,6 +680,97 @@ async fn force_open_never_closes_an_active_gate() {
     );
 }
 
+/// An inter-frame at `pts_secs` that reached ingest at `at`.
+fn inter_frame_received(pts_secs: f64, at: Timestamp) -> MediaFrame {
+    MediaFrame {
+        received_at: at,
+        ..inter_frame_at(pts_secs)
+    }
+}
+
+/// #110: a recorder lagging ingest by more than the cooldown decides each
+/// frame after the force-open window has elapsed on the wall clock. The
+/// window must hold for the frames that *arrived* inside it, and only for
+/// them: a frame that arrived before the sound is not forced open just
+/// because it is decided while the window is live.
+#[tokio::test(start_paused = true)]
+async fn a_lagging_recorder_keys_the_force_open_window_on_frame_arrival() {
+    const COOLDOWN: Duration = Duration::from_millis(80);
+    const LAG: Duration = Duration::from_millis(200);
+    let ms = jiff::SignedDuration::from_millis;
+    let g = gate();
+    observe_and_decide(&g, 0.0, &flat(100)).await;
+    assert_eq!(
+        observe_and_decide(&g, 2.0, &flat(100)).await,
+        MotionDecision::Skip
+    );
+
+    let armed = Timestamp::now();
+    g.force_open(armed, COOLDOWN);
+    assert_eq!(
+        g.decide(&inter_frame_received(2.1, armed - ms(1)))
+            .await
+            .unwrap(),
+        MotionDecision::Skip,
+        "a frame that arrived before the sound is not forced open"
+    );
+
+    tokio::time::advance(COOLDOWN + LAG).await;
+    for (pts, offset, expected) in [
+        (2.2, 0, MotionDecision::Record),
+        (2.3, 40, MotionDecision::Record),
+        (2.4, 79, MotionDecision::Record),
+        (2.5, 80, MotionDecision::Skip),
+        (2.6, 200, MotionDecision::Skip),
+    ] {
+        assert_eq!(
+            g.decide(&inter_frame_received(pts, armed + ms(offset)))
+                .await
+                .unwrap(),
+            expected,
+            "a frame that arrived {offset}ms after the arm"
+        );
+    }
+}
+
+/// Later arms extend coverage rather than replace it: a lagging recorder
+/// still owes the frames of an earlier window, so a second sound neither
+/// shortens an overlapping window nor erases a disjoint one.
+#[tokio::test(start_paused = true)]
+async fn a_lagging_recorder_keeps_every_armed_window() {
+    const COOLDOWN: Duration = Duration::from_millis(80);
+    let ms = jiff::SignedDuration::from_millis;
+    let g = gate();
+    observe_and_decide(&g, 0.0, &flat(100)).await;
+
+    let armed = Timestamp::now();
+    // Overlapping: [0, 80) and [50, 130) cover [0, 130).
+    g.force_open(armed, COOLDOWN);
+    g.force_open(armed + ms(50), COOLDOWN);
+    // Disjoint: [300, 380).
+    g.force_open(armed + ms(300), COOLDOWN);
+    tokio::time::advance(Duration::from_secs(1)).await;
+
+    for (pts, offset, expected) in [
+        (1.0, 10, MotionDecision::Record),
+        (1.1, 100, MotionDecision::Record),
+        (1.2, 129, MotionDecision::Record),
+        (1.3, 130, MotionDecision::Skip),
+        (1.4, 250, MotionDecision::Skip),
+        (1.5, 300, MotionDecision::Record),
+        (1.6, 379, MotionDecision::Record),
+        (1.7, 380, MotionDecision::Skip),
+    ] {
+        assert_eq!(
+            g.decide(&inter_frame_received(pts, armed + ms(offset)))
+                .await
+                .unwrap(),
+            expected,
+            "a frame that arrived {offset}ms after the first arm"
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Fail-open latch ([stream/recording] D11): a starved gated camera records.
 // ---------------------------------------------------------------------------
