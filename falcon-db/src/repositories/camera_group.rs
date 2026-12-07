@@ -316,6 +316,7 @@ pub(crate) mod tests {
         update_replaces_name_position_and_members,
         deleting_a_camera_drops_its_memberships,
         delete_and_next_position,
+        next_position_holds_at_the_highest_position,
     );
 
     pub(crate) async fn camera(pool: &Pool, name: &str) -> CameraId {
@@ -482,5 +483,11 @@ pub(crate) mod tests {
             Err(DbError::NotFound { entity: E, .. })
         );
         assert!(repo.get(g.id).await.unwrap().is_none());
+    }
+
+    async fn next_position_holds_at_the_highest_position(pool: Pool) {
+        let repo = SqlxCameraGroupRepo::new(pool);
+        repo.create(&group("Last", u32::MAX, vec![])).await.unwrap();
+        assert_eq!(repo.next_position().await.unwrap(), u32::MAX);
     }
 }
