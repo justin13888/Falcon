@@ -9,7 +9,8 @@ publish.workspace = true
 
 [features]
 default = []
-# Repository mocks; falcon-record's recorder tests consume them.
+# Repository mocks; falcon-record's recorder tests and falcon-server's key
+# provisioner tests consume them.
 mocks = ["dep:mockall"]
 
 [dependencies]

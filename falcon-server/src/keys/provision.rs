@@ -9,10 +9,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use falcon_core::{GracefulShutdown, spawn_supervised};
+use falcon_core::{Clock, GracefulShutdown, spawn_supervised};
 use falcon_db::CameraRepo;
 use falcon_storage::{EncryptionError, Envelope, KeyScope, utc_day};
-use jiff::Timestamp;
 use jiff::civil::Date;
 use tokio::task::JoinHandle;
 use tracing::{debug, warn};
@@ -52,17 +51,23 @@ pub(crate) async fn provision_ahead(
     Ok(cameras.len() + 1)
 }
 
-/// Run [`provision_ahead`] for today now, then every
-/// [`PROVISION_INTERVAL`], until shutdown. A failed pass is logged and
-/// retried at the next.
+/// When footage is encrypted, run [`provision_ahead`] for `clock`'s UTC
+/// day now, then every [`PROVISION_INTERVAL`], until shutdown, supervised
+/// (adr/0054). A failed pass is logged and retried at the next interval.
+///
+/// `envelope` is the storage stack's, `None` with encryption off; there
+/// are then no data keys to make, and no task is spawned.
 pub(crate) fn spawn_provisioner(
-    envelope: Arc<Envelope>,
+    envelope: Option<Arc<Envelope>>,
     cameras: Arc<dyn CameraRepo>,
+    clock: Arc<dyn Clock>,
     shutdown: &GracefulShutdown,
-) -> JoinHandle<()> {
+) -> Option<JoinHandle<()>> {
+    let envelope = envelope?;
     let cancel = shutdown.child_token();
-    spawn_supervised("key-provisioner", shutdown.clone(), move || {
+    let handle = spawn_supervised("key-provisioner", shutdown.clone(), move || {
         let (envelope, cameras, cancel) = (envelope.clone(), cameras.clone(), cancel.clone());
+        let clock = clock.clone();
         async move {
             let mut interval = tokio::time::interval(PROVISION_INTERVAL);
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -70,7 +75,7 @@ pub(crate) fn spawn_provisioner(
                 tokio::select! {
                     () = cancel.cancelled() => break,
                     _ = interval.tick() => {
-                        let day = utc_day(Timestamp::now());
+                        let day = utc_day(clock.now());
                         match provision_ahead(&envelope, cameras.as_ref(), day).await {
                             Ok(scopes) => debug!(scopes, %day, "data keys made ahead"),
                             Err(e) => warn!(error = %e,
@@ -80,5 +85,6 @@ pub(crate) fn spawn_provisioner(
                 }
             }
         }
-    })
+    });
+    Some(handle)
 }
