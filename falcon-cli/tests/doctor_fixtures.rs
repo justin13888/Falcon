@@ -244,17 +244,29 @@ impl BatchDetector for WhitePixels {
     }
 }
 
+/// The record window every paced fixture records under.
+const RECORD_WINDOW: Duration = Duration::from_secs(2);
+
 async fn run(
     main: impl CameraIngest,
     sub: Option<FixtureCamera>,
     detector: DetectorPlan,
+) -> (Observations, tempfile::TempDir) {
+    run_windowed(main, sub, detector, RECORD_WINDOW).await
+}
+
+async fn run_windowed(
+    main: impl CameraIngest,
+    sub: Option<FixtureCamera>,
+    detector: DetectorPlan,
+    record_window: Duration,
 ) -> (Observations, tempfile::TempDir) {
     let scratch = tempfile::tempdir().unwrap();
     let plan = DoctorPlan {
         main: Arc::new(main),
         sub: sub.map(|s| Arc::new(s) as Arc<dyn CameraIngest>),
         probe_timeout: Duration::from_secs(10),
-        record_window: Some(Duration::from_secs(2)),
+        record_window: Some(record_window),
         analysis_window: Duration::from_secs(1),
         detector,
         onvif: None,
@@ -385,12 +397,19 @@ async fn joining_a_live_stream_mid_gop_is_not_held_against_the_camera() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_gop_longer_than_the_max_segment_records_unaligned_fragments() {
     // 150 frames at 15 fps: a 10 s GOP. 450 unpaced frames are ~29.7 s of
-    // media with keyframes at 0, 150 and 300; the stream ends well inside
-    // the 2 s record window, which only bounds it, so a loaded host
-    // records all of it rather than whatever a paced fixture produced.
+    // media with keyframes at 0, 150 and 300. The record stage ends when
+    // the stream does, so its window is only an upper bound: it is the
+    // 10 s probe timeout, not the paced fixtures' 2 s, so that a loaded
+    // host's slow recorder setup cannot cut the stream short.
     let mut main = h264_camera(160, 96, 150);
     main.limit = Some(450);
-    let (obs, _scratch) = run(main, Some(h264_camera(160, 96, 10)), DetectorPlan::None).await;
+    let (obs, _scratch) = run_windowed(
+        main,
+        Some(h264_camera(160, 96, 10)),
+        DetectorPlan::None,
+        Duration::from_secs(10),
+    )
+    .await;
     let record = obs.record.done().unwrap();
     assert!(record.media_seconds > 16.0, "{record:#?}");
     assert!(record.fragments >= 3, "{record:#?}");
