@@ -80,7 +80,8 @@ frequency, without locking out matchers.
 
 Loaded via `OrtArcFaceEmbedder::load(&ModelHandle, ArcFaceConfig)`
 (`ort_arcface.rs:53`) from `face.embedder_model_path` (default
-`models/arcface.onnx`, `config.rs:347`), integrity-gated by
+`models/arcface-mbf.onnx`, the pinned `arcface-mbf`, `config.rs`
+`FaceConfig`), integrity-gated by
 [models.md](models.md). `ArcFaceConfig` defaults: `input_size` 112,
 `dimension` 512 (`ort_arcface.rs:30`).
 
