@@ -15,7 +15,7 @@ context {
 decision {
   "A camera's `recording` settings hold a mode (`continuous`, `motion` or `events`), weekly schedule windows that each name a mode, `continuous_days`, `event_days`, `quota_bytes`, `pre_roll_seconds` and `post_roll_seconds`."
   "The recorder writes every frame whatever the mode. The motion gate's verdict never drops a frame: it only marks the chunk that holds it as having motion."
-  "Each camera's stream is pulled on a task of its own into a write queue of 900 frames the recorder reads. A full queue drops frames until a video keyframe finds room, counted per camera; the pull never waits on the recorder."
+  "Each camera's stream is pulled on a task of its own into a write queue of 2,310 frames, 30 s of 30 fps video with 48 kHz AAC audio, that the recorder reads. A full queue drops frames until a video keyframe finds room, counted per camera; the pull never waits on the recorder."
   "While its queue drops frames, a camera's `camera:{id}` health is degraded under the cause `write-queue`, recovering when a keyframe finds room or the session ends; its state stays the session's, since the pull never awaits the database."
   "The motion gate never waits for analysis: it answers each frame with the verdict it holds. Analysis that confirms motion at a frame the gate already answered without it reports that frame's PTS back as late motion."
   "The recorder marks late motion from that PTS on, mapped to wall time through the frame being recorded: the open chunk and segment in memory, and the camera's sealed chunks still awaiting their tier that end after it in the database."
@@ -33,7 +33,7 @@ decision {
   "Chunks recorded before record 44 are tiered `continuous`. A camera added through the API records continuously and keeps its footage forever until its settings are changed."
 }
 consequences {
-  "Neither analysis nor storage latency can stall the pull or drop footage: a slow store costs frames only once 30 s of a 30 fps camera has queued, and a chunk is judged after the motion and review items around it have been reported."
+  "Neither analysis nor storage latency can stall the pull or drop footage: a slow store costs frames only once 30 s of a 30 fps camera with AAC audio has queued, less at higher rates, and a chunk is judged after the motion and review items around it have been reported."
   "A store stalled past the queue loses whole GOPs from the moment the queue fills until it drains, which the recording shows as a discontinuity."
   "Late motion costs one database update per run of frames the gate answered without motion; motion reported after its chunk was tiered, over 10 minutes late, is lost."
   "Every camera writes all its footage for at least 10 minutes, so an events-mode camera's disk writes match a continuous one's."

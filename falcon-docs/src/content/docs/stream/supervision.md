@@ -29,7 +29,7 @@ truthful. The supervisor itself runs under the chain's supervised restart
 | `backoff.max` | 60 s |
 | `backoff.multiplier` | 2.0 |
 | `unhealthy_after_failures` | 3 (consecutive) |
-| `write_queue_frames` | 900 |
+| `write_queue_frames` | 2310 |
 
 The delays come from `falcon_core::Backoff`: the base starts at `initial`,
 is multiplied by `multiplier` after each delay up to `max`, and each delay
@@ -51,8 +51,8 @@ on a switch reboot, do not reconnect in step (adr/0054).
    ([keyframes.md](keyframes.md)) so keyframes fan out to the CV pipeline;
    then pull the stream through the **write queue**
    (`falcon-record/src/pull_queue.rs`, #31): a task of its own reads the
-   session, tees included, into a queue of `write_queue_frames` (900, 30 s
-   at 30 fps) that `Recorder::run` reads with the same cancellation token.
+   session, tees included, into a queue of `write_queue_frames` (2310: 30 s
+   at 30 fps with 48 kHz AAC audio, whose frames take slots too) that `Recorder::run` reads with the same cancellation token.
    A recorder waiting on storage or the database never stops the session
    being read. A full queue drops frames, counted in
    `falcon_recorder_queue_dropped_frames_total`, until the next video

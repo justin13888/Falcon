@@ -139,9 +139,11 @@ pub(crate) fn spawn(
     (stream, task)
 }
 
-/// The default queue length: 30 seconds of a 30 fps camera. It fills only
-/// while the recorder is stalled, so it costs memory only then.
-pub(crate) const DEFAULT_CAPACITY: usize = 900;
+/// The default queue length: 30 seconds of a 30 fps camera that also sends
+/// 48 kHz AAC audio, whose 1,024-sample frames come about 47 a second and
+/// take queue slots like video frames do. It fills only while the recorder
+/// is stalled, so it costs memory only then.
+pub(crate) const DEFAULT_CAPACITY: usize = 30 * (30 + 47);
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
