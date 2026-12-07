@@ -441,6 +441,19 @@ fn inline_credentials_leave_the_url_decoded() {
     assert_eq!(super::split_inline_credentials(&bare), (bare.clone(), None));
 }
 
+/// An escape is `%` and two hex digits (RFC 3986 §2.1): a signed pair
+/// such as `+5` is not one, so it passes through rather than decoding.
+#[test]
+fn a_signed_pair_after_percent_is_not_an_escape() {
+    assert_eq!(super::redact::percent_decode("a%+5b").unwrap(), "a%+5b");
+    assert_eq!(super::redact::percent_decode("a%-5b").unwrap(), "a%-5b");
+    let url = Url::parse("rtsp://admin:pa%+5ss@cam.example/stream").unwrap();
+    assert_eq!(
+        super::split_inline_credentials(&url).1,
+        Some(("admin".to_string(), "pa%+5ss".to_string()))
+    );
+}
+
 /// ONVIF signs in as the main stream does (#107): the explicit pair over
 /// `--url`'s inline user info, decoded; the substream's never.
 #[test]
