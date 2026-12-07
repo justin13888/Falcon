@@ -56,6 +56,25 @@ async fn keyframes_at_expected_cadence() {
     assert_eq!(keyframes, 4);
 }
 
+/// Issue #108: PTS is media time, `sequence * interval`, never wall-clock
+/// elapsed, so a loaded host that overshoots the pacing sleep cannot shift
+/// which frames a PTS window selects.
+#[tokio::test]
+async fn synthetic_pts_is_media_time_not_wall_clock() {
+    let interval = Duration::from_millis(1);
+    let ingest = SyntheticCameraIngest::new(CameraId::new())
+        .with_frame_interval(interval)
+        .with_total_frames(20);
+    let (_, mut stream) = ingest.start().await.unwrap();
+    let mut seen = 0u32;
+    while let Some(Ok(f)) = stream.next().await {
+        assert_eq!(f.pts, interval * seen, "frame {seen} pts");
+        assert_eq!(f.dts, f.pts, "frame {seen} dts");
+        seen += 1;
+    }
+    assert_eq!(seen, 20);
+}
+
 // --- Retina ingest helpers ------------------------------------------------
 
 /// Build a NAL header byte for a given NAL unit type (nal_ref_idc = 3).
