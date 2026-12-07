@@ -6,6 +6,7 @@
 //! one [`generation`] (adr/0046).
 
 mod generation;
+mod reload;
 mod wire_alerts;
 mod wire_analysis;
 mod wire_api;
@@ -53,18 +54,6 @@ pub(crate) enum WiringError {
     UnsupportedCameraScheme(#[from] falcon_ingest::UnsupportedCameraScheme),
     #[error("camera {0} already has a running chain")]
     CameraAlreadyRunning(falcon_core::CameraId),
-}
-
-/// The settings the first generation runs: the stored document, or the
-/// defaults before the first save, with its revision.
-async fn stored_settings(
-    repos: &falcon_db::Repositories,
-) -> eyre::Result<falcon_db::StoredSettings> {
-    repos
-        .settings
-        .get()
-        .await
-        .map_err(|e| eyre::eyre!("could not read the runtime settings: {e}"))
 }
 
 /// What the serve loop does next.
@@ -209,40 +198,25 @@ pub(crate) async fn run_server(
         shutdown: &shutdown,
     };
 
-    // The first generation runs the stored settings. Settings that no
-    // longer start (a model file since removed) fall back to the defaults,
-    // with the `settings` health component degraded, so the API stays up
-    // to fix them.
+    // The first generation runs the stored settings, or the defaults when
+    // they no longer start ([`reload::SettingsRuntime::boot`]).
     let settings_health = falcon_core::HealthSignal::new("settings", event_bus.clone());
-    let stored = stored_settings(&repos).await?;
-    // The stored revision the running settings were last compared with:
-    // the poll reloads only when it moves on to different settings.
-    let mut seen_revision = stored.revision;
-    let mut settings = stored.settings;
-    let first = match generation::Generation::start(&lasting, &settings).await {
-        Ok(generation) => generation,
-        Err(e) if settings != RuntimeSettings::default() => {
-            tracing::error!(error = %e, "the stored settings do not start; running the defaults");
-            settings_health.degrade(format!(
-                "the stored settings do not start ({e}); running the defaults until they are \
-                 saved again through PUT /api/settings"
-            ));
-            settings = RuntimeSettings::default();
-            generation::Generation::start(&lasting, &settings).await?
-        }
-        Err(e) => return Err(e),
-    };
+    let mut runtime =
+        reload::SettingsRuntime::boot(lasting, repos.settings.clone(), settings_health).await?;
     probes.startup().complete(StartupStep::Models);
 
     let slot = wire_api::RouterSlot::default();
-    slot.set(Some(first.router.clone()));
+    slot.set(
+        runtime
+            .running()
+            .map(|generation| generation.router.clone()),
+    );
     let main_handle = wire_api::serve(&config, &slot, &shutdown).await?;
 
-    let mut current = Some(first);
     let mut poll = tokio::time::interval(crate::reconciler::RECONCILE_INTERVAL);
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     poll.tick().await;
-    while let Some(running) = &current {
+    while let Some(running) = runtime.running() {
         let scope = running.scope.clone();
         let next = tokio::select! {
             () = shutdown.wait() => Next::Stop,
@@ -257,20 +231,9 @@ pub(crate) async fn run_server(
             Some(generation::Reload { settings, reply }) = reload_rx.recv() => {
                 Next::Reload { settings: Box::new(settings), reply: Some(reply) }
             }
-            _ = poll.tick() => match repos.settings.get().await {
-                Ok(stored) if stored.revision != seen_revision => {
-                    seen_revision = stored.revision;
-                    if stored.settings == settings {
-                        continue;
-                    }
-                    tracing::info!(revision = stored.revision, "the stored settings changed");
-                    Next::Reload { settings: Box::new(stored.settings), reply: None }
-                }
-                Ok(_) => continue,
-                Err(e) => {
-                    warn!(error = %e, "could not read the runtime settings; retrying");
-                    continue;
-                }
+            _ = poll.tick() => match runtime.poll().await {
+                Some(settings) => Next::Reload { settings: Box::new(settings), reply: None },
+                None => continue,
             },
         };
         match next {
@@ -279,7 +242,7 @@ pub(crate) async fn run_server(
             Next::Reload {
                 settings: next,
                 reply,
-            } if *next == settings => {
+            } if *next == *runtime.settings() => {
                 if let Some(reply) = reply {
                     let _ = reply.send(Ok(()));
                 }
@@ -289,37 +252,21 @@ pub(crate) async fn run_server(
                 reply,
             } => {
                 slot.set(None);
-                if let Some(stopped) = current.take() {
-                    drain(stopped.stop().await).await;
-                }
-                let outcome = match generation::Generation::start(&lasting, &next).await {
-                    Ok(generation) => {
-                        current = Some(generation);
-                        settings = *next;
-                        settings_health.recover("the saved settings run");
-                        tracing::info!("runtime rebuilt on the new settings");
-                        Ok(())
-                    }
+                let outcome = match runtime.reload(*next).await {
+                    Ok(outcome) => outcome,
                     Err(e) => {
-                        tracing::warn!(error = %e, "the new settings do not start; restoring the previous");
-                        match generation::Generation::start(&lasting, &settings).await {
-                            Ok(generation) => current = Some(generation),
-                            Err(again) => {
-                                tracing::error!(error = %again, "the previous settings no longer start");
-                                if let Some(reply) = reply {
-                                    let _ = reply.send(Err(e.to_string()));
-                                }
-                                shutdown.trigger();
-                                break;
-                            }
+                        if let Some(reply) = reply {
+                            let _ = reply.send(Err(e.to_string()));
                         }
-                        settings_health.degrade(format!(
-                            "saved settings do not start ({e}); the previous settings run"
-                        ));
-                        Err(e.to_string())
+                        shutdown.trigger();
+                        break;
                     }
                 };
-                slot.set(current.as_ref().map(|generation| generation.router.clone()));
+                slot.set(
+                    runtime
+                        .running()
+                        .map(|generation| generation.router.clone()),
+                );
                 // The writer may have given up waiting; the outcome stands.
                 if let Some(reply) = reply {
                     let _ = reply.send(outcome);
@@ -336,7 +283,7 @@ pub(crate) async fn run_server(
     // generation's cameras and analysis, the sweepers and the listeners to
     // unwind. Stragglers are reported, not aborted — the container
     // runtime's SIGKILL is the hard deadline.
-    let mut handles = match current {
+    let mut handles = match runtime.into_running() {
         Some(generation) => generation.stop().await,
         None => Vec::new(),
     };

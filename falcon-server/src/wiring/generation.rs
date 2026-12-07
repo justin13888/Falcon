@@ -70,6 +70,20 @@ impl SettingsLifecycle for ReloadLifecycle {
     }
 }
 
+/// The serve loop's [`Runtime`](super::reload::Runtime): a generation over
+/// these lasting handles.
+impl super::reload::Runtime for Lasting<'_> {
+    type Running = Generation;
+
+    async fn start(&self, settings: &RuntimeSettings) -> eyre::Result<Generation> {
+        Generation::start(self, settings).await
+    }
+
+    async fn stop(&self, running: Generation) {
+        super::drain(running.stop().await).await;
+    }
+}
+
 /// A running generation.
 pub(super) struct Generation {
     /// Fires when this generation ends: a reload, or one of its tasks
