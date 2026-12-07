@@ -72,7 +72,10 @@ async fn synthetic_camera_records_then_the_api_lists_its_segments() {
             offset: seg.byte_offset,
             len: seg.size_bytes,
         };
-        let bytes = media.read_fragment(&key, range).await.unwrap();
+        let bytes = media
+            .read_fragment(&key, seg.camera_id, range)
+            .await
+            .unwrap();
         assert!(!bytes.is_empty());
     }
 

@@ -77,6 +77,14 @@ pub enum EncryptionError {
     /// A sealed payload names a data key the store does not hold.
     #[error("data key {0} is not in the database")]
     UnknownDek(String),
+    /// A sealed payload whose data key belongs to another scope than the
+    /// reader's: another camera's footage, or the system's objects.
+    #[error("data key {dek} seals data of {sealed_for}, not of {expected}")]
+    WrongScope {
+        dek: String,
+        sealed_for: String,
+        expected: String,
+    },
     /// A data key is wrapped under another master key than the configured
     /// one: the configured key was replaced without `falcon keys rotate`.
     #[error(

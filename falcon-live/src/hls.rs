@@ -665,7 +665,7 @@ impl HlsAssembler {
             return Ok(None);
         };
         let key = StorageKey::new(key).map_err(LiveError::Storage)?;
-        match self.media.read_fragment(&key, range).await {
+        match self.media.read_fragment(&key, self.camera_id, range).await {
             Ok(b) => Ok(Some(b)),
             // Retention deleted the chunk between the row read and the
             // byte read.
@@ -762,7 +762,7 @@ impl HlsAssembler {
             return Ok(None);
         };
         let key = StorageKey::new(key_str).map_err(LiveError::Storage)?;
-        match self.media.get_object(&key).await {
+        match self.media.get_object(&key, self.camera_id).await {
             Ok(b) => Ok(Some(b)),
             Err(falcon_storage::StorageError::NotFound { .. }) => Ok(None),
             Err(e) => Err(LiveError::Storage(e)),

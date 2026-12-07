@@ -9,8 +9,9 @@
 //!
 //! With encryption on, every fragment is sealed on its own under its
 //! camera's data key of the day (adr/0051), with the chunk key and the
-//! fragment's offset as associated data: a fragment opens alone, and a
-//! fragment moved to another camera, chunk or offset does not open. Small
+//! fragment's offset as associated data: a fragment opens alone, a fragment
+//! moved to another chunk or offset does not open, and a reader names the
+//! camera it reads for, so another camera's fragment is refused. Small
 //! whole objects (a recording's init segment) are sealed whole through
 //! [`ChunkStore::put_object`].
 //!
@@ -179,11 +180,20 @@ impl ChunkStore {
         self.raw.put(key, stored, content_type).await
     }
 
-    /// Read a whole object written by [`put_object`](Self::put_object).
-    pub async fn get_object(&self, key: &StorageKey) -> Result<Bytes, StorageError> {
+    /// Read `camera`'s whole object written by
+    /// [`put_object`](Self::put_object).
+    pub async fn get_object(
+        &self,
+        key: &StorageKey,
+        camera: CameraId,
+    ) -> Result<Bytes, StorageError> {
         let stored = self.raw.get(key).await?;
         match &self.encryption {
-            Some(envelope) => Ok(Bytes::from(envelope.open(&stored, &object_aad(key)).await?)),
+            Some(envelope) => Ok(Bytes::from(
+                envelope
+                    .open(KeyScope::Camera(camera), &stored, &object_aad(key))
+                    .await?,
+            )),
             None => Ok(stored),
         }
     }
@@ -270,12 +280,13 @@ impl ChunkStore {
         Ok(size)
     }
 
-    /// Read one fragment, opened. An open chunk is read from the spool; a
-    /// sealed one from the backend with a ranged read.
+    /// Read one of `camera`'s fragments, opened. An open chunk is read from
+    /// the spool; a sealed one from the backend with a ranged read.
     #[instrument(skip(self), fields(key = %key, offset = range.offset, len = range.len))]
     pub async fn read_fragment(
         &self,
         key: &StorageKey,
+        camera: CameraId,
         range: FragmentRange,
     ) -> Result<Bytes, StorageError> {
         let stored = match self.spool.read_range(key, range.offset, range.len).await {
@@ -297,7 +308,11 @@ impl ChunkStore {
         match &self.encryption {
             Some(envelope) => Ok(Bytes::from(
                 envelope
-                    .open(&stored, &fragment_aad(key, range.offset))
+                    .open(
+                        KeyScope::Camera(camera),
+                        &stored,
+                        &fragment_aad(key, range.offset),
+                    )
                     .await?,
             )),
             None => Ok(stored),
@@ -317,13 +332,14 @@ impl ChunkStore {
     pub async fn recover(
         &self,
         key: &StorageKey,
+        camera: CameraId,
         index: &[FragmentRange],
     ) -> Result<Recovered, StorageError> {
         if let Some(len) = self.spool.len(key).await.map_err(spool_error)? {
             let mut kept = surviving_prefix(index, len);
             if self.encryption.is_some() {
                 kept = self
-                    .opening_prefix(key, index.get(..kept).unwrap_or_default())
+                    .opening_prefix(key, camera, index.get(..kept).unwrap_or_default())
                     .await;
             }
             let size = kept
@@ -352,10 +368,15 @@ impl ChunkStore {
     }
 
     /// How many of `index`'s fragments, from the front, open.
-    async fn opening_prefix(&self, key: &StorageKey, index: &[FragmentRange]) -> usize {
+    async fn opening_prefix(
+        &self,
+        key: &StorageKey,
+        camera: CameraId,
+        index: &[FragmentRange],
+    ) -> usize {
         let mut kept = 0;
         for range in index {
-            if self.read_fragment(key, *range).await.is_err() {
+            if self.read_fragment(key, camera, *range).await.is_err() {
                 break;
             }
             kept += 1;
@@ -384,7 +405,8 @@ impl ChunkStore {
 }
 
 /// A fragment's associated data: its chunk and its place in it. The camera
-/// is bound by the data key that seals it.
+/// is bound by the data key that seals it, which the reader's camera must
+/// own ([`Envelope::open`]).
 fn fragment_aad(key: &StorageKey, offset: u64) -> Vec<u8> {
     let mut aad = b"fragment\0".to_vec();
     aad.extend_from_slice(key.as_str().as_bytes());

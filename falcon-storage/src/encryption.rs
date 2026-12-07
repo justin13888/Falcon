@@ -15,7 +15,9 @@
 //! It is XChaCha20-Poly1305 under the DEK. The associated data binds the
 //! header, the DEK's scope and day, and the caller's context (a chunk key
 //! and fragment offset, an object key, a camera's credentials): a payload
-//! moved to another camera, chunk, offset or object does not open.
+//! moved to another chunk, offset or object does not open. A reader names
+//! the scope it expects, and a payload whose DEK belongs to another camera
+//! is refused on that alone.
 //!
 //! Rotating the KEK ([`rotate`]) re-wraps the DEKs and leaves every sealed
 //! payload as it is.
@@ -213,17 +215,27 @@ impl Envelope {
         Ok(out)
     }
 
-    /// Open a payload [`Self::seal`] wrote with the same `aad`.
+    /// Open a payload [`Self::seal`] wrote for `scope` with the same `aad`.
+    ///
+    /// The payload's DEK must belong to `scope`: a payload of another
+    /// camera, or of the system, is refused before any decryption, whatever
+    /// `aad` the caller binds.
     ///
     /// # Errors
     ///
     /// [`EncryptionError::PayloadTooShort`] or
     /// [`EncryptionError::UnknownFormat`] for bytes this build did not
     /// seal, [`EncryptionError::UnknownDek`] for a DEK the store lacks,
+    /// [`EncryptionError::WrongScope`] for a DEK of another scope,
     /// [`EncryptionError::OpenFailed`] for a payload moved, tampered with
     /// or bound to other `aad`, and the vault's or the store's error.
     #[instrument(skip(self, sealed, aad), fields(len = sealed.len()))]
-    pub async fn open(&self, sealed: &[u8], aad: &[u8]) -> Result<Vec<u8>, EncryptionError> {
+    pub async fn open(
+        &self,
+        scope: KeyScope,
+        sealed: &[u8],
+        aad: &[u8],
+    ) -> Result<Vec<u8>, EncryptionError> {
         if sealed.len() < ENVELOPE_OVERHEAD {
             return Err(EncryptionError::PayloadTooShort {
                 got: sealed.len(),
@@ -242,6 +254,14 @@ impl Envelope {
             .ok_or(EncryptionError::OpenFailed)?;
         let id = DekId::from_bytes(*id);
         let dek = self.dek_by_id(id).await?;
+        let expected = scope.as_scope_str();
+        if dek.scope != expected {
+            return Err(EncryptionError::WrongScope {
+                dek: id.to_string(),
+                sealed_for: dek.scope.clone(),
+                expected,
+            });
+        }
         let bound = sealed_aad(id, &dek.scope, dek.day, aad);
         cipher(&dek.key)
             .decrypt(

@@ -49,8 +49,11 @@ context`, where the context is:
 | Camera credentials (`CredentialSealer`) | the camera | `credentials ‖ camera id` |
 
 Each fragment is sealed alone, so a ranged read of its stored bytes is all
-a reader needs; a fragment moved to another camera, chunk or offset fails
-with `OpenFailed`. A payload in any other format is `UnknownFormat`.
+a reader needs; a fragment moved to another chunk or offset fails with
+`OpenFailed`. Every read names the scope it expects (`Envelope::open`,
+and `ChunkStore::read_fragment`/`get_object`/`recover` take the camera):
+a payload whose DEK belongs to another scope is `WrongScope` before any
+decryption. A payload in any other format is `UnknownFormat`.
 
 ## Caching and zeroization
 
@@ -82,8 +85,10 @@ errors name keys by id only.
   per day; a day's footage of one camera could be shredded by deleting its
   DEK (not done yet; credentials written that day share it).
 - **D3 — The AAD binds where a payload was written**: its storage key
-  (and a fragment's offset, and the camera through its DEK), so an object
-  cannot be renamed or moved without re-encryption.
+  (and a fragment's offset), so an object cannot be renamed or moved
+  without re-encryption. The camera is enforced by the reader: `open`
+  checks the DEK's scope against the scope the caller expects, and the
+  AAD binds the scope too.
 - **D4 — `head` reports the sealed size.** Plaintext sizes live in the
   database.
 - **D5 — DEK id in the header**, so a payload is self-describing for

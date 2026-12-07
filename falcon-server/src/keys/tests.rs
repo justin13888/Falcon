@@ -30,7 +30,10 @@ async fn database_data_keys_round_trip_and_rotate() {
             (camera, first.tomorrow().unwrap()),
             (KeyScope::System, first),
         ] {
-            sealed.push(old.seal_on(scope, day, b"footage", b"aad").await.unwrap());
+            sealed.push((
+                scope,
+                old.seal_on(scope, day, b"footage", b"aad").await.unwrap(),
+            ));
         }
         // Same scope and day: the same data key, not another row.
         old.seal_on(camera, first, b"more", b"aad").await.unwrap();
@@ -39,8 +42,11 @@ async fn database_data_keys_round_trip_and_rotate() {
     assert_eq!(rows.len(), 3);
 
     let reader = envelope_under(1, &infra);
-    for bytes in &sealed {
-        assert_eq!(reader.open(bytes, b"aad").await.unwrap(), b"footage");
+    for (scope, bytes) in &sealed {
+        assert_eq!(
+            reader.open(*scope, bytes, b"aad").await.unwrap(),
+            b"footage"
+        );
     }
 
     let store = DbDekStore(infra.repos.data_keys.clone());
@@ -62,8 +68,8 @@ async fn database_data_keys_round_trip_and_rotate() {
     }
     let new = envelope_under(2, &infra);
     new.check_store().await.unwrap();
-    for bytes in &sealed {
-        assert_eq!(new.open(bytes, b"aad").await.unwrap(), b"footage");
+    for (scope, bytes) in &sealed {
+        assert_eq!(new.open(*scope, bytes, b"aad").await.unwrap(), b"footage");
     }
     assert!(envelope_under(1, &infra).check_store().await.is_err());
 }
@@ -127,7 +133,13 @@ async fn keys_rotate_rewraps_the_configured_database() {
 
     let configured = envelope(&cfg, &repos);
     configured.check_store().await.unwrap();
-    assert_eq!(configured.open(&sealed, b"aad").await.unwrap(), b"footage");
+    assert_eq!(
+        configured
+            .open(KeyScope::System, &sealed, b"aad")
+            .await
+            .unwrap(),
+        b"footage"
+    );
 
     let again = rotate::rotate_database(&cfg, &from(&old_key))
         .await

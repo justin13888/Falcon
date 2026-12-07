@@ -53,7 +53,10 @@ fn encryption_benches(c: &mut Criterion) {
             BenchmarkId::new("open", format!("{mib}MiB")),
             &mib,
             |b, _| {
-                b.iter(|| rt.block_on(enc.open(black_box(&sealed), AAD)).unwrap());
+                b.iter(|| {
+                    rt.block_on(enc.open(KeyScope::System, black_box(&sealed), AAD))
+                        .unwrap()
+                });
             },
         );
     }

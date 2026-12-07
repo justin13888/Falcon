@@ -1600,6 +1600,7 @@ mod tests {
         media
             .read_fragment(
                 &StorageKey::new(seg.storage_key.clone()).unwrap(),
+                seg.camera_id,
                 FragmentRange {
                     offset: seg.byte_offset,
                     len: seg.size_bytes,
@@ -2192,7 +2193,7 @@ mod tests {
         assert_ne!(init_a, init_b);
         for key in [&init_a, &init_b] {
             let got = storage
-                .get_object(&StorageKey::new(key.clone()).unwrap())
+                .get_object(&StorageKey::new(key.clone()).unwrap(), camera_id)
                 .await
                 .unwrap();
             assert!(!got.is_empty(), "init {key} must have bytes");
@@ -2561,7 +2562,7 @@ mod tests {
         assert_ne!(init_keys[0], init_keys[1]);
         for key in &init_keys {
             let got = storage
-                .get_object(&StorageKey::new(key.clone()).unwrap())
+                .get_object(&StorageKey::new(key.clone()).unwrap(), camera_id)
                 .await
                 .unwrap();
             assert!(!got.is_empty(), "init {key} must have bytes");

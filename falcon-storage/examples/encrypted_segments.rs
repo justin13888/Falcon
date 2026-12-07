@@ -59,7 +59,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // 1. One ranged read of the middle fragment's bytes opens it.
     let middle = index.get(1).copied().ok_or("three fragments")?;
-    let opened = store.read_fragment(&chunk, middle).await?;
+    let opened = store.read_fragment(&chunk, camera, middle).await?;
     println!(
         "fragment 1 from bytes {}..{}: {} bytes of plaintext",
         middle.offset,
@@ -81,9 +81,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         offset: 0,
         len: middle.len,
     };
-    match store.read_fragment(&elsewhere, moved).await {
+    match store.read_fragment(&elsewhere, camera, moved).await {
         Ok(_) => println!("UNEXPECTED: a fragment moved to another chunk opened"),
         Err(e) => println!("moved fragment rejected: {e}"),
+    }
+
+    // 2b. Read in place for another camera, it is refused on its data
+    //     key's scope before any decryption.
+    match store.read_fragment(&chunk, CameraId::new(), middle).await {
+        Ok(_) => println!("UNEXPECTED: another camera read this camera's fragment"),
+        Err(e) => println!("another camera's read rejected: {e}"),
     }
 
     // 3. Rotate to a new master key. The chunk is not touched; a store
@@ -107,7 +114,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let rotated = ChunkStore::new(backend.clone(), Spool::memory()).with_encryption(Arc::new(
         Envelope::new(Arc::new(FileKeyVault::new(&new_key_file)), deks.clone()),
     ));
-    let reopened = rotated.read_fragment(&chunk, middle).await?;
+    let reopened = rotated.read_fragment(&chunk, camera, middle).await?;
     assert_eq!(reopened, opened);
     println!("old footage opens under the new master key: identical");
     Ok(())

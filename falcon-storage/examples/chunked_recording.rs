@@ -39,7 +39,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("index after three fragments: {index:?}");
     println!(
         "fragment 1 from the spool: {} bytes",
-        store.read_fragment(&chunk, index[1]).await?.len()
+        store.read_fragment(&chunk, camera, index[1]).await?.len()
     );
 
     // Sealing uploads the chunk in one write; reads become ranged reads.
@@ -47,7 +47,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("sealed: one object of {size} bytes in the backend");
     println!(
         "fragment 2 from the backend: {} bytes",
-        store.read_fragment(&chunk, index[2]).await?.len()
+        store.read_fragment(&chunk, camera, index[2]).await?.len()
     );
 
     // A crash mid-chunk: the spool entry is cut part-way through the last
@@ -70,7 +70,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .ok_or("a directory spool has entry paths")?,
         )?
         .set_len(1_200)?;
-    let recovered = store.recover(&crashed, &crashed_index).await?;
+    let recovered = store.recover(&crashed, camera, &crashed_index).await?;
     println!(
         "recovered {} of {} fragments ({} bytes) from {:?}",
         recovered.kept,

@@ -17,6 +17,7 @@ decision {
   "A DEK is 32 random bytes with a random 16-byte id, wrapped with XChaCha20-Poly1305 under the KEK; the wrap's AAD binds the KEK id and the DEK's id, scope and day. Rows live in `data_keys` (migration 0018), unique by scope and day."
   "A sealed payload is `[format 2 | 16-byte DEK id | 24-byte nonce | ciphertext | 16-byte tag]`, 57 bytes of overhead, XChaCha20-Poly1305 under the DEK with no subkey derivation."
   "Its AAD binds the format, the DEK id, the DEK's scope and day, then the caller's context: `fragment`, chunk key and offset for a fragment; `object` and storage key for a whole object; `credentials` and camera id for credentials."
+  "Every open names the scope it expects: a camera's reads pass the camera, `EncryptedStorage` passes `system`. A payload whose DEK has another scope is refused as `WrongScope` before decryption, so a camera never opens another's footage, whatever the keys."
   "Fragments and init segments are sealed under their camera's DEK, objects written through `EncryptedStorage` under the system DEK. This replaces record 36's `{key}#{offset}` fragment AAD."
   "Camera credentials move onto the envelope under their camera's DEK, so rotation re-wraps their key and never rewrites their blob."
   "The KEK is read once per process and cached; unwrapped DEKs are cached by id for the process's life, never evicted. Every key in memory zeroizes on drop, ciphers included, and logs and errors name keys by id only."

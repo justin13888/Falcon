@@ -85,14 +85,19 @@ impl CredentialSealer {
     ///
     /// [`EncryptionError::PayloadTooShort`] or
     /// [`EncryptionError::UnknownFormat`] for a blob this build did not
-    /// write, [`EncryptionError::OpenFailed`] for a wrong camera or a
-    /// tampered blob, and the envelope's key errors.
+    /// write, [`EncryptionError::WrongScope`] for another camera's blob,
+    /// [`EncryptionError::OpenFailed`] for a tampered one, and the
+    /// envelope's key errors.
     pub async fn open(
         &self,
         camera: CameraId,
         sealed: &[u8],
     ) -> Result<CameraCredentials, EncryptionError> {
-        let plaintext = Zeroizing::new(self.envelope.open(sealed, &credentials_aad(camera)).await?);
+        let plaintext = Zeroizing::new(
+            self.envelope
+                .open(KeyScope::Camera(camera), sealed, &credentials_aad(camera))
+                .await?,
+        );
         decode(&plaintext)
     }
 }
@@ -225,7 +230,7 @@ mod tests {
             .unwrap();
         assert_matches!(
             s.open(CameraId::new(), &sealed).await,
-            Err(EncryptionError::OpenFailed)
+            Err(EncryptionError::WrongScope { .. })
         );
     }
 

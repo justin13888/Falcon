@@ -131,7 +131,8 @@ cameras/{camera_id}/segments/recording-{recording_id}/chunk-{sequence:08}.chunk
 `InvalidKeyLength { got }` (expected 32 bytes), `SealFailed`, `OpenFailed`
 (authenticated decryption rejected the input), `PayloadTooShort { got, need }`,
 `UnknownFormat(u8)`, `KeyStore(String)`, `UnknownDek(id)`,
-`ForeignKek { dek, wrapped_under, configured }` (a replaced master key not
+`WrongScope { dek, sealed_for, expected }` (a payload read for another
+camera or scope than its data key's), `ForeignKek { dek, wrapped_under, configured }` (a replaced master key not
 yet rotated to), `SameKek(id)`, and the credential decode errors
 ([encryption.md](encryption.md)).
 

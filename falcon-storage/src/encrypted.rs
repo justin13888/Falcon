@@ -69,7 +69,9 @@ impl Storage for EncryptedStorage {
     async fn get(&self, key: &StorageKey) -> Result<Bytes, StorageError> {
         let sealed = self.inner.get(key).await?;
         Ok(Bytes::from(
-            self.envelope.open(&sealed, &object_aad(key)).await?,
+            self.envelope
+                .open(KeyScope::System, &sealed, &object_aad(key))
+                .await?,
         ))
     }
 

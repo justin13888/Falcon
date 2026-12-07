@@ -57,6 +57,10 @@ fn block_on<F: std::future::Future>(f: F) -> F::Output {
 
 const DAY: Date = date(2026, 12, 7);
 
+/// A payload as sealed: its scope, its bytes, its associated data, and the
+/// plaintext it must open to.
+type Sealed = (KeyScope, Vec<u8>, Vec<u8>, Vec<u8>);
+
 fn dek_id_of(sealed: &[u8]) -> [u8; 16] {
     sealed[1..17].try_into().unwrap()
 }
@@ -88,9 +92,35 @@ proptest! {
         let reader = envelope(1, &store);
         for (fragment, range) in fragments.iter().zip(ranges) {
             let aad = fragment_aad("chunk-1", range.start as u64);
-            let opened = block_on(reader.open(&chunk[range], &aad)).unwrap();
+            let opened = block_on(reader.open(camera, &chunk[range], &aad)).unwrap();
             prop_assert_eq!(&opened, fragment);
         }
+    }
+
+    /// A payload read for another scope than it was sealed for is refused
+    /// on the scope alone: the bytes and the associated data are exactly
+    /// the sealer's, and only the reader's camera differs.
+    #[test]
+    fn a_payload_read_for_another_camera_is_refused_on_its_scope(
+        payload in prop::collection::vec(any::<u8>(), 0..200),
+        aad in prop::collection::vec(any::<u8>(), 0..64),
+        system_reader in any::<bool>(),
+    ) {
+        let store = Arc::new(MemoryDekStore::default());
+        let env = envelope(16, &store);
+        let owner = KeyScope::Camera(CameraId::new());
+        let reader = if system_reader { KeyScope::System } else { KeyScope::Camera(CameraId::new()) };
+        block_on(async {
+            let sealed = env.seal_on(owner, DAY, &payload, &aad).await.unwrap();
+            // A fresh envelope too, so the refusal does not rest on a cache.
+            for env in [&env, &envelope(16, &store)] {
+                assert_matches!(
+                    env.open(reader, &sealed, &aad).await,
+                    Err(EncryptionError::WrongScope { .. })
+                );
+                assert_eq!(env.open(owner, &sealed, &aad).await.unwrap(), payload);
+            }
+        });
     }
 
     /// A fragment does not open anywhere but where it was sealed: not at
@@ -112,18 +142,21 @@ proptest! {
             let next = fragment_aad("cam-a/chunk-1", offset + shift);
             let sealed = env.seal_on(a, DAY, &first, &here).await.unwrap();
             let neighbour = env.seal_on(a, DAY, &second, &next).await.unwrap();
-            assert_eq!(env.open(&sealed, &here).await.unwrap(), first);
-            assert_matches!(env.open(&sealed, &next).await, Err(EncryptionError::OpenFailed));
-            assert_matches!(env.open(&neighbour, &here).await, Err(EncryptionError::OpenFailed));
+            assert_eq!(env.open(a, &sealed, &here).await.unwrap(), first);
+            assert_matches!(env.open(a, &sealed, &next).await, Err(EncryptionError::OpenFailed));
+            assert_matches!(env.open(a, &neighbour, &here).await, Err(EncryptionError::OpenFailed));
             assert_matches!(
-                env.open(&sealed, &fragment_aad("cam-a/chunk-2", offset)).await,
+                env.open(a, &sealed, &fragment_aad("cam-a/chunk-2", offset)).await,
                 Err(EncryptionError::OpenFailed)
             );
             // Camera B's DEK id written over camera A's in the header.
             let other = env.seal_on(b, DAY, b"x", &here).await.unwrap();
             let mut relabelled = sealed.clone();
             relabelled[1..17].copy_from_slice(&dek_id_of(&other));
-            assert_matches!(env.open(&relabelled, &here).await, Err(EncryptionError::OpenFailed));
+            // Read for camera A it is refused on the scope; read for
+            // camera B, whose key it now names, it fails authentication.
+            assert_matches!(env.open(a, &relabelled, &here).await, Err(EncryptionError::WrongScope { .. }));
+            assert_matches!(env.open(b, &relabelled, &here).await, Err(EncryptionError::OpenFailed));
         });
     }
 
@@ -138,14 +171,14 @@ proptest! {
     ) {
         let store = Arc::new(MemoryDekStore::default());
         let cameras = [KeyScope::Camera(CameraId::new()), KeyScope::System];
-        let sealed: Vec<(Vec<u8>, Vec<u8>, Vec<u8>)> = block_on(async {
+        let sealed: Vec<Sealed> = block_on(async {
             let env = envelope(3, &store);
             let mut sealed = Vec::new();
             for (i, payload) in payloads.iter().enumerate() {
                 let day = DAY.checked_add(jiff::Span::new().days(days[i % days.len()])).unwrap();
                 let aad = format!("object-{i}").into_bytes();
                 let scope = cameras[i % cameras.len()];
-                sealed.push((env.seal_on(scope, day, payload, &aad).await.unwrap(), aad, payload.clone()));
+                sealed.push((scope, env.seal_on(scope, day, payload, &aad).await.unwrap(), aad, payload.clone()));
             }
             sealed
         });
@@ -163,10 +196,10 @@ proptest! {
         }
         let rotated = envelope(4, &store);
         let stale = envelope(3, &store);
-        for (bytes, aad, payload) in &sealed {
-            prop_assert_eq!(&block_on(rotated.open(bytes, aad)).unwrap(), payload);
+        for (scope, bytes, aad, payload) in &sealed {
+            prop_assert_eq!(&block_on(rotated.open(*scope, bytes, aad)).unwrap(), payload);
             let refused = matches!(
-                block_on(stale.open(bytes, aad)),
+                block_on(stale.open(*scope, bytes, aad)),
                 Err(EncryptionError::ForeignKek { .. })
             );
             prop_assert!(refused, "the old master key must no longer open footage");
@@ -190,7 +223,7 @@ async fn the_master_key_is_read_once() {
             KeyScope::Camera(CameraId::new())
         };
         let sealed = env.seal(scope, &[i], b"aad").await.unwrap();
-        assert_eq!(env.open(&sealed, b"aad").await.unwrap(), [i]);
+        assert_eq!(env.open(scope, &sealed, b"aad").await.unwrap(), [i]);
     }
     assert_eq!(vault.reads.load(Ordering::SeqCst), 1);
 }
@@ -254,7 +287,9 @@ async fn a_dek_moved_to_another_day_or_scope_does_not_unwrap() {
         let tampered = Arc::new(MemoryDekStore::default());
         tampered.insert_or_get(&edit).await.unwrap();
         assert_matches!(
-            envelope(8, &tampered).open(&sealed, b"").await,
+            envelope(8, &tampered)
+                .open(KeyScope::System, &sealed, b"")
+                .await,
             Err(EncryptionError::OpenFailed)
         );
     }
@@ -266,20 +301,20 @@ async fn bytes_this_build_did_not_seal_are_refused() {
     let env = envelope(9, &store);
     let mut sealed = env.seal(KeyScope::System, b"p", b"").await.unwrap();
     assert_matches!(
-        env.open(&sealed[..10], b"").await,
+        env.open(KeyScope::System, &sealed[..10], b"").await,
         Err(EncryptionError::PayloadTooShort { .. })
     );
     // A payload naming a DEK no store holds.
     let mut unknown = sealed.clone();
     unknown[1..17].copy_from_slice(&[0xAB; 16]);
     assert_matches!(
-        env.open(&unknown, b"").await,
+        env.open(KeyScope::System, &unknown, b"").await,
         Err(EncryptionError::UnknownDek(_))
     );
     // The pre-envelope format: a bare nonce with no version byte.
     sealed[0] = 0x5A;
     assert_matches!(
-        env.open(&sealed, b"").await,
+        env.open(KeyScope::System, &sealed, b"").await,
         Err(EncryptionError::UnknownFormat(0x5A))
     );
 }
@@ -293,7 +328,7 @@ async fn a_flipped_bit_fails_to_open() {
         let mut tampered = sealed.clone();
         tampered[i] ^= 1;
         assert_matches!(
-            env.open(&tampered, b"").await,
+            env.open(KeyScope::System, &tampered, b"").await,
             Err(EncryptionError::OpenFailed)
         );
     }
