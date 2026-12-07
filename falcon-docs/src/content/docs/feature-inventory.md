@@ -183,7 +183,7 @@ non-goals, as is notification delivery.
   ([benchmarks](operations/benchmarks.md) V2, needs block-layer replay or a
   forced VM reset), real-hardware camera reports
   ([operations/camera-compatibility](operations/camera-compatibility.md)
-  V4, [cameras/tested](cameras/tested.md) V1) — which also leaves ONVIF
+  V4, [cameras/tested](cameras/tested.md)) — which also leaves ONVIF
   pull-point behaviour fixture-verified only ([stream/onvif](stream/onvif.md)
   A5) — and browser/Playwright end-to-end coverage of the frontend, which
   additionally caps LL-HLS verification at playlist and state-machine

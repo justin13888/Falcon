@@ -1,0 +1,6 @@
+name: Markdown only
+description: Nothing to submit
+body:
+  - type: markdown
+    attributes:
+      value: Only text.

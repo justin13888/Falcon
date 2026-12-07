@@ -1,0 +1,11 @@
+name: Markdown with id
+description: markdown takes no id
+body:
+  - type: markdown
+    id: intro
+    attributes:
+      value: Text.
+  - type: input
+    id: version
+    attributes:
+      label: Version

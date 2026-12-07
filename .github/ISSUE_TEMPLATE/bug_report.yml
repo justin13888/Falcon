@@ -1,22 +1,28 @@
 name: Bug report
-description: Falcon does something other than what its documentation says it does
+description: Falcon does something other than what its documentation or decision records say it does
 labels: [bug]
 body:
   - type: markdown
     attributes:
       value: |
-        `docs/` is Falcon's source of truth. If you can, name the document
-        and the behaviour it specifies — that turns "this seems wrong" into
-        "the code disagrees with its own contract", which is far faster to
-        act on.
+        The decision records in [`adr/`](https://github.com/justin13888/Falcon/tree/master/adr)
+        and the documentation say what Falcon should do. Naming the record or
+        page the behaviour contradicts turns "this seems wrong" into "the code
+        disagrees with its own contract", which is far faster to act on.
 
-        **Never paste an RTSP URL, credential, token, or master key.**
+        A camera that Falcon cannot record, or records degraded, has its own
+        form: **New camera support**, which starts from a `falcon camera doctor`
+        report.
+
+        **Never paste an RTSP URL, host, credential, token, or master key.**
+        A vulnerability goes to private reporting (see `SECURITY.md`), never
+        here.
   - type: input
     id: version
     attributes:
       label: Version
       description: "`GET /version`, or `falcon --version`."
-      placeholder: "0.1.0 (revision cd66a09)"
+      placeholder: "0.1.0 (revision 63bb823)"
     validations:
       required: true
   - type: textarea
@@ -33,35 +39,48 @@ body:
       description: The smallest sequence that shows it. Say so if it is intermittent.
     validations:
       required: true
+  - type: dropdown
+    id: deployment
+    attributes:
+      label: How is it running?
+      options:
+        - Helm chart
+        - Docker Compose
+        - Container image, run another way
+        - Static binary from a release
+        - Built from source
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: host
+    attributes:
+      label: Host
+      description: >
+        CPU model, core count, RAM, and how many cameras it records.
+        Falcon analyses on the CPU, so this often decides the answer.
+      placeholder: "Intel Core i5-6500, 4 cores, 16 GB, 8 cameras"
   - type: textarea
     id: config
     attributes:
       label: Relevant configuration
       description: >
-        The `[section]` blocks involved. Redact URLs and secrets —
-        `password_env` names are fine, values never are.
-      render: toml
+        The bootstrap file sections involved (`server`, `database`,
+        `storage`, `auth`, `observability`), and for anything else the
+        runtime settings from `GET /api/settings` or the camera's settings.
+        Redact URLs, hosts and secrets.
   - type: textarea
     id: logs
     attributes:
       label: Logs
       description: >
         Falcon reads its filter from `observability.log_filter`, never
-        `RUST_LOG`. Startup lines are often the useful ones — they record
+        `RUST_LOG`. Startup lines are often the useful ones: they record
         which implementations were selected.
       render: shell
-  - type: dropdown
-    id: deployment
+  - type: input
+    id: contract
     attributes:
-      label: How is it running?
-      options:
-        - Container (falcon:… image)
-        - Built from source
-        - Other
-    validations:
-      required: true
-  - type: textarea
-    id: doc
-    attributes:
-      label: Which document does this contradict?
-      description: Optional. e.g. "stream/recording.md D3 says passthrough only, but…"
+      label: Which decision record or page does this contradict?
+      description: Optional.
+      placeholder: "adr/0044 decision 3 says …, but Falcon …"

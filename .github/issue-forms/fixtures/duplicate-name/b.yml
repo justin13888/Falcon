@@ -1,0 +1,6 @@
+name: Same
+description: Second
+body:
+  - type: input
+    attributes:
+      label: B

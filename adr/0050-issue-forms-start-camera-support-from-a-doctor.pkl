@@ -1,0 +1,44 @@
+amends "Adr.pkl"
+
+id = 50
+title = "Issue forms start camera support from a doctor report"
+status = "accepted"
+date = "2026-12-07"
+context {
+  "A request to support a camera is unactionable without knowing what Falcon's pipeline saw; a model name and a datasheet do not say whether recording, decode or analysis broke."
+  "`falcon camera doctor` (record 48) produces that evidence as a redacted, verifiable `falcon-camera-report/v2` document."
+  "The tested-camera table accepts only machine-generated reports; the issue forms are a route into it and into support work."
+  "Discussions are disabled on the repository, and only a fixed set of labels exists."
+}
+decision {
+  "Five issue forms, blank issues off: bug report, feature request, documentation, tested camera report, and new camera support."
+  "New camera support requires a `falcon-camera-report/v2` report, attached or pasted, and a required confirmation that `falcon camera verify` passes on it, that it ran against a physical camera, and that nothing identifying the site is in the issue."
+  "It also requires the verdict and the check codes the requester wants addressed, so triage starts from the report's own vocabulary."
+  "The tested camera report form adds a row to the table for any verdict; new camera support asks for a change to Falcon. The same report serves both."
+  "Forms apply only labels that exist: `bug`, `enhancement`, `documentation` and `area:docs`."
+  "Design questions are pointed at `adr/` and argued in a feature request that names the record; vulnerabilities go to private reporting as SECURITY.md says."
+}
+consequences {
+  "Every camera-support issue carries a report that names the failing check, the stream codecs and the firmware, read off the device."
+  "A requester who cannot run the doctor cannot file camera support; the static release binary keeps that cost to one download."
+  "GitHub cannot check that an attachment is a verifying report; the required field and checkboxes are a prompt, and triage runs `falcon camera verify` on it."
+  "Camera reports and camera-support requests carry no dedicated label until one is created."
+}
+alternatives {
+  new {
+    option = "A camera-support form with free-text model, codec and firmware fields"
+    rejectedBecause =
+      "Typed-in claims are what the doctor replaces; they cannot say which stage fails or be verified."
+  }
+  new {
+    option = "One camera form for both the table and support requests"
+    rejectedBecause =
+      "A table row and a change request are reviewed differently; one form would leave each half-filled."
+  }
+  new {
+    option = "Link design questions to Discussions"
+    rejectedBecause = "Discussions are disabled, so the link would lead nowhere."
+  }
+}
+issues { 53 }
+tags { "repo"; "cameras" }

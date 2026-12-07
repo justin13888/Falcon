@@ -192,6 +192,18 @@ run = [
     "bash .github/ci/slot_test.sh",
 ]
 
+# --- Issue forms (.github/ISSUE_TEMPLATE) ---------------------------------
+# GitHub renders a form it refuses as nothing, so the forms are typed
+# against its schema (.github/issue-forms/IssueForm.pkl) with the pkl the
+# decision records already use. The fixtures are the forms it must refuse.
+
+[tasks."templates:check"]
+description = "Issue forms and config.yml against GitHub's form schema, and the refusal fixtures"
+run = [
+    "pkl eval --no-cache .github/issue-forms/check.pkl",
+    "pkl test --no-cache .github/issue-forms/fixtures_test.pkl",
+]
+
 [tasks."hooks:install"]
 description = "Install the hk git hooks (commit-msg, pre-commit, pre-push), launched through mise"
 # Explicit rather than a mise postinstall hook: `mise install` also runs in
@@ -337,7 +349,7 @@ run = [
 ]
 
 [tasks.check]
-description = "Pre-handoff gate: format, lint, tests, feature union, docs, decision records, commit rule, CI path filters, ops UI, docs site"
+description = "Pre-handoff gate: format, lint, tests, feature union, docs, decision records, commit rule, CI path filters, issue forms, ops UI, docs site"
 depends = [
     "format:check",
     "lint",
@@ -348,6 +360,7 @@ depends = [
     "adr:test",
     "commits:test",
     "ci:test",
+    "templates:check",
     "ui:check",
     "ui:test",
     "ui:build",
