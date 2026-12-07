@@ -426,6 +426,74 @@ fn the_report_holds_no_credential_host_or_serial() {
     );
 }
 
+/// A URL holds its user info percent-encoded; a camera expects it decoded,
+/// so a password holding `@` or `:` authenticates (RFC 3986 §3.2.1).
+#[test]
+fn inline_credentials_leave_the_url_decoded() {
+    let url = Url::parse("rtsp://ad%20min:p%40ss%3Aw0rd@cam.example:554/stream").unwrap();
+    let (clean, inline) = super::split_inline_credentials(&url);
+    assert_eq!(clean.as_str(), "rtsp://cam.example:554/stream");
+    assert_eq!(
+        inline,
+        Some(("ad min".to_string(), "p@ss:w0rd".to_string()))
+    );
+    let bare = Url::parse("rtsp://cam.example/stream").unwrap();
+    assert_eq!(super::split_inline_credentials(&bare), (bare.clone(), None));
+}
+
+/// An escape is `%` and two hex digits (RFC 3986 §2.1): a signed pair
+/// such as `+5` is not one, so it passes through rather than decoding.
+#[test]
+fn a_signed_pair_after_percent_is_not_an_escape() {
+    assert_eq!(super::redact::percent_decode("a%+5b").unwrap(), "a%+5b");
+    assert_eq!(super::redact::percent_decode("a%-5b").unwrap(), "a%-5b");
+    let url = Url::parse("rtsp://admin:pa%+5ss@cam.example/stream").unwrap();
+    assert_eq!(
+        super::split_inline_credentials(&url).1,
+        Some(("admin".to_string(), "pa%+5ss".to_string()))
+    );
+}
+
+/// What cannot be decoded is forwarded as written: escapes that decode to
+/// bytes that are not UTF-8 leave the whole component raw, and a `%` that
+/// starts no escape stays a literal `%` beside the escapes that decode.
+#[test]
+fn undecodable_inline_credentials_pass_through_as_written() {
+    let not_utf8 = Url::parse("rtsp://ad%FFmin:pa%C3ss@cam.example/stream").unwrap();
+    assert_eq!(
+        super::split_inline_credentials(&not_utf8).1,
+        Some(("ad%FFmin".to_string(), "pa%C3ss".to_string()))
+    );
+    let literal = Url::parse("rtsp://admin:100%zz%25%4@cam.example/stream").unwrap();
+    assert_eq!(literal.password(), Some("100%zz%25%4"));
+    assert_eq!(
+        super::split_inline_credentials(&literal).1,
+        Some(("admin".to_string(), "100%zz%%4".to_string()))
+    );
+}
+
+/// ONVIF signs in as the main stream does (#107): the explicit pair over
+/// `--url`'s inline user info, decoded; the substream's never.
+#[test]
+fn onvif_signs_in_with_the_main_streams_credentials() {
+    let inline = Url::parse("rtsp://admin:s3cr%40t@cam.example/stream").unwrap();
+    let bare = Url::parse("rtsp://cam.example/stream").unwrap();
+    let explicit = ("operator".to_string(), "from-env".to_string());
+    assert_eq!(
+        super::onvif_credentials(None, &inline),
+        Some(("admin".to_string(), "s3cr@t".to_string()))
+    );
+    assert_eq!(
+        super::onvif_credentials(Some(&explicit), &inline),
+        Some(explicit.clone())
+    );
+    assert_eq!(
+        super::onvif_credentials(Some(&explicit), &bare),
+        Some(explicit)
+    );
+    assert_eq!(super::onvif_credentials(None, &bare), None);
+}
+
 #[test]
 fn urls_keep_their_path_and_mark_a_query() {
     let mut r = Redactor::new();
