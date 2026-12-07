@@ -1,0 +1,7 @@
+name: Bad id
+description: An id with a space
+body:
+  - type: input
+    id: falcon version
+    attributes:
+      label: Version

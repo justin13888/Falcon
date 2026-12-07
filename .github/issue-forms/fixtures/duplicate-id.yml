@@ -1,0 +1,11 @@
+name: Duplicate id
+description: Two fields with one id
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Version
+  - type: textarea
+    id: version
+    attributes:
+      label: Notes
