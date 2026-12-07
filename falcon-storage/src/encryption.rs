@@ -24,6 +24,7 @@ mod rotate;
 mod store;
 #[cfg(test)]
 mod tests;
+mod wrap;
 
 use std::collections::HashMap;
 use std::sync::{Arc, PoisonError, RwLock};
@@ -36,10 +37,10 @@ use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use tokio::sync::{Mutex, OnceCell};
 use tracing::{debug, instrument};
-use zeroize::Zeroizing;
 
 pub use rotate::{Rotation, rotate};
 pub use store::{DekId, DekStore, MemoryDekStore, WrappedDek};
+use wrap::{unwrap, wrap};
 
 use crate::error::EncryptionError;
 use crate::key_vault::{KekId, KeyVault, SecretKey};
@@ -54,7 +55,6 @@ const HEADER_LEN: usize = 1 + DEK_ID_LEN + NONCE_LEN;
 /// How many bytes sealing adds to a payload: its header and its tag.
 pub const ENVELOPE_OVERHEAD: usize = HEADER_LEN + TAG_LEN;
 const SEAL_DOMAIN: &[u8] = b"falcon-envelope-v2\0";
-const WRAP_DOMAIN: &[u8] = b"falcon-dek-wrap-v1\0";
 const SYSTEM_SCOPE: &str = "system";
 
 /// Whose data a DEK seals.
@@ -393,67 +393,4 @@ fn sealed_aad(id: DekId, scope: &str, day: Date, aad: &[u8]) -> Vec<u8> {
     push_field(&mut out, day.to_string().as_bytes());
     out.extend_from_slice(aad);
     out
-}
-
-/// A wrapped DEK's associated data: the master key it is under and the
-/// DEK's id, scope and day, so a row edited onto another scope or day, or
-/// relabelled with another master key, does not unwrap.
-fn wrap_aad(kek_id: KekId, id: DekId, scope: &str, day: Date) -> Vec<u8> {
-    let mut out = Vec::with_capacity(WRAP_DOMAIN.len() + 8 + DEK_ID_LEN + 32);
-    out.extend_from_slice(WRAP_DOMAIN);
-    out.extend_from_slice(kek_id.as_bytes());
-    out.extend_from_slice(id.as_bytes());
-    push_field(&mut out, scope.as_bytes());
-    push_field(&mut out, day.to_string().as_bytes());
-    out
-}
-
-/// Seal `dek` under `kek`: `[24-byte nonce | sealed key | 16-byte tag]`.
-fn wrap(
-    kek: &SecretKey,
-    kek_id: KekId,
-    id: DekId,
-    scope: &str,
-    day: Date,
-    dek: &SecretKey,
-) -> Result<Vec<u8>, EncryptionError> {
-    let mut nonce = [0u8; NONCE_LEN];
-    rand::fill(&mut nonce);
-    let aad = wrap_aad(kek_id, id, scope, day);
-    let sealed = cipher(kek)
-        .encrypt(
-            <&XNonce>::from(&nonce),
-            Payload {
-                msg: dek.as_bytes(),
-                aad: &aad,
-            },
-        )
-        .map_err(|_| EncryptionError::SealFailed)?;
-    let mut out = Vec::with_capacity(NONCE_LEN + sealed.len());
-    out.extend_from_slice(&nonce);
-    out.extend_from_slice(&sealed);
-    Ok(out)
-}
-
-/// Reverse [`wrap`] for `stored`, under `kek`.
-fn unwrap(kek: &SecretKey, stored: &WrappedDek) -> Result<SecretKey, EncryptionError> {
-    let (nonce, sealed) = stored.wrapped.split_first_chunk::<NONCE_LEN>().ok_or(
-        EncryptionError::PayloadTooShort {
-            got: stored.wrapped.len(),
-            need: NONCE_LEN + 32 + TAG_LEN,
-        },
-    )?;
-    let aad = wrap_aad(stored.kek_id, stored.id, &stored.scope, stored.day);
-    let plain = Zeroizing::new(
-        cipher(kek)
-            .decrypt(
-                <&XNonce>::from(nonce),
-                Payload {
-                    msg: sealed,
-                    aad: &aad,
-                },
-            )
-            .map_err(|_| EncryptionError::OpenFailed)?,
-    );
-    SecretKey::from_slice(&plain)
 }
