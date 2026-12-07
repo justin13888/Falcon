@@ -38,10 +38,11 @@ use image::RgbImage;
 
 /// Media time between frames: 15 fps.
 const FRAME: Duration = Duration::from_millis(66);
-/// Wall time between frames: the fixtures run ~13x faster than real time.
+/// Wall time between frames of a paced fixture: ~13x faster than real time.
 const PACE: Duration = Duration::from_millis(5);
 
-/// A camera serving a fixed GOP-aligned clip on a loop.
+/// A camera serving a fixed GOP-aligned clip on a loop: paced and endless
+/// by default, or a finite burst with `limit`.
 struct FixtureCamera {
     id: CameraId,
     params: StreamParameters,
@@ -53,6 +54,10 @@ struct FixtureCamera {
     refuse: bool,
     /// Frame the session starts at: non-zero joins mid-GOP.
     start_at: u64,
+    /// Serve this many frames as fast as they are pulled, then end the
+    /// stream, so how much media a session carries does not depend on
+    /// wall time. `None` paces an endless stream at [`PACE`].
+    limit: Option<u64>,
 }
 
 #[async_trait]
@@ -68,11 +73,17 @@ impl CameraIngest for FixtureCamera {
         let frames = self.frames.clone();
         let reorder = self.reorder.clone();
         let codec = self.params.video_codec.unwrap();
-        let stream = futures::stream::unfold(self.start_at, move |i| {
+        let start_at = self.start_at;
+        let limit = self.limit;
+        let stream = futures::stream::unfold(start_at, move |i| {
             let frames = frames.clone();
             let reorder = reorder.clone();
             async move {
-                tokio::time::sleep(PACE).await;
+                match limit {
+                    Some(limit) if i - start_at >= limit => return None,
+                    Some(_) => {}
+                    None => tokio::time::sleep(PACE).await,
+                }
                 let n = frames.len() as u64;
                 let (payload, is_keyframe) = frames[(i % n) as usize].clone();
                 let slot = match &reorder {
@@ -153,6 +164,7 @@ fn h264_camera(width: usize, height: usize, gop: usize) -> FixtureCamera {
         reorder: None,
         refuse: false,
         start_at: 0,
+        limit: None,
     }
 }
 
@@ -195,6 +207,7 @@ fn h265_camera(gop: usize) -> FixtureCamera {
         reorder: None,
         refuse: false,
         start_at: 0,
+        limit: None,
     }
 }
 
@@ -371,15 +384,15 @@ async fn joining_a_live_stream_mid_gop_is_not_held_against_the_camera() {
 /// exemption for the first must not hide them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_gop_longer_than_the_max_segment_records_unaligned_fragments() {
-    // 150 frames at 15 fps: a 10 s GOP. Two seconds of wall time carry
-    // about 26 s of media.
-    let (obs, _scratch) = run(
-        h264_camera(160, 96, 150),
-        Some(h264_camera(160, 96, 10)),
-        DetectorPlan::None,
-    )
-    .await;
+    // 150 frames at 15 fps: a 10 s GOP. 450 unpaced frames are ~29.7 s of
+    // media with keyframes at 0, 150 and 300; the stream ends well inside
+    // the 2 s record window, which only bounds it, so a loaded host
+    // records all of it rather than whatever a paced fixture produced.
+    let mut main = h264_camera(160, 96, 150);
+    main.limit = Some(450);
+    let (obs, _scratch) = run(main, Some(h264_camera(160, 96, 10)), DetectorPlan::None).await;
     let record = obs.record.done().unwrap();
+    assert!(record.media_seconds > 16.0, "{record:#?}");
     assert!(record.fragments >= 3, "{record:#?}");
     assert_eq!(record.fragments_verified, record.fragments, "{record:#?}");
     assert!(record.unaligned_fragments > 0, "{record:#?}");
