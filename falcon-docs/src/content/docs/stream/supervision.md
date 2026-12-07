@@ -9,12 +9,11 @@ status: draft
 ## Purpose
 
 One `CameraSupervisor` per running camera keeps its ingest → recorder
-chain alive across camera flaps: reconnect with exponential backoff,
-persist the camera's health state to the DB, and publish state
-transitions so the GraphQL API and health surface stay truthful. This is
-**the only in-process retry loop in the system** — everything else fails
-fast and lets the process restart ([../core/shutdown.md](../core/shutdown.md),
-[../architecture.md](../architecture.md) D5).
+chain alive across camera flaps and panics: reconnect with jittered
+exponential backoff, persist the camera's health state to the DB, and
+publish state transitions so the GraphQL API and health surface stay
+truthful. The supervisor itself runs under the chain's supervised restart
+([../core/shutdown.md](../core/shutdown.md), adr/0053).
 
 ## Design
 
@@ -32,8 +31,10 @@ fast and lets the process restart ([../core/shutdown.md](../core/shutdown.md),
 | `unhealthy_after_failures` | 3 (consecutive) |
 | `write_queue_frames` | 900 |
 
-`compute_next_delay` multiplies the current delay by `multiplier`, capped
-at `max` (`supervisor.rs:203-207`).
+The delays come from `falcon_core::Backoff`: the base starts at `initial`,
+is multiplied by `multiplier` after each delay up to `max`, and each delay
+is drawn uniformly from `[base / 2, base]`, so cameras that drop together,
+on a switch reboot, do not reconnect in step (adr/0053).
 
 ### The loop
 
@@ -45,8 +46,7 @@ at `max` (`supervisor.rs:203-207`).
 3. On success: mark `Healthy`, call `HealthSignal::recover` (publishes
    `SystemHealth{Up}` only if a `Degraded` was previously emitted — the
    edge-triggered contract, [../core/event-bus.md](../core/event-bus.md)),
-   reset `consecutive_failures = 0` and
-   `delay = initial`. When a `KeyframeBroadcaster` was installed via
+   reset `consecutive_failures = 0` and the backoff to `initial`. When a `KeyframeBroadcaster` was installed via
    `with_keyframe_broadcaster`, wrap the stream with `tee_keyframes` here
    ([keyframes.md](keyframes.md)) so keyframes fan out to the CV pipeline;
    then pull the stream through the **write queue**
@@ -62,8 +62,12 @@ at `max` (`supervisor.rs:203-207`).
      stay 0).
    - `Err(StreamError::Shutdown)` → mark `Disabled`, return `Ok`.
    - `Err(other)` → `consecutive_failures += 1`.
-4. On `start` failure: `consecutive_failures += 1`
-   (`supervisor.rs:133-136`).
+   - A panic in the recorder or in the pull task (a demuxer or muxer bug)
+     is caught there and counts as `Err`: logged with its message,
+     `consecutive_failures += 1`, reconnect. The camera beside it never
+     notices.
+4. On `start` failure, or a panic inside `start`:
+   `consecutive_failures += 1`.
 5. Health verdict (`supervisor.rs`): if
    `consecutive_failures >= unhealthy_after_failures` → mark `Unhealthy`
    (detail `"{n} consecutive failures"`) **and** call
@@ -74,8 +78,8 @@ at `max` (`supervisor.rs:203-207`).
    every iteration, including clean stream ends (`supervisor.rs:158-160`).
 7. Backoff: `select!` between `cancel.cancelled()` (→ `Disabled`, return)
    and `clock.sleep(delay)` (`supervisor.rs:162-170`) — the sleep goes
-   through the injected `Clock` so tests are deterministic; then
-   `delay = compute_next_delay(...)`.
+   through the injected `Clock` so tests are deterministic; `delay` is
+   the backoff's next jittered delay.
 
 ### State machine
 
@@ -105,12 +109,12 @@ tests (`supervisor.rs:229-249`) and exercises the restart/backoff path.
 
 ## Decisions
 
-- **D1 — Camera flaps are operation, not bugs.** Cameras reboot, PoE
-  switches flap, Wi-Fi drops: reconnection with backoff is normal
-  behavior, so it is the one retry loop exempt from the fail-fast rule
-  (architecture D5). Everything the supervisor cannot classify still
-  propagates: an error from `run` itself takes down the supervised task
-  and hence the process.
+- **D1 — Camera flaps and codec panics are operation, not process
+  failures.** Cameras reboot, PoE switches flap, Wi-Fi drops, and a
+  malformed stream can panic a parser: each is a failed session that
+  reconnects with backoff and counts toward the unhealthy threshold. An
+  error or panic escaping `run` itself is restarted by the chain's
+  supervision (adr/0053), never the process.
 - **D2 — Threshold-then-alarm.** Transient failures (< 3) only show as
   `Degraded`; the `SystemHealth{Degraded}` event and `Unhealthy` state
   fire at 3 consecutive failures, so one missed heartbeat never pages

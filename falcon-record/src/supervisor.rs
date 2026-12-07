@@ -5,12 +5,14 @@
 //! exponential backoff between restarts and DB state updates so the
 //! GraphQL API can show the right camera state.
 
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::Duration;
 
-use falcon_core::{CameraId, Clock, Event};
+use falcon_core::{Backoff, CameraId, Clock, Event};
 use falcon_core::{CameraState, CameraStateChangedEvent, EventBus, EventPayload, HealthSignal};
 use falcon_db::CameraRepo;
+use futures::FutureExt as _;
 use metrics::counter;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, instrument, warn};
@@ -50,6 +52,15 @@ impl Default for BackoffConfig {
             max: Duration::from_secs(60),
             multiplier: 2.0,
         }
+    }
+}
+
+impl BackoffConfig {
+    /// The reconnect delays: exponential, each jittered over the upper half
+    /// so cameras that drop together do not reconnect in step (adr/0053).
+    #[must_use]
+    pub fn start(&self) -> Backoff {
+        Backoff::new(self.initial, self.max, self.multiplier)
     }
 }
 
@@ -144,7 +155,7 @@ impl CameraSupervisor {
     #[instrument(skip_all, fields(camera_id = %self.config.camera_id))]
     pub async fn run(&self, cancel: CancellationToken) -> Result<(), RecordError> {
         let mut consecutive_failures: u32 = 0;
-        let mut delay = self.config.backoff.initial;
+        let mut backoff = self.config.backoff.start();
         // Edge-triggered `camera:{id}` health component (core/event-bus.md):
         // one Degraded on crossing `unhealthy_after_failures`, one Up on the
         // reconnect that follows — never a repeat per retry iteration.
@@ -161,14 +172,23 @@ impl CameraSupervisor {
             }
 
             self.mark_state(CameraState::Connecting, None).await;
-            match self.ingest.start().await {
+            // A panic in `start` (a malformed DESCRIBE, a parser bug) is a
+            // failed connection like any other (adr/0053).
+            let started = match AssertUnwindSafe(self.ingest.start()).catch_unwind().await {
+                Ok(started) => started,
+                Err(panic) => Err(StreamError::Ingest(format!(
+                    "ingest start panicked: {}",
+                    falcon_core::panic_message(panic.as_ref())
+                ))),
+            };
+            match started {
                 Ok((params, stream)) => {
                     self.mark_state(CameraState::Healthy, None).await;
                     health.recover(format!(
                         "reconnected after {consecutive_failures} consecutive failures"
                     ));
                     consecutive_failures = 0;
-                    delay = self.config.backoff.initial;
+                    backoff.reset();
                     // Install the keyframe tee inside the supervised chain:
                     // ingest -> tee_keyframes -> recorder. The tee publishes
                     // every keyframe on the shared broadcaster (feeding the CV
@@ -207,24 +227,41 @@ impl CameraSupervisor {
                         self.config.write_queue_frames,
                         pull_cancel.clone(),
                     );
-                    let recorded = self.recorder.run(params, stream, cancel.clone()).await;
+                    // A panic in the recorder or the pull (a demuxer or
+                    // muxer bug) fails this session alone: the camera
+                    // reconnects and its neighbours never notice (adr/0053).
+                    let recorded =
+                        AssertUnwindSafe(self.recorder.run(params, stream, cancel.clone()))
+                            .catch_unwind()
+                            .await;
                     pull_cancel.cancel();
-                    if let Err(join) = pull.await
-                        && join.is_panic()
-                    {
-                        std::panic::resume_unwind(join.into_panic());
-                    }
-                    match recorded {
-                        Ok(_recording_id) => {
+                    let pulled = pull.await;
+                    let panicked = match (recorded, pulled) {
+                        (_, Err(join)) if join.is_panic() => Err(join.into_panic()),
+                        (Err(panic), _) => Err(panic),
+                        (Ok(recorded), _) => Ok(recorded),
+                    };
+                    match panicked {
+                        Ok(Ok(_recording_id)) => {
                             info!("ingest ended cleanly; will reconnect");
                         }
-                        Err(RecordError::Stream(StreamError::Shutdown)) => {
+                        Ok(Err(RecordError::Stream(StreamError::Shutdown))) => {
                             self.mark_state(CameraState::Disabled, Some("shutdown".into()))
                                 .await;
                             return Ok(());
                         }
-                        Err(err) => {
+                        Ok(Err(err)) => {
                             warn!(%err, "recorder loop failed; will retry");
+                            consecutive_failures = consecutive_failures.saturating_add(1);
+                        }
+                        Err(panic) => {
+                            error!(
+                                panic = falcon_core::panic_message(panic.as_ref()),
+                                "recording session panicked; will retry"
+                            );
+                            counter!("falcon_task_restarts_total",
+                                "task" => "camera-session", "cause" => "panic")
+                            .increment(1);
                             consecutive_failures = consecutive_failures.saturating_add(1);
                         }
                     }
@@ -254,6 +291,7 @@ impl CameraSupervisor {
             .increment(1);
 
             // Backoff before retrying. Honor cancellation while waiting.
+            let delay = backoff.next_delay();
             debug!(?delay, "backing off before reconnect");
             tokio::select! {
                 () = cancel.cancelled() => {
@@ -262,7 +300,6 @@ impl CameraSupervisor {
                 }
                 () = self.clock.sleep(delay) => {}
             }
-            delay = compute_next_delay(delay, &self.config.backoff);
         }
     }
 
@@ -283,12 +320,6 @@ impl CameraSupervisor {
                 },
             )));
     }
-}
-
-fn compute_next_delay(current: Duration, config: &BackoffConfig) -> Duration {
-    let next_ms =
-        (current.as_secs_f64() * 1000.0 * config.multiplier).min(config.max.as_secs_f64() * 1000.0);
-    Duration::from_millis(next_ms as u64)
 }
 
 #[cfg(test)]
@@ -783,6 +814,26 @@ mod tests {
             );
             Ok((params, Box::pin(stream)))
         }
+    }
+
+    /// Reconnect delays double to the cap, each jittered over the upper half
+    /// of its base, and a healthy connection starts them again.
+    #[test]
+    fn reconnect_delays_are_jittered_within_the_backoff() {
+        let config = BackoffConfig {
+            initial: Duration::from_millis(100),
+            max: Duration::from_millis(800),
+            multiplier: 2.0,
+        };
+        let mut backoff = config.start();
+        let mut base = config.initial;
+        for _ in 0..6 {
+            let delay = backoff.next_delay();
+            assert!(delay >= base / 2 && delay <= base, "{delay:?} for {base:?}");
+            base = (base * 2).min(config.max);
+        }
+        backoff.reset();
+        assert!(backoff.next_delay() <= config.initial);
     }
 
     /// #31 (c): a panic in one camera's chain is contained to that camera.
