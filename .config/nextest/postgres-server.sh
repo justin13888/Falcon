@@ -28,16 +28,19 @@ readonly prefix="falcon-test-postgres"
 # test of the run.
 owner="$PPID"
 
+# Resolved to an absolute path once, here: the detached reaper calls it
+# after the run, when PATH may name another CLI (a test's stub gone, a real
+# daemon's CLI behind it) that must never receive this run's removal.
 if [[ -n "${FALCON_TEST_CONTAINER_CLI:-}" ]]; then
-  cli="$FALCON_TEST_CONTAINER_CLI"
-elif command -v docker >/dev/null; then
-  cli=docker
-elif command -v podman >/dev/null; then
-  cli=podman
-else
+  if ! cli="$(type -P -- "$FALCON_TEST_CONTAINER_CLI")"; then
+    echo "postgres-server.sh: FALCON_TEST_CONTAINER_CLI=$FALCON_TEST_CONTAINER_CLI is not an executable" >&2
+    exit 1
+  fi
+elif ! cli="$(type -P docker)" && ! cli="$(type -P podman)"; then
   echo "postgres-server.sh: the falcon-db PostgreSQL tests need docker or podman on PATH" >&2
   exit 1
 fi
+cli="$(realpath -s -- "$cli")"
 
 run_id="${NEXTEST_RUN_ID:-$(cat /proc/sys/kernel/random/uuid)}"
 name="$prefix-$owner-$run_id"
