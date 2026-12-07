@@ -22,7 +22,7 @@ The review covers the repository as of 2026-09-01.
 | Feature | Status | Concrete behavior and evidence |
 |---|---|---|
 | Single-binary server | **Implemented** | One multi-threaded Tokio process composes ingest, storage, metadata, CV, HLS, API, and background jobs (`falcon-server/src/main.rs`, `falcon-server/src/wiring.rs`; [architecture](architecture.md)). |
-| Operational CLI | **Implemented** | `serve`, `migrate`, `config-validate`, `generate-key`, `healthcheck`, and `camera-test` (the compatibility-report probe, [operations/camera-compatibility](operations/camera-compatibility.md)), plus `--config`/`FALCON_CONFIG` (`falcon-server/src/cli.rs`). |
+| Operational CLI | **Implemented** | `serve`, `migrate`, `config-validate`, `generate-key`, `healthcheck`, and `camera doctor` / `camera verify` (the compatibility report, [reference/camera-report-v2](reference/camera-report-v2.md)), plus `--config`/`FALCON_CONFIG` (`falcon-server/src/cli.rs`). |
 | Layered configuration | **Implemented** | Defaults, optional TOML, then `FALCON_` environment overrides with `__` nesting; unknown keys and invalid cross-field combinations fail startup ([configuration](configuration.md)). |
 | Secret indirection | **Implemented** | Camera passwords, S3 secrets, and the default encryption key are sourced indirectly from environment variables rather than stored in TOML ([configuration](configuration.md)). |
 | Live reconfiguration | **Not implemented** | The config *file* is immutable for the process lifetime; only camera pipelines change live, through the GraphQL mutations (`falcon-server/src/wiring.rs`). |
@@ -141,7 +141,7 @@ and owned by a document, but with no runtime path today:
 1. Five-point landmark face alignment ([cv/face](cv/face.md) D4).
 2. Opus audio ingest, waiting on a retina RFC 7587 depacketizer (the muxer
    side is ready, [stream/ingest](stream/ingest.md)).
-3. A populated tested-camera table: the `camera-test` tooling shipped and
+3. A populated tested-camera table: the `camera doctor` tooling shipped and
    submissions are open; what remains is verified reports from real
    hardware ([operations/camera-compatibility](operations/camera-compatibility.md),
    [tested cameras](cameras/tested.md)).
@@ -168,7 +168,7 @@ non-goals, as is notification delivery.
   proxy), H.265 ingest/remux/streaming, audio recording and sound-event
   classification, motion gating v2 with polygon zones, historical
   playback, runtime camera lifecycle, the first-party web frontend with
-  PKCE login, ONVIF, and the `camera-test` compatibility tooling.
+  PKCE login, ONVIF, and the `camera doctor` compatibility tooling.
   Each is recorded as **Implemented** (or honestly **Partial**) above.
 - SLICES.md Phase 10 (S78-S83) closed the four issues Phase 9 left
   standing, after auditing which of them the intervening work had already

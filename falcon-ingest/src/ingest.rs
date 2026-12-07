@@ -191,9 +191,9 @@ pub struct RetinaCameraIngest {
     password_env: Option<String>,
     /// Password provided directly instead of via `password_env`. Only set by
     /// [`with_inline_credentials`](Self::with_inline_credentials) — the
-    /// `falcon camera-test` path, whose documented `--url` form carries
-    /// inline credentials the operator already typed on the command line
-    /// (server/runtime.md). Config-driven ingest never uses this: the
+    /// `falcon camera doctor` path, whose `--url` form carries inline
+    /// credentials the operator already typed on the command line
+    /// (reference/camera-report-v2.md). Config-driven ingest never uses this: the
     /// config's env-indirect scheme stands (configuration.md D5).
     inline_password: Option<String>,
     transport: RtspTransport,
@@ -252,9 +252,9 @@ impl RetinaCameraIngest {
     }
 
     /// Authenticate with a directly supplied password instead of the
-    /// env-indirect `password_env` scheme. This exists for `falcon
-    /// camera-test`, whose `--url rtsp://user:pass@…` form carries
-    /// credentials inline (server/runtime.md) — retina rejects userinfo in
+    /// env-indirect `password_env` scheme. This exists for `falcon camera
+    /// doctor`, whose `--url rtsp://user:pass@…` form carries credentials
+    /// inline (reference/camera-report-v2.md) — retina rejects userinfo in
     /// the URL itself, so the CLI strips and passes them here. Overrides any
     /// `username`/`password_env` captured from config.
     #[must_use]

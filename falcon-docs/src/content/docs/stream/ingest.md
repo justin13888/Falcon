@@ -86,10 +86,10 @@ feature, so H.265 needs no extra dependency or feature wiring.
   (`falcon-core/src/config.rs:400-403`) — the password never sits in TOML.
   A missing/unreadable env var is a `StreamError::Ingest` at `start` time.
   One deliberate bypass exists: `with_inline_credentials(username,
-  password)` takes a password verbatim, for `falcon camera-test` only —
+  password)` takes a password verbatim, for `falcon camera doctor` only —
   its documented `--url rtsp://user:pass@…` form carries credentials the
   operator already typed on the command line, and retina rejects userinfo
-  in the URL itself ([../server/runtime.md](../server/runtime.md)).
+  in the URL itself ([../reference/camera-report-v2.md](../reference/camera-report-v2.md)).
   Config-driven ingest never uses it.
 - **Session setup.** `start` runs DESCRIBE/SETUP/PLAY against the camera,
   selecting the first video stream whose SDP media format is `H264`

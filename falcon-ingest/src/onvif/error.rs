@@ -4,7 +4,7 @@
 //! [`StreamError`](falcon_media::StreamError): the media pipeline's one-enum rule
 //! (stream/ingest.md D5) is scoped to the frame path, whose sole error
 //! consumer — the supervisor — only distinguishes `Shutdown` from everything
-//! else. The ONVIF client's consumers (`falcon camera-test` and
+//! else. The ONVIF client's consumers (`falcon camera doctor` and
 //! `falcon discover`) need the opposite: granular, typed failures they can map to
 //! distinct API errors and exit codes (stream/onvif.md D4).
 
