@@ -44,8 +44,8 @@ pub(super) async fn select_object_detector(
     match ModelStore::ensure(&detection.model_path, detection.model_sha256.as_deref()).await {
         Ok(handle) => {
             // Preflight before the first ORT call: `ort` is `load-dynamic`
-            // and *panics* when libonnxruntime is absent, which under
-            // `panic = "abort"` kills the process instead of failing here.
+            // and *panics* when libonnxruntime is absent, which would leave
+            // analysis panicking on every restart instead of failing here.
             ensure_ort_runtime()?;
             let cores = std::thread::available_parallelism().map_or(1, usize::from);
             let tuning = SessionTuning {

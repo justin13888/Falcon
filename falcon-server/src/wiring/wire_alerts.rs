@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use falcon_alerts::{AlertEngine, HttpSender, OutboxWorker};
-use falcon_core::{Clock, EventBus, GracefulShutdown, spawn_supervised_unit};
+use falcon_core::{Clock, EventBus, GracefulShutdown, spawn_supervised};
 use falcon_db::Repositories;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
@@ -42,18 +42,18 @@ pub(super) fn spawn_alerts(
     let sender = HttpSender::new()
         .map_err(|e| eyre::eyre!("alert delivery HTTP client could not be built: {e}"))?;
     let outbox = OutboxWorker::new(store, Arc::new(sender), clock.clone(), wake);
-    let engine_handle = spawn_supervised_unit(
-        "alert-engine",
-        shutdown.clone(),
-        engine
-            .clone()
-            .run(event_bus.subscribe(), shutdown.child_token()),
-    );
-    let outbox_handle = spawn_supervised_unit(
-        "alert-outbox",
-        shutdown.clone(),
-        outbox.run(shutdown.child_token()),
-    );
+    let engine_handle = spawn_supervised("alert-engine", shutdown.clone(), {
+        let (engine, bus, cancel) = (engine.clone(), event_bus.clone(), shutdown.child_token());
+        let mut first = Some(bus.subscribe());
+        move || {
+            let events = first.take().unwrap_or_else(|| bus.subscribe());
+            engine.clone().run(events, cancel.clone())
+        }
+    });
+    let outbox_handle = spawn_supervised("alert-outbox", shutdown.clone(), {
+        let cancel = shutdown.child_token();
+        move || outbox.clone().run(cancel.clone())
+    });
     Ok(Alerts {
         engine,
         handles: [engine_handle, outbox_handle],

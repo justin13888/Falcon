@@ -56,7 +56,7 @@ pub use motion::onvif::{
 };
 pub use motion::{
     ANALYSIS_HEIGHT, ANALYSIS_WIDTH, AnalysisCapability, LumaDeltaConfig, LumaDeltaGate,
-    MotionZone, PayloadDeltaGate, STARVATION_FAIL_OPEN_KEYFRAMES, VERDICT_WAIT_TIMEOUT,
+    MotionZone, PayloadDeltaGate, STARVATION_FAIL_OPEN_KEYFRAMES,
 };
 pub use ort_arcface::{ArcFaceConfig, OrtArcFaceEmbedder};
 pub use ort_face::{FaceDetectorFamily, load_face_detector};

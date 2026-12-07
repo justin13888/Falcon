@@ -385,9 +385,14 @@ impl Recorder {
                             .await?;
                         }
                         // The verdict marks the frame's chunk; it never
-                        // drops the frame (adr/0044).
+                        // drops the frame (adr/0053). The gate answers
+                        // without waiting on analysis.
                         let motion =
                             matches!(self.motion.decide(&frame).await?, MotionDecision::Record);
+                        if let Some(late) = self.motion.take_late_motion() {
+                            self.mark_late_motion(&frame, late, buffer, open_segment)
+                                .await;
+                        }
                         if !motion {
                             counter!("falcon_recorder_frames_without_motion_total",
                                 "camera" => self.config.camera_id.to_string()).increment(1);
@@ -484,6 +489,38 @@ impl Recorder {
             "stream parameters changed mid-stream; rolled over to a new recording"
         );
         Ok(())
+    }
+
+    /// Mark the footage from `late`, a PTS analysis confirmed motion at
+    /// after the gate had answered without it (adr/0053): the part and
+    /// segment being cut, the open chunk, and the sealed chunks awaiting
+    /// their tier that end after it. The PTS maps to wall time through
+    /// `frame`, the frame being recorded. A failed database mark is logged
+    /// and the recording goes on: the gate marks the frames that follow.
+    async fn mark_late_motion(
+        &self,
+        frame: &MediaFrame,
+        late: Duration,
+        buffer: &mut SegmentBuffer<'_>,
+        open_segment: &mut Option<OpenSegment>,
+    ) {
+        let behind = jiff::SignedDuration::try_from(frame.pts.saturating_sub(late))
+            .unwrap_or(jiff::SignedDuration::ZERO);
+        let from = frame
+            .received_at
+            .checked_sub(behind)
+            .unwrap_or(frame.received_at);
+        buffer.motion = true;
+        if let Some(segment) = open_segment.as_mut() {
+            segment.motion = true;
+        }
+        counter!("falcon_recorder_late_motion_total",
+            "camera" => self.config.camera_id.to_string())
+        .increment(1);
+        match self.chunk.mark_motion_after(from).await {
+            Ok(marked) => debug!(%from, marked, "marked motion analysis reported late"),
+            Err(e) => warn!(error = %e, %from, "failed to mark late motion on sealed chunks"),
+        }
     }
 
     async fn upload_init_segment(

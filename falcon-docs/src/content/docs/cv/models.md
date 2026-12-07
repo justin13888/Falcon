@@ -113,8 +113,8 @@ did not pass through `ensure`.
   (TOFU adds state and a false sense of security).
 - **D2 — Fail closed on mismatch.** A hash mismatch is never downgraded to a
   warning: wrong weights produce plausible-looking wrong output, which is
-  worse than downtime for a surveillance system. Matches architecture D5
-  (fail fast, restart whole).
+  worse than downtime for a surveillance system. Boot fails fast
+  (architecture D5).
 - **D3 — Streaming hash, stateless store.** `ModelStore` is a unit struct
   (`model_store.rs:24`) — no cache, no registry, no download capability.
   Downloading is the operator's explicit `falcon models fetch`, never the

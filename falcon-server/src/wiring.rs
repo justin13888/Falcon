@@ -18,6 +18,8 @@ mod wire_storage;
 mod wire_vision;
 
 #[cfg(test)]
+mod gating_tests;
+#[cfg(test)]
 mod tests;
 
 use std::sync::Arc;
@@ -25,7 +27,7 @@ use std::sync::Arc;
 use falcon_api::{Probes, StartupStep};
 use falcon_core::{
     BroadcastEventBus, EventBus, FalconConfig, GracefulShutdown, MetricsHandle, ObservabilityGuard,
-    RuntimeSettings, WallClock, await_with_timeout, spawn_supervised_unit,
+    RuntimeSettings, WallClock, await_with_timeout, spawn_supervised,
 };
 use falcon_db::DbError;
 use falcon_live::HlsRegistry;
@@ -83,23 +85,21 @@ pub(crate) async fn run_server(
 ) -> eyre::Result<()> {
     let shutdown = GracefulShutdown::new();
     // Signal handler stops the server on Ctrl-C / SIGTERM. Supervised so that
-    // an unexpected early exit (before it trips shutdown itself) still brings
-    // the process down rather than leaving it deaf to signals.
-    let _signal_handle = spawn_supervised_unit(
-        "signal-handler",
-        shutdown.clone(),
-        signal::install(shutdown.clone()),
-    );
+    // an unexpected early exit (before it trips shutdown itself) reinstalls
+    // it rather than leaving the process deaf to signals.
+    let _signal_handle = spawn_supervised("signal-handler", shutdown.clone(), {
+        let shutdown = shutdown.clone();
+        move || signal::install(shutdown.clone())
+    });
 
     // The probes come first (adr/0017): the heartbeat `/livez` reads, and
     // the ops listener, so `/startupz` reports each step below as it lands
     // and `/readyz` answers 503 until the readiness probe is installed.
     let probes = Probes::new();
-    let heartbeat_handle = spawn_supervised_unit(
-        "heartbeat",
-        shutdown.clone(),
-        probes.heartbeat().clone().run(shutdown.child_token()),
-    );
+    let heartbeat_handle = spawn_supervised("heartbeat", shutdown.clone(), {
+        let (heartbeat, cancel) = (probes.heartbeat().clone(), shutdown.child_token());
+        move || heartbeat.clone().run(cancel.clone())
+    });
     let ops_handle = wire_api::spawn_ops_listener(
         &config,
         MetricsHandle::new(guard.metrics_handle()),
@@ -228,10 +228,11 @@ pub(crate) async fn run_server(
         let next = tokio::select! {
             () = shutdown.wait() => Next::Stop,
             () = scope.wait() => {
-                // A generation's scope fires on its own only when one of its
-                // supervised tasks failed: the process goes down, as it
-                // would for any other task ([core/shutdown] D1).
-                tracing::error!("a runtime task failed; shutting down");
+                // Supervised tasks restart rather than fire their scope
+                // (adr/0054), so nothing but a reload, handled below, fires a
+                // running generation's scope; one that fires anyway leaves no
+                // generation to serve from, and the process goes down.
+                tracing::error!("the runtime generation stopped on its own; shutting down");
                 shutdown.trigger();
                 Next::Stop
             }

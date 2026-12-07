@@ -271,18 +271,19 @@ Pipeline per decoded keyframe:
 subject who pauses. The gate is a two-state machine:
 
 - `Idle → Active` on a **confirmed** trigger. The transition is
-  retroactive to the current keyframe, so the segment containing the
-  triggering keyframe is recorded whole. Mechanically this is a
-  **rendezvous**: the analysis runs on the CV feed, asynchronous to the
-  recorder, so `decide` on a video keyframe waits — bounded by
-  `VERDICT_WAIT_TIMEOUT` (**250 ms**, `motion.rs`) — until the analysis
-  has covered that keyframe's PTS before answering. Skipping the IDR
-  while its verdict was in flight would leave the rest of the GOP
-  undecodable, so the wait is what makes retroactivity real; the bound
-  keeps recording from being hostage to a stalled CV feed
-  ([keyframes.md](keyframes.md) D1) — on timeout (analysis lagging, or
-  the keyframe dropped from the ring) the gate holds its last verdict.
-  Inter-frames never wait.
+  retroactive to the triggering keyframe, however late analysis finds it
+  (adr/0053). The analysis runs on the CV feed, asynchronous to the
+  recorder, and `decide` **never waits** for it: it answers with the
+  verdict the gate holds. When analysis then confirms a trigger at a
+  keyframe `decide` had already answered `Skip` for, the gate reports
+  that PTS (or where its `Skip` answers began, if later) through
+  `MotionGate::take_late_motion`. The recorder maps it to wall time
+  through the frame it is recording and marks the footage from there:
+  the part and segment being cut and the open chunk in memory, and the
+  camera's sealed chunks still awaiting their tier that end after it, in
+  the database (`ChunkRepo::mark_motion_after`). Each report counts in
+  `falcon_recorder_late_motion_total`. Motion reported after its chunk
+  was tiered, over 10 minutes late, is lost.
 - `Active → Idle` only after `motion_cooldown_seconds` (default **10.0**)
   of *media time* — PTS delta, matching D2, never wall clock — has passed
   with no confirmed trigger. Every confirmed trigger restarts the
@@ -329,16 +330,15 @@ edge-triggered — exactly one `WARN` and one
   starvation threshold would only lose the first keyframes' footage.
 - **Starvation** (`reason="starvation"`): after
   `STARVATION_FAIL_OPEN_KEYFRAMES` (**10**, pinned in `motion.rs`)
-  consecutive video-keyframe rendezvous timeouts with **no analysis
-  verdict having ever arrived on this gate**, it latches open. This
+  video keyframes decided before their analysis arrived, with **no
+  analysis verdict having ever arrived on this gate**, it latches open. This
   covers every starvation cause — a decoder crash-loop, a
   misconfigured/dead CV pipeline, a codec gap the capability seam missed
   — not just the codec case. A gate that has ever received a verdict is
-  *lagging*, not starved: the hold-last-verdict timeout policy above
-  stands unchanged and nothing counts toward the latch.
+  *lagging*, not starved: the hold-last-verdict policy above stands
+  unchanged and nothing counts toward the latch.
 
-While latched, `decide` returns `Record` for every frame with no
-rendezvous wait. The latch is **one-way for the gate's lifetime**: a
+While latched, `decide` returns `Record` for every frame. The latch is **one-way for the gate's lifetime**: a
 chain rebuild (`updateCamera`, zone mutations) or restart builds a fresh
 gate and re-evaluates. `observe_keyframe` keeps analyzing throughout, but
 its verdicts no longer gate recording on a latched camera.
@@ -421,15 +421,16 @@ composition root's `MotionGateDirectory`, which implements falcon-cv's
 qualifies is owned entirely by [cv/audio](../cv/audio.md). Pinned
 semantics:
 
-- **A frame that arrived inside the window records unconditionally** —
-  every frame kind, keyframe or not, with **no verdict rendezvous**. The
-  window is `[at, at + cooldown)` over frame **arrival** (`received_at`,
-  stamped at ingest), with `at` the instant the analyzer emitted the
-  event on the same wall clock. Not media time, because the triggering
-  sound carries no PTS on this camera's video timeline; and not the
-  instant of the decision, which trails arrival by however far the
-  recorder lags ingest — keyed on that, a lag past the cooldown left the
-  tail of the window unmarked and marked frames from before the sound.
+- **For a frame that arrived inside the window, `decide` returns `Record`
+  unconditionally** — every frame kind, keyframe or not, with **no visual
+  consultation**. The window is `[at, at + cooldown)` over frame
+  **arrival** (`received_at`, stamped at ingest), with `at` the instant the
+  analyzer emitted the event on the same wall clock. Not media time,
+  because the triggering sound carries no PTS on this camera's video
+  timeline; and not the instant of the decision, which trails arrival by
+  however far the recorder lags ingest, up to the whole write queue
+  (adr/0053) — keyed on that, a lag past the cooldown left the tail of the
+  window unmarked and marked frames from before the sound.
 - **One-way and non-blocking.** `force_open` stores a window under the
   state lock and returns; it cannot close the gate, cannot block a
   `decide`, and cannot fail (D5 does not apply — there is no error path).
@@ -809,7 +810,7 @@ type (`application/octet-stream`) and is never wired into production.
   permanently open (the "Fail-open starvation latch" above): immediately
   when the frame's codec is outside the wiring-supplied
   `AnalysisCapability`, else after `STARVATION_FAIL_OPEN_KEYFRAMES = 10`
-  consecutive keyframe rendezvous timeouts with no verdict ever — long
+  keyframes decided before their analysis with no verdict ever — long
   enough (seconds of stream at realistic GOPs) that a slow-starting CV
   feed never trips it, short enough that pre-latch skipped footage is
   negligible. **Fail-open beats fail-silent for a surveillance

@@ -307,8 +307,8 @@ async fn analyse_full(units: Vec<AnalysisAccessUnit>, setup: Setup) -> Rig {
     };
     let health = HealthRegistry::new(bus.clone());
     let analyzer = CameraAnalyzer::new(camera, config, scheduler, outputs, &health);
-    let (tx, rx) = mpsc::channel(units.len().max(1));
-    let task = tokio::spawn(analyzer.run(rx, CancellationToken::new()));
+    let (tx, mut rx) = mpsc::channel(units.len().max(1));
+    let task = tokio::spawn(async move { analyzer.run(&mut rx, CancellationToken::new()).await });
     // Pace the feed so every inference completes before the next frame.
     for (i, unit) in units.into_iter().enumerate() {
         tx.send(unit).await.unwrap();

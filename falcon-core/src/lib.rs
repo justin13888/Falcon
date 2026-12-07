@@ -22,6 +22,7 @@ mod recording;
 mod recording_cursor;
 mod records;
 mod shutdown;
+mod supervise;
 mod zones;
 
 pub use alerts::{
@@ -66,7 +67,11 @@ pub use records::{
     AudioEventRow, DetectionEventRow, FaceEnrollment, FaceIdentity, FaceMatchRow, ReviewItemRow,
     ReviewSeverity,
 };
-pub use shutdown::{GracefulShutdown, await_with_timeout, spawn_supervised, spawn_supervised_unit};
+pub use shutdown::{GracefulShutdown, await_with_timeout};
+pub use supervise::{
+    Backoff, RESTART_INITIAL, RESTART_MAX, TaskExit, jittered, panic_message, spawn_supervised,
+    supervise,
+};
 pub use zones::{ZONE_ANALYSIS_HEIGHT, ZONE_ANALYSIS_WIDTH, ZoneMask, rasterize_polygon};
 
 #[cfg(any(test, feature = "mocks"))]

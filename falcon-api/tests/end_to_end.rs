@@ -224,6 +224,7 @@ async fn supervised_camera_feeds_scheduler_and_persists_detections() {
                 multiplier: 1.0,
             },
             unhealthy_after_failures: 5,
+            ..SupervisorConfig::default()
         },
         ingest,
         recorder,

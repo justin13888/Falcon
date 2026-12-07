@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use falcon_core::{FalconConfig, GracefulShutdown, StorageBackendConfig, spawn_supervised_unit};
+use falcon_core::{FalconConfig, GracefulShutdown, StorageBackendConfig, spawn_supervised};
 use falcon_db::Repositories;
 use falcon_storage::{
     ChunkStore, CredentialSealer, DiskMonitor, EncryptedStorage, Envelope, OpendalStorage,
@@ -140,19 +140,22 @@ pub(super) fn spawn_disk_monitor(
     // The sampling task for the disk monitor built above.
     disk_monitor.clone().map(|monitor| {
         let cancel = shutdown.child_token();
-        spawn_supervised_unit("disk-monitor", shutdown.clone(), async move {
-            let mut interval = tokio::time::interval(DISK_SAMPLE_INTERVAL);
-            // Skip the immediate first tick: construction already sampled.
-            interval.tick().await;
-            loop {
-                tokio::select! {
-                    () = cancel.cancelled() => break,
-                    _ = interval.tick() => {
-                        // statvfs is a blocking syscall, and a dying disk is
-                        // exactly when it may stall — keep it off the async
-                        // workers.
-                        let monitor = monitor.clone();
-                        let _ = tokio::task::spawn_blocking(move || monitor.sample()).await;
+        spawn_supervised("disk-monitor", shutdown.clone(), move || {
+            let (monitor, cancel) = (monitor.clone(), cancel.clone());
+            async move {
+                let mut interval = tokio::time::interval(DISK_SAMPLE_INTERVAL);
+                // Skip the immediate first tick: construction already sampled.
+                interval.tick().await;
+                loop {
+                    tokio::select! {
+                        () = cancel.cancelled() => break,
+                        _ = interval.tick() => {
+                            // statvfs is a blocking syscall, and a dying disk
+                            // is exactly when it may stall — keep it off the
+                            // async workers.
+                            let monitor = monitor.clone();
+                            let _ = tokio::task::spawn_blocking(move || monitor.sample()).await;
+                        }
                     }
                 }
             }

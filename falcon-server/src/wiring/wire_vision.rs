@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use falcon_core::{
     Clock, EventBus, GracefulShutdown, HealthRegistry, HealthSignal, RecordingCursors,
-    RuntimeSettings, spawn_supervised, spawn_supervised_unit,
+    RuntimeSettings, spawn_supervised,
 };
 use falcon_db::Repositories;
 use falcon_vision::{
@@ -93,7 +93,7 @@ pub(super) fn spawn_detection_scheduler(
     // channel and decodes each exactly once for the motion gates
     // ([stream/keyframes] "Two consumers"). Spawned only when some camera
     // gates recording on motion; detection and faces never run here.
-    if let Some(mut cv_rx) = cv_rx {
+    if let Some(cv_rx) = cv_rx {
         let detector: Arc<dyn ObjectDetector> = Arc::new(StubObjectDetector::new(vec![]));
         // Deferred-write queue: detection/face rows whose insert fails
         // during a DB outage are retried best-effort within bounds; drops
@@ -158,16 +158,23 @@ pub(super) fn spawn_detection_scheduler(
         // Consume the registry's keyframe channel. The registry holds the
         // sender for the process lifetime, and the chained `pending()` keeps
         // the stream alive even if every sender drops, so the supervised
-        // scheduler task never exits early and trips process shutdown.
+        // scheduler task never exits early. The receiver sits behind a lock
+        // so a restarted scheduler reads on where the last one stopped.
         let cv_cancel = shutdown.child_token();
+        let cv_rx = Arc::new(tokio::sync::Mutex::new(cv_rx));
         Some(spawn_supervised(
             "detection-scheduler",
             shutdown.clone(),
-            async move {
-                let stream = futures::stream::poll_fn(move |cx| cv_rx.poll_recv(cx))
-                    .chain(futures::stream::pending());
-                tokio::pin!(stream);
-                scheduler_for_task.run(&mut stream, cv_cancel).await
+            move || {
+                let (scheduler, cv_rx) = (scheduler_for_task.clone(), cv_rx.clone());
+                let cancel = cv_cancel.clone();
+                async move {
+                    let mut cv_rx = cv_rx.lock_owned().await;
+                    let stream = futures::stream::poll_fn(move |cx| cv_rx.poll_recv(cx))
+                        .chain(futures::stream::pending());
+                    tokio::pin!(stream);
+                    scheduler.run(&mut stream, cancel).await
+                }
             },
         ))
     } else {
@@ -253,17 +260,25 @@ pub(super) fn spawn_audio_analyzer(
             cv_cleanup.register(move |camera_id| analyzer.forget_camera(camera_id));
         }
         let audio_cancel = shutdown.child_token();
-        spawn_supervised("audio-analyzer", shutdown.clone(), async move {
+        // The receiver sits behind a lock so a restarted analyzer reads on
+        // where the last one stopped.
+        let frames_rx = Arc::new(tokio::sync::Mutex::new(frames_rx));
+        spawn_supervised("audio-analyzer", shutdown.clone(), move || {
             // Holding a sender clone keeps the channel open across camera
             // rebuilds (mirroring the CV keyframe channel): the supervised
             // task must never exit early because the camera set is
             // momentarily empty.
-            let _keep_open = frames_tx;
-            let mut frames_rx = frames_rx;
-            let stream = futures::stream::poll_fn(move |cx| frames_rx.poll_recv(cx))
-                .filter_map(|n| futures::future::ready(analyzer_audio_frame(n)));
-            tokio::pin!(stream);
-            analyzer.run(&mut stream, audio_cancel).await
+            let keep_open = frames_tx.clone();
+            let (analyzer, frames_rx) = (analyzer.clone(), frames_rx.clone());
+            let cancel = audio_cancel.clone();
+            async move {
+                let _keep_open = keep_open;
+                let mut frames_rx = frames_rx.lock_owned().await;
+                let stream = futures::stream::poll_fn(move |cx| frames_rx.poll_recv(cx))
+                    .filter_map(|n| futures::future::ready(analyzer_audio_frame(n)));
+                tokio::pin!(stream);
+                analyzer.run(&mut stream, cancel).await
+            }
         })
     })
 }
@@ -298,16 +313,19 @@ pub(super) fn spawn_face_refresh(
     // unwinds promptly on shutdown; its handle joins the drain set.
     let refresh_matcher = face_matcher.clone();
     let refresh_cancel = shutdown.child_token();
-    spawn_supervised_unit("face-matcher-refresh", shutdown.clone(), async move {
-        let mut interval = tokio::time::interval(FACE_MATCHER_REFRESH_INTERVAL);
-        // Skip the immediate first tick: startup already refreshed once.
-        interval.tick().await;
-        loop {
-            tokio::select! {
-                () = refresh_cancel.cancelled() => break,
-                _ = interval.tick() => {
-                    if let Err(e) = refresh_matcher.refresh().await {
-                        warn!(error = %e, "periodic face matcher refresh failed");
+    spawn_supervised("face-matcher-refresh", shutdown.clone(), move || {
+        let (matcher, cancel) = (refresh_matcher.clone(), refresh_cancel.clone());
+        async move {
+            let mut interval = tokio::time::interval(FACE_MATCHER_REFRESH_INTERVAL);
+            // Skip the immediate first tick: startup already refreshed once.
+            interval.tick().await;
+            loop {
+                tokio::select! {
+                    () = cancel.cancelled() => break,
+                    _ = interval.tick() => {
+                        if let Err(e) = matcher.refresh().await {
+                            warn!(error = %e, "periodic face matcher refresh failed");
+                        }
                     }
                 }
             }
