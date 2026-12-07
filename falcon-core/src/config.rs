@@ -2007,6 +2007,25 @@ mod tests {
         assert!(detection.validate().is_ok());
     }
 
+    /// The face defaults are the pinned SCRFD and ArcFace pair (adr/0055)
+    /// at SCRFD's own 0.5 score threshold.
+    #[test]
+    fn face_defaults_are_the_pinned_scrfd_pair() {
+        let face = FaceConfig::default();
+        assert!(face.enabled);
+        assert_eq!(
+            face.detector_model_path,
+            PathBuf::from("models/scrfd-500m.onnx")
+        );
+        assert_eq!(
+            face.embedder_model_path,
+            PathBuf::from("models/arcface-mbf.onnx")
+        );
+        assert!((face.detector_confidence - 0.5).abs() < f32::EPSILON);
+        assert!((face.match_threshold - 0.55).abs() < f32::EPSILON);
+        assert!(face.validate().is_ok());
+    }
+
     #[test]
     fn inference_threads_leave_one_core_for_the_runtime() {
         let auto = DetectionConfig::default();
