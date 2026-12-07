@@ -18,6 +18,7 @@ mod arming;
 mod audio;
 mod audit;
 mod camera;
+mod camera_group;
 mod chunk;
 mod detection;
 mod face;
@@ -43,6 +44,7 @@ pub use arming::{ArmingRepo, SqlxArmingRepo};
 pub use audio::{AudioFilter, AudioRepo, SqlxAudioRepo};
 pub use audit::{AuditRepo, SqlxAuditRepo};
 pub use camera::{CameraRecord, CameraRepo, SqlxCameraRepo};
+pub use camera_group::{CameraGroup, CameraGroupRepo, SqlxCameraGroupRepo};
 pub use chunk::{ChunkRepo, SqlxChunkRepo};
 pub use detection::{DetectionFilter, DetectionRepo, SqlxDetectionRepo};
 pub use face::{FaceRepo, SqlxFaceRepo};
@@ -74,6 +76,8 @@ pub use audio::MockAudioRepo;
 pub use audit::MockAuditRepo;
 #[cfg(any(test, feature = "mocks"))]
 pub use camera::MockCameraRepo;
+#[cfg(any(test, feature = "mocks"))]
+pub use camera_group::MockCameraGroupRepo;
 #[cfg(any(test, feature = "mocks"))]
 pub use chunk::MockChunkRepo;
 #[cfg(any(test, feature = "mocks"))]
@@ -123,6 +127,7 @@ where
 #[derive(Clone)]
 pub struct Repositories {
     pub cameras: Arc<dyn CameraRepo>,
+    pub camera_groups: Arc<dyn CameraGroupRepo>,
     pub recordings: Arc<dyn RecordingRepo>,
     pub chunks: Arc<dyn ChunkRepo>,
     pub segments: Arc<dyn SegmentRepo>,
@@ -152,6 +157,7 @@ impl Repositories {
     pub fn from_pool(pool: Pool) -> Self {
         Self {
             cameras: Arc::new(SqlxCameraRepo::new(pool.clone())),
+            camera_groups: Arc::new(SqlxCameraGroupRepo::new(pool.clone())),
             recordings: Arc::new(SqlxRecordingRepo::new(pool.clone())),
             chunks: Arc::new(SqlxChunkRepo::new(pool.clone())),
             segments: Arc::new(SqlxSegmentRepo::new(pool.clone())),

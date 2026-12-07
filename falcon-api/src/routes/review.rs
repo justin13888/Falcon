@@ -16,6 +16,7 @@ use uuid::Uuid;
 use crate::auth::Principal;
 use crate::context::ApiContext;
 use crate::error::ApiError;
+use crate::routes::camera_groups::camera_filter;
 use crate::routes::{MAX_LIMIT, Page};
 use crate::security::{Caller, Operate, View, principal};
 use crate::types::{DetectionEvent, ReviewItem, ReviewSeverity};
@@ -25,6 +26,9 @@ use crate::types::{DetectionEvent, ReviewItem, ReviewSeverity};
 pub(crate) struct ReviewQuery {
     /// Only this camera's items.
     pub camera_id: Option<Uuid>,
+    /// Only items of this camera group's members the caller may see; a
+    /// group the caller may not see matches nothing.
+    pub group_id: Option<Uuid>,
     /// Only alerts, or only detections.
     pub severity: Option<ReviewSeverity>,
     /// Only items that started at or after this instant.
@@ -89,10 +93,12 @@ pub(crate) async fn list_review_items(
     Inject(api): Inject<Arc<ApiContext>>,
     Query(query): Query<ReviewQuery>,
 ) -> Result<Json<Vec<ReviewItem>>, ApiError> {
+    let caller = principal(caller.into_inner());
     let page = Page {
         limit: query.limit,
         offset: query.offset,
     };
+    let cameras = camera_filter(&api, &caller, query.group_id).await?;
     let filter = ReviewFilter {
         camera_id: query.camera_id.map(Into::into),
         severity: query.severity.map(Into::into),
@@ -101,7 +107,7 @@ pub(crate) async fn list_review_items(
         acknowledged: query.acknowledged,
         bookmarked: query.bookmarked,
         false_positive: query.false_positive,
-        cameras: principal(caller.into_inner()).cameras.filter(),
+        cameras,
     };
     let rows = api
         .repositories

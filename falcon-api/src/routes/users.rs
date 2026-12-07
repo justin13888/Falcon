@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use falcon_core::{CameraId, UserId};
+use falcon_core::{CameraGroupId, CameraId, UserId};
 use falcon_db::{AdminGuarded, User, UserChanges};
 use jiff::Timestamp;
 use kynos::prelude::*;
@@ -18,7 +18,7 @@ use crate::auth::{hash_password, normalize_username, validate_password};
 use crate::context::ApiContext;
 use crate::error::ApiError;
 use crate::security::{Admin, Caller, principal};
-use crate::types::{Account, CameraGrants, CreateAccount, UpdateAccount};
+use crate::types::{Account, CameraGrants, CameraGroupGrants, CreateAccount, UpdateAccount};
 
 /// What `/users/{user_id}` captures.
 #[derive(Debug, Schema, PathParams)]
@@ -243,6 +243,60 @@ pub(crate) async fn set_user_cameras(
     .await;
     Ok(Json(CameraGrants {
         camera_ids: cameras.into_iter().map(|c| c.as_uuid()).collect(),
+    }))
+}
+
+/// The camera groups an account is granted. It sees their members as they
+/// are at each request, alongside its camera grants (adr/0049).
+#[kynos::get("/users/{user_id}/camera-groups")]
+pub(crate) async fn get_user_camera_groups(
+    _caller: Scoped<Caller, Admin>,
+    Inject(api): Inject<Arc<ApiContext>>,
+    Path(path): Path<UserPath>,
+) -> Result<Json<CameraGroupGrants>, ApiError> {
+    let user = load(&api, path.user_id.into()).await?;
+    let ids = api
+        .repositories
+        .grants
+        .list_groups_for_user(user.id)
+        .await?;
+    Ok(Json(CameraGroupGrants {
+        group_ids: ids.into_iter().map(|g| g.as_uuid()).collect(),
+    }))
+}
+
+/// Replaces the camera groups an account is granted. An unknown group is
+/// a 404 and changes nothing.
+#[kynos::put("/users/{user_id}/camera-groups")]
+pub(crate) async fn set_user_camera_groups(
+    caller: Scoped<Caller, Admin>,
+    Inject(api): Inject<Arc<ApiContext>>,
+    Path(path): Path<UserPath>,
+    Json(body): Json<CameraGroupGrants>,
+) -> Result<Json<CameraGroupGrants>, ApiError> {
+    let caller = principal(caller.into_inner());
+    let user = load(&api, path.user_id.into()).await?;
+    let mut groups: Vec<CameraGroupId> = body
+        .group_ids
+        .into_iter()
+        .map(CameraGroupId::from)
+        .collect();
+    groups.sort();
+    groups.dedup();
+    api.repositories
+        .grants
+        .replace_groups(user.id, &groups)
+        .await?;
+    record_audit(
+        &api,
+        &caller,
+        "user.group_grants",
+        "user",
+        Some(user.id.to_string()),
+    )
+    .await;
+    Ok(Json(CameraGroupGrants {
+        group_ids: groups.into_iter().map(|g| g.as_uuid()).collect(),
     }))
 }
 

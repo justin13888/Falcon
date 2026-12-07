@@ -10,7 +10,8 @@
 //! process (`falcon config import`, a second replica) applies too.
 //!
 //! A camera whose configuration cannot be built (credentials the master key
-//! does not open, a URL scheme no ingest runs) is marked unhealthy with the
+//! does not open, a URL scheme no ingest runs, credentials in a URL left by
+//! a row written before migration 0016) is marked unhealthy with the
 //! reason and remembered at that revision: the poll does not retry it until
 //! its configuration changes, and boot carries on with the other cameras.
 
@@ -65,7 +66,26 @@ pub(crate) async fn camera_config(
     sealer: &CredentialSealer,
 ) -> Result<CameraConfig, String> {
     let row = &record.camera;
-    let url = Url::parse(&row.url).map_err(|e| format!("invalid camera url `{}`: {e}", row.url))?;
+    // The stored URL is never echoed: a row written before migration 0016
+    // may carry credentials in it (issue 104).
+    let url = Url::parse(&row.url).map_err(|e| format!("invalid camera url: {e}"))?;
+    for (field, url) in [
+        ("camera.url", Some(&url)),
+        (
+            "settings.substream_url",
+            record.settings.substream_url.as_ref(),
+        ),
+        ("settings.onvif_url", record.settings.onvif_url.as_ref()),
+    ] {
+        if let Some(url) = url
+            && (!url.username().is_empty() || url.password().is_some())
+        {
+            return Err(format!(
+                "{field} must not carry credentials; set it without them and send them as \
+                 `credentials`"
+            ));
+        }
+    }
     let transport = match row.transport.as_str() {
         "tcp" => RtspTransport::Tcp,
         "udp" => RtspTransport::Udp,

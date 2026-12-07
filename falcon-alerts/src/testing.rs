@@ -10,8 +10,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use falcon_core::{
     AlertAudience, AlertChannel, AlertDelivery, AlertDeliveryId, AlertNotification, AlertOutbox,
-    AlertRule, AlertRuleId, AlertStore, ArmingState, CameraId, Clock, DeliveryState, DueDelivery,
-    PortError, UserId,
+    AlertRule, AlertRuleId, AlertStore, ArmingState, CameraGroupId, CameraId, Clock, DeliveryState,
+    DueDelivery, PortError, UserId,
 };
 use jiff::{SignedDuration, Timestamp};
 
@@ -55,6 +55,8 @@ pub(crate) struct FakeStore {
     pub(crate) audiences: Mutex<HashMap<UserId, AlertAudience>>,
     pub(crate) arming: Mutex<ArmingState>,
     pub(crate) cameras: Mutex<HashMap<CameraId, String>>,
+    /// The groups each camera belongs to.
+    pub(crate) groups: Mutex<HashMap<CameraId, Vec<CameraGroupId>>>,
     pub(crate) channels: Mutex<Vec<AlertChannel>>,
     pub(crate) notifications: Mutex<Vec<AlertNotification>>,
     pub(crate) deliveries: Mutex<Vec<AlertDelivery>>,
@@ -112,6 +114,16 @@ impl AlertStore for FakeStore {
 
     async fn camera_name(&self, camera: CameraId) -> Result<Option<String>, PortError> {
         Ok(self.cameras.lock().unwrap().get(&camera).cloned())
+    }
+
+    async fn camera_groups_of(&self, camera: CameraId) -> Result<Vec<CameraGroupId>, PortError> {
+        Ok(self
+            .groups
+            .lock()
+            .unwrap()
+            .get(&camera)
+            .cloned()
+            .unwrap_or_default())
     }
 
     async fn last_notified(

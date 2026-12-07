@@ -5,6 +5,7 @@
 //! presents; none is stored.
 
 mod alerts;
+mod camera_groups;
 mod camera_recording;
 mod cameras;
 mod events;
@@ -21,6 +22,7 @@ pub use alerts::{
     AlertRule, AlertRuleInput, Arming, ArmingMode, ArmingTransition, CreateAlertChannel,
     CreatedAlertChannel, DeliveryState, QuietHours, SetArming, Weekday,
 };
+pub use camera_groups::{CameraGroup, CameraGroupGrants, CameraGroupInput};
 pub use camera_recording::{
     CameraRecording, RecordingMode, RecordingSchedule, RecordingSettings, ScheduleWindow,
 };

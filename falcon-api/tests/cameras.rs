@@ -8,11 +8,13 @@
 
 mod support;
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use falcon_api::{CameraLifecycle, CameraLifecycleError, PROBLEM_BASE};
 use falcon_core::CameraId;
+use falcon_db::DbError;
 use serde_json::{Value, json};
 use support::{ADMIN, Harness, Options, VIEWER};
 
@@ -876,6 +878,179 @@ async fn a_patch_keeps_a_zones_write_that_lands_while_it_runs() {
     h.client.assert_conformance();
 }
 
+/// The camera store, except that a concurrent `PUT zones` lands before
+/// every `update_record`: each write the API makes names a revision that
+/// has just moved on, so every attempt loses the race.
+struct AlwaysRacedCameras {
+    inner: Arc<dyn falcon_db::CameraRepo>,
+    attempts: Arc<AtomicU32>,
+}
+
+#[async_trait]
+impl falcon_db::CameraRepo for AlwaysRacedCameras {
+    async fn create_record(&self, record: &falcon_db::CameraRecord) -> Result<(), DbError> {
+        self.inner.create_record(record).await
+    }
+    async fn update_record(&self, record: &falcon_db::CameraRecord) -> Result<i64, DbError> {
+        self.attempts.fetch_add(1, Ordering::SeqCst);
+        let zone = falcon_core::ZoneConfig {
+            name: "drive".into(),
+            polygon: vec![[0.1, 0.1], [0.9, 0.1], [0.9, 0.9]],
+            ..falcon_core::ZoneConfig::default()
+        };
+        self.inner
+            .set_zones(record.camera.id, Some(vec![zone]))
+            .await?;
+        self.inner.update_record(record).await
+    }
+    async fn get_record(&self, id: CameraId) -> Result<Option<falcon_db::CameraRecord>, DbError> {
+        self.inner.get_record(id).await
+    }
+    async fn config_revisions(&self) -> Result<Vec<(CameraId, i64)>, DbError> {
+        self.inner.config_revisions().await
+    }
+    async fn create(&self, camera: &falcon_db::Camera) -> Result<(), DbError> {
+        self.inner.create(camera).await
+    }
+    async fn update(&self, camera: &falcon_db::Camera) -> Result<(), DbError> {
+        self.inner.update(camera).await
+    }
+    async fn delete(&self, id: CameraId) -> Result<(), DbError> {
+        self.inner.delete(id).await
+    }
+    async fn get(&self, id: CameraId) -> Result<Option<falcon_db::Camera>, DbError> {
+        self.inner.get(id).await
+    }
+    async fn list(&self, limit: u32, offset: u32) -> Result<Vec<falcon_db::Camera>, DbError> {
+        self.inner.list(limit, offset).await
+    }
+    async fn set_state(
+        &self,
+        id: CameraId,
+        state: falcon_core::CameraState,
+        detail: Option<String>,
+    ) -> Result<(), DbError> {
+        self.inner.set_state(id, state, detail).await
+    }
+    async fn get_zones(
+        &self,
+        id: CameraId,
+    ) -> Result<Option<Vec<falcon_core::ZoneConfig>>, DbError> {
+        self.inner.get_zones(id).await
+    }
+    async fn set_zones(
+        &self,
+        id: CameraId,
+        zones: Option<Vec<falcon_core::ZoneConfig>>,
+    ) -> Result<(), DbError> {
+        self.inner.set_zones(id, zones).await
+    }
+    async fn get_masks(
+        &self,
+        id: CameraId,
+    ) -> Result<Option<Vec<falcon_core::MaskConfig>>, DbError> {
+        self.inner.get_masks(id).await
+    }
+    async fn set_masks(
+        &self,
+        id: CameraId,
+        masks: Option<Vec<falcon_core::MaskConfig>>,
+    ) -> Result<(), DbError> {
+        self.inner.set_masks(id, masks).await
+    }
+    async fn get_recording(
+        &self,
+        id: CameraId,
+    ) -> Result<Option<falcon_core::RecordingSettings>, DbError> {
+        self.inner.get_recording(id).await
+    }
+    async fn set_recording(
+        &self,
+        id: CameraId,
+        settings: Option<falcon_core::RecordingSettings>,
+    ) -> Result<(), DbError> {
+        self.inner.set_recording(id, settings).await
+    }
+}
+
+/// A `PATCH` that loses the revision race on every attempt gives up after
+/// its last one with a 409: nothing of it is written, audited or applied,
+/// the configuration writes that beat it stand, and the answer does not
+/// echo the credentials it was sent.
+#[tokio::test]
+async fn a_patch_that_loses_every_revision_race_is_a_conflict() {
+    let lifecycle = Arc::new(RecordingLifecycle::default());
+    let attempts = Arc::new(AtomicU32::new(0));
+    let counted = attempts.clone();
+    let h = Harness::with(Options {
+        lifecycle: lifecycle.clone(),
+        cameras: Some(Box::new(move |inner| {
+            Arc::new(AlwaysRacedCameras {
+                inner,
+                attempts: counted,
+            })
+        })),
+        ..Options::default()
+    })
+    .await;
+    let id = h.camera("gate").await;
+    let before = h.infra.repos.cameras.get_record(id).await.unwrap().unwrap();
+
+    let res = h
+        .client
+        .patch(&format!("/api/cameras/{id}"))
+        .bearer(ADMIN)
+        .json(&json!({ "name": "front gate",
+                       "url": "rtsp://cam.lan/moved",
+                       "credentials": { "username": "racer", "password": "hunter2-secret" } }))
+        .send()
+        .await;
+    res.assert_problem(409, &problem("conflict"));
+    let body = res.text();
+    assert!(
+        !body.contains("hunter2-secret") && !body.contains("racer"),
+        "the conflict echoes no credentials: {body}"
+    );
+    assert_eq!(
+        attempts.load(Ordering::SeqCst),
+        3,
+        "the patch re-applies itself until its attempts run out"
+    );
+
+    let after = h.infra.repos.cameras.get_record(id).await.unwrap().unwrap();
+    assert_eq!(
+        after.camera.name, before.camera.name,
+        "the name is unchanged"
+    );
+    assert_eq!(after.camera.url, before.camera.url, "the URL is unchanged");
+    assert_eq!(after.credentials_sealed, None, "no credentials are stored");
+    assert_eq!(after.zones.len(), 1, "the writes that won stand");
+    assert_eq!(
+        after.config_revision,
+        before.config_revision + 3,
+        "only the three racing writes moved the revision"
+    );
+    let actions: Vec<String> = h
+        .infra
+        .repos
+        .audit
+        .list(None, None, 10, 0)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|a| a.action)
+        .collect();
+    assert!(
+        !actions.iter().any(|a| a == "camera.update"),
+        "a refused patch is not audited: {actions:?}"
+    );
+    assert!(
+        lifecycle.calls().is_empty(),
+        "a refused patch is not applied"
+    );
+    h.client.assert_conformance();
+}
+
 /// Credentials never ride in a URL, settings are checked with the
 /// camera's own rules, and nothing is written when either is refused.
 #[tokio::test]
@@ -948,5 +1123,151 @@ async fn credentials_need_the_master_key() {
         .send()
         .await
         .assert_status(201);
+    h.client.assert_conformance();
+}
+
+/// Issue 104: a row stored before credentials moved to the sealed field
+/// (migration 0016) may hold them in a URL. No answer ever carries them:
+/// every stored URL is answered with its userinfo stripped, even one that
+/// no longer parses.
+#[tokio::test]
+async fn credentials_stored_in_a_url_are_never_answered() {
+    const STORED_ONVIF: &str = "http://admin:hunter2@cam.lan/onvif/device_service";
+    const ANSWERED_ONVIF: &str = "http://cam.lan/onvif/device_service";
+    let lifecycle = Arc::new(RecordingLifecycle::default());
+    let h = harness(&lifecycle).await;
+    // (name, stored url, stored substream, answered url, answered substream)
+    let cases = [
+        (
+            "both",
+            "rtsp://admin:hunter2@cam.lan/main",
+            Some("rtsp://admin:hunter2@cam.lan/sub"),
+            "rtsp://cam.lan/main",
+            Some("rtsp://cam.lan/sub"),
+        ),
+        (
+            "user-only",
+            "rtsp://hunter2@cam.lan/main",
+            None,
+            "rtsp://cam.lan/main",
+            None,
+        ),
+        (
+            "unparsable",
+            "rtsp://admin:hunter2@cam.lan:99999/main",
+            None,
+            "rtsp://cam.lan:99999/main",
+            None,
+        ),
+    ];
+    let mut ids = Vec::new();
+    for (name, url, substream, _, _) in cases {
+        let mut cfg = testkit::synthetic_camera_config(CameraId::new());
+        cfg.name = name.to_owned();
+        cfg.substream_url = substream.map(|s| url::Url::parse(s).unwrap());
+        // The ONVIF URL rides along on every case; `onvif_events` stays off.
+        cfg.onvif_url = Some(url::Url::parse(STORED_ONVIF).unwrap());
+        let mut record = testkit::camera_record(&cfg);
+        record.camera.url = url.to_owned();
+        h.infra.repos.cameras.create_record(&record).await.unwrap();
+        ids.push(cfg.id);
+    }
+
+    let res = h.client.get("/api/cameras").bearer(VIEWER).send().await;
+    res.assert_status(200);
+    let list: Value = res.json();
+    assert!(
+        !list.to_string().contains("hunter2"),
+        "the list answers no stored credentials: {list}"
+    );
+    for ((_, _, _, url, substream), id) in cases.into_iter().zip(ids) {
+        let res = h
+            .client
+            .get(&format!("/api/cameras/{id}"))
+            .bearer(VIEWER)
+            .send()
+            .await;
+        res.assert_status(200);
+        let camera: Value = res.json();
+        assert!(
+            !camera.to_string().contains("hunter2"),
+            "a camera answers no stored credentials: {camera}"
+        );
+        assert_eq!(camera["url"], url);
+        assert_eq!(camera["settings"]["substream_url"], json!(substream));
+        assert_eq!(camera["settings"]["onvif_url"], ANSWERED_ONVIF);
+    }
+    h.client.assert_conformance();
+}
+
+/// Issue 104's recovery: a camera stored with credentials in its URL is
+/// fixed by the existing `PATCH`, the URL without them and the credentials
+/// sealed. A `PATCH` that leaves the URL alone is refused without echoing
+/// it, and no answer on the way carries the credentials.
+#[tokio::test]
+async fn a_camera_with_credentials_in_its_url_is_fixed_by_a_patch() {
+    let lifecycle = Arc::new(RecordingLifecycle::default());
+    let h = harness(&lifecycle).await;
+    let cfg = testkit::synthetic_camera_config(CameraId::new());
+    let mut record = testkit::camera_record(&cfg);
+    record.camera.url = "rtsp://admin:hunter2@cam.lan/main".into();
+    h.infra.repos.cameras.create_record(&record).await.unwrap();
+    let id = cfg.id;
+    let revision = h
+        .infra
+        .repos
+        .cameras
+        .get_record(id)
+        .await
+        .unwrap()
+        .unwrap()
+        .config_revision;
+
+    let res = h
+        .client
+        .patch(&format!("/api/cameras/{id}"))
+        .bearer(ADMIN)
+        .json(&json!({ "name": "porch" }))
+        .send()
+        .await;
+    res.assert_problem(400, &problem("bad-request"));
+    let detail = res.problem().detail.unwrap();
+    assert_eq!(
+        detail,
+        "camera.url must not carry credentials; send them as `credentials`"
+    );
+    assert!(!detail.contains("hunter2"));
+    let stored = h.infra.repos.cameras.get_record(id).await.unwrap().unwrap();
+    assert_eq!(stored.config_revision, revision, "unwritten");
+    assert_eq!(stored.camera.url, record.camera.url);
+    assert!(lifecycle.calls().is_empty());
+
+    let res = h
+        .client
+        .patch(&format!("/api/cameras/{id}"))
+        .bearer(ADMIN)
+        .json(&json!({ "url": "rtsp://cam.lan/main",
+                       "credentials": { "username": "admin", "password": "hunter2" } }))
+        .send()
+        .await;
+    res.assert_status(200);
+    let camera: Value = res.json();
+    assert!(!camera.to_string().contains("hunter2"), "{camera}");
+    assert_eq!(camera["url"], "rtsp://cam.lan/main");
+    assert_eq!(camera["has_credentials"], true);
+    assert_eq!(lifecycle.calls(), [format!("changed:{id}")]);
+
+    let stored = h.infra.repos.cameras.get_record(id).await.unwrap().unwrap();
+    assert_eq!(stored.camera.url, "rtsp://cam.lan/main");
+    let opened = testkit::credential_sealer(Some([7; 32]))
+        .open(id, &stored.credentials_sealed.unwrap())
+        .await
+        .unwrap();
+    assert_eq!(opened.username, "admin");
+    assert_eq!(opened.password.expose(), "hunter2");
+
+    let res = h.client.get("/api/cameras").bearer(VIEWER).send().await;
+    res.assert_status(200);
+    assert!(!res.json::<Value>().to_string().contains("hunter2"));
     h.client.assert_conformance();
 }
