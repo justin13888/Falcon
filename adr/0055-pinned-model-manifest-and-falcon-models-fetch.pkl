@@ -11,7 +11,8 @@ context {
   "CI and review cannot reach the network, so the fetch must be testable with no download."
 }
 decision {
-  "`deploy/models.manifest.toml` pins each model: name, installed file, SHA-256 and size of the file, license, whether it is bundled, and a source URL with the SHA-256 of the bytes at it, plus the zip member when the source is an archive."
+  "`deploy/models.manifest.toml` pins each model: name, installed file, SHA-256 and size of the file, license, whether it is bundled, and a source URL with the SHA-256 of the bytes at it, plus the zip member and the archive's size when the source is an archive."
+  "A download is cut off at the pinned size of what it fetches, the archive's for an archive and the model's for a direct source, so a wrong or hostile endpoint costs no more memory than the pinned bytes would."
   "The manifest is compiled into the binary; `falcon models fetch --manifest PATH` reads another, for a mirror. Each source URL is an immutable upstream release asset, and every digest was computed from a download of it."
   "`falcon models fetch` verifies the source digest before reading anything out of it, then the model's size and digest, then writes a hidden staging file, syncs it and renames it into place. A mismatch exits nonzero and leaves the target as it was."
   "A target already present with the pinned digest is left alone and nothing is downloaded; one with other bytes is replaced. An archive is downloaded once per run for all the models in it."

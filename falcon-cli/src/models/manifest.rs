@@ -48,6 +48,19 @@ pub struct Source {
     pub sha256: String,
     /// The file inside a zip at `url`; absent when `url` is the model itself.
     pub member: Option<String>,
+    /// Size of the zip at `url` in bytes, which caps its download. Present
+    /// exactly when `member` is; a direct source is capped at the model's
+    /// own size.
+    pub size: Option<u64>,
+}
+
+impl PinnedModel {
+    /// The most bytes `source.url` may hold: the archive's pinned size, or
+    /// the model's own for a direct download.
+    #[must_use]
+    pub fn source_size(&self) -> u64 {
+        self.source.size.unwrap_or(self.size)
+    }
 }
 
 impl Manifest {
@@ -56,8 +69,8 @@ impl Manifest {
     /// # Errors
     ///
     /// Malformed TOML, another schema, a digest that is not 64 lowercase hex
-    /// digits, a file name that is not a plain name, or a repeated model name
-    /// or file.
+    /// digits, a file name that is not a plain name, a repeated model name
+    /// or file, or an archive source without a size (or a direct one with).
     pub fn parse(text: &str) -> Result<Self> {
         let manifest: Self = toml::from_str(text)?;
         ensure!(
@@ -95,6 +108,17 @@ impl Manifest {
                 ensure!(
                     model.source.sha256 == model.sha256,
                     "model `{}` is downloaded as is, so its source digest must be its own",
+                    model.name
+                );
+                ensure!(
+                    model.source.size.is_none(),
+                    "model `{}` is downloaded as is, so its source size is its own `size`",
+                    model.name
+                );
+            } else {
+                ensure!(
+                    model.source.size.is_some(),
+                    "model `{}` is read out of an archive, which needs a pinned source size",
                     model.name
                 );
             }

@@ -5,8 +5,9 @@
 # - `source.url` is an immutable upstream release asset; `source.sha256` is
 #   the digest of exactly those bytes, checked before anything is read out
 #   of them.
-# - `source.member` names the file inside a zip source; `sha256` and `size`
-#   are always of the installed model itself.
+# - `source.member` names the file inside a zip source, and `source.size`
+#   is that zip's size, which caps its download; `sha256` and `size` are
+#   always of the installed model itself, and cap a direct download.
 # - `bundled = true` models are what `falcon models fetch` installs by
 #   default and what the container image ships. The rest are installed only
 #   by name (`--model NAME`) or with `--all`, because their license does not
@@ -37,7 +38,7 @@ size = 2524817
 license = "InsightFace pretrained models: non-commercial research use only"
 bundled = false
 description = "SCRFD-500M face detector, the default face.detector_model_path"
-source = { url = "https://github.com/deepinsight/insightface/releases/download/v0.7/buffalo_sc.zip", sha256 = "57d31b56b6ffa911c8a73cfc1707c73cab76efe7f13b675a05223bf42de47c72", member = "det_500m.onnx" }
+source = { url = "https://github.com/deepinsight/insightface/releases/download/v0.7/buffalo_sc.zip", sha256 = "57d31b56b6ffa911c8a73cfc1707c73cab76efe7f13b675a05223bf42de47c72", member = "det_500m.onnx", size = 14969382 }
 
 [[models]]
 name = "arcface-mbf"
@@ -47,4 +48,4 @@ size = 13616099
 license = "InsightFace pretrained models: non-commercial research use only"
 bundled = false
 description = "ArcFace MobileFaceNet (WebFace600K) 512-d face embedder, the default face.embedder_model_path"
-source = { url = "https://github.com/deepinsight/insightface/releases/download/v0.7/buffalo_sc.zip", sha256 = "57d31b56b6ffa911c8a73cfc1707c73cab76efe7f13b675a05223bf42de47c72", member = "w600k_mbf.onnx" }
+source = { url = "https://github.com/deepinsight/insightface/releases/download/v0.7/buffalo_sc.zip", sha256 = "57d31b56b6ffa911c8a73cfc1707c73cab76efe7f13b675a05223bf42de47c72", member = "w600k_mbf.onnx", size = 14969382 }

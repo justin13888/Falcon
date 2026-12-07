@@ -62,7 +62,7 @@ All three SHA-256 keys default to `None` (verification skipped — see D1).
 `deploy/models.manifest.toml`, compiled into the binary, pins each default
 model: installed file, SHA-256 and size, license, whether it is bundled,
 and an upstream release URL with the digest of the bytes there (plus the
-zip member when the source is an archive).
+zip member and the zip's size when the source is an archive).
 
 | Name | File | Source | License | Bundled |
 |---|---|---|---|---|
@@ -77,7 +77,7 @@ PATH]` (`falcon-cli/src/models.rs`):
 2. A target already holding the pinned digest is reported `verified`;
    nothing is downloaded.
 3. Otherwise the source is downloaded (`https`, `http` or `file`), capped at
-   the pinned size, and its digest checked before anything is read from it.
+   the pinned size (the archive's own for an archive), and its digest checked before anything is read from it.
    An archive is downloaded once per run.
 4. The model's size and digest are checked, then it is written to a hidden
    `.<file>.partial`, synced and renamed over the target (`installed`, or

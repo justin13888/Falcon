@@ -38,6 +38,7 @@ fn direct(name: &str, url: &str, bytes: &[u8]) -> PinnedModel {
             url: url.to_owned(),
             sha256: digest,
             member: None,
+            size: None,
         },
     }
 }
@@ -50,6 +51,7 @@ fn zipped(name: &str, url: &str, archive: &[u8], member: &str, bytes: &[u8]) -> 
             url: url.to_owned(),
             sha256: sha256(archive),
             member: Some(member.to_owned()),
+            size: Some(archive.len() as u64),
         },
         ..direct(name, url, bytes)
     }
@@ -212,6 +214,43 @@ fn a_direct_source_must_carry_the_model_digest() {
         1,
     );
     assert!(Manifest::parse(&text).is_err());
+}
+
+/// An archive source is capped by its own pinned size, so it must carry
+/// one; a direct source is capped by the model's size, so a second size
+/// there could only disagree with it.
+#[test]
+fn a_source_size_is_pinned_exactly_for_archives() {
+    let archive = |extra: &str| manifest_with("m.onnx", HELLO_SHA256, extra);
+    let pinned = Manifest::parse(&archive(", member = \"m\", size = 9")).unwrap();
+    assert_eq!(pinned.models[0].source_size(), 9);
+    assert!(Manifest::parse(&archive(", member = \"m\"")).is_err());
+    assert!(Manifest::parse(&manifest_with("m.onnx", HELLO_SHA256, ", size = 1")).is_err());
+    let direct = Manifest::parse(&manifest_with("m.onnx", HELLO_SHA256, "")).unwrap();
+    assert_eq!(direct.models[0].source_size(), 1);
+}
+
+/// Every archive the embedded manifest names is pinned at one size, so the
+/// models sharing it share one cap.
+#[test]
+fn the_embedded_archive_sources_are_pinned_at_their_size() {
+    let manifest = Manifest::parse(EMBEDDED_MANIFEST).unwrap();
+    let mut sizes = HashMap::new();
+    for model in manifest.models.iter().filter(|m| m.source.member.is_some()) {
+        let size = model.source.size.unwrap();
+        assert_eq!(
+            *sizes.entry(model.source.url.as_str()).or_insert(size),
+            size,
+            "{}",
+            model.name
+        );
+    }
+    assert_eq!(
+        sizes.get(
+            "https://github.com/deepinsight/insightface/releases/download/v0.7/buffalo_sc.zip"
+        ),
+        Some(&14_969_382)
+    );
 }
 
 // --- fetch over file:// ----------------------------------------------------
@@ -378,6 +417,47 @@ async fn an_http_body_over_the_pinned_size_is_refused() {
 
     let err = fetch(&[&model], dir.path()).await.unwrap_err();
     assert!(format!("{err:#}").contains("limit"), "{err:#}");
+    assert!(dir_entries(dir.path()).is_empty());
+}
+
+/// An archive body longer than its pinned source size is cut off there,
+/// however large the endpoint makes it, rather than buffered until the
+/// digest rejects it.
+#[tokio::test]
+async fn an_http_archive_over_its_pinned_size_is_refused() {
+    let archive = zip_of(&[("b.onnx", HELLO, false)]);
+    let mut padded = archive.clone();
+    padded.extend_from_slice(&[0; 4096]);
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(padded))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let url = format!("{}/pack.zip", server.uri());
+    let model = zipped("b", &url, &archive, "b.onnx", HELLO);
+    assert_eq!(model.source_size(), archive.len() as u64);
+
+    let err = fetch(&[&model], dir.path()).await.unwrap_err();
+    let err = format!("{err:#}");
+    assert!(err.contains("limit"), "{err}");
+    assert!(!err.contains("SHA-256"), "{err}");
+    assert!(dir_entries(dir.path()).is_empty());
+}
+
+/// The same cap holds for a `file://` archive, checked before it is read.
+#[tokio::test]
+async fn a_file_archive_over_its_pinned_size_is_refused() {
+    let src = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let archive = zip_of(&[("b.onnx", HELLO, false)]);
+    let source = src.path().join("pack.zip");
+    std::fs::write(&source, &archive).unwrap();
+    let mut model = zipped("b", &file_url(&source), &archive, "b.onnx", HELLO);
+    model.source.size = Some(archive.len() as u64 - 1);
+
+    let err = format!("{:#}", fetch(&[&model], dir.path()).await.unwrap_err());
+    assert!(err.contains("limit"), "{err}");
     assert!(dir_entries(dir.path()).is_empty());
 }
 

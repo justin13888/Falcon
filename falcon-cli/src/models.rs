@@ -22,8 +22,6 @@ pub use manifest::{EMBEDDED_MANIFEST, Manifest, PinnedModel, Source};
 
 use crate::args::{FetchArgs, ModelsArgs, ModelsCommand};
 
-/// Largest archive a model is read out of.
-const MAX_ARCHIVE_BYTES: u64 = 1 << 30;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Longest a download may sit without receiving a byte.
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
@@ -130,12 +128,8 @@ async fn fetch_one(model: &PinnedModel, dir: &Path, downloader: &mut Downloader)
         Err(CvError::IntegrityFailed { .. }) => true,
         Err(e) => return Err(e).wrap_err_with(|| format!("checking {}", path.display())),
     };
-    let limit = match model.source.member {
-        None => model.size,
-        Some(_) => MAX_ARCHIVE_BYTES,
-    };
     let source = downloader
-        .get_verified(&model.source.url, &model.source.sha256, limit)
+        .get_verified(&model.source.url, &model.source.sha256, model.source_size())
         .await?;
     match &model.source.member {
         None => install(&path, model, source).await?,
