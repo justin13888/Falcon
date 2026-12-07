@@ -110,3 +110,30 @@ macro_rules! contract_tests {
     };
 }
 pub(crate) use contract_tests;
+
+#[cfg(test)]
+mod tests {
+    // Under a `postgres` module so the nextest filter that starts the
+    // PostgreSQL server selects them.
+    mod postgres {
+        use crate::pool::Inner;
+        use crate::testing::TestDb;
+
+        /// The suite's server publishes no TCP port, so no test can lose a
+        /// race for one (issue #115): it is reached only over its unix
+        /// socket.
+        #[tokio::test]
+        #[allow(clippy::unwrap_used, clippy::panic)]
+        async fn server_listens_on_no_tcp_address() {
+            let db = TestDb::postgres().await;
+            let Inner::Postgres(pool) = db.pool.inner() else {
+                panic!("not a PostgreSQL pool");
+            };
+            let listen: String = sqlx::query_scalar("SHOW listen_addresses")
+                .fetch_one(pool)
+                .await
+                .unwrap();
+            assert_eq!(listen, "", "the test server must not listen on TCP");
+        }
+    }
+}
