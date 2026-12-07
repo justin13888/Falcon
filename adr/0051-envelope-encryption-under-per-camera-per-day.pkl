@@ -2,8 +2,9 @@ amends "Adr.pkl"
 
 id = 51
 title = "Envelope encryption under per-camera, per-day data keys"
-status = "accepted"
+status = "superseded"
 date = "2026-12-07"
+supersededBy = 52
 context {
   "Record 9 decided envelope encryption without its formats, its key ids, what moves on rotation, or what happens to the other things sealed under the master key; this record settles them."
   "Every seal and open read the key file and derived an HKDF subkey from the master key, so the master key could not be replaced without rewriting all footage and every camera's credentials."

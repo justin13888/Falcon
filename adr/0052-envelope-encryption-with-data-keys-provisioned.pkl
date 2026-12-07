@@ -1,0 +1,92 @@
+amends "Adr.pkl"
+
+id = 52
+title = "Envelope encryption with data keys provisioned two days ahead"
+status = "accepted"
+date = "2026-12-07"
+context {
+  "Record 51 made each data key a day ahead: at boot and hourly the server stored today's and tomorrow's DEK for every camera and `system`, and claimed a database backup holds the keys for footage sealed through the day after it."
+  "The hourly pass runs on an interval from boot, not aligned to UTC midnight. A backup taken on day D before D's first pass holds only what D-1's last pass stored: D-1 and D."
+  "So for up to an hour after midnight a backup can lack an idle camera's D+1 key, and restoring it loses that camera's D+1 footage (issue 112)."
+  "Every other part of record 51 stands; this record restates it whole so one record holds the decision."
+}
+decision {
+  "The master key (KEK) only wraps data keys (DEKs). Its id is the first 8 bytes of HKDF-SHA256 over it with info `falcon-kek-id-v1`, as hex: a fingerprint needing no configuration that reveals nothing of the key."
+  "One DEK per scope and UTC day: a scope is a camera, or `system` for objects no camera owns. The day is the day of the seal, not of the footage."
+  "DEKs are made two days ahead: at boot and hourly the server stores the DEKs of today, tomorrow and the day after for every camera and `system`, and a scope's first seal of a day stores that day's and the next day's."
+  "The last pass before a backup ran on the backup's day or late on the day before; either stored the backup's day and the next. So a backup holds the keys for footage sealed through the day after it, for every scope that existed at that pass."
+  "A DEK is 32 random bytes with a random 16-byte id, wrapped with XChaCha20-Poly1305 under the KEK; the wrap's AAD binds the KEK id and the DEK's id, scope and day. Rows live in `data_keys` (migration 0018), unique by scope and day."
+  "A sealed payload is `[format 2 | 16-byte DEK id | 24-byte nonce | ciphertext | 16-byte tag]`, 57 bytes of overhead, XChaCha20-Poly1305 under the DEK with no subkey derivation."
+  "Its AAD binds the format, the DEK id, the DEK's scope and day, then the caller's context: `fragment`, chunk key and offset for a fragment; `object` and storage key for a whole object; `credentials` and camera id for credentials."
+  "Every open names the scope it expects: a camera's reads pass the camera, `EncryptedStorage` passes `system`. A payload whose DEK has another scope is refused as `WrongScope` before decryption, so a camera never opens another's footage, whatever the keys."
+  "Fragments and init segments are sealed under their camera's DEK, objects written through `EncryptedStorage` under the system DEK. This replaces record 36's `{key}#{offset}` fragment AAD."
+  "Camera credentials move onto the envelope under their camera's DEK, so rotation re-wraps their key and never rewrites their blob."
+  "The KEK is read once per process and cached; unwrapped DEKs are cached by id for the process's life, never evicted. Every key in memory zeroizes on drop, ciphers included, and logs and errors name keys by id only."
+  "Two processes making the same day's DEK race on the unique scope and day; the loser takes the stored one."
+  "With encryption on, boot reads the KEK and fails if any stored DEK is wrapped under another, naming `falcon keys rotate`."
+  "`falcon keys rotate --old-key-file PATH | --old-key-env VAR` re-wraps every DEK under the old key to the configured one, each by compare-and-set on its KEK id. DEKs already under the new key are skipped, so a rerun finishes an interrupted run."
+  "Rotation exits nonzero, after moving what it can, when DEKs remain under a third key. It refuses an old key equal to the new one."
+  "Footage and credentials sealed before this change do not open (unknown format 1 or no format byte), and no migration converts them."
+}
+consequences {
+  "A byte range of a chunk decrypts alone, and a fragment moved to another camera, chunk or offset fails authentication."
+  "Rotating the master key costs one row update per camera per day of footage, not a rewrite of the footage."
+  "Once warm, a seal or open touches neither the key file nor the database."
+  "Losing the database loses the wrapped DEKs and with them every sealed byte, so database backups are as critical as the master key."
+  "A restored database backup of a running server opens footage sealed through the end of the UTC day after it was taken and nothing later, so with encryption on the database must be backed up at least daily."
+  "A camera added after the last pass before a backup has only the keys its own seals made by then, each seal day's and the next: its footage sealed after the backup on a day it had not sealed on before it is lost on restore."
+  "While passes fail, a backup's window is the last successful pass's."
+  "Each scope holds one more unused future DEK than under record 51, and each pass looks up three days per scope instead of two."
+  "The server must be stopped to rotate: a running server holds the old KEK, and cannot unwrap a DEK it has not cached once that DEK has moved."
+  "A day's DEK can be destroyed to shred that camera's day of footage, but nothing does so yet; doing so would also shred credentials written that day."
+  "Existing encrypted footage and sealed camera credentials are unreadable after upgrade; credentials are re-entered through the API."
+}
+alternatives {
+  new {
+    option = "Keep one day ahead and correct the window wording instead"
+    rejectedBecause =
+      "The honest window would lose up to an hour of each day's backups to a missing key, the shortly-after-midnight backup that cron schedules favour."
+  }
+  new {
+    option = "Align the hourly pass to UTC midnight"
+    rejectedBecause =
+      "A backup in the seconds between midnight and the pass, or during a pass that fails or is late, would still lack the next day's key; a day of margin needs no timing."
+  }
+  new {
+    option = "Make each day's DEK only at that day's first seal"
+    rejectedBecause =
+      "A database backup taken before that seal lacks the key, so restoring it loses that day's footage, replicas included, for good."
+  }
+  new {
+    option = "Make DEKs a week or more ahead"
+    rejectedBecause =
+      "It widens the restore window only for sites that back up less than daily, and leaves more unused keys to rotate."
+  }
+  new {
+    option = "Keep HKDF subkeys of the master key per object, as before"
+    rejectedBecause =
+      "Rotation would rewrite every sealed byte, and the key file would still be read on every operation."
+  }
+  new {
+    option = "A DEK per chunk or per fragment"
+    rejectedBecause =
+      "Rotation and the wrapped-key table would grow with the footage; a day bounds both at one row per camera per day."
+  }
+  new {
+    option = "Look a fragment's DEK up from its chunk row instead of a header id"
+    rejectedBecause =
+      "Every reader would need the chunk row and camera to open bytes; the 16-byte id makes a payload self-describing for ranged reads, exports and recovery."
+  }
+  new {
+    option = "Configure retired master keys and unwrap with any of them at runtime"
+    rejectedBecause =
+      "Old keys would stay live indefinitely; an explicit rotation retires a key the moment it finishes."
+  }
+  new {
+    option = "Leave camera credentials on the master key's HKDF subkey"
+    rejectedBecause = "Rotating the master key would make every camera's credentials unreadable."
+  }
+}
+supersedes = 51
+issues { 29; 112 }
+tags { "storage"; "security"; "db"; "cli" }

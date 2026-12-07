@@ -22,12 +22,16 @@ rewriting footage.
 | KEK id | first 8 bytes of HKDF-SHA256(KEK, info `falcon-kek-id-v1`), hex | each `data_keys` row |
 | Data key (DEK) | 32 random bytes, id = 16 random bytes | `data_keys`, wrapped under the KEK |
 
-One DEK per **scope** (a camera id, or `system`) and **UTC day**, made a
-day ahead: `Envelope::provision(scope, day)` stores the day's DEK and the
-next day's, the server runs it for today on every camera and `system` at
-boot and hourly, and a scope's first seal of a day does it too. A
-database backup therefore holds the keys of the day after it was taken
-([../operations/backup-restore.md](../operations/backup-restore.md)).
+One DEK per **scope** (a camera id, or `system`) and **UTC day**, made
+ahead: `Envelope::provision(scope, day)` stores the day's DEK and the
+next day's, a scope's first seal of a day does it, and the server runs it
+for today and tomorrow on every camera and `system` at boot and hourly,
+storing three days. Passes are not aligned to midnight, so a backup taken
+before a day's first pass holds the previous day's last pass, which
+already stored the backup's next day: a database backup holds the keys
+of the day after it was taken
+([../operations/backup-restore.md](../operations/backup-restore.md),
+adr/0052).
 Two processes racing to make a DEK both use the row that won
 (`UNIQUE (scope, day)`).
 
