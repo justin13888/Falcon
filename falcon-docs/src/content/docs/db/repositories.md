@@ -38,11 +38,13 @@ The repository contract suite runs every repository test on both backends:
 a repository's test module lists its `async fn(Pool)` tests in
 `contract_tests!` (`falcon-db/src/testing.rs`), which runs each as
 `tests::sqlite::name` on a fresh SQLite file and `tests::postgres::name` on
-a fresh PostgreSQL container (testcontainers), one database per test. The
-PostgreSQL half needs a container runtime: Docker, or a rootless Podman
-socket that `.config/nextest/container-host.sh` points `DOCKER_HOST` at. It
-fails rather than skips without one. `.config/nextest.toml` runs at most four
-containers at once.
+a fresh PostgreSQL database, one per test. The databases share one server
+per nextest run, which the setup script `.config/nextest/postgres-server.sh`
+starts with the `docker` or `podman` CLI in a container with no network,
+reached through a unix socket in a per-run directory under the target dir:
+no TCP port is published, so concurrent runs and tests cannot race for one.
+The PostgreSQL half fails rather than skips without that server (e.g. under
+`cargo test`). `.config/nextest.toml` runs at most four of its tests at once.
 
 ### `Pool` on SQLite
 
