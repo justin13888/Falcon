@@ -1081,7 +1081,8 @@ async fn a_camera_with_credentials_in_its_url_is_fixed_by_a_patch() {
 
     let stored = h.infra.repos.cameras.get_record(id).await.unwrap().unwrap();
     assert_eq!(stored.camera.url, "rtsp://cam.lan/main");
-    let opened = testkit::credential_sealer(Some([7; 32]))
+    let opened = h
+        .credentials
         .open(id, &stored.credentials_sealed.unwrap())
         .await
         .unwrap();
