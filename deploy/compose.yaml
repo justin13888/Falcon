@@ -23,9 +23,9 @@
 #   S3_SECRET_KEY        required by the s3 profile
 #
 # The config is the bootstrap file only. Cameras and the detection, face,
-# audio and ingest settings live in the database (adr/0046): add them in
-# the ops UI or through /api/cameras and /api/settings, or import a file
-# shaped like cameras.example.toml into the running service:
+# audio and ingest settings live in the database (adr/0046): add them
+# through /api/cameras and /api/settings, or import a file shaped like
+# cameras.example.toml into the running service:
 #
 #   docker compose -f deploy/compose.yaml exec -T falcon \
 #     falcon config import /dev/stdin < cameras.toml

@@ -3,8 +3,8 @@
 # vars, e.g. `FALCON_SERVER__BIND=0.0.0.0:3001`.
 #
 # Cameras and the ingest, detection, face and audio settings live in the
-# database: manage them through the API (/api/cameras, /api/settings) or
-# the ops UI, or import a file such as deploy/cameras.example.toml with
+# database: manage them through the API (/api/cameras, /api/settings),
+# or import a file such as deploy/cameras.example.toml with
 # `falcon config import`.
 
 [server]
