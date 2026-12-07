@@ -810,6 +810,72 @@ async fn settings_and_credentials_are_stored_and_the_password_is_sealed() {
     h.client.assert_conformance();
 }
 
+/// A key vault that, the first time the key is read, writes a camera's
+/// zones behind the API's back: a concurrent `PUT zones` landing between a
+/// `PATCH`'s read of the camera and its write.
+struct InterleavingVault {
+    zones_write: Mutex<Option<(Arc<dyn falcon_db::CameraRepo>, CameraId)>>,
+}
+
+#[async_trait]
+impl falcon_storage::KeyVault for InterleavingVault {
+    async fn current_key(
+        &self,
+    ) -> Result<falcon_storage::SecretKey, falcon_storage::EncryptionError> {
+        let pending = self.zones_write.lock().unwrap().take();
+        if let Some((cameras, id)) = pending {
+            let zone = falcon_core::ZoneConfig {
+                name: "drive".into(),
+                polygon: vec![[0.1, 0.1], [0.9, 0.1], [0.9, 0.9]],
+                ..falcon_core::ZoneConfig::default()
+            };
+            cameras.set_zones(id, Some(vec![zone])).await.unwrap();
+        }
+        falcon_storage::SecretKey::from_slice(&[7; 32])
+    }
+}
+
+/// A `PATCH` never silently undoes a configuration write that lands
+/// between its read and its write: it applies itself again to what that
+/// write left, so both changes stand.
+#[tokio::test]
+async fn a_patch_keeps_a_zones_write_that_lands_while_it_runs() {
+    let lifecycle = Arc::new(RecordingLifecycle::default());
+    let vault = Arc::new(InterleavingVault {
+        zones_write: Mutex::new(None),
+    });
+    let h = Harness::with(Options {
+        lifecycle: lifecycle.clone(),
+        key_vault: Some(vault.clone()),
+        ..Options::default()
+    })
+    .await;
+    let id = h.camera("gate").await;
+    *vault.zones_write.lock().unwrap() = Some((h.infra.repos.cameras.clone(), id));
+
+    let camera: Value = h
+        .client
+        .patch(&format!("/api/cameras/{id}"))
+        .bearer(ADMIN)
+        .json(&json!({ "name": "front gate",
+                       "credentials": { "username": "u", "password": "p" } }))
+        .send()
+        .await
+        .json();
+    assert_eq!(camera["name"], "front gate");
+    assert_eq!(camera["has_credentials"], true);
+
+    let record = h.infra.repos.cameras.get_record(id).await.unwrap().unwrap();
+    assert_eq!(record.camera.name, "front gate");
+    assert!(record.credentials_sealed.is_some());
+    assert_eq!(
+        record.zones.len(),
+        1,
+        "the zones written while the patch ran survive it"
+    );
+    h.client.assert_conformance();
+}
+
 /// Credentials never ride in a URL, settings are checked with the
 /// camera's own rules, and nothing is written when either is refused.
 #[tokio::test]

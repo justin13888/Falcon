@@ -42,6 +42,9 @@ pub struct Options {
     /// The master key camera credentials are sealed under; `None` is a
     /// deployment without one.
     pub master_key: Option<[u8; 32]>,
+    /// A key vault that replaces `master_key`'s, for a test that acts when
+    /// the key is read.
+    pub key_vault: Option<Arc<dyn falcon_storage::KeyVault>>,
     /// The OIDC verifier; `None` is a local-accounts-only deployment.
     pub oidc: Option<Arc<dyn TokenVerifier>>,
     pub settings: AuthSettings,
@@ -58,6 +61,7 @@ impl Default for Options {
             settings_lifecycle: Arc::new(NoopCameraLifecycle),
             discovery: Arc::new(NoDiscovery),
             master_key: Some([7; 32]),
+            key_vault: None,
             oidc: None,
             settings: AuthSettings::default(),
             seed: true,
@@ -92,7 +96,10 @@ impl Harness {
             )),
             camera_lifecycle: options.lifecycle,
             settings_lifecycle: options.settings_lifecycle,
-            credentials: testkit::credential_sealer(options.master_key),
+            credentials: match options.key_vault {
+                Some(vault) => falcon_storage::CredentialSealer::new(vault),
+                None => testkit::credential_sealer(options.master_key),
+            },
             discovery: options.discovery,
             feed: JournalFeed::default(),
             exports: options.exports.clone(),
