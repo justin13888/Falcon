@@ -1,4 +1,4 @@
-# Side-by-side trial of vibe-check v0.2.0-rc.1 (vibe-check.toml). This
+# Side-by-side trial of vibe-check v0.2.0-rc.3 (vibe-check.toml). This
 # workflow is NOT a required check and gates nothing: ci.yml and master.yml
 # remain the gates. It runs next to them so the two can be compared; the
 # replacement issue "Replace existing CI with vibe-check" tracks parity.
@@ -39,4 +39,4 @@ jobs:
         run: rustup toolchain install
       - name: Install nasm (openh264 source build)
         run: sudo apt-get update && sudo apt-get install -y nasm
-      - uses: getkono/vibe-check@decf322ee2615905e007f62b74ebf421f0c61968 # v0.2.0-rc.1
+      - uses: getkono/vibe-check@40403e38b4d810c90c491ac21a7865d6d673ecba # v0.2.0-rc.3
