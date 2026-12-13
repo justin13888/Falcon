@@ -1,0 +1,82 @@
+# vibe-check configuration (side-by-side trial; see
+# .github/workflows/vibe-check-trial.yml). Every key is documented by
+# `vibe-check schema`. Each choice mirrors what ci.yml / master.yml already
+# check; nothing here is stricter than the existing gates on purpose.
+version = 1
+
+# The docs site (falcon-docs) is a bun project while the ops UI is an npm
+# project, and `js.package-manager` is one value per section, so only the
+# ops UI (the `ui` job) is mirrored. The docs-site job stays a gap.
+ignore-paths = ["falcon-docs"]
+
+[rust]
+fmt = true
+# ci.yml runs clippy without `-D warnings` and tolerates hygiene warnings
+# (root Cargo.toml [workspace.lints]); see [baseline] below.
+clippy = true
+# ci.yml: `cargo nextest run --workspace`.
+test = "nextest"
+# ci.yml runs clippy, tests and docs at the default feature set.
+features = "default"
+# ci.yml: `cargo doc --workspace --no-deps` with RUSTDOCFLAGS=-D warnings.
+docs = true
+# master.yml `deny` job: `cargo deny --locked check` (deny.toml).
+deny = true
+advisories = true
+# No MSRV job: rust-version equals the pinned toolchain.
+msrv = false
+semver = false
+# master.yml `features` job: `cargo hack check --feature-powerset --no-dev-deps`.
+powerset = true
+# master.yml `coverage` job (`cargo llvm-cov nextest`) is not mirrored:
+# rust.coverage runs `cargo llvm-cov` over `cargo test`, which bypasses the
+# nextest PostgreSQL setup script and process-per-test isolation, and fails
+# here where the nextest run passes. Left unset; see the parity issue.
+unused-deps = false
+
+[js]
+# falcon-server/ui is locked by package-lock.json and CI runs `npm ci`.
+package-manager = "npm"
+# CI does not run biome (only the hk hooks do, with style flags on the
+# command line and no biome.json), so it is not mirrored here.
+check = "none"
+# The ui job type-checks with svelte-check, not tsc; see the parity issue.
+typecheck = "none"
+# ui job: `npm test` (vitest run).
+test = "script"
+
+[[js.scope]]
+path = "falcon-server/ui"
+
+[repo]
+# The repository enforces Conventional Commits (.convco, pr-title.yml,
+# commits:check on pre-push).
+commits = "conventional"
+# ci:test runs actionlint over every workflow; zizmor is not run.
+actions = ["actionlint"]
+# ci:test runs shellcheck over the CI scripts.
+shell = ["shellcheck"]
+# taplo and biome run only in the hk hooks, with style flags on the command
+# line, never in CI.
+toml = "none"
+typos = false
+deps = "none"
+
+# ui job: the committed production bundle must match a rebuild.
+[[repo.freshness]]
+name = "ui-dist"
+command = ["npm", "--prefix", "falcon-server/ui", "run", "build"]
+
+# ui job: the committed API types must match openapi-typescript's output.
+[[repo.freshness]]
+name = "ui-api-types"
+command = ["npm", "--prefix", "falcon-server/ui", "run", "gen:api"]
+
+# ci.yml `openapi` slot: falcon-api/openapi.json must match the router.
+[[repo.freshness]]
+name = "openapi"
+command = ["cargo", "run", "--quiet", "-p", "falcon-api", "--example", "openapi"]
+
+[baseline]
+# Existing CI tolerates clippy warnings; only new ones should block.
+"rust.clippy" = true

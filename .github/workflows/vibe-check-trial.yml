@@ -1,0 +1,42 @@
+# Side-by-side trial of vibe-check v0.2.0-rc.1 (vibe-check.toml). This
+# workflow is NOT a required check and gates nothing: ci.yml and master.yml
+# remain the gates. It runs next to them so the two can be compared; the
+# replacement issue "Replace existing CI with vibe-check" tracks parity.
+name: vibe-check-trial
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vibe-check-trial-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  # As ci.yml: debug info overflows the hosted runner's disk.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+
+jobs:
+  vibe-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # As ci.yml: reclaim preinstalled toolchains this job never uses.
+      - name: Free runner disk space
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+      # Install the pinned toolchain (rust-toolchain.toml) once, before
+      # vibe-check runs checks in parallel and races rustup's first install.
+      - name: Install toolchain
+        run: rustup toolchain install
+      - name: Install nasm (openh264 source build)
+        run: sudo apt-get update && sudo apt-get install -y nasm
+      - uses: getkono/vibe-check@decf322ee2615905e007f62b74ebf421f0c61968 # v0.2.0-rc.1
