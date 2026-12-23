@@ -495,6 +495,13 @@ exact range, so a seeking player's Range requests cost one scan. A job or
 reused layout holds only its sample tables; each download reads through its
 own one-fragment cache, freed when it ends.
 
+From its submission until it finishes, fails or is removed, a job holds its
+range so retention cannot delete it mid-scan (adr/0063,
+[retention.md](retention.md)). The hold is a 10-minute lease in the
+database, renewed every 3 minutes by the queue's worker, so a crash leaves
+nothing held. A finished job holds nothing: footage deleted before its
+download still fails the download.
+
 ### Segment fetch and the DB fallback
 
 `segment_bytes(recording_id, sequence)` resolves the exact

@@ -28,7 +28,8 @@ use bytes::{BufMut as _, Bytes, BytesMut};
 use falcon_core::{CameraId, CameraState, ClipExporter as _, ClipRange, SegmentId};
 use falcon_db::{
     Camera, CameraRepo as _, Chunk, ChunkRepo as _, ChunkState, Pool, RecordingRepo as _, Segment,
-    SegmentRepo as _, SqlxCameraRepo, SqlxChunkRepo, SqlxRecordingRepo, SqlxSegmentRepo,
+    SegmentRepo as _, SqlxCameraRepo, SqlxChunkRepo, SqlxHoldRepo, SqlxRecordingRepo,
+    SqlxSegmentRepo,
 };
 use falcon_live::{ExportQueue, Exporter, QueueLimits};
 use falcon_media::{
@@ -127,6 +128,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Export the whole range and read it back the way a download does.
     let exports = ExportQueue::new(
         Exporter::new(media, segments, recordings),
+        Arc::new(SqlxHoldRepo::new(pool)),
         QueueLimits::default(),
     );
     let clip = exports

@@ -127,13 +127,15 @@ pub trait ClipExporter: Send + Sync + 'static {
     /// [`ExportError::NoFootage`] when the range holds none.
     async fn clip(&self, range: ClipRange) -> Result<Arc<dyn ClipBody>, ExportError>;
 
-    /// Queue a scan of `range` for `owner`. The caller bounds the span.
+    /// Queue a scan of `range` for `owner`, whose footage nothing deletes
+    /// until the job finishes or is removed (adr/0063). The caller bounds
+    /// the span.
     ///
     /// # Errors
     ///
     /// [`ExportError::QueueFull`] when the queue holds as many jobs as it
-    /// may.
-    fn submit(&self, owner: String, range: ClipRange) -> Result<ExportJob, ExportError>;
+    /// may; [`ExportError::NoFootage`] when the camera does not exist.
+    async fn submit(&self, owner: String, range: ClipRange) -> Result<ExportJob, ExportError>;
 
     /// One job, unless it never existed or has expired.
     fn job(&self, id: ExportId) -> Option<ExportJob>;
@@ -146,7 +148,7 @@ pub trait ClipExporter: Send + Sync + 'static {
 
     /// Forget a job, cancelling it if it has not finished. Returns the job
     /// as it was.
-    fn remove(&self, id: ExportId) -> Option<ExportJob>;
+    async fn remove(&self, id: ExportId) -> Option<ExportJob>;
 }
 
 #[cfg(test)]

@@ -389,17 +389,20 @@ mod tests {
             [newer.clone(), older.clone()],
             "newest first"
         );
-        assert_eq!(list(all.clone(), 1, 1).await, [older.clone()]);
+        assert_eq!(list(all.clone(), 1, 1).await, std::slice::from_ref(&older));
         let of_a = HoldFilter {
             camera_id: Some(a),
             ..HoldFilter::default()
         };
-        assert_eq!(list(of_a, 10, 0).await, [older.clone()]);
+        assert_eq!(list(of_a, 10, 0).await, std::slice::from_ref(&older));
         let granted = |cameras| HoldFilter {
             cameras: Some(cameras),
             ..HoldFilter::default()
         };
-        assert_eq!(list(granted(vec![b]), 10, 0).await, [newer.clone()]);
+        assert_eq!(
+            list(granted(vec![b]), 10, 0).await,
+            std::slice::from_ref(&newer)
+        );
         assert!(list(granted(vec![]), 10, 0).await.is_empty());
 
         repo.delete(older.id).await.unwrap();
