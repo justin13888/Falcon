@@ -184,7 +184,7 @@ are client-controlled input, and the `/graphql` row of
 `falcon_http_request_seconds` already covers the endpoint's latency.
 Deeper GraphQL introspection belongs to tracing, not metrics.
 
-### Camera meters (adr/0059)
+### Camera meters (adr/0060)
 
 `CameraStats` (`falcon-core/src/camera_stats.rs`) holds one meter per
 running camera for `GET /api/system/camera-health`

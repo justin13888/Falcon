@@ -78,7 +78,7 @@ pub trait ChunkRepo: Send + Sync + 'static {
     /// sealed chunk still awaiting its tier is not counted (adr/0044).
     async fn tiered_bytes(&self, camera_id: CameraId) -> Result<u64, DbError>;
     /// Every camera's sealed bytes by tier, and how many of them ended in
-    /// `(after, until]`: what storage forecasts are made from (adr/0059).
+    /// `(after, until]`: what storage forecasts are made from (adr/0060).
     /// Reads every chunk row.
     async fn usage_by_tier(
         &self,

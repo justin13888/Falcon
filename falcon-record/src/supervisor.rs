@@ -92,7 +92,7 @@ pub struct CameraSupervisor {
     /// classification consumer — non-blocking `try_send`, so the analyzer
     /// can never backpressure recording (cv/audio.md D3).
     audio_tee: Option<tokio::sync::mpsc::Sender<falcon_ingest::AudioFrameNotice>>,
-    /// Told of every session and frame the camera delivers (adr/0059).
+    /// Told of every session and frame the camera delivers (adr/0060).
     meter: Option<Arc<CameraMeter>>,
 }
 
@@ -126,7 +126,7 @@ impl CameraSupervisor {
         }
     }
 
-    /// Report what the camera delivers to its meter (adr/0059): every frame
+    /// Report what the camera delivers to its meter (adr/0060): every frame
     /// as it is pulled, before the write queue can drop it.
     #[must_use]
     pub fn with_meter(mut self, meter: Arc<CameraMeter>) -> Self {

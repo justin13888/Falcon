@@ -133,7 +133,7 @@ impl CameraAnalyzer {
     }
 
     /// Report decoder lag and inference latency to the camera's meter
-    /// (adr/0059).
+    /// (adr/0060).
     #[must_use]
     pub fn with_meter(mut self, meter: Arc<CameraMeter>) -> Self {
         self.meter = Some(meter);

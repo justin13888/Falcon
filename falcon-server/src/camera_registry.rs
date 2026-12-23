@@ -92,7 +92,7 @@ pub(crate) struct CameraRegistryDeps {
     /// read from it to stamp `recording_id`/`segment_id` on their events.
     /// One map for the whole process, cloned to both sides.
     pub recording_cursors: RecordingCursors,
-    /// Per-camera measurements behind the health API (adr/0059): `start`
+    /// Per-camera measurements behind the health API (adr/0060): `start`
     /// begins a meter the chain writes to, `stop` ends it.
     pub stats: CameraStats,
 }
@@ -625,7 +625,7 @@ mod tests {
         );
     }
 
-    /// adr/0059: a running chain reports its stream's rate and its footage,
+    /// adr/0060: a running chain reports its stream's rate and its footage,
     /// and stops being reported once it stops.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_running_camera_is_measured_until_it_stops() {

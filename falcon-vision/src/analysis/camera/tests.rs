@@ -371,7 +371,7 @@ fn units(stream: Vec<Vec<u8>>) -> Vec<AnalysisAccessUnit> {
 }
 
 /// The meter hears of every decode, measured from the access unit's
-/// arrival, and of inference only when some ran (adr/0059).
+/// arrival, and of inference only when some ran (adr/0060).
 #[tokio::test]
 async fn the_meter_reads_decoder_lag_and_inference_latency() {
     let behind = Duration::from_secs(5);

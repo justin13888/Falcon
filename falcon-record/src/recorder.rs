@@ -107,7 +107,7 @@ pub struct Recorder {
     /// and every recorder unit test — muxes and stores exactly as before.
     parts: Option<Arc<dyn LivePartSink>>,
     /// Told of every segment indexed, so gaps between them are counted
-    /// (adr/0059).
+    /// (adr/0060).
     meter: Option<Arc<CameraMeter>>,
 }
 
@@ -189,7 +189,7 @@ impl Recorder {
         self
     }
 
-    /// Report the footage recorded to this camera's meter (adr/0059).
+    /// Report the footage recorded to this camera's meter (adr/0060).
     #[must_use]
     pub fn with_meter(mut self, meter: Arc<CameraMeter>) -> Self {
         self.meter = Some(meter);
@@ -2187,7 +2187,7 @@ mod tests {
         }
     }
 
-    /// adr/0059: the hole a reconnect leaves between two recordings is one
+    /// adr/0060: the hole a reconnect leaves between two recordings is one
     /// gap, and consecutive segments of one recording leave none.
     #[tokio::test]
     async fn a_reconnect_is_one_gap_in_the_measured_footage() {
