@@ -22,6 +22,9 @@ pub enum DbError {
     )]
     IntegrityCheck { detail: String },
 
+    #[error("snapshots cover SQLite only: back PostgreSQL up with its own tools")]
+    SnapshotUnsupported,
+
     #[error("not found: {entity} {id}")]
     NotFound { entity: &'static str, id: String },
 

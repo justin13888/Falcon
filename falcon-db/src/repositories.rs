@@ -26,6 +26,7 @@ mod face;
 mod grant;
 mod journal;
 mod recording;
+mod replication;
 mod review;
 mod segment;
 mod session;
@@ -54,6 +55,9 @@ pub use face::{FaceRepo, SqlxFaceRepo};
 pub use grant::{GrantRepo, SqlxGrantRepo};
 pub use journal::{EventJournalRepo, JournalEntry, JournalPage, SqlxEventJournalRepo};
 pub use recording::{RecordingRepo, SqlxRecordingRepo};
+pub use replication::{
+    ReplicationOp, ReplicationRepo, ReplicationStatus, ReplicationTask, SqlxReplicationRepo,
+};
 pub use review::{ReviewFilter, ReviewMark, ReviewRepo, SqlxReviewRepo};
 pub use segment::{SegmentRepo, SegmentWindow, SqlxSegmentRepo};
 pub use session::{SessionRepo, SqlxSessionRepo};
@@ -96,6 +100,8 @@ pub use grant::MockGrantRepo;
 pub use journal::MockEventJournalRepo;
 #[cfg(any(test, feature = "mocks"))]
 pub use recording::MockRecordingRepo;
+#[cfg(any(test, feature = "mocks"))]
+pub use replication::MockReplicationRepo;
 #[cfg(any(test, feature = "mocks"))]
 pub use review::MockReviewRepo;
 #[cfg(any(test, feature = "mocks"))]
@@ -161,6 +167,8 @@ pub struct Repositories {
     pub data_keys: Arc<dyn DataKeyRepo>,
     /// This database's id and the stores it records in (adr/0061).
     pub stores: Arc<dyn StoreIdentityRepo>,
+    /// What each off-site target is still owed (adr/0062).
+    pub replication: Arc<dyn ReplicationRepo>,
 }
 
 impl Repositories {
@@ -191,7 +199,8 @@ impl Repositories {
             arming: Arc::new(SqlxArmingRepo::new(pool.clone())),
             settings: Arc::new(SqlxSettingsRepo::new(pool.clone())),
             data_keys: Arc::new(SqlxDataKeyRepo::new(pool.clone())),
-            stores: Arc::new(SqlxStoreIdentityRepo::new(pool)),
+            stores: Arc::new(SqlxStoreIdentityRepo::new(pool.clone())),
+            replication: Arc::new(SqlxReplicationRepo::new(pool)),
         }
     }
 }

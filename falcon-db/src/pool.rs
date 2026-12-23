@@ -226,6 +226,30 @@ impl Pool {
         }
     }
 
+    /// Write a compact, consistent copy of the database to the new file
+    /// `path` with `VACUUM INTO`, while the pool stays in use (adr/0062).
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::SnapshotUnsupported`] on PostgreSQL, or SQLite's error,
+    /// such as when `path` already exists.
+    #[instrument(skip(self))]
+    pub async fn snapshot_into(&self, path: &std::path::Path) -> Result<(), DbError> {
+        let Inner::Sqlite(pool) = &self.inner else {
+            return Err(DbError::SnapshotUnsupported);
+        };
+        let Some(path) = path.to_str() else {
+            return Err(DbError::Sqlx(sqlx::Error::Configuration(
+                format!("snapshot path {} is not valid UTF-8", path.display()).into(),
+            )));
+        };
+        sqlx::query("VACUUM INTO $1")
+            .bind(path)
+            .execute(pool)
+            .await?;
+        Ok(())
+    }
+
     /// Convenience for tests: build a pool against `sqlite::memory:` with
     /// migrations applied.
     pub async fn connect_in_memory_for_tests() -> Result<Self, DbError> {
@@ -413,6 +437,32 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(synchronous, 1, "PRAGMA synchronous must be NORMAL (1)");
+    }
+
+    /// A snapshot is a whole database of its own: what was committed before
+    /// it is there, rows still only in the WAL included, and an existing
+    /// file is never overwritten.
+    #[tokio::test]
+    async fn a_snapshot_is_a_database_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let (pool, _path) = file_backed(&dir, DatabaseConfig::default()).await;
+        write_burst(&pool, 3).await;
+        let copy = dir.path().join("copy.sqlite");
+        pool.snapshot_into(&copy).await.unwrap();
+        write_burst(&pool, 1).await;
+        assert!(pool.snapshot_into(&copy).await.is_err());
+
+        let opened = Pool::connect(&DatabaseConfig {
+            url: format!("sqlite://{}", copy.display()),
+            ..DatabaseConfig::default()
+        })
+        .await
+        .unwrap();
+        let (rows,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM wal_burst")
+            .fetch_one(opened.sqlite())
+            .await
+            .unwrap();
+        assert_eq!(rows, 3);
     }
 
     /// Read `falcon_db_wal_checkpoint_total` out of a debugging-recorder
