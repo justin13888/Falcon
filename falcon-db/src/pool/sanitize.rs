@@ -3,13 +3,24 @@
 #[cfg(test)]
 mod tests;
 
+/// Shown instead of a string whose secret cannot be located.
+const REDACTED: &str = "<redacted>";
+
 /// The URL with what may hold a secret removed, for logs and errors: the
 /// query string (`?password=…` is legal in a PostgreSQL URL) and the
 /// userinfo's password (`postgres://user:secret@host`). A string that is
 /// not a URL may be a libpq keyword/value string (`host=db password=…`), so
-/// its `password` pair is dropped too.
+/// its `password` pair is dropped too, even where a value holds `://`.
+///
+/// Credentials after a `://` that does not follow a scheme (an environment
+/// assignment, a quoted URL) have no boundary to cut them at, so such a
+/// string is replaced by [`REDACTED`].
 pub(super) fn sanitize_url(url: &str) -> String {
-    let Some((scheme, rest)) = url.split_once("://") else {
+    let split = url.split_once("://");
+    let Some((scheme, rest)) = split.filter(|(scheme, _)| is_scheme(scheme)) else {
+        if split.is_some_and(|(_, rest)| rest.contains('@')) {
+            return REDACTED.to_owned();
+        }
         let kept = without_password_pair(url);
         return kept.split('?').next().unwrap_or(&kept).to_owned();
     };
@@ -22,6 +33,14 @@ pub(super) fn sanitize_url(url: &str) -> String {
         }
         None => format!("{scheme}://{rest}"),
     }
+}
+
+/// Whether `s` is a URL scheme: a letter, then letters, digits, `+`, `-` and
+/// `.` (RFC 3986, section 3.1).
+fn is_scheme(s: &str) -> bool {
+    s.starts_with(|c: char| c.is_ascii_alphabetic())
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
 }
 
 /// `s` with every libpq `password = value` pair removed and every other
