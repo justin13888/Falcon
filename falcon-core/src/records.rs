@@ -92,7 +92,7 @@ pub struct ReviewItemRow {
     pub false_positive_at: Option<Timestamp>,
 }
 
-/// What a still frame shows (adr/0064).
+/// What a still frame shows (adr/0065).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StillKind {
@@ -139,7 +139,7 @@ pub struct PreviewTiles {
     pub offsets_ms: Vec<u32>,
 }
 
-/// One stored JPEG still (adr/0064), cut from a frame analysis decoded with
+/// One stored JPEG still (adr/0065), cut from a frame analysis decoded with
 /// the camera's masks applied.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StillRow {

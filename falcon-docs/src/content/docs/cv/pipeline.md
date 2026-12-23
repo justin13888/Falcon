@@ -88,7 +88,7 @@ more cores.
 
 Analysis also cuts JPEG stills from the frames it has already decoded and
 masked
-([ADR 0064](/developer/decisions/0064-still-frames-from-analysis/),
+([ADR 0065](/developer/decisions/0065-still-frames-from-analysis/),
 `falcon-vision/src/analysis/stills.rs`). None costs a decode.
 
 | Kind | Shows | Stored |
@@ -108,7 +108,7 @@ analysis. They are sealed like footage and deleted by
 
 A camera without detection, or whose analysed stream is H.265, has none. Its
 main stream can still be shown
-[on demand](../api/http.md#still-frames-adr0064) if that is H.264.
+[on demand](../api/http.md#still-frames-adr0065) if that is H.264.
 
 ## Design
 

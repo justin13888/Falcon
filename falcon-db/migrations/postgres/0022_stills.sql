@@ -1,4 +1,4 @@
--- PostgreSQL twin of sqlite/0021_stills.sql (adr/0064). Storage forms:
+-- PostgreSQL twin of sqlite/0022_stills.sql (adr/0065). Storage forms:
 -- 0001_init.sql.
 CREATE TABLE stills (
     id             TEXT PRIMARY KEY,

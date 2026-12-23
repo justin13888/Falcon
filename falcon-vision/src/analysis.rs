@@ -9,7 +9,7 @@
 //! grouped into review items whose severity its zones decide (adr/0038). A
 //! camera whose results stay late is sampled less often until they are
 //! prompt again (adr/0062). The frames decoded for all this also become the
-//! camera's snapshots, thumbnails and timeline previews (adr/0064).
+//! camera's snapshots, thumbnails and timeline previews (adr/0065).
 
 mod camera;
 mod decode;

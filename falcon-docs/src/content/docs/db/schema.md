@@ -492,9 +492,9 @@ storage_key)`): `op` (`copy`/`delete`), `backfill`, `queued_at`,
 `version` and `last_error`. Replacing an operation raises `version`, so an
 attempt already running cannot settle the newer one.
 
-### Migration 0021 — stills
+### Migration 0022 — stills
 
-`0021_stills.sql` (adr/0064, [cv/pipeline](../cv/pipeline.md)) adds
+`0022_stills.sql` (adr/0065, [cv/pipeline](../cv/pipeline.md)) adds
 `stills`, one row per stored JPEG: `kind` (`snapshot`/`thumbnail`/
 `preview`), `review_item_id` and `label` (`NULL` for a preview),
 `started_at`/`ended_at`, `width`/`height`, `tiles_json` (a preview's tile

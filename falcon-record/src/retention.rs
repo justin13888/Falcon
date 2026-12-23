@@ -124,7 +124,7 @@ pub struct SweepReport {
     /// Non-event chunks found to overlap a review item at expiry or under
     /// the quota and kept as event footage instead.
     pub promoted: usize,
-    /// Still frames deleted (adr/0064).
+    /// Still frames deleted (adr/0065).
     pub stills: usize,
 }
 
@@ -238,7 +238,7 @@ impl RetentionSweeper {
         self
     }
 
-    /// Sweep the cameras' still frames too (adr/0064).
+    /// Sweep the cameras' still frames too (adr/0065).
     #[must_use]
     pub fn with_stills(mut self, stills: Arc<dyn StillRepo>) -> Self {
         self.stills = Some(stills);

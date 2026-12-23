@@ -1,4 +1,4 @@
-//! `/api/stills`: the pictures analysis keeps (adr/0064), and a camera's
+//! `/api/stills`: the pictures analysis keeps (adr/0065), and a camera's
 //! on-demand snapshot.
 
 use std::sync::Arc;

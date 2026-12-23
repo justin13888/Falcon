@@ -1,4 +1,4 @@
-//! Retention of still frames (adr/0064): the part of a sweep that keeps
+//! Retention of still frames (adr/0065): the part of a sweep that keeps
 //! snapshots and thumbnails as long as their camera's event footage and
 //! previews as long as the footage they show.
 

@@ -1,4 +1,4 @@
--- Still frames (adr/0064): one row per stored JPEG, cut from a frame
+-- Still frames (adr/0065): one row per stored JPEG, cut from a frame
 -- analysis had decoded. A `snapshot` and a `thumbnail` show the review item
 -- they name; a `preview` is a sheet of small frames covering
 -- `started_at`..`ended_at`, cut up as `tiles_json` says (NULL otherwise).

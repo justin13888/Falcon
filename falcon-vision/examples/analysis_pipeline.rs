@@ -19,7 +19,7 @@
 //! it stays a detection. A mask over the top-left corner blanks those
 //! pixels before motion detection and inference ever see them.
 //!
-//! The same decoded frames become **stills** (adr/0064): a snapshot of the
+//! The same decoded frames become **stills** (adr/0065): a snapshot of the
 //! frame the item opened on, a thumbnail of its best object and a preview
 //! sheet for the timeline, with no decode of their own.
 //!
@@ -152,7 +152,7 @@ impl ReviewSink for PrintingSink {
     }
 }
 
-/// Stills are sealed and stored beside the footage in falcon (adr/0064).
+/// Stills are sealed and stored beside the footage in falcon (adr/0065).
 #[async_trait]
 impl StillStore for PrintingSink {
     async fn put(&self, still: &StillRow, jpeg: Bytes) -> Result<(), PortError> {

@@ -1,4 +1,4 @@
-//! Still frames of a real stream, through the whole analyzer (adr/0064).
+//! Still frames of a real stream, through the whole analyzer (adr/0065).
 
 use falcon_core::{StillKind, StillRow};
 

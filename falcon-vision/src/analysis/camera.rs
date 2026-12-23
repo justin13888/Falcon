@@ -19,7 +19,7 @@
 //!
 //! Every decoded frame has the camera's masks applied first, so masked
 //! pixels reach neither motion, inference nor the face stack (adr/0038), nor
-//! the still frames cut from what was decoded anyway (adr/0064).
+//! the still frames cut from what was decoded anyway (adr/0065).
 //!
 //! A camera whose motion source is its own ONVIF detector (adr/0035)
 //! decodes only while that detector reports motion, resuming at a

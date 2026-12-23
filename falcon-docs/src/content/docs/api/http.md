@@ -55,7 +55,7 @@ one `Probes`, so their probe answers are identical.
 | `GET /version` | main | `version` | **none, deliberately** | `200` JSON `{version, revision, license, sourceUrl}`. Falcon is AGPL-3.0-only and is reached over a network, so licence section 13 owes every remote user the Corresponding Source of the version they are talking to; an offer that first demands credentials is not an offer. Carries a version, a build revision (`null` unless the build set `FALCON_GIT_SHA`), a licence identifier and a URL — no configuration, no camera, no deployment detail |
 | `GET /api/system/camera-health` | main | `camera_health` | `view`; granted cameras only | per camera: bitrate, fps, gaps, decoder lag, inference latency, analysis rate; see [Health](#health-adr0060) |
 | `GET /api/system/storage-health` | main | `storage_health` | `admin` | disk space, footage against each quota, and when either runs out |
-| `GET /api/stills` | main | `list_stills` | `view`; granted cameras only | stored still frames, newest first; see [Still frames](#still-frames-adr0064) |
+| `GET /api/stills` | main | `list_stills` | `view`; granted cameras only | stored still frames, newest first; see [Still frames](#still-frames-adr0065) |
 | `GET /api/stills/{id}/image` | main | `still_image` | `view`; granted cameras only | `image/jpeg` |
 | `GET /api/cameras/{id}/snapshot` | main | `camera_snapshot` | `view`; granted cameras only | `image/jpeg` of the main stream now |
 | `GET /metrics` | ops only | `render_metrics` | none | `Content-Type: text/plain; version=0.0.4`; never on the main bind (adr/0017) |
@@ -193,7 +193,7 @@ The disk's limit is `storage.disk_min_free_bytes`, where eviction starts
 unless disabled, not zero. Retention skips a camera whose recording settings
 cannot be read, so all its footage is counted, as kept forever. The endpoint reads the whole footage index: poll it in minutes.
 
-### Still frames (adr/0064)
+### Still frames (adr/0065)
 
 **`/api/stills`** lists what [analysis stored](../cv/pipeline.md#still-frames):
 filter by `review_item_id` for an item's snapshot and thumbnail, or by

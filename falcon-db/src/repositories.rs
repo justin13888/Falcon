@@ -173,7 +173,7 @@ pub struct Repositories {
     pub stores: Arc<dyn StoreIdentityRepo>,
     /// What each off-site target is still owed (adr/0063).
     pub replication: Arc<dyn ReplicationRepo>,
-    /// Still frames (adr/0064).
+    /// Still frames (adr/0065).
     pub stills: Arc<dyn StillRepo>,
 }
 

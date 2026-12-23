@@ -1,4 +1,4 @@
-//! `/api/stills` and `/api/cameras/{id}/snapshot` (adr/0064): listing,
+//! `/api/stills` and `/api/cameras/{id}/snapshot` (adr/0065): listing,
 //! images, and who may see them.
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]

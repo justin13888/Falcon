@@ -118,7 +118,7 @@ define_id!(
     "ReviewItemId"
 );
 define_id!(
-    /// Identifier for a stored still frame (adr/0064).
+    /// Identifier for a stored still frame (adr/0065).
     StillId,
     "StillId"
 );

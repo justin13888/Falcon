@@ -33,7 +33,7 @@ pub struct AnalysisOutputs {
     pub cursors: Option<RecordingCursors>,
     /// Rows whose insert failed wait here for a retry instead of being lost.
     pub deferred: Option<Arc<DeferredWriteQueue>>,
-    /// Where still frames are kept (adr/0064); `None` keeps none.
+    /// Where still frames are kept (adr/0065); `None` keeps none.
     pub stills: Option<Arc<dyn StillStore>>,
 }
 

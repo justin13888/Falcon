@@ -73,7 +73,7 @@ heart of it — the implementation-selection matrix.
    via `with_keyframe_broadcaster` — which installs `tee_keyframes` inside
    the supervised chain ([stream/keyframes](../stream/keyframes.md)). A
    `snapshot-tap` task holds its latest keyframe in `Snapshots`
-   (`falcon-server/src/snapshots.rs`, adr/0064), decoded only when a
+   (`falcon-server/src/snapshots.rs`, adr/0065), decoded only when a
    snapshot is asked for. A motion-gated camera
    also gets a forwarder task pumping its subscription into the motion
    gates' decode pump — motion gating is a decoded-keyframe consumer

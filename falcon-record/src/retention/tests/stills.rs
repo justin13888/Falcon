@@ -1,4 +1,4 @@
-//! Still-frame retention (adr/0064).
+//! Still-frame retention (adr/0065).
 
 use falcon_core::{StillId, StillKind, StillRow};
 use falcon_db::SqlxStillRepo;

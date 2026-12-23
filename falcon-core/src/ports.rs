@@ -72,7 +72,7 @@ pub trait ReviewSink: Send + Sync + 'static {
     ) -> Result<u64, PortError>;
 }
 
-/// Where still frames are kept (adr/0064): analysis stores them and the API
+/// Where still frames are kept (adr/0065): analysis stores them and the API
 /// serves them.
 #[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
 #[async_trait]

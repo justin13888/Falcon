@@ -1,4 +1,4 @@
-//! Where still frames are kept (adr/0064): the [`StillStore`] port over the
+//! Where still frames are kept (adr/0065): the [`StillStore`] port over the
 //! chunk store, which seals each one under its camera's data key whenever
 //! footage is, and the `stills` table.
 

@@ -1,4 +1,4 @@
-//! On-demand snapshots of main streams (adr/0064): each running camera
+//! On-demand snapshots of main streams (adr/0065): each running camera
 //! keeps its latest main keyframe here, and it is decoded only when a
 //! snapshot is asked for.
 

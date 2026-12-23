@@ -1,4 +1,4 @@
-//! Still frames (adr/0064): one row per stored JPEG. A row names its
+//! Still frames (adr/0065): one row per stored JPEG. A row names its
 //! object, so it is written before the object and deleted after it.
 
 use async_trait::async_trait;

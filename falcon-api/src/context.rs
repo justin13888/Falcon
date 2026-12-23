@@ -110,7 +110,7 @@ pub enum SnapshotError {
     Undecodable,
 }
 
-/// Makes a JPEG of a camera's main stream when asked (adr/0064).
+/// Makes a JPEG of a camera's main stream when asked (adr/0065).
 #[async_trait]
 pub trait SnapshotSource: Send + Sync {
     /// The camera's latest main-stream keyframe, masked, at full size.
@@ -159,7 +159,7 @@ pub struct ApiContext {
     pub alerts: Arc<dyn AlertNotifier>,
     /// What each running camera is doing (adr/0060).
     pub camera_stats: CameraStats,
-    /// Reads the still frames analysis stored (adr/0064).
+    /// Reads the still frames analysis stored (adr/0065).
     pub stills: Arc<dyn StillStore>,
     /// Makes snapshots of the main streams of running cameras.
     pub snapshots: Arc<dyn SnapshotSource>,

@@ -1,4 +1,4 @@
-//! Still frames cut from the frames analysis decodes (adr/0064): a snapshot
+//! Still frames cut from the frames analysis decodes (adr/0065): a snapshot
 //! of the frame each review item opened on, a thumbnail of its best object,
 //! and preview sheets for scrubbing the timeline.
 //!
@@ -245,7 +245,7 @@ impl StillCapture {
 }
 
 /// Decode one self-contained H.264 keyframe, parameter sets in-band, and
-/// encode it at full size as a JPEG with `masks` applied (adr/0064). It
+/// encode it at full size as a JPEG with `masks` applied (adr/0065). It
 /// blocks for the decode, so call it on a blocking thread.
 ///
 /// # Errors

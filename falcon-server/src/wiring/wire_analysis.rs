@@ -67,7 +67,7 @@ pub(crate) struct AnalysisRigParts<'a> {
     pub(crate) persistence_health: &'a Arc<HealthSignal>,
     pub(crate) cursors: &'a RecordingCursors,
     pub(crate) faces: Option<FaceStack>,
-    /// Where still frames are kept (adr/0064).
+    /// Where still frames are kept (adr/0065).
     pub(crate) stills: Arc<dyn StillStore>,
 }
 

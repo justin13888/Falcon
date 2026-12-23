@@ -97,7 +97,7 @@ pub(crate) struct CameraRegistryDeps {
     /// begins a meter the chain writes to, `stop` ends it.
     pub stats: CameraStats,
     /// Each running camera's latest main keyframe, for the snapshot
-    /// endpoint (adr/0064).
+    /// endpoint (adr/0065).
     pub snapshots: Arc<Snapshots>,
 }
 
@@ -271,7 +271,7 @@ impl CameraRegistry {
         .with_meter(meter.clone());
 
         // Per-camera keyframe tee ([server/wiring] keyframe-tee row): every
-        // camera holds its latest keyframe for snapshots (adr/0064); a
+        // camera holds its latest keyframe for snapshots (adr/0065); a
         // motion-mode camera's keyframes feed the decode pump, since
         // `LumaDeltaGate` consumes its decoded keyframes ([stream/keyframes]
         // "Two consumers") and an unfed gate would mark no chunk as motion;
@@ -676,7 +676,7 @@ mod tests {
         assert!(registry.deps.stats.snapshot(id).is_none());
     }
 
-    /// adr/0064: every running camera's main keyframes reach the snapshot
+    /// adr/0065: every running camera's main keyframes reach the snapshot
     /// source, whatever else reads them, until it stops.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_running_camera_answers_snapshots_until_it_stops() {

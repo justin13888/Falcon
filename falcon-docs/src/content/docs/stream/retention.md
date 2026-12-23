@@ -59,7 +59,7 @@ cascade). Counters: `falcon_retention_tiered_total{tier}`,
 
 ### Still frames
 
-After the footage, each sweep deletes the stills (adr/0064,
+After the footage, each sweep deletes the stills (adr/0065,
 [../cv/pipeline.md](../cv/pipeline.md)) nothing keeps any more, object
 first, then row:
 
