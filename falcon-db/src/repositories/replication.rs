@@ -139,6 +139,8 @@ pub trait ReplicationRepo: Send + Sync + 'static {
     async fn sealed_chunks(&self, after: &str, limit: u32) -> Result<Vec<(String, u64)>, DbError>;
     /// Every recording's stored init segment.
     async fn init_segments(&self) -> Result<Vec<String>, DbError>;
+    /// When the newest chunk, sealed or open, began.
+    async fn last_chunk_started_at(&self) -> Result<Option<Timestamp>, DbError>;
 }
 
 #[derive(Debug, Clone)]
@@ -456,6 +458,16 @@ impl ReplicationRepo for SqlxReplicationRepo {
         .fetch_all(p)
         .await?))
     }
+
+    #[instrument(skip(self))]
+    async fn last_chunk_started_at(&self) -> Result<Option<Timestamp>, DbError> {
+        let last: Option<SqlTimestamp> = on_pool!(self.pool, |p| sqlx::query_scalar(
+            "SELECT MAX(started_at) FROM chunks"
+        )
+        .fetch_one(p)
+        .await?);
+        Ok(last.map(|at| at.0))
+    }
 }
 
 fn invalid(detail: String) -> DbError {
@@ -761,8 +773,10 @@ mod tests {
     }
 
     async fn stored_objects_are_listed_in_pages(pool: Pool) {
+        let repo = repo(pool.clone(), &[]).await;
+        assert_eq!(repo.last_chunk_started_at().await.unwrap(), None);
         let keys = footage(&pool, 3).await;
-        let repo = repo(pool, &[]).await;
+        assert_eq!(repo.last_chunk_started_at().await.unwrap(), Some(at(0)));
         let first = repo.sealed_chunks("", 2).await.unwrap();
         assert_eq!(first, [(keys[0].clone(), 1), (keys[1].clone(), 2)]);
         let rest = repo.sealed_chunks(&keys[1], 2).await.unwrap();

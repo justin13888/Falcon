@@ -2,11 +2,13 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use eyre::{Result, WrapErr as _};
 use falcon_core::{FalconConfig, RecordingId};
 use falcon_db::Repositories;
 use falcon_storage::{ChunkStore, Envelope, FragmentRange, Spool, StorageKey, StoreRole};
+use jiff::{SignedDuration, Timestamp};
 
 use super::archive::Archive;
 use super::{Reached, Report, VerifyArgs};
@@ -17,6 +19,9 @@ const PAGE: u32 = 1000;
 const FOOTAGE_PREFIX: &str = "cameras/";
 /// Problems printed per replica; the rest are counted.
 const SHOWN: usize = 20;
+/// How far a snapshot's time may be off beyond the schedule: what storing
+/// and copying one may take, or two hosts' clocks differ by.
+const SLACK: SignedDuration = SignedDuration::from_mins(15);
 
 /// Check every configured replica.
 pub(super) async fn run(
@@ -84,7 +89,7 @@ impl Check<'_> {
         {
             self.problems.push(e.to_string());
         }
-        self.snapshot().await;
+        self.snapshot().await?;
         let stored = self.listing().await?;
         let mut held = 0_u64;
         let mut after = String::new();
@@ -162,12 +167,13 @@ impl Check<'_> {
         Ok(false)
     }
 
-    /// Open the replica's newest snapshot in full.
-    async fn snapshot(&mut self) {
+    /// Open the replica's newest snapshot in full, and check that it covers
+    /// the footage recorded up to two snapshot intervals ago.
+    async fn snapshot(&mut self) -> Result<()> {
         if !self.cfg.storage.snapshots.enabled {
             self.notes
                 .push("database snapshots are off: back the database up yourself".to_string());
-            return;
+            return Ok(());
         }
         if self.cfg.database.sqlite_path().is_none() {
             self.notes.push(
@@ -175,7 +181,7 @@ impl Check<'_> {
                  own tools"
                     .to_string(),
             );
-            return;
+            return Ok(());
         }
         let archive = Archive::new(self.replica.storage.clone(), self.envelope.clone());
         let checked = async {
@@ -186,15 +192,23 @@ impl Check<'_> {
             Ok::<_, eyre::Report>(Some(newest))
         };
         match checked.await {
-            Ok(Some(newest)) => self.notes.push(format!(
-                "database snapshot {} opens, taken {}",
-                newest.name, newest.manifest.created_at
-            )),
+            Ok(Some(newest)) => {
+                let taken = newest.manifest.created_at;
+                self.notes.push(format!(
+                    "database snapshot {} opens, taken {taken}",
+                    newest.name
+                ));
+                let recorded = self.repos.replication.last_chunk_started_at().await?;
+                let interval = self.cfg.storage.snapshots.interval;
+                self.problems
+                    .extend(outdated(taken, recorded, Timestamp::now(), interval));
+            }
             Ok(None) => self
                 .problems
                 .push("it holds no whole database snapshot".to_string()),
             Err(e) => self.problems.push(format!("{e:#}")),
         }
+        Ok(())
     }
 
     /// The replica as playback would read it.
@@ -243,4 +257,31 @@ impl Check<'_> {
         }
         Ok(())
     }
+}
+
+/// What is wrong with the age of the newest snapshot, `taken` when the newest
+/// chunk began at `recorded`. It is measured against the footage, not `now`:
+/// a server that is off, or was just restored, has nothing newer to back up.
+fn outdated(
+    taken: Timestamp,
+    recorded: Option<Timestamp>,
+    now: Timestamp,
+    interval: Duration,
+) -> Option<String> {
+    if taken.duration_since(now) > SLACK {
+        return Some(format!(
+            "the newest database snapshot is dated {taken}, ahead of the clock: a restore takes \
+             it first, however old it is"
+        ));
+    }
+    let behind = recorded?.duration_since(taken);
+    let interval = SignedDuration::try_from(interval).unwrap_or(SignedDuration::MAX);
+    let allowed = interval.saturating_mul(2).saturating_add(SLACK);
+    (behind > allowed).then(|| {
+        format!(
+            "the newest database snapshot is {:#} older than the newest footage, though one is \
+             due every {interval:#} (storage.snapshots.interval)",
+            SignedDuration::from_mins(behind.as_mins())
+        )
+    })
 }

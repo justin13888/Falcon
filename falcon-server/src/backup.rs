@@ -23,7 +23,8 @@ pub(crate) use schedule::spawn as spawn_snapshotter;
 pub(crate) enum BackupCommand {
     /// Check that every replica holds what the database says it should: each
     /// stored chunk at its size, and a database snapshot the master key
-    /// opens. Copies still queued are counted, not failed. Changes nothing.
+    /// opens, about as recent as the footage. Chunks still queued are
+    /// counted, not failed. Changes nothing.
     /// Exits nonzero when a replica lacks anything.
     Verify(VerifyArgs),
     /// Rebuild a lost server from a replica: the database from its newest
