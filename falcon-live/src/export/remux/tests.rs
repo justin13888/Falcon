@@ -320,11 +320,15 @@ fn params(sps_tail: u8, audio: bool, sample_rate: u32) -> StreamParameters {
 const KEYFRAME_SIZE: usize = 100;
 
 /// One fragment's worth of footage: video frames 33 ms apart, each `sizes`
-/// long, a keyframe first and at every [`KEYFRAME_SIZE`]; and, with audio, 20 ms of G.711 per 20 ms of
-/// the first `audio_ms`, at the recording's `audio_rate`.
+/// long, a keyframe first and at every [`KEYFRAME_SIZE`]; and, with audio,
+/// 20 ms of G.711 per 20 ms of the first `audio_ms`, at the recording's
+/// `audio_rate`.
 #[derive(Debug, Clone)]
 pub(crate) struct Fragment {
     sizes: Vec<usize>,
+    /// The first frame is no keyframe, as when the recorder cuts at its
+    /// maximum length before one arrives.
+    mid_gop: bool,
     audio_ms: u64,
 }
 
@@ -379,7 +383,7 @@ pub(crate) async fn recorded(recordings: &[Recording]) -> Footage {
             let mut frames = Vec::new();
             let start_ms = t;
             for (i, &size) in frag.sizes.iter().enumerate() {
-                let key = i == 0 || size >= KEYFRAME_SIZE;
+                let key = (i == 0 && !frag.mid_gop) || size >= KEYFRAME_SIZE;
                 // No zero byte: Annex-B parsing would read zeros as a
                 // start code or trailing padding and change the NALs.
                 let body: Vec<u8> = (0..size)
@@ -443,6 +447,11 @@ fn export(footage: &Footage) -> Vec<u8> {
 
 /// [`export`], as a `timelapse`.
 fn export_as(footage: &Footage, timelapse: Option<Timelapse>) -> Vec<u8> {
+    try_export_as(footage, timelapse).expect("something to lay out")
+}
+
+/// [`export_as`], or `None` when nothing was laid out.
+fn try_export_as(footage: &Footage, timelapse: Option<Timelapse>) -> Option<Vec<u8>> {
     let mut builder = ClipBuilder::new(timelapse);
     let mut current = None;
     for (i, (r, bytes)) in footage.fragments.iter().enumerate() {
@@ -452,7 +461,7 @@ fn export_as(footage: &Footage, timelapse: Option<Timelapse>) -> Vec<u8> {
         }
         builder.add_fragment(i, bytes).unwrap();
     }
-    let layout = builder.finish(jiff::Timestamp::UNIX_EPOCH).unwrap();
+    let layout = builder.finish(jiff::Timestamp::UNIX_EPOCH)?;
     let mut file = layout.header.to_vec();
     for (c, start) in layout.chunks.iter().zip(&layout.starts) {
         assert_eq!(*start, file.len() as u64, "chunk starts where the file is");
@@ -460,7 +469,7 @@ fn export_as(footage: &Footage, timelapse: Option<Timelapse>) -> Vec<u8> {
         file.extend_from_slice(&frag[c.offset as usize..(c.offset + c.len) as usize]);
     }
     assert_eq!(file.len() as u64, layout.len);
-    file
+    Some(file)
 }
 
 fn video(d: &Demuxed) -> &DTrack {
@@ -486,6 +495,7 @@ pub(crate) fn video_only(fragments: &[&[usize]]) -> Recording {
             .iter()
             .map(|sizes| Fragment {
                 sizes: sizes.to_vec(),
+                mid_gop: false,
                 audio_ms: 0,
             })
             .collect(),
@@ -517,11 +527,18 @@ pub(crate) fn assert_holds(file: &[u8], footage: &Footage, kept: &[usize]) {
 const FRAME_MS: u64 = 33;
 
 impl Footage {
+    /// The video frames before the first keyframe, which no timelapse can
+    /// show.
+    fn lead_in(&self) -> usize {
+        let video = &self.expected.video;
+        video.iter().take_while(|(_, key)| !key).count()
+    }
+
     /// Each keyframe's sample bytes and when it was recorded, in
-    /// milliseconds of footage.
+    /// milliseconds of footage after the first keyframe.
     fn keyframes(&self) -> Vec<(u64, Vec<u8>)> {
         (0u64..)
-            .zip(&self.expected.video)
+            .zip(&self.expected.video[self.lead_in()..])
             .filter(|(_, (_, key))| *key)
             .map(|(i, (data, _))| (i * FRAME_MS, data.clone()))
             .collect()
@@ -609,10 +626,12 @@ fn fragments_play_back_to_back_and_every_keyframe_is_a_sync_sample() {
         fragments: vec![
             Fragment {
                 sizes: vec![30, 5, 5],
+                mid_gop: false,
                 audio_ms: 0,
             },
             Fragment {
                 sizes: vec![31, 6],
+                mid_gop: false,
                 audio_ms: 0,
             },
         ],
@@ -661,6 +680,7 @@ fn audio_is_kept_and_realigned_at_each_recording_boundary() {
         audio_rate: 8000,
         fragments: vec![Fragment {
             sizes: vec![20, 4, 4],
+            mid_gop: false,
             audio_ms,
         }],
     };
@@ -691,6 +711,7 @@ fn a_later_recording_at_another_sample_rate_is_rescaled_to_the_tracks_timescale(
         audio_rate,
         fragments: vec![Fragment {
             sizes: vec![20, 4, 4],
+            mid_gop: false,
             audio_ms: 100,
         }],
     };
@@ -872,6 +893,7 @@ fn a_keyframe_inside_a_fragment_is_shown_and_the_audio_left_out() {
         audio_rate: 8000,
         fragments: vec![Fragment {
             sizes: vec![20, 4, 4, 100, 5, 5, 101],
+            mid_gop: false,
             audio_ms: 200,
         }],
     }]);
@@ -934,6 +956,39 @@ fn a_timelapse_spans_recordings_and_their_codec_configurations() {
 }
 
 #[test]
+fn a_timelapse_leaves_out_what_comes_before_the_first_keyframe() {
+    // Ten frames before the first keyframe, then keyframes 330 ms apart,
+    // the last of them held through a fragment that has none.
+    let mut rec = video_only(&[&[9; 10], &[10; 10], &[11; 10], &[12; 10]]);
+    rec.fragments[0].mid_gop = true;
+    rec.fragments[3].mid_gop = true;
+    let footage = record(&[rec]);
+    assert_eq!(footage.lead_in(), 10);
+    let shown: Vec<Vec<u8>> = [10, 20]
+        .map(|i| footage.expected.video[i].0.clone())
+        .to_vec();
+
+    let frames = timelapse_frames(&export_as(&footage, Some(speed(3))), &footage);
+    // 330 ms and 660 ms at three times the speed, on 40 ms slots: 990 ms of
+    // footage, not the 1320 ms recorded.
+    let want: Vec<(Vec<u8>, u64, u64)> =
+        vec![(shown[0].clone(), 0, 120), (shown[1].clone(), 120, 200)];
+    assert_eq!(frames, want);
+}
+
+#[test]
+fn video_with_no_keyframe_has_no_timelapse() {
+    let mut rec = video_only(&[&[9; 10], &[10; 10]]);
+    for f in &mut rec.fragments {
+        f.mid_gop = true;
+    }
+    let footage = record(&[rec]);
+    for t in [speed(2), seconds(1)] {
+        assert_eq!(try_export_as(&footage, Some(t)), None);
+    }
+}
+
+#[test]
 fn footage_with_no_video_has_no_timelapse() {
     let footage = record(&[one(&[20, 4])]);
     let mut init = Init::parse(&footage.inits[0]).unwrap();
@@ -956,9 +1011,14 @@ fn recording_strategy() -> impl Strategy<Value = Recording> {
         prop::collection::vec(
             (
                 prop::collection::vec(prop_oneof![4 => 1usize..64, 1 => 100usize..120], 1..8),
+                prop::bool::weighted(0.3),
                 0u64..300,
             )
-                .prop_map(|(sizes, audio_ms)| Fragment { sizes, audio_ms }),
+                .prop_map(|(sizes, mid_gop, audio_ms)| Fragment {
+                    sizes,
+                    mid_gop,
+                    audio_ms,
+                }),
             1..4,
         ),
     )
@@ -1010,20 +1070,26 @@ proptest! {
 
     /// Whatever the footage and speed, a timelapse holds only recorded
     /// keyframes, in order from the first, at most 25 a second, each within
-    /// half a frame of its sped-up time, and lasts as long as asked.
+    /// half a frame of its sped-up time, and lasts as long as asked. Time
+    /// counts from the first keyframe; without one there is no timelapse.
     #[test]
     fn every_timelapse_shows_keyframes_at_their_sped_up_time(
         recordings in prop::collection::vec(recording_strategy(), 1..4),
         timelapse in timelapse_strategy(),
     ) {
         let footage = record(&recordings);
-        let frames = timelapse_frames(&export_as(&footage, Some(timelapse)), &footage);
-        let recorded = footage.expected.video.len() as f64 * FRAME_MS as f64;
+        let keyframes = footage.keyframes();
+        let Some(file) = try_export_as(&footage, Some(timelapse)) else {
+            prop_assert!(keyframes.is_empty());
+            return Ok(());
+        };
+        let frames = timelapse_frames(&file, &footage);
+        let shown = footage.expected.video.len() - footage.lead_in();
+        let recorded = shown as f64 * FRAME_MS as f64;
         let factor = match timelapse {
             Timelapse::Speed(s) => f64::from(s.get()),
             Timelapse::Seconds(s) => (recorded / (f64::from(s.get()) * 1000.0)).max(1.0),
         };
-        let keyframes = footage.keyframes();
         prop_assert_eq!(&frames[0].0, &keyframes[0].1);
         let mut rest = keyframes.iter();
         for (data, start, _) in &frames {
