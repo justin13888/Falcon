@@ -118,8 +118,10 @@ enum Attempt {
 /// How a pass over a target's queue ended.
 #[derive(Debug, PartialEq, Eq)]
 enum Pass {
-    /// Nothing was due, which says nothing about the target.
+    /// The target was sent nothing, or nothing that could be read, which
+    /// says nothing about it.
     Idle,
+    /// The target took, or already held, something.
     CaughtUp,
     TargetFailed(String),
 }
@@ -242,10 +244,13 @@ impl Replicator {
                         })
                     }
                 };
+                let took = matches!(attempt, Attempt::Done | Attempt::Held);
                 if let Some(error) = self.settle(&claimed, attempt).await? {
                     return Ok(Pass::TargetFailed(error));
                 }
-                outcome = Pass::CaughtUp;
+                if took {
+                    outcome = Pass::CaughtUp;
+                }
             }
         }
     }
