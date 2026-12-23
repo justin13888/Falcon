@@ -5,11 +5,14 @@ use falcon_core::RecordingSettings;
 
 /// Farther than this, growth measured over a day predicts nothing.
 const HORIZON_DAYS: f64 = 365.0;
+/// A camera holding this much of its quota is held there by it: retention
+/// trims to just under.
+const HELD_BY_QUOTA: f64 = 0.9;
 
 /// Where a store is heading.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum Forecast {
-    /// Growth has not been observed for long enough.
+    /// Growth has not been observed for long enough, or not all of it.
     Unknown,
     /// The limit is not reached within a year.
     Stable,
@@ -64,7 +67,7 @@ pub(super) struct Footage {
 }
 
 /// Bytes kept of a tier, and what was added to them a day: `None` when the
-/// camera has too little history to tell.
+/// camera has too little history to tell, or some of it may be deleted.
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct TierBytes {
     pub bytes: u64,
@@ -106,6 +109,13 @@ impl Footage {
         (then.min(self.quota.unwrap_or(f64::INFINITY)) - now).max(0.0)
     }
 
+    /// The most the camera can still add, when its quota tells and its
+    /// growth does not: one trimmed within a day never shows its rate.
+    fn room_in_quota(&self) -> Option<f64> {
+        let (quota, now) = (self.quota?, self.unbounded_after(0.0));
+        (now >= quota * HELD_BY_QUOTA).then(|| (quota - now).max(0.0))
+    }
+
     /// When the camera reaches its quota; `None` when it has none.
     pub(super) fn quota_forecast(&self) -> Option<Forecast> {
         let quota = self.quota?;
@@ -127,11 +137,17 @@ pub(super) fn disk_forecast(cameras: &[Footage], available: u64, watermark: u64)
     if available <= watermark {
         return Forecast::Full;
     }
-    if cameras.iter().any(|c| !c.observed) {
-        return Forecast::Unknown;
+    let mut room = (available - watermark) as f64;
+    for camera in cameras.iter().filter(|c| !c.observed) {
+        match camera.room_in_quota() {
+            Some(added) if added < room => room -= added,
+            _ => return Forecast::Unknown,
+        }
     }
-    let room = (available - watermark) as f64;
-    first_day(|days| cameras.iter().map(|c| c.added_after(days)).sum::<f64>() >= room)
+    first_day(|days| {
+        let growing = cameras.iter().filter(|c| c.observed);
+        growing.map(|c| c.added_after(days)).sum::<f64>() >= room
+    })
 }
 
 /// The first day `reached` holds, which must stay true once it does and be
@@ -248,6 +264,28 @@ mod tests {
             &settings(0, 0, 0),
         );
         assert_eq!(forecast(&[free, new]), Forecast::Unknown);
+    }
+
+    /// A camera trimmed at its quota leaves the disk forecast standing,
+    /// though its rate cannot be seen: it takes at most the 1 GB its 10 GB
+    /// quota has left. One well under a quota may take any of it.
+    #[test]
+    fn a_camera_held_by_its_quota_needs_no_rate() {
+        let unseen = |bytes, quota| {
+            let kept = TierBytes {
+                bytes,
+                per_day: None,
+            };
+            Footage::new(kept, tier(0, 0), &settings(0, 0, quota))
+        };
+        let free = Footage::new(tier(0, 5 * GB), tier(0, 0), &settings(0, 0, 0));
+        let forecast = |cameras: &[Footage]| disk_forecast(cameras, 111 * GB, 10 * GB);
+        assert_fills(Some(forecast(&[free, unseen(9 * GB, 10 * GB)])), 20.0);
+        assert_eq!(forecast(&[unseen(10 * GB, 10 * GB)]), Forecast::Stable);
+        for (bytes, quota) in [(9 * GB, 100 * GB), (9 * GB, 0), (1_800 * GB, 2_000 * GB)] {
+            let forecast = forecast(&[free, unseen(bytes, quota)]);
+            assert_eq!(forecast, Forecast::Unknown, "{bytes} of {quota}");
+        }
     }
 
     proptest! {

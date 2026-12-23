@@ -30852,7 +30852,7 @@
           "total_seconds",
           "ongoing"
         ],
-        "description": "Holes of more than a second in a camera's recorded footage, over the 24\nhours after each ended and never before `measured_since`."
+        "description": "Holes of more than a second in a camera's recorded footage, over the 24\nhours after each ended and never before `measured_since`. Up to 30\nseconds from `measured_since` to the first footage is connecting, not a\ngap."
       },
       "Latency": {
         "properties": {
@@ -31041,7 +31041,7 @@
             "type": "integer",
             "minimum": 0.0,
             "format": "uint64",
-            "description": "Footage retention decided to keep. The latest quarter of an hour or\nso is not decided yet and not counted."
+            "description": "Footage retention decided to keep. The latest quarter of an hour or\nso is not decided yet and not counted, except for a camera whose\nrecording settings cannot be read: retention skips it, so all its\nfootage stays and is counted."
           },
           "quota_bytes": {
             "type": [
@@ -31058,7 +31058,7 @@
               "null"
             ],
             "format": "double",
-            "description": "Footage kept a day, measured over the last one before retention\ndeletes any; null until the camera has about two hours of history."
+            "description": "Footage kept a day, measured over the last one. Null until the\ncamera has about two hours of history, and where the footage still\nheld does not reach back over that day: deleting it, for the quota\nor for disk space, may have taken part of what was recorded."
           },
           "quota_forecast": {
             "anyOf": [
@@ -31096,7 +31096,7 @@
             ],
             "minimum": 0.0,
             "format": "uint64",
-            "description": "Free space below which the oldest footage is evicted; null without\na disk."
+            "description": "Free space (`storage.disk_min_free_bytes`) below which the oldest\nfootage is evicted, or, with `storage.disk_evict_enabled` off, the\ndisk goes on filling; null without a disk."
           },
           "disk_forecast": {
             "anyOf": [

@@ -177,13 +177,14 @@ its day window's worth, then stays level, so a store in its steady state is
 
 | `outcome` | Meaning |
 |---|---|
-| `unknown` | under two hours of history; for the disk, of any camera |
+| `unknown` | under two hours of history, or the footage held does not reach back over the measured day, so some may have been deleted; for the disk, of any camera not already held by its quota |
 | `stable` | the limit is not reached within a year |
 | `fills` | it is reached at `fills_at` |
-| `full` | it is reached: the oldest footage is being deleted |
+| `full` | it is reached: the oldest footage is being deleted, or, on a disk with `storage.disk_evict_enabled = false`, the disk goes on filling |
 
-The disk's limit is `storage.disk_min_free_bytes`, where eviction starts,
-not zero. The endpoint reads the whole footage index: poll it in minutes.
+The disk's limit is `storage.disk_min_free_bytes`, where eviction starts
+unless disabled, not zero. Retention skips a camera whose recording settings
+cannot be read, so all its footage is counted, as kept forever. The endpoint reads the whole footage index: poll it in minutes.
 
 ### HTTP metrics middleware
 

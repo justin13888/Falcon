@@ -103,7 +103,9 @@ impl CameraHealth {
 }
 
 /// Holes of more than a second in a camera's recorded footage, over the 24
-/// hours after each ended and never before `measured_since`.
+/// hours after each ended and never before `measured_since`. Up to 30
+/// seconds from `measured_since` to the first footage is connecting, not a
+/// gap.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Schema)]
 pub struct CameraGaps {
     pub count: u32,
@@ -145,8 +147,9 @@ pub struct StorageHealth {
     /// Every filesystem storage root, sampled once a minute; empty when all
     /// footage goes to object storage.
     pub disks: Vec<StorageDisk>,
-    /// Free space below which the oldest footage is evicted; null without
-    /// a disk.
+    /// Free space (`storage.disk_min_free_bytes`) below which the oldest
+    /// footage is evicted, or, with `storage.disk_evict_enabled` off, the
+    /// disk goes on filling; null without a disk.
     pub min_free_bytes: Option<u64>,
     /// When the primary disk's free space reaches `min_free_bytes`; null
     /// when the primary storage is not a disk.
@@ -183,12 +186,16 @@ pub struct CameraFootage {
     pub camera_id: Uuid,
     pub name: String,
     /// Footage retention decided to keep. The latest quarter of an hour or
-    /// so is not decided yet and not counted.
+    /// so is not decided yet and not counted, except for a camera whose
+    /// recording settings cannot be read: retention skips it, so all its
+    /// footage stays and is counted.
     pub kept_bytes: u64,
     /// Null when the camera has no quota.
     pub quota_bytes: Option<u64>,
-    /// Footage kept a day, measured over the last one before retention
-    /// deletes any; null until the camera has about two hours of history.
+    /// Footage kept a day, measured over the last one. Null until the
+    /// camera has about two hours of history, and where the footage still
+    /// held does not reach back over that day: deleting it, for the quota
+    /// or for disk space, may have taken part of what was recorded.
     pub bytes_per_day: Option<f64>,
     /// When `kept_bytes` reaches `quota_bytes`; null without a quota.
     pub quota_forecast: Option<StorageForecast>,
@@ -207,13 +214,14 @@ pub struct StorageForecast {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schema)]
 #[serde(rename_all = "snake_case")]
 pub enum ForecastOutcome {
-    /// Too little history to tell.
+    /// `bytes_per_day` is null, so there is nothing to forecast from.
     Unknown,
     /// Not within a year: old footage expires as fast as new is recorded.
     Stable,
     /// At `fills_at`.
     Fills,
-    /// Already: the oldest footage is being deleted to stay within it.
+    /// Already. The oldest footage is deleted to stay within it, except on
+    /// a disk with `storage.disk_evict_enabled` off, which goes on filling.
     Full,
 }
 

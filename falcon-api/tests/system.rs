@@ -13,7 +13,10 @@ use falcon_api::{
     DiscoveredDeviceInfo, DiscoveryBackend, DiscoveryError, PROBLEM_BASE, StorageDisks,
 };
 use falcon_core::{BuildInfo, CameraId, EventId, RecordingSettings};
-use falcon_db::{Chunk, ChunkState, ChunkTier, Role, SystemEventRow, SystemEventSeverity};
+use falcon_db::{
+    Chunk, ChunkState, ChunkTier, DbError, MockCameraRepo, Role, SystemEventRow,
+    SystemEventSeverity,
+};
 use falcon_storage::DiskMonitor;
 use jiff::{SignedDuration, Timestamp};
 use serde_json::Value;
@@ -336,9 +339,9 @@ async fn storage_health_forecasts_each_quota() {
     let off = fills_at.duration_since(before + SignedDuration::from_hours(96));
     assert!(off.abs() < SignedDuration::from_secs(60), "{off:?}");
 
-    // Full whatever its growth: its only footage is too recent to count.
+    // Full whatever its growth, which its quota hides: it holds minutes.
     assert_eq!(cameras[1]["kept_bytes"], 100);
-    assert_eq!(cameras[1]["bytes_per_day"], 0.0);
+    assert!(cameras[1]["bytes_per_day"].is_null());
     assert_eq!(cameras[1]["quota_forecast"]["outcome"], "full");
     assert_eq!(cameras[2]["quota_forecast"]["outcome"], "stable");
     assert!(cameras[2]["quota_forecast"]["fills_at"].is_null());
@@ -346,6 +349,95 @@ async fn storage_health_forecasts_each_quota() {
     for field in ["quota_bytes", "bytes_per_day", "quota_forecast"] {
         assert!(cameras[3][field].is_null(), "{field}");
     }
+    h.client.assert_conformance();
+}
+
+/// Growth the footage held cannot vouch for is unknown, never a lower
+/// figure: a day whose start was deleted reads like one that never was.
+#[tokio::test]
+async fn growth_is_unknown_once_retention_may_have_cut_the_day_short() {
+    use ChunkTier::{Continuous, Event};
+    let h = Harness::new().await;
+    // Trimmed to ten hours, then given a larger quota.
+    let raised = old_camera(&h, "a-raised", 1_000_000).await;
+    footage(&h, raised, Continuous, 10, 50).await;
+    footage(&h, raised, Continuous, 5, 50).await;
+    // The quota takes continuous footage first, so old events prove
+    // nothing about it.
+    let events_left = old_camera(&h, "b-events-left", 1_000_000).await;
+    footage(&h, events_left, Event, 100, 50).await;
+    footage(&h, events_left, Continuous, 5, 50).await;
+    // Old continuous footage proves neither was cut.
+    let whole = old_camera(&h, "c-whole", 1_000_000).await;
+    footage(&h, whole, Continuous, 100, 50).await;
+    footage(&h, whole, Event, 5, 50).await;
+    // A one-day window expires the first hour of the measured day.
+    let one_day = old_camera(&h, "d-one-day", 1_000_000).await;
+    footage(&h, one_day, Continuous, 24, 50).await;
+
+    let health = read(&h, "/api/system/storage-health", ADMIN).await;
+    for (camera, growth) in [(0, None), (1, None), (2, Some(50.0)), (3, Some(50.0))] {
+        let camera = &health["cameras"][camera];
+        let name = &camera["name"];
+        assert_eq!(camera["bytes_per_day"].as_f64(), growth, "{name}");
+        let outcome = &camera["quota_forecast"]["outcome"];
+        let expected = if growth.is_some() {
+            "stable"
+        } else {
+            "unknown"
+        };
+        assert_eq!(outcome, expected, "{name}");
+    }
+    h.client.assert_conformance();
+}
+
+/// Retention skips a camera whose recording settings it cannot read, so its
+/// new footage never gets a tier and never goes: all of it counts, towards
+/// the disk too.
+#[tokio::test]
+async fn unreadable_recording_settings_keep_all_footage() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let rows = Arc::new(Mutex::new(Vec::new()));
+    let listed = rows.clone();
+    let h = Harness::with(Options {
+        disks: Some(StorageDisks {
+            monitor: Arc::new(DiskMonitor::new(vec![root.clone()], 1)),
+            primary: Some(root),
+        }),
+        cameras: Some(Box::new(|_| {
+            let mut cameras = MockCameraRepo::new();
+            cameras
+                .expect_list()
+                .returning(move |_, _| Ok(listed.lock().unwrap().clone()));
+            cameras.expect_get_recording().returning(|_| {
+                Err(DbError::InvalidRow {
+                    entity: "camera",
+                    source: "not json".into(),
+                })
+            });
+            Arc::new(cameras)
+        })),
+        ..Options::default()
+    })
+    .await;
+    let camera = old_camera(&h, "broken", 1).await;
+    *rows.lock().unwrap() = h.infra.repos.cameras.list(10, 0).await.unwrap();
+    footage(&h, camera, ChunkTier::Continuous, 100, 500).await;
+    // Far more than any disk holds in a year.
+    let day = 1 << 60;
+    footage(&h, camera, ChunkTier::Pending, 5, day).await;
+
+    let health = read(&h, "/api/system/storage-health", ADMIN).await;
+    let camera = &health["cameras"][0];
+    assert_eq!(camera["name"], "broken");
+    assert_eq!(camera["kept_bytes"], day + 500);
+    assert!(camera["quota_bytes"].is_null());
+    #[allow(clippy::cast_precision_loss)]
+    let expected = day as f64;
+    let growth = camera["bytes_per_day"].as_f64().unwrap();
+    assert!((growth / expected - 1.0).abs() < 1e-6, "{growth}");
+    assert_eq!(health["disk_forecast"]["outcome"], "fills");
     h.client.assert_conformance();
 }
 

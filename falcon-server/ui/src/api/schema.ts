@@ -2545,7 +2545,9 @@ export interface components {
         };
         /**
          * @description Holes of more than a second in a camera's recorded footage, over the 24
-         *     hours after each ended and never before `measured_since`.
+         *     hours after each ended and never before `measured_since`. Up to 30
+         *     seconds from `measured_since` to the first footage is connecting, not a
+         *     gap.
          */
         CameraGaps: {
             /** Format: uint32 */
@@ -2647,7 +2649,9 @@ export interface components {
             /**
              * Format: uint64
              * @description Footage retention decided to keep. The latest quarter of an hour or
-             *     so is not decided yet and not counted.
+             *     so is not decided yet and not counted, except for a camera whose
+             *     recording settings cannot be read: retention skips it, so all its
+             *     footage stays and is counted.
              */
             kept_bytes: number;
             /**
@@ -2657,8 +2661,10 @@ export interface components {
             quota_bytes?: number | null;
             /**
              * Format: double
-             * @description Footage kept a day, measured over the last one before retention
-             *     deletes any; null until the camera has about two hours of history.
+             * @description Footage kept a day, measured over the last one. Null until the
+             *     camera has about two hours of history, and where the footage still
+             *     held does not reach back over that day: deleting it, for the quota
+             *     or for disk space, may have taken part of what was recorded.
              */
             bytes_per_day?: number | null;
             /** @description When `kept_bytes` reaches `quota_bytes`; null without a quota. */
@@ -2673,8 +2679,9 @@ export interface components {
             disks: components["schemas"]["StorageDisk"][];
             /**
              * Format: uint64
-             * @description Free space below which the oldest footage is evicted; null without
-             *     a disk.
+             * @description Free space (`storage.disk_min_free_bytes`) below which the oldest
+             *     footage is evicted, or, with `storage.disk_evict_enabled` off, the
+             *     disk goes on filling; null without a disk.
              */
             min_free_bytes?: number | null;
             /**

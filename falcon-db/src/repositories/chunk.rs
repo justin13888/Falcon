@@ -22,6 +22,8 @@ pub struct TierUsage {
     pub bytes: u64,
     /// The part of `bytes` in chunks that ended in the asked window.
     pub window_bytes: u64,
+    /// When the oldest of these chunks ended.
+    pub oldest_ended_at: Timestamp,
 }
 
 #[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
@@ -78,7 +80,7 @@ pub trait ChunkRepo: Send + Sync + 'static {
     /// sealed chunk still awaiting its tier is not counted (adr/0044).
     async fn tiered_bytes(&self, camera_id: CameraId) -> Result<u64, DbError>;
     /// Every camera's sealed bytes by tier, and how many of them ended in
-    /// `(after, until]`: what storage forecasts are made from (adr/0060).
+    /// `(after, until]`, and its oldest: what storage forecasts are made from (adr/0060).
     /// Reads every chunk row.
     async fn usage_by_tier(
         &self,
@@ -325,7 +327,7 @@ impl ChunkRepo for SqlxChunkRepo {
         on_pool!(self.pool, |p| sqlx::query(
             "SELECT camera_id, tier, CAST(SUM(size_bytes) AS BIGINT) AS bytes, \
              CAST(SUM(CASE WHEN ended_at > $1 AND ended_at <= $2 THEN size_bytes ELSE 0 END) \
-             AS BIGINT) AS window_bytes \
+             AS BIGINT) AS window_bytes, MIN(ended_at) AS oldest_ended_at \
              FROM chunks WHERE state = 'sealed' GROUP BY camera_id, tier"
         )
         .bind(SqlTimestamp(after))
@@ -397,6 +399,7 @@ fn row_to_usage(row: &impl DbRow) -> Result<TierUsage, DbError> {
         tier: parse_tier(row)?,
         bytes: bytes("bytes")?,
         window_bytes: bytes("window_bytes")?,
+        oldest_ended_at: row.column::<SqlTimestamp>("oldest_ended_at")?.0,
     })
 }
 
@@ -848,18 +851,19 @@ mod tests {
 
         let mut usage = repo.usage_by_tier(min(1), min(3)).await.unwrap();
         usage.sort_by_key(|u| std::cmp::Reverse(u.bytes));
-        let row = |camera_id, tier, bytes, window_bytes| TierUsage {
+        let row = |camera_id, tier, bytes, window_bytes, oldest| TierUsage {
             camera_id,
             tier,
             bytes,
             window_bytes,
+            oldest_ended_at: min(oldest),
         };
         assert_eq!(
             usage,
             [
-                row(cam, ChunkTier::Event, 1_000, 0),
-                row(cam, ChunkTier::Continuous, 111, 110),
-                row(other, ChunkTier::Pending, 7, 7),
+                row(cam, ChunkTier::Event, 1_000, 0, 4),
+                row(cam, ChunkTier::Continuous, 111, 110, 1),
+                row(other, ChunkTier::Pending, 7, 7, 2),
             ]
         );
     }

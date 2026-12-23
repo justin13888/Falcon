@@ -116,6 +116,10 @@ const GROWTH_WINDOW: SignedDuration = SignedDuration::from_hours(24);
 /// The least of that day a camera must have existed for its growth to mean
 /// anything.
 const GROWTH_MIN: SignedDuration = SignedDuration::from_hours(1);
+/// Footage must reach back to within this fraction of the start of what
+/// growth is measured over. Retention deletes oldest first and leaves no
+/// trace, so where the start is missing the rest of the day may be too.
+const GROWTH_START_FRACTION: i32 = 10;
 
 /// Reads disk space, each camera's footage against its quota, and when
 /// either is forecast to run out.
@@ -139,13 +143,16 @@ pub(crate) async fn storage_health(
     let mut cameras = Vec::new();
     let mut footage = Vec::new();
     for camera in every_camera(&api).await? {
-        let Some(settings) = recording_settings(&api, camera.id).await? else {
+        let Some(policy) = recording_policy(&api, camera.id).await? else {
             continue;
         };
-        let observed = until.duration_since(camera.created_at.max(from));
         let tiers = usage.remove(&camera.id).unwrap_or_default();
-        let continuous = tier_bytes(&tiers, ChunkTier::Continuous, observed);
-        let event = tier_bytes(&tiers, ChunkTier::Event, observed);
+        let start = camera.created_at.max(from);
+        let (continuous, event) = kept_bytes(&tiers, &policy, start, until);
+        let settings = match policy {
+            Policy::Swept(settings) => settings,
+            Policy::Unreadable => RecordingSettings::keep_forever(),
+        };
         let forecast = Footage::new(continuous, event, &settings);
         footage.push(forecast);
         cameras.push(CameraFootage {
@@ -199,39 +206,87 @@ async fn every_camera(api: &ApiContext) -> Result<Vec<falcon_db::Camera>, ApiErr
     }
 }
 
-/// The settings retention sweeps the camera by, or `None` when it was
-/// deleted meanwhile. Retention deletes nothing of a camera whose settings
-/// it cannot read, so those are kept-forever here too.
-async fn recording_settings(
-    api: &ApiContext,
-    camera: CameraId,
-) -> Result<Option<RecordingSettings>, ApiError> {
+/// What retention does with a camera's footage.
+enum Policy {
+    Swept(RecordingSettings),
+    /// Retention skips a camera whose settings it cannot read: its new
+    /// chunks are never tiered, and none of its footage is deleted.
+    Unreadable,
+}
+
+/// How retention treats the camera, or `None` when it was deleted
+/// meanwhile.
+async fn recording_policy(api: &ApiContext, camera: CameraId) -> Result<Option<Policy>, ApiError> {
     match api.repositories.cameras.get_recording(camera).await {
-        Ok(settings) => Ok(Some(
+        Ok(settings) => Ok(Some(Policy::Swept(
             settings.unwrap_or_else(RecordingSettings::keep_forever),
-        )),
+        ))),
         Err(DbError::NotFound { .. }) => Ok(None),
         Err(DbError::InvalidRow { source, .. }) => {
             tracing::warn!(camera_id = %camera, error = %source,
                 "unreadable recording settings; forecasting footage kept forever");
-            Ok(Some(RecordingSettings::keep_forever()))
+            Ok(Some(Policy::Unreadable))
         }
         Err(e) => Err(e.into()),
     }
 }
 
-/// One tier's bytes, and its growth over the `observed` part of the window.
-#[allow(clippy::cast_precision_loss)]
-fn tier_bytes(tiers: &[TierUsage], tier: ChunkTier, observed: SignedDuration) -> TierBytes {
-    let (bytes, added) = tiers
-        .iter()
-        .find(|t| t.tier == tier)
-        .map_or((0, 0), |t| (t.bytes, t.window_bytes));
-    TierBytes {
-        bytes,
-        per_day: (observed >= GROWTH_MIN)
-            .then(|| added as f64 * GROWTH_WINDOW.as_secs_f64() / observed.as_secs_f64()),
+/// A camera's kept continuous and event footage, and the growth of each
+/// from `start` to `until`: `None` where that is too short to tell, or where
+/// retention may have deleted some of what was recorded in it.
+///
+/// Both the quota and disk pressure delete oldest first, the quota taking
+/// events only once no continuous footage is left. So continuous footage
+/// that reaches back to `start` shows neither tier was cut short, and event
+/// footage that does speaks for itself alone.
+fn kept_bytes(
+    tiers: &[TierUsage],
+    policy: &Policy,
+    start: Timestamp,
+    until: Timestamp,
+) -> (TierBytes, TierBytes) {
+    let observed = until.duration_since(start);
+    let reaches_back =
+        |t: &TierUsage| t.oldest_ended_at.duration_since(start) <= observed / GROWTH_START_FRACTION;
+    let growth = |added: u64, whole: bool| {
+        (whole && observed >= GROWTH_MIN).then(|| per_day(added, observed))
+    };
+    if matches!(policy, Policy::Unreadable) {
+        let sum = |of: fn(&TierUsage) -> u64| tiers.iter().map(of).fold(0, u64::saturating_add);
+        let whole = tiers.is_empty() || tiers.iter().any(reaches_back);
+        let all = TierBytes {
+            bytes: sum(|t| t.bytes),
+            per_day: growth(sum(|t| t.window_bytes), whole),
+        };
+        let none = TierBytes {
+            bytes: 0,
+            per_day: Some(0.0),
+        };
+        return (all, none);
     }
+    let find = |tier| tiers.iter().find(|t| t.tier == tier);
+    let bytes = |usage: Option<&TierUsage>, untouched: bool| {
+        usage.map_or_else(
+            || TierBytes {
+                bytes: 0,
+                per_day: growth(0, true),
+            },
+            |t| TierBytes {
+                bytes: t.bytes,
+                per_day: growth(t.window_bytes, untouched || reaches_back(t)),
+            },
+        )
+    };
+    let continuous = find(ChunkTier::Continuous);
+    (
+        bytes(continuous, false),
+        bytes(find(ChunkTier::Event), continuous.is_some_and(reaches_back)),
+    )
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn per_day(added: u64, observed: SignedDuration) -> f64 {
+    added as f64 * GROWTH_WINDOW.as_secs_f64() / observed.as_secs_f64()
 }
 
 fn present(forecast: Forecast, now: Timestamp) -> StorageForecast {
