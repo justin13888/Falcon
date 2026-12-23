@@ -523,6 +523,16 @@ tier is `event`, then `ended_at`: the order a full store gives footage up in.
 `cameras.settings_json`: the document spells out every setting, so the old
 default was stored as if chosen.
 
+### Migration 0025 — motion activity
+
+`0025_activity_buckets.sql` (adr/0069, [cv/pipeline](../cv/pipeline.md))
+adds `activity_buckets`, keyed by `camera_id` and `bucket`: whole 10 s
+buckets since the Unix epoch, a number rather than a timestamp so that a
+coarser series is integer division. `motion_area` is the largest share of the
+unmasked frame that moved, `labels_json` a sorted array of the objects
+active. `has_footage` is false until the retention sweep has found the row's
+chunk; a partial index lists those rows.
+
 ### FK / cascade map
 
 | Table | FK | On camera delete… |
@@ -536,6 +546,7 @@ default was stored as if chosen.
 | `audio_events` | **no FKs at all** (same three columns, same reason) | audio events **survive** |
 | `review_items` | **no FKs at all** (same reason) | review items **survive** |
 | `stills` | **no FKs at all** | stills survive until the next retention sweep, which deletes their objects and rows |
+| `activity_buckets` | **no FKs at all** (analysis may write a moment after the delete) | rows go in the same transaction; a later one goes at the next retention sweep |
 | `retention_holds.camera_id` → `cameras` | no action | the delete is **refused** while a hold stands (`DbError::Held`) |
 | `retention_holds.review_item_id` → `review_items` | no action | (nothing deletes review items) |
 | `face_enrollments.identity_id` → `face_identities` | `ON DELETE CASCADE` | (identity delete) enrollments go |

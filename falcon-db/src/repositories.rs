@@ -7,6 +7,7 @@
 //! The `Repositories` bundle below groups them so server wiring can pass
 //! one struct around.
 
+mod activity;
 mod alert_channel;
 mod alert_notification;
 mod alert_outbox;
@@ -40,6 +41,7 @@ mod user;
 use std::sync::Arc;
 
 use crate::Pool;
+pub use activity::{ActivityRepo, SqlxActivityRepo};
 pub use alert_channel::{AlertChannelRepo, SqlxAlertChannelRepo};
 pub use alert_notification::{AlertNotificationRepo, SqlxAlertNotificationRepo};
 pub use alert_outbox::{AlertOutboxRepo, SqlxAlertOutboxRepo};
@@ -70,6 +72,8 @@ pub use store_identity::{SqlxStoreIdentityRepo, StoreIdentityRepo, StoreOpenRow,
 pub use system_event::{SqlxSystemEventRepo, SystemEventRepo};
 pub use user::{AdminGuarded, SqlxUserRepo, UserChanges, UserRepo};
 
+#[cfg(any(test, feature = "mocks"))]
+pub use activity::MockActivityRepo;
 #[cfg(any(test, feature = "mocks"))]
 pub use alert_channel::MockAlertChannelRepo;
 #[cfg(any(test, feature = "mocks"))]
@@ -181,6 +185,8 @@ pub struct Repositories {
     pub replication: Arc<dyn ReplicationRepo>,
     /// Still frames (adr/0065).
     pub stills: Arc<dyn StillRepo>,
+    /// The motion-activity series (adr/0069).
+    pub activity: Arc<dyn ActivityRepo>,
 }
 
 impl Repositories {
@@ -214,7 +220,8 @@ impl Repositories {
             data_keys: Arc::new(SqlxDataKeyRepo::new(pool.clone())),
             stores: Arc::new(SqlxStoreIdentityRepo::new(pool.clone())),
             replication: Arc::new(SqlxReplicationRepo::new(pool.clone())),
-            stills: Arc::new(SqlxStillRepo::new(pool)),
+            stills: Arc::new(SqlxStillRepo::new(pool.clone())),
+            activity: Arc::new(SqlxActivityRepo::new(pool)),
         }
     }
 }
