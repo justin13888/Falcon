@@ -32,7 +32,7 @@ consequences {
   "Adopting accepts the database as it is: the orphan sweep then deletes footage it does not list, after `storage.orphan_grace`."
   "A database restored from a backup under an hour old, with no restart or hourly open since, passes the check."
   "A store unmounted while Falcon runs can take writes for up to a minute, and one unmounted at the first start after upgrading is begun as new."
-  "A refused primary with no fallback fills the spool."
+  "While the primary is refused and there is no fallback, no new recording starts: its init segment cannot be written, so that footage is lost, not spooled. Only chunks already open wait in the spool."
   "The first start after upgrading lists each store's footage once, which takes minutes on a large bucket."
   "Replicas sharing a store rely on their clocks agreeing to within the claim's two minutes."
 }

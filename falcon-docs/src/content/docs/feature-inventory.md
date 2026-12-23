@@ -29,7 +29,7 @@ The review covers the repository as of 2026-09-01.
 | Runtime camera lifecycle | **Implemented** | Camera mutations start, rebuild, and tear down supervised chains live through the `CameraRegistry`; runtime-created cameras are restored from their DB rows at boot ([server/wiring](server/wiring.md), [stream/supervision](stream/supervision.md)). |
 | Hardware decode backend selection | **Removed** | Deleted with NVDEC; analysis decodes on the CPU only (adr/0013). |
 | Container liveness healthcheck | **Implemented** | `falcon healthcheck` GETs the process's own `/livez` on `server.ops_bind` (wildcard bind hosts rewritten to loopback, `--url`/`--timeout` overrides) and exits 0/nonzero; the distroless image and compose service declare it as an exec-form `HEALTHCHECK` ([server/runtime](server/runtime.md), `deploy/Dockerfile`, `deploy/dev/compose.yaml`). It never probes `/readyz` ([operations/deployment](operations/deployment.md) D5). |
-| Kubernetes probes | **Implemented** | `/livez` (heartbeat), `/readyz` (database, storage, camera ownership; never disk) and `/startupz` (migrations, models, key unwrap) on both listeners; `/metrics` on the ops listener only (adr/0017, [api/http](api/http.md)). |
+| Kubernetes probes | **Implemented** | `/livez` (heartbeat), `/readyz` (database, storage, store identity, camera ownership; never disk) and `/startupz` (migrations, models, key unwrap) on both listeners; `/metrics` on the ops listener only (adr/0017, [api/http](api/http.md)). |
 | GPU image variant | **Removed** | One CPU-only image ships (adr/0013). |
 
 ## Camera ingest, recording, and playback

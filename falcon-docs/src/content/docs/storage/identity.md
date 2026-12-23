@@ -63,7 +63,10 @@ an id of its own.
   `falcon_storage_identity_refused` is 1.
 - Retention, eviction and the orphan sweep stop while the **primary** is
   refused. Chunk recovery stops while the primary or a **fallback** is.
-- The server keeps running, and open chunks wait in the spool.
+- The server keeps running, and chunks already open wait in the spool.
+- **Without a fallback, footage is lost while the primary is refused.** A
+  new recording writes its init segment to the store first, so it fails
+  before any chunk is spooled, and is retried until the store is settled.
 
 Stores are checked at startup, every minute, and before each deleting pass.
 A store that does not answer is not a mismatch: it keeps its last verdict
