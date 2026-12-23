@@ -1,6 +1,6 @@
-//! Falcon alerts (adr/0004, adr/0043): per-user rules over review items,
-//! and delivery of the notifications they raise with no public relay in
-//! the path.
+//! Falcon alerts (adr/0004, adr/0071): per-user rules over review items and
+//! faults of the system, and delivery of the notifications they raise with
+//! no public relay in the path.
 //!
 //! - [`PublishingReviewSink`] puts every review item analysis writes on the
 //!   bus.
@@ -9,6 +9,9 @@
 //!   the notification with one outbox delivery per channel, and publishes
 //!   it, which is how SSE clients receive it. It also sends test
 //!   notifications ([`falcon_core::AlertNotifier`]).
+//! - [`FaultMonitor`] watches the cameras, the stores and the off-site
+//!   copies, and has the engine raise what goes wrong the same way, whether
+//!   or not anything is armed.
 //! - [`OutboxWorker`] sends each delivery, an HMAC-signed webhook or a
 //!   UnifiedPush message, retrying with backoff.
 //!
@@ -16,6 +19,7 @@
 //! subsystem (adr/0029).
 
 mod engine;
+mod faults;
 mod outbox;
 mod review_sink;
 mod rules;
@@ -25,6 +29,9 @@ mod signature;
 mod testing;
 
 pub use engine::AlertEngine;
+pub use faults::{
+    CHECK_INTERVAL, FaultMonitor, GAP_AFTER, LAG_AFTER, LAG_CHECK_INTERVAL, SILENT_AFTER,
+};
 pub use outbox::{
     BATCH, CONCURRENCY, FIRST_RETRY, LEASE, MAX_ATTEMPTS, MAX_RETRY, OutboxWorker, POLL, RETENTION,
     retry_delay,

@@ -1,12 +1,30 @@
-//! Whether a rule matches a review item (adr/0043), and what the
+//! Whether a rule matches a review item or a fault (adr/0071), and what the
 //! notification it raises says.
 
-use falcon_core::{AlertRule, ArmingMode, CameraGroupId, ReviewItemRow};
+use std::time::Duration;
+
+use falcon_core::{
+    AlertRule, AlertTrigger, ArmingMode, CameraGroupId, CameraId, EvictionLimit, ReviewItemRow,
+};
+
+use crate::faults::{Fault, FaultKind};
+
+/// Whether `rule` is armed for `mode`. Off arms none.
+fn armed(rule: &AlertRule, mode: ArmingMode) -> bool {
+    mode != ArmingMode::Off && rule.arming_modes.contains(&mode)
+}
+
+/// Whether `rule` is about `camera`, which belongs now to `groups`.
+fn about(rule: &AlertRule, camera: CameraId, groups: &[CameraGroupId]) -> bool {
+    (rule.cameras.is_empty() && rule.camera_groups.is_empty())
+        || rule.cameras.contains(&camera)
+        || rule.camera_groups.iter().any(|g| groups.contains(g))
+}
 
 /// Whether `rule` asks to hear about `item` while `mode` is in force: it is
-/// enabled and armed for `mode`, and the item passes each of its filters.
-/// An empty list filter passes everything; a non-empty one needs any of its
-/// values. Off disarms every rule.
+/// enabled, answers to review items and is armed for `mode`, and the item
+/// passes each of its filters. An empty list filter passes everything; a
+/// non-empty one needs any of its values. Off disarms every rule.
 ///
 /// The rule's cameras and camera groups are one filter: the item passes
 /// when its camera is named, or is in one of `groups` (the groups the
@@ -21,16 +39,32 @@ pub fn matches(
     fn any_of(wanted: &[String], have: &[String]) -> bool {
         wanted.is_empty() || wanted.iter().any(|w| have.contains(w))
     }
-    let camera = (rule.cameras.is_empty() && rule.camera_groups.is_empty())
-        || rule.cameras.contains(&item.camera_id)
-        || rule.camera_groups.iter().any(|g| groups.contains(g));
     rule.enabled
-        && mode != ArmingMode::Off
-        && rule.arming_modes.contains(&mode)
+        && rule.triggers.contains(&AlertTrigger::ReviewItem)
+        && armed(rule, mode)
         && rule.severities.contains(&item.severity)
-        && camera
+        && about(rule, item.camera_id, groups)
         && any_of(&rule.labels, &item.labels)
         && any_of(&rule.zones, &item.zones)
+}
+
+/// Whether `rule` asks to hear about `fault` while `mode` is in force. The
+/// mode counts only for a rule whose faults follow arming, and its cameras
+/// only for a fault of one camera: a store is every camera's.
+///
+/// How long the fault must have lasted is the engine's to judge.
+pub(crate) fn matches_fault(
+    rule: &AlertRule,
+    fault: &Fault,
+    groups: &[CameraGroupId],
+    mode: ArmingMode,
+) -> bool {
+    rule.enabled
+        && rule.triggers.contains(&fault.kind.trigger())
+        && (!rule.faults_follow_arming || armed(rule, mode))
+        && fault
+            .camera_id
+            .is_none_or(|camera| about(rule, camera, groups))
 }
 
 /// The most characters a title or body holds, so a push message stays
@@ -66,6 +100,62 @@ pub fn describe(rule: &AlertRule, item: &ReviewItemRow, camera: &str) -> (String
     (clip(title), clip(body))
 }
 
+/// The title and body a notification about `fault` from `rule` carries:
+/// what is wrong and where, then the rule and what is known of it.
+/// `camera` names the fault's camera, when it has one.
+pub(crate) fn describe_fault(rule: &AlertRule, fault: &Fault, camera: &str) -> (String, String) {
+    let lasted = span(fault.lasted);
+    let (title, detail) = match &fault.kind {
+        FaultKind::CameraOffline => (
+            format!("{camera} is offline"),
+            format!("no video for {lasted}"),
+        ),
+        FaultKind::CameraOnline { .. } => (
+            format!("{camera} is back online"),
+            format!("it sent no video for {lasted}"),
+        ),
+        FaultKind::RecordingGap => (
+            format!("{camera} is not being recorded"),
+            format!("it sends video, but none was stored for {lasted}"),
+        ),
+        FaultKind::StorageFailure { detail, .. } => ("Storage problem".to_owned(), detail.clone()),
+        FaultKind::FootageEvicted(evicted) => {
+            let short = match evicted.limit {
+                EvictionLimit::Disk => "the disk is short of room",
+                EvictionLimit::StoreQuota => "the storage quota is used up",
+            };
+            let events = if evicted.event_chunks > 0 {
+                ", events included"
+            } else {
+                ""
+            };
+            (
+                format!("Footage from {camera} deleted early"),
+                format!(
+                    "{short}: {:.0} to {:.0} is gone{events}",
+                    evicted.started_at, evicted.ended_at
+                ),
+            )
+        }
+        FaultKind::ReplicationLag { target } => (
+            "Off-site copy is behind".to_owned(),
+            format!("{target} is {lasted} behind"),
+        ),
+    };
+    (clip(title), clip(format!("{} · {detail}", rule.name)))
+}
+
+/// `duration` in its largest whole unit, and in seconds up to two minutes.
+fn span(duration: Duration) -> String {
+    let seconds = duration.as_secs();
+    match seconds {
+        0..120 => format!("{seconds} s"),
+        120..7_200 => format!("{} min", seconds / 60),
+        7_200..172_800 => format!("{} h", seconds / 3_600),
+        _ => format!("{} days", seconds / 86_400),
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -99,12 +189,16 @@ mod tests {
             user_id: UserId::new(),
             name: "everything".into(),
             enabled: true,
+            triggers: vec![AlertTrigger::ReviewItem],
             cameras: Vec::new(),
             camera_groups: Vec::new(),
             labels: Vec::new(),
             zones: Vec::new(),
             severities: vec![ReviewSeverity::Alert],
             arming_modes: vec![ArmingMode::Home, ArmingMode::Away],
+            faults_follow_arming: false,
+            camera_offline_seconds: 30,
+            replication_lag_seconds: 3_600,
             cooldown_seconds: 0,
             quiet_hours: None,
             created_at: Timestamp::UNIX_EPOCH,

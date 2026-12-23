@@ -1,4 +1,4 @@
-//! `/api/alerts` (adr/0043): rules, channels, notifications, the test
+//! `/api/alerts` (adr/0071): rules, channels, notifications, the test
 //! notification and arming, each owned by one account and bounded by its
 //! camera grants (adr/0039).
 
@@ -6,7 +6,9 @@
 
 mod support;
 
-use falcon_core::{AlertNotification, AlertNotificationId, CameraId, EventPayload, ReviewItemId};
+use falcon_core::{
+    AlertNotification, AlertNotificationId, AlertTrigger, CameraId, EventPayload, ReviewItemId,
+};
 use falcon_db::Role;
 use futures::StreamExt as _;
 use jiff::Timestamp;
@@ -40,6 +42,10 @@ async fn rules_belong_to_their_owner() {
     assert_eq!(rule["severities"], json!(["alert"]));
     assert_eq!(rule["arming_modes"], json!(["away"]));
     assert_eq!(rule["cooldown_seconds"], 60);
+    assert_eq!(rule["triggers"], json!(["review_item"]));
+    assert_eq!(rule["faults_follow_arming"], false);
+    assert_eq!(rule["camera_offline_seconds"], 30);
+    assert_eq!(rule["replication_lag_seconds"], 3_600);
     assert_eq!(rule["cameras"], json!([]));
     let id = rule["id"].as_str().unwrap();
     let path = format!("/api/alerts/rules/{id}");
@@ -65,6 +71,11 @@ async fn rules_belong_to_their_owner() {
             "zones": ["yard"],
             "severities": ["alert", "detection"],
             "arming_modes": ["home", "away"],
+            "triggers": ["replication_lag", "camera_offline", "camera_online", "recording_gap",
+                         "storage_failure", "footage_evicted", "camera_offline"],
+            "faults_follow_arming": true,
+            "camera_offline_seconds": 10,
+            "replication_lag_seconds": 2_592_000,
             "cooldown_seconds": 0,
             "quiet_hours": { "start_minute": 1320, "end_minute": 420, "utc_offset_minutes": -300 },
         }))
@@ -73,6 +84,20 @@ async fn rules_belong_to_their_owner() {
     res.assert_status(200);
     let updated: Value = res.json();
     assert_eq!(updated["id"], rule["id"]);
+    assert_eq!(
+        updated["triggers"],
+        json!([
+            "camera_offline",
+            "camera_online",
+            "recording_gap",
+            "storage_failure",
+            "footage_evicted",
+            "replication_lag"
+        ])
+    );
+    assert_eq!(updated["faults_follow_arming"], true);
+    assert_eq!(updated["camera_offline_seconds"], 10);
+    assert_eq!(updated["replication_lag_seconds"], 2_592_000);
     assert_eq!(updated["created_at"], rule["created_at"]);
     assert_eq!(updated["labels"], json!(["car", "person"]));
     assert_eq!(updated["arming_modes"], json!(["home", "away"]));
@@ -250,6 +275,11 @@ async fn invalid_rules_are_refused() {
         json!({ "name": "r", "arming_modes": [] }),
         json!({ "name": "r", "arming_modes": ["off"] }),
         json!({ "name": "r", "cooldown_seconds": 86_401 }),
+        json!({ "name": "r", "triggers": [] }),
+        json!({ "name": "r", "camera_offline_seconds": 9 }),
+        json!({ "name": "r", "camera_offline_seconds": 86_401 }),
+        json!({ "name": "r", "replication_lag_seconds": 59 }),
+        json!({ "name": "r", "replication_lag_seconds": 2_592_001 }),
         json!({ "name": "r", "labels": [" "] }),
         json!({ "name": "r", "zones": vec!["z"; 33] }),
         json!({ "name": "r", "camera_groups": (0..33).map(|_| falcon_core::CameraGroupId::new()).collect::<Vec<_>>() }),
@@ -416,8 +446,10 @@ async fn notifications_respect_current_grants() {
         id: AlertNotificationId::new(),
         user_id: user,
         rule_id: None,
+        trigger: None,
         camera_id,
         review_item_id: camera_id.map(|_| ReviewItemId::new()),
+        fault_key: None,
         title: "Person at garage".into(),
         body: "Rule".into(),
         labels: vec!["person".into()],
@@ -427,7 +459,12 @@ async fn notifications_respect_current_grants() {
         created_at: Timestamp::now(),
     };
     let hidden = notification(Some(camera));
-    let shown = notification(None);
+    // A store's fault concerns no camera, so everyone may read of it.
+    let shown = AlertNotification {
+        trigger: Some(AlertTrigger::StorageFailure),
+        fault_key: Some("storage_failure:storage:writes:0".into()),
+        ..notification(None)
+    };
     for n in [&hidden, &shown] {
         assert!(
             h.infra
@@ -452,6 +489,7 @@ async fn notifications_respect_current_grants() {
         .map(|n| n["id"].as_str().unwrap().to_owned())
         .collect();
     assert_eq!(ids, [shown.id.as_uuid().to_string()]);
+    assert_eq!(listed[0]["trigger"], "storage_failure");
     let path = format!("/api/alerts/notifications/{}", hidden.id.as_uuid());
     assert_eq!(
         status(&h.client.get(&path).bearer(&token).send().await),

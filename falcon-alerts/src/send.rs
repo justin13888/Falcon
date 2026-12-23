@@ -1,4 +1,4 @@
-//! Sending one delivery (adr/0043): a signed webhook POST or a UnifiedPush
+//! Sending one delivery (adr/0071): a signed webhook POST or a UnifiedPush
 //! POST to the user's self-hosted distributor, and what its answer means
 //! for the outbox.
 
@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use falcon_core::{
-    AlertChannelKind, AlertDeliveryId, AlertNotification, AlertNotificationId, CameraId,
-    DueDelivery, ReviewItemId,
+    AlertChannelKind, AlertDeliveryId, AlertNotification, AlertNotificationId, AlertTrigger,
+    CameraId, DueDelivery, ReviewItemId,
 };
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -70,6 +70,7 @@ pub struct WebhookPayload {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PushPayload {
     pub id: AlertNotificationId,
+    pub trigger: Option<AlertTrigger>,
     pub title: String,
     pub body: String,
     pub camera_id: Option<CameraId>,
@@ -82,6 +83,7 @@ impl From<&AlertNotification> for PushPayload {
     fn from(n: &AlertNotification) -> Self {
         Self {
             id: n.id,
+            trigger: n.trigger,
             title: n.title.clone(),
             body: n.body.clone(),
             camera_id: n.camera_id,

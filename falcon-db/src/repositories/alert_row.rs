@@ -1,11 +1,11 @@
-//! Row codecs shared by the alerting repositories (adr/0043): JSON list
+//! Row codecs shared by the alerting repositories (adr/0071): JSON list
 //! columns, ids, and the channel, notification and delivery rows the
 //! notification repository and the outbox both read.
 
 use std::str::FromStr;
 
 use falcon_core::{
-    AlertChannel, AlertChannelKind, AlertDelivery, AlertNotification, DeliveryState,
+    AlertChannel, AlertChannelKind, AlertDelivery, AlertNotification, AlertTrigger, DeliveryState,
 };
 use jiff::Timestamp;
 use serde::Serialize;
@@ -27,7 +27,7 @@ pub(crate) use channel_columns;
 macro_rules! notification_columns {
     () => {
         "id, user_id, rule_id, camera_id, review_item_id, title, body, labels_json, \
-         zones_json, quiet, test, created_at"
+         zones_json, quiet, test, created_at, trigger_kind, fault_key"
     };
 }
 pub(crate) use notification_columns;
@@ -119,12 +119,18 @@ pub(crate) fn row_to_channel(row: &impl DbRow) -> Result<AlertChannel, DbError> 
 
 pub(crate) fn row_to_notification(row: &impl DbRow) -> Result<AlertNotification, DbError> {
     const E: &str = "alert_notification";
+    let trigger = row
+        .column::<Option<String>>("trigger_kind")?
+        .map(|t| AlertTrigger::parse(&t).ok_or_else(|| invalid(E, "trigger_kind", &t)))
+        .transpose()?;
     Ok(AlertNotification {
         id: id(E, row, "id")?,
         user_id: id(E, row, "user_id")?,
         rule_id: opt_id(E, row, "rule_id")?,
+        trigger,
         camera_id: opt_id(E, row, "camera_id")?,
         review_item_id: opt_id(E, row, "review_item_id")?,
+        fault_key: row.column("fault_key")?,
         title: row.column("title")?,
         body: row.column("body")?,
         labels: from_json(E, row, "labels_json")?,

@@ -64,8 +64,9 @@ pub(super) fn spawn_alerts(
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
     use falcon_core::{
-        AlertRule, AlertRuleId, ArmingMode, BroadcastEventBus, CameraId, Event, EventPayload,
-        ReviewItemId, ReviewItemRow, ReviewSeverity, UserId, WallClock, await_with_timeout,
+        AlertRule, AlertRuleId, AlertTrigger, ArmingMode, BroadcastEventBus, CameraId, Event,
+        EventPayload, ReviewItemId, ReviewItemRow, ReviewSeverity, UserId, WallClock,
+        await_with_timeout,
     };
     use falcon_db::{Pool, Role, User};
     use futures::StreamExt as _;
@@ -100,12 +101,16 @@ mod tests {
                 user_id: user.id,
                 name: "All".into(),
                 enabled: true,
+                triggers: vec![AlertTrigger::ReviewItem],
                 cameras: Vec::new(),
                 camera_groups: Vec::new(),
                 labels: Vec::new(),
                 zones: Vec::new(),
                 severities: vec![ReviewSeverity::Alert],
                 arming_modes: vec![ArmingMode::Home, ArmingMode::Away],
+                faults_follow_arming: false,
+                camera_offline_seconds: 30,
+                replication_lag_seconds: 3_600,
                 cooldown_seconds: 0,
                 quiet_hours: None,
                 created_at: now,

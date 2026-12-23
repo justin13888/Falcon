@@ -1,4 +1,4 @@
-//! The delivery outbox worker (adr/0043): sends each pending delivery,
+//! The delivery outbox worker (adr/0071): sends each pending delivery,
 //! retrying failures with exponential backoff until one succeeds, the
 //! receiver refuses it for good, or the attempts run out. A test
 //! notification's delivery gets one attempt, and is sent only once no

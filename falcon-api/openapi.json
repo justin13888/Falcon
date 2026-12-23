@@ -7,7 +7,7 @@
       "name": "AGPL-3.0-only",
       "identifier": "AGPL-3.0-only"
     },
-    "version": "0.9.0"
+    "version": "0.10.0"
   },
   "paths": {
     "/api/cameras": {
@@ -33673,6 +33673,19 @@
         ],
         "description": "One camera's tracked objects grouped into one event to review."
       },
+      "AlertTrigger": {
+        "type": "string",
+        "enum": [
+          "review_item",
+          "camera_offline",
+          "camera_online",
+          "recording_gap",
+          "storage_failure",
+          "footage_evicted",
+          "replication_lag"
+        ],
+        "description": "What raises an alert."
+      },
       "AlertNotification": {
         "properties": {
           "id": {
@@ -33692,12 +33705,24 @@
             "format": "uuid",
             "description": "The rule that raised it; absent for a test."
           },
+          "trigger": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AlertTrigger"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What raised it; absent for a test."
+          },
           "camera_id": {
             "type": [
               "string",
               "null"
             ],
-            "format": "uuid"
+            "format": "uuid",
+            "description": "Absent for a test and for a fault of a store."
           },
           "review_item_id": {
             "type": [
@@ -33952,7 +33977,7 @@
             "required": [
               "kind"
             ],
-            "description": "A notification for the caller (adr/0043). Every other user's is\nwithheld."
+            "description": "A notification for the caller (adr/0071). Every other user's is\nwithheld."
           },
           {
             "allOf": [
@@ -35010,6 +35035,13 @@
           "enabled": {
             "type": "boolean"
           },
+          "triggers": {
+            "items": {
+              "$ref": "#/components/schemas/AlertTrigger"
+            },
+            "type": "array",
+            "description": "What raises an alert under the rule; never empty."
+          },
           "cameras": {
             "items": {
               "type": "string",
@@ -35066,14 +35098,32 @@
               "$ref": "#/components/schemas/ArmingMode"
             },
             "type": "array",
-            "description": "The modes the rule fires in: `home`, `away` or both."
+            "description": "The modes the rule fires in: `home`, `away` or both. They limit\nfaults only with `faults_follow_arming`."
+          },
+          "faults_follow_arming": {
+            "type": "boolean",
+            "description": "Whether faults, too, raise alerts only in `arming_modes`. When false\nthey do in every mode, `off` included."
+          },
+          "camera_offline_seconds": {
+            "type": "integer",
+            "maximum": 4294967295.0,
+            "minimum": 0.0,
+            "format": "uint32",
+            "description": "How long a camera delivers no video before it is offline."
+          },
+          "replication_lag_seconds": {
+            "type": "integer",
+            "maximum": 4294967295.0,
+            "minimum": 0.0,
+            "format": "uint32",
+            "description": "How old the oldest operation an off-site store is still owed must be\nfor `replication_lag`."
           },
           "cooldown_seconds": {
             "type": "integer",
             "maximum": 4294967295.0,
             "minimum": 0.0,
             "format": "uint32",
-            "description": "After a notification, the same camera is silent under this rule for\nthis long."
+            "description": "After a notification, the same trigger is silent under this rule for\nthis long: for the same camera, or altogether for\n`storage_failure`, `footage_evicted` and `replication_lag`. A fault\nthat still lasts then raises its alert late, and the end of an\noutage the owner was told of is never held back."
           },
           "quiet_hours": {
             "anyOf": [
@@ -35099,6 +35149,7 @@
           "id",
           "name",
           "enabled",
+          "triggers",
           "cameras",
           "withheld_cameras",
           "camera_groups",
@@ -35107,11 +35158,14 @@
           "zones",
           "severities",
           "arming_modes",
+          "faults_follow_arming",
+          "camera_offline_seconds",
+          "replication_lag_seconds",
           "cooldown_seconds",
           "created_at",
           "updated_at"
         ],
-        "description": "Which review items notify the rule's owner. Each list filters only when\nit is not empty, and matches when any of its values does."
+        "description": "Which review items and system faults notify the rule's owner. Each list\nfilters only when it is not empty, and matches when any of its values\ndoes. `labels`, `zones` and `severities` filter review items alone, and\n`cameras` and `camera_groups` do not filter `storage_failure` and\n`replication_lag`, which concern every camera."
       },
       "AlertRuleInput": {
         "properties": {
@@ -35125,6 +35179,16 @@
               "null"
             ],
             "description": "Absent: enabled."
+          },
+          "triggers": {
+            "items": {
+              "$ref": "#/components/schemas/AlertTrigger"
+            },
+            "type": [
+              "array",
+              "null"
+            ],
+            "description": "Absent: `review_item` only. Empty is refused."
           },
           "cameras": {
             "items": {
@@ -35187,6 +35251,33 @@
               "null"
             ],
             "description": "Absent: `away` only. Empty or `off` is refused."
+          },
+          "faults_follow_arming": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Absent: false, so faults raise alerts whatever the arming mode."
+          },
+          "camera_offline_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "maximum": 4294967295.0,
+            "minimum": 0.0,
+            "format": "uint32",
+            "description": "`10` to `86400`. Absent: 30."
+          },
+          "replication_lag_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "maximum": 4294967295.0,
+            "minimum": 0.0,
+            "format": "uint32",
+            "description": "`60` to `2592000`, 30 days. Absent: 3600."
           },
           "cooldown_seconds": {
             "type": [

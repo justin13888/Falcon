@@ -1,4 +1,4 @@
-//! The alert delivery outbox (adr/0043): pending deliveries, claimed by a
+//! The alert delivery outbox (adr/0071): pending deliveries, claimed by a
 //! lease so that of several workers one attempts each, and their outcomes.
 
 use async_trait::async_trait;
