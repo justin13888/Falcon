@@ -85,14 +85,17 @@ impl FaceMatch {
     }
 }
 
-/// An embedding to enroll, for an existing identity or a new one.
+/// Photos of one person to enroll, for an existing identity or a new one.
 #[derive(Debug, Clone, Serialize, Deserialize, Schema)]
 pub struct EnrollFace {
-    /// The identity to add the embedding to. Absent creates a new identity
+    /// The identity to add the photos to. Absent creates a new identity
     /// named `name`.
     pub identity_id: Option<Uuid>,
+    /// The new identity's name; ignored with `identity_id`.
     pub name: String,
-    pub embedding: Vec<f32>,
+    /// 1 to 10 JPEG or PNG files, each as standard base64 with padding, each
+    /// showing the person's face and no other.
+    pub photos: Vec<String>,
 }
 
 /// A face identity's new name, and its description in full: absent clears

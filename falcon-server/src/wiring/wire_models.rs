@@ -9,10 +9,9 @@ use falcon_db::Repositories;
 use falcon_vision::{
     AnalyzerAudioFrame, ArcFaceConfig, AudioBatchConfig, AudioBatchScheduler, AudioClassifier,
     AudioStreamSpec, BatchAudioScorer, BatchDetector, CosineFaceMatcher, CvError, FaceDetector,
-    FaceDetectorFamily, FaceEmbedder, FaceMatcher, G711Law, ModelHandle, ModelStore,
+    FaceDetectorFamily, FaceEmbedder, FaceEnroller, FaceMatcher, G711Law, ModelHandle, ModelStore,
     OrtArcFaceEmbedder, OrtYamnetClassifier, OrtYoloDetector, SessionTuning, StubAudioClassifier,
-    StubFaceDetector, StubFaceEmbedder, YamnetConfig, YoloConfig, ensure_ort_runtime,
-    load_face_detector,
+    YamnetConfig, YoloConfig, ensure_ort_runtime, load_face_detector,
 };
 use tracing::{info, warn};
 
@@ -104,14 +103,14 @@ pub(super) async fn select_object_detector(
 ///   model's output heads, its score threshold wired from
 ///   `face.detector_confidence`, on the execution provider and thread
 ///   budget `detection` configures, as the object detector runs;
-/// - **file absent** (`CvError::ModelNotFound`) → an inert [`StubFaceDetector`]
-///   with an empty face list and a prominent startup `warn!`;
+/// - **file absent** (`CvError::ModelNotFound`) → `None` and a prominent
+///   startup `warn!`: faces are neither matched nor enrolled;
 /// - **integrity failure** / any other error → propagated so startup aborts
 ///   (fail closed, cv/models.md D2).
 pub(super) async fn select_face_detector(
     face: &FaceConfig,
     detection: &DetectionConfig,
-) -> Result<Arc<dyn FaceDetector>, CvError> {
+) -> Result<Option<Arc<dyn FaceDetector>>, CvError> {
     select_face_detector_with(face, detection, |handle, confidence, tuning| {
         ensure_ort_runtime()?;
         load_face_detector(handle, confidence, tuning)
@@ -129,7 +128,7 @@ pub(super) async fn select_face_detector_with(
         f32,
         &SessionTuning,
     ) -> Result<(Arc<dyn FaceDetector>, FaceDetectorFamily), CvError>,
-) -> Result<Arc<dyn FaceDetector>, CvError> {
+) -> Result<Option<Arc<dyn FaceDetector>>, CvError> {
     match ModelStore::ensure(
         &face.detector_model_path,
         face.detector_model_sha256.as_deref(),
@@ -147,17 +146,16 @@ pub(super) async fn select_face_detector_with(
                 "face detection: {} loaded",
                 detector.name()
             );
-            Ok(detector)
+            Ok(Some(detector))
         }
         Err(CvError::ModelNotFound { path }) => {
             warn!(
                 model = %path.display(),
-                "FACE DETECTION DISABLED: face.detector_model_path does not exist, falling back to \
-                 an inert StubFaceDetector — no faces will be detected or matched. Fetch the \
-                 pinned SCRFD model with `falcon models fetch --model scrfd-500m`, or set \
+                "FACE RECOGNITION DISABLED: face.detector_model_path does not exist — no faces \
+                 will be detected, matched or enrolled. Fetch the pinned SCRFD model with `falcon models fetch --model scrfd-500m`, or set \
                  face.enabled = false to silence this."
             );
-            Ok(Arc::new(StubFaceDetector { faces: vec![] }))
+            Ok(None)
         }
         Err(e) => Err(e),
     }
@@ -169,13 +167,12 @@ pub(super) async fn select_face_detector_with(
 ///
 /// - **file present (verified)** → the production [`OrtArcFaceEmbedder`]
 ///   (512-d, inputs normalized to `[-1, 1]`, cv/face.md D1);
-/// - **file absent** → `StubFaceEmbedder::zeros(512)` + startup `warn!` (zero
-///   embeddings never match — cv/face.md D5 — so faces are detected but never
-///   matched);
+/// - **file absent** → `None` + startup `warn!`: faces are neither matched
+///   nor enrolled;
 /// - **integrity failure** / any other error → propagated so startup aborts.
 pub(super) async fn select_face_embedder(
     face: &FaceConfig,
-) -> Result<Arc<dyn FaceEmbedder>, CvError> {
+) -> Result<Option<Arc<dyn FaceEmbedder>>, CvError> {
     match ModelStore::ensure(
         &face.embedder_model_path,
         face.embedder_model_sha256.as_deref(),
@@ -191,17 +188,16 @@ pub(super) async fn select_face_embedder(
                 size = handle.size,
                 "face embedding: OrtArcFaceEmbedder loaded"
             );
-            Ok(Arc::new(embedder))
+            Ok(Some(Arc::new(embedder)))
         }
         Err(CvError::ModelNotFound { path }) => {
             warn!(
                 model = %path.display(),
-                "FACE EMBEDDING DISABLED: face.embedder_model_path does not exist, falling back to \
-                 a zero StubFaceEmbedder — faces will be detected but never match an identity. \
-                 Fetch the pinned ArcFace model with `falcon models fetch --model arcface-mbf`, \
+                "FACE RECOGNITION DISABLED: face.embedder_model_path does not exist — no faces \
+                 will be matched or enrolled. Fetch the pinned ArcFace model with `falcon models fetch --model arcface-mbf`, \
                  or set face.enabled = false."
             );
-            Ok(Arc::new(StubFaceEmbedder::zeros(512)))
+            Ok(None)
         }
         Err(e) => Err(e),
     }
@@ -352,10 +348,14 @@ pub(super) struct Models {
     /// `None` when detection is off or its model is missing: no camera is
     /// analysed.
     pub(super) object_detector: Option<Arc<dyn BatchDetector>>,
-    /// Present when `face.enabled`; faces are only looked for on tracked
-    /// people, so the stack is inert without the object detector.
+    /// Present when `face.enabled` and both face models are installed; faces
+    /// are only looked for on tracked people, so the stack is inert without
+    /// the object detector.
     pub(super) faces: Option<falcon_vision::FaceStack>,
     pub(super) face_matcher: Arc<dyn FaceMatcher>,
+    /// Embeds enrolled photos with the models of `faces` (adr/0073); present
+    /// whenever `faces` is, object detector or not.
+    pub(super) face_enroller: Option<Arc<FaceEnroller>>,
 }
 
 /// Resolve every analysis model per the selection matrix.
@@ -377,17 +377,17 @@ pub(super) async fn select(config: &RuntimeSettings, repos: &Repositories) -> ey
     // Face detector + embedder per the matrix (Face detector / Face embedder
     // rows), gated on `face.enabled`. Each resolves its model through
     // `ModelStore`: present ⇒ the production ORT impl (RetinaFace / ArcFace),
-    // missing ⇒ an inert stub with a loud startup warning (the same
-    // present-or-stub-with-warning rule as `select_object_detector`). This
+    // missing ⇒ `None` with a loud startup warning, as in
+    // `select_object_detector`. This
     // wires `face.detector_model_path`/`_sha256`, `face.embedder_model_path`/
     // `_sha256`, and `face.detector_confidence` to their consumers.
     let face_detector: Option<Arc<dyn FaceDetector>> = if config.face.enabled {
-        Some(select_face_detector(&config.face, &config.detection).await?)
+        select_face_detector(&config.face, &config.detection).await?
     } else {
         None
     };
     let face_embedder: Option<Arc<dyn FaceEmbedder>> = if config.face.enabled {
-        Some(select_face_embedder(&config.face).await?)
+        select_face_embedder(&config.face).await?
     } else {
         None
     };
@@ -410,9 +410,16 @@ pub(super) async fn select(config: &RuntimeSettings, repos: &Repositories) -> ey
         }),
         _ => None,
     };
+    let face_enroller = faces.as_ref().map(|stack| {
+        Arc::new(FaceEnroller::new(
+            stack.detector.clone(),
+            stack.embedder.clone(),
+        ))
+    });
     Ok(Models {
         object_detector,
         faces,
         face_matcher,
+        face_enroller,
     })
 }

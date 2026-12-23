@@ -218,15 +218,12 @@ supervisor/assembler/CV lifecycle that makes this true is designed in
 
 ### Face management
 
-Enrollment (`enrollFace`), identity deletion (`deleteFaceIdentity`), and
+Enrollment (`POST /api/faces/enrollments`), identity deletion (`deleteFaceIdentity`), and
 match review over the `faceIdentities` / `faceMatches` surfaces
-([../cv/face.md](../cv/face.md)). `EnrollFaceInput` takes a raw embedding
-vector ([../api/graphql.md](../api/graphql.md)) — there is no image-upload
-route and the UI invents none — so enrollment is a **validated JSON-paste**
-of that vector (a non-empty array of finite numbers; for the ArcFace
-pipeline, 512 floats) with an explanatory note that the operator's
-enrollment tooling produces it, plus a name and an optional existing
-identity to attach to. Match review follows the `faceMatches`
+([../cv/face.md](../cv/face.md)). Enrollment uploads one or more JPEG or PNG
+photos of one person, with a name or an existing identity to attach to; the
+server finds the face in each and keeps only its embedding (adr/0073). A
+refused photo is reported by its number, and nothing is enrolled. Match review follows the `faceMatches`
 subscription live, newest first with similarity scores, so an operator can
 spot a mis-enrolled reference; the schema exposes no historical face-match
 query, and the view says so rather than pretending the feed is complete.

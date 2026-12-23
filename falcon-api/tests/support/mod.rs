@@ -10,6 +10,7 @@
 #![allow(dead_code, unreachable_pub, clippy::unwrap_used)]
 
 pub mod exports;
+pub mod photos;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -61,6 +62,8 @@ pub struct Options {
     pub cameras: Option<CameraRepoWrapper>,
     pub stills: Arc<dyn StillStore>,
     pub snapshots: Arc<dyn SnapshotSource>,
+    /// Embeds enrolled photos; `None` is a server without face recognition.
+    pub enroller: Option<Arc<falcon_vision::FaceEnroller>>,
     /// The disks footage is on; `None` is an object-storage deployment.
     pub disks: Option<StorageDisks>,
 }
@@ -98,6 +101,7 @@ impl Default for Options {
             cameras: None,
             stills: Arc::new(MemoryStills::default()),
             snapshots: Arc::new(NoopCameraLifecycle),
+            enroller: Some(photos::enroller(&[])),
             disks: None,
         }
     }
@@ -143,6 +147,7 @@ impl Harness {
                 Arc::new(infra.repos.clone()),
                 0.9,
             )),
+            enroller: options.enroller,
             camera_lifecycle: options.lifecycle,
             settings_lifecycle: options.settings_lifecycle,
             credentials: credentials.clone(),

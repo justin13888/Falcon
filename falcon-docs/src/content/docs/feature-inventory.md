@@ -70,8 +70,8 @@ The review covers the repository as of 2026-09-01.
 | RetinaFace face detection | **Implemented when model is supplied** | ONNX face boxes, confidence filtering, NMS, and five landmarks (`falcon-cv/src/ort_retinaface.rs`). |
 | ArcFace embeddings | **Implemented when model is supplied** | Normalized 512-dimensional face embeddings (`falcon-cv/src/ort_arcface.rs`). |
 | Face identity matching | **Implemented** | Cosine comparison against an in-memory enrollment index, configurable threshold, persisted matches, events, startup load, immediate mutation refresh, and periodic 60-second refresh (`falcon-cv/src/matcher.rs`, `falcon-server/src/wiring.rs`). |
-| Face enrollment and deletion | **Implemented** | Admin GraphQL mutations create identities/enrollments and refresh the matcher (`falcon-api/src/schema.rs`). |
-| Five-point face alignment | **Planned** | Landmarks exist, but the current pipeline crops/resizes the face; landmark-based alignment is explicitly future work ([face decision D4](cv/face.md)). |
+| Face enrollment and deletion | **Implemented** | An admin uploads photos through the API; each must show one face, is aligned and embedded, and only the embedding is kept. The matcher refreshes at once ([cv/face](cv/face.md)). |
+| Five-point face alignment | **Implemented** | Every enrolled and live face is warped to the ArcFace template from its landmarks before it is embedded ([face decision D4](cv/face.md)). |
 | Detection-to-recording correlation | **Not implemented** | Persisted detections currently do not identify the recording or segment that contains them ([CV pipeline](cv/pipeline.md)). |
 | Hardware video decoding | **Not implemented by design** | Analysis decodes on CPU OpenH264; NVDEC is deleted and VAAPI, Quick Sync, and VideoToolbox are out of scope (adr/0013). |
 | GPU inference | **Not implemented by design** | Inference runs on the ONNX Runtime CPU execution provider (adr/0013). |

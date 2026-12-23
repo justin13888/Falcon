@@ -151,6 +151,7 @@ impl Generation {
             object_detector,
             faces,
             face_matcher,
+            face_enroller,
         } = wire_models::select(settings, repos).await?;
         // Selected only when `audio.enabled`; otherwise nothing audio-shaped
         // exists, and ingest demuxes no audio.
@@ -265,6 +266,7 @@ impl Generation {
             stores: media.identities().clone(),
             hls_registry,
             face_matcher,
+            face_enroller,
             camera_registry: &registry,
             camera_lifecycle: Arc::new(ReconcilerLifecycle(reconciler)),
             settings_lifecycle: Arc::new(ReloadLifecycle(reloads.clone())),

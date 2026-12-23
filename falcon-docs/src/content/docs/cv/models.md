@@ -94,8 +94,9 @@ root resolves every ONNX path: for each enabled model, wiring calls `ensure`
 with the configured path + optional hash, and only a returned `ModelHandle`
 is passed to the corresponding ORT constructor. If `ensure` fails with
 `ModelNotFound` the wiring runs without that model, with a loud startup
-warning: a missing object detector means no camera is analysed, and a
-missing face or audio model falls back to its stub; if it fails with
+warning: a missing object detector means no camera is analysed, a missing face model
+that no face is matched or enrolled, and a missing audio model falls back to
+its stub; if it fails with
 `IntegrityFailed` startup aborts. That
 selection policy is owned by [server/wiring.md](../server/wiring.md); the
 contract owned here is that no ORT session is ever built from a path that

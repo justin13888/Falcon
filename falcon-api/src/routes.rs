@@ -27,6 +27,9 @@ mod users;
 
 use falcon_core::EventId;
 use jiff::Timestamp;
+use kynos::middleware::catch_panic::Propagate;
+use kynos::middleware::limits::body_size::BodySize;
+use kynos::middleware::stack::Cons;
 use kynos::prelude::*;
 
 use falcon_core::CameraId;
@@ -76,10 +79,14 @@ pub(crate) fn require_camera(caller: &Principal, camera: CameraId) -> Result<(),
     }
 }
 
+/// The router's type, which names the one interceptor on it: the body limit
+/// of a face enrollment.
+pub type ApiRouter = Router<Api, Propagate, (), Cons<BodySize, ()>>;
+
 /// Every operation, under one router: the server, the OpenAPI document and
 /// the tests all assemble the same thing.
 #[must_use]
-pub(crate) fn router() -> Router<Api> {
+pub(crate) fn router() -> ApiRouter {
     Router::<Api>::new()
         .group(
             Group::new(PREFIX)
@@ -135,7 +142,8 @@ pub(crate) fn router() -> Router<Api> {
                 ])
                 .mount(kynos::routes![
                     faces::list_face_identities,
-                    faces::enroll_face,
+                    faces::enroll_face
+                        .intercept(BodySize::new(crate::host::MAX_ENROLLMENT_BODY as u64)),
                     faces::rename_face_identity,
                     faces::delete_face_identity,
                     faces::delete_face_enrollment,

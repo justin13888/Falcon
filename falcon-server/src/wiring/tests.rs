@@ -661,7 +661,8 @@ async fn the_face_detector_session_uses_the_detection_tuning() {
         },
     )
     .await
-    .expect("a present model is loaded");
+    .expect("a present model is loaded")
+    .expect("a present model selects a detector");
     assert_eq!(
         loaded,
         Some((
@@ -674,6 +675,24 @@ async fn the_face_detector_session_uses_the_detection_tuning() {
             }
         ))
     );
+}
+
+/// With a face model missing nothing can be embedded, so enrollment is off
+/// (the API answers 503) instead of finding no face in every photo.
+#[tokio::test]
+async fn a_missing_face_model_leaves_no_enroller() {
+    let infra = testkit::TestInfra::new().await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = falcon_core::RuntimeSettings::default();
+    settings.detection.enabled = false;
+    settings.face.enabled = true;
+    settings.face.detector_model_path = dir.path().join("detector.onnx");
+    settings.face.embedder_model_path = dir.path().join("embedder.onnx");
+    let models = super::wire_models::select(&settings, &infra.repos)
+        .await
+        .unwrap();
+    assert!(models.faces.is_none());
+    assert!(models.face_enroller.is_none());
 }
 
 /// cv/models.md D2: an integrity failure aborts startup — a wrong-hash
