@@ -20,6 +20,7 @@ contract_tests!(
     a_series_is_one_cameras_and_aligned_to_the_epoch,
     settling_keeps_only_rows_with_footage,
     deleting_a_chunk_deletes_the_rows_only_it_covered,
+    rows_kept_for_an_open_chunk_are_judged_again_when_it_seals,
     settling_and_deleting_leave_exactly_the_covered_rows,
     a_deleted_camera_leaves_no_rows,
 );
@@ -267,27 +268,51 @@ async fn deleting_a_chunk_deletes_the_rows_only_it_covered(pool: Pool) {
     assert_eq!(buckets(&f.repo, other.camera).await.len(), 7);
 }
 
-/// Whatever chunks are deleted and whenever the sweep runs, the rows left
-/// once it has are those the remaining footage covers.
+/// A chunk whose seal failed stays open while later ones are recorded,
+/// swept and deleted. Their rows wait for it, and go once it seals short of
+/// them.
+async fn rows_kept_for_an_open_chunk_are_judged_again_when_it_seals(pool: Pool) {
+    let f = Footed::new(pool).await;
+    let stuck = f.chunk(0, None).await;
+    let later = f.chunk(35, Some(65)).await;
+    f.fill(0..7).await;
+    f.repo.settle(at(1000)).await.unwrap();
+
+    f.chunks.delete(&later).await.unwrap();
+    assert_eq!(f.repo.settle(at(1000)).await.unwrap(), 0, "all may be its");
+    assert_eq!(buckets(&f.repo, f.camera).await, [0, 1, 2, 3, 4, 5, 6]);
+
+    f.chunks.seal(&stuck, at(35), 1, true).await.unwrap();
+    assert_eq!(f.repo.settle(at(1000)).await.unwrap(), 3, "4, 5 and 6");
+    assert_eq!(buckets(&f.repo, f.camera).await, [0, 1, 2, 3]);
+}
+
+/// Whatever chunks are deleted, however late others seal and whenever the
+/// sweep runs, the rows left once all are sealed and it has run are those
+/// the remaining footage covers.
 async fn settling_and_deleting_leave_exactly_the_covered_rows(pool: Pool) {
     let plan = (
-        vec((0i64..40, 1i64..60), 1..8),
-        vec((any::<bool>(), any::<bool>()), 8),
+        vec((0i64..40, 1i64..60, any::<bool>()), 1..8),
+        vec((any::<bool>(), any::<bool>(), 0..4), 8),
     );
     let mut runner = TestRunner::default();
-    for _ in 0..16 {
+    for _ in 0..32 {
         let (chunks, steps) = plan.new_tree(&mut runner).unwrap().current();
         let f = Footed::new(pool.clone()).await;
+        // Sealed chunks, and those still open with the end they will get.
         let mut kept: Vec<(String, i64, i64)> = Vec::new();
+        let mut open: Vec<(String, i64, i64)> = Vec::new();
         let mut from = 0;
-        for (gap, length) in &chunks {
+        for (gap, length, sealed) in &chunks {
             from += gap;
             let to = from + length;
-            kept.push((f.chunk(from, Some(to)).await, from, to));
+            let key = f.chunk(from, sealed.then_some(to)).await;
+            let list = if *sealed { &mut kept } else { &mut open };
+            list.push((key, from, to));
             from = to;
         }
         f.fill(0..80).await;
-        for (delete, settle) in &steps {
+        for (delete, settle, seal) in &steps {
             if *settle {
                 f.repo.settle(at(10_000)).await.unwrap();
             }
@@ -295,6 +320,15 @@ async fn settling_and_deleting_leave_exactly_the_covered_rows(pool: Pool) {
                 let (key, ..) = kept.remove(0);
                 f.chunks.delete(&key).await.unwrap();
             }
+            if *seal == 0 && !open.is_empty() {
+                let chunk = open.remove(0);
+                f.chunks.seal(&chunk.0, at(chunk.2), 1, true).await.unwrap();
+                kept.push(chunk);
+            }
+        }
+        for chunk in open {
+            f.chunks.seal(&chunk.0, at(chunk.2), 1, true).await.unwrap();
+            kept.push(chunk);
         }
         f.repo.settle(at(10_000)).await.unwrap();
         let covered: Vec<i64> = (0..80)
