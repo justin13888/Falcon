@@ -20,6 +20,7 @@ use tokio::task::JoinHandle;
 use super::{wire_analysis, wire_api, wire_models, wire_motion, wire_storage, wire_vision};
 use crate::camera_registry::{CameraRegistry, CameraRegistryDeps};
 use crate::reconciler::{Reconciler, ReconcilerLifecycle};
+use crate::stills::MediaStills;
 
 /// What every generation is built over and what outlives each one.
 pub(super) struct Lasting<'a> {
@@ -162,6 +163,8 @@ impl Generation {
         let recording_cursors = falcon_core::RecordingCursors::new();
         let camera_stats = falcon_core::CameraStats::new();
         let cv_persistence_health = cv_health.component("cv:persistence");
+        let stills: Arc<dyn falcon_core::StillStore> =
+            Arc::new(MediaStills::new(media.clone(), repos.stills.clone()));
         let analysis = match object_detector {
             Some(detector) => Some(Arc::new(wire_analysis::AnalysisRig::new(
                 detector,
@@ -174,6 +177,7 @@ impl Generation {
                     persistence_health: &cv_persistence_health,
                     cursors: &recording_cursors,
                     faces: faces.filter(|_| settings.face.enabled),
+                    stills: stills.clone(),
                 },
             )?)),
             None => None,

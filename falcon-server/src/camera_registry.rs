@@ -823,11 +823,7 @@ mod tests {
     async fn analyzer_reports(cfg: &CameraConfig, within: Duration) -> bool {
         let infra = TestInfra::new().await.unwrap();
         let shutdown = GracefulShutdown::new();
-        let rig = Arc::new(crate::wiring::test_rig(
-            Arc::new(NoDetector),
-            &infra.repos,
-            &infra.bus,
-        ));
+        let rig = Arc::new(crate::wiring::test_rig(Arc::new(NoDetector), &infra));
         let registry = registry_with(&infra, &shutdown, Some(rig));
         infra
             .insert_camera_row(&testkit::camera_row(cfg.id, &cfg.name))

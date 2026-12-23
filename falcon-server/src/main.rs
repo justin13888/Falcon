@@ -11,6 +11,7 @@ mod discovery_backend;
 mod keys;
 mod reconciler;
 mod signal;
+mod stills;
 mod store;
 mod ui;
 mod wiring;

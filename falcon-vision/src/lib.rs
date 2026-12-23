@@ -33,7 +33,7 @@ pub use analysis::{
     FaceStack, FrameMask, FrameSampler, InferenceError, InferenceOutcome, InferenceScheduler,
     InferenceSchedulerConfig, MotionRegionConfig, MotionRegionDetector, PixelRect, RegionCrop,
     RegionTargets, ReviewFootage, ReviewGrouper, SeenObject, SheddingConfig, SubstreamDecoder,
-    Track, TrackEvent, Tracker, TrackerConfig, YuvFrame, ZoneEvaluator,
+    Track, TrackEvent, Tracker, TrackerConfig, YuvFrame, ZoneEvaluator, keyframe_jpeg,
 };
 pub use audio::{
     AnalyzerAudioFrame, AudioAnalyzer, AudioAnalyzerConfig, AudioBatchConfig, AudioBatchError,

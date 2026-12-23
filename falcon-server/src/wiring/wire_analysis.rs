@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use falcon_core::{
     CameraConfig, CameraId, CameraMeter, Clock, DetectionConfig, EventBus, HealthRegistry,
-    HealthSignal, RecordingCursors,
+    HealthSignal, RecordingCursors, StillStore,
 };
 use falcon_db::Repositories;
 use falcon_ingest::{
@@ -67,6 +67,8 @@ pub(crate) struct AnalysisRigParts<'a> {
     pub(crate) persistence_health: &'a Arc<HealthSignal>,
     pub(crate) cursors: &'a RecordingCursors,
     pub(crate) faces: Option<FaceStack>,
+    /// Where still frames are kept (adr/0064).
+    pub(crate) stills: Arc<dyn StillStore>,
 }
 
 /// Where a camera's analysis frames come from (adr/0011).
@@ -158,6 +160,7 @@ impl AnalysisRig {
                 clock: parts.clock.clone(),
                 cursors: Some(parts.cursors.clone()),
                 deferred: Some(deferred.clone()),
+                stills: Some(parts.stills),
             },
             health: parts.health.clone(),
             detection: parts.detection.clone(),
@@ -425,23 +428,26 @@ pub(crate) fn unit_from_keyframe(notice: &KeyframeNotice) -> AnalysisAccessUnit 
 #[allow(clippy::expect_used)]
 pub(crate) fn test_rig(
     detector: Arc<dyn BatchDetector>,
-    repos: &Repositories,
-    event_bus: &Arc<dyn EventBus>,
+    infra: &testkit::TestInfra,
 ) -> AnalysisRig {
     let clock: Arc<dyn Clock> = falcon_core::WallClock::shared();
-    let health = HealthRegistry::new(event_bus.clone());
+    let health = HealthRegistry::new(infra.bus.clone());
     let persistence = health.component("cv:persistence");
     AnalysisRig::new(
         detector,
         AnalysisRigParts {
             detection: &DetectionConfig::default(),
-            repos,
-            event_bus,
+            repos: &infra.repos,
+            event_bus: &infra.bus,
             clock: &clock,
             health: &health,
             persistence_health: &persistence,
             cursors: &RecordingCursors::new(),
             faces: None,
+            stills: Arc::new(crate::stills::MediaStills::new(
+                infra.media.clone(),
+                infra.repos.stills.clone(),
+            )),
         },
     )
     .expect("start the inference pool")

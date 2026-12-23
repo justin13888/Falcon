@@ -8,7 +8,8 @@
 //! pixels in every frame before any of that, and its tracked objects are
 //! grouped into review items whose severity its zones decide (adr/0038). A
 //! camera whose results stay late is sampled less often until they are
-//! prompt again (adr/0062).
+//! prompt again (adr/0062). The frames decoded for all this also become the
+//! camera's snapshots, thumbnails and timeline previews (adr/0064).
 
 mod camera;
 mod decode;
@@ -23,6 +24,7 @@ mod merge;
 mod regions;
 mod review;
 mod shedding;
+mod stills;
 #[cfg(test)]
 mod test_stream;
 mod tracker;
@@ -45,5 +47,6 @@ pub use mask::FrameMask;
 pub use regions::{MotionRegionConfig, MotionRegionDetector, RegionTargets};
 pub use review::{ReviewFootage, ReviewGrouper, SeenObject};
 pub use shedding::SheddingConfig;
+pub use stills::keyframe_jpeg;
 pub use tracker::{Track, TrackEvent, Tracker, TrackerConfig};
 pub use zones::ZoneEvaluator;
