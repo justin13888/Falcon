@@ -23,7 +23,7 @@ pub use onvif::{
 // WS-Discovery, re-exported as a module because callers want both
 // `discover` (multicast) and `probe` (directed).
 pub use onvif::discovery;
-pub use pipeline::{AudioFrameNotice, tee_audio, tee_keyframes};
+pub use pipeline::{AudioFrameNotice, LiveTeeIngest, tee_audio, tee_keyframes};
 pub use probe::{
     OnvifObservation, ParameterSetsLocation, StreamObservation, probe_onvif, probe_stream,
 };

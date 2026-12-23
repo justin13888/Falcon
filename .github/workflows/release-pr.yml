@@ -16,6 +16,7 @@
 #
 #   bench:cpu-budget  8 cameras on 4 pinned cores within the CPU budget
 #   e2e:mediamtx      the full end-to-end suite against mediamtx streams
+#   e2e:live          live view's camera-to-screen latency in a browser
 name: release-pr
 
 on:
@@ -82,14 +83,14 @@ jobs:
             echo "healthcheck succeeded with no server running"; exit 1
           fi
 
-  # Slots: the CPU-budget gate and the mediamtx e2e, once their tasks land.
+  # Slots: the CPU-budget gate, the mediamtx e2e and the live-latency e2e.
   slot:
     if: startsWith(github.head_ref, 'release-plz-') && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        task: ["bench:cpu-budget", "e2e:mediamtx"]
+        task: ["bench:cpu-budget", "e2e:mediamtx", "e2e:live"]
     env:
       MISE_TASK_RUN_AUTO_INSTALL: "false"
       TASK: ${{ matrix.task }}
@@ -111,6 +112,10 @@ jobs:
       - if: steps.slot.outputs.active == 'true'
         name: Install the task's tools
         run: bash .github/ci/slot.sh tools "$TASK" | xargs -r mise install
+      - if: steps.slot.outputs.active == 'true' && matrix.task == 'e2e:live'
+        name: Install the browser's system libraries
+        working-directory: falcon-server/ui
+        run: npm ci && npx playwright install-deps chromium
       # The detector dlopens ONNX Runtime (ort is load-dynamic): the same
       # NuGet build, version and checksum the image ships, read from
       # deploy/Dockerfile so the two never drift. The model the gate also

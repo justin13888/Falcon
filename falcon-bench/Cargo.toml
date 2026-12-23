@@ -26,6 +26,7 @@ testkit = { workspace = true }
 
 [dev-dependencies]
 criterion = { workspace = true }
+tokio-util = { workspace = true }
 tokio = { workspace = true, features = ["rt", "macros"] }
 bytes = { workspace = true }
 async-trait = { workspace = true }

@@ -98,6 +98,26 @@ refuses to start with auth disabled; the probes are unauthenticated.
 compose stack mounts verbatim), so a key that drifts from `FalconConfig`
 fails CI instead of an operator's boot.
 
+### Live latency
+
+`falcon-server/tests/live_latency.rs` (`mise run e2e:live`, adr/0068)
+measures live view from camera to screen, the bar LL-HLS is on by default
+for. It is `#[ignore]`d in `mise run test`, since it needs node and a
+browser, and runs on every release pull request.
+
+- The camera is `testkit::RtspCamera` over loopback. It films a clock: each
+  640x368 frame is a barcode of the millisecond it was drawn at, encoded as
+  H.264 in real time (25 fps, 2 s GOP).
+- The server is the `falcon` binary with a camera's default settings and
+  auth on.
+- `falcon-server/ui/e2e/live-latency.mjs` signs in and plays the stream with
+  the ops UI's own `src/lib/live.ts` in headless Chromium. It reads the
+  barcode off each displayed frame for 20 s, after 5 s to settle.
+- It fails when the 95th percentile exceeds 2 s, for either stream.
+
+It covers muxing, delivery, player buffering and decoding. A real camera adds
+its own encoding and network delay.
+
 ### `testkit`: the shared fixture crate
 
 `testkit` is the designated home for fixtures needed by **more than one**
@@ -111,6 +131,7 @@ true }`); production code must not depend on it
 | Config builders — `FalconConfig` presets (in-memory storage, one synthetic camera, auth off) | wiring/server tests without TOML files |
 | Camera/frame fixtures — synthetic H.264 Annex-B access units with controlled keyframe cadence | recorder, muxer, keyframe-tee, decoder tests |
 | Infra bundle — one helper returning migrated in-memory `Repositories` + memory `Storage` + `BroadcastEventBus` | collapses the copy-pasted preamble in `falcon-api/tests/*` |
+| `RtspCamera` — an RTSP server over loopback playing one H.264 stream | the live-latency test; ingest without a media server |
 | JWT/JWKS fixtures — RSA + EC (P-256) test keypairs, a JWKS document publishing both, RS256/ES256 signed-token builders, and a wiremock-based issuer serving discovery + JWKS (with a JWKS-fetch counter) | `OidcVerifier` tests in `falcon-api/tests/oidc.rs` and the `falcon-server` boot smoke test |
 
 ### Examples
@@ -127,7 +148,7 @@ silently.
 | `falcon-core/examples/event_bus.rs` | fan-out; publishing with no subscribers; a slow subscriber losing events and being told, rather than blocking the producer |
 | `falcon-storage/examples/encrypted_segments.rs` | the decorator stack; that bytes at rest are not the bytes written; that ciphertext is bound to its storage key, so a relocated object fails authentication |
 | `falcon-stream/examples/fmp4_segment.rs` | init and media segments from the hand-written muxer; that nothing is transcoded. Writes files `ffprobe` reads as `h264 / avc1` |
-| `falcon-stream/examples/llhls_parts.rs` | LL-HLS parts: that the stored segment is the concatenation of the parts published for it, that only a keyframe-leading part is `INDEPENDENT`, and what playlist rows the run produces |
+| `falcon-live/examples/live_stream.rs` | live view from memory: a playlist growing by parts, and a blocking reload answered the moment its part is cut |
 | `falcon-cv/examples/model_gating.rs` | why a fresh install detects nothing: missing model warns and degrades, mismatched hash aborts |
 
 The selection criterion is "a first-time operator would otherwise be

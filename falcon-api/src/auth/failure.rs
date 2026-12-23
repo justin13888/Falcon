@@ -13,7 +13,8 @@ use tracing::warn;
 /// error message is a probing oracle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuthFailureReason {
-    /// The credential is not in any form Falcon issues or accepts: a JWT
+    /// The credential is not in any form Falcon issues or accepts: a string
+    /// that is no stream token, a JWT
     /// whose header does not decode, or a bearer token that is neither a
     /// Falcon secret nor a JWT while OIDC is configured.
     Malformed,
@@ -24,9 +25,11 @@ pub enum AuthFailureReason {
     /// The JWK could not become a decoding key (`kty` neither RSA nor EC).
     UnsupportedKey,
     /// Signature verification failed — also the fallback for any
-    /// verification error without a more specific mapping.
+    /// verification error without a more specific mapping, and a stream
+    /// token for another camera.
     BadSignature,
-    /// A JWT's `exp`, a session's or an API token's expiry, has passed.
+    /// A JWT's `exp`, or a session's, an API token's or a stream token's
+    /// expiry, has passed.
     Expired,
     /// `aud` ≠ `auth.audience`.
     BadAudience,
@@ -78,6 +81,8 @@ pub enum AuthTransport {
     Http,
     /// The session cookie.
     Cookie,
+    /// A stream token in a media URL (adr/0068).
+    StreamToken,
 }
 
 impl AuthTransport {
@@ -86,6 +91,7 @@ impl AuthTransport {
         match self {
             Self::Http => "http",
             Self::Cookie => "cookie",
+            Self::StreamToken => "stream_token",
         }
     }
 }
@@ -171,5 +177,6 @@ mod tests {
         }
         assert_eq!(AuthTransport::Http.as_str(), "http");
         assert_eq!(AuthTransport::Cookie.as_str(), "cookie");
+        assert_eq!(AuthTransport::StreamToken.as_str(), "stream_token");
     }
 }

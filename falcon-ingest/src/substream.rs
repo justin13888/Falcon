@@ -1,5 +1,5 @@
-//! A camera's analysis substream (adr/0011-cpu-only-analysis.pkl): a second
-//! RTSP session, never recorded, whose video feeds analysis.
+//! A camera's substream: a second RTSP session, never recorded, whose video
+//! feeds analysis (adr/0011-cpu-only-analysis.pkl) and live view (adr/0068).
 //!
 //! The runner owns the session's whole life: it reconnects with a jittered
 //! exponential backoff whenever the session fails or ends, and hands every
@@ -85,7 +85,7 @@ pub async fn run_substream(
         };
         match started {
             Ok((params, mut frames)) => {
-                info!(camera_id = %camera, "analysis substream connected");
+                info!(camera_id = %camera, "substream connected");
                 loop {
                     let next = tokio::select! {
                         () = cancel.cancelled() => return,
@@ -103,17 +103,17 @@ pub async fn run_substream(
                             on_frame(frame);
                         }
                         Some(Err(e)) => {
-                            warn!(camera_id = %camera, error = %e, "analysis substream failed");
+                            warn!(camera_id = %camera, error = %e, "substream failed");
                             break;
                         }
                         None => {
-                            debug!(camera_id = %camera, "analysis substream ended");
+                            debug!(camera_id = %camera, "substream ended");
                             break;
                         }
                     }
                 }
             }
-            Err(e) => warn!(camera_id = %camera, error = %e, "analysis substream connect failed"),
+            Err(e) => warn!(camera_id = %camera, error = %e, "substream connect failed"),
         }
         counter!("falcon_ingest_substream_reconnects_total", "camera" => camera.clone())
             .increment(1);

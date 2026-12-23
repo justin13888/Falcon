@@ -591,6 +591,7 @@ mod tests {
         corrupt_zones_json_is_invalid_row,
         delete_removes_row,
         a_record_round_trips_every_column,
+        migration_0024_turns_low_latency_on_and_touches_nothing_else,
         a_plain_row_reads_as_defaults,
         configuration_writes_bump_the_revision_and_state_does_not,
         update_record_of_an_unknown_camera_is_not_found,
@@ -619,6 +620,29 @@ mod tests {
             credentials_sealed: Some(vec![1, 0, 255, 7]),
             config_revision: 1,
         }
+    }
+
+    /// The migration ran on the empty database already; it is run again over
+    /// a camera stored as the old default left it.
+    async fn migration_0024_turns_low_latency_on_and_touches_nothing_else(pool: Pool) {
+        let mut record = make_record("old");
+        record.settings.llhls = false;
+        let repo = SqlxCameraRepo::new(pool.clone());
+        repo.create_record(&record).await.unwrap();
+        match pool.inner() {
+            crate::pool::Inner::Sqlite(p) => {
+                let sql = include_str!("../../migrations/sqlite/0024_llhls_default.sql");
+                sqlx::raw_sql(sql).execute(p).await.unwrap();
+            }
+            crate::pool::Inner::Postgres(p) => {
+                let sql = include_str!("../../migrations/postgres/0024_llhls_default.sql");
+                sqlx::raw_sql(sql).execute(p).await.unwrap();
+            }
+        }
+        record.settings.llhls = true;
+        let migrated = repo.get_record(record.camera.id).await.unwrap().unwrap();
+        assert_eq!(migrated.settings, record.settings);
+        assert_eq!(migrated.zones, record.zones);
     }
 
     async fn a_record_round_trips_every_column(pool: Pool) {

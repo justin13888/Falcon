@@ -17,7 +17,7 @@ use falcon_core::{
     ReviewSeverity,
 };
 use falcon_db::{Role, UserChanges};
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
 use support::{ADMIN, Harness, OPERATOR, Options, PASSWORD, VIEWER};
 
@@ -1181,105 +1181,146 @@ async fn identity_changes_are_audited() {
 
 // --- HLS -------------------------------------------------------------------
 
-/// The HLS routes take the API's credentials and honour camera grants.
-#[tokio::test]
-async fn hls_streams_need_a_credential_and_a_grant() {
-    use tower::ServiceExt as _;
+/// `/streams/{camera_id}/...` as the server mounts it, answering with the
+/// camera the route decoded.
+fn hls(h: &Harness) -> axum::Router {
+    use axum::extract::Path;
 
-    let h = Harness::new().await;
-    let (mine_row, theirs) = (h.camera("mine").await, CameraId::new());
-    let (id, token) = h.account("pat", Role::Viewer).await;
-    h.grant(id, &[mine_row]).await;
-    let app = axum::Router::new()
+    axum::Router::new()
         .route(
-            "/streams/{camera_id}/master.m3u8",
-            axum::routing::get(|| async { "#EXTM3U" }),
+            "/streams/{camera_id}/{*rest}",
+            axum::routing::get(|Path((camera, _)): Path<(CameraId, String)>| async move {
+                camera.to_string()
+            }),
         )
         .route("/other", axum::routing::get(|| async { "open" }))
         .layer(axum::middleware::from_fn_with_state(
             h.api.context().auth.clone(),
             falcon_api::require_stream_access,
-        ));
-    let status = |path: String, auth: Option<(&'static str, String)>| {
-        let app = app.clone();
-        async move {
-            let mut req = axum::http::Request::builder().uri(path);
-            if let Some((name, value)) = auth {
-                req = req.header(name, value);
-            }
-            app.oneshot(req.body(axum::body::Body::empty()).unwrap())
-                .await
-                .unwrap()
-                .status()
-                .as_u16()
+        ))
+}
+
+async fn hls_status(app: &axum::Router, uri: &str, header: Option<(&str, &str)>) -> u16 {
+    use tower::ServiceExt as _;
+
+    let mut req = axum::http::Request::builder().uri(uri);
+    if let Some((name, value)) = header {
+        req = req.header(name, value);
+    }
+    let req = req.body(axum::body::Body::empty()).unwrap();
+    app.clone().oneshot(req).await.unwrap().status().as_u16()
+}
+
+/// Every kind of media request needs a token that is current and for the
+/// camera its path names; nothing else admits, the API's own credentials
+/// included.
+#[tokio::test]
+async fn hls_takes_only_a_current_token_for_its_camera() {
+    let h = Harness::new().await;
+    let (mine, theirs) = (CameraId::new(), CameraId::new());
+    let app = hls(&h);
+    let key = h.api.context().auth.settings().stream_key.clone();
+    let now = Timestamp::now();
+    let (token, expires_at) = key.issue(mine, now);
+    assert!(expires_at.duration_since(now) <= SignedDuration::from_mins(10));
+    let (stale, _) = key.issue(mine, now - SignedDuration::from_mins(10));
+    let (foreign, _) = falcon_api::StreamKey::random().issue(mine, now);
+    for file in [
+        "vod.m3u8",
+        "init.m4s",
+        "segments/0.m4s",
+        "live/sub/master.m3u8",
+        "live/sub/playlist.m3u8",
+        "live/main/init/1.mp4",
+        "live/main/segments/1.m4s",
+        "live/main/parts/1.0.m4s",
+    ] {
+        let path = format!("/streams/{mine}/{file}");
+        let with = |token: &str| format!("{path}?rec=x&token={token}");
+        assert_eq!(hls_status(&app, &with(&token), None).await, 200, "{file}");
+        assert_eq!(hls_status(&app, &path, None).await, 401, "{file}");
+        for refused in [stale.as_str(), &foreign, "", "1.AAAA", "nonsense"] {
+            let status = hls_status(&app, &with(refused), None).await;
+            assert_eq!(status, 401, "{file} {refused:?}");
         }
-    };
-    let bearer = |t: &str| Some(("authorization", format!("Bearer {t}")));
-    let master = |c: CameraId| format!("/streams/{c}/master.m3u8");
-    assert_eq!(status(master(mine_row), None).await, 401);
-    assert_eq!(
-        status(master(mine_row), bearer("falcon_s_bogus")).await,
-        401
-    );
-    assert_eq!(status(master(mine_row), bearer(&token)).await, 200);
-    assert_eq!(status(master(theirs), bearer(&token)).await, 404);
-    assert_eq!(status(master(theirs), bearer(VIEWER)).await, 200);
-    let cookie = Some(("cookie", format!("falcon_session={token}")));
-    assert_eq!(status(master(mine_row), cookie).await, 200);
-    assert_eq!(status("/other".into(), None).await, 200);
+        let elsewhere = format!("/streams/{theirs}/{file}?token={token}");
+        assert_eq!(hls_status(&app, &elsewhere, None).await, 401, "{file}");
+        for (name, value) in [
+            ("authorization", format!("Bearer {ADMIN}")),
+            ("authorization", format!("Bearer {token}")),
+            ("cookie", format!("falcon_session={ADMIN}")),
+        ] {
+            let status = hls_status(&app, &path, Some((name, &value))).await;
+            assert_eq!(status, 401, "{file} {name}");
+        }
+    }
+    assert_eq!(hls_status(&app, "/other", None).await, 200);
 }
 
 /// The guard reads the camera the handler will serve. axum percent-decodes
 /// the path before `Path<CameraId>` sees it, so an id the guard cannot parse
 /// from the raw path (`%30` for `0`) is refused rather than waved through to
-/// a handler that decodes it into an ungranted camera.
+/// a handler that decodes it into a camera the token is not for.
 #[tokio::test]
 async fn hls_refuses_an_id_the_guard_cannot_read() {
-    use tower::ServiceExt as _;
+    let h = Harness::new().await;
+    let camera = CameraId::new();
+    let app = hls(&h);
+    let key = &h.api.context().auth.settings().stream_key;
+    let (token, _) = key.issue(camera, Timestamp::now());
+    let id = camera.to_string();
+    let encoded = format!("%{:02X}{}", id.as_bytes()[0], &id[1..]);
+    for (id, status) in [(id.as_str(), 200), (&encoded, 404), ("nope", 404)] {
+        let uri = format!("/streams/{id}/vod.m3u8?token={token}");
+        assert_eq!(hls_status(&app, &uri, None).await, status, "{id}");
+    }
+}
 
+/// The API issues tokens, first and renewed, to a caller who may view the
+/// camera; for any other the camera does not exist.
+#[tokio::test]
+async fn stream_tokens_are_issued_under_the_callers_grants() {
     let h = Harness::new().await;
     let (mine, theirs) = (h.camera("mine").await, h.camera("theirs").await);
-    let (id, token) = h.account("quin", Role::Viewer).await;
+    let (id, bearer) = h.account("pat", Role::Viewer).await;
     h.grant(id, &[mine]).await;
-    let app = axum::Router::new()
-        .route(
-            "/streams/{camera_id}/master.m3u8",
-            axum::routing::get(
-                |axum::extract::Path(camera): axum::extract::Path<CameraId>| async move {
-                    camera.to_string()
-                },
-            ),
-        )
-        .layer(axum::middleware::from_fn_with_state(
-            h.api.context().auth.clone(),
-            falcon_api::require_stream_access,
-        ));
-    let get = |path: String| {
-        let (app, token) = (app.clone(), token.clone());
-        async move {
-            let req = axum::http::Request::builder()
-                .uri(path)
-                .header("authorization", format!("Bearer {token}"))
-                .body(axum::body::Body::empty())
-                .unwrap();
-            app.oneshot(req).await.unwrap().status().as_u16()
+    let app = hls(&h);
+
+    let live = h
+        .client
+        .get(&format!("/api/cameras/{mine}/live"))
+        .bearer(&bearer)
+        .send()
+        .await;
+    live.assert_status(200);
+    let live: Value = live.json();
+    let url = live["master_url"].as_str().unwrap();
+    let uri = url.strip_prefix("https://nvr.example").unwrap();
+    assert_eq!(hls_status(&app, uri, None).await, 200);
+
+    let renew = |camera: CameraId, bearer: Option<&str>| {
+        let mut request = h
+            .client
+            .post(&format!("/api/cameras/{camera}/stream-token"));
+        if let Some(bearer) = bearer {
+            request = request.bearer(bearer);
         }
+        async move { request.send().await }
     };
-    let encode_first = |c: CameraId| {
-        let s = c.to_string();
-        format!("%{:02X}{}", s.as_bytes()[0], &s[1..])
-    };
-    assert_eq!(get(format!("/streams/{mine}/master.m3u8")).await, 200);
-    assert_eq!(get(format!("/streams/{theirs}/master.m3u8")).await, 404);
-    assert_eq!(
-        get(format!("/streams/{}/master.m3u8", encode_first(theirs))).await,
-        404
+    let renewed = renew(mine, Some(&bearer)).await;
+    renewed.assert_status(200);
+    let renewed: Value = renewed.json();
+    let uri = format!(
+        "/streams/{mine}/vod.m3u8?token={}",
+        renewed["token"].as_str().unwrap()
     );
-    assert_eq!(
-        get(format!("/streams/{}/master.m3u8", encode_first(mine))).await,
-        404
-    );
-    assert_eq!(get("/streams/nope/master.m3u8".into()).await, 404);
+    assert_eq!(hls_status(&app, &uri, None).await, 200);
+    let expires_at: Timestamp = renewed["expires_at"].as_str().unwrap().parse().unwrap();
+    assert!(expires_at > Timestamp::now());
+
+    renew(theirs, Some(&bearer)).await.assert_status(404);
+    renew(mine, None).await.assert_status(401);
+    h.client.assert_conformance();
 }
 
 /// Under `auth.enabled = false` (`dev-noauth`) HLS stays open, as it was

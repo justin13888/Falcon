@@ -24,9 +24,10 @@ use kynos::router::service::Service;
 pub use auth::{
     Attempt, AuthFailureReason, AuthRejection, AuthSettings, AuthTransport, Authn, AuthnError,
     CameraAccess, CredentialKind, LimitKey, LoginLimiter, MAX_PASSWORD_BYTES, MIN_PASSWORD_CHARS,
-    OidcClaims, OidcInitError, OidcVerifier, PasswordError, Permission, Principal, SecretKind,
-    TokenVerifier, generate_secret, hash_password, hash_password_blocking, normalize_username,
-    record_auth_failure, role_from_claims, secret_digest, validate_password,
+    OidcClaims, OidcInitError, OidcVerifier, PasswordError, Permission, Principal,
+    STREAM_TOKEN_TTL, SecretKind, StreamKey, TokenVerifier, generate_secret, hash_password,
+    hash_password_blocking, normalize_username, record_auth_failure, role_from_claims,
+    secret_digest, validate_password,
 };
 pub use context::{
     Api, ApiContext, CameraLifecycle, CameraLifecycleError, NoopCameraLifecycle, SettingsLifecycle,
@@ -55,7 +56,7 @@ pub use types::*;
 /// the build: bump it when `openapi.json` changes, by semver on the
 /// contract. A release that leaves the API untouched leaves it alone, and the
 /// committed document stays byte-identical.
-pub const API_VERSION: &str = "0.7.0";
+pub const API_VERSION: &str = "0.8.0";
 
 /// Every operation, with the document's metadata.
 #[must_use]

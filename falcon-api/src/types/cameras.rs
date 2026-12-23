@@ -153,7 +153,7 @@ pub struct CameraSettings {
     pub onvif_max_alarm_seconds: f64,
     /// Target segment length, 1 to 60 seconds.
     pub segment_duration_seconds: f64,
-    /// Serve low-latency HLS parts.
+    /// Serve live view as low-latency HLS.
     pub llhls: bool,
     /// Low-latency part length, 0.1 to 4 seconds.
     pub part_duration_seconds: f64,
@@ -431,10 +431,37 @@ pub struct SetMasks {
     pub masks: Vec<CameraMask>,
 }
 
+/// Which of a camera's streams to watch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schema, kynos::ParamValue)]
+#[serde(rename_all = "snake_case")]
+pub enum StreamKind {
+    /// The low-resolution substream.
+    Sub,
+    /// The full-resolution stream, which is also the recorded one.
+    Main,
+}
+
 /// Where a camera's live HLS stream is served.
 #[derive(Debug, Clone, Serialize, Deserialize, Schema)]
 pub struct LiveStream {
     pub camera_id: Uuid,
+    /// The stream the URLs below serve.
+    pub stream: StreamKind,
+    /// The multivariant playlist, with `token` in it. Players start here.
     pub master_url: String,
+    /// The media playlist, with `token` in it.
     pub playlist_url: String,
+    /// The stream token the URLs carry. Any `/streams/{camera_id}/...` URL
+    /// takes a newer one in its place, so playback outlasts it.
+    pub token: String,
+    /// When `token` stops being accepted. Renew it before then.
+    pub token_expires_at: Timestamp,
+}
+
+/// Admits to one camera's streams, live and recorded, for a few minutes as
+/// the `token` query parameter of any `/streams/{camera_id}/...` URL.
+#[derive(Debug, Clone, Serialize, Deserialize, Schema)]
+pub struct StreamToken {
+    pub token: String,
+    pub expires_at: Timestamp,
 }

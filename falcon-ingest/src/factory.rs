@@ -115,7 +115,7 @@ pub fn build_camera_ingest(
     )
 }
 
-/// The ingest for a camera's analysis substream, or `None` when it has no
+/// The ingest for a camera's substream, or `None` when it has no
 /// `substream_url` (adr/0011). Same credentials and transport as the main
 /// stream; audio is never set up on it.
 pub fn build_substream_ingest(

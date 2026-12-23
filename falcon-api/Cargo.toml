@@ -37,6 +37,7 @@ axum = { workspace = true }
 argon2 = { workspace = true }
 rand = { workspace = true }
 sha2 = { workspace = true }
+hmac = { workspace = true }
 hex = { workspace = true }
 tower-http = { workspace = true }
 tokio-util = { workspace = true }

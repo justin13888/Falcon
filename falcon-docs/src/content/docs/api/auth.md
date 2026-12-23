@@ -9,7 +9,8 @@ status: draft
 
 ## Credentials
 
-Every request under `/api` and `/streams` carries one of:
+Every request under `/api` carries one of (`/streams` takes a
+[stream token](#stream-tokens) instead):
 
 | Credential | Carrier | Issued by |
 |---|---|---|
@@ -87,8 +88,25 @@ first line of stdin.
 - Grants are read per request. An ungranted camera's resources are 404;
   lists and the event stream are filtered. Listing face matches by
   `identity_id` needs every camera (403 otherwise).
-- `/streams/{camera_id}/…` (HLS) takes the same cookie or bearer, needs
-  `view` and a grant.
+- A stream token is issued with `view` and a grant on its camera.
+
+## Stream tokens
+
+Every request under `/streams/{camera_id}` needs `?token=` and nothing else
+admits there: native players send neither cookies nor headers (adr/0068).
+
+- A token is `{expiry}.{mac}`: an HMAC-SHA256 over the expiry and the camera,
+  valid 10 minutes for that camera's live view and recorded footage. No
+  token, or a bad or expired one, is 401.
+- `GET /api/cameras/{camera_id}/live` and the timeline's VOD URL carry one;
+  `POST /api/cameras/{camera_id}/stream-token` renews it. Playlists repeat
+  their request's token on every URI, so a player only has to put a newer
+  one on its requests before the old one expires.
+- Tokens are not stored and cannot be revoked. A caller who loses access can
+  keep watching until its token expires.
+- The key is derived from the master key, so replicas agree and restarts keep
+  players going. Without a master key it is random per process.
+- Falcon logs request paths without their query.
 
 ## API tokens
 
@@ -142,15 +160,16 @@ the attempted username), `auth.logout`, `setup.complete`, `setup.failed`,
 Every rejected credential emits one WARN `rejected credential` and
 increments `falcon_auth_failures_total{reason, transport}`. An absent
 credential is neither. Fields: `client_ip`, `reason`, `kid` (JWT header
-only), `transport` (`http` for a bearer, `cookie`), `route`. No token
+only), `transport` (`http` for a bearer, `cookie`,
+`stream_token`), `route`. No token
 material is logged.
 
 | `reason` | Cause |
 |---|---|
-| `malformed` | unparseable JWT header, or a cookie that is not a session secret |
+| `malformed` | unparseable JWT header, a cookie that is not a session secret, or a stream token of the wrong form |
 | `missing_kid`, `unknown_kid`, `unsupported_key` | JWT key selection |
 | `bad_signature`, `bad_audience`, `bad_issuer`, `missing_claim` | JWT validation |
-| `expired` | JWT `exp`, or an expired session or API token |
+| `expired` | JWT `exp`, or an expired session, API token or stream token |
 | `jwks_unavailable` | the issuer's JWKS could not be fetched |
 | `unknown_token` | no session or API token has this digest, or a non-Falcon token with OIDC off |
 | `disabled_account` | the credential's account is disabled |

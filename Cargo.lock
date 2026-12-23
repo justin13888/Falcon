@@ -1327,6 +1327,7 @@ dependencies = [
  "falcon-vision",
  "futures",
  "hex",
+ "hmac",
  "http",
  "ipnet",
  "jiff 1.0.2",
@@ -1376,6 +1377,7 @@ dependencies = [
  "tempfile",
  "testkit",
  "tokio",
+ "tokio-util",
  "url",
 ]
 
@@ -1531,15 +1533,16 @@ dependencies = [
 name = "falcon-live"
 version = "0.1.0"
 dependencies = [
- "arc-swap",
  "async-trait",
  "axum",
  "bytes",
  "dashmap",
  "falcon-core",
  "falcon-db",
+ "falcon-ingest",
  "falcon-media",
  "falcon-storage",
+ "futures",
  "http",
  "jiff 1.0.2",
  "metrics",
@@ -1548,6 +1551,7 @@ dependencies = [
  "serde",
  "thiserror",
  "tokio",
+ "tokio-util",
  "tower",
  "tracing",
  "uuid",
@@ -1559,7 +1563,6 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "bytes",
- "falcon-core",
  "h264-reader",
  "jiff 1.0.2",
  "proptest",
@@ -1567,6 +1570,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -1626,6 +1630,7 @@ dependencies = [
  "include_dir",
  "jiff 1.0.2",
  "metrics",
+ "openh264",
  "parking_lot 0.13.0",
  "rand 0.10.4",
  "reqwest",
@@ -1640,6 +1645,7 @@ dependencies = [
  "tower",
  "tower-http 0.7.1",
  "tracing",
+ "tracing-subscriber",
  "url",
  "uuid",
 ]
@@ -5530,12 +5536,14 @@ name = "testkit"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "base64 0.23.1",
  "bytes",
  "falcon-core",
  "falcon-db",
  "falcon-ingest",
  "falcon-media",
  "falcon-storage",
+ "futures",
  "jiff 1.0.2",
  "jsonwebtoken",
  "mockall",

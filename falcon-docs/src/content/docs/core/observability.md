@@ -154,7 +154,10 @@ implementation names, `label` is a COCO class, `result` is the enum below.
 | `falcon_cv_audio_batch_windows` | histogram | — | `falcon-vision/src/audio/batch.rs` (windows in one batched run) |
 | `falcon_cv_audio_batch_failures_total` | counter | — | `falcon-vision/src/audio/batch.rs` (a batched run failed; its buffers emit nothing) |
 | `falcon_cv_audio_buffers_shed_total` | counter | — | `falcon-vision/src/audio/batch.rs` (a buffer dropped because its camera had too many pending) |
-| `falcon_hls_window_segments` | gauge | `camera` | `falcon-stream/src/hls.rs` (`bootstrap`, `ingest_event`) |
+| `falcon_live_feed_overruns_total` | counter | `camera`, `stream` ∈ {`sub`, `main`} | `falcon-live/src/live/muxer.rs` (a frame found the live muxer's queue full: the live stream drops to its next keyframe, recording is untouched) |
+| `falcon_hls_playlist_timeouts_total` | counter | `camera`, `stream` | `falcon-live/src/hls.rs` (a live playlist request answered 503: the camera is not delivering, or a blocking reload's media did not come) |
+| `falcon_fragment_cache_requests_total` | counter | `outcome` ∈ {`hit`, `miss`} | `falcon-live/src/cache.rs` (a recorded segment served from memory, or read and decrypted) |
+| `falcon_fragment_cache_bytes` | gauge | — | `falcon-live/src/cache.rs` (decrypted footage held; the bound is 64 MiB) |
 | `falcon_export_jobs_total` | counter | `outcome` ∈ {`ready`, `no_footage`, `failed`, `refused`, `cancelled`} | `falcon-live/src/export/queue.rs` (an export job finished, was refused by a full queue, or was deleted before it finished, adr/0042) |
 | `falcon_export_inline_total` | counter | `outcome` ∈ {`scanned`, `reused`, `refused`} | `falcon-live/src/export/queue.rs` (an inline clip was scanned, served from a recent scan of the same range, or refused at the inline scan limit, adr/0042) |
 | `falcon_export_skipped_total` | counter | `reason` ∈ {`init`, `malformed`, `deleted`} | `falcon-live/src/export.rs` (`Exporter::scan` — a recording with no readable init, or a fragment that did not parse or was deleted, left out of a clip) |
@@ -162,9 +165,8 @@ implementation names, `label` is a COCO class, `result` is the enum below.
 | `falcon_event_bus_lagged_events_total` | counter | — | `falcon-core/src/event_bus.rs` (`subscribe` stream, incremented by the `lost` count) |
 | `falcon_http_requests_total` | counter | `route` (axum `MatchedPath` template, `unmatched` fallback), `status` | `falcon-api/src/routes.rs` (`track_http_metrics`, main bind only) |
 | `falcon_http_request_seconds` | histogram | `route` | `falcon-api/src/routes.rs` (`track_http_metrics`) |
-| `falcon_auth_failures_total` | counter | `reason` ∈ {`malformed`, `missing_kid`, `unknown_kid`, `unsupported_key`, `bad_signature`, `expired`, `bad_audience`, `bad_issuer`, `missing_claim`, `jwks_unavailable`, `unknown_token`, `disabled_account`, `missing_csrf`}, `transport` ∈ {`http`, `cookie`} | `falcon-api/src/auth/failure.rs` (every rejected credential, [api/auth](../api/auth.md)) |
+| `falcon_auth_failures_total` | counter | `reason` ∈ {`malformed`, `missing_kid`, `unknown_kid`, `unsupported_key`, `bad_signature`, `expired`, `bad_audience`, `bad_issuer`, `missing_claim`, `jwks_unavailable`, `unknown_token`, `disabled_account`, `missing_csrf`}, `transport` ∈ {`http`, `cookie`, `stream_token`} | `falcon-api/src/auth/failure.rs` (every rejected credential, [api/auth](../api/auth.md)) |
 | `falcon_db_pool_connections` | gauge | `state` ∈ {`idle`, `active`} | `falcon-db/src/pool.rs` (`sample_metrics`, driven by the `db-pool-metrics` task every 60 s) |
-| `falcon_recorder_parts_total` | counter | `camera` | `falcon-stream/src/recorder.rs` (`finalize_segment` — LL-HLS parts muxed into the segments written, [stream/hls](../stream/hls.md) `EXT-X-PART`) |
 | `falcon_onvif_motion_events_total` | counter | `camera`, `state` ∈ {`start`, `end`} | `falcon-stream/src/motion/onvif.rs` (`OnvifMotionGate::motion` — one per delivered pull-point notification, [stream/recording](../stream/recording.md)) |
 | `falcon_onvif_subscription_up` | gauge | `camera` | `falcon-stream/src/motion/onvif.rs` (`OnvifMotionSource::session` — 1 while a pull-point subscription is live, 0 otherwise) |
 | `falcon_db_wal_checkpoint_total` | counter | `mode` ∈ {`truncate`}, `result` ∈ {`ok`, `busy`, `err`} | `falcon-db/src/pool.rs` (`checkpoint_truncate`, shutdown only — [db/repositories](../db/repositories.md) D9) |

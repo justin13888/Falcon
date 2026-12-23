@@ -181,10 +181,8 @@ system or container runtime, not to Falcon; configuration is read once.
 steady-state writes at all** — which is what makes an SD-card or eMMC boot
 device viable under a service that records continuously.
 
-LL-HLS does not change this. Partial segments are held in memory and served
-from there; the only object written per segment is the finished segment,
-exactly as before low latency existed ([../stream/hls.md](../stream/hls.md)
-D1). Lowering `cameras.<label>.part_duration_seconds` costs CPU and RAM, and
+Live view does not change this. It is muxed and served from memory and never
+written ([../stream/hls.md](../stream/hls.md) "Live"). Lowering `cameras.<label>.part_duration_seconds` costs CPU and RAM, and
 never a disk write.
 
 **On SD cards and eMMC.** These are the flash classes where the write budget

@@ -1,0 +1,69 @@
+amends "Adr.pkl"
+
+id = 68
+title = "Live view apart from recording, admitted by signed stream tokens"
+status = "accepted"
+date = "2026-12-23"
+supersedes = 15
+context {
+  "Record 15 fixed the transport and the tokens. Live view was still a window over recorded segments, so it depended on storage and the database, and low-latency parts changed what was stored."
+  "`/streams/*` took the session cookie or a bearer. Native players and casting devices send neither with a media request."
+  "Record 46 left LL-HLS off, because no real player had been shown to work with it."
+}
+decision {
+  "Live streaming is HTTP only: fMP4 HLS. No WebRTC and no RTSP restream."
+  "Live view is muxed in memory from the frames ingest delivers and never touches storage or the database."
+  "The recorder stores whole segments and cuts no parts. `LiveFrameSink` in `falcon-media` replaces the `LivePartSink` port named in record 29."
+  "A camera has a live stream per source stream: the substream, which viewers show by default, and the main stream on demand."
+  "A stream on demand is muxed only while watched, until 30 seconds after its last request. The substream is always ready when analysis already reads it, and otherwise its session opens for viewers alone."
+  "A stream holds 12 complete segments, at most 64 MiB."
+  "Every request under `/streams/{camera_id}` needs a `token` query parameter: an expiry 10 minutes ahead and an HMAC-SHA256 over it and the camera. Cookies and bearers do not admit there. Playlists repeat the token on each URI they name."
+  "A token comes with a camera's live URLs and a timeline's VOD URL, and `POST /api/cameras/{camera_id}/stream-token` renews it. Issuing one needs `view` and a grant on the camera."
+  "Tokens are checked with the key alone. The key is derived with HKDF from the master key, or is random per process without one."
+  "Decrypted recorded fragments are cached in an LRU of 64 MiB shared by all cameras."
+  "LL-HLS is on by default with 0.5 s parts, replacing the default in record 46, and a migration turns it on for stored cameras."
+  "The bar for that default is a 95th percentile of 2 seconds from camera to screen in a headless browser: 1.56 s was measured for the substream and 1.57 s for the main stream."
+  "`mise run e2e:live` holds that bar on every release pull request (record 26)."
+}
+consequences {
+  "Serving live view needs neither storage nor the database. The main stream still shares its camera session with recording, so a recorder that fails interrupts it."
+  "A caller who loses access can keep watching for at most 10 minutes, until its token expires. No token can be revoked sooner without changing the master key."
+  "Without a master key, tokens end with the process, and replicas do not accept each other's."
+  "A token in a URL can reach proxy logs and browser history; it opens one camera for at most 10 minutes."
+  "The first viewer of an idle stream waits for a keyframe, and for a connection where no session is open."
+  "`/streams/{camera_id}/master.m3u8` and `playlist.m3u8` are gone; `GET /api/cameras/{camera_id}/live` names the new URLs."
+  "Cameras whose LL-HLS was turned off by choice are turned on too, as the stored value does not say why it is there."
+  "Latency is about three parts and is higher than WebRTC would give."
+}
+alternatives {
+  new {
+    option = "Keep live view as a window over recorded segments"
+    rejectedBecause =
+      "Live view then fails with storage, serves only the recorded stream, and shapes stored footage for viewers."
+  }
+  new {
+    option = "Keep admitting cookies and bearers beside tokens"
+    rejectedBecause =
+      "Two rules on one route are harder to check, and a player cannot always send them."
+  }
+  new {
+    option = "Check the grant in the database on each media request"
+    rejectedBecause =
+      "It makes live view depend on the database and costs a query several times a second per viewer."
+  }
+  new {
+    option = "Run every live stream all the time"
+    rejectedBecause =
+      "It costs memory and muxing for streams nobody watches, and a second camera session where analysis uses none."
+  }
+  new {
+    option = "WebRTC"
+    rejectedBecause = "It needs STUN or TURN and UDP paths that middleboxes routinely break."
+  }
+  new {
+    option = "RTSP restream"
+    rejectedBecause = "Browsers cannot play it, and it is another protocol surface to secure."
+  }
+}
+issues { 39 }
+tags { "live"; "security"; "api" }

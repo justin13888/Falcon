@@ -43,6 +43,10 @@ pub(crate) use wire_storage::{build_storage, spawn_replicators};
 
 use crate::signal;
 
+/// Decrypted recorded footage held in memory for its next viewer, for all
+/// cameras together: a minute of one 8 Mbit/s camera, several of a substream.
+const FRAGMENT_CACHE_BYTES: usize = 64 * 1024 * 1024;
+
 /// Errors raised while assembling the server's runtime dependency graph
 /// (storage backends, database). These are honest wiring failures — not the
 /// config-file read errors that [`falcon_core::ConfigError::Read`] models.
@@ -157,7 +161,7 @@ pub(crate) async fn run_server(
         engine: alert_engine,
         handles: alert_handles,
     } = wire_alerts::spawn_alerts(&event_bus, &repos, &clock, &shutdown)?;
-    let hls_registry = HlsRegistry::new();
+    let hls_registry = HlsRegistry::new(FRAGMENT_CACHE_BYTES);
 
     let disk_monitor = wire_storage::disk_monitor(&config);
     let sweep_handle = wire_record::spawn_retention_sweeper(
@@ -202,7 +206,8 @@ pub(crate) async fn run_server(
              Refusing to start without auth."
         );
     }
-    let authn = wire_api::authenticator(&config.auth, &config.server, repos.clone()).await?;
+    let authn =
+        wire_api::authenticator(&config.auth, &config.server, &sealer, repos.clone()).await?;
     wire_api::announce_setup(&authn).await;
 
     let (reloads, mut reload_rx) = tokio::sync::mpsc::channel::<generation::Reload>(1);
