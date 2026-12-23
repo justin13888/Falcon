@@ -34561,6 +34561,30 @@
             "format": "double",
             "description": "Below this similarity to everyone enrolled a face is unknown; from\nhere up to `match_threshold` it cannot be told. 0 to 1."
           },
+          "match_frames": {
+            "type": "integer",
+            "maximum": 4294967295.0,
+            "minimum": 0.0,
+            "format": "uint32",
+            "description": "Usable frames of a person that must agree before they are known or\nunknown, 1 to 20."
+          },
+          "min_face_size": {
+            "type": "integer",
+            "maximum": 4294967295.0,
+            "minimum": 0.0,
+            "format": "uint32",
+            "description": "Shorter side in pixels below which a face is seen but not recognised\nby, up to 1000."
+          },
+          "min_sharpness": {
+            "type": "number",
+            "format": "double",
+            "description": "Sharpness below which a face is seen but not recognised by; 0 takes\nany."
+          },
+          "recognition_confidence": {
+            "type": "number",
+            "format": "double",
+            "description": "Detection confidence below which a face is seen but not recognised\nby, 0 to 1."
+          },
           "detector_confidence": {
             "type": "number",
             "format": "double",
@@ -34575,6 +34599,10 @@
           "match_threshold",
           "match_margin",
           "unknown_threshold",
+          "match_frames",
+          "min_face_size",
+          "min_sharpness",
+          "recognition_confidence",
           "detector_confidence"
         ],
         "description": "Face recognition."

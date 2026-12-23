@@ -2440,6 +2440,30 @@ export interface components {
              */
             unknown_threshold: number;
             /**
+             * Format: uint32
+             * @description Usable frames of a person that must agree before they are known or
+             *     unknown, 1 to 20.
+             */
+            match_frames: number;
+            /**
+             * Format: uint32
+             * @description Shorter side in pixels below which a face is seen but not recognised
+             *     by, up to 1000.
+             */
+            min_face_size: number;
+            /**
+             * Format: double
+             * @description Sharpness below which a face is seen but not recognised by; 0 takes
+             *     any.
+             */
+            min_sharpness: number;
+            /**
+             * Format: double
+             * @description Detection confidence below which a face is seen but not recognised
+             *     by, 0 to 1.
+             */
+            recognition_confidence: number;
+            /**
              * Format: double
              * @description Minimum face detection confidence, 0 to 1.
              */

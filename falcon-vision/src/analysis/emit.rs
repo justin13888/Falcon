@@ -8,12 +8,13 @@ use std::time::{Duration, Instant};
 
 use falcon_core::{
     CameraId, Clock, DetectionEvent, DetectionEventRow, DetectionSink, Event, EventBus, EventId,
-    EventPayload, FaceGallery, FaceMatchEvent, FaceMatchRow, RecordingCursors, RecordingId,
-    ReviewItemId, ReviewSink, SegmentId, StillStore,
+    EventPayload, FaceGallery, FaceMatchEvent, FaceMatchRow, FaceSeenEvent, FaceSightingRow,
+    RecordingCursors, RecordingId, ReviewItemId, ReviewSink, SegmentId, StillStore,
 };
 use metrics::counter;
 use tracing::warn;
 
+use super::faces::Moment;
 use super::tracker::Track;
 use crate::deferred::{DeferredWrite, DeferredWriteQueue};
 use crate::detector::BoundingBox;
@@ -133,64 +134,72 @@ impl Emitter {
         counter!("falcon_cv_detection_events_total", "label" => row.label).increment(1);
         Ok(true)
     }
+}
 
-    /// Report a face match found on a tracked person while `review_item_id`
-    /// was open.
-    ///
-    /// # Errors
-    ///
-    /// [`CvError::Persistence`] when the gallery lookup fails, or the insert
-    /// fails with no deferred queue.
-    pub(crate) async fn face_matched(
-        &self,
-        outputs: &AnalysisOutputs,
-        found: &FaceMatch,
-        bbox: BoundingBox,
-        review_item_id: Option<ReviewItemId>,
-    ) -> Result<(), CvError> {
-        let name = outputs
-            .gallery
-            .get_identity(found.identity_id)
-            .await?
-            .map_or_else(|| "unknown".to_string(), |i| i.name);
-        let (recording_id, segment_id) = self.footage(outputs);
-        let row = FaceMatchRow {
-            id: EventId::new(),
-            camera_id: self.camera_id,
-            recording_id,
-            review_item_id,
-            segment_id,
+/// Record a face sighting as it stands and publish it, with the `name` of a
+/// known one. A write that fails waits in the retry queue, or is logged when
+/// there is none; the event goes out either way.
+pub(crate) async fn face_seen(
+    outputs: &AnalysisOutputs,
+    sighting: &FaceSightingRow,
+    name: Option<String>,
+) {
+    if let Err(e) = outputs.sink.record_face_sighting(sighting).await {
+        warn!(error = %e, row_id = %sighting.id, "face sighting not recorded");
+        if let Some(queue) = &outputs.deferred {
+            queue.enqueue(DeferredWrite::FaceSighting(sighting.clone()));
+        }
+    }
+    outputs
+        .event_bus
+        .publish(Event::new(EventPayload::FaceSeen(FaceSeenEvent {
+            sighting: sighting.clone(),
+            identity_name: name,
+        })));
+}
+
+/// Record that a tracked person is `found`, called `name`, and publish it. A
+/// write that fails is handled as [`face_seen`]'s is.
+pub(crate) async fn face_matched(
+    outputs: &AnalysisOutputs,
+    camera_id: CameraId,
+    found: &FaceMatch,
+    name: String,
+    bbox: BoundingBox,
+    moment: Moment,
+) {
+    let row = FaceMatchRow {
+        id: EventId::new(),
+        camera_id,
+        recording_id: moment.recording_id,
+        review_item_id: moment.review_item_id,
+        segment_id: moment.segment_id,
+        identity_id: found.identity_id,
+        enrollment_id: found.enrollment_id,
+        occurred_at: moment.at,
+        similarity: found.similarity,
+        bbox: bbox.as_array(),
+        acknowledged_at: None,
+    };
+    if let Err(e) = outputs.sink.record_face_match(&row).await {
+        warn!(error = %e, row_id = %row.id, "face match not recorded");
+        if let Some(queue) = &outputs.deferred {
+            queue.enqueue(DeferredWrite::FaceMatch(row.clone()));
+        }
+    }
+    outputs.event_bus.publish(Event::with_identity(
+        row.id,
+        row.occurred_at,
+        EventPayload::FaceMatchEvent(FaceMatchEvent {
+            camera_id,
+            recording_id: row.recording_id,
+            segment_id: row.segment_id,
             identity_id: found.identity_id,
             enrollment_id: found.enrollment_id,
-            occurred_at: outputs.clock.now(),
+            identity_name: name,
             similarity: found.similarity,
-            bbox: bbox.as_array(),
-            acknowledged_at: None,
-        };
-        if let Err(e) = outputs.sink.record_face_match(&row).await {
-            match &outputs.deferred {
-                Some(queue) => {
-                    warn!(error = %e, row_id = %row.id, "face match insert failed; deferring");
-                    queue.enqueue(DeferredWrite::FaceMatch(row.clone()));
-                }
-                None => return Err(e.into()),
-            }
-        }
-        outputs.event_bus.publish(Event::with_identity(
-            row.id,
-            row.occurred_at,
-            EventPayload::FaceMatchEvent(FaceMatchEvent {
-                camera_id: self.camera_id,
-                recording_id,
-                segment_id,
-                identity_id: found.identity_id,
-                enrollment_id: found.enrollment_id,
-                identity_name: name,
-                similarity: found.similarity,
-                bbox: row.bbox,
-            }),
-        ));
-        counter!("falcon_cv_face_matches_total").increment(1);
-        Ok(())
-    }
+            bbox: row.bbox,
+        }),
+    ));
+    counter!("falcon_cv_face_matches_total").increment(1);
 }

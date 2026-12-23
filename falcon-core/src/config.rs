@@ -1186,6 +1186,22 @@ pub struct FaceConfig {
     /// above `match_threshold` counts as that threshold.
     #[validate(range(min = 0.0, max = 1.0))]
     pub unknown_threshold: f32,
+    /// Usable frames of a person that must agree before they are known or
+    /// unknown (adr/0074).
+    #[validate(range(min = 1, max = 20))]
+    pub match_frames: u32,
+    /// Shorter side, in pixels of the analysed frame, below which a face is
+    /// seen but not recognised by.
+    #[validate(range(min = 0, max = 1000))]
+    pub min_face_size: u32,
+    /// Sharpness below which a face is seen but not recognised by: the
+    /// variance of the Laplacian of its aligned crop.
+    #[validate(range(min = 0.0))]
+    pub min_sharpness: f32,
+    /// Detection confidence below which a face is seen but not recognised
+    /// by. `detector_confidence` is what it takes to be seen.
+    #[validate(range(min = 0.0, max = 1.0))]
+    pub recognition_confidence: f32,
     /// Minimum face detection confidence.
     #[validate(range(min = 0.0, max = 1.0))]
     pub detector_confidence: f32,
@@ -1202,6 +1218,10 @@ impl Default for FaceConfig {
             match_threshold: 0.55,
             match_margin: 0.1,
             unknown_threshold: 0.3,
+            match_frames: 3,
+            min_face_size: 40,
+            min_sharpness: 30.0,
+            recognition_confidence: 0.65,
             detector_confidence: 0.5,
         }
     }
@@ -2178,6 +2198,34 @@ mod tests {
         assert!((face.detector_confidence - 0.5).abs() < f32::EPSILON);
         assert!((face.match_threshold - 0.55).abs() < f32::EPSILON);
         assert!(face.validate().is_ok());
+    }
+
+    /// adr/0074: naming takes several frames and a margin unless configured
+    /// otherwise, and settings stored before these keys gain the defaults.
+    #[test]
+    fn face_rules_default_and_have_bounds() {
+        let stored: FaceConfig = serde_json::from_str(r#"{"match_threshold": 0.2}"#).unwrap();
+        assert_eq!(
+            stored,
+            FaceConfig {
+                match_threshold: 0.2,
+                ..FaceConfig::default()
+            }
+        );
+        assert!(stored.validate().is_ok());
+        assert_eq!(stored.match_frames, 3);
+        assert!(stored.match_margin > 0.0);
+        for broken in [
+            r#"{"match_frames": 0}"#,
+            r#"{"match_frames": 21}"#,
+            r#"{"match_margin": 1.5}"#,
+            r#"{"unknown_threshold": -0.1}"#,
+            r#"{"min_sharpness": -1.0}"#,
+            r#"{"recognition_confidence": 1.1}"#,
+        ] {
+            let config: FaceConfig = serde_json::from_str(broken).unwrap();
+            assert!(config.validate().is_err(), "{broken}");
+        }
     }
 
     #[test]

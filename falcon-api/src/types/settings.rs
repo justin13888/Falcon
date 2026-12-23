@@ -138,6 +138,18 @@ pub struct FaceSettings {
     /// Below this similarity to everyone enrolled a face is unknown; from
     /// here up to `match_threshold` it cannot be told. 0 to 1.
     pub unknown_threshold: f64,
+    /// Usable frames of a person that must agree before they are known or
+    /// unknown, 1 to 20.
+    pub match_frames: u32,
+    /// Shorter side in pixels below which a face is seen but not recognised
+    /// by, up to 1000.
+    pub min_face_size: u32,
+    /// Sharpness below which a face is seen but not recognised by; 0 takes
+    /// any.
+    pub min_sharpness: f64,
+    /// Detection confidence below which a face is seen but not recognised
+    /// by, 0 to 1.
+    pub recognition_confidence: f64,
     /// Minimum face detection confidence, 0 to 1.
     pub detector_confidence: f64,
 }
@@ -330,6 +342,10 @@ impl From<&FaceConfig> for FaceSettings {
             match_threshold: wide(c.match_threshold),
             match_margin: wide(c.match_margin),
             unknown_threshold: wide(c.unknown_threshold),
+            match_frames: c.match_frames,
+            min_face_size: c.min_face_size,
+            min_sharpness: wide(c.min_sharpness),
+            recognition_confidence: wide(c.recognition_confidence),
             detector_confidence: wide(c.detector_confidence),
         }
     }
@@ -346,6 +362,10 @@ impl FaceSettings {
             match_threshold: narrow(self.match_threshold),
             match_margin: narrow(self.match_margin),
             unknown_threshold: narrow(self.unknown_threshold),
+            match_frames: self.match_frames,
+            min_face_size: self.min_face_size,
+            min_sharpness: narrow(self.min_sharpness),
+            recognition_confidence: narrow(self.recognition_confidence),
             detector_confidence: narrow(self.detector_confidence),
         }
     }

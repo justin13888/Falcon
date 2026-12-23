@@ -9,9 +9,10 @@ use falcon_db::Repositories;
 use falcon_vision::{
     AnalyzerAudioFrame, ArcFaceConfig, AudioBatchConfig, AudioBatchScheduler, AudioClassifier,
     AudioStreamSpec, BatchAudioScorer, BatchDetector, CosineFaceMatcher, CvError, FaceDetector,
-    FaceDetectorFamily, FaceEmbedder, FaceEnroller, FaceMatcher, G711Law, MatchRules, ModelHandle,
-    ModelStore, OrtArcFaceEmbedder, OrtYamnetClassifier, OrtYoloDetector, SessionTuning,
-    StubAudioClassifier, YamnetConfig, YoloConfig, ensure_ort_runtime, load_face_detector,
+    FaceDetectorFamily, FaceEmbedder, FaceEnroller, FaceMatcher, FaceRules, G711Law, MatchRules,
+    ModelHandle, ModelStore, OrtArcFaceEmbedder, OrtYamnetClassifier, OrtYoloDetector,
+    SessionTuning, StubAudioClassifier, YamnetConfig, YoloConfig, ensure_ort_runtime,
+    load_face_detector,
 };
 use tracing::{info, warn};
 
@@ -366,12 +367,15 @@ impl Models {
         face_detector: Option<Arc<dyn FaceDetector>>,
         face_embedder: Option<Arc<dyn FaceEmbedder>>,
         face_matcher: Arc<dyn FaceMatcher>,
+        face_rules: FaceRules,
     ) -> Self {
         let faces = match (face_detector, face_embedder) {
             (Some(detector), Some(embedder)) => Some(falcon_vision::FaceStack {
                 detector,
                 embedder,
                 matcher: face_matcher.clone(),
+                rules: face_rules,
+                memory: None,
             }),
             _ => None,
         };
@@ -443,5 +447,11 @@ pub(super) async fn select(config: &RuntimeSettings, repos: &Repositories) -> ey
         face_detector,
         face_embedder,
         face_matcher,
+        FaceRules {
+            min_size: config.face.min_face_size as f32,
+            min_sharpness: config.face.min_sharpness,
+            min_confidence: config.face.recognition_confidence,
+            match_frames: config.face.match_frames,
+        },
     ))
 }

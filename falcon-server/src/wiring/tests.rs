@@ -729,7 +729,13 @@ async fn both_face_models_give_an_enroller_that_shares_them() {
         falcon_vision::MatchRules::default(),
     ));
     let assemble = |detector, embedder| {
-        super::wire_models::Models::assemble(None, detector, embedder, matcher.clone())
+        super::wire_models::Models::assemble(
+            None,
+            detector,
+            embedder,
+            matcher.clone(),
+            falcon_vision::FaceRules::default(),
+        )
     };
 
     let models = assemble(Some(detector.clone()), Some(embedder.clone()));
