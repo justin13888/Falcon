@@ -22,7 +22,7 @@ pub use chunk::{
     surviving_prefix,
 };
 pub use credentials::{CameraCredentials, CredentialSealer};
-pub use disk::{DiskMonitor, DiskPressure};
+pub use disk::{DiskMonitor, DiskPressure, DiskSpace, DiskUsage};
 pub use encrypted::EncryptedStorage;
 pub use encryption::{
     DekId, DekStore, ENVELOPE_OVERHEAD, Envelope, KeyScope, MemoryDekStore, Rotation, WrappedDek,

@@ -14,11 +14,20 @@ use std::sync::Mutex;
 use metrics::gauge;
 use tracing::warn;
 
-/// One root's most recent sample: available bytes, or why sampling failed.
-#[derive(Debug, Clone)]
-enum RootState {
-    Available(u64),
-    Failed(String),
+/// A filesystem's size and free space at a sample.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiskSpace {
+    pub total_bytes: u64,
+    /// Free to an unprivileged process; what `root` reserves counts as used.
+    pub available_bytes: u64,
+}
+
+/// One storage root's latest sample.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiskUsage {
+    pub root: PathBuf,
+    /// The space, or why it could not be read.
+    pub space: Result<DiskSpace, String>,
 }
 
 /// Samples free space under each filesystem storage root and holds the latest
@@ -29,7 +38,7 @@ enum RootState {
 pub struct DiskMonitor {
     roots: Vec<PathBuf>,
     min_free_bytes: u64,
-    state: Mutex<Vec<RootState>>,
+    state: Mutex<Vec<Result<DiskSpace, String>>>,
 }
 
 impl DiskMonitor {
@@ -39,10 +48,7 @@ impl DiskMonitor {
     #[must_use]
     pub fn new(roots: Vec<PathBuf>, min_free_bytes: u64) -> Self {
         let monitor = Self {
-            state: Mutex::new(vec![
-                RootState::Failed("not sampled yet".into());
-                roots.len()
-            ]),
+            state: Mutex::new(vec![Err("not sampled yet".into()); roots.len()]),
             roots,
             min_free_bytes,
         };
@@ -54,10 +60,34 @@ impl DiskMonitor {
     /// Cheap (one `statvfs` per root); scheduled every 60 s by the supervised
     /// `disk-monitor` task in the composition root.
     pub fn sample(&self) {
-        let samples: Vec<RootState> = self.roots.iter().map(|root| sample_root(root)).collect();
+        let samples: Vec<_> = self.roots.iter().map(|root| sample_root(root)).collect();
         if let Ok(mut state) = self.state.lock() {
             *state = samples;
         }
+    }
+
+    /// Every root's latest sample, in the order the roots were given. Never
+    /// touches the disk, so a dying one cannot stall the caller.
+    #[must_use]
+    pub fn usage(&self) -> Vec<DiskUsage> {
+        let Ok(state) = self.state.lock() else {
+            return Vec::new();
+        };
+        self.roots
+            .iter()
+            .zip(state.iter())
+            .map(|(root, space)| DiskUsage {
+                root: root.clone(),
+                space: space.clone(),
+            })
+            .collect()
+    }
+
+    /// The free space below which footage is evicted
+    /// (`storage.disk_min_free_bytes`).
+    #[must_use]
+    pub fn watermark_bytes(&self) -> u64 {
+        self.min_free_bytes
     }
 
     /// Watermark check: `Err(detail)` when any root is below the watermark or
@@ -69,18 +99,19 @@ impl DiskMonitor {
             .map_err(|_| "disk monitor state poisoned".to_string())?;
         for (root, sample) in self.roots.iter().zip(state.iter()) {
             match sample {
-                RootState::Available(bytes) if *bytes < self.min_free_bytes => {
+                Ok(space) if space.available_bytes < self.min_free_bytes => {
                     return Err(format!(
-                        "{} has {bytes} bytes free, below the {} watermark \
+                        "{} has {} bytes free, below the {} watermark \
                          (storage.disk_min_free_bytes)",
                         root.display(),
+                        space.available_bytes,
                         self.min_free_bytes
                     ));
                 }
-                RootState::Failed(detail) => {
+                Err(detail) => {
                     return Err(format!("statvfs {} failed: {detail}", root.display()));
                 }
-                RootState::Available(_) => {}
+                Ok(_) => {}
             }
         }
         Ok(())
@@ -91,7 +122,7 @@ impl DiskMonitor {
 /// filesystem backend creates directories lazily on first write), so the
 /// nearest existing ancestor is sampled instead — it lives on the same
 /// filesystem the root will be created on.
-fn sample_root(root: &Path) -> RootState {
+fn sample_root(root: &Path) -> Result<DiskSpace, String> {
     let probe = nearest_existing_ancestor(root);
     match rustix::fs::statvfs(&probe) {
         Ok(vfs) => {
@@ -108,11 +139,14 @@ fn sample_root(root: &Path) -> RootState {
             gauge!("falcon_storage_disk_available_bytes", "root" => label.clone())
                 .set(available as f64);
             gauge!("falcon_storage_disk_used_ratio", "root" => label).set(used_ratio);
-            RootState::Available(available)
+            Ok(DiskSpace {
+                total_bytes: total,
+                available_bytes: available,
+            })
         }
         Err(e) => {
             warn!(root = %root.display(), probe = %probe.display(), error = %e, "statvfs failed");
-            RootState::Failed(e.to_string())
+            Err(e.to_string())
         }
     }
 }
@@ -138,10 +172,7 @@ impl DiskPressure for DiskMonitor {
         let state = self.state.lock().ok()?;
         state
             .iter()
-            .map(|s| match s {
-                RootState::Available(bytes) => Some(*bytes),
-                RootState::Failed(_) => None,
-            })
+            .map(|s| s.as_ref().ok().map(|space| space.available_bytes))
             .collect::<Option<Vec<u64>>>()?
             .into_iter()
             .min()
@@ -189,6 +220,24 @@ mod tests {
             detail.contains("disk_min_free_bytes"),
             "detail names the config key: {detail}"
         );
+    }
+
+    #[test]
+    fn usage_names_every_root_with_its_space() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = vec![dir.path().to_path_buf(), dir.path().join("replica")];
+        let monitor = DiskMonitor::new(roots.clone(), 42);
+        assert_eq!(monitor.watermark_bytes(), 42);
+        let usage = monitor.usage();
+        assert_eq!(
+            usage.iter().map(|u| u.root.clone()).collect::<Vec<_>>(),
+            roots
+        );
+        for disk in usage {
+            let space = disk.space.unwrap();
+            assert!(space.total_bytes > 0);
+            assert!(space.available_bytes <= space.total_bytes);
+        }
     }
 
     #[test]
