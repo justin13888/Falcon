@@ -47,8 +47,9 @@ pub use config::{
 pub use error::{ConfigError, ObservabilityError};
 pub use event_bus::{
     AudioClass, AudioEvent, BroadcastEventBus, CameraState, CameraStateChangedEvent,
-    DetectionEvent, Event, EventBus, EventPayload, EventStream, FaceMatchEvent, HealthRegistry,
-    HealthSignal, HealthStatus, SegmentWrittenEvent, SystemHealthEvent,
+    DetectionEvent, Event, EventBus, EventPayload, EventStream, EvictionLimit, FaceMatchEvent,
+    FootageEvictedEvent, HealthRegistry, HealthSignal, HealthStatus, SegmentWrittenEvent,
+    SystemHealthEvent,
 };
 pub use export::{
     ClipBody, ClipExporter, ClipRange, EXPORT_MAX_SPAN, ExportError, ExportJob, ExportState,

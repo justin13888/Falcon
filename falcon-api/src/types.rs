@@ -32,7 +32,8 @@ pub use cameras::{
     CameraState, CameraZone, LiveStream, MotionSource, SetMasks, SetZones, UpdateCamera,
 };
 pub use events::{
-    AudioEvent, CameraStateChange, DetectionEvent, SegmentWritten, StreamEvent, SystemHealth,
+    AudioEvent, CameraStateChange, DetectionEvent, EvictionLimit, FootageEvicted, SegmentWritten,
+    StreamEvent, SystemHealth,
 };
 pub use export::{CreateExport, Export, ExportStatus};
 pub use faces::{EnrollFace, FaceIdentity, FaceMatch, RenameFaceIdentity};

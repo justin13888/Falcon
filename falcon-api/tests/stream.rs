@@ -11,8 +11,10 @@ mod support;
 
 use falcon_api::run_journal_writer;
 use falcon_core::{
-    AudioClass, AudioEvent, CameraId, Event, EventPayload, HealthStatus, SystemHealthEvent,
+    AudioClass, AudioEvent, CameraId, Event, EventPayload, EvictionLimit, FootageEvictedEvent,
+    HealthStatus, SystemHealthEvent,
 };
+use jiff::Timestamp;
 use kynos::test::TestEvent;
 use serde_json::Value;
 use support::{Harness, VIEWER};
@@ -142,6 +144,37 @@ async fn events_carry_their_row_identity_and_filter_by_camera() {
     assert_eq!(data["camera_id"], mine.to_string());
     assert_eq!(data["label"], "glass_break");
     assert_eq!(events[1].event.as_deref(), Some("system_health"));
+    h.client.assert_conformance();
+}
+
+/// Evicted footage is about one camera, so the camera filter, and with it
+/// the caller's grants, applies to it (adr/0065).
+#[tokio::test]
+async fn evicted_footage_is_streamed_as_its_cameras() {
+    let h = Harness::new().await;
+    let (mine, other) = (CameraId::new(), CameraId::new());
+    let evicted = |camera_id| {
+        Event::new(EventPayload::FootageEvicted(FootageEvictedEvent {
+            camera_id,
+            limit: EvictionLimit::StoreQuota,
+            chunks: 3,
+            event_chunks: 1,
+            bytes: 300,
+            started_at: Timestamp::UNIX_EPOCH,
+            ended_at: Timestamp::UNIX_EPOCH,
+        }))
+    };
+    journal(&h, vec![evicted(other), evicted(mine)]).await;
+
+    let events = stream(&h, Some("0"), &format!("?camera_id={mine}")).await;
+    assert_eq!(ids(&events), ["2"]);
+    assert_eq!(events[0].event.as_deref(), Some("footage_evicted"));
+    let data: Value = events[0].json();
+    assert_eq!(data["kind"], "footage_evicted");
+    assert_eq!(data["limit"], "store_quota");
+    assert_eq!(data["chunks"], 3);
+    assert_eq!(data["event_chunks"], 1);
+    assert_eq!(data["bytes"], 300);
     h.client.assert_conformance();
 }
 

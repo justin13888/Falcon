@@ -1881,6 +1881,46 @@ export interface components {
             created_at: string;
         };
         /**
+         * @description Why footage was evicted.
+         * @enum {string}
+         */
+        EvictionLimit: "disk" | "store_quota";
+        /**
+         * @description Footage of a camera deleted before its recording settings would have,
+         *     because its store was filling up (adr/0065).
+         */
+        FootageEvicted: {
+            /** Format: uuid */
+            camera_id: string;
+            /** @description What ran short. */
+            limit: components["schemas"]["EvictionLimit"];
+            /**
+             * Format: uint64
+             * @description Chunks deleted, each about a minute of footage.
+             */
+            chunks: number;
+            /**
+             * Format: uint64
+             * @description The part of `chunks` that was event footage, taken only once no
+             *     other footage was left to take.
+             */
+            event_chunks: number;
+            /** Format: uint64 */
+            bytes: number;
+            /**
+             * Format: date-time
+             * @description Start of the earliest chunk.
+             */
+            started_at: string;
+            /**
+             * Format: date-time
+             * @description End of the latest chunk. Footage between the two may remain.
+             */
+            ended_at: string;
+            /** Format: date-time */
+            at: string;
+        };
+        /**
          * @description One event on `GET /api/events/stream`. `kind` is also the SSE `event`
          *     name, so a browser listener and a client parsing the data agree.
          */
@@ -1908,7 +1948,10 @@ export interface components {
         } & components["schemas"]["ReviewItem"]) | ({
             /** @constant */
             kind: "alert";
-        } & components["schemas"]["AlertNotification"]);
+        } & components["schemas"]["AlertNotification"]) | ({
+            /** @constant */
+            kind: "footage_evicted";
+        } & components["schemas"]["FootageEvicted"]);
         /** @description A person faces are matched against. */
         FaceIdentity: {
             /** Format: uuid */

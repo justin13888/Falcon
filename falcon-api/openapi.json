@@ -30693,6 +30693,69 @@
         ],
         "description": "A notification an alert rule raised, or a test."
       },
+      "EvictionLimit": {
+        "type": "string",
+        "enum": [
+          "disk",
+          "store_quota"
+        ],
+        "description": "Why footage was evicted."
+      },
+      "FootageEvicted": {
+        "properties": {
+          "camera_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "limit": {
+            "$ref": "#/components/schemas/EvictionLimit",
+            "description": "What ran short."
+          },
+          "chunks": {
+            "type": "integer",
+            "minimum": 0.0,
+            "format": "uint64",
+            "description": "Chunks deleted, each about a minute of footage."
+          },
+          "event_chunks": {
+            "type": "integer",
+            "minimum": 0.0,
+            "format": "uint64",
+            "description": "The part of `chunks` that was event footage, taken only once no\nother footage was left to take."
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 0.0,
+            "format": "uint64"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Start of the earliest chunk."
+          },
+          "ended_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "End of the latest chunk. Footage between the two may remain."
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "type": "object",
+        "required": [
+          "camera_id",
+          "limit",
+          "chunks",
+          "event_chunks",
+          "bytes",
+          "started_at",
+          "ended_at",
+          "at"
+        ],
+        "description": "Footage of a camera deleted before its recording settings would have,\nbecause its store was filling up (adr/0065)."
+      },
       "StreamEvent": {
         "oneOf": [
           {
@@ -30832,6 +30895,24 @@
               "kind"
             ],
             "description": "A notification for the caller (adr/0043). Every other user's is\nwithheld."
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/FootageEvicted"
+              }
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "footage_evicted"
+              }
+            },
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "description": "A full store gave up some of a camera's footage early (adr/0065)."
           }
         ],
         "description": "One event on `GET /api/events/stream`. `kind` is also the SSE `event`\nname, so a browser listener and a client parsing the data agree.",

@@ -123,6 +123,45 @@ impl From<SystemEventRow> for SystemHealth {
     }
 }
 
+/// Footage of a camera deleted before its recording settings would have,
+/// because its store was filling up (adr/0065).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub struct FootageEvicted {
+    pub camera_id: Uuid,
+    /// What ran short.
+    pub limit: EvictionLimit,
+    /// Chunks deleted, each about a minute of footage.
+    pub chunks: u64,
+    /// The part of `chunks` that was event footage, taken only once no
+    /// other footage was left to take.
+    pub event_chunks: u64,
+    pub bytes: u64,
+    /// Start of the earliest chunk.
+    pub started_at: Timestamp,
+    /// End of the latest chunk. Footage between the two may remain.
+    pub ended_at: Timestamp,
+    pub at: Timestamp,
+}
+
+/// Why footage was evicted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[serde(rename_all = "snake_case")]
+pub enum EvictionLimit {
+    /// A disk footage is stored on is running out of space.
+    Disk,
+    /// Footage is reaching `storage.store_quota_bytes`.
+    StoreQuota,
+}
+
+impl From<falcon_core::EvictionLimit> for EvictionLimit {
+    fn from(l: falcon_core::EvictionLimit) -> Self {
+        match l {
+            falcon_core::EvictionLimit::Disk => Self::Disk,
+            falcon_core::EvictionLimit::StoreQuota => Self::StoreQuota,
+        }
+    }
+}
+
 /// One event on `GET /api/events/stream`. `kind` is also the SSE `event`
 /// name, so a browser listener and a client parsing the data agree.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
@@ -163,6 +202,11 @@ pub enum StreamEvent {
         #[serde(flatten)]
         event: AlertNotification,
     },
+    /// A full store gave up some of a camera's footage early (adr/0065).
+    FootageEvicted {
+        #[serde(flatten)]
+        event: FootageEvicted,
+    },
 }
 
 impl StreamEvent {
@@ -178,6 +222,7 @@ impl StreamEvent {
             Self::SystemHealth { .. } => "system_health",
             Self::ReviewItem { .. } => "review_item",
             Self::Alert { .. } => "alert",
+            Self::FootageEvicted { .. } => "footage_evicted",
         }
     }
 
@@ -201,6 +246,7 @@ impl StreamEvent {
             Self::SegmentWritten { event } => Some(event.camera_id),
             Self::ReviewItem { event } => Some(event.camera_id),
             Self::Alert { event } => event.camera_id,
+            Self::FootageEvicted { event } => Some(event.camera_id),
             Self::SystemHealth { .. } => None,
         }
     }
@@ -256,6 +302,18 @@ impl StreamEvent {
             },
             EventPayload::ReviewItem(r) => Self::ReviewItem { event: r.into() },
             EventPayload::AlertNotification(n) => Self::Alert { event: n.into() },
+            EventPayload::FootageEvicted(e) => Self::FootageEvicted {
+                event: FootageEvicted {
+                    camera_id: e.camera_id.as_uuid(),
+                    limit: e.limit.into(),
+                    chunks: e.chunks,
+                    event_chunks: e.event_chunks,
+                    bytes: e.bytes,
+                    started_at: e.started_at,
+                    ended_at: e.ended_at,
+                    at,
+                },
+            },
             EventPayload::Lagged { .. } => return None,
         })
     }
