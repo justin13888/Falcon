@@ -52,7 +52,7 @@ pub trait DetectionSink: Send + Sync + 'static {
     async fn record_face_match(&self, row: &FaceMatchRow) -> Result<(), PortError>;
     /// Persist one classified sound event.
     async fn insert_sound_event(&self, row: &AudioEventRow) -> Result<(), PortError>;
-    /// Persist one activity bucket (adr/0069), merging it into what is
+    /// Persist one activity bucket (adr/0070), merging it into what is
     /// stored for the same bucket, so a repeated write is harmless.
     async fn record_activity(&self, row: &ActivityBucketRow) -> Result<(), PortError>;
 }

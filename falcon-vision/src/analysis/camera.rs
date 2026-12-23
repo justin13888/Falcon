@@ -22,7 +22,7 @@
 //! the still frames cut from what was decoded anyway (adr/0065).
 //!
 //! How much of each frame moved, and which objects were active in it, is
-//! gathered into the camera's motion-activity series (adr/0069).
+//! gathered into the camera's motion-activity series (adr/0070).
 //!
 //! A camera whose motion source is its own ONVIF detector (adr/0035)
 //! decodes only while that detector reports motion, resuming at a
@@ -429,6 +429,7 @@ impl CameraAnalyzer {
             .map(|(t, active)| SeenObject {
                 track_id: t.id,
                 label: t.label.clone(),
+                score: t.confidence,
                 zones: state.zones.evaluate(t, width, height, pts),
                 active,
             })
@@ -498,7 +499,7 @@ impl CameraAnalyzer {
                 if let Some((m, face_box)) = found
                     && let Err(e) = state
                         .emitter
-                        .face_matched(&self.outputs, &m, face_box)
+                        .face_matched(&self.outputs, &m, face_box, review_item_id)
                         .await
                 {
                     warn!(camera_id = %self.camera_id, error = %e, "face match not recorded");
@@ -570,7 +571,7 @@ impl CameraAnalyzer {
         }
     }
 
-    /// Write the activity buckets that ended by `now`, oldest first (adr/0069).
+    /// Write the activity buckets that ended by `now`, oldest first (adr/0070).
     /// One a request still out may add labels to waits for it, and one whose
     /// write fails waits for the next tick.
     async fn write_activity(&self, state: &mut State, now: Timestamp) {

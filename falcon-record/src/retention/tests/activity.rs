@@ -1,5 +1,5 @@
 //! Motion-activity rows live as long as the footage they describe
-//! (adr/0069).
+//! (adr/0070).
 
 use falcon_core::ActivityBucketRow;
 use falcon_db::SqlxActivityRepo;

@@ -1,4 +1,4 @@
-//! The motion-activity series an analyzer writes (adr/0069).
+//! The motion-activity series an analyzer writes (adr/0070).
 
 use super::*;
 

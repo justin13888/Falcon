@@ -442,6 +442,7 @@ mod tests {
             started_at: at(3),
             ended_at: None,
             labels: Vec::new(),
+            label_scores: std::collections::BTreeMap::new(),
             zones: Vec::new(),
             recording_id: None,
             segment_id: None,

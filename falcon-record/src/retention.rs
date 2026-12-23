@@ -4,7 +4,7 @@
 //! (`eviction`) that keeps recording alive when the store fills up. Only
 //! sealed chunks are ever deleted: an open chunk is still being written. A
 //! chunk a retention hold pins is never deleted, by any of these. The
-//! motion-activity rows go with the chunks they describe (adr/0069).
+//! motion-activity rows go with the chunks they describe (adr/0070).
 
 mod eviction;
 mod policies;
@@ -107,7 +107,7 @@ pub struct SweepReport {
     pub promoted: usize,
     /// Still frames deleted (adr/0065).
     pub stills: usize,
-    /// Motion-activity rows deleted for having no footage (adr/0069). Those
+    /// Motion-activity rows deleted for having no footage (adr/0070). Those
     /// that go with a chunk are not counted.
     pub activity: u64,
 }
@@ -233,7 +233,7 @@ impl RetentionSweeper {
     }
 
     /// Sweep the motion-activity rows no footage was stored for too
-    /// (adr/0069).
+    /// (adr/0070).
     #[must_use]
     pub fn with_activity(mut self, activity: Arc<dyn ActivityRepo>) -> Self {
         self.activity = Some(activity);

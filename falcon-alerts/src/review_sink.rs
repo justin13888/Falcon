@@ -100,6 +100,7 @@ mod tests {
             started_at: Timestamp::UNIX_EPOCH,
             ended_at: None,
             labels: vec!["person".into()],
+            label_scores: std::collections::BTreeMap::new(),
             zones: Vec::new(),
             recording_id: None,
             segment_id: None,

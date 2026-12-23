@@ -1,4 +1,4 @@
-//! The motion-activity series (adr/0069): how much of the frame moved, and
+//! The motion-activity series (adr/0070): how much of the frame moved, and
 //! which objects were active, in each 10 s bucket this camera was analysed
 //! in.
 //!

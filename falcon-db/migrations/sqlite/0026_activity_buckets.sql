@@ -1,4 +1,4 @@
--- The motion-activity series (adr/0069): one row per camera and 10 s bucket
+-- The motion-activity series (adr/0070): one row per camera and 10 s bucket
 -- analysis looked at. `bucket` counts whole buckets since the Unix epoch, so
 -- a coarser series is integer division. `motion_area` is the largest share
 -- of the unmasked frame that moved in one frame, 0 to 1; `labels_json` is a

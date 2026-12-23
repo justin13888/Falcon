@@ -114,7 +114,7 @@ main stream can still be shown
 
 Every 10 s each camera's analyzer writes one row about that bucket of time,
 from what it measures anyway
-([ADR 0069](/developer/decisions/0069-motion-activity-series-kept-with-the-footage/),
+([ADR 0070](/developer/decisions/0070-motion-activity-series-kept-with-the-footage/),
 `falcon-vision/src/analysis/activity.rs`), so a client can draw where the
 activity is without opening footage.
 
@@ -128,7 +128,7 @@ activity is without opening footage.
 A quiet bucket is a row with area 0; a bucket nothing was analysed in has no
 row. A failed write is retried every second; past 5 minutes the oldest
 buckets are dropped (`falcon_vision_activity_dropped_total`).
-[Served downsampled](../api/http.md#motion-activity-adr0069) over HTTP and
+[Served downsampled](../api/http.md#motion-activity-adr0070) over HTTP and
 deleted [with the footage](../stream/retention.md#motion-activity).
 
 ## Design

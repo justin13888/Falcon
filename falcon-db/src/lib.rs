@@ -35,6 +35,7 @@ pub use repositories::{Hold, HoldFilter, HoldRepo, SqlxHoldRepo};
 pub use repositories::{
     ReplicationOp, ReplicationRepo, ReplicationStatus, ReplicationTask, SqlxReplicationRepo,
 };
+pub use repositories::{ReviewCursor, ReviewDay, ReviewedItem};
 pub use repositories::{SqlxStillRepo, StillFilter, StillRepo};
 pub use repositories::{SqlxStoreIdentityRepo, StoreIdentityRepo, StoreOpenRow, StoreRow};
 pub use types::{

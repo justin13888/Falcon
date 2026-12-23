@@ -1220,7 +1220,7 @@ async fn the_servers_retention_deletes_an_expired_still() {
     }
 }
 
-/// adr/0069: the wired sweeper judges what analysis wrote through its port,
+/// adr/0070: the wired sweeper judges what analysis wrote through its port,
 /// so a row no footage was stored for does not stay for good.
 #[tokio::test]
 async fn the_sweeper_deletes_activity_without_footage() {

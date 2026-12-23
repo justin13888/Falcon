@@ -83,6 +83,7 @@ mod tests {
             started_at: Timestamp::UNIX_EPOCH,
             ended_at: None,
             labels: vec!["car".into(), "person".into()],
+            label_scores: std::collections::BTreeMap::new(),
             zones: vec!["driveway".into()],
             recording_id: None,
             segment_id: None,

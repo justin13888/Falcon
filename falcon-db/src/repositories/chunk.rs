@@ -136,7 +136,7 @@ pub trait ChunkRepo: Send + Sync + 'static {
         limit: u32,
     ) -> Result<Vec<Chunk>, DbError>;
     /// Delete a chunk and, by cascade, its fragment rows, with the activity
-    /// rows its camera has no other footage from (adr/0069).
+    /// rows its camera has no other footage from (adr/0070).
     async fn delete(&self, key: &str) -> Result<(), DbError>;
 }
 
@@ -1261,6 +1261,7 @@ mod tests {
             started_at: min(6) + secs(30),
             ended_at: None,
             labels: Vec::new(),
+            label_scores: std::collections::BTreeMap::new(),
             zones: Vec::new(),
             recording_id: None,
             segment_id: None,

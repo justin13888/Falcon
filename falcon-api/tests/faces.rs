@@ -43,6 +43,7 @@ async fn seed(
                 id: EventId::new(),
                 camera_id,
                 recording_id: footage.map(|f| f.0),
+                review_item_id: None,
                 segment_id: footage.map(|f| f.1),
                 identity_id: identity.id,
                 enrollment_id: enrollment.id,

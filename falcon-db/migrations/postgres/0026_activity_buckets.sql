@@ -1,4 +1,4 @@
--- PostgreSQL twin of sqlite/0025_activity_buckets.sql (adr/0069). Storage
+-- PostgreSQL twin of sqlite/0026_activity_buckets.sql (adr/0070). Storage
 -- forms: 0001_init.sql.
 CREATE TABLE activity_buckets (
     camera_id   TEXT NOT NULL,

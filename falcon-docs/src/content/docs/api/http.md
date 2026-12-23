@@ -56,7 +56,8 @@ one `Probes`, so their probe answers are identical.
 | `GET /api/system/camera-health` | main | `camera_health` | `view`; granted cameras only | per camera: bitrate, fps, gaps, decoder lag, inference latency, analysis rate; see [Health](#health-adr0067) |
 | `GET /api/system/storage-health` | main | `storage_health` | `admin` | disk space, footage against each quota, and when either runs out |
 | `/api/holds`, `POST /api/cameras/{camera_id}/holds`, `POST /api/review/{review_item_id}/holds` | main | `falcon-api/src/routes/holds.rs` | `view` to read, `operate` to create and delete; granted cameras only | retention holds; see [stream/retention](../stream/retention.md) |
-| `GET /api/cameras/{id}/activity` | main | `camera_activity` | `view`; granted cameras only | how much moved and what was active over a range; see [Motion activity](#motion-activity-adr0069) |
+| `GET /api/review/search`, `GET /api/review/summary`, `PUT`/`DELETE /api/review/{review_item_id}/reviewed` | main | `falcon-api/src/routes/review/search.rs` | `view`; granted cameras only | review items by what was in them; see [Review search](#review-search-adr0069) |
+| `GET /api/cameras/{id}/activity` | main | `camera_activity` | `view`; granted cameras only | how much moved and what was active over a range; see [Motion activity](#motion-activity-adr0070) |
 | `GET /api/stills` | main | `list_stills` | `view`; granted cameras only | stored still frames, newest first; see [Still frames](#still-frames-adr0065) |
 | `GET /api/stills/{id}/image` | main | `still_image` | `view`; granted cameras only | `image/jpeg` |
 | `GET /api/cameras/{id}/snapshot` | main | `camera_snapshot` | `view`; granted cameras only | `image/jpeg` of the main stream now |
@@ -201,6 +202,30 @@ less than `storage.disk_min_free_bytes`, which it is with eviction disabled
 (adr/0066). Retention skips a camera whose recording settings
 cannot be read, so all its footage is counted, as kept forever. The endpoint reads the whole footage index: poll it in minutes.
 
+### Review search (adr/0069)
+
+**`/api/review/search`** finds review items; a tracked object is found through
+the item that grouped it. An item must pass every filter sent.
+
+| Filter | Passes |
+|---|---|
+| `camera_id`, `group_id`, `label`, `zone`, `identity_id` | any value of the parameter, repeated for several: `label=person&label=car` |
+| `min_score` | a label of the item scored at least this; with `label`, one of the labels named |
+| `severity`, `since`, `until`, `bookmarked`, `false_positive` | as `GET /api/review` |
+| `reviewed` | the caller's own mark, set with `PUT /api/review/{review_item_id}/reviewed` |
+
+Filters describe the item, not one object: `label=person&zone=porch` passes an
+item with a person in the yard and a dog on the porch. `next_cursor` leads to
+the next page and is absent on the last. An open item's scores can trail by
+less than 0.1 until it closes.
+
+**`/api/review/summary`** takes the same filters and counts items per day and
+severity, leaving out days without any. Days are UTC unless
+`utc_offset_minutes` says otherwise.
+
+**Reviewed** is each user's own; **acknowledged** is one mark every user
+shares. Neither sets the other.
+
 ### Still frames (adr/0065)
 
 **`/api/stills`** lists what [analysis stored](../cv/pipeline.md#still-frames):
@@ -220,7 +245,7 @@ received.
 
 A keyframe is decoded once; requests before the next one share its JPEG.
 
-### Motion activity (adr/0069)
+### Motion activity (adr/0070)
 
 **`/api/cameras/{id}/activity?from=&to=&resolution=`** says where the
 [activity](../cv/pipeline.md#motion-activity) is in a range, for a heat strip

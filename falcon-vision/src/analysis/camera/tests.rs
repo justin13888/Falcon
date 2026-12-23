@@ -919,6 +919,7 @@ async fn a_leftover_open_item_is_closed_when_analysis_starts() {
         started_at: Timestamp::now(),
         ended_at: None,
         labels: vec!["person".into()],
+        label_scores: std::collections::BTreeMap::new(),
         zones: Vec::new(),
         recording_id: None,
         segment_id: None,
@@ -1009,7 +1010,14 @@ async fn a_tracked_person_is_face_matched_once() {
     let stream = moving_square_stream(320, 192, 12, 24, |i| (i > 0).then(|| (20 + i * 3, 80)));
     let rig = analyse(units(stream), true).await;
     assert_eq!(*rig.matcher.calls.lock(), 1);
-    assert_eq!(rig.sink.faces.lock().len(), 1);
+    let faces = rig.sink.faces.lock().clone();
+    assert_eq!(faces.len(), 1);
+    let detections = rig.sink.detections.lock().clone();
+    assert!(faces[0].review_item_id.is_some());
+    assert_eq!(
+        faces[0].review_item_id, detections[0].review_item_id,
+        "a face joins the item its person is in"
+    );
     let _ = rig.bus;
 }
 

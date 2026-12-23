@@ -77,7 +77,7 @@ They do not count toward `quota_bytes`. Counter:
 
 ### Motion activity
 
-The [motion-activity](../cv/pipeline.md#motion-activity) rows (adr/0069)
+The [motion-activity](../cv/pipeline.md#motion-activity) rows (adr/0070)
 follow the footage they describe:
 
 - **Deleting a chunk**, for whatever reason, deletes in the same transaction

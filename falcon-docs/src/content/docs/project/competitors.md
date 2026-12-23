@@ -36,7 +36,7 @@ Disposition: **v1** means filed against the `v1` milestone. **future** means fil
 | Alerts vs detections severity, cutoff-based review segments | Frigate | covered #41 |
 | Zone semantics: bottom-centre point, inertia, loitering, per-label filters | Frigate, ZM | covered #41 |
 | Privacy masks before inference | ZM, Motion | covered #41 |
-| Event search with per-user reviewed state | Frigate, ZM filters | v1 #76 |
+| Event search with per-user reviewed state | Frigate, ZM filters | covered #76 |
 | Retention by tier with pre/post capture | Frigate, ZM, Agent DVR | covered #43 |
 | Locked or held footage exempt from retention | ZM, Agent DVR, Frigate exports | covered #73 |
 | Disk-pressure eviction by write-bandwidth horizon | Frigate | v1 #74 |

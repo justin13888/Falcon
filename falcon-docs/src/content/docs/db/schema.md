@@ -523,9 +523,20 @@ tier is `event`, then `ended_at`: the order a full store gives footage up in.
 `cameras.settings_json`: the document spells out every setting, so the old
 default was stored as if chosen.
 
-### Migration 0025 — motion activity
+### Migration 0025 — review search
 
-`0025_activity_buckets.sql` (adr/0069, [cv/pipeline](../cv/pipeline.md))
+`0025_review_search.sql` (adr/0069) adds what search filters review items by.
+`review_item_labels` (`label`, and `score`, the best confidence a track of it
+had, `NULL` when unknown) and `review_item_zones` (`zone`) mirror
+`labels_json` and `zones_json`, replaced with them in one transaction.
+`user_reviews` (`user_id`, `review_item_id`, `reviewed_at`) is one user's own
+reviewed mark. `face_matches` gains an indexed `review_item_id`, the item its
+camera had open. All but `user_reviews` are filled for existing rows; a stored
+match joins an item last seen under 30 s before it, the default review gap.
+
+### Migration 0026 — motion activity
+
+`0026_activity_buckets.sql` (adr/0070, [cv/pipeline](../cv/pipeline.md))
 adds `activity_buckets`, keyed by `camera_id` and `bucket`: whole 10 s
 buckets since the Unix epoch, a number rather than a timestamp so that a
 coarser series is integer division. `motion_area` is the largest share of the
@@ -546,6 +557,9 @@ chunk; a partial index lists those rows.
 | `audio_events` | **no FKs at all** (same three columns, same reason) | audio events **survive** |
 | `review_items` | **no FKs at all** (same reason) | review items **survive** |
 | `stills` | **no FKs at all** | stills survive until the next retention sweep, which deletes their objects and rows |
+| `review_item_labels`, `review_item_zones`, `user_reviews` → `review_items` | `ON DELETE CASCADE` | (nothing deletes review items) |
+| `user_reviews.user_id` → `users` | `ON DELETE CASCADE` | (user delete) that user's reviewed marks go |
+| `face_matches.review_item_id` | **no FK** (0025, plain TEXT) | (nothing deletes review items) |
 | `activity_buckets` | **no FKs at all** (analysis may write a moment after the delete) | rows go in the same transaction; a later one goes at the next retention sweep |
 | `retention_holds.camera_id` → `cameras` | no action | the delete is **refused** while a hold stands (`DbError::Held`) |
 | `retention_holds.review_item_id` → `review_items` | no action | (nothing deletes review items) |

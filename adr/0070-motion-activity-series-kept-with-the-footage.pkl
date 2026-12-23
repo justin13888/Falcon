@@ -1,6 +1,6 @@
 amends "Adr.pkl"
 
-id = 69
+id = 70
 title = "Motion-activity series kept with the footage"
 status = "accepted"
 date = "2026-12-23"

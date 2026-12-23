@@ -71,6 +71,7 @@ fn row(id: ReviewItemId, camera_id: CameraId, ended_at: Option<Timestamp>) -> Re
         started_at: at(0),
         ended_at,
         labels: Vec::new(),
+        label_scores: std::collections::BTreeMap::new(),
         zones: Vec::new(),
         recording_id: None,
         segment_id: None,

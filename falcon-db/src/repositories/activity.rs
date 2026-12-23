@@ -1,4 +1,4 @@
-//! The motion-activity series (adr/0069): one row per camera and
+//! The motion-activity series (adr/0070): one row per camera and
 //! [`ActivityBucketRow::SECONDS`] of analysis, kept as long as the camera has
 //! footage from it.
 //!
