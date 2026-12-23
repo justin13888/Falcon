@@ -70,8 +70,9 @@ pub(crate) struct RateShedder {
     prompt_windows: u32,
     /// Prompt windows the next raise takes.
     restore_after: u32,
-    /// Whether the last change was a raise that has not yet lasted.
-    trying: bool,
+    /// Windows judged since the last raise, until it has lasted as long as
+    /// it waited or is lowered again.
+    trying: Option<u32>,
 }
 
 impl RateShedder {
@@ -87,7 +88,7 @@ impl RateShedder {
             late_windows: 0,
             prompt_windows: 0,
             restore_after: config.restore_windows,
-            trying: false,
+            trying: None,
             config,
         }
     }
@@ -138,6 +139,12 @@ impl RateShedder {
                 ..Window::default()
             },
         );
+        self.trying = self.trying.map(|windows| windows + 1);
+        if self.trying.is_some_and(|held| held >= self.restore_after) {
+            // The last raise lasted.
+            self.trying = None;
+            self.restore_after = self.config.restore_windows;
+        }
         // No results at all is prompt: the camera asked for nothing.
         if window.late * 2 > window.results {
             self.prompt_windows = 0;
@@ -159,7 +166,7 @@ impl RateShedder {
         if self.fps_at(self.steps + 1) >= self.fps() {
             return false;
         }
-        if std::mem::take(&mut self.trying) {
+        if self.trying.take().is_some() {
             self.restore_after = self
                 .restore_after
                 .saturating_mul(2)
@@ -171,15 +178,11 @@ impl RateShedder {
 
     fn raise(&mut self) -> bool {
         self.prompt_windows = 0;
-        if std::mem::take(&mut self.trying) {
-            // The last raise lasted.
-            self.restore_after = self.config.restore_windows;
-        }
         if self.steps == 0 {
             return false;
         }
         self.steps -= 1;
-        self.trying = true;
+        self.trying = Some(0);
         true
     }
 }
