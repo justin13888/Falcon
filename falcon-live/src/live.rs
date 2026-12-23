@@ -156,6 +156,20 @@ impl State {
             .map_or((self.next_msn, 0), |s| (s.msn, s.parts.len()))
     }
 
+    /// Complete the open segment, if there is one, at `duration`, or at that
+    /// of the parts it has.
+    fn complete(&mut self, duration: Option<Duration>) {
+        let Some(open) = self.segments.back_mut().filter(|s| s.duration.is_none()) else {
+            return;
+        };
+        let duration = duration.unwrap_or_else(|| open.parts.iter().map(|p| p.duration).sum());
+        open.duration = Some(duration);
+        // RFC 8216 §4.4.3.1 compares the rounded duration.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let rounded = duration.as_secs_f64().round() as u64;
+        self.target_seconds = self.target_seconds.max(rounded);
+    }
+
     fn evict(&mut self) {
         let mut bytes: usize = self.segments.iter().map(LiveSegment::bytes).sum();
         loop {
@@ -271,9 +285,7 @@ impl LiveStream {
     fn begin_epoch(&self, init: Bytes) {
         self.update(|s| {
             // A segment cut off mid-way ends with the parts it has.
-            if let Some(open) = s.segments.back_mut().filter(|s| s.duration.is_none()) {
-                open.duration = Some(open.parts.iter().map(|p| p.duration).sum());
-            }
+            s.complete(None);
             s.epoch = Some(Arc::new(Epoch {
                 id: s.next_epoch,
                 init,
@@ -315,12 +327,8 @@ impl LiveStream {
                 duration: cut.duration,
                 independent: cut.independent,
             });
-            if let Some(duration) = cut.closes {
-                segment.duration = Some(duration);
-                // RFC 8216 §4.4.3.1 compares the rounded duration.
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                let rounded = duration.as_secs_f64().round() as u64;
-                s.target_seconds = s.target_seconds.max(rounded);
+            if cut.closes.is_some() {
+                s.complete(cut.closes);
             }
             s.evict();
         });
