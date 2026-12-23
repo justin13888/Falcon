@@ -159,6 +159,11 @@ impl FaceMatcher for AlwaysMatcher {
 #[derive(Default)]
 struct CountingDetector {
     crops: Mutex<usize>,
+    /// Most crops in one call: one camera's requests are inferred one at a
+    /// time, so most regions in one frame, up to the scheduler's batch.
+    most_crops: Mutex<usize>,
+    /// When it was last called.
+    last_call: Mutex<Option<Timestamp>>,
     /// Whether any crop held a near-white pixel: the test person.
     saw_bright: Mutex<bool>,
 }
@@ -166,6 +171,11 @@ struct CountingDetector {
 impl BatchDetector for CountingDetector {
     fn detect_batch(&self, crops: &[RgbImage]) -> Result<Vec<Vec<Detection>>, CvError> {
         *self.crops.lock() += crops.len();
+        {
+            let mut most = self.most_crops.lock();
+            *most = (*most).max(crops.len());
+        }
+        *self.last_call.lock() = Some(Timestamp::now());
         if crops
             .iter()
             .any(|c| c.pixels().any(|p| p.0.iter().all(|v| *v > 220)))
@@ -225,6 +235,8 @@ struct Setup {
     masks: Vec<MaskConfig>,
     zones: Vec<ZoneConfig>,
     review_gap: Duration,
+    max_regions: usize,
+    tracker: TrackerConfig,
     camera: CameraId,
     sink: Arc<MemorySink>,
     /// Pause after each access unit, so its inference completes first.
@@ -241,6 +253,8 @@ impl Default for Setup {
             masks: Vec::new(),
             zones: Vec::new(),
             review_gap: Duration::from_secs(30),
+            max_regions: 3,
+            tracker: TrackerConfig::default(),
             camera: CameraId::new(),
             sink: Arc::new(MemorySink::default()),
             pace: Duration::from_millis(30),
@@ -257,6 +271,8 @@ async fn analyse_full(units: Vec<AnalysisAccessUnit>, setup: Setup) -> Rig {
         masks,
         zones,
         review_gap,
+        max_regions,
+        tracker,
         camera,
         sink,
         pace,
@@ -279,8 +295,11 @@ async fn analyse_full(units: Vec<AnalysisAccessUnit>, setup: Setup) -> Rig {
     };
     let config = CameraAnalyzerConfig {
         analysis_fps: 100.0,
-        regions: MotionRegionConfig::default(),
-        tracker: TrackerConfig::default(),
+        regions: MotionRegionConfig {
+            max_regions,
+            ..MotionRegionConfig::default()
+        },
+        tracker,
         event_debounce: Duration::from_secs(10),
         faces: faces.then(|| FaceStack {
             detector: Arc::new(StubFaceDetector {
@@ -634,6 +653,71 @@ async fn a_quiet_gap_closes_the_item_and_a_new_sighting_opens_another() {
     assert_eq!(reviews.len(), 2, "{reviews:?}");
     assert!(reviews.iter().all(|r| r.ended_at.is_some()));
     assert!(reviews[0].ended_at.unwrap() < reviews[1].started_at);
+}
+
+/// adr/0058: someone who walks in and then stays put is still looked at now
+/// and then, stays one track, and does not hold the review item open.
+#[tokio::test]
+async fn rechecking_a_stationary_person_does_not_hold_the_item_open() {
+    let gap = Duration::from_millis(600);
+    let stream = moving_square_stream(320, 192, 80, 24, |i| {
+        (i > 0).then(|| (20 + i.min(8) * 8, 80))
+    });
+    let rig = analyse_full(
+        units(stream),
+        Setup {
+            review_gap: gap,
+            tracker: TrackerConfig {
+                stationary_hits: 3,
+                recheck_frames: 4,
+                ..TrackerConfig::default()
+            },
+            ..Setup::default()
+        },
+    )
+    .await;
+    let reviews = rig.sink.reviews.lock().clone();
+    assert_eq!(reviews.len(), 1, "{reviews:?}");
+    let ended = reviews[0].ended_at.unwrap();
+    let last_look = rig.detector.last_call.lock().unwrap();
+    assert!(
+        last_look > ended + gap,
+        "re-checked at {last_look}, after the item ended at {ended}"
+    );
+    assert_eq!(rig.sink.detections.lock().len(), 1);
+}
+
+/// A one-frame detection never becomes an event: it is looked for again,
+/// with no motion needed, and dropped when it is not there.
+#[tokio::test]
+async fn a_one_frame_detection_is_no_event() {
+    let stream = moving_square_stream(320, 192, 12, 24, |i| (i == 4).then_some((140, 80)));
+    let rig = analyse(units(stream), false).await;
+    assert!(*rig.detector.saw_bright.lock(), "it was detected");
+    assert!(rig.sink.detections.lock().is_empty());
+    assert!(rig.sink.reviews.lock().is_empty());
+}
+
+/// Motion and tracked objects at both ends of the frame want two regions;
+/// no frame is inferred on more than the camera's cap.
+#[tokio::test]
+async fn regions_per_frame_stay_within_the_cap() {
+    let jumping = || {
+        units(moving_square_stream(320, 192, 16, 24, |i| {
+            Some((if i % 2 == 0 { 8 } else { 280 }, 80))
+        }))
+    };
+    for (max_regions, expected) in [(3, 2), (1, 1)] {
+        let rig = analyse_full(
+            jumping(),
+            Setup {
+                max_regions,
+                ..Setup::default()
+            },
+        )
+        .await;
+        assert_eq!(*rig.detector.most_crops.lock(), expected);
+    }
 }
 
 /// A failed review write is retried, so the item still lands, closed.

@@ -2,8 +2,9 @@
 //!
 //! Each camera's substream is decoded continuously by one persistent
 //! decoder and sampled at `detection.analysis_fps`; a Y-plane motion
-//! detector turns each sampled frame into regions, and only those regions
-//! reach the one global inference scheduler. A camera's masks blank their
+//! detector and the objects already tracked decide which regions of each
+//! sampled frame to look at (adr/0058), and only those regions reach the one
+//! global inference scheduler. A camera's masks blank their
 //! pixels in every frame before any of that, and its tracked objects are
 //! grouped into review items whose severity its zones decide (adr/0038).
 

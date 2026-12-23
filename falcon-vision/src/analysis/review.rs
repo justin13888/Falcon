@@ -14,7 +14,9 @@ use std::time::Duration;
 use falcon_core::{CameraId, RecordingId, ReviewItemId, ReviewItemRow, ReviewSeverity, SegmentId};
 use jiff::Timestamp;
 
-/// One confirmed object seen in the frame just analysed.
+/// One confirmed object seen in the frame just analysed. A stationary one
+/// that was only re-checked, with no motion over it, is not seen: reporting
+/// it would hold the item open for as long as it stays (adr/0058).
 #[derive(Debug, Clone, PartialEq)]
 pub struct SeenObject {
     pub label: String,

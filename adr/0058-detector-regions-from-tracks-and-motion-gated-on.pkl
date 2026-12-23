@@ -25,7 +25,7 @@ consequences {
   "A moving object is inferred on every analysed frame until it settles, even without motion, and a new detection is looked for again on the next frame."
   "A stationary object that left unseen is dropped after six failed looks instead of after ten minutes, and one that stays is not reported again."
   "With a confidence_threshold above 0.6, an object no region ever holds whole is not reported."
-  "Whole-frame tiles (ADR 0035) are unchanged, and while a device reports motion every object is taken to have motion over it."
+  "Whole-frame tiles (ADR 0035) are unchanged. A device does not say where it saw motion, so on a tiled frame every object is taken to have motion over it."
 }
 alternatives {
   new {

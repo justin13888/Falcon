@@ -79,6 +79,160 @@ fn a_one_frame_false_positive_never_confirms() {
     assert!(t.tracks().is_empty());
 }
 
+/// Not even a configuration asking for one hit confirms on one frame.
+#[test]
+fn one_hit_is_never_enough() {
+    let mut t = Tracker::new(TrackerConfig {
+        min_hits: 1,
+        ..TrackerConfig::default()
+    });
+    let d = det("dog", 0.99, bbox(10.0, 10.0, 50.0));
+    assert!(
+        t.update(at(0), &whole_frame(), std::slice::from_ref(&d))
+            .is_empty()
+    );
+    assert_eq!(confirmed(&t.update(at(1), &whole_frame(), &[d])), 1);
+}
+
+/// Feed one still object with these scores; the frame it is confirmed in.
+fn confirmed_at(config: TrackerConfig, scores: &[f32]) -> Option<usize> {
+    let mut t = Tracker::new(config);
+    scores.iter().enumerate().position(|(f, score)| {
+        let d = det("person", *score, bbox(10.0, 10.0, 50.0));
+        confirmed(&t.update(at(f as u64), &whole_frame(), &[d])) > 0
+    })
+}
+
+/// One strong frame among weak ones has the hits but not the median, so it
+/// waits until at least half the scores in the window are strong.
+#[test]
+fn confirmation_waits_for_the_median_score() {
+    let default = TrackerConfig::default;
+    assert_eq!(confirmed_at(default(), &[0.6, 0.6]), Some(1));
+    assert_eq!(confirmed_at(default(), &[0.9, 0.3, 0.3, 0.3, 0.3]), None);
+    assert_eq!(confirmed_at(default(), &[0.9, 0.3, 0.9]), Some(2));
+    assert_eq!(
+        confirmed_at(default(), &[0.9, 0.3, 0.3, 0.3, 0.9, 0.9, 0.9]),
+        Some(6)
+    );
+    // A shorter window forgets the weak start sooner.
+    let short = TrackerConfig {
+        score_window: 3,
+        ..default()
+    };
+    assert_eq!(
+        confirmed_at(short, &[0.9, 0.3, 0.3, 0.3, 0.9, 0.9, 0.9]),
+        Some(5)
+    );
+}
+
+/// A tracker holding one confirmed, stationary car, after frame `at(11)`.
+fn parked(config: TrackerConfig) -> (Tracker, Detection) {
+    let mut t = Tracker::new(config);
+    let car = det("car", 0.9, bbox(100.0, 100.0, 50.0));
+    for f in 0..=11 {
+        t.looks(&[]);
+        t.update(at(f), &whole_frame(), std::slice::from_ref(&car));
+    }
+    assert!(t.tracks()[0].confirmed);
+    (t, car)
+}
+
+const CAR: PixelRect = PixelRect {
+    x: 100,
+    y: 100,
+    width: 50,
+    height: 50,
+};
+const NEAR_CAR: PixelRect = PixelRect {
+    x: 140,
+    y: 140,
+    width: 32,
+    height: 32,
+};
+const AWAY: PixelRect = PixelRect {
+    x: 400,
+    y: 100,
+    width: 32,
+    height: 32,
+};
+
+/// A new detection is looked for again at once, and so is an object still
+/// moving, with or without motion.
+#[test]
+fn unsettled_objects_are_looked_for_on_every_frame() {
+    let mut t = Tracker::new(TrackerConfig::default());
+    for f in 0..40 {
+        let x = 100.0 + f as f32 * 10.0;
+        t.update(
+            at(f),
+            &whole_frame(),
+            &[det("person", 0.9, bbox(x, 50.0, 50.0))],
+        );
+        let looks = t.looks(&[]);
+        assert_eq!(looks.now, vec![PixelRect::new(x as u32, 50, 50, 50)]);
+        assert!(looks.rechecks.is_empty());
+    }
+}
+
+/// A stationary object is re-checked every `recheck_frames` frames, and
+/// stays due until a region covers it.
+#[test]
+fn a_stationary_object_is_rechecked_every_k_frames() {
+    let config = TrackerConfig {
+        recheck_frames: 5,
+        ..TrackerConfig::default()
+    };
+    let (mut t, car) = parked(config);
+    for round in 0..3u64 {
+        for _ in 0..4 {
+            assert_eq!(t.looks(&[AWAY]), Looks::default());
+        }
+        let due = Looks {
+            now: Vec::new(),
+            rechecks: vec![CAR],
+        };
+        assert_eq!(t.looks(&[AWAY]), due);
+        assert_eq!(t.looks(&[]), due, "not looked at yet, so still due");
+        t.update(at(20 + round), &whole_frame(), std::slice::from_ref(&car));
+    }
+}
+
+/// A re-check that finds nothing is repeated on the next frame, so an
+/// object that left is dropped soon.
+#[test]
+fn a_missed_recheck_is_repeated_at_once() {
+    let (mut t, _) = parked(TrackerConfig::default());
+    t.update(at(20), &whole_frame(), &[]);
+    assert_eq!(t.looks(&[]).rechecks, vec![CAR]);
+}
+
+#[test]
+fn motion_over_a_stationary_object_looks_at_it_now() {
+    let (mut t, _) = parked(TrackerConfig::default());
+    assert_eq!(t.looks(&[AWAY]), Looks::default());
+    assert_eq!(t.looks(&[AWAY, NEAR_CAR]).now, vec![CAR]);
+}
+
+/// adr/0058: a re-check that finds a stationary object is no activity;
+/// motion over it, or the object moving off, is.
+#[test]
+fn a_rechecked_object_is_not_active() {
+    let (mut t, car) = parked(TrackerConfig::default());
+    t.update(at(20), &whole_frame(), &[car]);
+    assert_eq!(t.active(at(20), &[]).count(), 0);
+    assert_eq!(t.active(at(20), &[AWAY]).count(), 0);
+    assert_eq!(t.active(at(20), &[NEAR_CAR]).count(), 1);
+    assert_eq!(
+        t.active(at(19), &[NEAR_CAR]).count(),
+        0,
+        "matched in another frame"
+    );
+    let moved = det("car", 0.9, bbox(122.0, 100.0, 50.0));
+    t.update(at(21), &whole_frame(), &[moved]);
+    assert_eq!(t.active(at(21), &[]).count(), 1);
+}
+
 /// Inference that does not cover a track cannot miss it: a stationary
 /// object outside every motion region stays tracked.
 #[test]
@@ -194,6 +348,7 @@ proptest! {
                     }
                 }
             }
+            prop_assert_eq!(t.histories.len(), t.tracks().len());
             let ids: HashSet<u64> = t.tracks().iter().map(|tr| tr.id).collect();
             prop_assert_eq!(ids.len(), t.tracks().len());
         }

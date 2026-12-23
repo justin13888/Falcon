@@ -229,10 +229,10 @@ load with an error naming the keys.
 | `execution_provider` | `"auto"` | `auto`, `openvino`, `cpu` | `auto` uses OpenVINO when the runtime has it, else the CPU provider; `openvino` fails startup without it |
 | `openvino_device` | `"AUTO"` | non-empty | OpenVINO `device_type`: `CPU`, `GPU` (Intel iGPU) or `AUTO` |
 | `inference_threads` | `0` | `≤ 256` | cores the inference pool uses; `0` = every core but one |
-| `max_batch` | `4` | `[1, 32]` | most motion regions, across cameras, in one inference batch |
-| `max_regions_per_frame` | `3` | `[1, 16]` | most motion regions one analysed frame submits; more are merged |
+| `max_batch` | `4` | `[1, 32]` | most regions, across cameras, in one inference batch |
+| `max_regions_per_frame` | `3` | `[1, 16]` | most regions, around tracked objects and motion, one analysed frame submits; more are merged ([ADR 0058](/developer/decisions/0058-detector-regions-from-tracks-and-motion-gated-on/)) |
 | `model_sha256` | unset | — | lowercase-hex SHA-256, verified at startup |
-| `confidence_threshold` | `0.45` | `[0.0, 1.0]` | minimum confidence to publish |
+| `confidence_threshold` | `0.45` | `[0.0, 1.0]` | median confidence, over its latest frames, a tracked object needs to be reported; above `0.6`, one that is never seen whole is not ([ADR 0058](/developer/decisions/0058-detector-regions-from-tracks-and-motion-gated-on/)) |
 | `event_debounce` | `10s` | — | per (camera, label) debounce on new tracked objects |
 | `review_gap` | `30s` | `≥ 1s` | how long a camera's review item stays open with none of its objects seen (adr/0038) |
 | `decode_failure_threshold` | `10` | — | consecutive keyframe-decode failures per camera before `cv:camera:{id}` degrades ([cv/pipeline](cv/pipeline.md)); `0` disables the signal (failures still counted) |

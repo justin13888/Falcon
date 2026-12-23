@@ -6,11 +6,12 @@
 //!
 //! A camera's substream reaches its [`CameraAnalyzer`] as H.264 access
 //! units (`adr/0011-cpu-only-analysis.pkl`). The analyzer decodes every
-//! one with a persistent decoder, samples at `analysis_fps`, finds motion
-//! regions on the Y plane, and sends only those crops to the one
-//! [`InferenceScheduler`] that every camera shares. A tracker turns
-//! per-frame detections into tracks, and a track becomes **one** detection
-//! event when it is confirmed, not one per frame.
+//! one with a persistent decoder, samples at `analysis_fps`, finds motion on
+//! the Y plane, and sends only the regions around that motion and around
+//! the objects it already tracks to the one [`InferenceScheduler`] that
+//! every camera shares. A tracker turns per-frame detections into tracks,
+//! and a track becomes **one** detection event once enough frames agree on
+//! it (adr/0058), not one per frame.
 //!
 //! The tracked objects are grouped into one **review item** (adr/0038). The
 //! camera's `porch` zone counts only people standing in the lower half of

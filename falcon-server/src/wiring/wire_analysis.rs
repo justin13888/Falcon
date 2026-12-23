@@ -107,8 +107,9 @@ pub(crate) fn chain_analysis(analysed: bool, substream: bool, motion_pump: bool)
 }
 
 /// The tracker's thresholds for a detection configuration: a track is born
-/// and reported at `confidence_threshold`, and kept alive by detections
-/// down to the tracker's low threshold.
+/// at `confidence_threshold`, reported once its median score reaches it
+/// (adr/0058), and kept alive by detections down to the tracker's low
+/// threshold.
 pub(crate) fn tracker_config(detection: &DetectionConfig) -> TrackerConfig {
     let defaults = TrackerConfig::default();
     TrackerConfig {
