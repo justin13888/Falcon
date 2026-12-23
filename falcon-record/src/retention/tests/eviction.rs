@@ -75,10 +75,8 @@ fn on_disk(
         .sweeper(Vec::new())
         .with_disk_eviction(disk.clone(), config, bus);
     sweeper.chunks = Arc::new(WatchedChunks {
-        inner: f.chunks.clone(),
-        quota_lists: AtomicUsize::new(0),
-        late_hold: parking_lot::Mutex::new(None),
         disk: Some(disk.clone()),
+        ..WatchedChunks::over(f)
     });
     (sweeper, events)
 }
@@ -124,6 +122,13 @@ impl Fixture {
         }
         seeded
     }
+
+    /// Hold exactly `chunks`, which follow one another.
+    async fn hold_oldest(&self, camera_id: CameraId, chunks: &[Seeded]) {
+        let (first, last) = (&chunks[0].0, &chunks[chunks.len() - 1].0);
+        let to = last.ended_at - SignedDuration::from_secs(1);
+        self.hold(camera_id, first.started_at, to).await;
+    }
 }
 
 /// Issue #74: two cameras record for hours onto a disk that holds half an
@@ -153,19 +158,8 @@ async fn recording_goes_on_as_the_disk_fills() {
             match minute {
                 20 | 40 if kept => f.review(cam.0, middle, Some(middle)).await,
                 60 if kept => {
-                    let hold = Hold {
-                        id: HoldId::new(),
-                        camera_id: cam.0,
-                        review_item_id: None,
-                        from: from + SignedDuration::from_secs(1),
-                        to: Some(to - SignedDuration::from_secs(1)),
-                        created_by: "user:a".into(),
-                        created_at: at,
-                    };
-                    SqlxHoldRepo::new(f.pool.clone())
-                        .create(&hold)
-                        .await
-                        .unwrap();
+                    let second = SignedDuration::from_secs(1);
+                    f.hold(cam.0, from + second, to - second).await;
                 }
                 _ => {}
             }
@@ -324,19 +318,7 @@ async fn a_small_store_keeps_half_its_footage() {
         let cam = f.camera().await;
         let c = f.tiered(cam, &[ChunkTier::Continuous; 10]).await;
         if held > 0 {
-            let hold = Hold {
-                id: HoldId::new(),
-                camera_id: cam.0,
-                review_item_id: None,
-                from: c[0].0.started_at,
-                to: Some(c[held - 1].0.ended_at - SignedDuration::from_secs(1)),
-                created_by: "user:a".into(),
-                created_at: now(),
-            };
-            SqlxHoldRepo::new(f.pool.clone())
-                .create(&hold)
-                .await
-                .unwrap();
+            f.hold_oldest(cam.0, &c[..held]).await;
         }
         let disk = FillingDisk::new(1_000);
         disk.used.store(1_000, Ordering::SeqCst);
@@ -385,6 +367,79 @@ async fn a_store_quota_bounds_all_footage() {
     let (sweeper, _events) = under_quota(&f, 500, config(minutes(2)));
     assert_eq!(sweeper.evict_at(later).await.unwrap(), 3);
     assert_eq!(f.chunks.sealed_bytes().await.unwrap(), 400);
+}
+
+/// Eviction under a quota goes on past its start by the hysteresis, but by
+/// no more than a tenth of the quota, or the default margin would empty a
+/// small one.
+#[tokio::test]
+async fn the_hysteresis_of_a_store_quota_is_at_most_a_tenth_of_it() {
+    // A tenth of 1,000 is one chunk; one free byte more takes a second.
+    for (hysteresis_bytes, evicted) in [(0, 1), (99, 1), (100, 2), (536_870_912, 2)] {
+        let f = Fixture::new().await;
+        let cam = f.camera().await;
+        f.tiered(cam, &[ChunkTier::Continuous; 10]).await;
+        let config = EvictionConfig {
+            hysteresis_bytes,
+            ..config(Duration::ZERO)
+        };
+        let (sweeper, _events) = under_quota(&f, 1_000, config);
+        assert_eq!(
+            sweeper.evict_at(now()).await.unwrap(),
+            evicted,
+            "hysteresis {hysteresis_bytes}"
+        );
+    }
+}
+
+/// The horizon claims half of what a quota leaves for footage no hold pins:
+/// with most of it held, the rest is not all evicted.
+#[tokio::test]
+async fn a_mostly_held_store_quota_keeps_half_of_the_rest() {
+    let f = Fixture::new().await;
+    let cam = f.camera().await;
+    let c = f.tiered(cam, &[ChunkTier::Continuous; 10]).await;
+    f.hold_oldest(cam.0, &c[..6]).await;
+    let (sweeper, _events) = under_quota(&f, 1_000, config(minutes(60)));
+    assert_eq!(sweeper.evict_at(now()).await.unwrap(), 2);
+    assert_eq!(sweeper.evict_at(now()).await.unwrap(), 0, "settled");
+    let left = survivors(&f, &c).await;
+    assert_eq!(left[..6], [true; 6], "held");
+    assert_eq!(left[6..], [false, false, true, true], "the oldest went");
+}
+
+/// What a pass deleted before the database failed is told all the same.
+#[tokio::test]
+async fn a_pass_that_fails_half_way_tells_what_it_deleted() {
+    let f = Fixture::new().await;
+    let cam = f.camera().await;
+    let c = f.tiered(cam, &[ChunkTier::Continuous; 5]).await;
+    let disk = FillingDisk::new(5 * CHUNK);
+    disk.used.store(5 * CHUNK, Ordering::SeqCst);
+    let everything = EvictionConfig {
+        watermark_bytes: u64::MAX,
+        ..config(Duration::ZERO)
+    };
+    let (mut sweeper, mut events) = on_disk(&f, &disk, everything);
+    sweeper.chunks = Arc::new(WatchedChunks {
+        disk: Some(disk),
+        eviction_lists: AtomicUsize::new(1),
+        ..WatchedChunks::over(&f)
+    });
+    sweeper.evict_at(now()).await.unwrap_err();
+    assert_eq!(survivors(&f, &c).await, [false, false, true, true, true]);
+    assert_eq!(
+        evictions(&mut events),
+        [FootageEvictedEvent {
+            camera_id: cam.0,
+            limit: EvictionLimit::Disk,
+            chunks: 2,
+            event_chunks: 0,
+            bytes: 2 * CHUNK,
+            started_at: c[0].0.started_at,
+            ended_at: c[1].0.ended_at,
+        }]
+    );
 }
 
 /// Neither limit installed, nothing goes however full the store.
