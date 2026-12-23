@@ -11,19 +11,20 @@ context {
 }
 decision {
   "Every write and delete that the storage stack completes is recorded in the database, one pending operation per target and object. A newer operation replaces the older one."
-  "A write whose copy cannot be recorded fails, so the spool keeps the chunk and seals it again. A delete is recorded before the primary's object is deleted."
+  "A write whose copy cannot be recorded fails, so the spool keeps the chunk and seals it again. Recovery owes the copy of a chunk it finds uploaded but not sealed, since a crash may have come before the copy was recorded. A delete is recorded before the primary's object is deleted."
   "One worker per target claims operations under a 15 minute lease, copies objects as they are stored, and retries each failure after 10 seconds, doubling to 10 minutes. Live work goes before backfill."
   "A target is named by its store location and remembers which store it was backfilled into, so a new target and a replaced disk are both sent everything recorded before."
   "A copy is given up only when the primary and every fallback are verified and lack the object. A target failing three passes in a row degrades `storage:replication`."
   "With a replica configured, a SQLite database is copied with `VACUUM INTO` every hour and 24 copies are kept; interval and count are settings. PostgreSQL is backed up with its own tools."
   "A snapshot is stored under `database/` in 16 MiB parts, its manifest last, and replicates like footage."
   "Snapshots are sealed with XChaCha20-Poly1305 under a key derived by HKDF from the master key and the snapshot's name, whether or not footage is encrypted. Without a readable master key none is taken and `storage:snapshots` degrades."
-  "`falcon backup verify` compares each replica with the database and opens its newest snapshot; `--read` also opens every fragment."
+  "`falcon backup verify` compares each replica with the database and opens its newest snapshot; `--read` also opens every fragment. It fails when that snapshot is over two intervals and 15 minutes older than the newest footage, or dated ahead of the clock."
   "`falcon backup restore` writes the database from a snapshot, never over an existing one, adopts a replica that differs only because the database was restored, begins an empty primary anew, and copies the footage back."
   "Replicating with the bucket's own tools remains a supported alternative for footage; database snapshots then need a replica of their own or the operator's own schedule."
 }
 consequences {
   "Footage recorded after the last snapshot reaches the replica but is not in a restored database's index, so it does not play."
+  "Footage retention deleted after the snapshot is still in a restored database's index, so `restore` and `verify` list it as missing until retention runs again: a replica cannot tell it from a loss."
   "The master key must be kept apart from the server even with footage encryption off: without it no snapshot opens."
   "After `falcon keys rotate`, snapshots from before it open only with the old key. A new one is taken when the server starts."
   "Each snapshot writes the whole database to the spool disk, the primary and every replica."

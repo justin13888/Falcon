@@ -59,10 +59,20 @@ server takes a new one when it starts; keep the old key until
 #### Check it
 
 `falcon backup verify` compares each replica with the database and exits
-nonzero when one lacks a chunk, holds it at another size, or has no snapshot
-that opens. Copies still queued are counted, not failed. It is safe beside a
-running server; run it on a schedule. `--read` also reads every fragment
-back and opens it, which downloads all the footage.
+nonzero when one:
+
+- lacks a chunk, or holds it at another size;
+- has no snapshot that opens;
+- has a newest snapshot more than two `storage.snapshots.interval`s and
+  15 minutes older than the newest footage. Snapshots have stopped, or are
+  not reaching the replica. A server that is off, or was just restored,
+  passes however old its snapshot is, as it records nothing newer;
+- has a newest snapshot dated ahead of the clock. A restore would take it
+  first, so name another with `--snapshot` until the clock has passed it.
+
+Chunks still queued are counted, not failed. It is safe beside a running
+server; run it on a schedule. `--read` also reads every fragment back and
+opens it, which downloads all the footage.
 
 #### Rebuild a lost server from it
 
@@ -73,6 +83,16 @@ back and opens it, which downloads all the footage.
    primary and copies the footage to it. With several replicas, name one
    with `--from`; `--snapshot NAME` picks an older snapshot.
 3. Run `falcon backup verify`, then start Falcon.
+
+**Expired footage is listed as missing.** The snapshot still lists what
+retention deleted after it was taken, from the primary and the replica alike,
+and neither command can tell that from a loss. On a server whose retention
+is running, expect steps 2 and 3 to exit nonzero over it. It is no loss when
+the missing chunks are ones retention would have deleted by the time the
+server was lost: normally the oldest of their camera, or footage a
+motion-only camera does not keep. Start Falcon then; its retention drops
+them from the database as they expire. Recent footage missing beside them is
+a real loss.
 
 It never replaces a database that exists, and running it again copies only
 what is still missing. With PostgreSQL, restore the database first, then run

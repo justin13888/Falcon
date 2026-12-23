@@ -237,6 +237,13 @@ async fn restore_footage(
     if hidden > 0 {
         report.lines.push(format!("and {hidden} more"));
     }
+    if !report.complete {
+        report.lines.push(
+            "footage that retention deleted after this database was backed up is listed as \
+             missing too, and is no loss: see the backup page of the documentation"
+                .to_string(),
+        );
+    }
     let newer = listing(source.as_ref(), FOOTAGE_PREFIX)
         .await?
         .into_iter()

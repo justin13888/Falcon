@@ -82,7 +82,9 @@ After a successful primary or fallback put, and before any delete, the
 decorator records the operation in the outbox: one row per replica and
 object in `replication_tasks` ([../db/schema.md](../db/schema.md)). A newer
 operation on the same object replaces the pending one. When it cannot be
-recorded the write or delete fails, and its caller tries it again.
+recorded the write or delete fails, and its caller tries it again. A crash
+between a chunk's upload and its row leaves the chunk open in the database,
+and recovery records the copy (`Storage::owe_replicas`) before it seals it.
 
 One supervised `Replicator` task per replica
 (`falcon-record/src/replication.rs`) works its rows off:
@@ -92,7 +94,8 @@ One supervised `Replicator` task per replica
 - **Retry.** A failed operation is due again after 10 s, doubling to
   10 minutes, with jitter. A pass that fails on the replica itself ends
   there; three in a row degrade the `storage:replication` health
-  component, with one cause per replica, until it takes something.
+  component, with one cause per replica, until it takes something. A copy
+  whose source cannot be read counts neither way.
 - **Restart and several servers.** An attempt claims its row for 15 minutes.
   A row whose worker died is attempted again after that; one interrupted by
   shutdown, at once.
