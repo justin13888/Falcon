@@ -49,9 +49,10 @@ impl FrameMask {
         }
     }
 
-    /// The union raster at `width` x `height`, rebuilt only when the size
+    /// The masked pixels of a `width` x `height` frame, one row-major flag
+    /// each, or `None` when no pixel is masked. Rebuilt only when the size
     /// changes.
-    fn union_for(&mut self, width: u32, height: u32) -> Option<Arc<[bool]>> {
+    pub(super) fn union_for(&mut self, width: u32, height: u32) -> Option<Arc<[bool]>> {
         if let Some((w, h, raster)) = &self.raster
             && (*w, *h) == (width, height)
         {

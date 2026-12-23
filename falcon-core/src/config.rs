@@ -926,6 +926,33 @@ pub struct DetectionConfig {
     /// are merged until this many remain.
     #[validate(range(min = 1, max = 16))]
     pub max_regions_per_frame: u32,
+    /// Rows a frame is averaged down to before motion is looked for, as
+    /// near as an integer factor comes (adr/0058). More finds smaller
+    /// objects and lets more noise through.
+    #[validate(range(min = 50, max = 720))]
+    pub motion_frame_height: u32,
+    /// Ask for a larger luma change in a contrasty scene, up to twice the
+    /// camera's `motion_luma_threshold`, and ignore change beyond the
+    /// scene's light and dark extremes (adr/0058).
+    pub motion_contrast_normalization: bool,
+    /// How long the motion background is learnt, with no motion reported,
+    /// when analysis starts and after every lighting change (adr/0058).
+    #[serde(with = "humantime_serde_compat")]
+    #[validate(custom(function = "validate_motion_calibration"))]
+    pub motion_calibration: Duration,
+    /// Share of the unmasked frame that must change at once for the change
+    /// to be lighting rather than motion (adr/0058).
+    #[validate(range(min = 0.1, max = 1.0))]
+    pub motion_lightswitch_fraction: f32,
+    /// How long change must stay in place to become background and stop
+    /// triggering inference (adr/0058).
+    #[serde(with = "humantime_serde_compat")]
+    #[validate(custom(function = "validate_motion_static_time"))]
+    pub motion_static_time: Duration,
+    /// Consecutive analysed frames with motion before the first is
+    /// inferred (adr/0058).
+    #[validate(range(min = 1, max = 30))]
+    pub motion_min_frames: u32,
     /// Minimum confidence to publish a detection.
     #[validate(range(min = 0.0, max = 1.0))]
     pub confidence_threshold: f32,
@@ -967,6 +994,12 @@ impl Default for DetectionConfig {
             inference_threads: 0,
             max_batch: 4,
             max_regions_per_frame: 3,
+            motion_frame_height: 100,
+            motion_contrast_normalization: true,
+            motion_calibration: Duration::from_secs(1),
+            motion_lightswitch_fraction: 0.6,
+            motion_static_time: Duration::from_secs(10),
+            motion_min_frames: 2,
             confidence_threshold: 0.45,
             event_debounce: Duration::from_secs(10),
             review_gap: Duration::from_secs(30),
@@ -998,6 +1031,29 @@ fn validate_review_gap(gap: &Duration) -> Result<(), ValidationError> {
     } else {
         Err(ValidationError::new("review_gap")
             .with_message("detection.review_gap must be at least 1s".into()))
+    }
+}
+
+/// Upper bound on `detection.motion_calibration`: a camera sees no motion
+/// for this long after every lighting change (adr/0058).
+fn validate_motion_calibration(time: &Duration) -> Result<(), ValidationError> {
+    if *time <= Duration::from_secs(60) {
+        Ok(())
+    } else {
+        Err(ValidationError::new("motion_calibration")
+            .with_message("detection.motion_calibration must be at most 60s".into()))
+    }
+}
+
+/// Bounds on `detection.motion_static_time`: below a second a person who
+/// pauses becomes background, and without an end a change that stays, like
+/// a moved chair, would be inferred for good (adr/0058).
+fn validate_motion_static_time(time: &Duration) -> Result<(), ValidationError> {
+    if (Duration::from_secs(1)..=Duration::from_secs(3600)).contains(time) {
+        Ok(())
+    } else {
+        Err(ValidationError::new("motion_static_time")
+            .with_message("detection.motion_static_time must be between 1s and 1h".into()))
     }
 }
 
@@ -2060,6 +2116,47 @@ mod tests {
             },
         ] {
             assert!(bad.validate().is_err(), "{bad:?} must be refused");
+        }
+    }
+
+    /// The motion knobs (adr/0058) accept their documented bounds and
+    /// nothing past them.
+    #[test]
+    fn motion_knobs_are_bounded() {
+        type Set = fn(&mut DetectionConfig);
+        let accepted: [Set; 10] = [
+            |c| c.motion_frame_height = 50,
+            |c| c.motion_frame_height = 720,
+            |c| c.motion_calibration = Duration::ZERO,
+            |c| c.motion_calibration = Duration::from_secs(60),
+            |c| c.motion_lightswitch_fraction = 0.1,
+            |c| c.motion_lightswitch_fraction = 1.0,
+            |c| c.motion_static_time = Duration::from_secs(1),
+            |c| c.motion_static_time = Duration::from_secs(3600),
+            |c| c.motion_min_frames = 1,
+            |c| c.motion_min_frames = 30,
+        ];
+        let refused: [Set; 9] = [
+            |c| c.motion_frame_height = 49,
+            |c| c.motion_frame_height = 721,
+            |c| c.motion_calibration = Duration::from_millis(60_001),
+            |c| c.motion_lightswitch_fraction = 0.09,
+            |c| c.motion_lightswitch_fraction = 1.01,
+            |c| c.motion_static_time = Duration::from_millis(999),
+            |c| c.motion_static_time = Duration::from_millis(3_600_001),
+            |c| c.motion_min_frames = 0,
+            |c| c.motion_min_frames = 31,
+        ];
+        let valid = |set: &Set| {
+            let mut config = DetectionConfig::default();
+            set(&mut config);
+            config.validate().is_ok()
+        };
+        for (i, set) in accepted.iter().enumerate() {
+            assert!(valid(set), "accepted case {i}");
+        }
+        for (i, set) in refused.iter().enumerate() {
+            assert!(!valid(set), "refused case {i}");
         }
     }
 

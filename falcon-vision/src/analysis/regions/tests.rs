@@ -11,59 +11,111 @@ use crate::analysis::test_stream::moving_square_stream;
 const W: u32 = 640;
 const H: u32 = 360;
 
-/// A textured frame with a bright square at `(x, y)`.
-fn frame_with_square(square: Option<(u32, u32, u32)>, base: u8) -> YuvFrame {
-    let mut y = vec![0u8; (W * H) as usize];
-    for row in 0..H {
-        for col in 0..W {
-            y[(row * W + col) as usize] = base + (((row / 8 + col / 8) % 2) as u8) * 30;
-        }
-    }
-    if let Some((sx, sy, side)) = square {
-        for row in sy..(sy + side).min(H) {
-            for col in sx..(sx + side).min(W) {
-                y[(row * W + col) as usize] = 250;
-            }
-        }
-    }
-    let chroma = ((W / 2) * (H / 2)) as usize;
-    YuvFrame::from_planes(
-        W,
-        H,
-        y,
-        vec![128; chroma],
-        vec![128; chroma],
-        Duration::ZERO,
-    )
-    .unwrap()
+/// Time between the test camera's frames: the default five a second.
+const FRAME: Duration = Duration::from_millis(200);
+
+/// A checkerboard scene, `base` and 30 above it.
+fn scene(base: u8) -> Vec<u8> {
+    (0..W * H)
+        .map(|i| base + (((i / W / 8 + i % W / 8) % 2) as u8) * 30)
+        .collect()
 }
 
-fn detector() -> MotionRegionDetector {
-    MotionRegionDetector::new(MotionRegionConfig::default())
+/// `luma` with the square of `side` at `(x, y)` painted `value`.
+fn with_square(mut luma: Vec<u8>, (x, y, side): (u32, u32, u32), value: u8) -> Vec<u8> {
+    for row in y..(y + side).min(H) {
+        let start = (row * W + x) as usize;
+        luma[start..start + side.min(W - x) as usize].fill(value);
+    }
+    luma
+}
+
+/// A detector watching a camera that sends a frame every [`FRAME`].
+struct Camera {
+    detector: MotionRegionDetector,
+    now: Duration,
+    masked: Option<Vec<bool>>,
+}
+
+impl Camera {
+    fn new(config: MotionRegionConfig) -> Self {
+        Self {
+            detector: MotionRegionDetector::new(config),
+            now: Duration::ZERO,
+            masked: None,
+        }
+    }
+
+    fn sees(&mut self, luma: &[u8]) -> Vec<PixelRect> {
+        self.sees_sized(luma, W, H)
+    }
+
+    fn sees_sized(&mut self, luma: &[u8], width: u32, height: u32) -> Vec<PixelRect> {
+        let chroma = ((width / 2) * (height / 2)) as usize;
+        let mut luma = luma.to_vec();
+        if let Some(masked) = &self.masked {
+            for (value, masked) in luma.iter_mut().zip(masked) {
+                *value = if *masked { 16 } else { *value };
+            }
+        }
+        let frame = YuvFrame::from_planes(
+            width,
+            height,
+            luma,
+            vec![128; chroma],
+            vec![128; chroma],
+            self.now,
+        )
+        .unwrap();
+        self.now += FRAME;
+        self.detector.detect_masked(&frame, self.masked.as_deref())
+    }
+
+    /// Show `luma` until calibration is over; nothing may be reported.
+    fn calibrate(&mut self, luma: &[u8]) {
+        for _ in 0..=frames(self.detector.config.calibration) {
+            assert!(self.sees(luma).is_empty());
+        }
+    }
+}
+
+/// Frames the test camera sends in `time`.
+fn frames(time: Duration) -> u32 {
+    (time.as_millis() / FRAME.as_millis()) as u32
+}
+
+/// Reports from the second frame on, on any motion in it: for the tests of
+/// what a region covers rather than of when it is reported.
+fn immediate() -> MotionRegionConfig {
+    MotionRegionConfig {
+        calibration: Duration::ZERO,
+        min_frames: 1,
+        ..MotionRegionConfig::default()
+    }
 }
 
 #[test]
 fn the_first_frame_only_learns() {
-    let mut d = detector();
+    let mut c = Camera::new(immediate());
     assert!(
-        d.detect(&frame_with_square(Some((100, 100, 40)), 60))
+        c.sees(&with_square(scene(60), (100, 100, 40), 250))
             .is_empty()
     );
 }
 
 #[test]
 fn a_static_scene_has_no_regions() {
-    let mut d = detector();
+    let mut c = Camera::new(immediate());
     for _ in 0..10 {
-        assert!(d.detect(&frame_with_square(None, 60)).is_empty());
+        assert!(c.sees(&scene(60)).is_empty());
     }
 }
 
 #[test]
 fn a_new_object_yields_a_region_covering_it() {
-    let mut d = detector();
-    d.detect(&frame_with_square(None, 60));
-    let regions = d.detect(&frame_with_square(Some((400, 200, 48)), 60));
+    let mut c = Camera::new(immediate());
+    c.sees(&scene(60));
+    let regions = c.sees(&with_square(scene(60), (400, 200, 48), 250));
     assert_eq!(regions.len(), 1, "{regions:?}");
     let object = PixelRect::new(400, 200, 48, 48);
     assert!(
@@ -75,57 +127,354 @@ fn a_new_object_yields_a_region_covering_it() {
     assert_eq!(regions[0].height, 320);
 }
 
+/// Motion during calibration is learnt, not reported; the first frame past
+/// it counts.
 #[test]
-fn a_global_brightness_change_relearns_instead_of_reporting() {
-    let mut d = detector();
-    d.detect(&frame_with_square(None, 60));
-    assert!(d.detect(&frame_with_square(None, 140)).is_empty());
-    // The new brightness is now the background.
-    assert!(d.detect(&frame_with_square(None, 140)).is_empty());
+fn nothing_is_reported_until_calibrated() {
+    let config = MotionRegionConfig {
+        min_frames: 1,
+        ..MotionRegionConfig::default()
+    };
+    let calibration = frames(config.calibration);
+    let mut c = Camera::new(config);
+    let moving = |i: u32| with_square(scene(60), (40 + i * 60, 160, 40), 250);
+    for i in 0..calibration {
+        assert!(c.sees(&moving(i)).is_empty(), "frame {i} calibrates");
+    }
+    assert!(!c.sees(&moving(calibration)).is_empty());
+}
+
+/// What was in view only as calibration began is forgotten by its end.
+#[test]
+fn a_scene_that_settles_while_calibrating_yields_nothing() {
+    let mut c = Camera::new(MotionRegionConfig {
+        min_frames: 1,
+        ..MotionRegionConfig::default()
+    });
+    c.sees(&with_square(scene(60), (400, 200, 48), 160));
+    c.calibrate(&scene(60));
+    assert_eq!(c.detector.lightswitch_resets(), 0);
+}
+
+/// After a pause the scene may be another one, so it is learnt afresh:
+/// what appeared meanwhile is background, and what moves next is found.
+#[test]
+fn a_reset_calibrates_again() {
+    let mut c = Camera::new(MotionRegionConfig::default());
+    c.calibrate(&scene(60));
+    c.detector.reset();
+    let parked = with_square(scene(60), (400, 200, 48), 250);
+    c.calibrate(&parked);
+    let passer = with_square(parked, (100, 200, 48), 250);
+    c.sees(&passer);
+    assert_eq!(c.sees(&passer).len(), 1);
+}
+
+/// A background learnt at one frame size says nothing about another.
+#[test]
+fn a_new_frame_size_is_learnt_afresh() {
+    let mut c = Camera::new(immediate());
+    let flat = vec![100u8; (W * H) as usize];
+    c.sees(&flat);
+    // Turned upright, with an object already in view.
+    let upright = |y: u32| -> Vec<u8> {
+        (0..W * H)
+            .map(|i| {
+                let (row, col) = (i / H, i % H);
+                let object = (y..y + 48).contains(&row) && (100..148).contains(&col);
+                if object { 250 } else { 100 }
+            })
+            .collect()
+    };
+    assert!(c.sees_sized(&upright(60), H, W).is_empty());
+    assert!(c.sees_sized(&upright(60), H, W).is_empty());
+    let regions = c.sees_sized(&upright(500), H, W);
+    let object = PixelRect::new(100, 500, 48, 48);
+    assert!(regions.iter().any(|r| r.contains(&object)), "{regions:?}");
+}
+
+/// A light switched on is no motion: the background starts over, and what
+/// moves once it is learnt again is found.
+#[test]
+fn a_global_brightness_step_recalibrates_instead_of_reporting() {
+    let mut c = Camera::new(MotionRegionConfig::default());
+    c.calibrate(&scene(60));
+    assert_eq!(c.detector.lightswitch_resets(), 0);
+
+    let walker = |i: u32| with_square(scene(140), (40 + i * 60, 160, 40), 250);
+    assert!(c.sees(&scene(140)).is_empty());
+    assert_eq!(c.detector.lightswitch_resets(), 1);
+    // Recalibrating: even an object is not reported yet.
+    for i in 1..frames(c.detector.config.calibration) {
+        assert!(c.sees(&walker(i)).is_empty(), "frame {i} recalibrates");
+    }
+    assert!(!(0..3).map(|i| c.sees(&walker(i))).all(|r| r.is_empty()));
+    assert_eq!(c.detector.lightswitch_resets(), 1);
+}
+
+/// A change over less than the lightswitch share is motion, over more of it
+/// is lighting.
+#[test]
+fn the_lightswitch_share_is_configurable() {
+    let lower_half: Vec<u8> = scene(60)
+        .into_iter()
+        .enumerate()
+        .map(|(i, v)| if i as u32 / W >= H / 2 { v + 80 } else { v })
+        .collect();
+    for (fraction, resets) in [(0.4, 1), (0.6, 0)] {
+        let mut c = Camera::new(MotionRegionConfig {
+            lightswitch_fraction: fraction,
+            ..immediate()
+        });
+        c.sees(&scene(60));
+        assert_eq!(c.sees(&lower_half).is_empty(), resets == 1);
+        assert_eq!(c.detector.lightswitch_resets(), resets, "at {fraction}");
+    }
+}
+
+/// Masked pixels never change, so the lightswitch share is taken of the
+/// rest: a light switched on is still recognised with most of the frame
+/// masked, and a frame wholly masked is simply still.
+#[test]
+fn a_brightness_step_is_recognised_around_a_mask() {
+    let mut c = Camera::new(immediate());
+    c.masked = Some((0..W * H).map(|i| i % W < W * 3 / 4).collect());
+    c.sees(&scene(60));
+    assert!(c.sees(&scene(140)).is_empty());
+    assert_eq!(c.detector.lightswitch_resets(), 1);
+
+    let mut c = Camera::new(immediate());
+    c.masked = Some(vec![true; (W * H) as usize]);
+    c.sees(&scene(60));
+    assert!(c.sees(&scene(140)).is_empty());
+    assert_eq!(c.detector.lightswitch_resets(), 0);
+}
+
+/// Someone filling a doorway, all that a large mask leaves, is motion and
+/// not a light.
+#[test]
+fn a_person_filling_a_small_unmasked_view_is_motion() {
+    let mut c = Camera::new(immediate());
+    c.masked = Some((0..W * H).map(|i| i % W < W * 7 / 8).collect());
+    c.sees(&scene(60));
+    let person = with_square(scene(60), (W * 7 / 8, 40, H - 40), 250);
+    assert!(!c.sees(&person).is_empty());
+    assert_eq!(c.detector.lightswitch_resets(), 0);
+}
+
+/// An object put down is reported for the static time and no longer, and
+/// something moving past it afterwards still is.
+#[test]
+fn a_static_object_is_absorbed() {
+    let mut c = Camera::new(MotionRegionConfig::default());
+    let parked = with_square(scene(60), (400, 200, 48), 250);
+    let window = frames(c.detector.config.static_time);
+    c.calibrate(&scene(60));
+    assert!(c.sees(&parked).is_empty(), "one frame is not enough");
+    for i in 1..=window {
+        assert!(!c.sees(&parked).is_empty(), "still new at frame {i}");
+    }
+    for i in 0..window {
+        assert!(c.sees(&parked).is_empty(), "absorbed, {i} frames on");
+    }
+    let passer = with_square(parked, (100, 200, 48), 250);
+    c.sees(&passer);
+    assert_eq!(c.sees(&passer).len(), 1);
+}
+
+/// Only an unbroken change is absorbed: something that comes and goes stays
+/// motion however long it goes on.
+#[test]
+fn an_intermittent_change_is_never_absorbed() {
+    let mut c = Camera::new(immediate());
+    let empty = scene(60);
+    c.sees(&empty);
+    let there = with_square(scene(60), (400, 200, 48), 250);
+    for i in 0..3 * frames(c.detector.config.static_time) {
+        let gone = i % 5 == 4;
+        let regions = c.sees(if gone { &empty } else { &there });
+        assert_eq!(regions.is_empty(), gone, "frame {i}");
+    }
+}
+
+/// An object that crosses the frame leaves no motion behind it.
+#[test]
+fn a_passing_object_leaves_no_ghost() {
+    let mut c = Camera::new(immediate());
+    c.sees(&scene(60));
+    for i in 0..40 {
+        // Two pixels a frame: any one place stays covered for seconds.
+        let regions = c.sees(&with_square(scene(60), (200 + 2 * i, 160, 48), 250));
+        assert_eq!(regions.len(), 1, "frame {i}");
+    }
+    assert!(c.sees(&scene(60)).is_empty());
+}
+
+/// A flicker shorter than the minimum yields nothing, and starts the count
+/// again.
+#[test]
+fn regions_need_consecutive_motion_frames() {
+    let mut c = Camera::new(MotionRegionConfig {
+        min_frames: 3,
+        ..immediate()
+    });
+    c.sees(&scene(60));
+    let object = with_square(scene(60), (400, 200, 48), 250);
+    for _ in 0..4 {
+        assert!(c.sees(&object).is_empty());
+        assert!(c.sees(&object).is_empty());
+        assert!(c.sees(&scene(60)).is_empty());
+    }
+    assert!(c.sees(&object).is_empty());
+    assert!(c.sees(&object).is_empty());
+    assert_eq!(c.sees(&object).len(), 1);
+    assert_eq!(c.sees(&object).len(), 1);
+}
+
+/// A slow lighting drift far larger in total than the threshold is followed
+/// by the background, not reported.
+#[test]
+fn slow_drift_is_followed() {
+    let mut c = Camera::new(MotionRegionConfig::default());
+    for i in 0..600 {
+        // One level every two seconds.
+        assert!(c.sees(&scene(60 + (i / 10) as u8)).is_empty(), "frame {i}");
+    }
+    assert_eq!(c.detector.lightswitch_resets(), 0);
+}
+
+/// A scene of one grey.
+fn flat_scene() -> Vec<u8> {
+    vec![100; (W * H) as usize]
+}
+
+/// [`flat_scene`] with its upper half spanning the luma range.
+fn vivid_scene() -> Vec<u8> {
+    (0..W * H)
+        .map(|i| match i / W {
+            row if row < H / 4 => 10,
+            row if row < H / 2 => 245,
+            _ => 100,
+        })
+        .collect()
+}
+
+/// Contrast normalisation asks more of a scene that spans the luma range
+/// than of a flat one: the same faint square is motion only in the latter.
+#[test]
+fn contrast_raises_the_threshold() {
+    let (flat, vivid) = (flat_scene(), vivid_scene());
+    let found = |scene: &[u8], normalize_contrast| {
+        let mut c = Camera::new(MotionRegionConfig {
+            normalize_contrast,
+            ..immediate()
+        });
+        c.sees(scene);
+        !c.sees(&with_square(scene.to_vec(), (400, 240, 48), 118))
+            .is_empty()
+    };
+    assert!(found(&flat, true));
+    assert!(!found(&vivid, true));
+    assert!(found(&vivid, false));
+}
+
+/// The change needed follows the scene's contrast as it changes, without
+/// the background starting over.
+#[test]
+fn the_threshold_follows_the_contrast() {
+    for (before, after, seen) in [
+        (flat_scene(), vivid_scene(), false),
+        (vivid_scene(), flat_scene(), true),
+    ] {
+        let mut c = Camera::new(immediate());
+        c.sees(&before);
+        for _ in 0..frames(Duration::from_secs(60)) {
+            c.sees(&after);
+        }
+        assert!(c.sees(&after).is_empty(), "absorbed");
+        let faint = with_square(after, (400, 240, 48), 118);
+        assert_eq!(!c.sees(&faint).is_empty(), seen);
+        assert_eq!(c.detector.lightswitch_resets(), 0);
+    }
+}
+
+/// Calibration learns the contrast as fast as the scene: extremes that go
+/// while it runs no longer raise the change needed at its end.
+#[test]
+fn the_contrast_settles_while_calibrating() {
+    let mut c = Camera::new(MotionRegionConfig {
+        min_frames: 1,
+        ..MotionRegionConfig::default()
+    });
+    c.sees(&vivid_scene());
+    c.calibrate(&flat_scene());
+    let faint = with_square(flat_scene(), (400, 240, 48), 118);
+    assert_eq!(c.sees(&faint).len(), 1);
+    assert_eq!(c.detector.lightswitch_resets(), 0);
+}
+
+/// Masked pixels are blanked to black, which is no part of the scene's
+/// contrast: a faint object beside a mask is seen as without one.
+#[test]
+fn a_mask_adds_no_contrast() {
+    let bright = vec![230u8; (W * H) as usize];
+    let mut c = Camera::new(immediate());
+    c.masked = Some((0..W * H).map(|i| i % W < W / 2).collect());
+    c.sees(&bright);
+    assert_eq!(c.sees(&with_square(bright, (480, 200, 48), 212)).len(), 1);
+}
+
+/// Clipping to the scene's levels must not hide what is brighter than all
+/// of it: a torch in front of a dark scene's brightest wall is motion.
+#[test]
+fn an_object_brighter_than_the_scene_is_seen_on_its_brightest_surface() {
+    let night: Vec<u8> = (0..W * H)
+        .map(|i| if i % W < W / 2 { 20 } else { 40 })
+        .collect();
+    let mut c = Camera::new(immediate());
+    c.sees(&night);
+    assert_eq!(c.sees(&with_square(night, (480, 200, 48), 235)).len(), 1);
+}
+
+/// Change among highlights far above the scene's levels, like glare on a
+/// lamp, is clipped away.
+#[test]
+fn flicker_within_a_highlight_is_clipped() {
+    let lamp = |value| with_square(scene(60), (300, 100, 32), value);
+    for (normalize_contrast, seen) in [(true, false), (false, true)] {
+        let mut c = Camera::new(MotionRegionConfig {
+            normalize_contrast,
+            ..immediate()
+        });
+        c.sees(&lamp(215));
+        assert_eq!(!c.sees(&lamp(250)).is_empty(), seen);
+    }
 }
 
 #[test]
 fn tiny_changes_are_noise() {
-    let mut d = detector();
-    d.detect(&frame_with_square(None, 60));
+    let mut c = Camera::new(immediate());
+    c.sees(&scene(60));
     assert!(
-        d.detect(&frame_with_square(Some((300, 100, 2)), 60))
+        c.sees(&with_square(scene(60), (300, 100, 2), 250))
             .is_empty()
     );
 }
 
 #[test]
 fn distant_objects_yield_separate_regions_up_to_the_cap() {
-    let config = MotionRegionConfig {
+    let mut c = Camera::new(MotionRegionConfig {
         min_side: 64,
         max_regions: 2,
-        ..MotionRegionConfig::default()
-    };
-    let mut d = MotionRegionDetector::new(config);
-    d.detect(&frame_with_square(None, 60));
-    let mut y_frame = frame_with_square(Some((16, 16, 32)), 60);
-    // Paint two more squares into the frame's luma.
-    let mut luma = y_frame.luma().to_vec();
+        ..immediate()
+    });
+    c.sees(&scene(60));
     // The first two are near each other; the third is far from both, so the
     // cap merges the near pair and leaves the far one alone.
-    for (sx, sy) in [(112u32, 16u32), (560, 300)] {
-        for row in sy..sy + 32 {
-            for col in sx..sx + 32 {
-                luma[(row * W + col) as usize] = 250;
-            }
-        }
-    }
-    let chroma = ((W / 2) * (H / 2)) as usize;
-    y_frame = YuvFrame::from_planes(
-        W,
-        H,
-        luma,
-        vec![128; chroma],
-        vec![128; chroma],
-        Duration::ZERO,
-    )
-    .unwrap();
-    let regions = d.detect(&y_frame);
+    let luma = [(16, 16, 32), (112, 16, 32), (560, 300, 32)]
+        .into_iter()
+        .fold(scene(60), |luma, square| with_square(luma, square, 250));
+    let regions = c.sees(&luma);
     assert_eq!(regions.len(), 2, "{regions:?}");
     for object in [
         PixelRect::new(16, 16, 32, 32),
@@ -145,9 +494,9 @@ fn distant_objects_yield_separate_regions_up_to_the_cap() {
 fn decoded_motion_is_found() {
     let stream = moving_square_stream(W as usize, H as usize, 8, 40, |i| Some((40 + i * 60, 160)));
     let mut decoder = SubstreamDecoder::new().unwrap();
-    let mut d = detector();
+    let mut d = MotionRegionDetector::new(immediate());
     for (i, au) in stream.iter().enumerate() {
-        let frame = decoder.decode(au, Duration::ZERO, true).unwrap().unwrap();
+        let frame = decoder.decode(au, FRAME * i as u32, true).unwrap().unwrap();
         let regions = d.detect(&frame);
         if i == 0 {
             continue;
@@ -157,6 +506,53 @@ fn decoded_motion_is_found() {
             regions.iter().any(|r| r.contains(&object)),
             "frame {i}: {object:?} not covered by {regions:?}"
         );
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
+    /// Sensor noise that keeps every pixel within a band narrower than the
+    /// threshold never yields a region or a reset, whatever the scene's
+    /// contrast, the camera's resolution and the noise's distribution.
+    #[test]
+    fn noise_below_the_threshold_never_yields_regions(
+        seed in any::<u64>(),
+        threshold in 1u8..60,
+        (width, height) in (16u32..400, 16u32..400),
+        (dark, contrast) in (0u8..=120, 0u8..=75),
+        normalize_contrast in any::<bool>(),
+        extremes_only in any::<bool>(),
+    ) {
+        let mut d = MotionRegionDetector::new(MotionRegionConfig {
+            luma_threshold: threshold,
+            normalize_contrast,
+            ..immediate()
+        });
+        // A small xorshift: one draw a pixel is too many for a strategy.
+        let mut state = seed | 1;
+        let mut noise = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let draw = (state >> 32) as u32;
+            if extremes_only {
+                (draw % 2) as u8 * (threshold - 1)
+            } else {
+                (draw % u32::from(threshold)) as u8
+            }
+        };
+        for i in 0..8 {
+            let luma = (0..width * height)
+                .map(|p| dark + ((p / 32) % 2) as u8 * contrast + noise())
+                .collect();
+            let chroma = (width.div_ceil(2) * height.div_ceil(2)) as usize;
+            let frame = YuvFrame::from_planes(
+                width, height, luma, vec![128; chroma], vec![128; chroma], FRAME * i,
+            ).unwrap();
+            prop_assert!(d.detect(&frame).is_empty(), "frame {}", i);
+        }
+        prop_assert_eq!(d.lightswitch_resets(), 0);
     }
 }
 

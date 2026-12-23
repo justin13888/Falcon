@@ -159,8 +159,12 @@ impl FaceGallery for NoFaces {
     }
 }
 
+/// Frames before the person walks in: motion detection spends the first
+/// second learning what the scene looks like without anything new in it.
+const STILL: usize = 11;
+
 /// `frames` access units of a still, textured scene that a white square
-/// crosses from left to right.
+/// crosses from left to right after [`STILL`] of them.
 fn substream(frames: usize) -> Result<Vec<Vec<u8>>, Box<dyn std::error::Error>> {
     let config = EncoderConfig::new().skip_frames(false);
     let mut encoder = Encoder::with_api_config(OpenH264API::from_source(), config)?;
@@ -172,8 +176,8 @@ fn substream(frames: usize) -> Result<Vec<Vec<u8>>, Box<dyn std::error::Error>> 
                 *px = 60 + ((row / 8 + col / 8) % 2) as u8 * 40;
             }
         }
-        if i > 0 {
-            let x = 20 + i * 3;
+        if i >= STILL {
+            let x = 20 + (i - STILL) * 3;
             for row in yuv.chunks_mut(WIDTH).skip(80).take(SIDE) {
                 for px in row.iter_mut().skip(x).take(SIDE) {
                     *px = 235;
@@ -237,7 +241,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let (tx, mut rx) = tokio::sync::mpsc::channel(16);
     let task = tokio::spawn(async move { analyzer.run(&mut rx, CancellationToken::new()).await });
-    let units = substream(12)?;
+    let units = substream(STILL + 12)?;
     println!("feeding {} access units of camera {camera}", units.len());
     for (i, au) in units.into_iter().enumerate() {
         tx.send(AnalysisAccessUnit {
@@ -256,7 +260,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     task.await?;
 
     let events = sink.rows.lock().len();
-    println!("{events} detection event(s) for 11 frames of one person walking");
+    println!("{events} detection event(s) for 12 frames of one person walking");
     let items = sink.reviews.lock().len();
     println!("{items} review item(s), closed when analysis stopped");
     Ok(())
