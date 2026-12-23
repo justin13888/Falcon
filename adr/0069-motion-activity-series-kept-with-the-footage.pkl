@@ -13,7 +13,7 @@ decision {
   "Analysis writes one row per camera and 10 s bucket it analysed, aligned to the Unix epoch: the largest share of the unmasked frame that moved in any one frame, and the labels of the objects that were active."
   "The width is fixed, not configured. A client chooses the resolution it reads at instead."
   "Motion counts after the filters of record 58, so noise, lighting changes and calibration are no activity. An object only re-checked while stationary (record 59) adds no label."
-  "A camera following its own motion detector (record 35) counts the whole frame as moving while the device reports motion, since it does not say where."
+  "Motion only a camera's own detector reports (record 35) counts as the whole frame moving, since the device does not say where."
   "A second write of a bucket merges into the row: the larger share, both sets of labels. A failed write is retried by the analyzer itself, which holds 5 minutes of buckets and then drops the oldest."
   "`GET /api/cameras/{id}/activity` returns a range at a requested resolution, computed by the database. Each returned bucket holds the maximum share and every label of the rows in it."
   "Returned buckets are whole and aligned to the epoch, so the first may start before the range. One nothing was analysed in is left out; one that was quiet is returned with a share of 0."

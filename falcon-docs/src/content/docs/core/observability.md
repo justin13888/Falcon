@@ -143,6 +143,8 @@ implementation names, `label` is a COCO class, `result` is the enum below.
 | `falcon_vision_analysis_shed_steps` | gauge | `camera` | `falcon-vision/src/analysis/camera.rs` (`report_rate`: how many times that rate is halved because results come late; above 0 while shedding, [cv/pipeline](../cv/pipeline.md#rate-shedding)) |
 | `falcon_vision_stills_total` | counter | `kind` ∈ {`snapshot`, `thumbnail`, `preview`} | `falcon-vision/src/analysis/stills/writer.rs` (still frames stored, adr/0065) |
 | `falcon_vision_stills_dropped_total` | counter | `kind` | `falcon-vision/src/analysis/stills.rs` (`dropped`: still frames lost to a full queue or a failed store; a lost preview tile counts as `preview`, [cv/pipeline](../cv/pipeline.md#still-frames)) |
+| `falcon_vision_activity_write_failures_total` | counter | — | `falcon-vision/src/analysis/camera.rs` (activity buckets whose write failed and waits for a retry, adr/0069) |
+| `falcon_vision_activity_dropped_total` | counter | — | `falcon-vision/src/analysis/camera.rs` (activity buckets lost after 5 minutes of failed writes) |
 | `falcon_cv_deferred_dropped_total` | counter | `kind` ∈ {`detection`, `face_match`, `audio`}, `reason` ∈ {`overflow`, `expired`} | `falcon-cv/src/deferred.rs` (deferred row dropped — data lost; degrades `cv:persistence`) |
 | `falcon_cv_deferred_depth` | gauge | — | `falcon-cv/src/deferred.rs` (queue depth, updated on every mutation) |
 | `falcon_cv_decode_seconds` | histogram | `backend` | `falcon-cv/src/decoder.rs` (`TimedDecoder` — one keyframe decode call, [cv/pipeline](../cv/pipeline.md)) |

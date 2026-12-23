@@ -14,8 +14,8 @@ use async_trait::async_trait;
 use bytes::Bytes;
 
 use crate::records::{
-    AudioEventRow, DetectionEventRow, FaceEnrollment, FaceIdentity, FaceMatchRow, ReviewItemRow,
-    StillRow,
+    ActivityBucketRow, AudioEventRow, DetectionEventRow, FaceEnrollment, FaceIdentity,
+    FaceMatchRow, ReviewItemRow, StillRow,
 };
 use crate::{CameraId, FaceIdentityId, ReviewItemId};
 
@@ -42,7 +42,7 @@ impl PortError {
 }
 
 /// Where the vision subsystem writes what it found: object detections,
-/// face matches and classified sound events.
+/// face matches, classified sound events and the motion-activity series.
 #[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
 #[async_trait]
 pub trait DetectionSink: Send + Sync + 'static {
@@ -52,6 +52,9 @@ pub trait DetectionSink: Send + Sync + 'static {
     async fn record_face_match(&self, row: &FaceMatchRow) -> Result<(), PortError>;
     /// Persist one classified sound event.
     async fn insert_sound_event(&self, row: &AudioEventRow) -> Result<(), PortError>;
+    /// Persist one activity bucket (adr/0069), merging it into what is
+    /// stored for the same bucket, so a repeated write is harmless.
+    async fn record_activity(&self, row: &ActivityBucketRow) -> Result<(), PortError>;
 }
 
 /// Where the vision subsystem writes its review items (adr/0038).

@@ -267,6 +267,16 @@ impl falcon_core::DetectionSink for Repositories {
             .await
             .map_err(falcon_core::PortError::new)
     }
+
+    async fn record_activity(
+        &self,
+        row: &falcon_core::ActivityBucketRow,
+    ) -> Result<(), falcon_core::PortError> {
+        self.activity
+            .upsert(row)
+            .await
+            .map_err(falcon_core::PortError::new)
+    }
 }
 
 #[async_trait::async_trait]
