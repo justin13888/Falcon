@@ -20,9 +20,12 @@ export function withToken(url: string, token: string): string {
   return `${path}?${params.toString()}`;
 }
 
-/** Milliseconds until a token that expires at `expiresAt` is renewed: half its remaining life. */
+/**
+ * Milliseconds until a token that expires at `expiresAt` is renewed: half its remaining life, and
+ * at least 30 s, so a browser whose clock runs ahead of the server does not renew without pause.
+ */
 export function renewalDelay(expiresAt: string, now: number): number {
-  return Math.max(1_000, (Date.parse(expiresAt) - now) / 2);
+  return Math.max(30_000, (Date.parse(expiresAt) - now) / 2);
 }
 
 async function json<T>(method: string, path: string): Promise<T> {

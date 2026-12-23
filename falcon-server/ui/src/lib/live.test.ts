@@ -19,9 +19,9 @@ describe("withToken", () => {
 });
 
 describe("renewalDelay", () => {
-  it("is half the time left, and never spins on an expired token", () => {
+  it("is half the time left, and does not spin when the clock runs ahead", () => {
     const now = Date.parse("2026-12-01T00:00:00Z");
     expect(renewalDelay("2026-12-01T00:10:00Z", now)).toBe(300_000);
-    expect(renewalDelay("2026-11-30T00:00:00Z", now)).toBe(1_000);
+    expect(renewalDelay("2026-11-30T00:00:00Z", now)).toBe(30_000);
   });
 });
