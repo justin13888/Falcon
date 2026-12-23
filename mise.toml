@@ -348,7 +348,7 @@ description = "Live latency (adr/0068): camera to screen through a headless brow
 # #[ignore]d in `mise run test`, which has no browser. --no-capture prints
 # what was measured.
 depends = ["ui:install"]
-tools = { node = "22", "cargo:cargo-nextest" = "latest" }
+tools = { node = "22", "aqua:nextest-rs/nextest/cargo-nextest" = "latest" }
 run = [
     "cd falcon-server/ui && npx playwright install --only-shell chromium",
     "cargo nextest run -p falcon-server --test live_latency --run-ignored only --no-capture",
