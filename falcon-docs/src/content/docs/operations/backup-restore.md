@@ -70,6 +70,9 @@ nonzero when one:
 - has a newest snapshot dated ahead of the clock. A restore would take it
   first, so name another with `--snapshot` until the clock has passed it.
 
+Still frames are copied and restored like footage, but one that is missing
+is not reported.
+
 Chunks still queued are counted, not failed. It is safe beside a running
 server; run it on a schedule. `--read` also reads every fragment back and
 opens it, which downloads all the footage.

@@ -266,7 +266,7 @@ impl Replicator {
         let mut after = String::new();
         while let Some(last) = self
             .repo
-            .backfill_chunks(location, &after, BACKFILL_PAGE, self.clock.now())
+            .backfill_media(location, &after, BACKFILL_PAGE, self.clock.now())
             .await?
         {
             after = last;
