@@ -51,6 +51,7 @@ async fn item(h: &Harness, camera_id: CameraId, ended_at: Option<Timestamp>) -> 
         started_at: FROM.parse().unwrap(),
         ended_at,
         labels: vec!["person".into()],
+        label_scores: std::collections::BTreeMap::new(),
         zones: Vec::new(),
         recording_id: None,
         segment_id: None,

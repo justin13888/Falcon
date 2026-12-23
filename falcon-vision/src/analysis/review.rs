@@ -11,7 +11,7 @@
 //! (adr/0059). This module only decides; the analyzer persists every row it
 //! hands back.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Duration;
 
 use falcon_core::{CameraId, RecordingId, ReviewItemId, ReviewItemRow, ReviewSeverity, SegmentId};
@@ -23,6 +23,8 @@ pub struct SeenObject {
     /// The object's [`Track::id`](super::Track::id).
     pub track_id: u64,
     pub label: String,
+    /// The track's best confidence so far.
+    pub score: f32,
     /// The zones it counts in now.
     pub zones: Vec<String>,
     /// Whether it moved, had motion over it or was just confirmed, rather
@@ -37,11 +39,19 @@ pub struct ReviewFootage {
     pub segment_id: Option<SegmentId>,
 }
 
+/// How far a label's best score must rise above the one last written for the
+/// item to be written again. Every write is also an event, so this bounds
+/// what a slowly approaching object costs; the closing row has the exact
+/// score.
+const SCORE_STEP: f32 = 0.1;
+
 /// The open item of one camera.
 #[derive(Debug)]
 struct Open {
+    /// The item as last handed back.
     row: ReviewItemRow,
-    labels: BTreeSet<String>,
+    /// Each label's best score so far.
+    scores: BTreeMap<String, f32>,
     zones: BTreeSet<String>,
     last_seen: Timestamp,
 }
@@ -122,6 +132,7 @@ impl ReviewGrouper {
                     started_at: now,
                     ended_at: None,
                     labels: Vec::new(),
+                    label_scores: BTreeMap::new(),
                     zones: Vec::new(),
                     recording_id: footage.recording_id,
                     segment_id: footage.segment_id,
@@ -129,14 +140,20 @@ impl ReviewGrouper {
                     bookmarked_at: None,
                     false_positive_at: None,
                 },
-                labels: BTreeSet::new(),
+                scores: BTreeMap::new(),
                 zones: BTreeSet::new(),
                 last_seen: now,
             }
         });
         open.last_seen = now;
         for object in seen {
-            grew |= open.labels.insert(object.label.clone());
+            let best = open.scores.entry(object.label.clone()).or_insert(0.0);
+            *best = best.max(object.score);
+            grew |= open
+                .row
+                .label_scores
+                .get(&object.label)
+                .is_none_or(|written| *best >= written + SCORE_STEP);
             for zone in &object.zones {
                 grew |= open.zones.insert(zone.clone());
             }
@@ -147,7 +164,8 @@ impl ReviewGrouper {
             grew = true;
         }
         if grew {
-            open.row.labels = open.labels.iter().cloned().collect();
+            open.row.labels = open.scores.keys().cloned().collect();
+            open.row.label_scores = open.scores.clone();
             open.row.zones = open.zones.iter().cloned().collect();
             changed.push(open.row.clone());
         }
@@ -169,6 +187,7 @@ impl ReviewGrouper {
             .map(|open| {
                 let mut row = open.row;
                 row.ended_at = Some(open.last_seen);
+                row.label_scores = open.scores;
                 row
             })
             .into_iter()

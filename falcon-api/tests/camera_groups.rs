@@ -393,6 +393,7 @@ fn review_item(camera_id: CameraId) -> ReviewItemRow {
         started_at: Timestamp::now(),
         ended_at: None,
         labels: vec!["person".into()],
+        label_scores: std::collections::BTreeMap::new(),
         zones: vec![],
         recording_id: None,
         segment_id: None,

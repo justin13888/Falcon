@@ -642,6 +642,7 @@ impl DetectionScheduler {
                 id: EventId::new(),
                 camera_id,
                 recording_id,
+                review_item_id: None,
                 segment_id,
                 identity_id: m.identity_id,
                 enrollment_id: m.enrollment_id,

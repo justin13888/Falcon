@@ -170,6 +170,7 @@ async fn a_review_item_reaches_a_webhook_and_a_unified_push_distributor() {
         started_at: start,
         ended_at: None,
         labels: vec!["person".into()],
+        label_scores: std::collections::BTreeMap::new(),
         zones: Vec::new(),
         recording_id: None,
         segment_id: None,

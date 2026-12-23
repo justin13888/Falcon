@@ -517,6 +517,16 @@ adds `idx_chunks_eviction`, a partial index of sealed chunks on whether the
 tier is `event`, then `ended_at`: the order a full store gives footage up in.
 `size_bytes` makes it covering for the total of stored footage.
 
+### Migration 0024 — review search
+
+`0024_review_search.sql` (adr/0068) adds what search filters review items by.
+`review_item_labels` (`label`, and `score`, the best confidence a track of it
+had, `NULL` when unknown) and `review_item_zones` (`zone`) mirror
+`labels_json` and `zones_json`, replaced with them in one transaction.
+`user_reviews` (`user_id`, `review_item_id`, `reviewed_at`) is one user's own
+reviewed mark. `face_matches` gains an indexed `review_item_id`, the item its
+camera had open. All but `user_reviews` are filled for existing rows.
+
 ### FK / cascade map
 
 | Table | FK | On camera delete… |
@@ -530,6 +540,9 @@ tier is `event`, then `ended_at`: the order a full store gives footage up in.
 | `audio_events` | **no FKs at all** (same three columns, same reason) | audio events **survive** |
 | `review_items` | **no FKs at all** (same reason) | review items **survive** |
 | `stills` | **no FKs at all** | stills survive until the next retention sweep, which deletes their objects and rows |
+| `review_item_labels`, `review_item_zones`, `user_reviews` → `review_items` | `ON DELETE CASCADE` | (nothing deletes review items) |
+| `user_reviews.user_id` → `users` | `ON DELETE CASCADE` | (user delete) that user's reviewed marks go |
+| `face_matches.review_item_id` | **no FK** (0024, plain TEXT) | (nothing deletes review items) |
 | `retention_holds.camera_id` → `cameras` | no action | the delete is **refused** while a hold stands (`DbError::Held`) |
 | `retention_holds.review_item_id` → `review_items` | no action | (nothing deletes review items) |
 | `face_enrollments.identity_id` → `face_identities` | `ON DELETE CASCADE` | (identity delete) enrollments go |

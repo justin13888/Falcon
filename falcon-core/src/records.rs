@@ -11,6 +11,8 @@
 //! Review items (adr/0038) cross the same boundary through
 //! [`crate::ReviewSink`].
 
+use std::collections::BTreeMap;
+
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -81,6 +83,10 @@ pub struct ReviewItemRow {
     pub ended_at: Option<Timestamp>,
     /// Every label tracked in it, sorted and unique.
     pub labels: Vec<String>,
+    /// The best confidence a track of each of `labels` had. A label absent
+    /// here has none on record, as in events journaled before scores were.
+    #[serde(default)]
+    pub label_scores: BTreeMap<String, f32>,
     /// Every zone an object of it counted in, sorted and unique.
     pub zones: Vec<String>,
     /// The footage being recorded when it opened, as a hint like a
@@ -218,6 +224,9 @@ pub struct FaceMatchRow {
     /// retention deletes segments while their events remain.
     pub recording_id: Option<RecordingId>,
     pub segment_id: Option<SegmentId>,
+    /// The camera's review item open when the face matched, if any: what
+    /// makes the item findable by who was in it (adr/0068).
+    pub review_item_id: Option<ReviewItemId>,
     pub identity_id: FaceIdentityId,
     pub enrollment_id: FaceEnrollmentId,
     pub occurred_at: Timestamp,

@@ -21,6 +21,7 @@ fn item(camera_id: CameraId, at: Timestamp, severity: ReviewSeverity) -> ReviewI
         started_at: at,
         ended_at: Some(at + SignedDuration::from_secs(20)),
         labels: vec!["person".into()],
+        label_scores: std::collections::BTreeMap::new(),
         zones: vec!["porch".into()],
         recording_id: None,
         segment_id: None,
