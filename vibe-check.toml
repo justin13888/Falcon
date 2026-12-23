@@ -4,10 +4,10 @@
 # check; nothing here is stricter than the existing gates on purpose.
 version = 1
 
-# The docs site (falcon-docs) is a bun project while the ops UI is an npm
-# project, and `js.package-manager` is one value per section, so only the
-# ops UI (the `ui` job) is mirrored. The docs-site job stays a gap.
-ignore-paths = ["falcon-docs"]
+# Checks see a fixed allowlist of the job's variables. These two keep debug
+# info off the hosted runner's disk; the workflow sets them.
+[env]
+pass = ["CARGO_PROFILE_DEV_DEBUG", "CARGO_PROFILE_TEST_DEBUG"]
 
 [rust]
 fmt = true
@@ -25,30 +25,35 @@ docs = true
 # master.yml `deny` job: `cargo deny --locked check` (deny.toml).
 deny = true
 advisories = true
-# No MSRV job: rust-version equals the pinned toolchain.
+# CI has no MSRV job: rust-version is only a floor (adr/0056).
 msrv = false
 semver = false
 # master.yml `features` job: `cargo hack check --feature-powerset --no-dev-deps`.
 powerset = true
-# master.yml `coverage` job (`cargo llvm-cov nextest`) is not mirrored:
-# rust.coverage runs `cargo llvm-cov` over `cargo test`, which bypasses the
-# nextest PostgreSQL setup script and process-per-test isolation, and fails
-# here where the nextest run passes. Left unset; see the parity issue.
+# master.yml `coverage` job: `cargo llvm-cov nextest --workspace`, written to
+# target/lcov.info. That job sets no minimum percentage, so neither does 0.
+coverage = 0
 unused-deps = false
 
 [js]
-# falcon-server/ui is locked by package-lock.json and CI runs `npm ci`.
-package-manager = "npm"
 # CI does not run biome (only the hk hooks do, with style flags on the
 # command line and no biome.json), so it is not mirrored here.
 check = "none"
-# The ui job type-checks with svelte-check, not tsc; see the parity issue.
+# The ui job type-checks with svelte-check, not tsc: see
+# `repo.freshness.ui-check` below.
 typecheck = "none"
-# ui job: `npm test` (vitest run).
+# ui job: `npm test`; docs-site job: `bun run test` (both vitest run).
 test = "script"
 
+# Locked by package-lock.json; CI runs `npm ci`.
 [[js.scope]]
 path = "falcon-server/ui"
+package-manager = "npm"
+
+# Locked by bun.lock; CI runs `bun install --frozen-lockfile`.
+[[js.scope]]
+path = "falcon-docs"
+package-manager = "bun"
 
 [repo]
 # The repository enforces Conventional Commits (.convco, pr-title.yml,
@@ -63,6 +68,21 @@ shell = ["shellcheck"]
 toml = "none"
 typos = false
 deps = "none"
+
+# The next two generate nothing committed. They are here, not under
+# `repo.command`, because their tasks reinstall node_modules: a freshness
+# command runs alone, while a `repo.command` would race js.install and
+# js.test over the same directory.
+
+# ui job: svelte-check.
+[[repo.freshness]]
+name = "ui-check"
+command = ["mise", "run", "ui:check"]
+
+# docs-site job: the site builds with no dead link or unrenderable diagram.
+[[repo.freshness]]
+name = "site-build"
+command = ["mise", "run", "site:build"]
 
 # ui job: the committed production bundle must match a rebuild.
 [[repo.freshness]]
@@ -84,3 +104,31 @@ command = ["cargo", "run", "--quiet", "-p", "falcon-api", "--example", "openapi"
 name = "clippy"
 command = ["cargo", "clippy", "--workspace", "--all-targets"]
 group = "cargo"
+
+# ci.yml `check` job: every feature compiles together.
+[[repo.command]]
+name = "all-features"
+command = ["cargo", "check", "--workspace", "--all-features"]
+group = "cargo"
+
+# ci.yml `adr`, `commits` and `ci` jobs, by the tasks those jobs run. The
+# workflow installs the tools the tasks need.
+[[repo.command]]
+name = "adr-check"
+command = ["mise", "run", "adr:check"]
+
+[[repo.command]]
+name = "adr-test"
+command = ["mise", "run", "adr:test"]
+
+[[repo.command]]
+name = "commits-test"
+command = ["mise", "run", "commits:test"]
+
+[[repo.command]]
+name = "ci-test"
+command = ["mise", "run", "ci:test"]
+
+[[repo.command]]
+name = "templates-check"
+command = ["mise", "run", "templates:check"]

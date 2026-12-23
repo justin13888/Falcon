@@ -18,9 +18,13 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  # As ci.yml: debug info overflows the hosted runner's disk.
+  # As ci.yml: debug info overflows the hosted runner's disk. vibe-check hands
+  # checks only the variables it allows, so vibe-check.toml's [env] names both.
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_PROFILE_TEST_DEBUG: "0"
+  # As ci.yml: a mise task must not build every tool mise.toml pins. The step
+  # below installs the ones the mirrored tasks use.
+  MISE_TASK_RUN_AUTO_INSTALL: "false"
 
 jobs:
   vibe-check:
@@ -33,10 +37,20 @@ jobs:
       # As ci.yml: reclaim preinstalled toolchains this job never uses.
       - name: Free runner disk space
         run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
-      # Install the pinned toolchain (rust-toolchain.toml) once, before
+      # Install the toolchain rust-toolchain.toml names once, before
       # vibe-check runs checks in parallel and races rustup's first install.
+      # llvm-tools-preview is for rust.coverage, as master.yml's coverage job.
       - name: Install toolchain
-        run: rustup toolchain install
+        run: |
+          rustup toolchain install
+          rustup component add llvm-tools-preview
       - name: Install nasm (openh264 source build)
         run: sudo apt-get update && sudo apt-get install -y nasm
+      # The same mise the vibe-check action installs.
+      - name: Install the mirrored mise tasks' tools
+        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          version: 2026.11.14
+          install_args: actionlint aqua:koalaman/shellcheck bun github:convco/convco node pkl
+          cache: false
       - uses: getkono/vibe-check@40403e38b4d810c90c491ac21a7865d6d673ecba # v0.2.0-rc.3
