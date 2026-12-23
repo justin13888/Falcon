@@ -660,6 +660,29 @@ async fn a_job_holds_its_range_until_it_finishes() {
     assert_eq!(rig.held().await, [false; 5], "failed");
 }
 
+/// A job whose hold cannot be written is refused, not run unheld.
+#[tokio::test]
+async fn a_job_whose_hold_cannot_be_written_is_refused() {
+    let rig = rig(&two_recordings(), 1).await;
+    let mut holds = falcon_db::MockHoldRepo::new();
+    holds.expect_hold_export().returning(|_, _, _, _| {
+        Err(falcon_db::DbError::Conflict {
+            entity: "hold",
+            key: "export".into(),
+        })
+    });
+    let queue = ExportQueue::new(
+        rig.exporter.clone(),
+        Arc::new(holds),
+        QueueLimits::default(),
+    );
+    assert!(matches!(
+        queue.submit("user:a".into(), rig.range(3, 5)).await,
+        Err(ExportError::Failed(_))
+    ));
+    assert!(queue.jobs().is_empty());
+}
+
 /// Removing an unfinished job releases its footage, and a refused one never
 /// holds any.
 #[tokio::test]

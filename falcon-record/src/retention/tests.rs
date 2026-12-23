@@ -680,15 +680,38 @@ async fn quota_promotions_spend_the_budget_and_make_progress() {
     assert_eq!(kept, [false, false, false, true, true], "oldest events go");
 }
 
-/// A chunk repository that counts the quota's candidate listings and
-/// delegates everything to the fixture's.
-struct CountingChunks {
+/// A chunk repository that delegates everything to the fixture's, counting
+/// the quota's candidate listings.
+struct WatchedChunks {
     inner: Arc<dyn ChunkRepo>,
     quota_lists: AtomicUsize,
+    /// A hold to place right after the first deletion listing, so that the
+    /// listing names chunks held by the time they are reached.
+    late_hold: parking_lot::Mutex<Option<(SqlxHoldRepo, Hold)>>,
+}
+
+impl WatchedChunks {
+    fn new(f: &Fixture, late_hold: Option<Hold>) -> Arc<Self> {
+        Arc::new(Self {
+            inner: f.chunks.clone(),
+            quota_lists: AtomicUsize::new(0),
+            late_hold: parking_lot::Mutex::new(
+                late_hold.map(|h| (SqlxHoldRepo::new(f.pool.clone()), h)),
+            ),
+        })
+    }
+
+    async fn listed(&self, chunks: Vec<Chunk>) -> Vec<Chunk> {
+        let late = self.late_hold.lock().take();
+        if let Some((holds, hold)) = late {
+            holds.create(&hold).await.unwrap();
+        }
+        chunks
+    }
 }
 
 #[async_trait::async_trait]
-impl ChunkRepo for CountingChunks {
+impl ChunkRepo for WatchedChunks {
     async fn open(&self, chunk: &Chunk) -> Result<(), falcon_db::DbError> {
         self.inner.open(chunk).await
     }
@@ -711,7 +734,9 @@ impl ChunkRepo for CountingChunks {
         self.inner.is_held(key).await
     }
     async fn list_oldest_sealed(&self, limit: u32) -> Result<Vec<Chunk>, falcon_db::DbError> {
-        self.inner.list_oldest_sealed(limit).await
+        Ok(self
+            .listed(self.inner.list_oldest_sealed(limit).await?)
+            .await)
     }
     async fn mark_motion_after(
         &self,
@@ -758,7 +783,9 @@ impl ChunkRepo for CountingChunks {
         limit: u32,
     ) -> Result<Vec<Chunk>, falcon_db::DbError> {
         self.quota_lists.fetch_add(1, Ordering::SeqCst);
-        self.inner.list_quota_candidates(camera_id, limit).await
+        Ok(self
+            .listed(self.inner.list_quota_candidates(camera_id, limit).await?)
+            .await)
     }
     async fn delete(&self, key: &str) -> Result<(), falcon_db::DbError> {
         self.inner.delete(key).await
@@ -787,10 +814,7 @@ async fn quota_promotions_rank_within_the_listed_batch() {
         f.review(cam.0, chunk.0.started_at, Some(chunk.0.ended_at))
             .await;
     }
-    let chunks = Arc::new(CountingChunks {
-        inner: f.chunks.clone(),
-        quota_lists: AtomicUsize::new(0),
-    });
+    let chunks = WatchedChunks::new(&f, None);
     let sweeper = RetentionSweeper::new(
         RetentionConfig::new(Duration::from_secs(60)),
         Arc::new(StaticPolicies(vec![(
@@ -1300,20 +1324,21 @@ mod holds {
         }
 
         async fn hold(&self, camera_id: CameraId, from: Timestamp, to: Timestamp) -> HoldId {
-            let id = HoldId::new();
-            self.holds()
-                .create(&Hold {
-                    id,
-                    camera_id,
-                    review_item_id: None,
-                    from,
-                    to: Some(to),
-                    created_by: "user:a".into(),
-                    created_at: now(),
-                })
-                .await
-                .unwrap();
-            id
+            let hold = range_hold(camera_id, from, to);
+            self.holds().create(&hold).await.unwrap();
+            hold.id
+        }
+    }
+
+    fn range_hold(camera_id: CameraId, from: Timestamp, to: Timestamp) -> Hold {
+        Hold {
+            id: HoldId::new(),
+            camera_id,
+            review_item_id: None,
+            from,
+            to: Some(to),
+            created_by: "user:a".into(),
+            created_at: now(),
         }
     }
 
@@ -1406,6 +1431,47 @@ mod holds {
         f.hold(cam.0, listed.0.started_at, listed.0.ended_at).await;
         assert_eq!(sweeper.delete_logged(&listed.0).await, Deletion::Held);
         assert!(f.exists(&listed).await);
+    }
+
+    /// A chunk the quota pass finds held after listing it is passed over, and
+    /// the pass goes on to the next ones until the camera fits.
+    #[tokio::test]
+    async fn the_quota_pass_goes_on_past_a_chunk_held_since_its_listing() {
+        let f = Fixture::new().await;
+        let cam = f.camera().await;
+        let mut c = Vec::new();
+        for i in 0..4u64 {
+            c.push(f.sealed(cam, i, now() - days(1) + mins(i as i64 * 2)).await);
+        }
+        let late = range_hold(cam.0, c[0].0.started_at, c[0].0.ended_at);
+        // Four chunks of 100 bytes: two must go.
+        let s = RecordingSettings {
+            quota_bytes: 200,
+            ..settings(RecordingMode::Continuous, 0, 0)
+        };
+        let mut sweeper = f.sweeper(vec![(cam.0, s)]);
+        let chunks = WatchedChunks::new(&f, Some(late));
+        sweeper.chunks = chunks.clone();
+        let report = sweeper.sweep_at(now()).await.unwrap();
+        assert_eq!(report.deleted, 2, "{report:?}");
+        assert_eq!(chunks.quota_lists.load(Ordering::SeqCst), 1, "one listing");
+        let kept: Vec<bool> = futures::future::join_all(c.iter().map(|s| f.exists(s))).await;
+        assert_eq!(kept, [true, false, false, true]);
+    }
+
+    /// Eviction likewise: the held chunk stays, is not counted as evicted,
+    /// and the rest of the batch still goes.
+    #[tokio::test]
+    async fn eviction_goes_on_past_a_chunk_held_since_its_listing() {
+        // The first batch, of two chunks, clears the target.
+        let mut e = eviction_fixture(FakePressure::new(500, 2000), 1000, 500).await;
+        let oldest = &e.sealed[0].0;
+        let late = range_hold(oldest.camera_id, oldest.started_at, oldest.ended_at);
+        e.sweeper.chunks = WatchedChunks::new(&e.f, Some(late));
+        assert_eq!(e.sweeper.evict_if_pressured().await.unwrap(), 1);
+        let kept: Vec<bool> =
+            futures::future::join_all(e.sealed.iter().map(|s| e.f.exists(s))).await;
+        assert_eq!(kept, [true, false, true, true, true, true]);
     }
 
     /// Who holds a span, `at` minutes into the day for `len` of them.
