@@ -200,9 +200,9 @@ async fn a_reconnect_is_a_discontinuity() {
     assert_eq!(got.matches("#EXT-X-DISCONTINUITY\n").count(), 1);
     assert_eq!(got.matches("#EXT-X-MAP:").count(), 2);
     assert_eq!(tag(&got, "#EXT-X-DISCONTINUITY-SEQUENCE:"), 0);
-    // The segment the old session left open ends with the parts it had.
+    // The segment the old session left open ends with every frame it had.
     assert!(
-        got.contains(&format!("#EXTINF:1.000,\nsegments/{}.m4s\n", m + 1)),
+        got.contains(&format!("#EXTINF:1.200,\nsegments/{}.m4s\n", m + 1)),
         "{got}"
     );
     for epoch in [m, m + 1] {
@@ -231,30 +231,98 @@ async fn a_reconnect_inside_a_long_segment_raises_the_target() {
     assert_eq!(tag(&got, "#EXT-X-TARGETDURATION:"), 6, "{got}");
 }
 
-/// New parameter sets inside the stream are a new decoder configuration.
-#[tokio::test(start_paused = true)]
-async fn a_codec_change_in_the_stream_is_a_discontinuity() {
-    let mut rig = Rig::new(LOW_LATENCY);
-    rig.feed(2000).await;
-    let mut changed = video(2000, true);
-    let mut sps = falcon_media::fixtures::h265::SPS;
+/// A keyframe `ms` into the session that brings parameter sets of its own.
+fn changed_keyframe(ms: u64) -> falcon_media::MediaFrame {
+    use falcon_media::fixtures::h265;
+    let mut frame = video(ms, true);
+    let mut sps = h265::SPS;
     sps[41] ^= 0x10;
-    changed.payload = [
+    frame.payload = [
         &[0, 0, 0, 1][..],
-        &falcon_media::fixtures::h265::VPS,
+        &h265::VPS,
         &[0, 0, 0, 1],
         &sps,
         &[0, 0, 0, 1],
-        &falcon_media::fixtures::h265::PPS,
-        &changed.payload,
+        &h265::PPS,
+        &frame.payload,
     ]
     .concat()
     .into();
-    rig.feed.frame(&changed);
+    frame
+}
+
+/// New parameter sets inside the stream are a new decoder configuration.
+/// What was buffered under the old ones is served, up to the changed frame.
+#[tokio::test(start_paused = true)]
+async fn a_codec_change_in_the_stream_is_a_discontinuity() {
+    for config in [LOW_LATENCY, PLAIN] {
+        let mut rig = Rig::new(config);
+        rig.feed(1300).await;
+        rig.feed.frame(&changed_keyframe(1300));
+        rig.ms += 100;
+        // The next keyframe is at 2 s, too soon to end a segment.
+        rig.feed(2700).await;
+        let got = rig.playlist().await;
+        assert_eq!(got.matches("#EXT-X-DISCONTINUITY\n").count(), 1, "{got}");
+        let m = tag(&got, "#EXT-X-MEDIA-SEQUENCE:");
+        assert!(
+            got.contains(&format!("#EXTINF:1.300,\nsegments/{m}.m4s\n")),
+            "{got}"
+        );
+    }
+}
+
+/// Audio that arrived ahead of the changed keyframe but plays after it goes
+/// with the new configuration.
+#[tokio::test(start_paused = true)]
+async fn audio_past_a_codec_change_is_kept_for_the_new_epoch() {
+    use falcon_media::{AudioCodec, AudioParameters, FrameKind, PcmLaw};
+    let mut rig = Rig::new(PLAIN);
+    rig.feed.session_started(&falcon_media::StreamParameters {
+        audio: Some(AudioParameters {
+            codec: AudioCodec::Pcm,
+            sample_rate: 8000,
+            channels: 1,
+            audio_specific_config: Bytes::new(),
+            frame_length: None,
+            law: Some(PcmLaw::Ulaw),
+        }),
+        ..params()
+    });
+    rig.feed(1300).await;
+    for (ms, marker) in [
+        (1250, &b"before-the-change"[..]),
+        (1310, b"after-the-change"),
+    ] {
+        rig.feed.frame(&falcon_media::MediaFrame {
+            payload: Bytes::from_static(marker),
+            kind: FrameKind::Audio(AudioCodec::Pcm),
+            is_keyframe: false,
+            ..video(ms, false)
+        });
+    }
+    rig.feed.frame(&changed_keyframe(1300));
     rig.ms += 100;
-    rig.feed(1900).await;
+    rig.feed(2700).await;
+    let msn = tag(&rig.playlist().await, "#EXT-X-MEDIA-SEQUENCE:");
+    let holds = |msn, marker: &[u8]| {
+        let segment = rig.stream.segment(msn).unwrap();
+        segment.windows(marker.len()).any(|w| w == marker)
+    };
+    assert!(holds(msn, b"before-the-change") && !holds(msn, b"after-the-change"));
+    assert!(holds(msn + 1, b"after-the-change"));
+}
+
+/// One frame has no known length, so a session of only one leaves nothing.
+#[tokio::test(start_paused = true)]
+async fn a_session_of_one_frame_leaves_no_empty_segment() {
+    let mut rig = Rig::new(LOW_LATENCY);
+    rig.feed(100).await;
+    rig.connect();
+    rig.feed(700).await;
     let got = rig.playlist().await;
-    assert_eq!(got.matches("#EXT-X-DISCONTINUITY\n").count(), 1, "{got}");
+    assert_eq!(got.matches("#EXTINF:").count(), 0, "{got}");
+    assert_eq!(tag(&got, "#EXT-X-DISCONTINUITY-SEQUENCE:"), 0);
 }
 
 /// A reload is held until its part exists, and one for a part that already
