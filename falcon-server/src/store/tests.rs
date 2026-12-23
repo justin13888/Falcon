@@ -1,13 +1,13 @@
-#![allow(clippy::unwrap_used, clippy::panic)]
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use std::path::{Path, PathBuf};
 
-use falcon_core::{CameraId, FalconConfig};
+use falcon_core::{CameraId, FalconConfig, RecordingId};
 use falcon_db::{Chunk, ChunkState, ChunkTier, Pool, Repositories};
 use falcon_storage::{StoreIdentities, StoreMismatch, StoreStatus};
 use jiff::Timestamp;
 
-use super::command::{Report, StoreArgs, StoreCommand, execute};
+use super::command::{Report, StoreArgs, StoreCommand, configured, execute};
 use super::*;
 
 /// An installation with its database and one filesystem store in `dir`.
@@ -36,6 +36,43 @@ async fn start(cfg: &FalconConfig) -> StoreStatus {
     StoreIdentities::new(vec![store.clone()]).check_all().await;
     pool.shutdown(true).await;
     store.status()
+}
+
+/// Which store of a primary and a replica answers first.
+#[derive(PartialEq)]
+enum First {
+    Primary,
+    Replica,
+}
+
+/// Check every configured store as one process does, one after the other,
+/// and return what each found in configuration order.
+async fn start_all(cfg: &FalconConfig, first: First) -> Vec<StoreStatus> {
+    let (pool, repos) = repos(cfg).await;
+    let stores = configured(cfg, &repos).unwrap();
+    let mut order: Vec<_> = stores.iter().collect();
+    if first == First::Replica {
+        order.reverse();
+    }
+    for store in order {
+        let _ = store.check().await;
+    }
+    pool.shutdown(true).await;
+    stores.iter().map(|store| store.status()).collect()
+}
+
+/// Copy the files of a store, markers and all, as seeding a replica does.
+fn copy_store(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_store(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
 }
 
 fn adopt() -> StoreCommand {
@@ -137,7 +174,12 @@ async fn an_unmarked_store_is_known_by_its_chunk_rows() {
         .unwrap();
     let prefix = format!("cameras/{camera}/segments/recording-{}", recording.id);
     let key = format!("{prefix}/chunk-00000000.chunk");
-    footage(dir.path(), "segments", &format!("{prefix}/init.m4s"));
+    let stranger = RecordingId::new();
+    footage(
+        dir.path(),
+        "segments",
+        &format!("cameras/{camera}/segments/recording-{stranger}/init.m4s"),
+    );
     footage(dir.path(), "segments", &key);
     assert_eq!(
         start(&cfg).await,
@@ -160,6 +202,93 @@ async fn an_unmarked_store_is_known_by_its_chunk_rows() {
         .unwrap();
     pool.shutdown(true).await;
     assert_eq!(start(&cfg).await, StoreStatus::Verified);
+}
+
+/// A fallback used once keeps only init segments once its chunks expire:
+/// the recordings' rows, which are never deleted, still prove it.
+#[tokio::test]
+async fn an_unmarked_store_is_known_by_its_init_segments() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = installation(dir.path(), "falcon.sqlite", "segments");
+    let camera = CameraId::new();
+    let (pool, repos) = repos(&cfg).await;
+    repos
+        .cameras
+        .create(&testkit::camera_row(camera, "front"))
+        .await
+        .unwrap();
+    let recording = repos
+        .recordings
+        .start(camera, Timestamp::now())
+        .await
+        .unwrap();
+    pool.shutdown(true).await;
+    let key = format!(
+        "cameras/{camera}/segments/recording-{}/init.m4s",
+        recording.id
+    );
+    footage(dir.path(), "segments", &key);
+    assert_eq!(start(&cfg).await, StoreStatus::Verified);
+}
+
+/// A replica seeded by copying the primary carries the primary's marker.
+/// The copy is refused, however fast it answers, and the primary keeps
+/// recording.
+#[tokio::test]
+async fn a_copied_replica_does_not_displace_its_primary() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = installation(dir.path(), "falcon.sqlite", "segments");
+    assert_eq!(start(&cfg).await, StoreStatus::Verified);
+    let replica = dir.path().join("replica");
+    copy_store(&dir.path().join("segments"), &replica);
+    cfg.storage.replicas = vec![StorageBackendConfig::Filesystem { root: replica }];
+
+    for _ in 0..2 {
+        let found = start_all(&cfg, First::Replica).await;
+        assert!(
+            matches!(
+                found.as_slice(),
+                [StoreStatus::Verified, StoreStatus::Refused(_)]
+            ),
+            "{found:?}"
+        );
+    }
+    let report = status(&cfg).await;
+    assert!(!report.matched, "{}", report.text);
+
+    let copy = StoreCommand::Adopt(StoreArgs {
+        store: store_location(&cfg.storage.replicas[0]).unwrap(),
+    });
+    execute(&cfg, &copy).await.unwrap();
+    let found = start_all(&cfg, First::Replica).await;
+    assert_eq!(found, [StoreStatus::Verified, StoreStatus::Verified]);
+}
+
+/// The old disk kept as a replica after its footage was copied to a new
+/// primary is still the recorded store: the new one waits to be adopted.
+#[tokio::test]
+async fn a_primary_copied_from_a_kept_disk_is_adopted() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = installation(dir.path(), "falcon.sqlite", "old");
+    assert_eq!(start(&old).await, StoreStatus::Verified);
+    copy_store(&dir.path().join("old"), &dir.path().join("new"));
+    let mut cfg = installation(dir.path(), "falcon.sqlite", "new");
+    cfg.storage.replicas = vec![old.storage.primary.clone()];
+
+    let found = start_all(&cfg, First::Primary).await;
+    assert!(
+        matches!(
+            found.as_slice(),
+            [StoreStatus::Refused(_), StoreStatus::Verified]
+        ),
+        "{found:?}"
+    );
+    let copy = StoreCommand::Adopt(StoreArgs {
+        store: store_location(&cfg.storage.primary).unwrap(),
+    });
+    execute(&cfg, &copy).await.unwrap();
+    let found = start_all(&cfg, First::Primary).await;
+    assert_eq!(found, [StoreStatus::Verified, StoreStatus::Verified]);
 }
 
 /// With several stores a command must name one that is configured.

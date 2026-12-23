@@ -103,7 +103,7 @@ async fn settle(
 }
 
 /// Every persistent store the configuration names.
-fn configured(
+pub(super) fn configured(
     cfg: &FalconConfig,
     repos: &Repositories,
 ) -> Result<Vec<Arc<StoreIdentity>>, StorageError> {

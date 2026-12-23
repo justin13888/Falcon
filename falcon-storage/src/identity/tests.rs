@@ -19,6 +19,7 @@ struct Faulty {
     inner: OpendalStorage,
     whole_puts: AtomicUsize,
     down: AtomicBool,
+    listings: AtomicUsize,
     /// A process that opens the store right after the next read of it.
     rival: parking_lot::Mutex<Option<Arc<StoreIdentity>>>,
 }
@@ -29,6 +30,7 @@ impl Faulty {
             inner: OpendalStorage::memory().unwrap(),
             whole_puts: AtomicUsize::new(usize::MAX),
             down: AtomicBool::new(false),
+            listings: AtomicUsize::new(0),
             rival: parking_lot::Mutex::default(),
         })
     }
@@ -94,6 +96,7 @@ impl Storage for Faulty {
         limit: usize,
     ) -> Result<Vec<ObjectMetadata>, StorageError> {
         self.answer().await?;
+        self.listings.fetch_add(1, Ordering::SeqCst);
         self.inner.list(prefix, after, limit).await
     }
 }
@@ -293,6 +296,26 @@ async fn an_open_completing_during_a_check_is_not_a_mismatch() {
         assert_eq!(rival.status(), StoreStatus::Verified);
         assert_eq!(sequence(&ledger).await, opens_before + 2);
     }
+}
+
+/// Listing a large store can outlast the claim an open holds, so footage is
+/// listed once, before the claim, and never again under it.
+#[tokio::test]
+async fn an_unmarked_store_is_listed_once() {
+    let storage = Faulty::new();
+    let live = Arc::new(MemoryStoreLedger::default());
+    let key = StorageKey::new("cameras/c/old.chunk").unwrap();
+    let body = Bytes::from_static(b"footage");
+    storage
+        .put(&key, body, ContentType::octet_stream())
+        .await
+        .unwrap();
+    live.index(key);
+    let ledger: Arc<dyn StoreLedger> = live;
+    let starting = store(StoreRole::Primary, &storage, &ledger);
+    starting.check().await.unwrap();
+    starting.check().await.unwrap();
+    assert_eq!(storage.listings.load(Ordering::SeqCst), 1);
 }
 
 /// A process that died holding the claim holds up a store never opened,
