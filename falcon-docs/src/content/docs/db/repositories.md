@@ -142,7 +142,7 @@ error is a database error with `is_unique_violation()` it becomes
 |---|---|
 | `create` | Insert; duplicate id → `Conflict("camera")` (`camera.rs:61`). |
 | `update` | Full-row update, server-side `updated_at`; 0 rows → `NotFound` (`camera.rs:81-86`). |
-| `delete` | Idempotent; cascades recordings → segments rows ([schema.md](schema.md)). |
+| `delete` | Idempotent; cascades recordings → chunks → segments rows ([schema.md](schema.md)). Footage under a retention hold → `Held`, nothing deleted (adr/0063). |
 | `get` | `Option<Camera>`. |
 | `list` | `ORDER BY name ASC` (`camera.rs:115`). |
 | `set_state` | Updates `state`/`state_detail` + server-side `updated_at`; 0 rows → `NotFound` (`camera.rs:122-146`). |
@@ -186,13 +186,24 @@ a chunk — its chunk's `storage_key`, `byte_offset` and stored `size_bytes`
 | `seal` | Marks an uploaded chunk `sealed` with its end, size and motion mark. |
 | `get` | `Option<Chunk>`. |
 | `list_open` | Chunks still `open` — what boot recovery and the runtime chunk sweep reconcile. |
-| `list_sealed_in_tier` | One camera's **sealed** chunks of one retention tier that ended before a cutoff, oldest first — the retention sweep's feeds ([stream/retention](../stream/retention.md), adr/0044). |
+| `list_sealed_in_tier` | One camera's **sealed** chunks of one retention tier that ended before a cutoff, oldest first — the retention sweep's feeds ([stream/retention](../stream/retention.md), adr/0044). A held chunk is listed only to be tiered, never to expire (adr/0063). |
 | `set_tier` | Sets a chunk's retention tier. |
 | `motion_between` | Whether a camera has a sealed chunk with motion overlapping a span — motion mode's pre- and post-roll. |
 | `tiered_bytes` | A camera's tiered sealed bytes, against its quota; a chunk awaiting its tier is not counted. |
-| `list_quota_candidates` | A camera's tiered sealed chunks, non-event before event, oldest first — the quota's feed. |
-| `list_oldest_sealed` | Every camera's sealed chunks, oldest end first — the disk-pressure eviction's feed; an open chunk is never evicted. |
+| `list_quota_candidates` | A camera's tiered sealed chunks, non-event before event, oldest first — the quota's feed; never a held one. |
+| `list_oldest_sealed` | Every camera's sealed chunks, oldest end first — the disk-pressure eviction's feed; an open or held chunk is never evicted. |
+| `is_held` | Whether an active hold pins the chunk, asked just before each deletion. |
 | `delete` | Deletes the chunk and, by cascade, its fragment rows. |
+
+**`HoldRepo`** (`repositories/hold.rs`, migration 0020, adr/0063): the
+predicate that decides what a hold pins (`held_chunk!`) lives here and is
+shared by every `ChunkRepo` query above that mentions held chunks.
+
+| Method | Contract |
+|---|---|
+| `create` | A hold on a review item or a range; an unknown camera → `NotFound("camera")`. |
+| `get`, `list`, `delete` | Holds people created, newest first; an export's is never found (0 rows → `NotFound`). |
+| `hold_export`, `renew_exports`, `release_export` | An export job's lease on its range. A new one also drops leases past their end; renewing a released one revives nothing. |
 
 **`DetectionRepo`** (`repositories/detection.rs:23-35`)
 

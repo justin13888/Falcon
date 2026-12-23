@@ -480,6 +480,15 @@ opening it (`claim_id`, `claimed_at`), and `created_at`.
 `StoreIdentityRepo::complete_open` updates only under the claim that holds
 the row, and a claim replaces another only once that one is stale.
 
+### Migration 0020 — retention holds
+
+`0020_retention_holds.sql` (adr/0063, [stream/retention](../stream/retention.md))
+adds `retention_holds`: `camera_id`, then either `review_item_id` or a range
+(`started_at`, `ended_at`), `created_by` and `created_at`. A held review
+item's span is read from `review_items` at each check, never copied. The row
+an export job writes also sets `export_id` and `expires_at`, the end of the
+lease the job renews. `CHECK`s keep each pair together.
+
 ### FK / cascade map
 
 | Table | FK | On camera delete… |
@@ -492,6 +501,8 @@ the row, and a claim replaces another only once that one is stale.
 | `face_matches.recording_id` / `.segment_id` | **no FK** (0007, plain TEXT) | face matches **survive**, keeping a now-dangling reference |
 | `audio_events` | **no FKs at all** (same three columns, same reason) | audio events **survive** |
 | `review_items` | **no FKs at all** (same reason) | review items **survive** |
+| `retention_holds.camera_id` → `cameras` | no action | the delete is **refused** while a hold stands (`DbError::Held`) |
+| `retention_holds.review_item_id` → `review_items` | no action | (nothing deletes review items) |
 | `face_enrollments.identity_id` → `face_identities` | `ON DELETE CASCADE` | (identity delete) enrollments go |
 | `face_matches.identity_id` → `face_identities` | `ON DELETE CASCADE` | (identity delete) match history goes |
 | `face_matches.enrollment_id` | **no FK** (0008, plain TEXT) | (enrollment delete) matches **survive**, keeping a now-dangling reference |

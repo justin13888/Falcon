@@ -53,6 +53,9 @@ pub trait CameraRepo: Send + Sync + 'static {
     async fn config_revisions(&self) -> Result<Vec<(CameraId, i64)>, DbError>;
     async fn create(&self, camera: &Camera) -> Result<(), DbError>;
     async fn update(&self, camera: &Camera) -> Result<(), DbError>;
+    /// Delete a camera and, by cascade, the rows of its footage, whose
+    /// objects the orphan sweep then collects. `Held` while a retention
+    /// hold is on any of it (adr/0063).
     async fn delete(&self, id: CameraId) -> Result<(), DbError>;
     async fn get(&self, id: CameraId) -> Result<Option<Camera>, DbError>;
     async fn list(&self, limit: u32, offset: u32) -> Result<Vec<Camera>, DbError>;
@@ -258,13 +261,28 @@ impl CameraRepo for SqlxCameraRepo {
 
     #[instrument(skip(self), fields(camera_id = %id))]
     async fn delete(&self, id: CameraId) -> Result<(), DbError> {
-        on_pool!(self.pool, |p| sqlx::query(
-            "DELETE FROM cameras WHERE id = $1"
-        )
-        .bind(id.to_string())
-        .execute(p)
-        .await?
-        .rows_affected());
+        on_pool!(self.pool, |p| {
+            let mut tx = p.begin().await?;
+            // An export's lapsed lease holds nothing (adr/0063).
+            sqlx::query("DELETE FROM retention_holds WHERE camera_id = $1 AND expires_at <= $2")
+                .bind(id.to_string())
+                .bind(SqlTimestamp(Timestamp::now()))
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("DELETE FROM cameras WHERE id = $1")
+                .bind(id.to_string())
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| match &e {
+                    // Every other reference to a camera cascades.
+                    sqlx::Error::Database(db) if db.is_foreign_key_violation() => DbError::Held {
+                        entity: "camera",
+                        id: id.to_string(),
+                    },
+                    _ => DbError::Sqlx(e),
+                })?;
+            tx.commit().await?;
+        });
         Ok(())
     }
 

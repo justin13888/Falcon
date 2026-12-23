@@ -705,6 +705,9 @@ impl ChunkRepo for CountingChunks {
     async fn list_open(&self, limit: u32) -> Result<Vec<Chunk>, falcon_db::DbError> {
         self.inner.list_open(limit).await
     }
+    async fn is_held(&self, key: &str) -> Result<bool, falcon_db::DbError> {
+        self.inner.is_held(key).await
+    }
     async fn list_oldest_sealed(&self, limit: u32) -> Result<Vec<Chunk>, falcon_db::DbError> {
         self.inner.list_oldest_sealed(limit).await
     }

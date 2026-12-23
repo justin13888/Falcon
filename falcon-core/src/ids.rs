@@ -149,6 +149,12 @@ define_id!(
     "ExportId"
 );
 define_id!(
+    /// Identifier for a retention hold: footage nothing may delete while
+    /// it stands (adr/0063).
+    HoldId,
+    "HoldId"
+);
+define_id!(
     /// Identifier for a user's alert rule (adr/0043).
     AlertRuleId,
     "AlertRuleId"

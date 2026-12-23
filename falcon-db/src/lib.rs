@@ -30,6 +30,7 @@ pub use repositories::{
 pub use repositories::{CameraGroup, CameraGroupRepo, SqlxCameraGroupRepo};
 pub use repositories::{CameraRecord, SettingsRepo, SqlxSettingsRepo, StoredSettings};
 pub use repositories::{DataKey, DataKeyRepo, SqlxDataKeyRepo};
+pub use repositories::{Hold, HoldFilter, HoldRepo, SqlxHoldRepo};
 pub use repositories::{SqlxStoreIdentityRepo, StoreIdentityRepo, StoreOpenRow, StoreRow};
 pub use types::{
     ApiToken, AudioEventRow, AuditLogEntry, Camera, Chunk, ChunkState, ChunkTier,
@@ -41,6 +42,8 @@ pub use types::{
 
 #[cfg(any(test, feature = "mocks"))]
 pub use repositories::MockCameraGroupRepo;
+#[cfg(any(test, feature = "mocks"))]
+pub use repositories::MockHoldRepo;
 #[cfg(any(test, feature = "mocks"))]
 pub use repositories::{
     MockAlertChannelRepo, MockAlertNotificationRepo, MockAlertOutboxRepo, MockAlertRuleRepo,

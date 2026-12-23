@@ -28,6 +28,13 @@ pub enum DbError {
     #[error("conflict: {entity} {key:?} already exists")]
     Conflict { entity: &'static str, key: String },
 
+    /// A retention hold (adr/0063) pins footage the delete would take.
+    #[error(
+        "held: {entity} {id} has footage under a retention hold; delete its holds, and let its \
+         running exports finish, first"
+    )]
+    Held { entity: &'static str, id: String },
+
     #[error("invalid row for {entity}: {source}")]
     InvalidRow {
         entity: &'static str,
