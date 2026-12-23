@@ -96,9 +96,10 @@ impl ReviewGrouper {
     }
 
     /// Fold the objects matched at `now` into the open item, passing over
-    /// those only re-checked, and opening one when none is open (or the open one has gone quiet past the gap, which
-    /// closes it first). Returns every row whose state changed, oldest
-    /// first: a closed item, then the open one when it is new or grew.
+    /// those only re-checked, and opening one when none is open (or the open
+    /// one has gone quiet past the gap, which closes it first). Returns every
+    /// row whose state changed, oldest first: a closed item, then the open
+    /// one when it is new or grew.
     pub fn observe(
         &mut self,
         now: Timestamp,

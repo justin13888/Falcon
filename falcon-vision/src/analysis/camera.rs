@@ -12,8 +12,8 @@
 //! tracker; every confirmed track matched is offered to the camera's review
 //! item with the zones it counts in (adr/0038), which leaves out a stationary
 //! one that was only re-checked (adr/0058), a newly confirmed track becomes
-//! one detection event under that item, and a confirmed `person` track is handed to the face
-//! stack, cropped, until it is matched or out of attempts.
+//! one detection event under that item, and a confirmed `person` track is
+//! handed to the face stack, cropped, until it is matched or out of attempts.
 //!
 //! Every decoded frame has the camera's masks applied first, so masked
 //! pixels reach neither motion, inference nor the face stack (adr/0038).
