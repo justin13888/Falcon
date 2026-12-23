@@ -9,6 +9,7 @@ mod cli;
 mod config_import;
 mod discovery_backend;
 mod keys;
+mod live_path;
 mod reconciler;
 mod signal;
 mod snapshots;

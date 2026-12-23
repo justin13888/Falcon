@@ -297,22 +297,38 @@ async fn live_stream_names_the_hls_playlists() {
     let lifecycle = Arc::new(RecordingLifecycle::default());
     let h = harness(&lifecycle).await;
     let id = h.camera("porch").await;
-    let res = h
-        .client
-        .get(&format!("/api/cameras/{id}/live"))
-        .bearer(VIEWER)
+    let live = |query: &'static str| {
+        let request = h.client.get(&format!("/api/cameras/{id}/live{query}"));
+        async move { request.bearer(VIEWER).send().await }
+    };
+    let assert_serves = |res: &kynos::test::TestResponse, stream: &str| {
+        res.assert_status(200);
+        let live: Value = res.json();
+        assert_eq!(live["stream"], stream);
+        for (field, file) in [("master_url", "master"), ("playlist_url", "playlist")] {
+            assert_eq!(
+                live[field],
+                format!("https://nvr.example/streams/{id}/live/{stream}/{file}.m3u8")
+            );
+        }
+    };
+    // Without a substream the main stream is all there is.
+    assert_serves(&live("").await, "main");
+    assert_serves(&live("?stream=main").await, "main");
+    live("?stream=sub")
+        .await
+        .assert_problem(404, &problem("not-found"));
+
+    h.client
+        .patch(&format!("/api/cameras/{id}"))
+        .bearer(ADMIN)
+        .json(&json!({ "settings": { "substream_url": "rtsp://10.0.0.5/sub" } }))
         .send()
-        .await;
-    res.assert_status(200);
-    let live: Value = res.json();
-    assert_eq!(
-        live["master_url"],
-        format!("https://nvr.example/streams/{id}/master.m3u8")
-    );
-    assert_eq!(
-        live["playlist_url"],
-        format!("https://nvr.example/streams/{id}/playlist.m3u8")
-    );
+        .await
+        .assert_status(200);
+    assert_serves(&live("").await, "sub");
+    assert_serves(&live("?stream=sub").await, "sub");
+    assert_serves(&live("?stream=main").await, "main");
     h.client
         .get(&format!("/api/cameras/{}/live", CameraId::new()))
         .bearer(VIEWER)

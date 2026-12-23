@@ -67,13 +67,6 @@ pub trait SegmentRepo: Send + Sync + 'static {
         limit: u32,
         offset: u32,
     ) -> Result<Vec<Segment>, DbError>;
-    /// Most recent N segments for a camera, newest first. Used to build the
-    /// live HLS window.
-    async fn list_recent_for_camera(
-        &self,
-        camera_id: CameraId,
-        limit: u32,
-    ) -> Result<Vec<Segment>, DbError>;
 }
 
 /// Every `segments` column, in the order `insert` binds them. A macro so
@@ -252,27 +245,6 @@ impl SegmentRepo for SqlxSegmentRepo {
         .map(row_to_segment)
         .collect())
     }
-
-    #[instrument(skip(self), fields(camera_id = %camera_id, limit))]
-    async fn list_recent_for_camera(
-        &self,
-        camera_id: CameraId,
-        limit: u32,
-    ) -> Result<Vec<Segment>, DbError> {
-        on_pool!(self.pool, |p| sqlx::query(concat!(
-            "SELECT ",
-            columns!(),
-            " FROM segments WHERE camera_id = $1 \
-             ORDER BY started_at DESC LIMIT $2"
-        ))
-        .bind(camera_id.to_string())
-        .bind(i64::from(limit))
-        .fetch_all(p)
-        .await?
-        .iter()
-        .map(row_to_segment)
-        .collect())
-    }
 }
 
 fn row_to_segment(row: &impl DbRow) -> Result<Segment, DbError> {
@@ -329,7 +301,6 @@ mod tests {
         list_for_chunk_orders_by_offset_and_scopes_to_the_chunk,
         delete_for_chunk_from_cuts_the_tail_only,
         a_fragment_without_its_chunk_is_refused,
-        list_recent_for_camera_returns_newest_first,
         list_for_camera_in_window_is_half_open,
         list_for_camera_in_window_orders_ascending_and_paginates,
         get_by_recording_and_sequence_resolves_exact_pair,
@@ -552,26 +523,6 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, DbError::Sqlx(_)), "{err:?}");
-    }
-
-    async fn list_recent_for_camera_returns_newest_first(pool: Pool) {
-        let (pool, cid, rid) = setup(pool).await;
-        let repo = TestRepo::new(pool);
-        let now = Timestamp::now();
-        for i in 0..3u64 {
-            repo.insert(&make_segment(
-                rid,
-                cid,
-                i,
-                now + SignedDuration::from_secs(i as i64),
-            ))
-            .await
-            .unwrap();
-        }
-        let recent = repo.list_recent_for_camera(cid, 2).await.unwrap();
-        assert_eq!(recent.len(), 2);
-        assert_eq!(recent[0].sequence, 2);
-        assert_eq!(recent[1].sequence, 1);
     }
 
     /// The window is half-open: `started_at >= from AND started_at < to`.

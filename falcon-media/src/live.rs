@@ -1,47 +1,18 @@
-//! The live-part port: where the recorder publishes LL-HLS partial
-//! segments as it muxes them. The recorder depends only on this trait; the
-//! HLS assembler in `falcon-live` implements it
-//! (adr/0029-crate-topology.pkl).
+//! The live-frame port: where ingest hands a stream's frames for live
+//! viewing, beside the recorder rather than through it. Ingest depends only
+//! on this trait; `falcon-live` implements it (adr/0066).
 
-use std::time::Duration;
+use crate::frame::{MediaFrame, StreamParameters};
 
-use bytes::Bytes;
-use falcon_core::RecordingId;
-
-/// One LL-HLS partial segment, published by the recorder as soon as it is
-/// muxed ([stream/hls.md] `EXT-X-PART`).
+/// Takes a copy of one camera stream's frames as they arrive.
 ///
-/// Parts live in memory only. They are never written to object storage: the
-/// finished segment already carries the same bytes, and a surveillance host
-/// often runs its metadata plane on flash whose write budget is a design
-/// constraint ([operations/host-setup.md] "Write budget"). Publishing a part
-/// therefore costs RAM bounded by the part buffer, and nothing else.
-#[derive(Debug, Clone)]
-pub struct MediaPart {
-    /// The recording the part's segment belongs to.
-    pub recording_id: RecordingId,
-    /// The sequence of the segment this part belongs to.
-    pub segment_sequence: u64,
-    /// 0-based index within that segment.
-    pub index: u32,
-    /// The part's own duration.
-    pub duration: Duration,
-    /// Whether the part begins with a keyframe, i.e. is independently
-    /// decodable (`INDEPENDENT=YES`). Only the first part of a
-    /// keyframe-aligned segment is.
-    pub independent: bool,
-    /// The muxed `moof`+`mdat` bytes (the first part of a segment also
-    /// carries its `styp`).
-    pub bytes: Bytes,
-}
+/// Both methods run on the path that feeds the recorder, so neither may
+/// block or fail: an implementation that cannot keep up drops frames.
+pub trait LiveFrameSink: Send + Sync + 'static {
+    /// A session with the camera opened: the frames that follow are coded
+    /// with `params` and count their timestamps from a new origin.
+    fn session_started(&self, params: &StreamParameters);
 
-/// Where the recorder publishes parts as it muxes them.
-///
-/// Kept as a trait so the recorder never depends on the assembler: a
-/// recording-only deployment, and every recorder unit test, passes nothing
-/// and pays nothing.
-pub trait LivePartSink: Send + Sync + 'static {
-    /// Publish one freshly-muxed part. Must not block: the recorder calls
-    /// this on the frame path.
-    fn publish_part(&self, part: MediaPart);
+    /// One frame of the current session, in decode order.
+    fn frame(&self, frame: &MediaFrame);
 }

@@ -7,7 +7,7 @@
       "name": "AGPL-3.0-only",
       "identifier": "AGPL-3.0-only"
     },
-    "version": "0.7.0"
+    "version": "0.8.0"
   },
   "paths": {
     "/api/cameras": {
@@ -2976,7 +2976,7 @@
     },
     "/api/cameras/{camera_id}/live": {
       "get": {
-        "summary": "Where a camera's live HLS stream is served.",
+        "summary": "Where a camera's live HLS stream is served. Asking for the substream of a camera without one is a 404.",
         "operationId": "live_stream",
         "parameters": [
           {
@@ -2986,6 +2986,15 @@
             "schema": {
               "type": "string",
               "format": "uuid"
+            }
+          },
+          {
+            "name": "stream",
+            "in": "query",
+            "description": "When absent, the substream of a camera that has one and the main\nstream of any other.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/StreamKind"
             }
           }
         ],
@@ -30641,11 +30650,23 @@
         ],
         "description": "A camera's complete new mask list. It replaces the current list; an\nempty list is no masks."
       },
+      "StreamKind": {
+        "type": "string",
+        "enum": [
+          "sub",
+          "main"
+        ],
+        "description": "Which of a camera's streams to watch."
+      },
       "LiveStream": {
         "properties": {
           "camera_id": {
             "type": "string",
             "format": "uuid"
+          },
+          "stream": {
+            "$ref": "#/components/schemas/StreamKind",
+            "description": "The stream the URLs below serve."
           },
           "master_url": {
             "type": "string"
@@ -30657,6 +30678,7 @@
         "type": "object",
         "required": [
           "camera_id",
+          "stream",
           "master_url",
           "playlist_url"
         ],

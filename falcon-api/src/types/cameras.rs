@@ -431,10 +431,22 @@ pub struct SetMasks {
     pub masks: Vec<CameraMask>,
 }
 
+/// Which of a camera's streams to watch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schema, kynos::ParamValue)]
+#[serde(rename_all = "snake_case")]
+pub enum StreamKind {
+    /// The low-resolution substream.
+    Sub,
+    /// The full-resolution stream, which is also the recorded one.
+    Main,
+}
+
 /// Where a camera's live HLS stream is served.
 #[derive(Debug, Clone, Serialize, Deserialize, Schema)]
 pub struct LiveStream {
     pub camera_id: Uuid,
+    /// The stream the URLs below serve.
+    pub stream: StreamKind,
     pub master_url: String,
     pub playlist_url: String,
 }

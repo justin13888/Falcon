@@ -18,7 +18,7 @@ use std::process::Command;
 /// production (normal and build dependencies; dev-dependencies are free).
 const ALLOWED: &[(&str, &[&str])] = &[
     ("falcon-core", &[]),
-    ("falcon-media", &["falcon-core"]),
+    ("falcon-media", &[]),
     ("falcon-ingest", &["falcon-core", "falcon-media"]),
     ("falcon-storage", &["falcon-core"]),
     ("falcon-db", &["falcon-core"]),

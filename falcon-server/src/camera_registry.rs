@@ -16,7 +16,7 @@ use falcon_core::{
 };
 use falcon_db::Repositories;
 use falcon_ingest::KeyframeBroadcaster;
-use falcon_live::{HlsAssembler, HlsRegistry};
+use falcon_live::{HlsAssembler, HlsRegistry, RecordedHls};
 use falcon_media::{Mp4SegmentMuxer, VideoCodec};
 use falcon_record::{CameraSupervisor, Recorder, RecorderConfig, SupervisorConfig};
 use falcon_storage::ChunkStore;
@@ -29,6 +29,7 @@ use tracing::{Instrument as _, info, warn};
 
 use falcon_ingest::{build_camera_ingest, build_substream_ingest};
 
+use crate::live_path::LivePath;
 use crate::snapshots::Snapshots;
 use crate::wiring::{
     AnalysisSource, MotionGateDirectory, WiringError, analysis_source, camera_motion,
@@ -39,9 +40,6 @@ use crate::wiring::{
 /// consumer starts losing that camera's keyframes (counted + degraded via
 /// `cv:keyframes:{id}` — never silent).
 pub(crate) const KEYFRAME_RING_CAPACITY: usize = 128;
-
-/// HLS live window size in segments ([stream/hls] Design).
-const HLS_WINDOW_SEGMENTS: usize = 12;
 
 /// Bounded deadline when awaiting a removed / rebuilt camera's chain — the
 /// same figure as the process-wide shutdown drain ([core/shutdown],
@@ -124,9 +122,8 @@ impl CameraRegistry {
     }
 
     /// Build and start `cfg`'s chain — ingest per URL scheme, muxer, motion
-    /// gate, `Recorder`, HLS assembler bootstrap + register, `SegmentWritten`
-    /// listener, keyframe broadcaster + CV feed when teed — on a new child
-    /// token of the root, exactly as boot does (one code path for boot, add,
+    /// gate, `Recorder`, live path, HLS assembler, keyframe broadcaster + CV
+    /// feed when teed — on a new child token of the root, exactly as boot does (one code path for boot, add,
     /// and rebuild).
     ///
     /// A construction failure (unsupported scheme) returns before anything is
@@ -138,11 +135,7 @@ impl CameraRegistry {
         // exists, [stream/ingest] "Audio demux").
         let ingest = build_camera_ingest(cfg, &self.deps.ingest, self.deps.audio_frames.is_some())?;
         let analysed = self.deps.analysis.is_some() && cfg.detection_enabled;
-        let substream = if analysed {
-            build_substream_ingest(cfg, &self.deps.ingest)?
-        } else {
-            None
-        };
+        let substream = build_substream_ingest(cfg, &self.deps.ingest)?;
         // The analyzer and the ONVIF event driver share one device motion:
         // the driver delivers the device's motion, the analyzer reads it
         // (adr/0035).
@@ -153,61 +146,30 @@ impl CameraRegistry {
             return Err(WiringError::CameraAlreadyRunning(cfg.id));
         }
 
-        let mut built = HlsAssembler::new(
-            cfg.id,
-            self.deps.media.clone(),
-            self.deps.repos.segments.clone(),
-            self.deps.repos.recordings.clone(),
-            cfg.segment_duration_seconds.ceil() as u32,
-            HLS_WINDOW_SEGMENTS,
-        );
-        // PART-TARGET must match what the recorder actually cuts: the
-        // playlist's part cadence is a promise about the media
-        // ([stream/hls] `EXT-X-PART-INF`). Opt-in per camera, so a plain-HLS
-        // camera advertises nothing it does not serve (configuration.md
-        // `cameras.*.llhls`).
-        if cfg.llhls {
-            built = built.with_part_target(std::time::Duration::from_secs_f32(
-                cfg.part_duration_seconds,
-            ));
-        }
-        let assembler = Arc::new(built);
-        if let Err(e) = assembler.bootstrap().await {
-            warn!(camera_id = %cfg.id, error = %e, "hls assembler bootstrap failed");
-        }
-        self.deps.hls_registry.register(assembler.clone());
-
         let meter = self.deps.stats.track(cfg.id);
         let token = self.deps.shutdown.child_token();
         let mut tasks = Vec::new();
 
-        // SegmentWritten bus listener keeping the assembler's window current.
-        // The first subscription is taken here, before the chain records,
-        // so no segment is missed; a restart subscribes afresh.
-        let bus = self.deps.event_bus.clone();
-        let mut first_sub = Some(bus.subscribe());
-        let bus_cancel = token.clone();
-        let bus_assembler = assembler.clone();
-        tasks.push(spawn_chain("hls-bus-listener", token.clone(), move || {
-            let bus_sub = first_sub.take().unwrap_or_else(|| bus.subscribe());
-            let (cancel, assembler) = (bus_cancel.clone(), bus_assembler.clone());
-            Some(async move {
-                tokio::pin!(bus_sub);
-                loop {
-                    tokio::select! {
-                        () = cancel.cancelled() => break,
-                        evt = bus_sub.next() => match evt {
-                            Some(evt) => {
-                                if let falcon_core::EventPayload::SegmentWritten(s) = &evt.payload {
-                                    assembler.ingest_event(s);
-                                }
-                            }
-                            None => break,
-                        },
-                    }
-                }
-            })
-        }));
+        // Live view takes its frames beside the recorder, from the same
+        // sessions (adr/0066).
+        let live = LivePath::new(cfg, ingest, substream, analysed);
+        for (name, factory) in live.tasks(&token) {
+            tasks.push(spawn_chain(name, token.clone(), factory));
+        }
+        let (ingest, substream) = (live.main, live.analysed_substream);
+        let recorded = RecordedHls::new(
+            cfg.id,
+            self.deps.media.clone(),
+            self.deps.repos.segments.clone(),
+            self.deps.repos.recordings.clone(),
+            self.deps.hls_registry.cache(),
+        );
+        self.deps
+            .hls_registry
+            .register(Arc::new(live.streams.into_iter().fold(
+                HlsAssembler::new(cfg.id, recorded),
+                |assembler, (kind, stream)| assembler.with_live(kind, stream),
+            )));
 
         let muxer = Arc::new(Mp4SegmentMuxer::new());
         if let Some(gate) = motion.selected.luma.clone() {
@@ -230,14 +192,6 @@ impl CameraRegistry {
                     target_segment_duration: std::time::Duration::from_secs_f32(
                         cfg.segment_duration_seconds,
                     ),
-                    // With LL-HLS off the recorder does not cut parts at
-                    // all, so the segment it stores is the single
-                    // `moof`+`mdat` the pre-LL-HLS recorder wrote. Passing
-                    // the segment target here instead only made the part cut
-                    // fire first whenever the GOP did not divide it evenly.
-                    part_duration: cfg
-                        .llhls
-                        .then(|| std::time::Duration::from_secs_f32(cfg.part_duration_seconds)),
                     chunk_duration: self.deps.chunk_duration,
                     ..RecorderConfig::defaults_for_camera(cfg.id)
                 },
@@ -250,10 +204,6 @@ impl CameraRegistry {
                 self.deps.event_bus.clone(),
             )
             .with_cursors(self.deps.recording_cursors.clone())
-            // Parts go straight to this camera's assembler, in memory: the
-            // live edge serves them while the segment they belong to is
-            // still being recorded ([stream/hls] `EXT-X-PART`).
-            .with_parts(assembler.clone())
             .with_meter(meter.clone()),
         );
 
@@ -524,7 +474,7 @@ pub(crate) fn test_registry(
         media: infra.media.clone(),
         chunk_duration: std::time::Duration::from_secs(60),
         event_bus: infra.bus.clone(),
-        hls_registry: HlsRegistry::new(),
+        hls_registry: HlsRegistry::new(0),
         clock: falcon_core::WallClock::shared(),
         ingest: IngestConfig::default(),
         shutdown: shutdown.clone(),

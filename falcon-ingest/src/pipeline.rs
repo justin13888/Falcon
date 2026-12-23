@@ -13,10 +13,9 @@ use futures::{Stream, StreamExt as _};
 use jiff::Timestamp;
 use tracing::debug;
 
-use crate::ingest::FrameStream;
+use crate::ingest::{CameraIngest, FrameStream};
 use crate::keyframe::{KeyframeBroadcaster, KeyframeNotice};
-use falcon_media::StreamError;
-use falcon_media::{FrameKind, MediaFrame, StreamParameters};
+use falcon_media::{FrameKind, LiveFrameSink, MediaFrame, StreamError, StreamParameters};
 
 /// One coded audio access unit republished off the recording path for the
 /// sound-event classification consumer ([cv/audio](../../docs/cv/audio.md);
@@ -105,6 +104,48 @@ pub fn tee_keyframes(
     }
 }
 
+/// An ingest that also hands every session it opens, and every frame, to a
+/// [`LiveFrameSink`] (adr/0066). The caller sees exactly what the wrapped
+/// ingest delivers.
+pub struct LiveTeeIngest {
+    inner: Arc<dyn CameraIngest>,
+    sink: Arc<dyn LiveFrameSink>,
+}
+
+impl LiveTeeIngest {
+    #[must_use]
+    pub fn new(inner: Arc<dyn CameraIngest>, sink: Arc<dyn LiveFrameSink>) -> Self {
+        Self { inner, sink }
+    }
+}
+
+impl std::fmt::Debug for LiveTeeIngest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LiveTeeIngest")
+            .field("camera_id", &self.inner.camera_id())
+            .finish_non_exhaustive()
+    }
+}
+
+#[async_trait::async_trait]
+impl CameraIngest for LiveTeeIngest {
+    fn camera_id(&self) -> falcon_core::CameraId {
+        self.inner.camera_id()
+    }
+
+    async fn start(&self) -> Result<(StreamParameters, FrameStream), StreamError> {
+        let (params, frames) = self.inner.start().await?;
+        self.sink.session_started(&params);
+        let sink = self.sink.clone();
+        let teed = frames.inspect(move |item| {
+            if let Ok(frame) = item {
+                sink.frame(frame);
+            }
+        });
+        Ok((params, Box::pin(teed)))
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
@@ -115,6 +156,34 @@ mod tests {
 
     use super::*;
     use crate::ingest::{CameraIngest, SyntheticCameraIngest};
+
+    /// The live tee announces each session before its frames, copies every
+    /// frame, and leaves the caller's stream as it was.
+    #[tokio::test]
+    async fn the_live_tee_copies_every_session_and_frame() {
+        #[derive(Default)]
+        struct Collect(std::sync::Mutex<Vec<Option<Duration>>>);
+        impl LiveFrameSink for Collect {
+            fn session_started(&self, params: &StreamParameters) {
+                assert!(!params.sps.is_empty());
+                self.0.lock().unwrap().push(None);
+            }
+            fn frame(&self, frame: &MediaFrame) {
+                self.0.lock().unwrap().push(Some(frame.pts));
+            }
+        }
+        let sink = Arc::new(Collect::default());
+        let inner = SyntheticCameraIngest::new(falcon_core::CameraId::new())
+            .with_frame_interval(Duration::from_millis(1))
+            .with_total_frames(3);
+        let tee = LiveTeeIngest::new(Arc::new(inner), sink.clone());
+        for _ in 0..2 {
+            let (_, frames) = tee.start().await.unwrap();
+            assert_eq!(frames.count().await, 3);
+        }
+        let session = [None, Some(0), Some(1), Some(2)].map(|ms| ms.map(Duration::from_millis));
+        assert_eq!(*sink.0.lock().unwrap(), [session, session].concat());
+    }
 
     fn audio_frame(pts_ms: u64) -> MediaFrame {
         MediaFrame {

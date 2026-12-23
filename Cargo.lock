@@ -1376,6 +1376,7 @@ dependencies = [
  "tempfile",
  "testkit",
  "tokio",
+ "tokio-util",
  "url",
 ]
 
@@ -1531,15 +1532,16 @@ dependencies = [
 name = "falcon-live"
 version = "0.1.0"
 dependencies = [
- "arc-swap",
  "async-trait",
  "axum",
  "bytes",
  "dashmap",
  "falcon-core",
  "falcon-db",
+ "falcon-ingest",
  "falcon-media",
  "falcon-storage",
+ "futures",
  "http",
  "jiff 1.0.2",
  "metrics",
@@ -1548,6 +1550,7 @@ dependencies = [
  "serde",
  "thiserror",
  "tokio",
+ "tokio-util",
  "tower",
  "tracing",
  "uuid",
@@ -1559,7 +1562,6 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "bytes",
- "falcon-core",
  "h264-reader",
  "jiff 1.0.2",
  "proptest",
@@ -1567,6 +1569,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
