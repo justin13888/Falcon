@@ -748,6 +748,68 @@ async fn the_worker_renews_holds_until_shutdown() {
     worker.await.unwrap();
 }
 
+/// A scan that panics fails its job when the worker is restarted, and lets
+/// its footage go; the jobs behind it still run.
+#[tokio::test]
+async fn a_restarted_worker_fails_the_job_its_panic_left_running() {
+    let rig = rig(&two_recordings(), 1).await;
+    let mut segments = falcon_db::MockSegmentRepo::new();
+    segments
+        .expect_list_for_camera_in_window()
+        .times(1)
+        .returning(|_, _, _, _| panic!("the first scan panics"));
+    segments
+        .expect_list_for_camera_in_window()
+        .returning(|_, _, _, _| Ok(Vec::new()));
+    let mut holds = falcon_db::MockHoldRepo::new();
+    holds.expect_hold_export().returning(|_, _, _, _| Ok(()));
+    let (released, mut releases) = tokio::sync::mpsc::unbounded_channel();
+    holds.expect_release_export().returning(move |id| {
+        released.send(id).unwrap();
+        Ok(())
+    });
+    let queue = ExportQueue::new(
+        Exporter {
+            segments: Arc::new(segments),
+            ..rig.exporter.clone()
+        },
+        Arc::new(holds),
+        QueueLimits::default(),
+    );
+    let broken = queue
+        .submit("user:a".into(), rig.range(3, 5))
+        .await
+        .unwrap();
+    let next = queue
+        .submit("user:a".into(), rig.range(7, 9))
+        .await
+        .unwrap();
+
+    let crashed = tokio::spawn(queue.clone().run(std::future::pending::<()>())).await;
+    assert!(crashed.unwrap_err().is_panic());
+    assert!(matches!(
+        queue.job(broken.id).unwrap().state,
+        ExportState::Running { .. }
+    ));
+
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let worker = tokio::spawn(queue.clone().run(async {
+        let _ = stopped.await;
+    }));
+    assert_eq!(releases.recv().await, Some(broken.id));
+    assert_eq!(releases.recv().await, Some(next.id));
+    stop.send(()).unwrap();
+    worker.await.unwrap();
+    let failed = queue.job(broken.id).unwrap();
+    assert_eq!(
+        failed.state,
+        ExportState::Failed {
+            reason: "the export was interrupted".into()
+        }
+    );
+    assert!(failed.finished_at.is_some() && failed.expires_at > failed.finished_at);
+}
+
 #[tokio::test]
 async fn an_export_of_an_unknown_camera_has_no_footage() {
     let rig = rig(&two_recordings(), 2).await;
