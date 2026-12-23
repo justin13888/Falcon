@@ -1052,3 +1052,64 @@ async fn a_foreign_primary_store_is_reported_and_left_alone() {
     shutdown.trigger();
     await_with_timeout(vec![monitor], std::time::Duration::from_secs(5)).await;
 }
+
+/// Issue #36: the sweeper the server runs deletes stills too, not footage
+/// alone.
+#[tokio::test]
+async fn the_servers_retention_deletes_an_expired_still() {
+    use falcon_core::{RecordingSettings, StillId, StillKind, StillRow, StillStore as _};
+    use falcon_storage::StorageKey;
+
+    let infra = testkit::TestInfra::new().await.unwrap();
+    let repos = &infra.repos;
+    let camera_id = infra.insert_camera("front").await.unwrap();
+    let keep_a_day = RecordingSettings {
+        continuous_days: 1,
+        event_days: 1,
+        ..RecordingSettings::default()
+    };
+    repos
+        .cameras
+        .set_recording(camera_id, Some(keep_a_day))
+        .await
+        .unwrap();
+    let stills = crate::stills::MediaStills::new(infra.media.clone(), repos.stills.clone());
+    let store = async |hours: i64| {
+        let id = StillId::new();
+        let at = jiff::Timestamp::now() - jiff::SignedDuration::from_hours(hours);
+        let still = StillRow {
+            id,
+            camera_id,
+            kind: StillKind::Snapshot,
+            review_item_id: None,
+            label: None,
+            started_at: at,
+            ended_at: at,
+            width: 4,
+            height: 4,
+            tiles: None,
+            storage_key: StillRow::key(camera_id, id),
+            size_bytes: 4,
+        };
+        let jpeg = bytes::Bytes::from_static(b"jpeg");
+        stills.put(&still, jpeg).await.unwrap();
+        still
+    };
+    let (expired, recent) = (store(48).await, store(1).await);
+
+    let config = testkit::ConfigBuilder::in_memory().build();
+    let bus: Arc<dyn EventBus> = Arc::new(BroadcastEventBus::new(16));
+    let stores = infra.media.identities();
+    let sweeper =
+        super::wire_record::retention_sweeper(&config, &infra.storage, stores, repos, &None, &bus);
+    let report = sweeper.sweep_once().await.unwrap();
+
+    assert_eq!(report.stills, 1);
+    for (still, kept) in [(&expired, false), (&recent, true)] {
+        let row = repos.stills.get(still.id).await.unwrap();
+        assert_eq!(row.is_some(), kept);
+        let key = StorageKey::new(still.storage_key.clone()).unwrap();
+        let object = infra.storage.head(&key).await.unwrap();
+        assert_eq!(object.is_some(), kept);
+    }
+}
