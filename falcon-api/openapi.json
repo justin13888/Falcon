@@ -6268,7 +6268,7 @@
     },
     "/api/cameras/{camera_id}/exports": {
       "post": {
-        "summary": "Queues an export of a camera's footage over `[from, to)`, up to 6 hours. Poll the job until it is ready, then download it. A full queue answers 503.",
+        "summary": "Queues an export of a camera's footage over `[from, to)`, up to 6 hours, or a timelapse of it. Poll the job until it is ready, then download it. A full queue answers 503.",
         "operationId": "create_export",
         "parameters": [
           {
@@ -32823,6 +32823,43 @@
         ],
         "description": "What footage a camera has in a window: the recording boundaries, each\nsegment's timing, and the holes, for drawing a scrub bar."
       },
+      "Timelapse": {
+        "oneOf": [
+          {
+            "properties": {
+              "speed": {
+                "type": "integer",
+                "maximum": 21600.0,
+                "minimum": 2.0,
+                "format": "uint32"
+              }
+            },
+            "additionalProperties": false,
+            "type": "object",
+            "required": [
+              "speed"
+            ],
+            "description": "Play this many times faster than recorded, from 2 to 21600."
+          },
+          {
+            "properties": {
+              "duration_seconds": {
+                "type": "integer",
+                "maximum": 21599.0,
+                "minimum": 1.0,
+                "format": "uint32"
+              }
+            },
+            "additionalProperties": false,
+            "type": "object",
+            "required": [
+              "duration_seconds"
+            ],
+            "description": "Play for this many seconds, at least 1 and less than the range\nlasts. A range holding less footage than this plays at the speed it\nwas recorded."
+          }
+        ],
+        "description": "How a timelapse speeds footage up: give one of the two. Gaps are closed\nup first, so both count the footage the range holds, not its wall-clock\nspan."
+      },
       "CreateExport": {
         "properties": {
           "from": {
@@ -32834,6 +32871,17 @@
             "type": "string",
             "format": "date-time",
             "description": "End of the range, exclusive; after `from`, and at most 6 hours on."
+          },
+          "timelapse": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timelapse"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Make a timelapse: the footage's keyframes alone, sped up, at most 25\nframes per second and without audio. Left out, the export is every\nframe at the speed it was recorded."
           }
         },
         "type": "object",
@@ -32870,6 +32918,17 @@
           "to": {
             "type": "string",
             "format": "date-time"
+          },
+          "timelapse": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timelapse"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How the footage is sped up, when the job makes a timelapse."
           },
           "status": {
             "$ref": "#/components/schemas/ExportStatus"

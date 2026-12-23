@@ -241,7 +241,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Queues an export of a camera's footage over `[from, to)`, up to 6 hours. Poll the job until it is ready, then download it. A full queue answers 503. */
+        /** Queues an export of a camera's footage over `[from, to)`, up to 6 hours, or a timelapse of it. Poll the job until it is ready, then download it. A full queue answers 503. */
         post: operations["create_export"];
         delete?: never;
         options?: never;
@@ -1786,6 +1786,18 @@ export interface components {
              */
             vod_playlist_url: string;
         };
+        /**
+         * @description How a timelapse speeds footage up: give one of the two. Gaps are closed
+         *     up first, so both count the footage the range holds, not its wall-clock
+         *     span.
+         */
+        Timelapse: {
+            /** Format: uint32 */
+            speed: number;
+        } | {
+            /** Format: uint32 */
+            duration_seconds: number;
+        };
         /** @description The footage an export job covers. */
         CreateExport: {
             /**
@@ -1798,6 +1810,12 @@ export interface components {
              * @description End of the range, exclusive; after `from`, and at most 6 hours on.
              */
             to: string;
+            /**
+             * @description Make a timelapse: the footage's keyframes alone, sped up, at most 25
+             *     frames per second and without audio. Left out, the export is every
+             *     frame at the speed it was recorded.
+             */
+            timelapse?: components["schemas"]["Timelapse"] | null;
         };
         /**
          * @description Where an export job is.
@@ -1814,6 +1832,8 @@ export interface components {
             from: string;
             /** Format: date-time */
             to: string;
+            /** @description How the footage is sped up, when the job makes a timelapse. */
+            timelapse?: components["schemas"]["Timelapse"] | null;
             status: components["schemas"]["ExportStatus"];
             /**
              * Format: uint64

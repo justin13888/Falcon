@@ -37,7 +37,7 @@ pub use events::{
     AudioEvent, CameraStateChange, DetectionEvent, EvictionLimit, FootageEvicted, SegmentWritten,
     StreamEvent, SystemHealth,
 };
-pub use export::{CreateExport, Export, ExportStatus};
+pub use export::{CreateExport, Export, ExportStatus, Timelapse};
 pub use faces::{EnrollFace, FaceIdentity, FaceMatch, RenameFaceIdentity};
 pub use holds::{CreateHold, Hold};
 pub use identity::{

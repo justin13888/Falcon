@@ -47,7 +47,7 @@ Disposition: **v1** means filed against the `v1` milestone. **future** means fil
 | Multi-camera timeline review | ZM montage review, Frigate | covered #50 |
 | Motion-heatmap timeline scrubbing | Frigate review UI | v1 #77 |
 | MP4 clip export | all | covered #40 |
-| Timelapse export | Frigate, motionEye, Agent DVR | v1 #78 (keyframe remux) |
+| Timelapse export | Frigate, motionEye, Agent DVR | covered #78 (keyframe remux) |
 | Store identity marker checked against the DB | Moonfire `dir/mod.rs` | v1 #72 |
 | Per-camera RBAC | Frigate, ZM | covered #38 |
 | Birdseye composite live view | Frigate | future #81 |

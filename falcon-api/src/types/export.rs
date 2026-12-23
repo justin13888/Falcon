@@ -1,10 +1,58 @@
-//! Clip export jobs (adr/0042).
+//! Clip export jobs (adr/0042), and timelapses (adr/0070).
+
+use std::num::NonZeroU32;
 
 use falcon_core::{ExportJob, ExportState};
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use kynos::prelude::*;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+/// How a timelapse speeds footage up: give one of the two. Gaps are closed
+/// up first, so both count the footage the range holds, not its wall-clock
+/// span.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schema)]
+#[serde(rename_all = "snake_case")]
+pub enum Timelapse {
+    /// Play this many times faster than recorded, from 2 to 21600.
+    Speed(#[schema(minimum = 2, maximum = 21600)] u32),
+    /// Play for this many seconds, at least 1 and less than the range
+    /// lasts. A range holding less footage than this plays at the speed it
+    /// was recorded.
+    DurationSeconds(#[schema(minimum = 1, maximum = 21599)] u32),
+}
+
+impl Timelapse {
+    /// The port's timelapse over a range of `span`. The schema has bounded
+    /// both numbers; only the range bounds the duration further.
+    ///
+    /// # Errors
+    ///
+    /// What is wrong with the speed or duration, for the caller.
+    pub(crate) fn checked(self, span: SignedDuration) -> Result<falcon_core::Timelapse, String> {
+        let timelapse = match self {
+            Self::Speed(speed) => NonZeroU32::new(speed).map(falcon_core::Timelapse::Speed),
+            Self::DurationSeconds(seconds) => {
+                if SignedDuration::from_secs(i64::from(seconds)) >= span {
+                    return Err(
+                        "timelapse duration_seconds must be less than the range lasts".into(),
+                    );
+                }
+                NonZeroU32::new(seconds).map(falcon_core::Timelapse::Seconds)
+            }
+        };
+        timelapse.ok_or_else(|| "a timelapse speed or duration must not be 0".into())
+    }
+}
+
+impl From<falcon_core::Timelapse> for Timelapse {
+    fn from(t: falcon_core::Timelapse) -> Self {
+        match t {
+            falcon_core::Timelapse::Speed(speed) => Self::Speed(speed.get()),
+            falcon_core::Timelapse::Seconds(seconds) => Self::DurationSeconds(seconds.get()),
+        }
+    }
+}
 
 /// The footage an export job covers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
@@ -13,6 +61,11 @@ pub struct CreateExport {
     pub from: Timestamp,
     /// End of the range, exclusive; after `from`, and at most 6 hours on.
     pub to: Timestamp,
+    /// Make a timelapse: the footage's keyframes alone, sped up, at most 25
+    /// frames per second and without audio. Left out, the export is every
+    /// frame at the speed it was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timelapse: Option<Timelapse>,
 }
 
 /// Where an export job is.
@@ -36,6 +89,8 @@ pub struct Export {
     pub camera_id: Uuid,
     pub from: Timestamp,
     pub to: Timestamp,
+    /// How the footage is sped up, when the job makes a timelapse.
+    pub timelapse: Option<Timelapse>,
     pub status: ExportStatus,
     /// Fragments read so far, while running.
     pub scanned_fragments: Option<u64>,
@@ -78,6 +133,7 @@ impl Export {
             camera_id: job.range.camera_id.as_uuid(),
             from: job.range.from,
             to: job.range.to,
+            timelapse: job.timelapse.map(Timelapse::from),
             status,
             scanned_fragments: scanned,
             total_fragments: total,
