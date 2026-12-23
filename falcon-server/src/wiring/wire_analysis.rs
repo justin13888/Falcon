@@ -18,7 +18,7 @@ use falcon_vision::{
     AnalysisAccessUnit, AnalysisFeed, AnalysisMotion, AnalysisOutputs, BatchDetector,
     CameraAnalyzer, CameraAnalyzerConfig, CvError, DeferredWriteQueue, DeviceMotion,
     DeviceMotionConfig, FaceStack, InferenceScheduler, InferenceSchedulerConfig, KeyframeCodec,
-    MotionRegionConfig, TrackerConfig,
+    MotionRegionConfig, SheddingConfig, TrackerConfig,
 };
 use futures::StreamExt as _;
 use futures::future::BoxFuture;
@@ -190,6 +190,7 @@ impl AnalysisRig {
     ) -> CameraAnalyzerConfig {
         CameraAnalyzerConfig {
             analysis_fps: self.detection.analysis_fps,
+            shedding: SheddingConfig::default(),
             regions: MotionRegionConfig {
                 luma_threshold: cfg.motion_luma_threshold,
                 frame_height: self.detection.motion_frame_height,

@@ -120,6 +120,15 @@ impl FrameSampler {
         }
     }
 
+    /// Sample at `fps` from here on: the next frame is due one new interval
+    /// after the last one was, so changing the rate admits no extra frame.
+    pub fn set_fps(&mut self, fps: f32) {
+        let old = std::mem::replace(&mut self.interval, Self::new(fps).interval);
+        self.next_due = self
+            .next_due
+            .map(|due| (due + self.interval).saturating_sub(old));
+    }
+
     /// Whether the frame at `pts` is analysed.
     pub fn admit(&mut self, pts: Duration) -> bool {
         if self.last_pts.is_some_and(|last| pts < last) {

@@ -6,7 +6,9 @@
 //! sampled frame to look at (adr/0059), and only those regions reach the one
 //! global inference scheduler. A camera's masks blank their
 //! pixels in every frame before any of that, and its tracked objects are
-//! grouped into review items whose severity its zones decide (adr/0038).
+//! grouped into review items whose severity its zones decide (adr/0038). A
+//! camera whose results stay late is sampled less often until they are
+//! prompt again (adr/0061).
 
 mod camera;
 mod decode;
@@ -20,6 +22,7 @@ mod mask;
 mod merge;
 mod regions;
 mod review;
+mod shedding;
 #[cfg(test)]
 mod test_stream;
 mod tracker;
@@ -41,5 +44,6 @@ pub use inference::{
 pub use mask::FrameMask;
 pub use regions::{MotionRegionConfig, MotionRegionDetector, RegionTargets};
 pub use review::{ReviewFootage, ReviewGrouper, SeenObject};
+pub use shedding::SheddingConfig;
 pub use tracker::{Track, TrackEvent, Tracker, TrackerConfig};
 pub use zones::ZoneEvaluator;
