@@ -225,6 +225,8 @@ load with an error naming the keys.
 |---|---|---|---|
 | `enabled` | `true` | — | master switch for object detection |
 | `analysis_fps` | `5.0` | `[0.5, 30.0]` | frames a second each camera's analysis stream is sampled at; every access unit is still decoded ([ADR 0011](/developer/decisions/0011-cpu-only-analysis/)) |
+| `analysis_lag_threshold` | `1s` | `[100ms, 10s]` | lag, from a frame's arrival to its detections, past which a camera's results are late; while they stay late its sampling rate is halved step by step, and restored once they come within half of this ([cv/pipeline](cv/pipeline.md#rate-shedding)) |
+| `analysis_fps_floor` | `1.0` | `[0.5, 30.0]` | rate late results never lower sampling below; at or above `analysis_fps` it is never lowered |
 | `model_path` | `"models/yolo11n.onnx"` | — | YOLO11n/YOLOv8n ONNX; the default is the pinned, bundled `yolo11n` ([ADR 0055](/developer/decisions/0055-pinned-model-manifest-and-falcon-models-fetch/)) |
 | `input_size` | `320` | `[160, 1280]`, multiple of 32 | square model input side |
 | `execution_provider` | `"auto"` | `auto`, `openvino`, `cpu` | `auto` uses OpenVINO when the runtime has it, else the CPU provider; `openvino` fails startup without it |

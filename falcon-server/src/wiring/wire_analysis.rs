@@ -190,7 +190,11 @@ impl AnalysisRig {
     ) -> CameraAnalyzerConfig {
         CameraAnalyzerConfig {
             analysis_fps: self.detection.analysis_fps,
-            shedding: SheddingConfig::default(),
+            shedding: SheddingConfig {
+                min_fps: self.detection.analysis_fps_floor,
+                lag_threshold: self.detection.analysis_lag_threshold,
+                ..SheddingConfig::default()
+            },
             regions: MotionRegionConfig {
                 luma_threshold: cfg.motion_luma_threshold,
                 frame_height: self.detection.motion_frame_height,

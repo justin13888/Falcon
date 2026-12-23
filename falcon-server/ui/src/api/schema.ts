@@ -1930,6 +1930,19 @@ export interface components {
              *     30.
              */
             analysis_fps: number;
+            /**
+             * Format: double
+             * @description Analysis lag past which a camera's results are late and it is
+             *     sampled less often, until they come within half of this again; 0.1
+             *     to 10.
+             */
+            analysis_lag_threshold_seconds: number;
+            /**
+             * Format: double
+             * @description Rate that sampling is never lowered below, 0.5 to 30; at or above
+             *     `analysis_fps` it is never lowered.
+             */
+            analysis_fps_floor: number;
             /** @description The detector ONNX model, as a path on the server. */
             model_path: string;
             /** @description Lowercase hex SHA-256 the model must match. */
