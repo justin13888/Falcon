@@ -1257,6 +1257,7 @@ impl metrics::Recorder for SeriesRecorder {
 struct LiveCamera {
     detector: Arc<SlowDetector>,
     signal: Arc<HealthSignal>,
+    meter: Arc<CameraMeter>,
     metrics: Arc<SeriesRecorder>,
     feed: AnalysisFeed,
     keyframe: Bytes,
@@ -1273,6 +1274,7 @@ impl LiveCamera {
         let sink = Arc::new(MemorySink::default());
         let camera = CameraId::new();
         let health = HealthRegistry::new(bus.clone());
+        let meter = CameraStats::new().track(camera);
         let config = CameraAnalyzerConfig {
             analysis_fps: 16.0,
             shedding: SheddingConfig {
@@ -1311,13 +1313,15 @@ impl LiveCamera {
                 deferred: None,
             },
             &health,
-        );
+        )
+        .with_meter(meter.clone());
         let (feed, mut rx) = AnalysisFeed::channel(camera, 64);
         let cancel = CancellationToken::new();
         let stop = cancel.clone();
         Self {
             detector,
             signal: health.component(format!("cv:camera:{camera}")),
+            meter,
             metrics,
             feed,
             keyframe: Bytes::from(moving_square_stream(160, 160, 1, 24, |_| None).remove(0)),
@@ -1325,6 +1329,12 @@ impl LiveCamera {
             cancel,
             analyzer: tokio::spawn(async move { analyzer.run(&mut rx, stop).await }),
         }
+    }
+
+    /// The rate and shed steps the camera's meter reads.
+    fn metered(&self) -> Option<(f32, u32)> {
+        let rate = self.meter.snapshot().analysis_rate;
+        rate.map(|r| (r.fps, r.shed_steps))
     }
 
     /// Stream until `done`.
@@ -1388,6 +1398,7 @@ fn a_slow_detector_sheds_the_rate_until_it_recovers() {
         camera.stream_until(|c| c.metrics.rate() == Some(2.0)).await;
         assert_eq!(camera.metrics.rates(), [16.0, 8.0, 4.0, 2.0]);
         assert_eq!(camera.metrics.steps(), Some(3.0));
+        assert_eq!(camera.metered(), Some((2.0, 3)));
         assert!(camera.signal.is_degraded());
         // At 2 fps the 400 ms detector is asked every 500 ms, not at once.
         let gap = camera.median_call_gap(5).await;
@@ -1407,6 +1418,7 @@ fn a_slow_detector_sheds_the_rate_until_it_recovers() {
             .stream_until(|c| c.metrics.rate() == Some(16.0))
             .await;
         assert_eq!(camera.metrics.steps(), Some(0.0));
+        assert_eq!(camera.metered(), Some((16.0, 0)));
         assert!(!camera.signal.is_degraded());
         let gap = camera.median_call_gap(20).await;
         assert!(gap < Duration::from_millis(200), "called every {gap:?}");
@@ -1423,6 +1435,7 @@ fn stopping_while_shed_leaves_nothing_behind() {
         assert!(camera.signal.is_degraded());
         camera.stop().await;
         assert!(!camera.signal.is_degraded());
+        assert_eq!(camera.metered(), None);
         assert_eq!(camera.metrics.rate(), Some(0.0));
         assert_eq!(camera.metrics.steps(), Some(0.0));
     });

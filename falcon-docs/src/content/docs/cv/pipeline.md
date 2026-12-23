@@ -78,6 +78,7 @@ ever later
 | `falcon_vision_analysis_shed_steps{camera}` | how many times it is halved; above 0 while shedding |
 | `falcon_vision_analysis_lag_seconds` | the lag itself, over all cameras |
 | `cv:camera:{id}`, cause `analysis-rate` | degraded while shedding |
+| `analysis_rate` in `GET /api/system/camera-health` | the camera's rate and shed steps now; null while it is not analysed |
 
 A camera that sheds for long is asking for more than the machine has: lower
 `analysis_fps` or `max_regions_per_frame`, mask busy areas, or give inference

@@ -124,6 +124,8 @@ async fn a_slow_detector_leaves_no_gap_in_the_recording() {
         tx.send(Ok(frame.clone())).await.unwrap();
         feed.push(unit_from_frame(frame).unwrap());
         if shed_at.is_none() && signal.is_degraded() {
+            let rate = stats.snapshot(camera).unwrap().analysis_rate.unwrap();
+            assert!(rate.shed_steps > 0, "{rate:?}");
             shed_at = Some(pts);
         }
         tokio::time::sleep(Duration::from_millis(20)).await;

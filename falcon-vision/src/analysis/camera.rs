@@ -29,7 +29,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use falcon_core::{
-    CameraId, CameraMeter, HealthRegistry, HealthSignal, MaskConfig, ReviewItemRow, ZoneConfig,
+    AnalysisRate, CameraId, CameraMeter, HealthRegistry, HealthSignal, MaskConfig, ReviewItemRow,
+    ZoneConfig,
 };
 use jiff::Timestamp;
 use metrics::{counter, gauge, histogram};
@@ -138,8 +139,8 @@ impl CameraAnalyzer {
         }
     }
 
-    /// Report decoder lag and inference latency to the camera's meter
-    /// (adr/0060).
+    /// Report decoder lag, inference latency and the analysis rate to the
+    /// camera's meter (adr/0060, adr/0062).
     #[must_use]
     pub fn with_meter(mut self, meter: Arc<CameraMeter>) -> Self {
         self.meter = Some(meter);
@@ -161,7 +162,7 @@ impl CameraAnalyzer {
     ) {
         let mut state = State::new(&self);
         // An analyzer this one replaces may have died with its rate lowered.
-        self.report_rate(state.shedder.fps(), 0);
+        self.report_rate(Some(state.shedder.rate()));
         self.recover_rate("analyzer started at the configured rate");
         let mut review_tick = tokio::time::interval(REVIEW_TICK);
         review_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -195,7 +196,7 @@ impl CameraAnalyzer {
             }
             self.adjust_rate(&mut state);
         }
-        self.report_rate(0.0, 0);
+        self.report_rate(None);
         self.recover_rate("analyzer stopped");
         // Stopping ends the open review item where its last object was seen.
         let closed = state.review.close();
@@ -214,11 +215,12 @@ impl CameraAnalyzer {
         if !state.shedder.tick(Instant::now(), waiting) {
             return;
         }
-        let (fps, steps) = (state.shedder.fps(), state.shedder.steps());
+        let rate = state.shedder.rate();
+        let fps = rate.fps;
         state.sampler.set_fps(fps);
-        self.report_rate(fps, steps);
+        self.report_rate(Some(rate));
         let configured = self.config.analysis_fps;
-        if steps == 0 {
+        if rate.shed_steps == 0 {
             info!(camera_id = %self.camera_id, fps, "analysis rate restored");
             self.recover_rate("analysis is back at the configured rate");
         } else {
@@ -237,7 +239,12 @@ impl CameraAnalyzer {
         }
     }
 
-    fn report_rate(&self, fps: f32, steps: u32) {
+    /// `None` once the analyzer stopped, which the gauges read as 0.
+    fn report_rate(&self, rate: Option<AnalysisRate>) {
+        if let Some(meter) = &self.meter {
+            meter.analysis_rate(rate);
+        }
+        let (fps, steps) = rate.map_or((0.0, 0), |r| (r.fps, r.shed_steps));
         let camera = self.camera_id.to_string();
         gauge!("falcon_vision_analysis_fps", "camera" => camera.clone()).set(f64::from(fps));
         gauge!("falcon_vision_analysis_shed_steps", "camera" => camera).set(f64::from(steps));

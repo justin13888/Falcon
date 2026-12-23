@@ -50,6 +50,7 @@ pub use settings::{
     UpdateSettings,
 };
 pub use system::{
-    AuditEntry, BuildIdentity, CameraFootage, CameraGaps, CameraHealth, DiscoveredCamera,
-    ForecastOutcome, HealthStatus, Latency, StorageDisk, StorageForecast, StorageHealth,
+    AnalysisRate, AuditEntry, BuildIdentity, CameraFootage, CameraGaps, CameraHealth,
+    DiscoveredCamera, ForecastOutcome, HealthStatus, Latency, StorageDisk, StorageForecast,
+    StorageHealth,
 };

@@ -2581,6 +2581,24 @@ export interface components {
             p95_seconds: number;
         };
         /**
+         * @description The rate a camera's frames are analysed at now. It is lowered in steps
+         *     while results come later than `detection.analysis_lag_threshold`, and
+         *     restored once they are prompt; recording is unaffected.
+         */
+        AnalysisRate: {
+            /**
+             * Format: double
+             * @description Frames a second the camera's analysis stream is sampled at;
+             *     `detection.analysis_fps` unless lowered.
+             */
+            fps: number;
+            /**
+             * Format: uint32
+             * @description How many steps the rate is lowered by; 0 at the configured rate.
+             */
+            shed_steps: number;
+        };
+        /**
          * @description What one camera is doing right now. Every measurement is null while this
          *     server is not running the camera.
          */
@@ -2624,6 +2642,11 @@ export interface components {
              *     last minute; null when none was inferred, as in a still scene.
              */
             inference_latency?: components["schemas"]["Latency"] | null;
+            /**
+             * @description How often frames are analysed; null while analysis is not running
+             *     for the camera.
+             */
+            analysis_rate?: components["schemas"]["AnalysisRate"] | null;
         };
         /** @description One filesystem storage root. */
         StorageDisk: {

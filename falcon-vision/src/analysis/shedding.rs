@@ -9,6 +9,8 @@
 
 use std::time::{Duration, Instant};
 
+use falcon_core::AnalysisRate;
+
 /// The least a rate is ever lowered to, whatever the configured floor.
 const LEAST_FPS: f32 = 0.1;
 
@@ -94,13 +96,16 @@ impl RateShedder {
     }
 
     /// The rate to analyse at.
-    pub(crate) fn fps(&self) -> f32 {
+    fn fps(&self) -> f32 {
         self.fps_at(self.steps)
     }
 
-    /// How many steps below the configured rate that is.
-    pub(crate) fn steps(&self) -> u32 {
-        self.steps
+    /// The same, with how many steps below the configured rate it is.
+    pub(crate) fn rate(&self) -> AnalysisRate {
+        AnalysisRate {
+            fps: self.fps(),
+            shed_steps: self.steps,
+        }
     }
 
     /// Never above the configured rate, nor below the lower of that and the

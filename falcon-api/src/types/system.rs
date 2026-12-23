@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::CameraState;
+use super::settings::wide;
 use crate::discovery::DiscoveredDeviceInfo;
 
 /// A component's health.
@@ -78,6 +79,9 @@ pub struct CameraHealth {
     /// From handing a frame to object detection to its result, over the
     /// last minute; null when none was inferred, as in a still scene.
     pub inference_latency: Option<Latency>,
+    /// How often frames are analysed; null while analysis is not running
+    /// for the camera.
+    pub analysis_rate: Option<AnalysisRate>,
 }
 
 impl CameraHealth {
@@ -98,6 +102,9 @@ impl CameraHealth {
             inference_latency: measured
                 .and_then(|m| m.inference_latency)
                 .map(Latency::from),
+            analysis_rate: measured
+                .and_then(|m| m.analysis_rate)
+                .map(AnalysisRate::from),
         }
     }
 }
@@ -137,6 +144,27 @@ impl From<falcon_core::LatencySummary> for Latency {
         Self {
             mean_seconds: l.mean.as_secs_f64(),
             p95_seconds: l.p95.as_secs_f64(),
+        }
+    }
+}
+
+/// The rate a camera's frames are analysed at now. It is lowered in steps
+/// while results come later than `detection.analysis_lag_threshold`, and
+/// restored once they are prompt; recording is unaffected.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Schema)]
+pub struct AnalysisRate {
+    /// Frames a second the camera's analysis stream is sampled at;
+    /// `detection.analysis_fps` unless lowered.
+    pub fps: f64,
+    /// How many steps the rate is lowered by; 0 at the configured rate.
+    pub shed_steps: u32,
+}
+
+impl From<falcon_core::AnalysisRate> for AnalysisRate {
+    fn from(r: falcon_core::AnalysisRate) -> Self {
+        Self {
+            fps: wide(r.fps),
+            shed_steps: r.shed_steps,
         }
     }
 }

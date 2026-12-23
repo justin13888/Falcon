@@ -48,13 +48,13 @@ fn the_rate_steps_down_to_the_floor_and_back() {
         down.push(rig.shedder.fps());
     }
     assert_eq!(down, [2.5, 1.25, 1.0]);
-    assert_eq!(rig.shedder.steps(), 3);
+    assert_eq!(rig.shedder.rate().shed_steps, 3);
     let mut up = Vec::new();
     while rig.windows_to_change(PROMPT, 10) == Some(5) {
         up.push(rig.shedder.fps());
     }
     assert_eq!(up, [1.25, 2.5, 5.0]);
-    assert_eq!(rig.shedder.steps(), 0);
+    assert_eq!(rig.shedder.rate().shed_steps, 0);
 }
 
 /// One late window, or a late minority in every window, is not lag that
@@ -209,18 +209,18 @@ proptest! {
         let config = SheddingConfig { min_fps, ..SheddingConfig::default() };
         let mut rig = Rig::new(fps, config.clone());
         for lags in windows {
-            let (before, steps) = (rig.shedder.fps(), rig.shedder.steps());
+            let (before, steps) = (rig.shedder.fps(), rig.shedder.rate().shed_steps);
             let lags: Vec<_> = lags.into_iter().map(Duration::from_millis).collect();
             let changed = rig.window(&lags);
             let after = rig.shedder.fps();
             prop_assert!(after <= fps && after >= min_fps.min(fps));
             prop_assert_eq!(changed, before != after);
-            prop_assert_eq!(steps.abs_diff(rig.shedder.steps()), u32::from(changed));
+            prop_assert_eq!(steps.abs_diff(rig.shedder.rate().shed_steps), u32::from(changed));
         }
         for _ in 0..config.max_restore_windows * 7 {
             rig.window(&[PROMPT]);
         }
         prop_assert_eq!(rig.shedder.fps(), fps);
-        prop_assert_eq!(rig.shedder.steps(), 0);
+        prop_assert_eq!(rig.shedder.rate().shed_steps, 0);
     }
 }
