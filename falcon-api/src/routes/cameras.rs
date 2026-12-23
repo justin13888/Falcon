@@ -391,8 +391,9 @@ pub(crate) async fn update_camera(
 /// it answers 409.
 const PATCH_ATTEMPTS: u32 = 3;
 
-/// Removes a camera and stops its chain. Recorded footage stays until
-/// retention removes it.
+/// Removes a camera and stops its chain. Its recorded footage is deleted
+/// with it, so a camera with footage under a hold, or being exported, is a
+/// 409.
 #[kynos::delete("/cameras/{camera_id}")]
 pub(crate) async fn remove_camera(
     caller: Scoped<Caller, Admin>,

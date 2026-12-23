@@ -2,7 +2,8 @@
 //!
 //! Every operation lives under `/api` and requires a credential
 //! ([`Caller`](crate::security::Caller)) holding the permission it names:
-//! `view` to read, `operate` to mark events, `admin` to configure. A
+//! `view` to read, `operate` to mark events and hold footage, `admin` to
+//! configure. A
 //! resource on a camera the caller is not granted answers 404. Four
 //! operations take no credential: `/version`, because the AGPL source offer
 //! must not demand one, and sign-in and first-run setup, which issue one.
@@ -15,6 +16,7 @@ mod cameras;
 mod events;
 mod export;
 mod faces;
+mod holds;
 mod me;
 mod recordings;
 mod review;
@@ -200,6 +202,13 @@ pub(crate) fn router() -> Router<Api> {
                 .mount(kynos::routes![
                     system::camera_health,
                     system::storage_health
+                ])
+                .mount(kynos::routes![
+                    holds::hold_camera_range,
+                    holds::hold_review_item,
+                    holds::list_holds,
+                    holds::get_hold,
+                    holds::delete_hold,
                 ]),
         )
         .mount(kynos::routes![system::version])

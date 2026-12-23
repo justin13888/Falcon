@@ -4,14 +4,15 @@ status: draft
 ---
 
 **Owns:** `falcon-record/src/retention.rs`, `falcon-record/src/schedule.rs`, `falcon-record/src/orphan.rs`
-**Related:** [ADR 0044](/developer/decisions/0044-recording-modes-schedules-and-retention-tiers/), [../configuration.md](../configuration.md) (`cameras.*.recording`), [../storage/interface.md](../storage/interface.md) (`delete`), [../server/wiring.md](../server/wiring.md), [../core/shutdown.md](../core/shutdown.md)
+**Related:** [ADR 0063](/developer/decisions/0063-recording-and-retention-with-holds-that-survive/), [../configuration.md](../configuration.md) (`cameras.*.recording`), [../storage/interface.md](../storage/interface.md) (`delete`), [../server/wiring.md](../server/wiring.md), [../core/shutdown.md](../core/shutdown.md)
 
 ## Purpose
 
-Keep each camera's footage by its recording settings (adr/0044) and
+Keep each camera's footage by its recording settings (adr/0063) and
 delete the rest — whole chunks, object then row. The recorder writes every
-frame; this sweeper is where recording modes, schedules, tiers and quotas
-take effect, and the only component that removes recorded data.
+frame; this sweeper is where recording modes, schedules, tiers, quotas and
+holds take effect. Besides it only deleting a camera removes recorded
+footage: the rows go by cascade and the orphan sweep collects the objects.
 
 ## Design
 
@@ -64,6 +65,37 @@ No sweep, eviction or orphan pass runs unless the primary store is verified
 to match the database at that moment
 ([../storage/identity.md](../storage/identity.md), adr/0061).
 
+### Holds
+
+A retention hold (adr/0063) keeps footage until it is released. It is on a
+review item, whose span is read from the item at each check, or on a camera
+and time range, and it pins every sealed chunk of that camera its span
+touches, whole.
+
+- **Nothing deletes a held chunk**: not expiry, the `discard` tier, the
+  quota or disk-pressure eviction. The feeds each of them deletes from
+  leave held chunks out (`ChunkRepo::list_sealed_in_tier`,
+  `list_quota_candidates`, `list_oldest_sealed`), and `delete_one` asks
+  `ChunkRepo::is_held` again right before the object goes, because a hold
+  may be placed between the listing and the deletion.
+- **A held chunk is tiered and counted.** Its bytes count towards
+  `quota_bytes`, so a hold displaces the camera's other footage. Once held
+  footage alone exceeds the quota, every sweep deletes all the rest;
+  `GET /api/system/storage-health` then warns `held_exceeds_quota`.
+- **Releasing** a hold leaves its chunks to their tier at the next pass.
+- **A camera with a hold cannot be deleted** (409), since its footage would
+  go with it.
+- **An export job** holds its range from submission until it finishes,
+  fails or is removed ([hls.md](hls.md)): a 10-minute lease the queue renews
+  every 3, so a crash leaves nothing pinned.
+
+| Route | Needs | |
+|---|---|---|
+| `POST /api/cameras/{camera_id}/holds` | `operate` | hold `from`..`to` |
+| `POST /api/review/{review_item_id}/holds` | `operate` | hold a review item |
+| `GET /api/holds`, `GET /api/holds/{hold_id}` | `view` | holds on the caller's cameras, newest first; never an export's |
+| `DELETE /api/holds/{hold_id}` | `operate` | release |
+
 ### Orphan reconciliation — `OrphanSweeper` (`orphan.rs`)
 
 An object no row references — a chunk whose row retention deleted but
@@ -114,14 +146,14 @@ the `DiskPressure` view of the `DiskMonitor`
   `falcon_storage_eviction_active` gauge goes to 1, and the loop deletes
   the **oldest sealed** chunks — `ChunkRepo::list_oldest_sealed`, by
   `ended_at`, whatever their recording's status: a recording that runs
-  for weeks is evictable too, while an open chunk never is — in batches
+  for weeks is evictable too, while an open or held chunk never is — in batches
   of 2 chunks (`EVICTION_BATCH`, about two minutes of footage) through
   the same object-first `delete_one` as retention, counting
   `falcon_storage_evicted_chunks_total{camera}` and re-sampling pressure
   between batches.
 - **Stop:** at `watermark + storage.disk_evict_hysteresis_bytes`
   (recover + gauge 0), when candidates run out (`error!` — the disk is
-  full of non-evictable data), when pressure becomes unmeasurable, or at
+  full of held footage or other non-evictable data), when pressure becomes unmeasurable, or at
   a hard per-pass cap of 16 chunks (`EVICTION_PASS_CAP`, about 16 minutes
   of footage; still-degraded state continues next tick).
 
@@ -166,8 +198,9 @@ at boot naming the flag.
   alive at the cost of the oldest data, and the override is loud
   (`storage:disk` degradation → `systemHealth`, eviction gauge,
   per-camera counter, `warn!`/`error!` naming the keys) so a
-  retention-promise breach is never silent. Active recordings are
-  excluded structurally (SQL join), not by policy. Rejected: readiness-
+  retention-promise breach is never silent. A hold is the exception
+  (adr/0063): somebody asked for exactly that footage, so a disk full of it
+  stays full. Open chunks are excluded structurally, not by policy. Rejected: readiness-
   degradation-only (recording dies at ENOSPC anyway, just later and
   uncontrolled) and evicting within retention windows only (defeats the
   purpose exactly when it matters).

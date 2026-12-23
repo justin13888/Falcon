@@ -23,8 +23,12 @@ pub struct TierUsage {
     pub bytes: u64,
     /// The part of `bytes` in chunks that ended in the asked window.
     pub window_bytes: u64,
-    /// When the oldest of these chunks ended.
-    pub oldest_ended_at: Timestamp,
+    /// The part of `bytes` in chunks a retention hold pins (adr/0063).
+    pub held_bytes: u64,
+    /// When the oldest of these chunks no hold pins ended; `None` when all
+    /// are held. A held chunk outlives what retention deletes around it, so
+    /// its age says nothing about the rest.
+    pub oldest_unheld_at: Option<Timestamp>,
 }
 
 #[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
@@ -85,8 +89,9 @@ pub trait ChunkRepo: Send + Sync + 'static {
     /// The bytes of the camera's tiered chunks: what its quota counts. A
     /// sealed chunk still awaiting its tier is not counted (adr/0044).
     async fn tiered_bytes(&self, camera_id: CameraId) -> Result<u64, DbError>;
-    /// Every camera's sealed bytes by tier, and how many of them ended in
-    /// `(after, until]`, and its oldest: what storage forecasts are made from (adr/0060).
+    /// Every camera's sealed bytes by tier, how many of them ended in
+    /// `(after, until]` and how many are held, and its oldest unheld: what
+    /// storage forecasts are made from (adr/0060, adr/0063).
     /// Reads every chunk row.
     async fn usage_by_tier(
         &self,
@@ -349,14 +354,19 @@ impl ChunkRepo for SqlxChunkRepo {
         after: Timestamp,
         until: Timestamp,
     ) -> Result<Vec<TierUsage>, DbError> {
-        on_pool!(self.pool, |p| sqlx::query(
+        on_pool!(self.pool, |p| sqlx::query(concat!(
             "SELECT camera_id, tier, CAST(SUM(size_bytes) AS BIGINT) AS bytes, \
              CAST(SUM(CASE WHEN ended_at > $1 AND ended_at <= $2 THEN size_bytes ELSE 0 END) \
-             AS BIGINT) AS window_bytes, MIN(ended_at) AS oldest_ended_at \
-             FROM chunks WHERE state = 'sealed' GROUP BY camera_id, tier"
-        )
+             AS BIGINT) AS window_bytes, \
+             CAST(SUM(CASE WHEN held THEN size_bytes ELSE 0 END) AS BIGINT) AS held_bytes, \
+             MIN(CASE WHEN held THEN NULL ELSE ended_at END) AS oldest_unheld_at \
+             FROM (SELECT camera_id, tier, size_bytes, ended_at, ",
+            held_chunk!("$3"),
+            " AS held FROM chunks WHERE state = 'sealed') AS c GROUP BY camera_id, tier"
+        ))
         .bind(SqlTimestamp(after))
         .bind(SqlTimestamp(until))
+        .bind(SqlTimestamp(Timestamp::now()))
         .fetch_all(p)
         .await?
         .iter()
@@ -427,7 +437,10 @@ fn row_to_usage(row: &impl DbRow) -> Result<TierUsage, DbError> {
         tier: parse_tier(row)?,
         bytes: bytes("bytes")?,
         window_bytes: bytes("window_bytes")?,
-        oldest_ended_at: row.column::<SqlTimestamp>("oldest_ended_at")?.0,
+        held_bytes: bytes("held_bytes")?,
+        oldest_unheld_at: row
+            .column::<Option<SqlTimestamp>>("oldest_unheld_at")?
+            .map(|t| t.0),
     })
 }
 
@@ -863,9 +876,12 @@ mod tests {
 
     /// Usage sums each camera's sealed chunks per tier, and its window takes
     /// a chunk by its end, exclusive of the start and inclusive of the end.
+    /// Held bytes are counted once however many holds pin them, and the
+    /// oldest is the oldest no hold pins.
     async fn usage_is_split_by_camera_and_tier_and_windowed_by_end(pool: Pool) {
         let (pool, cam, rec) = setup(pool).await;
         let (_, other, other_rec) = setup(pool.clone()).await;
+        let holds = SqlxHoldRepo::new(pool.clone());
         let repo = SqlxChunkRepo::new(pool);
         let base = Timestamp::now() - SignedDuration::from_hours(1);
         let min = |m: i64| base + SignedDuration::from_mins(m);
@@ -883,20 +899,56 @@ mod tests {
         sealed(&repo, (other, other_rec), 0, min(1), 7, false).await;
         repo.open(&chunk(cam, rec, 9, min(9))).await.unwrap();
 
-        let mut usage = repo.usage_by_tier(min(1), min(3)).await.unwrap();
-        usage.sort_by_key(|u| std::cmp::Reverse(u.bytes));
+        let usage = || async {
+            let mut usage = repo.usage_by_tier(min(1), min(3)).await.unwrap();
+            usage.sort_by_key(|u| std::cmp::Reverse(u.bytes));
+            usage
+        };
         let row = |camera_id, tier, bytes, window_bytes, oldest| TierUsage {
             camera_id,
             tier,
             bytes,
             window_bytes,
-            oldest_ended_at: min(oldest),
+            held_bytes: 0,
+            oldest_unheld_at: Some(min(oldest)),
         };
         assert_eq!(
-            usage,
+            usage().await,
             [
                 row(cam, ChunkTier::Event, 1_000, 0, 4),
                 row(cam, ChunkTier::Continuous, 111, 110, 1),
+                row(other, ChunkTier::Pending, 7, 7, 2),
+            ]
+        );
+
+        // Chunk 0 held twice over, and all of the event footage.
+        for second in [30, 30, 210] {
+            let at = base + SignedDuration::from_secs(second);
+            holds
+                .create(&Hold {
+                    id: HoldId::new(),
+                    camera_id: cam,
+                    review_item_id: None,
+                    from: at,
+                    to: Some(at),
+                    created_by: "user:a".into(),
+                    created_at: base,
+                })
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            usage().await,
+            [
+                TierUsage {
+                    held_bytes: 1_000,
+                    oldest_unheld_at: None,
+                    ..row(cam, ChunkTier::Event, 1_000, 0, 4)
+                },
+                TierUsage {
+                    held_bytes: 1,
+                    ..row(cam, ChunkTier::Continuous, 111, 110, 2)
+                },
                 row(other, ChunkTier::Pending, 7, 7, 2),
             ]
         );
