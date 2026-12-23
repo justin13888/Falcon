@@ -24,6 +24,17 @@ use tracing::{info, warn};
 /// (cv/audio.md D3).
 const AUDIO_FRAME_QUEUE_CAPACITY: usize = 256;
 
+/// The provider and thread budget `detection` configures for every detector
+/// session (adr/0012).
+fn session_tuning(detection: &DetectionConfig) -> SessionTuning {
+    let cores = std::thread::available_parallelism().map_or(1, usize::from);
+    SessionTuning {
+        provider: detection.execution_provider,
+        openvino_device: detection.openvino_device.clone(),
+        intra_threads: detection.resolved_inference_threads(cores),
+    }
+}
+
 /// Resolve the object detector per the [server/wiring] implementation-selection
 /// matrix (Object detector row). `detection.model_path` is run through
 /// [`ModelStore::ensure`] ([cv/models](../../docs/cv/models.md)), verifying
@@ -48,12 +59,7 @@ pub(super) async fn select_object_detector(
             // and *panics* when libonnxruntime is absent, which would leave
             // analysis panicking on every restart instead of failing here.
             ensure_ort_runtime()?;
-            let cores = std::thread::available_parallelism().map_or(1, usize::from);
-            let tuning = SessionTuning {
-                provider: detection.execution_provider,
-                openvino_device: detection.openvino_device.clone(),
-                intra_threads: detection.resolved_inference_threads(cores),
-            };
+            let tuning = session_tuning(detection);
             let detector = OrtYoloDetector::load_tuned(
                 &handle,
                 YoloConfig {
@@ -96,7 +102,8 @@ pub(super) async fn select_object_detector(
 /// - **file present (and, if a hash is configured, verified)** → the production
 ///   SCRFD or RetinaFace decoder [`load_face_detector`] picks from the
 ///   model's output heads, its score threshold wired from
-///   `face.detector_confidence`;
+///   `face.detector_confidence`, on the execution provider and thread
+///   budget `detection` configures, as the object detector runs;
 /// - **file absent** (`CvError::ModelNotFound`) → an inert [`StubFaceDetector`]
 ///   with an empty face list and a prominent startup `warn!`;
 /// - **integrity failure** / any other error → propagated so startup aborts
@@ -116,7 +123,7 @@ pub(super) async fn select_face_detector(
 /// verified-model branch without an ONNX model or runtime.
 pub(super) async fn select_face_detector_with(
     face: &FaceConfig,
-    _detection: &DetectionConfig,
+    detection: &DetectionConfig,
     load: impl FnOnce(
         &ModelHandle,
         f32,
@@ -130,8 +137,8 @@ pub(super) async fn select_face_detector_with(
     .await
     {
         Ok(handle) => {
-            let (detector, family) =
-                load(&handle, face.detector_confidence, &SessionTuning::default())?;
+            let tuning = session_tuning(detection);
+            let (detector, family) = load(&handle, face.detector_confidence, &tuning)?;
             info!(
                 model = %handle.path.display(),
                 sha256 = %handle.sha256,

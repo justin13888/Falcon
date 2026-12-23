@@ -29,6 +29,7 @@ use crate::error::CvError;
 use crate::face::{FaceDetection, FaceDetector};
 use crate::image_ops::{letterbox, rgb_to_tensor, unletterbox_bbox, unletterbox_point};
 use crate::model_store::ModelHandle;
+use crate::ort_runtime::{SessionTuning, tuned_session};
 
 /// RetinaFace inference parameters.
 #[derive(Debug, Clone)]
@@ -78,11 +79,11 @@ impl std::fmt::Debug for OrtRetinaFaceDetector {
 }
 
 impl OrtRetinaFaceDetector {
-    /// Load the model from the given handle. The caller is expected to have
-    /// already run [`crate::ModelStore::ensure`] for integrity verification.
+    /// Load on the default tuning. The caller is expected to have already run
+    /// [`crate::ModelStore::ensure`]; [`crate::load_face_detector`] takes an
+    /// explicit provider and thread budget.
     pub fn load(handle: &ModelHandle, config: RetinaFaceConfig) -> Result<Self, CvError> {
-        let session = Session::builder(crate::ort_runtime::ort_environment()?)?
-            .commit_from_file(&handle.path)?;
+        let (session, _provider) = tuned_session(&handle.path, &SessionTuning::default())?;
         Ok(Self::from_session(session, config))
     }
 
