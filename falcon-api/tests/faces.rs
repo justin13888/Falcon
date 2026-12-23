@@ -205,6 +205,21 @@ async fn several_photos_enroll_one_person_together() {
     h.client.assert_conformance();
 }
 
+/// A taken name is a conflict, not a second person or more photos of the
+/// first, and leaves no enrollment behind.
+#[tokio::test]
+async fn a_taken_name_enrolls_nobody() {
+    let h = Harness::new().await;
+    seed(&h, h.camera("door").await, "carol", 0, None).await;
+    enroll(&h, json!({ "name": "carol", "photos": [PHOTO, PHOTO] }))
+        .await
+        .assert_problem(409, &format!("{PROBLEM_BASE}conflict"));
+    let faces = &h.infra.repos.faces;
+    assert_eq!(faces.list_identities(10, 0).await.unwrap().len(), 1);
+    assert_eq!(faces.list_enrollments().await.unwrap().len(), 1);
+    h.client.assert_conformance();
+}
+
 /// A photo without exactly one face is refused by its number, and the good
 /// photo before it is not enrolled either.
 #[tokio::test]

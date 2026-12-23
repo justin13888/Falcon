@@ -137,32 +137,29 @@ pub(crate) async fn enroll_face(
     // Every photo is judged before anything is written.
     let embeddings = embed_photos(&api, &input.photos).await?;
     let now = Timestamp::now();
-    let identity_id = match existing {
-        Some(id) => id,
-        None => {
-            let row = falcon_db::FaceIdentity {
-                id: FaceIdentityId::new(),
-                name,
-                description: None,
-                created_at: now,
-                updated_at: now,
-            };
-            api.repositories.faces.create_identity(&row).await?;
-            row.id
-        }
-    };
-    for embedding in embeddings {
-        api.repositories
-            .faces
-            .add_enrollment(&falcon_db::FaceEnrollment {
-                id: FaceEnrollmentId::new(),
-                identity_id,
-                embedding,
-                source_storage_key: None,
-                created_at: now,
-            })
-            .await?;
-    }
+    // The default is a fresh id.
+    let identity_id = existing.unwrap_or_default();
+    let created = existing.is_none().then_some(falcon_db::FaceIdentity {
+        id: identity_id,
+        name,
+        description: None,
+        created_at: now,
+        updated_at: now,
+    });
+    let enrollments: Vec<_> = embeddings
+        .into_iter()
+        .map(|embedding| falcon_db::FaceEnrollment {
+            id: FaceEnrollmentId::new(),
+            identity_id,
+            embedding,
+            source_storage_key: None,
+            created_at: now,
+        })
+        .collect();
+    api.repositories
+        .faces
+        .enroll(created.as_ref(), &enrollments)
+        .await?;
     refresh_matcher(&api, "enroll_face").await;
     record_audit(
         &api,
