@@ -62,7 +62,7 @@ steadily, raise `motion_lightswitch_fraction`.
 
 When the CPU cannot keep up, a camera is analysed less often rather than
 ever later
-([ADR 0061](/developer/decisions/0061-shed-analysis-rate-while-results-stay-late/),
+([ADR 0062](/developer/decisions/0062-shed-analysis-rate-while-results-stay-late/),
 `falcon-vision/src/analysis/shedding.rs`). Recording is never slowed.
 
 - While most of a camera's detections come later than

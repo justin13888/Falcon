@@ -901,12 +901,12 @@ pub struct DetectionConfig {
     pub analysis_fps: f32,
     /// Analysis lag, from a frame's arrival to its detections, past which a
     /// result is late. A camera whose results stay late is sampled less
-    /// often until they come within half of this again (adr/0061).
+    /// often until they come within half of this again (adr/0062).
     #[serde(with = "humantime_serde_compat")]
     #[validate(custom(function = "validate_analysis_lag_threshold"))]
     pub analysis_lag_threshold: Duration,
     /// Rate, in frames per second, late results never lower a camera's
-    /// sampling below (adr/0061). At or above `analysis_fps`, the rate is
+    /// sampling below (adr/0062). At or above `analysis_fps`, the rate is
     /// never lowered.
     #[validate(range(min = 0.5, max = 30.0))]
     pub analysis_fps_floor: f32,
@@ -1051,7 +1051,7 @@ fn validate_review_gap(gap: &Duration) -> Result<(), ValidationError> {
 
 /// Bounds on `detection.analysis_lag_threshold`: under a tenth of a second
 /// a healthy pool reads as late, and past ten seconds a camera is all but
-/// unwatched before anything is done about it (adr/0061).
+/// unwatched before anything is done about it (adr/0062).
 fn validate_analysis_lag_threshold(lag: &Duration) -> Result<(), ValidationError> {
     if (Duration::from_millis(100)..=Duration::from_secs(10)).contains(lag) {
         Ok(())
@@ -2187,7 +2187,7 @@ mod tests {
         }
     }
 
-    /// The rate-shedding knobs (adr/0061) accept their documented bounds and
+    /// The rate-shedding knobs (adr/0062) accept their documented bounds and
     /// nothing past them; a floor above the rate is allowed, and turns
     /// shedding off.
     #[test]

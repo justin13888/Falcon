@@ -1378,7 +1378,7 @@ fn with_live_camera(delay: Duration, test: impl AsyncFnOnce(LiveCamera)) {
     });
 }
 
-/// adr/0061: a detector that stays slow has the camera's rate stepped down
+/// adr/0062: a detector that stays slow has the camera's rate stepped down
 /// to the floor, which reaches the detector, with lag bounded throughout;
 /// once it is fast again the configured rate comes back.
 #[test]

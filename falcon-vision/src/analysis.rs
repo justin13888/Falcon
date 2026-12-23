@@ -8,7 +8,7 @@
 //! pixels in every frame before any of that, and its tracked objects are
 //! grouped into review items whose severity its zones decide (adr/0038). A
 //! camera whose results stay late is sampled less often until they are
-//! prompt again (adr/0061).
+//! prompt again (adr/0062).
 
 mod camera;
 mod decode;

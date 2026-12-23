@@ -213,7 +213,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = CameraAnalyzerConfig {
         analysis_fps: 10.0,
         // Halve the rate, to 1 fps at least, while results come over a
-        // second late (adr/0061).
+        // second late (adr/0062).
         shedding: SheddingConfig::default(),
         regions: MotionRegionConfig::default(),
         tracker: TrackerConfig::default(),

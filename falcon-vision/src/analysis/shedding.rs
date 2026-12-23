@@ -1,5 +1,5 @@
 //! Lowering one camera's analysis rate while the machine cannot keep up
-//! (adr/0061).
+//! (adr/0062).
 //!
 //! Lag cannot grow without bound, since a camera has one request out at a
 //! time, but a saturated pool still answers late and spends its time on

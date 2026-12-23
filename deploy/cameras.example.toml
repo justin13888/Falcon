@@ -27,7 +27,7 @@
 enabled = true
 analysis_fps = 5.0
 # While a camera's detections come later than this, it is sampled less often,
-# down to the floor (adr/0061); recording is unaffected. Defaults shown.
+# down to the floor (adr/0062); recording is unaffected. Defaults shown.
 # analysis_lag_threshold = "1s"
 # analysis_fps_floor = 1.0      # at or above analysis_fps: never lowered
 confidence_threshold = 0.45

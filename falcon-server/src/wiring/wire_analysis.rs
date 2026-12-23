@@ -450,7 +450,7 @@ pub(crate) fn test_rig(
 #[cfg(test)]
 mod tests;
 
-/// Rate shedding against the recording it must not touch (adr/0061).
+/// Rate shedding against the recording it must not touch (adr/0062).
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod shedding_tests {

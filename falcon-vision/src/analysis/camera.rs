@@ -10,7 +10,7 @@
 //! update the motion background but are not inferred, so a saturated pool
 //! costs this camera analysis rate, never memory. While results stay late the
 //! sampler's rate itself is stepped down, and back up once they are prompt
-//! (adr/0061); only analysis is shed, never recording. Each result updates the
+//! (adr/0062); only analysis is shed, never recording. Each result updates the
 //! tracker; every confirmed track matched is offered to the camera's review
 //! item with the zones it counts in (adr/0038), which leaves out a stationary
 //! one that was only re-checked (adr/0059), a newly confirmed track becomes
@@ -56,7 +56,7 @@ use crate::decoder::KeyframeCodec;
 #[derive(Debug, Clone)]
 pub struct CameraAnalyzerConfig {
     pub analysis_fps: f32,
-    /// When that rate is lowered because results come late (adr/0061).
+    /// When that rate is lowered because results come late (adr/0062).
     pub shedding: SheddingConfig,
     pub regions: MotionRegionConfig,
     pub tracker: TrackerConfig,
@@ -205,7 +205,7 @@ impl CameraAnalyzer {
     }
 
     /// Lower or restore the analysis rate as this camera's lag asks
-    /// (adr/0061).
+    /// (adr/0062).
     fn adjust_rate(&self, state: &mut State) {
         let waiting = state
             .inflight
