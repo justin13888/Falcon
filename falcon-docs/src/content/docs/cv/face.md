@@ -104,10 +104,20 @@ Pinned pipeline:
 
 ### Choosing the decoder (`ort_face.rs`)
 
-`load_face_detector(&ModelHandle, confidence)` opens the session once and
-picks the decoder from the model's output count: three heads are
-RetinaFace, six or nine are SCRFD (adr/0055). The configuration names a
-file, never a family. Any other count is a load error.
+`load_face_detector(&ModelHandle, confidence, &SessionTuning)` opens the
+session once and picks the decoder from the model's output count: three
+heads are RetinaFace, six or nine are SCRFD (adr/0055). The configuration
+names a file, never a family. Any other count is a load error.
+
+The session runs on the object detector's settings:
+`detection.execution_provider`, `detection.openvino_device` and
+`detection.inference_threads` (adr/0012). There are no separate `face.*`
+keys for them, so `execution_provider = "openvino"` on a runtime without
+OpenVINO fails startup for the face detector too.
+
+These settings do not reach the embedder yet: `OrtArcFaceEmbedder::load`
+opens its session with ONNX Runtime's defaults, the CPU provider with a
+thread per core (issue 121).
 
 ### `OrtScrfdDetector` (`ort_scrfd.rs`)
 

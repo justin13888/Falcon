@@ -9,9 +9,10 @@ use falcon_db::Repositories;
 use falcon_vision::{
     AnalyzerAudioFrame, ArcFaceConfig, AudioBatchConfig, AudioBatchScheduler, AudioClassifier,
     AudioStreamSpec, BatchAudioScorer, BatchDetector, CosineFaceMatcher, CvError, FaceDetector,
-    FaceEmbedder, FaceMatcher, G711Law, ModelHandle, ModelStore, OrtArcFaceEmbedder,
-    OrtYamnetClassifier, OrtYoloDetector, SessionTuning, StubAudioClassifier, StubFaceDetector,
-    StubFaceEmbedder, YamnetConfig, YoloConfig, ensure_ort_runtime, load_face_detector,
+    FaceDetectorFamily, FaceEmbedder, FaceMatcher, G711Law, ModelHandle, ModelStore,
+    OrtArcFaceEmbedder, OrtYamnetClassifier, OrtYoloDetector, SessionTuning, StubAudioClassifier,
+    StubFaceDetector, StubFaceEmbedder, YamnetConfig, YoloConfig, ensure_ort_runtime,
+    load_face_detector,
 };
 use tracing::{info, warn};
 
@@ -22,6 +23,17 @@ use tracing::{info, warn};
 /// analyzer costs analysis latency, never recording throughput
 /// (cv/audio.md D3).
 const AUDIO_FRAME_QUEUE_CAPACITY: usize = 256;
+
+/// The provider and thread budget `detection` configures for every detector
+/// session (adr/0012).
+fn session_tuning(detection: &DetectionConfig) -> SessionTuning {
+    let cores = std::thread::available_parallelism().map_or(1, usize::from);
+    SessionTuning {
+        provider: detection.execution_provider,
+        openvino_device: detection.openvino_device.clone(),
+        intra_threads: detection.resolved_inference_threads(cores),
+    }
+}
 
 /// Resolve the object detector per the [server/wiring] implementation-selection
 /// matrix (Object detector row). `detection.model_path` is run through
@@ -47,12 +59,7 @@ pub(super) async fn select_object_detector(
             // and *panics* when libonnxruntime is absent, which would leave
             // analysis panicking on every restart instead of failing here.
             ensure_ort_runtime()?;
-            let cores = std::thread::available_parallelism().map_or(1, usize::from);
-            let tuning = SessionTuning {
-                provider: detection.execution_provider,
-                openvino_device: detection.openvino_device.clone(),
-                intra_threads: detection.resolved_inference_threads(cores),
-            };
+            let tuning = session_tuning(detection);
             let detector = OrtYoloDetector::load_tuned(
                 &handle,
                 YoloConfig {
@@ -95,13 +102,33 @@ pub(super) async fn select_object_detector(
 /// - **file present (and, if a hash is configured, verified)** → the production
 ///   SCRFD or RetinaFace decoder [`load_face_detector`] picks from the
 ///   model's output heads, its score threshold wired from
-///   `face.detector_confidence`;
+///   `face.detector_confidence`, on the execution provider and thread
+///   budget `detection` configures, as the object detector runs;
 /// - **file absent** (`CvError::ModelNotFound`) → an inert [`StubFaceDetector`]
 ///   with an empty face list and a prominent startup `warn!`;
 /// - **integrity failure** / any other error → propagated so startup aborts
 ///   (fail closed, cv/models.md D2).
 pub(super) async fn select_face_detector(
     face: &FaceConfig,
+    detection: &DetectionConfig,
+) -> Result<Arc<dyn FaceDetector>, CvError> {
+    select_face_detector_with(face, detection, |handle, confidence, tuning| {
+        ensure_ort_runtime()?;
+        load_face_detector(handle, confidence, tuning)
+    })
+    .await
+}
+
+/// [`select_face_detector`] over an injectable `load`, so tests reach the
+/// verified-model branch without an ONNX model or runtime.
+pub(super) async fn select_face_detector_with(
+    face: &FaceConfig,
+    detection: &DetectionConfig,
+    load: impl FnOnce(
+        &ModelHandle,
+        f32,
+        &SessionTuning,
+    ) -> Result<(Arc<dyn FaceDetector>, FaceDetectorFamily), CvError>,
 ) -> Result<Arc<dyn FaceDetector>, CvError> {
     match ModelStore::ensure(
         &face.detector_model_path,
@@ -110,8 +137,8 @@ pub(super) async fn select_face_detector(
     .await
     {
         Ok(handle) => {
-            ensure_ort_runtime()?;
-            let (detector, family) = load_face_detector(&handle, face.detector_confidence)?;
+            let tuning = session_tuning(detection);
+            let (detector, family) = load(&handle, face.detector_confidence, &tuning)?;
             info!(
                 model = %handle.path.display(),
                 sha256 = %handle.sha256,
@@ -355,7 +382,7 @@ pub(super) async fn select(config: &RuntimeSettings, repos: &Repositories) -> ey
     // wires `face.detector_model_path`/`_sha256`, `face.embedder_model_path`/
     // `_sha256`, and `face.detector_confidence` to their consumers.
     let face_detector: Option<Arc<dyn FaceDetector>> = if config.face.enabled {
-        Some(select_face_detector(&config.face).await?)
+        Some(select_face_detector(&config.face, &config.detection).await?)
     } else {
         None
     };

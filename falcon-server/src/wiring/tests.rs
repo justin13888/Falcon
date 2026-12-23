@@ -630,6 +630,52 @@ async fn audio_with_model_batches_through_the_scheduler_at_max_batch() {
     assert_eq!(*batches.lock().unwrap(), vec![3, 3, 3]);
 }
 
+/// The face detector runs on the provider and thread budget configured for
+/// inference (adr/0012), and scores against its own threshold.
+#[tokio::test]
+async fn the_face_detector_session_uses_the_detection_tuning() {
+    let model = tempfile::NamedTempFile::new().unwrap();
+    let face = falcon_core::FaceConfig {
+        enabled: true,
+        detector_model_path: model.path().to_path_buf(),
+        detector_model_sha256: None,
+        detector_confidence: 0.625,
+        ..falcon_core::FaceConfig::default()
+    };
+    let detection = falcon_core::DetectionConfig {
+        execution_provider: falcon_core::ExecutionProvider::Openvino,
+        openvino_device: "GPU".to_string(),
+        inference_threads: 3,
+        ..falcon_core::DetectionConfig::default()
+    };
+    let mut loaded = None;
+    super::wire_models::select_face_detector_with(
+        &face,
+        &detection,
+        |handle, confidence, tuning| {
+            loaded = Some((handle.path.clone(), confidence, tuning.clone()));
+            Ok((
+                Arc::new(falcon_vision::StubFaceDetector { faces: vec![] }),
+                falcon_vision::FaceDetectorFamily::Scrfd,
+            ))
+        },
+    )
+    .await
+    .expect("a present model is loaded");
+    assert_eq!(
+        loaded,
+        Some((
+            model.path().to_path_buf(),
+            0.625,
+            falcon_vision::SessionTuning {
+                provider: falcon_core::ExecutionProvider::Openvino,
+                openvino_device: "GPU".to_string(),
+                intra_threads: 3,
+            }
+        ))
+    );
+}
+
 /// cv/models.md D2: an integrity failure aborts startup — a wrong-hash
 /// model must never silently degrade to the stub.
 #[tokio::test]
