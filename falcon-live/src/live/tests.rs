@@ -57,14 +57,19 @@ impl Rig {
             self.feed
                 .frame(&video(self.ms, self.ms.is_multiple_of(2000)));
             self.ms += 100;
-            for _ in 0..4 {
-                tokio::task::yield_now().await;
-            }
+            settle().await;
         }
     }
 
     async fn playlist(&self) -> String {
         playlist(self.stream.media_playlist(None, None).await)
+    }
+}
+
+/// Let the muxer take what was fed.
+async fn settle() {
+    for _ in 0..4 {
+        tokio::task::yield_now().await;
     }
 }
 
@@ -207,6 +212,23 @@ async fn a_reconnect_is_a_discontinuity() {
     let got = rig.playlist().await;
     assert_eq!(got.matches("#EXT-X-DISCONTINUITY\n").count(), 0);
     assert_eq!(tag(&got, "#EXT-X-DISCONTINUITY-SEQUENCE:"), 1);
+}
+
+/// A camera with long keyframe intervals that reconnects inside a segment
+/// leaves one longer than the cut target, and the playlist's target covers it
+/// (RFC 8216 section 4.4.3.1).
+#[tokio::test(start_paused = true)]
+async fn a_reconnect_inside_a_long_segment_raises_the_target() {
+    let mut rig = Rig::new(LOW_LATENCY);
+    for i in 0..60 {
+        rig.feed.frame(&video(i * 100, i == 0));
+        settle().await;
+    }
+    rig.connect();
+    rig.feed(700).await;
+    let got = rig.playlist().await;
+    assert_eq!(got.matches("#EXTINF:").count(), 1, "{got}");
+    assert_eq!(tag(&got, "#EXT-X-TARGETDURATION:"), 6, "{got}");
 }
 
 /// New parameter sets inside the stream are a new decoder configuration.
@@ -357,13 +379,15 @@ async fn a_stalled_muxer_drops_frames_and_recovers() {
 }
 
 proptest! {
-    /// Whatever the camera's cadence and keyframe interval, a playlist keeps
-    /// the promises its own tags make (RFC 8216bis sections 4.4.3 and 4.4.4).
+    /// Whatever the camera's cadence and keyframe interval, and wherever it
+    /// reconnects, a playlist keeps the promises its own tags make (RFC
+    /// 8216bis sections 4.4.3 and 4.4.4).
     #[test]
     fn a_playlist_keeps_its_promises(
         frame_ms in 20u64..900,
         gop in 1u64..120,
         frames in 40u64..400,
+        reconnect in prop::option::of(1u64..60),
         jitter in prop::collection::vec(0u64..15, 400),
     ) {
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -373,12 +397,17 @@ proptest! {
             .unwrap();
         let got = runtime.block_on(async {
             let mut rig = Rig::new(LOW_LATENCY);
+            // The frame's number in its session, which a reconnect restarts.
+            let mut n = 0;
             for i in 0..frames {
-                let ms = i * frame_ms + jitter[usize::try_from(i).unwrap()];
-                rig.feed.frame(&video(ms, i % gop == 0));
-                for _ in 0..4 {
-                    tokio::task::yield_now().await;
+                if reconnect == Some(i) {
+                    rig.connect();
+                    n = 0;
                 }
+                let ms = n * frame_ms + jitter[usize::try_from(i).unwrap()];
+                rig.feed.frame(&video(ms, n % gop == 0));
+                settle().await;
+                n += 1;
             }
             rig.ms = 0;
             rig.stream.media_playlist(None, None).await
