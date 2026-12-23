@@ -13,6 +13,7 @@ use crate::error::CvError;
 use crate::face::FaceDetector;
 use crate::model_store::ModelHandle;
 use crate::ort_retinaface::{OrtRetinaFaceDetector, RetinaFaceConfig};
+use crate::ort_runtime::SessionTuning;
 use crate::ort_scrfd::{OrtScrfdDetector, ScrfdConfig};
 
 /// The face detector families Falcon decodes.
@@ -47,6 +48,7 @@ impl FaceDetectorFamily {
 pub fn load_face_detector(
     handle: &ModelHandle,
     confidence_threshold: f32,
+    _tuning: &SessionTuning,
 ) -> Result<(Arc<dyn FaceDetector>, FaceDetectorFamily), CvError> {
     let session =
         Session::builder(crate::ort_runtime::ort_environment()?)?.commit_from_file(&handle.path)?;
@@ -82,7 +84,31 @@ pub fn load_face_detector(
 
 #[cfg(test)]
 mod tests {
+    use falcon_core::ExecutionProvider;
+
     use super::*;
+
+    /// The session is built on the provider the tuning requires: on a
+    /// runtime without OpenVINO, requiring it fails the load instead of
+    /// running the detector on the CPU provider.
+    #[tokio::test]
+    #[ignore = "requires ORT_DYLIB_PATH to name the shipped, CPU-only ONNX Runtime"]
+    async fn a_required_provider_the_runtime_lacks_fails_the_load() {
+        crate::ensure_ort_runtime().unwrap();
+        let model = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/identity.onnx");
+        let handle = crate::ModelStore::ensure(model, None).await.unwrap();
+        let tuning = SessionTuning {
+            provider: ExecutionProvider::Openvino,
+            ..SessionTuning::default()
+        };
+        let Err(err) = load_face_detector(&handle, 0.5, &tuning) else {
+            panic!("a one-output model on a missing provider must not load");
+        };
+        assert!(
+            matches!(err, CvError::ProviderUnavailable(_)),
+            "the provider is checked before the model layout: {err}"
+        );
+    }
 
     #[test]
     fn output_count_selects_the_family() {

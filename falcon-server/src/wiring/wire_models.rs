@@ -9,9 +9,10 @@ use falcon_db::Repositories;
 use falcon_vision::{
     AnalyzerAudioFrame, ArcFaceConfig, AudioBatchConfig, AudioBatchScheduler, AudioClassifier,
     AudioStreamSpec, BatchAudioScorer, BatchDetector, CosineFaceMatcher, CvError, FaceDetector,
-    FaceEmbedder, FaceMatcher, G711Law, ModelHandle, ModelStore, OrtArcFaceEmbedder,
-    OrtYamnetClassifier, OrtYoloDetector, SessionTuning, StubAudioClassifier, StubFaceDetector,
-    StubFaceEmbedder, YamnetConfig, YoloConfig, ensure_ort_runtime, load_face_detector,
+    FaceDetectorFamily, FaceEmbedder, FaceMatcher, G711Law, ModelHandle, ModelStore,
+    OrtArcFaceEmbedder, OrtYamnetClassifier, OrtYoloDetector, SessionTuning, StubAudioClassifier,
+    StubFaceDetector, StubFaceEmbedder, YamnetConfig, YoloConfig, ensure_ort_runtime,
+    load_face_detector,
 };
 use tracing::{info, warn};
 
@@ -102,6 +103,25 @@ pub(super) async fn select_object_detector(
 ///   (fail closed, cv/models.md D2).
 pub(super) async fn select_face_detector(
     face: &FaceConfig,
+    detection: &DetectionConfig,
+) -> Result<Arc<dyn FaceDetector>, CvError> {
+    select_face_detector_with(face, detection, |handle, confidence, tuning| {
+        ensure_ort_runtime()?;
+        load_face_detector(handle, confidence, tuning)
+    })
+    .await
+}
+
+/// [`select_face_detector`] over an injectable `load`, so tests reach the
+/// verified-model branch without an ONNX model or runtime.
+pub(super) async fn select_face_detector_with(
+    face: &FaceConfig,
+    _detection: &DetectionConfig,
+    load: impl FnOnce(
+        &ModelHandle,
+        f32,
+        &SessionTuning,
+    ) -> Result<(Arc<dyn FaceDetector>, FaceDetectorFamily), CvError>,
 ) -> Result<Arc<dyn FaceDetector>, CvError> {
     match ModelStore::ensure(
         &face.detector_model_path,
@@ -110,8 +130,8 @@ pub(super) async fn select_face_detector(
     .await
     {
         Ok(handle) => {
-            ensure_ort_runtime()?;
-            let (detector, family) = load_face_detector(&handle, face.detector_confidence)?;
+            let (detector, family) =
+                load(&handle, face.detector_confidence, &SessionTuning::default())?;
             info!(
                 model = %handle.path.display(),
                 sha256 = %handle.sha256,
@@ -355,7 +375,7 @@ pub(super) async fn select(config: &RuntimeSettings, repos: &Repositories) -> ey
     // wires `face.detector_model_path`/`_sha256`, `face.embedder_model_path`/
     // `_sha256`, and `face.detector_confidence` to their consumers.
     let face_detector: Option<Arc<dyn FaceDetector>> = if config.face.enabled {
-        Some(select_face_detector(&config.face).await?)
+        Some(select_face_detector(&config.face, &config.detection).await?)
     } else {
         None
     };

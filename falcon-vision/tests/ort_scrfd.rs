@@ -12,7 +12,8 @@
 
 #![allow(clippy::expect_used, clippy::print_stderr)]
 
-use falcon_vision::{FaceDetectorFamily, ModelStore, load_face_detector};
+use falcon_core::ExecutionProvider;
+use falcon_vision::{FaceDetectorFamily, ModelStore, SessionTuning, load_face_detector};
 use image::DynamicImage;
 
 #[tokio::test]
@@ -25,8 +26,13 @@ async fn the_pinned_scrfd_model_selects_the_scrfd_decoder_and_runs() {
     let handle = ModelStore::ensure(&path, None)
         .await
         .expect("the model resolves");
-    let (detector, family) =
-        load_face_detector(&handle, 0.5).expect("the session builds from the pinned model");
+    let tuning = SessionTuning {
+        provider: ExecutionProvider::Cpu,
+        intra_threads: 2,
+        ..SessionTuning::default()
+    };
+    let (detector, family) = load_face_detector(&handle, 0.5, &tuning)
+        .expect("the session builds from the pinned model");
     assert_eq!(family, FaceDetectorFamily::Scrfd);
     assert_eq!(detector.name(), "ort-scrfd");
     // A flat grey frame holds no face; the point is that every stride's
