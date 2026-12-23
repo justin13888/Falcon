@@ -586,7 +586,10 @@ pub struct StorageConfig {
     pub primary: StorageBackendConfig,
     /// Synchronous fallbacks tried in order if `primary` fails.
     pub fallbacks: Vec<StorageBackendConfig>,
-    /// Async replicas; failures here are logged but do not block recording.
+    /// Off-site stores that get a copy of everything stored, through an
+    /// outbox in the database that retries until each has it (adr/0062). One
+    /// that is down never blocks recording; one added later is sent the
+    /// footage already recorded.
     pub replicas: Vec<StorageBackendConfig>,
     /// Maximum wall-clock budget for the primary→fallback chain before a
     /// segment write is declared failed. Matches the README's "10 s tolerance"

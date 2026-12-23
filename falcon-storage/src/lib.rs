@@ -1,6 +1,6 @@
 //! Falcon storage: a backend-agnostic [`Storage`] trait, filesystem and S3
-//! (via `opendal`) implementations, redundant fan-out with synchronous
-//! fallbacks plus best-effort async replicas, envelope encryption under
+//! (via `opendal`) implementations, redundant writes with synchronous
+//! fallbacks and an outbox for off-site replicas, envelope encryption under
 //! per-camera, per-day data keys (adr/0051), and
 //! the [`ChunkStore`] that records footage as minute-long chunks of
 //! fragments (adr/0008). A [`StoreIdentity`] proves each persistent backend
@@ -38,7 +38,7 @@ pub use identity::{
 pub use key_vault::{
     EnvKeyVault, FileKeyVault, KekId, KeyVault, SecretKey, build as build_key_vault,
 };
-pub use redundant::RedundantStorage;
+pub use redundant::{RedundantStorage, ReplicaOutbox};
 pub use storage::{ContentType, ObjectMetadata, Storage, StorageKey};
 
 #[cfg(any(test, feature = "mocks"))]

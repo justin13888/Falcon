@@ -59,6 +59,10 @@ pub enum StorageError {
     #[error("store ledger failed: {0}")]
     Ledger(String),
 
+    /// What the replicas are owed could not be recorded (adr/0062).
+    #[error("replication outbox failed: {0}")]
+    Outbox(String),
+
     #[error("encryption error: {0}")]
     Encryption(#[from] EncryptionError),
 

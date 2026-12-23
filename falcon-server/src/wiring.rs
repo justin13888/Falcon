@@ -120,6 +120,7 @@ pub(crate) async fn run_server(
         media,
         sealer,
         envelope,
+        replicas,
     } = wire_storage::build_storage(&config, &repos).await?;
     probes.startup().complete(StartupStep::Keys);
     let stores = media.identities().clone();
@@ -171,6 +172,8 @@ pub(crate) async fn run_server(
     let chunk_sweep_handle = wire_record::spawn_chunk_sweeper(&media, &repos, &shutdown);
     let store_handle = wire_storage::spawn_store_monitor(&stores, &event_bus, &shutdown);
     let disk_handle = wire_storage::spawn_disk_monitor(&disk_monitor, &shutdown);
+    let replication_handles =
+        wire_storage::spawn_replicators(replicas, &media, &repos, &event_bus, &clock, &shutdown);
     // Today's, tomorrow's and the next day's data keys, made ahead so a
     // database backup taken at any time of a day holds the keys of the
     // day after it (adr/0052). Only with encryption on.
@@ -308,6 +311,7 @@ pub(crate) async fn run_server(
     handles.push(heartbeat_handle);
     handles.extend(disk_handle);
     handles.extend(store_handle);
+    handles.extend(replication_handles);
     handles.extend(key_handle);
     handles.push(pool_metrics_handle);
     handles.push(health_handle);
