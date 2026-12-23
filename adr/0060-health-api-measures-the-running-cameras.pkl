@@ -14,7 +14,7 @@ decision {
   "A meter lives as long as its camera's chain: reconnects keep it, a settings change starts a new one, and `measured_since` says when."
   "`GET /api/system/camera-health` (`view`) lists the cameras the caller is granted. A camera this process does not run is listed with every measurement null."
   "Bitrate and frame rate are averaged over 10 s of the main stream as it is pulled, before the write queue can drop anything: null while disconnected, 0 while connected and silent."
-  "A gap is more than 1 s between two recorded segments, as on the playback timeline, counted for 24 h after it ends. Footage older than 30 s is a gap still open, and so is a meter that has seen none for 30 s, from `measured_since`: a camera down when the server starts reads as down."
+  "A gap is more than 1 s between two recorded segments, as on the playback timeline, counted for 24 h after it ends. Footage older than 30 s is a gap still open, and so is 30 s without any since `measured_since`: a camera down when the server starts reads as down."
   "Decoder lag runs from an access unit's arrival to the end of its decode for analysis; inference latency from handing over a frame's regions to its detections. Both are the mean and p95 of the last minute, null without samples."
   "`GET /api/system/storage-health` needs `admin`: it names host paths and counts every camera's footage. Disk space is the disk monitor's last sample (60 s), so a request never waits on a dying disk."
   "Growth is the tiered footage of the day ending an hour ago, outages included, over the part of that day the camera existed. The hour lets every chunk get its tier; under an hour of history forecasts nothing."
