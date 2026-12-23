@@ -22,7 +22,7 @@ Build the container image:
 docker build -t falcon:dev -f deploy/Dockerfile .
 ```
 
-Or run from source (stable toolchain, pinned by `rust-toolchain.toml`):
+Or run from source (latest stable toolchain, selected by `rust-toolchain.toml`):
 
 ```bash
 # generate the at-rest encryption master key once

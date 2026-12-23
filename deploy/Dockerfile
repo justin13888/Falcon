@@ -11,13 +11,13 @@
 ## names the exact commit (falcon-core build_info); without it the revision
 ## is reported as unknown, never guessed.
 
-ARG RUST_VERSION=1.100
-# Debian suite for the ONNX Runtime fetch stages, WITHOUT a variant suffix:
-# `debian` tags slim as `<suite>-slim`. It was previously spelled
+# Debian suite of the Rust stages and the ONNX Runtime fetch stages. It must
+# be the suite of the distroless runtime (stage 4, debian12 = bookworm): a
+# binary linked against a newer glibc than the runtime's does not start.
+# WITHOUT a variant suffix: `debian` tags slim as `<suite>-slim`. It was previously spelled
 # `bookworm-slim` and interpolated into `rust:<version>-<suffix>` as well,
 # producing `rust:1.90-bookworm-slim` -- a tag that has never existed on
-# Docker Hub, so the image could not build at all. The Rust stages no longer
-# reference it: they all descend from the cargo-chef base (stage 1).
+# Docker Hub, so the image could not build at all.
 ARG DEBIAN_SUITE=bookworm
 # ONNX Runtime for the `ort` crate. `ort` is built `load-dynamic`
 # (workspace manifest), so it dlopens libonnxruntime at *runtime* -- the
@@ -57,8 +57,12 @@ ARG ONNXRUNTIME_NUPKG_SHA256=25fe172f7fcdf34f2b5b02c8b997f6b88abc282956849d4af43
 #    Deriving every Rust stage from this one base removes the cross-image
 #    copy entirely: the cooked `target/` is inherited as a layer rather than
 #    transplanted, and a single toolchain compiles everything.
+#
+#    The tag names the Debian suite because the bare `latest-rust-1` follows
+#    whichever suite is newest: on trixie the binary needed GLIBC_2.38, which
+#    the debian12 runtime lacks, and the image could not run at all.
 # -----------------------------------------------------------------------------
-FROM lukemathwalker/cargo-chef:latest-rust-${RUST_VERSION} AS chef
+FROM lukemathwalker/cargo-chef:latest-rust-1-${DEBIAN_SUITE} AS chef
 WORKDIR /build
 # nasm: the openh264 `source` build assembles its SIMD kernels with nasm, and
 # openh264-sys2 treats a missing nasm as non-fatal -- silently falling back to
@@ -68,11 +72,13 @@ WORKDIR /build
 RUN apt-get update \
     && apt-get install -y --no-install-recommends nasm \
     && rm -rf /var/lib/apt/lists/*
-# The toolchain pin lands BEFORE any cargo invocation: it selects the
+# The toolchain file lands BEFORE any cargo invocation: it selects the
 # channel, so a stage that first meets it in `COPY . .` would change compiler
-# between cooking the dependencies and building against them.
+# between cooking the dependencies and building against them. A bare
+# `rustup toolchain install` installs (or updates to) the latest stable it
+# names, plus its components.
 COPY rust-toolchain.toml ./
-RUN rustup show active-toolchain || rustup toolchain install
+RUN rustup toolchain install
 
 # -----------------------------------------------------------------------------
 # 2) Plan stage: produce a recipe.json listing all dependencies. This layer is

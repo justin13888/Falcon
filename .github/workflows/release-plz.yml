@@ -46,7 +46,7 @@ jobs:
           fetch-depth: 0
           token: ${{ secrets.RELEASE_PLZ_TOKEN || secrets.GITHUB_TOKEN }}
       - name: Install toolchain
-        run: rustup show active-toolchain || rustup toolchain install
+        run: rustup toolchain install
       - id: release-plz
         uses: release-plz/action@v0.5
         with:
@@ -89,7 +89,7 @@ jobs:
           fetch-depth: 0
           token: ${{ secrets.RELEASE_PLZ_TOKEN || secrets.GITHUB_TOKEN }}
       - name: Install toolchain
-        run: rustup show active-toolchain || rustup toolchain install
+        run: rustup toolchain install
       - uses: release-plz/action@v0.5
         with:
           command: release-pr
