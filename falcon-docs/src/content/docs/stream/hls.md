@@ -55,7 +55,8 @@ ingest ──▶ LiveFeed ──▶ LiveMuxer ──▶ LiveStream ──▶ HTT
   down to 2.
 - An **epoch** is one decoder initialization. A reconnect, a codec change or
   an idle stream starting again opens a new one, separated by
-  `EXT-X-DISCONTINUITY` and a new `EXT-X-MAP`.
+  `EXT-X-DISCONTINUITY` and a new `EXT-X-MAP`. The frames still buffered
+  under the old one end its last segment.
 - Media sequence numbers only rise within a process and restart with it;
   players resynchronise.
 

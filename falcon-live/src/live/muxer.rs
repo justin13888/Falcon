@@ -2,11 +2,12 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use falcon_core::CameraId;
 use falcon_media::{
-    CutConfig, FrameKind, LiveFrameSink, MediaFrame, Mp4SegmentMuxer, SegmentCutter, SegmentMuxer,
-    StreamParameters, nal,
+    CutConfig, FrameKind, LiveFrameSink, MediaFrame, Mp4SegmentMuxer, PartCut, SegmentCutter,
+    SegmentMuxer, StreamParameters, nal,
 };
 use jiff::Timestamp;
 use metrics::counter;
@@ -121,6 +122,39 @@ impl LiveFrameSink for LiveFeed {
 struct MuxSession {
     params: StreamParameters,
     cutter: SegmentCutter,
+    /// PTS of the last video frame, and how long after the one before.
+    last_pts: Option<Duration>,
+    interval: Option<Duration>,
+}
+
+impl MuxSession {
+    /// What the cutter still buffers, as the last cut of this session.
+    /// `next` is when the frame that ends it plays, where one does on the
+    /// same clock; audio from then on stays buffered.
+    fn drain(&mut self, next: Option<Duration>) -> Option<PartCut> {
+        let mut cut = match next {
+            Some(next) => self.cutter.drain_before(next),
+            None => self.cutter.drain(),
+        }?;
+        // The cutter ends the cut where its last frame starts. That frame
+        // plays for as long as the one before it, or until the next. Capped,
+        // as either may be a stall.
+        let until_next = self
+            .last_pts
+            .zip(next)
+            .map(|(last, next)| next.saturating_sub(last));
+        let shown = self
+            .interval
+            .into_iter()
+            .chain(until_next)
+            .min()
+            .unwrap_or_default()
+            .min(CutConfig::default().target);
+        cut.duration += shown;
+        cut.closes = cut.closes.map(|segment| segment + shown);
+        // A lone frame of unknown length is nothing to play.
+        (!cut.duration.is_zero()).then_some(cut)
+    }
 }
 
 /// Muxes a [`LiveFeed`]'s frames into its [`LiveStream`].
@@ -156,7 +190,7 @@ impl LiveMuxer {
                     self.rejoin.store(true, Ordering::Release);
                 }
                 input = self.rx.recv() => match input {
-                    Some(Input::Start(params)) => self.start(params.as_ref().clone()).await,
+                    Some(Input::Start(params)) => self.start(params.as_ref().clone(), None).await,
                     Some(Input::Frame(frame)) => self.frame(frame).await,
                     None => return,
                 },
@@ -164,20 +198,54 @@ impl LiveMuxer {
         }
     }
 
-    async fn start(&mut self, params: StreamParameters) {
+    /// Begin an epoch with `params`, serving what the last one still
+    /// buffers. `next` is the PTS of the frame it begins with, if the
+    /// camera's clock goes on.
+    async fn start(&mut self, params: StreamParameters, next: Option<Duration>) {
+        let mut last = self.session.take();
+        if let Some(last) = &mut last
+            && let Some(cut) = last.drain(next)
+        {
+            self.push(&last.params, &cut).await;
+        }
         match self.muxer.init_segment(&params).await {
             Ok(init) => {
                 self.stream.begin_epoch(init);
-                let cutter = SegmentCutter::new(CutConfig {
-                    part: self.stream.config.part,
-                    ..CutConfig::default()
+                // On the same clock the cutter goes on, as audio it holds
+                // may belong to the new epoch.
+                let cutter = last.filter(|_| next.is_some()).map_or_else(
+                    || {
+                        SegmentCutter::new(CutConfig {
+                            part: self.stream.config.part,
+                            ..CutConfig::default()
+                        })
+                    },
+                    |last| last.cutter,
+                );
+                self.session = Some(MuxSession {
+                    params,
+                    cutter,
+                    last_pts: None,
+                    interval: None,
                 });
-                self.session = Some(MuxSession { params, cutter });
             }
             Err(e) => {
                 warn!(camera_id = %self.stream.camera_id, error = %e,
                     "live stream has no usable codec configuration");
-                self.session = None;
+            }
+        }
+    }
+
+    /// Mux `cut` and serve it.
+    async fn push(&self, params: &StreamParameters, cut: &PartCut) {
+        let muxed = self
+            .muxer
+            .build_part(params, &cut.frames, cut.duration, cut.opens.is_some())
+            .await;
+        match muxed {
+            Ok(bytes) => self.stream.push_part(cut, bytes),
+            Err(e) => {
+                warn!(camera_id = %self.stream.camera_id, error = %e, "live part not muxed");
             }
         }
     }
@@ -205,28 +273,19 @@ impl LiveMuxer {
                 height: None,
                 ..session.params.clone()
             };
-            self.start(params).await;
+            self.start(params, Some(frame.pts)).await;
         }
         let Some(session) = &mut self.session else {
             return;
         };
-        let Some(cut) = session.cutter.push(frame, false) else {
-            return;
-        };
-        let muxed = self
-            .muxer
-            .build_part(
-                &session.params,
-                &cut.frames,
-                cut.duration,
-                cut.opens.is_some(),
-            )
-            .await;
-        match muxed {
-            Ok(bytes) => self.stream.push_part(&cut, bytes),
-            Err(e) => {
-                warn!(camera_id = %self.stream.camera_id, error = %e, "live part not muxed");
-            }
+        session.interval = session
+            .last_pts
+            .map(|last| frame.pts.saturating_sub(last))
+            .or(session.interval);
+        session.last_pts = Some(frame.pts);
+        let cut = session.cutter.push(frame, false);
+        if let (Some(cut), Some(session)) = (cut, &self.session) {
+            self.push(&session.params, &cut).await;
         }
     }
 }
