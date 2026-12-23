@@ -32,8 +32,8 @@ pub use encryption::{
 };
 pub use error::{BackendError, EncryptionError, MediaCondition, StorageError};
 pub use identity::{
-    GuardedStorage, MemoryStoreLedger, StoreFinding, StoreIdentities, StoreIdentity, StoreLedger,
-    StoreMismatch, StoreOpen, StoreRecord, StoreRole, StoreStatus, store_location,
+    CLAIM_LEASE, GuardedStorage, MemoryStoreLedger, StoreFinding, StoreIdentities, StoreIdentity,
+    StoreLedger, StoreMismatch, StoreOpen, StoreRecord, StoreRole, StoreStatus, store_location,
 };
 pub use key_vault::{
     EnvKeyVault, FileKeyVault, KekId, KeyVault, SecretKey, build as build_key_vault,

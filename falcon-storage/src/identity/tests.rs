@@ -6,6 +6,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use bytes::Bytes;
 
+use super::store::REOPEN_AFTER;
 use super::*;
 use crate::OpendalStorage;
 use crate::error::BackendError;
@@ -18,6 +19,8 @@ struct Faulty {
     inner: OpendalStorage,
     whole_puts: AtomicUsize,
     down: AtomicBool,
+    /// A process that opens the store right after the next read of it.
+    rival: parking_lot::Mutex<Option<Arc<StoreIdentity>>>,
 }
 
 impl Faulty {
@@ -26,6 +29,7 @@ impl Faulty {
             inner: OpendalStorage::memory().unwrap(),
             whole_puts: AtomicUsize::new(usize::MAX),
             down: AtomicBool::new(false),
+            rival: parking_lot::Mutex::default(),
         })
     }
 
@@ -36,7 +40,8 @@ impl Faulty {
         }
     }
 
-    fn answer(&self) -> Result<(), StorageError> {
+    async fn answer(&self) -> Result<(), StorageError> {
+        tokio::task::yield_now().await;
         if self.down.load(Ordering::SeqCst) {
             return Err(Self::fault());
         }
@@ -55,7 +60,7 @@ impl Storage for Faulty {
         body: Bytes,
         content_type: ContentType,
     ) -> Result<(), StorageError> {
-        self.answer()?;
+        self.answer().await?;
         let left = self.whole_puts.load(Ordering::SeqCst);
         if left == 0 {
             let torn = body.slice(..body.len() / 2);
@@ -66,15 +71,20 @@ impl Storage for Faulty {
         self.inner.put(key, body, content_type).await
     }
     async fn get(&self, key: &StorageKey) -> Result<Bytes, StorageError> {
-        self.answer()?;
-        self.inner.get(key).await
+        self.answer().await?;
+        let read = self.inner.get(key).await;
+        let rival = self.rival.lock().take();
+        if let Some(rival) = rival {
+            rival.check().await?;
+        }
+        read
     }
     async fn delete(&self, key: &StorageKey) -> Result<(), StorageError> {
-        self.answer()?;
+        self.answer().await?;
         self.inner.delete(key).await
     }
     async fn head(&self, key: &StorageKey) -> Result<Option<ObjectMetadata>, StorageError> {
-        self.answer()?;
+        self.answer().await?;
         self.inner.head(key).await
     }
     async fn list(
@@ -83,7 +93,7 @@ impl Storage for Faulty {
         after: Option<String>,
         limit: usize,
     ) -> Result<Vec<ObjectMetadata>, StorageError> {
-        self.answer()?;
+        self.answer().await?;
         self.inner.list(prefix, after, limit).await
     }
 }
@@ -239,64 +249,75 @@ async fn a_backup_taken_during_a_long_run_is_told_apart() {
     ));
 }
 
-/// A ledger where another process opens the store just before this one's
-/// open completes.
-struct Raced {
-    inner: Arc<dyn StoreLedger>,
-    rival: Arc<StoreIdentity>,
-    raced: AtomicBool,
-}
-
-#[async_trait]
-impl StoreLedger for Raced {
-    async fn database_id(&self) -> Result<Uuid, StorageError> {
-        self.inner.database_id().await
-    }
-    async fn at(&self, location: &str) -> Result<Option<StoreRecord>, StorageError> {
-        self.inner.at(location).await
-    }
-    async fn get(&self, id: Uuid) -> Result<Option<StoreRecord>, StorageError> {
-        self.inner.get(id).await
-    }
-    async fn assign(&self, location: &str, id: Uuid) -> Result<(), StorageError> {
-        self.inner.assign(location, id).await
-    }
-    async fn relocate(&self, id: Uuid, location: &str) -> Result<(), StorageError> {
-        self.inner.relocate(id, location).await
-    }
-    async fn complete_open(
-        &self,
-        id: Uuid,
-        previous: Option<StoreOpen>,
-        open: StoreOpen,
-    ) -> Result<bool, StorageError> {
-        if !self.raced.swap(true, Ordering::SeqCst) {
-            self.rival.check().await.unwrap();
-        }
-        self.inner.complete_open(id, previous, open).await
-    }
-    async fn knows_any(&self, keys: &[StorageKey]) -> Result<bool, StorageError> {
-        self.inner.knows_any(keys).await
-    }
-}
-
-/// Two processes opening one store at once both end verified, and leave a
-/// marker the database accounts for.
-#[tokio::test]
-async fn losing_an_open_to_another_process_tries_again() {
+/// Replicas sharing one database and store (adr/0007) start and check at
+/// once, on a store none has opened and again as its opens come due. Every
+/// store operation yields, so their steps interleave; none ever finds a
+/// mismatch, and each ends verified.
+#[tokio::test(start_paused = true)]
+async fn processes_sharing_a_store_never_refuse_it() {
     let (storage, ledger) = (Faulty::new(), ledger());
-    let established = store(StoreRole::Primary, &storage, &ledger);
-    established.check().await.unwrap();
-    let rival = store(StoreRole::Primary, &storage, &ledger);
-    let raced: Arc<dyn StoreLedger> = Arc::new(Raced {
-        inner: ledger.clone(),
-        rival: rival.clone(),
-        raced: AtomicBool::new(false),
-    });
-    let loser = store(StoreRole::Primary, &storage, &raced);
-    loser.check().await.unwrap();
-    assert_eq!(sequence(&ledger).await, 3);
-    rival.check().await.unwrap();
+    let replicas: Vec<_> = (0..5)
+        .map(|_| store(StoreRole::Primary, &storage, &ledger))
+        .collect();
+    for round in 0..8 {
+        let checks = replicas.iter().enumerate().map(|(i, replica)| async move {
+            for _ in 0..i * round {
+                tokio::task::yield_now().await;
+            }
+            replica.check().await
+        });
+        for outcome in join_all(checks).await {
+            outcome.unwrap();
+        }
+        tokio::time::advance(REOPEN_AFTER).await;
+    }
+    for replica in &replicas {
+        assert_eq!(replica.status(), StoreStatus::Verified);
+    }
+    let restarted = store(StoreRole::Primary, &storage, &ledger);
+    restarted.check().await.unwrap();
+    assert!(sequence(&ledger).await > 8);
+}
+
+/// Another process opening the store between this one's read of the marker
+/// and of the database is not a mismatch, on a new store or a known one.
+#[tokio::test(start_paused = true)]
+async fn an_open_completing_during_a_check_is_not_a_mismatch() {
+    let (storage, ledger) = (Faulty::new(), ledger());
+    for opens_before in [0, 2] {
+        assert_eq!(ledger.at("test").await.unwrap().is_some(), opens_before > 0);
+        let rival = store(StoreRole::Primary, &storage, &ledger);
+        *storage.rival.lock() = Some(rival.clone());
+        let checking = store(StoreRole::Primary, &storage, &ledger);
+        checking.check().await.unwrap();
+        assert_eq!(rival.status(), StoreStatus::Verified);
+        assert_eq!(sequence(&ledger).await, opens_before + 2);
+    }
+}
+
+/// A process that died holding the claim holds up a store never opened,
+/// but not one the database already knows.
+#[tokio::test(start_paused = true)]
+async fn an_abandoned_claim_holds_up_only_a_first_open() {
+    let (storage, ledger) = (Faulty::new(), ledger());
+    let dead = Uuid::now_v7();
+    let id = ledger
+        .insert_or_get("test", Uuid::now_v7())
+        .await
+        .unwrap()
+        .id;
+    assert!(ledger.claim(id, dead).await.unwrap());
+    let starting = store(StoreRole::Primary, &storage, &ledger);
+    starting.check().await.unwrap_err();
+    assert!(matches!(starting.status(), StoreStatus::Unreachable(_)));
+    starting.adopt().await.unwrap_err();
+
+    ledger.release(id, dead).await.unwrap();
+    starting.check().await.unwrap();
+    assert!(ledger.claim(id, dead).await.unwrap());
+    let restarted = store(StoreRole::Primary, &storage, &ledger);
+    restarted.check().await.unwrap();
+    assert_eq!(sequence(&ledger).await, 1);
 }
 
 /// Deletes depend on the primary alone; recovery on every store footage is

@@ -42,20 +42,27 @@ pub trait StoreIdentityRepo: Send + Sync + 'static {
     async fn at(&self, location: &str) -> Result<Option<StoreRow>, DbError>;
     /// The store with this id, if any.
     async fn get(&self, id: Uuid) -> Result<Option<StoreRow>, DbError>;
-    /// Record `id` as the store at `location`, never yet opened, replacing
-    /// whatever was recorded there.
-    async fn assign(&self, location: &str, id: Uuid) -> Result<(), DbError>;
+    /// Record `id` as the store at `location`, never yet opened, unless one
+    /// is recorded there, and return whichever is.
+    async fn insert_or_get(&self, location: &str, id: Uuid) -> Result<StoreRow, DbError>;
+    /// Record `id` as the store at `location`, never yet opened and claimed
+    /// by `claim`, replacing whatever was recorded there.
+    async fn replace(&self, location: &str, id: Uuid, claim: Uuid) -> Result<(), DbError>;
     /// Record that store `id` is now found at `location`.
     async fn relocate(&self, id: Uuid, location: &str) -> Result<(), DbError>;
-    /// Record `open` as the last completed open of `id`, if `previous`
-    /// still is. Returns whether it was: `false` means another process
-    /// opened the store in between, or the store is gone.
+    /// Claim the right to open `id`, unless a claim made after
+    /// `stale_before` holds it. Returns whether `claim` now holds it.
+    async fn claim(&self, id: Uuid, claim: Uuid, stale_before: Timestamp) -> Result<bool, DbError>;
+    /// Record `open` as the last completed open of `id` while `claim` holds
+    /// it. Returns whether it did.
     async fn complete_open(
         &self,
         id: Uuid,
-        previous: Option<StoreOpenRow>,
+        claim: Uuid,
         open: StoreOpenRow,
     ) -> Result<bool, DbError>;
+    /// Give up `claim`, if it still holds `id`.
+    async fn release(&self, id: Uuid, claim: Uuid) -> Result<(), DbError>;
 }
 
 #[derive(Debug, Clone)]
@@ -123,20 +130,45 @@ impl StoreIdentityRepo for SqlxStoreIdentityRepo {
     }
 
     #[instrument(skip(self))]
-    async fn assign(&self, location: &str, id: Uuid) -> Result<(), DbError> {
+    async fn insert_or_get(&self, location: &str, id: Uuid) -> Result<StoreRow, DbError> {
+        on_pool!(self.pool, |p| sqlx::query(
+            "INSERT INTO stores (id, location, created_at) VALUES ($1, $2, $3)
+             ON CONFLICT (location) DO NOTHING"
+        )
+        .bind(id.to_string())
+        .bind(location)
+        .bind(SqlTimestamp(Timestamp::now()))
+        .execute(p)
+        .await
+        .map(drop))
+        .map_err(|e| DbError::from_sqlx(E, id.to_string(), e))?;
+        self.at(location).await?.ok_or_else(|| DbError::InvalidRow {
+            entity: E,
+            source: format!("no store at {location} after insert").into(),
+        })
+    }
+
+    #[instrument(skip(self))]
+    async fn replace(&self, location: &str, id: Uuid, claim: Uuid) -> Result<(), DbError> {
+        let now = SqlTimestamp(Timestamp::now());
         on_pool!(self.pool, |p| {
             let mut tx = p.begin().await?;
             sqlx::query("DELETE FROM stores WHERE location = $1")
                 .bind(location)
                 .execute(&mut *tx)
                 .await?;
-            sqlx::query("INSERT INTO stores (id, location, created_at) VALUES ($1, $2, $3)")
-                .bind(id.to_string())
-                .bind(location)
-                .bind(SqlTimestamp(Timestamp::now()))
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| DbError::from_sqlx(E, id.to_string(), e))?;
+            sqlx::query(
+                "INSERT INTO stores (id, location, claim_id, claimed_at, created_at)
+                 VALUES ($1, $2, $3, $4, $5)",
+            )
+            .bind(id.to_string())
+            .bind(location)
+            .bind(claim.to_string())
+            .bind(now)
+            .bind(now)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| DbError::from_sqlx(E, id.to_string(), e))?;
             tx.commit().await?;
         });
         Ok(())
@@ -156,31 +188,59 @@ impl StoreIdentityRepo for SqlxStoreIdentityRepo {
     }
 
     #[instrument(skip(self))]
+    async fn claim(&self, id: Uuid, claim: Uuid, stale_before: Timestamp) -> Result<bool, DbError> {
+        let affected = on_pool!(self.pool, |p| sqlx::query(
+            "UPDATE stores SET claim_id = $1, claimed_at = $2
+             WHERE id = $3 AND (claim_id IS NULL OR claimed_at < $4)"
+        )
+        .bind(claim.to_string())
+        .bind(SqlTimestamp(Timestamp::now()))
+        .bind(id.to_string())
+        .bind(SqlTimestamp(stale_before))
+        .execute(p)
+        .await?
+        .rows_affected());
+        Ok(affected == 1)
+    }
+
+    #[instrument(skip(self))]
     async fn complete_open(
         &self,
         id: Uuid,
-        previous: Option<StoreOpenRow>,
+        claim: Uuid,
         open: StoreOpenRow,
     ) -> Result<bool, DbError> {
         let sequence = i64::try_from(open.sequence).map_err(|e| DbError::InvalidRow {
             entity: E,
             source: Box::new(e),
         })?;
-        // An unopened store compares as the empty string, which no uuid is.
-        let previous = previous.map(|p| p.id.to_string()).unwrap_or_default();
         let affected = on_pool!(self.pool, |p| sqlx::query(
             "UPDATE stores SET open_sequence = $1, open_id = $2, opened_at = $3
-             WHERE id = $4 AND COALESCE(open_id, '') = $5"
+             WHERE id = $4 AND claim_id = $5"
         )
         .bind(sequence)
         .bind(open.id.to_string())
         .bind(SqlTimestamp(Timestamp::now()))
         .bind(id.to_string())
-        .bind(previous)
+        .bind(claim.to_string())
         .execute(p)
         .await?
         .rows_affected());
         Ok(affected == 1)
+    }
+
+    #[instrument(skip(self))]
+    async fn release(&self, id: Uuid, claim: Uuid) -> Result<(), DbError> {
+        on_pool!(self.pool, |p| sqlx::query(
+            "UPDATE stores SET claim_id = NULL, claimed_at = NULL
+             WHERE id = $1 AND claim_id = $2"
+        )
+        .bind(id.to_string())
+        .bind(claim.to_string())
+        .execute(p)
+        .await?
+        .rows_affected());
+        Ok(())
     }
 }
 
@@ -220,8 +280,10 @@ mod tests {
     contract_tests!(
         the_database_id_is_made_once,
         a_store_is_found_by_location_and_by_id,
-        assigning_a_location_replaces_the_store_recorded_there,
-        an_open_completes_only_over_the_open_it_follows,
+        the_first_store_recorded_at_a_location_stays,
+        replacing_a_store_forgets_its_opens_and_claims_the_new_one,
+        one_claim_holds_a_store_until_released_or_stale,
+        an_open_completes_only_under_the_claim_that_holds_the_store,
     );
 
     fn open(sequence: u64) -> StoreOpenRow {
@@ -229,6 +291,16 @@ mod tests {
             sequence,
             id: Uuid::now_v7(),
         }
+    }
+
+    /// Before any claim these tests make.
+    fn never_stale() -> Timestamp {
+        Timestamp::from_second(1_700_000_000).unwrap()
+    }
+
+    /// After every claim these tests make.
+    fn all_stale() -> Timestamp {
+        Timestamp::from_second(7_000_000_000).unwrap()
     }
 
     async fn the_database_id_is_made_once(pool: Pool) {
@@ -243,12 +315,12 @@ mod tests {
         let repo = SqlxStoreIdentityRepo::new(pool);
         let id = Uuid::now_v7();
         assert_eq!(repo.at("fs:/a").await.unwrap(), None);
-        repo.assign("fs:/a", id).await.unwrap();
         let mut row = StoreRow {
             id,
             location: "fs:/a".into(),
             last_open: None,
         };
+        assert_eq!(repo.insert_or_get("fs:/a", id).await.unwrap(), row);
         assert_eq!(repo.at("fs:/a").await.unwrap(), Some(row.clone()));
 
         repo.relocate(id, "fs:/b").await.unwrap();
@@ -259,40 +331,61 @@ mod tests {
         assert_eq!(repo.get(Uuid::now_v7()).await.unwrap(), None);
     }
 
-    async fn assigning_a_location_replaces_the_store_recorded_there(pool: Pool) {
+    async fn the_first_store_recorded_at_a_location_stays(pool: Pool) {
+        let repo = SqlxStoreIdentityRepo::new(pool);
+        let (first, second) = (Uuid::now_v7(), Uuid::now_v7());
+        repo.insert_or_get("fs:/a", first).await.unwrap();
+        let kept = repo.insert_or_get("fs:/a", second).await.unwrap();
+        assert_eq!(kept.id, first);
+        assert_eq!(repo.get(second).await.unwrap(), None);
+    }
+
+    async fn replacing_a_store_forgets_its_opens_and_claims_the_new_one(pool: Pool) {
         let repo = SqlxStoreIdentityRepo::new(pool);
         let (old, new, elsewhere) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
-        repo.assign("fs:/a", old).await.unwrap();
-        repo.assign("fs:/b", elsewhere).await.unwrap();
-        assert!(repo.complete_open(old, None, open(1)).await.unwrap());
+        let (opener, replacer) = (Uuid::now_v7(), Uuid::now_v7());
+        repo.insert_or_get("fs:/a", old).await.unwrap();
+        repo.insert_or_get("fs:/b", elsewhere).await.unwrap();
+        assert!(repo.claim(old, opener, never_stale()).await.unwrap());
+        assert!(repo.complete_open(old, opener, open(1)).await.unwrap());
 
-        repo.assign("fs:/a", new).await.unwrap();
+        repo.replace("fs:/a", new, replacer).await.unwrap();
         let row = repo.at("fs:/a").await.unwrap().unwrap();
         assert_eq!((row.id, row.last_open), (new, None));
         assert_eq!(repo.get(old).await.unwrap(), None);
         assert!(repo.get(elsewhere).await.unwrap().is_some());
+        assert!(!repo.claim(new, opener, never_stale()).await.unwrap());
+        assert!(repo.complete_open(new, replacer, open(1)).await.unwrap());
+        assert!(!repo.complete_open(old, opener, open(2)).await.unwrap());
     }
 
-    async fn an_open_completes_only_over_the_open_it_follows(pool: Pool) {
+    async fn one_claim_holds_a_store_until_released_or_stale(pool: Pool) {
         let repo = SqlxStoreIdentityRepo::new(pool);
-        let id = Uuid::now_v7();
-        repo.assign("fs:/a", id).await.unwrap();
-        let (first, second, late) = (open(1), open(2), open(2));
+        let (id, a, b) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+        assert!(!repo.claim(id, a, never_stale()).await.unwrap());
+        repo.insert_or_get("fs:/a", id).await.unwrap();
+        assert!(repo.claim(id, a, never_stale()).await.unwrap());
+        assert!(!repo.claim(id, b, never_stale()).await.unwrap());
+        repo.release(id, b).await.unwrap();
+        assert!(!repo.claim(id, b, never_stale()).await.unwrap());
+        repo.release(id, a).await.unwrap();
+        assert!(repo.claim(id, b, never_stale()).await.unwrap());
+        assert!(repo.claim(id, a, all_stale()).await.unwrap());
+    }
 
-        assert!(!repo.complete_open(id, Some(first), second).await.unwrap());
-        assert!(repo.complete_open(id, None, first).await.unwrap());
-        assert!(!repo.complete_open(id, None, late).await.unwrap());
-        assert!(repo.complete_open(id, Some(first), second).await.unwrap());
+    async fn an_open_completes_only_under_the_claim_that_holds_the_store(pool: Pool) {
+        let repo = SqlxStoreIdentityRepo::new(pool);
+        let (id, a, b) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+        repo.insert_or_get("fs:/a", id).await.unwrap();
+        let (first, late) = (open(1), open(2));
+        assert!(!repo.complete_open(id, a, first).await.unwrap());
+        assert!(repo.claim(id, a, never_stale()).await.unwrap());
+        assert!(repo.complete_open(id, a, first).await.unwrap());
+        assert!(repo.claim(id, b, all_stale()).await.unwrap());
         assert!(
-            !repo.complete_open(id, Some(first), late).await.unwrap(),
-            "the loser of a race does not overwrite the winner"
+            !repo.complete_open(id, a, late).await.unwrap(),
+            "a claim another process took over completes nothing"
         );
-        assert_eq!(repo.get(id).await.unwrap().unwrap().last_open, Some(second));
-        assert!(
-            !repo
-                .complete_open(Uuid::now_v7(), None, first)
-                .await
-                .unwrap()
-        );
+        assert_eq!(repo.get(id).await.unwrap().unwrap().last_open, Some(first));
     }
 }

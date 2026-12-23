@@ -13,7 +13,8 @@ decision {
   "Each persistent backend (a filesystem root, an S3 bucket and prefix) holds a marker naming its store id, its database's id, its last completed open and any pending one. Memory backends have none."
   "The marker is kept at `_falcon/store.json` and `_falcon/store.copy.json`, written one after the other and read from whichever is whole, so a torn write is not a mismatch."
   "The database holds its own id and, per store, its location and last completed open. An open is a sequence number and a unique id."
-  "Opening a store writes the open to the marker as pending, records it in the database if no other open completed since, then writes it to the marker as completed. The database's last open must be the marker's last or pending one."
+  "Opening a store writes the open to the marker as pending, records it in the database, then writes it to the marker as completed. The database's last open must be the marker's last or pending one."
+  "Processes sharing one database (record 7) open a store one at a time, under a claim in the database that goes stale after two minutes. One that finds a known store claimed goes on without opening it."
   "The server opens each store at its first successful check and again every hour it runs, so a database backup over an hour old is always told apart from the live one."
   "Stores are checked at startup, every minute, and before each pass of chunk recovery, retention, eviction and the orphan sweep."
   "A store with another database's id, an unknown or unexpected store id, a missing or unreadable marker, or an open the database does not hold is refused."
@@ -30,6 +31,8 @@ consequences {
   "A database restored from a backup under an hour old, with no restart or hourly open since, passes the check."
   "A store unmounted while Falcon runs can take writes for up to a minute, and one unmounted at the first start after upgrading is begun as new."
   "A refused primary with no fallback fills the spool."
+  "The first start after upgrading lists each store's footage once, which takes minutes on a large bucket."
+  "Replicas sharing a store rely on their clocks agreeing to within the claim's two minutes."
 }
 alternatives {
   new {

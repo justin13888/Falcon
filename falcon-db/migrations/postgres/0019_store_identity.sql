@@ -11,5 +11,7 @@ CREATE TABLE stores (
     open_sequence BIGINT,
     open_id       TEXT,
     opened_at     TEXT COLLATE "C",
+    claim_id      TEXT,
+    claimed_at    TEXT COLLATE "C",
     created_at    TEXT COLLATE "C" NOT NULL
 );

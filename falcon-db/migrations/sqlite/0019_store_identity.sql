@@ -10,12 +10,16 @@ CREATE TABLE database_identity (
 
 -- One row per store. `location` is where the configuration last found it.
 -- `open_sequence`, `open_id` and `opened_at` are its last completed open,
--- all NULL until the first one completes.
+-- all NULL until the first one completes. `claim_id` names the process
+-- opening it now and `claimed_at` since when, so processes sharing this
+-- database open a store one at a time; a claim nobody released goes stale.
 CREATE TABLE stores (
     id            TEXT PRIMARY KEY,
     location      TEXT NOT NULL UNIQUE,
     open_sequence INTEGER,
     open_id       TEXT,
     opened_at     TEXT,
+    claim_id      TEXT,
+    claimed_at    TEXT,
     created_at    TEXT NOT NULL
 );

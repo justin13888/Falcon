@@ -1,6 +1,7 @@
 //! What the database records about each store.
 
 use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use parking_lot::Mutex;
@@ -27,7 +28,12 @@ pub struct StoreRecord {
     pub last_open: Option<StoreOpen>,
 }
 
-/// The database's side of store identity.
+/// How long a claim outlives a process that died holding it. Longer than an
+/// open can take, whose marker writes are bounded.
+pub const CLAIM_LEASE: Duration = Duration::from_secs(120);
+
+/// The database's side of store identity. Processes that share a database
+/// share its ledger.
 #[async_trait]
 pub trait StoreLedger: Send + Sync + 'static {
     /// The database's own id: the same for as long as it exists, and in
@@ -37,28 +43,38 @@ pub trait StoreLedger: Send + Sync + 'static {
     async fn at(&self, location: &str) -> Result<Option<StoreRecord>, StorageError>;
     /// The store with this id.
     async fn get(&self, id: Uuid) -> Result<Option<StoreRecord>, StorageError>;
-    /// Record `id` as the store at `location`, never yet opened, replacing
-    /// whatever was recorded there.
-    async fn assign(&self, location: &str, id: Uuid) -> Result<(), StorageError>;
+    /// Record `id` as the store at `location`, never yet opened, unless one
+    /// is recorded there, and return whichever is.
+    async fn insert_or_get(&self, location: &str, id: Uuid) -> Result<StoreRecord, StorageError>;
+    /// Record `id` as the store at `location`, never yet opened and claimed
+    /// by `claim`, replacing whatever was recorded there.
+    async fn replace(&self, location: &str, id: Uuid, claim: Uuid) -> Result<(), StorageError>;
     /// Record that store `id` is now found at `location`.
     async fn relocate(&self, id: Uuid, location: &str) -> Result<(), StorageError>;
-    /// Record `open` as the last completed open of `id` if `previous` still
-    /// is, and return whether it was.
+    /// Claim the right to open `id`, unless another claim younger than
+    /// [`CLAIM_LEASE`] holds it. Returns whether `claim` now holds it. Only
+    /// the holder writes the store's marker.
+    async fn claim(&self, id: Uuid, claim: Uuid) -> Result<bool, StorageError>;
+    /// Record `open` as the last completed open of `id` while `claim` holds
+    /// it, and return whether it did.
     async fn complete_open(
         &self,
         id: Uuid,
-        previous: Option<StoreOpen>,
+        claim: Uuid,
         open: StoreOpen,
     ) -> Result<bool, StorageError>;
+    /// Give up `claim`, if it still holds `id`.
+    async fn release(&self, id: Uuid, claim: Uuid) -> Result<(), StorageError>;
     /// Whether the database indexes any of these objects.
     async fn knows_any(&self, keys: &[StorageKey]) -> Result<bool, StorageError>;
 }
 
-/// A ledger in memory, for tests and examples.
+/// A ledger in memory, for tests and examples. Its claims never go stale.
 #[derive(Debug)]
 pub struct MemoryStoreLedger {
     database: Uuid,
     stores: Mutex<HashMap<Uuid, StoreRecord>>,
+    claims: Mutex<HashMap<Uuid, Uuid>>,
     footage: Mutex<HashSet<StorageKey>>,
 }
 
@@ -67,6 +83,7 @@ impl Default for MemoryStoreLedger {
         Self {
             database: Uuid::now_v7(),
             stores: Mutex::default(),
+            claims: Mutex::default(),
             footage: Mutex::default(),
         }
     }
@@ -79,6 +96,7 @@ impl MemoryStoreLedger {
         Self {
             database: self.database,
             stores: Mutex::new(self.stores.lock().clone()),
+            claims: Mutex::default(),
             footage: Mutex::new(self.footage.lock().clone()),
         }
     }
@@ -104,15 +122,24 @@ impl StoreLedger for MemoryStoreLedger {
         Ok(self.stores.lock().get(&id).cloned())
     }
 
-    async fn assign(&self, location: &str, id: Uuid) -> Result<(), StorageError> {
+    async fn insert_or_get(&self, location: &str, id: Uuid) -> Result<StoreRecord, StorageError> {
         let mut stores = self.stores.lock();
-        stores.retain(|_, s| s.location != location);
+        if let Some(store) = stores.values().find(|s| s.location == location) {
+            return Ok(store.clone());
+        }
         let record = StoreRecord {
             id,
             location: location.to_string(),
             last_open: None,
         };
-        stores.insert(id, record);
+        stores.insert(id, record.clone());
+        Ok(record)
+    }
+
+    async fn replace(&self, location: &str, id: Uuid, claim: Uuid) -> Result<(), StorageError> {
+        self.stores.lock().retain(|_, s| s.location != location);
+        self.insert_or_get(location, id).await?;
+        self.claims.lock().insert(id, claim);
         Ok(())
     }
 
@@ -123,19 +150,31 @@ impl StoreLedger for MemoryStoreLedger {
         Ok(())
     }
 
+    async fn claim(&self, id: Uuid, claim: Uuid) -> Result<bool, StorageError> {
+        Ok(*self.claims.lock().entry(id).or_insert(claim) == claim)
+    }
+
     async fn complete_open(
         &self,
         id: Uuid,
-        previous: Option<StoreOpen>,
+        claim: Uuid,
         open: StoreOpen,
     ) -> Result<bool, StorageError> {
+        if self.claims.lock().get(&id) != Some(&claim) {
+            return Ok(false);
+        }
         match self.stores.lock().get_mut(&id) {
-            Some(store) if store.last_open == previous => {
+            Some(store) => {
                 store.last_open = Some(open);
                 Ok(true)
             }
-            _ => Ok(false),
+            None => Ok(false),
         }
+    }
+
+    async fn release(&self, id: Uuid, claim: Uuid) -> Result<(), StorageError> {
+        self.claims.lock().retain(|k, v| *k != id || *v != claim);
+        Ok(())
     }
 
     async fn knows_any(&self, keys: &[StorageKey]) -> Result<bool, StorageError> {

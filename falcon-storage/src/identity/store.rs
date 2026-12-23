@@ -21,11 +21,12 @@ use crate::storage::{Storage, StorageKey};
 /// this bounds how recent a backup can be and go unnoticed. It does not
 /// exceed the orphan sweep's default grace, within which footage the
 /// restored database does not know is kept anyway.
-const REOPEN_AFTER: Duration = Duration::from_secs(60 * 60);
+pub(super) const REOPEN_AFTER: Duration = Duration::from_secs(60 * 60);
 /// How long reading or writing a marker may take.
 const MARKER_TIMEOUT: Duration = Duration::from_secs(10);
-/// Tries at an open another process keeps getting to first.
-const OPEN_ATTEMPTS: usize = 3;
+/// Tries at a store another process is opening, and the wait between them.
+const BUSY_ATTEMPTS: usize = 20;
+const BUSY_WAIT: Duration = Duration::from_millis(250);
 
 /// What the last check of a store found.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,8 +52,10 @@ pub enum StoreFinding {
 
 /// What a comparison allows next.
 enum Compared {
+    /// The database's store, and the key its marker was read whole from.
     Known(StoreRecord, Slot),
-    New(Option<StoreRecord>),
+    /// A store to begin, which may be recorded already.
+    New,
 }
 
 #[derive(Debug, Default)]
@@ -164,7 +167,7 @@ impl StoreIdentity {
         let database = self.ledger.database_id().await?;
         Ok(match self.compare(database, &mut gate).await? {
             Compared::Known(record, _) => StoreFinding::Verified(record),
-            Compared::New(_) => StoreFinding::New,
+            Compared::New => StoreFinding::New,
         })
     }
 
@@ -197,9 +200,23 @@ impl StoreIdentity {
 
     async fn begin(&self, gate: &mut Gate) -> Result<(), StorageError> {
         let database = self.ledger.database_id().await?;
+        let claim = Uuid::now_v7();
+        // A process opening the store now would write its marker over the
+        // new one: wait for it.
+        if let Some(recorded) = self.ledger.at(&self.location).await? {
+            let mut attempts = 0..BUSY_ATTEMPTS;
+            while !self.ledger.claim(recorded.id, claim).await? {
+                if attempts.next().is_none() {
+                    return Err(self.busy());
+                }
+                tokio::time::sleep(BUSY_WAIT).await;
+            }
+        }
         let id = Uuid::now_v7();
-        self.ledger.assign(&self.location, id).await?;
-        self.write(&Marker::new(id, database), Slot::Main).await?;
+        self.ledger.replace(&self.location, id, claim).await?;
+        let written = self.write(&Marker::new(id, database), Slot::Main).await;
+        self.ledger.release(id, claim).await?;
+        written?;
         *gate = Gate::default();
         let outcome = self.check_gated(gate).await;
         self.record(&outcome);
@@ -208,37 +225,35 @@ impl StoreIdentity {
 
     async fn check_gated(&self, gate: &mut Gate) -> Result<(), StorageError> {
         let database = self.ledger.database_id().await?;
-        for _ in 0..OPEN_ATTEMPTS {
-            let (record, whole) = match self.compare(database, gate).await? {
-                Compared::Known(record, whole) => (record, whole),
-                Compared::New(Some(record)) => (record, Slot::Main),
-                Compared::New(None) => {
-                    let id = Uuid::now_v7();
-                    self.ledger.assign(&self.location, id).await?;
-                    let record = StoreRecord {
-                        id,
-                        location: self.location.clone(),
-                        last_open: None,
-                    };
-                    (record, Slot::Main)
+        for attempt in 0..BUSY_ATTEMPTS {
+            if attempt > 0 {
+                tokio::time::sleep(BUSY_WAIT).await;
+            }
+            let record = match self.compare(database, gate).await? {
+                Compared::Known(record, _) => record,
+                Compared::New => {
+                    self.ledger
+                        .insert_or_get(&self.location, Uuid::now_v7())
+                        .await?
                 }
             };
-            if record.location != self.location {
-                info!(from = %record.location, to = %self.location, "store moved");
-                self.ledger.relocate(record.id, &self.location).await?;
-            }
             if gate.opened_at.is_some_and(|at| at.elapsed() < REOPEN_AFTER) {
                 return Ok(());
             }
-            match self.open(database, &record, whole).await {
+            let known = record.last_open.is_some();
+            match self.open(database, record.id, gate).await {
                 Ok(true) => {
                     gate.opened_at = Some(Instant::now());
                     return Ok(());
                 }
+                // Another process is opening it: the comparison already
+                // proved a store that was open before.
+                Ok(false) if known => return Ok(()),
                 Ok(false) => {}
-                // The comparison already proved the store: a full or
-                // read-only disk must still be evicted from.
-                Err(e) if record.last_open.is_some() => {
+                Err(e @ StorageError::StoreRefused { .. }) => return Err(e),
+                // Proved too, and a full or read-only disk must still be
+                // evicted from.
+                Err(e) if known => {
                     warn!(store = %self.location, error = %e,
                         "could not record a new open of the store; retrying at the next check");
                     return Ok(());
@@ -246,16 +261,66 @@ impl StoreIdentity {
                 Err(e) => return Err(e),
             }
         }
-        Err(StorageError::Ledger(format!(
-            "another process keeps opening store {}",
-            self.location
-        )))
+        Err(self.busy())
+    }
+
+    /// Open the store under a claim on it. `false` when another process
+    /// holds the claim.
+    async fn open(&self, database: Uuid, id: Uuid, gate: &mut Gate) -> Result<bool, StorageError> {
+        let claim = Uuid::now_v7();
+        if !self.ledger.claim(id, claim).await? {
+            return Ok(false);
+        }
+        let opened = self.open_claimed(database, id, claim, gate).await;
+        // An unreleased claim goes stale by itself.
+        if let Err(e) = self.ledger.release(id, claim).await {
+            warn!(store = %self.location, error = %e, "could not release the claim on a store");
+        }
+        opened
+    }
+
+    /// The three steps: pending in the marker, complete in the database,
+    /// complete in the marker.
+    async fn open_claimed(
+        &self,
+        database: Uuid,
+        id: Uuid,
+        claim: Uuid,
+        gate: &mut Gate,
+    ) -> Result<bool, StorageError> {
+        // Compared again, as another process may have opened it before the
+        // claim; none can while it is held.
+        let (previous, whole) = match self.compare(database, gate).await? {
+            Compared::Known(record, _) if record.id != id => return Ok(false),
+            Compared::Known(record, whole) => {
+                if record.location != self.location {
+                    info!(from = %record.location, to = %self.location, "store moved");
+                    self.ledger.relocate(id, &self.location).await?;
+                }
+                (record.last_open, whole)
+            }
+            Compared::New => (None, Slot::Main),
+        };
+        let open = StoreOpen {
+            sequence: previous.map_or(0, |o| o.sequence).saturating_add(1),
+            id: Uuid::now_v7(),
+        };
+        let mut marker = Marker::new(id, database);
+        marker.last_open = previous;
+        marker.pending_open = Some(open);
+        self.write(&marker, whole).await?;
+        if !self.ledger.complete_open(id, claim, open).await? {
+            return Ok(false);
+        }
+        marker.last_open = Some(open);
+        marker.pending_open = None;
+        self.write(&marker, Slot::Main).await?;
+        Ok(true)
     }
 
     /// Whose store this is, by its marker and the ledger.
     async fn compare(&self, database: Uuid, gate: &mut Gate) -> Result<Compared, StorageError> {
-        let found = self.within(marker::read(self.backend())).await?;
-        let recorded = self.ledger.at(&self.location).await?;
+        let (found, recorded) = self.read_both().await?;
         let (marker, whole) = match found {
             marker::Read::Whole(marker, whole) => (marker, whole),
             // Unless this database recorded the store and never finished
@@ -274,7 +339,7 @@ impl StoreIdentity {
                     gate.footage_unknown = true;
                     return Err(self.refused(StoreMismatch::UnknownFootage));
                 }
-                return Ok(Compared::New(recorded));
+                return Ok(Compared::New);
             }
         };
         gate.footage_unknown = false;
@@ -308,39 +373,20 @@ impl StoreIdentity {
         }))
     }
 
-    /// Open the store: pending in the marker, complete in the database,
-    /// complete in the marker. `false` when another process completed an
-    /// open first.
-    async fn open(
-        &self,
-        database: Uuid,
-        record: &StoreRecord,
-        whole: Slot,
-    ) -> Result<bool, StorageError> {
-        let previous = record.last_open;
-        let open = StoreOpen {
-            sequence: previous.map_or(0, |o| o.sequence).saturating_add(1),
-            id: Uuid::now_v7(),
-        };
-        let mut marker = Marker::new(record.id, database);
-        marker.last_open = previous;
-        marker.pending_open = Some(open);
-        self.write(&marker, whole).await?;
-
-        let won = self.ledger.complete_open(record.id, previous, open).await?;
-        marker.pending_open = None;
-        if won {
-            marker.last_open = Some(open);
-        } else {
-            // The pending marker may have replaced the winner's: put back
-            // the open the database holds.
-            let Some(winner) = self.ledger.get(record.id).await? else {
-                return Ok(false);
-            };
-            marker.last_open = winner.last_open;
+    /// The marker and the record of this location, read while the record did
+    /// not change: an open completing in between would make a pair that
+    /// never held together look like a mismatch.
+    async fn read_both(&self) -> Result<(marker::Read, Option<StoreRecord>), StorageError> {
+        let mut before = self.ledger.at(&self.location).await?;
+        for _ in 0..BUSY_ATTEMPTS {
+            let found = self.within(marker::read(self.backend())).await?;
+            let after = self.ledger.at(&self.location).await?;
+            if before == after {
+                return Ok((found, after));
+            }
+            before = after;
         }
-        self.write(&marker, Slot::Main).await?;
-        Ok(won)
+        Err(self.busy())
     }
 
     async fn footage(&self) -> Result<Vec<StorageKey>, StorageError> {
@@ -382,6 +428,13 @@ impl StoreIdentity {
             store: self.location.clone(),
             cause,
         }
+    }
+
+    fn busy(&self) -> StorageError {
+        StorageError::Ledger(format!(
+            "another process is opening store {}",
+            self.location
+        ))
     }
 
     /// Keep a check's outcome, logging when it changes.

@@ -11,9 +11,9 @@
 //!
 //! An open advances both sides in three steps, each safe to stop after: the
 //! marker names the open as pending, the database records it as complete,
-//! the marker records it as complete. So the database's last open is always
-//! the marker's last or pending one, unless one of the two went back in
-//! time.
+//! the marker records it as complete. A claim in the ledger lets one process
+//! do so at a time. So the database's last open is always the marker's last
+//! or pending one, unless one of the two went back in time.
 
 mod guard;
 mod ledger;
@@ -29,7 +29,7 @@ use futures::future::join_all;
 use uuid::Uuid;
 
 pub use guard::GuardedStorage;
-pub use ledger::{MemoryStoreLedger, StoreLedger, StoreOpen, StoreRecord};
+pub use ledger::{CLAIM_LEASE, MemoryStoreLedger, StoreLedger, StoreOpen, StoreRecord};
 pub use store::{StoreFinding, StoreIdentity, StoreStatus};
 
 use crate::error::StorageError;
