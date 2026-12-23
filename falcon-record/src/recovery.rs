@@ -243,14 +243,17 @@ mod tests {
     use falcon_core::{CameraId, RecordingId, SegmentId};
     use falcon_db::{
         Chunk, ChunkState, Pool, RecordingRepo, Segment, SqlxCameraRepo, SqlxChunkRepo,
-        SqlxRecordingRepo, SqlxSegmentRepo,
+        SqlxRecordingRepo, SqlxReplicationRepo, SqlxSegmentRepo,
     };
-    use falcon_storage::{ContentType, OpendalStorage, Spool, Storage};
+    use falcon_storage::{
+        ContentType, OpendalStorage, RedundantStorage, ReplicaOutbox, Spool, Storage, StorageError,
+    };
 
     use super::*;
     use crate::test_helpers::insert_camera;
 
     struct Fixture {
+        pool: Pool,
         media: ChunkStore,
         backend: Arc<dyn Storage>,
         chunks: SqlxChunkRepo,
@@ -278,10 +281,24 @@ mod tests {
                 media: ChunkStore::new(backend.clone(), spool),
                 backend,
                 chunks: SqlxChunkRepo::new(pool.clone()),
-                segments: SqlxSegmentRepo::new(pool),
+                segments: SqlxSegmentRepo::new(pool.clone()),
+                pool,
                 camera_id,
                 recording_id,
             }
+        }
+
+        /// Upload a chunk whose copy no replica is owed, as a crash between
+        /// the upload and the outbox row leaves it, then put `outbox` in the
+        /// way of every write.
+        async fn uploaded_but_not_owed(&mut self, outbox: Arc<dyn ReplicaOutbox>) -> StorageKey {
+            let key = self.open("uploaded").await;
+            self.write(&key, 0, 1, 10).await;
+            self.media.seal(&key).await.unwrap();
+            let budget = std::time::Duration::from_secs(5);
+            let stack = RedundantStorage::new(self.backend.clone(), vec![], budget);
+            self.media = ChunkStore::new(Arc::new(stack.with_outbox(outbox)), Spool::memory());
+            key
         }
 
         async fn recover(&self) -> RecoveryReport {
@@ -447,6 +464,51 @@ mod tests {
             f.segments.list_for_chunk(key.as_str()).await.unwrap().len(),
             2
         );
+    }
+
+    /// Issue #30: neither the spool nor the outbox says the replicas lack
+    /// an uploaded chunk, so recovery owes them the copy.
+    #[tokio::test]
+    async fn an_uploaded_chunk_is_owed_to_the_replicas() {
+        use falcon_db::ReplicationRepo as _;
+
+        let mut f = Fixture::new().await;
+        let outbox = Arc::new(SqlxReplicationRepo::new(f.pool.clone()));
+        let target = "fs:/offsite".to_string();
+        outbox
+            .set_targets(std::slice::from_ref(&target), Timestamp::now())
+            .await
+            .unwrap();
+        let key = f
+            .uploaded_but_not_owed(Arc::new(crate::DbOutbox::new(outbox.clone())))
+            .await;
+        assert!(!outbox.is_owed(&target, key.as_str()).await.unwrap());
+
+        assert_eq!(f.recover().await.sealed, 1);
+        assert!(outbox.is_owed(&target, key.as_str()).await.unwrap());
+    }
+
+    struct FullOutbox;
+
+    #[async_trait::async_trait]
+    impl ReplicaOutbox for FullOutbox {
+        async fn copy(&self, _key: &StorageKey) -> Result<(), StorageError> {
+            Err(StorageError::Outbox("full".into()))
+        }
+        async fn delete(&self, _key: &StorageKey) -> Result<(), StorageError> {
+            Err(StorageError::Outbox("full".into()))
+        }
+    }
+
+    /// A chunk whose copy cannot be recorded stays open for the next pass:
+    /// once sealed, nothing would look at it again.
+    #[tokio::test]
+    async fn an_uploaded_chunk_stays_open_until_its_copy_is_owed() {
+        let mut f = Fixture::new().await;
+        let key = f.uploaded_but_not_owed(Arc::new(FullOutbox)).await;
+        assert_eq!(f.recover().await.sealed, 0);
+        let chunk = f.chunks.get(key.as_str()).await.unwrap().unwrap();
+        assert_eq!(chunk.state, ChunkState::Open);
     }
 
     /// A chunk opened just before the crash, with no fragment surviving,

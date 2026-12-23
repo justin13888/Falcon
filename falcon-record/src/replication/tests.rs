@@ -406,13 +406,14 @@ async fn shutdown_gives_a_running_copy_back() {
 }
 
 /// An unreadable source keeps the copy owed; only an object every verified
-/// store lacks is given up on. Neither is held against the target.
+/// store lacks is given up on. Neither says anything about the target: it
+/// was sent nothing.
 #[tokio::test]
 async fn only_an_object_that_is_really_gone_is_given_up() {
     let rig = Rig::new().await;
     rig.store("a").await;
     rig.primary.set_down(true);
-    assert_eq!(rig.pass().await, Pass::CaughtUp);
+    assert_eq!(rig.pass().await, Pass::Idle);
     assert_eq!(rig.owed().await, 1, "the primary is down");
     rig.primary.set_down(false);
 
@@ -424,11 +425,11 @@ async fn only_an_object_that_is_really_gone_is_given_up() {
         .replicator_of(foreign)
         .pass(&CancellationToken::new())
         .await;
-    assert_eq!(pass.unwrap(), Pass::CaughtUp);
+    assert_eq!(pass.unwrap(), Pass::Idle);
     assert_eq!(rig.owed().await, 1, "the primary is another database's");
 
     rig.clock.advance(RETRY_FIRST * 2);
-    assert_eq!(rig.pass().await, Pass::CaughtUp);
+    assert_eq!(rig.pass().await, Pass::Idle);
     assert_eq!(rig.owed().await, 0);
 }
 
@@ -456,6 +457,38 @@ async fn a_failing_target_degrades_health_until_it_works() {
     let (ran, ()) = tokio::join!(replicator.run(cancel.clone()), watch);
     ran.unwrap();
     assert!(rig.target.holds("a").await);
+}
+
+/// A target already failing does not recover on a pass that only failed to
+/// read the source: it still took nothing.
+#[tokio::test]
+async fn an_unreadable_source_does_not_recover_a_failing_target() {
+    let rig = Rig::new().await;
+    rig.target.set_down(true);
+    rig.store("a").await;
+    let mut events = rig.bus.subscribe();
+    let cancel = CancellationToken::new();
+    let replicator = rig.replicator();
+    let watch = async {
+        assert!(events.next().await.is_some(), "degraded");
+        rig.target.set_down(false);
+        rig.primary.set_down(true);
+        let attempts = async || {
+            let later = rig.clock.now() + SignedDuration::from_hours(1);
+            rig.repo.due(TARGET, later, 1).await.unwrap()[0].attempts
+        };
+        let before = attempts().await;
+        while attempts().await < before + 2 {
+            tokio::task::yield_now().await;
+        }
+        assert!(replicator.health.is_degraded());
+        rig.primary.set_down(false);
+        assert!(events.next().await.is_some(), "recovered");
+        assert!(rig.target.holds("a").await);
+        cancel.cancel();
+    };
+    let (ran, ()) = tokio::join!(replicator.run(cancel.clone()), watch);
+    ran.unwrap();
 }
 
 /// The gauges say how much a target is owed and how long the oldest of it

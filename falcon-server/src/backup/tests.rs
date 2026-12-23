@@ -102,8 +102,12 @@ impl Server {
 
     /// Record one sealed chunk of two fragments, and its init segment.
     async fn record(&self) -> String {
+        self.record_at(Timestamp::now()).await
+    }
+
+    async fn record_at(&self, start: Timestamp) -> String {
         let camera = self.camera;
-        let recording = self.repos.recordings.start(camera, at(0)).await.unwrap().id;
+        let recording = self.repos.recordings.start(camera, start).await.unwrap().id;
         let dir = format!("cameras/{camera}/recording-{recording}");
         let init = StorageKey::new(format!("{dir}/init.m4s")).unwrap();
         let body = Bytes::from_static(b"init");
@@ -123,8 +127,8 @@ impl Server {
                 storage_key: name.clone(),
                 recording_id: recording,
                 camera_id: camera,
-                started_at: at(0),
-                ended_at: at(0),
+                started_at: start,
+                ended_at: start,
                 size_bytes: 0,
                 state: ChunkState::Open,
                 motion: false,
@@ -144,7 +148,7 @@ impl Server {
                     recording_id: recording,
                     camera_id: camera,
                     sequence,
-                    started_at: at(0),
+                    started_at: start,
                     duration_seconds: 2.0,
                     size_bytes: range.len,
                     storage_key: name.clone(),
@@ -158,13 +162,24 @@ impl Server {
         let size = self.media.seal(&key).await.unwrap();
         self.repos
             .chunks
-            .seal(&name, at(4), size, false)
+            .seal(&name, start + SignedDuration::from_secs(4), size, false)
             .await
             .unwrap();
         name
     }
 
+    /// Delete a chunk as retention does.
+    async fn expire(&self, chunk: &str) {
+        let key = StorageKey::new(chunk).unwrap();
+        self.media.delete(&key).await.unwrap();
+        self.repos.chunks.delete(chunk).await.unwrap();
+    }
+
     async fn snapshot(&self) {
+        self.snapshot_at(Timestamp::now()).await;
+    }
+
+    async fn snapshot_at(&self, now: Timestamp) {
         let archive = Archive::new(
             self.media.storage().clone(),
             crate::keys::envelope(&self.cfg, &self.repos),
@@ -176,7 +191,7 @@ impl Server {
             config,
             &self.cfg.storage.spool_dir,
         )
-        .tick(Timestamp::now())
+        .tick(now)
         .await
         .unwrap();
     }
@@ -416,6 +431,77 @@ async fn a_lost_server_is_rebuilt_from_its_replica() {
     assert!(again.to_string().contains("--footage-only"), "{again}");
 }
 
+/// Snapshots that stopped while the server went on recording fail the check.
+/// One that is old only because the server died with it does not: it still
+/// covers what the restored database lists.
+#[tokio::test]
+async fn a_replica_whose_snapshots_stopped_is_not_complete() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = installation(dir.path());
+    let then = Timestamp::now() - SignedDuration::from_hours(240);
+    let server = Server::start(&cfg).await;
+    server.record_at(then).await;
+    server.snapshot_at(then).await;
+    server.record_at(then + SignedDuration::from_hours(1)).await;
+    server.replicate_and_stop().await;
+    let within = verify(&cfg, false).await;
+    assert!(within.complete, "{:#?}", within.lines);
+
+    let server = Server::start(&cfg).await;
+    server.record_at(then + SignedDuration::from_hours(3)).await;
+    server.replicate_and_stop().await;
+    let stopped = verify(&cfg, false).await;
+    assert!(!stopped.complete, "{:#?}", stopped.lines);
+    let text = stopped.lines.join("\n");
+    assert!(text.contains("storage.snapshots.interval"), "{text}");
+
+    std::fs::rename(dir.path().join("server"), dir.path().join("lost")).unwrap();
+    assert!(
+        restore(&cfg, RestoreArgs::default())
+            .await
+            .unwrap()
+            .complete
+    );
+    let restored = verify(&cfg, false).await;
+    assert!(restored.complete, "{:#?}", restored.lines);
+}
+
+/// A snapshot dated ahead of the clock hides how old the others are, and a
+/// restore would take it before them.
+#[tokio::test]
+async fn a_snapshot_dated_ahead_fails_the_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = installation(dir.path());
+    let server = Server::start(&cfg).await;
+    server
+        .snapshot_at(Timestamp::now() + SignedDuration::from_hours(48))
+        .await;
+    server.replicate_and_stop().await;
+    let ahead = verify(&cfg, false).await;
+    assert!(!ahead.complete, "{:#?}", ahead.lines);
+}
+
+/// What retention deleted after the snapshot is listed as missing, since a
+/// replica cannot tell it from a loss; the report says it may be that.
+#[tokio::test]
+async fn footage_expired_since_the_snapshot_is_explained() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = installation(dir.path());
+    let server = Server::start(&cfg).await;
+    let expired = server.record().await;
+    server.record().await;
+    server.snapshot().await;
+    server.expire(&expired).await;
+    server.replicate_and_stop().await;
+    std::fs::rename(dir.path().join("server"), dir.path().join("lost")).unwrap();
+
+    let report = restore(&cfg, RestoreArgs::default()).await.unwrap();
+    assert!(!report.complete);
+    let text = report.lines.join("\n");
+    assert!(text.contains(&expired), "{text}");
+    assert!(text.contains("retention"), "{text}");
+}
+
 /// Only the primary disk was lost: the database stays, and the disk fills
 /// again. A primary that still holds footage nobody vouched for is left
 /// alone until it is adopted.
@@ -567,16 +653,24 @@ async fn a_postgres_database_is_not_restored() {
 }
 
 /// The gap between two snapshots is bounded by the interval even when the
-/// clock steps back.
+/// clock steps back, and the one just taken is never the one pruned.
 #[tokio::test]
 async fn a_snapshot_from_the_future_does_not_stop_the_schedule() {
     let dir = tempfile::tempdir().unwrap();
     let (pool, _) = connect(&installation(dir.path())).await.unwrap();
-    let archive = Archive::new(memory(), envelope(dir.path(), 1));
-    let task = Snapshotter::new(pool, archive, SnapshotConfig::default(), dir.path());
+    let storage = memory();
+    let archive = || Archive::new(storage.clone(), envelope(dir.path(), 1));
+    let config = SnapshotConfig {
+        keep: 1,
+        ..SnapshotConfig::default()
+    };
+    let interval = config.interval;
+    let task = Snapshotter::new(pool, archive(), config, dir.path());
     task.tick(at(0) + SignedDuration::from_hours(48))
         .await
         .unwrap();
-    let wait = task.tick(at(0)).await.unwrap();
-    assert_eq!(wait, SnapshotConfig::default().interval);
+    assert_eq!(task.tick(at(0)).await.unwrap(), interval);
+    assert_eq!(archive().list().await.unwrap().len(), 1);
+    let kept = archive().newest().await.unwrap().unwrap();
+    assert_eq!(kept.manifest.created_at, at(0));
 }
