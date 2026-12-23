@@ -51,8 +51,8 @@ root = "/app/data/segments"
 
 [storage]
 fallback_budget = "10s"
-# Readiness degrades (503) below this free space on any filesystem root;
-# recording continues best-effort (docs/api/http.md D5).
+# The least free space eviction keeps on every filesystem root, however
+# little the cameras write.
 disk_min_free_bytes = 1073741824
 # fsync_on_write = true  # fsync fs segment writes; set false for flash-wear-sensitive installs
 # Orphan reconciliation (docs/stream/retention.md): crash-mid-put objects
@@ -61,12 +61,17 @@ disk_min_free_bytes = 1073741824
 # orphan_grace = "1h"
 # orphan_sweep_interval = "6h"
 # orphan_max_delete_per_sweep = 100
-# Emergency eviction (docs/stream/retention.md D5): below the
-# disk_min_free_bytes watermark, oldest ended segments are evicted -
-# overriding every camera's recording settings - until free space clears the watermark plus
-# the hysteresis margin. Loud (storage:disk health component). Defaults:
+# Eviction (docs/stream/retention.md): with less than evict_horizon of
+# recording free at the current write rate, or less than disk_min_free_bytes,
+# the oldest footage is deleted - event footage last, held footage never -
+# overriding every camera's recording settings, until that and the
+# hysteresis margin are free. Loud (storage:disk health component). Defaults:
 # disk_evict_enabled = true
+# evict_horizon = "1h"
 # disk_evict_hysteresis_bytes = 536870912
+# Object storage reports no free space: set the most footage, in bytes, it may
+# hold, and eviction treats what is left as free. 0 is no quota.
+# store_quota_bytes = 0
 
 # An off-site copy of all footage and of the database, in case the server
 # burns or is stolen (docs/operations/backup-restore.md). Falcon keeps

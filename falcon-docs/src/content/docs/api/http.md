@@ -191,8 +191,10 @@ Footage under a retention hold (`held_bytes`) counts towards the quota and
 never expires, so a camera settles that much higher (adr/0064). When it
 alone exceeds the quota, the camera's `warnings` has `held_exceeds_quota`.
 
-The disk's limit is `storage.disk_min_free_bytes`, where eviction starts
-unless disabled, not zero. Retention skips a camera whose recording settings
+The disk's limit is `min_free_bytes`, where eviction starts, not zero:
+`storage.evict_horizon` of recording at the current write rate, and never
+less than `storage.disk_min_free_bytes`, which it is with eviction disabled
+(adr/0065). Retention skips a camera whose recording settings
 cannot be read, so all its footage is counted, as kept forever. The endpoint reads the whole footage index: poll it in minutes.
 
 ### HTTP metrics middleware

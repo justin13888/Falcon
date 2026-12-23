@@ -1,46 +1,34 @@
-//! Retention sweeper (adr/0064): tiers each camera's sealed chunks by its
+//! Retention sweeper (adr/0065): tiers each camera's sealed chunks by its
 //! recording settings, deletes whole chunks whose tier's day window has
-//! passed, and enforces each camera's byte quota; plus the emergency
-//! disk-pressure eviction loop (oldest-first, ignoring every setting) that
-//! keeps recording alive when the disk runs out. Only sealed chunks are
-//! ever deleted: an open chunk is still being written. A chunk a retention
-//! hold pins is never deleted, by any of these.
+//! passed, and enforces each camera's byte quota; plus the eviction loop
+//! (`eviction`) that keeps recording alive when the store fills up. Only
+//! sealed chunks are ever deleted: an open chunk is still being written. A
+//! chunk a retention hold pins is never deleted, by any of these.
 
+mod eviction;
 mod policies;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use falcon_core::{CameraId, HealthSignal, RecordingMode, RecordingSettings};
+use falcon_core::{CameraId, RecordingMode, RecordingSettings};
 use falcon_db::{Chunk, ChunkRepo, ChunkTier, ReviewRepo};
-use falcon_storage::{DiskPressure, Storage, StorageKey, StoreIdentities};
+use falcon_storage::{Storage, StorageKey, StoreIdentities};
 use jiff::{SignedDuration, Timestamp};
-use metrics::{counter, gauge};
+use metrics::counter;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, instrument, warn};
 
+pub use self::eviction::EvictionConfig;
+use self::eviction::StoreLimit;
 pub use self::policies::{CameraRecordingPolicies, RecordingPolicies, StaticPolicies};
 use crate::error::RecordError;
 use crate::schedule::{ChunkFacts, keep_for, mode_over, tier_for};
 
-/// How often disk pressure is checked when eviction is installed — matches
-/// the disk monitor's sampling cadence.
-const EVICTION_CHECK_INTERVAL: Duration = Duration::from_secs(60);
-/// Chunks fetched per eviction batch (pressure is re-sampled between
-/// batches so eviction stops as soon as the target is reached). A chunk is
-/// about a minute of one camera, so a batch is two minutes of footage.
-const EVICTION_BATCH: u32 = 2;
-/// Hard per-pass eviction cap — bounds one pass's storage/DB load even
-/// under extreme pressure; the next tick continues. Sixteen chunks a minute
-/// outpaces the footage eight cameras write.
-const EVICTION_PASS_CAP: usize = 16;
-/// Chunks that may fail to delete before a pass gives up until the next
-/// tick: past this many it is the store that fails, not the chunks.
-const EVICTION_MAX_FAILURES: usize = 16;
 /// The shortest time a sealed chunk waits before it is tiered, so the
 /// review items around it, and its neighbours' motion marks, have been
 /// reported (adr/0044).
@@ -95,19 +83,6 @@ impl RetentionConfig {
     }
 }
 
-/// Tunables for emergency disk-pressure eviction
-/// ([stream/retention](../../docs/stream/retention.md) eviction).
-#[derive(Debug, Clone)]
-pub struct EvictionConfig {
-    /// Eviction starts below this free-bytes watermark
-    /// (`storage.disk_min_free_bytes` — the same line that degrades
-    /// readiness).
-    pub watermark_bytes: u64,
-    /// Eviction stops (and the health component recovers) at
-    /// `watermark + hysteresis` (`storage.disk_evict_hysteresis_bytes`).
-    pub hysteresis_bytes: u64,
-}
-
 /// What became of a chunk retention set out to delete.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Deletion {
@@ -116,15 +91,6 @@ enum Deletion {
     Held,
     /// Logged; the next sweep retries it.
     Failed,
-}
-
-struct EvictionState {
-    pressure: Arc<dyn DiskPressure>,
-    config: EvictionConfig,
-    /// Edge-triggered `storage:disk` component (core/event-bus.md).
-    health: HealthSignal,
-    /// Mirrors the `falcon_storage_eviction_active` gauge.
-    active: AtomicBool,
 }
 
 /// What one sweep did.
@@ -145,7 +111,8 @@ pub struct RetentionSweeper {
     storage: Arc<dyn Storage>,
     chunks: Arc<dyn ChunkRepo>,
     reviews: Arc<dyn ReviewRepo>,
-    eviction: Option<EvictionState>,
+    /// What eviction keeps room under; none, and it never runs.
+    limits: Vec<StoreLimit>,
     /// The stores behind `storage`, checked before each deleting pass.
     identities: StoreIdentities,
     /// The position in the camera list the next sweep starts at: the
@@ -233,7 +200,7 @@ impl RetentionSweeper {
             storage,
             chunks,
             reviews,
-            eviction: None,
+            limits: Vec::new(),
             identities: StoreIdentities::default(),
             next_start: AtomicUsize::new(0),
         }
@@ -247,38 +214,17 @@ impl RetentionSweeper {
         self
     }
 
-    /// Install emergency disk-pressure eviction: when `pressure` reports
-    /// free bytes below the watermark, the sweeper evicts the oldest sealed
-    /// chunks — regardless of every camera's recording settings — until
-    /// free space clears `watermark + hysteresis` ([stream/retention]
-    /// eviction, D5).
-    #[must_use]
-    pub fn with_eviction(
-        mut self,
-        pressure: Arc<dyn DiskPressure>,
-        config: EvictionConfig,
-        health: HealthSignal,
-    ) -> Self {
-        self.eviction = Some(EvictionState {
-            pressure,
-            config,
-            health,
-            active: AtomicBool::new(false),
-        });
-        self
-    }
-
     /// Run the sweeper until `cancel` fires.
     #[instrument(skip_all)]
     pub async fn run(&self, cancel: CancellationToken) -> Result<(), RecordError> {
         info!(
             interval_secs = self.config.sweep_interval.as_secs(),
-            eviction = self.eviction.is_some(),
+            eviction = !self.limits.is_empty(),
             "retention sweeper started"
         );
         let mut ticker = tokio::time::interval(self.config.sweep_interval);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut pressure_ticker = tokio::time::interval(EVICTION_CHECK_INTERVAL);
+        let mut pressure_ticker = tokio::time::interval(eviction::CHECK_INTERVAL);
         pressure_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tokio::select! {
@@ -292,121 +238,13 @@ impl RetentionSweeper {
                         error!(error = %e, "retention sweep failed");
                     }
                 }
-                _ = pressure_ticker.tick(), if self.eviction.is_some() => {
+                _ = pressure_ticker.tick(), if !self.limits.is_empty() => {
                     if let Err(e) = self.evict_if_pressured().await {
-                        error!(error = %e, "disk-pressure eviction pass failed");
+                        error!(error = %e, "eviction pass failed");
                     }
                 }
             }
         }
-    }
-
-    /// One disk-pressure check + (when below the watermark) eviction pass.
-    /// Public for tests.
-    ///
-    /// Oldest sealed chunks go first, whatever their recording's status or
-    /// tier: a sealed chunk is finished footage, and a continuous recording
-    /// that runs for weeks must be evictable too. Every camera's recording
-    /// settings are deliberately ignored (D5); open chunks and held ones
-    /// (adr/0064) are never touched. Pressure is re-sampled between small batches so eviction
-    /// stops as soon as free space clears `watermark + hysteresis`. Unknown
-    /// pressure (no successful sample) never evicts.
-    #[instrument(skip(self))]
-    pub async fn evict_if_pressured(&self) -> Result<usize, RecordError> {
-        let Some(ev) = &self.eviction else {
-            return Ok(0);
-        };
-        let Some(free) = ev.pressure.min_free_bytes() else {
-            return Ok(0);
-        };
-        if free >= ev.config.watermark_bytes {
-            if ev.active.swap(false, Ordering::Relaxed) {
-                gauge!("falcon_storage_eviction_active").set(0.0);
-                ev.health.recover(format!(
-                    "free space recovered above the watermark ({free} bytes free)"
-                ));
-            }
-            return Ok(0);
-        }
-        self.identities.verify_for_deletes().await?;
-
-        if !ev.active.swap(true, Ordering::Relaxed) {
-            gauge!("falcon_storage_eviction_active").set(1.0);
-        }
-        ev.health.degrade(format!(
-            "emergency eviction active: {free} bytes free, below the \
-             {} watermark (storage.disk_min_free_bytes); evicting oldest \
-             footage regardless of recording settings \
-             (storage.disk_evict_enabled)",
-            ev.config.watermark_bytes
-        ));
-        warn!(
-            free_bytes = free,
-            watermark = ev.config.watermark_bytes,
-            "disk below watermark; evicting oldest sealed chunks"
-        );
-
-        let target = ev
-            .config
-            .watermark_bytes
-            .saturating_add(ev.config.hysteresis_bytes);
-        let mut evicted = 0usize;
-        // Listed first again, so each listing asks for as many more.
-        let mut failed = HashSet::new();
-        while evicted < EVICTION_PASS_CAP && failed.len() < EVICTION_MAX_FAILURES {
-            let limit = EVICTION_BATCH.saturating_add(u32::try_from(failed.len()).unwrap_or(0));
-            let mut batch = self.chunks.list_eviction_candidates(limit).await?;
-            batch.retain(|chunk| !failed.contains(&chunk.storage_key));
-            if batch.is_empty() {
-                error!(
-                    "disk below watermark but no evictable chunks remain \
-                     (only open chunks, footage under a retention hold or \
-                     non-footage data left)"
-                );
-                break;
-            }
-            for chunk in batch {
-                if evicted >= EVICTION_PASS_CAP {
-                    break;
-                }
-                match self.delete_one(&chunk).await {
-                    Ok(true) => {}
-                    Ok(false) => continue,
-                    Err(e) => {
-                        warn!(error = %e, storage_key = %chunk.storage_key,
-                            "failed to evict chunk; will retry");
-                        failed.insert(chunk.storage_key);
-                        continue;
-                    }
-                }
-                counter!("falcon_storage_evicted_chunks_total",
-                    "camera" => chunk.camera_id.to_string())
-                .increment(1);
-                evicted += 1;
-            }
-            ev.pressure.resample();
-            match ev.pressure.min_free_bytes() {
-                Some(free) if free >= target => {
-                    ev.active.store(false, Ordering::Relaxed);
-                    gauge!("falcon_storage_eviction_active").set(0.0);
-                    ev.health.recover(format!(
-                        "eviction freed space to {free} bytes \
-                         (target {target}); {evicted} chunks evicted"
-                    ));
-                    info!(evicted, free_bytes = free, "eviction target reached");
-                    return Ok(evicted);
-                }
-                Some(_) => {}
-                // Lost the ability to measure: stop deleting immediately.
-                None => break,
-            }
-        }
-        warn!(
-            evicted,
-            cap = EVICTION_PASS_CAP,
-            "eviction pass ended while still below target; continuing next tick"
-        );
-        Ok(evicted)
     }
 
     /// Run one sweep pass at the current time. Public for tests + manual

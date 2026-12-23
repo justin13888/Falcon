@@ -32831,7 +32831,7 @@
             ],
             "minimum": 0.0,
             "format": "uint64",
-            "description": "Free space (`storage.disk_min_free_bytes`) below which the oldest\nfootage no hold keeps is evicted, or, with `storage.disk_evict_enabled` off, the\ndisk goes on filling; null without a disk."
+            "description": "Free space below which the oldest footage no hold keeps is evicted:\n`storage.evict_horizon` of recording at the cameras' current write\nrate, and never less than `storage.disk_min_free_bytes`. With\n`storage.disk_evict_enabled` off it is the latter, and the disk goes\non filling. Null without a disk."
           },
           "disk_forecast": {
             "anyOf": [

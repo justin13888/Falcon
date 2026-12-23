@@ -2840,9 +2840,11 @@ export interface components {
             disks: components["schemas"]["StorageDisk"][];
             /**
              * Format: uint64
-             * @description Free space (`storage.disk_min_free_bytes`) below which the oldest
-             *     footage no hold keeps is evicted, or, with `storage.disk_evict_enabled` off, the
-             *     disk goes on filling; null without a disk.
+             * @description Free space below which the oldest footage no hold keeps is evicted:
+             *     `storage.evict_horizon` of recording at the cameras' current write
+             *     rate, and never less than `storage.disk_min_free_bytes`. With
+             *     `storage.disk_evict_enabled` off it is the latter, and the disk goes
+             *     on filling. Null without a disk.
              */
             min_free_bytes?: number | null;
             /**

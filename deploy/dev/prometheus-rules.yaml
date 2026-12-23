@@ -6,12 +6,13 @@
 groups:
   - name: falcon-storage
     rules:
-      # Alert *above* the storage.disk_min_free_bytes watermark — readiness
-      # degrading at the watermark is already too late to be a warning, and
-      # below it emergency eviction starts deleting the oldest footage
-      # (docs/stream/retention.md D5). The example config's watermark is
-      # 1 GiB (deploy/falcon.example.toml); this fires at double that, per
-      # storage root. Tune the two thresholds together.
+      # Eviction keeps storage.evict_horizon of recording free, and never
+      # less than storage.disk_min_free_bytes (docs/stream/retention.md), so
+      # a disk full of footage settles above this line once the cameras write
+      # more than about 2 GiB an hour. Below it then, footage is not what
+      # fills the disk, or eviction cannot keep up. The example config's
+      # minimum is 1 GiB (deploy/falcon.example.toml); this fires at double
+      # that, per storage root. Tune the two thresholds together.
       - alert: FalconDiskFreeLow
         # falcon_storage_disk_available_bytes{root} is sampled by the disk
         # monitor (docs/core/observability.md, falcon-storage/src/disk.rs).
@@ -23,6 +24,18 @@ groups:
           summary: "Falcon storage root {{ $labels.root }} is low on free space"
           description: >-
             Free space on storage root {{ $labels.root }} has been below
-            2 GiB for 10 minutes. At storage.disk_min_free_bytes readiness
-            degrades to 503 and emergency eviction may begin overriding
-            retention_days. Free space or grow the array before that.
+            2 GiB for 10 minutes. Eviction deletes the oldest footage,
+            overriding the recording settings, to keep
+            storage.disk_min_free_bytes free. Free space or grow the array.
+      # Eviction takes event footage only once no other footage is left, so
+      # this is the store failing to keep what recording is for.
+      - alert: FalconEventFootageEvicted
+        # docs/core/observability.md, falcon-record/src/retention/eviction.rs.
+        expr: sum by (camera) (increase(falcon_storage_evicted_chunks_total{tier="event"}[1h])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Falcon is deleting event footage of camera {{ $labels.camera }} to make room"
+          description: >-
+            The store is full and holds no other footage to delete. Grow it,
+            shorten recording.event_days, or release retention holds.

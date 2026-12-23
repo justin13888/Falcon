@@ -3,12 +3,12 @@ title: "Retention sweeper"
 status: draft
 ---
 
-**Owns:** `falcon-record/src/retention.rs`, `falcon-record/src/schedule.rs`, `falcon-record/src/orphan.rs`
-**Related:** [ADR 0064](/developer/decisions/0064-recording-and-retention-with-holds-that-survive/), [../configuration.md](../configuration.md) (`cameras.*.recording`), [../storage/interface.md](../storage/interface.md) (`delete`), [../server/wiring.md](../server/wiring.md), [../core/shutdown.md](../core/shutdown.md)
+**Owns:** `falcon-record/src/retention.rs`, `falcon-record/src/retention/`, `falcon-record/src/schedule.rs`, `falcon-record/src/orphan.rs`
+**Related:** [ADR 0065](/developer/decisions/0065-recording-and-retention-with-room-kept-for-an/), [../configuration.md](../configuration.md) (`cameras.*.recording`), [../storage/interface.md](../storage/interface.md) (`delete`), [../server/wiring.md](../server/wiring.md), [../core/shutdown.md](../core/shutdown.md)
 
 ## Purpose
 
-Keep each camera's footage by its recording settings (adr/0064) and
+Keep each camera's footage by its recording settings (adr/0065) and
 delete the rest — whole chunks, object then row. The recorder writes every
 frame; this sweeper is where recording modes, schedules, tiers, quotas and
 holds take effect. Besides it only deleting a camera removes recorded
@@ -73,9 +73,9 @@ and time range, and it pins every sealed chunk of that camera its span
 touches, whole.
 
 - **Nothing deletes a held chunk**: not expiry, the `discard` tier, the
-  quota or disk-pressure eviction. The feeds each of them deletes from
+  quota or eviction. The feeds each of them deletes from
   leave held chunks out (`ChunkRepo::list_sealed_in_tier`,
-  `list_quota_candidates`, `list_oldest_sealed`), and `delete_one` asks
+  `list_quota_candidates`, `list_eviction_candidates`), and `delete_one` asks
   `ChunkRepo::is_held` again right before the object goes, because a hold
   may be placed between the listing and the deletion.
 - **A held chunk is tiered and counted.** Its bytes count towards
@@ -129,38 +129,43 @@ collection non-urgent, and the readiness `storage` check already covers
 backend unavailability. The readiness sentinel (`_falcon/…`) lives
 outside `cameras/` and is never visited.
 
-### Emergency disk-pressure eviction (`evict_if_pressured`)
+### Eviction (`retention/eviction.rs`)
 
-When `storage.disk_evict_enabled` (default on) and a filesystem backend
-exists, the sweeper's run loop gains a 60 s pressure ticker
-(`EVICTION_CHECK_INTERVAL`, matching the disk monitor's cadence) reading
-the `DiskPressure` view of the `DiskMonitor`
-([../storage/interface.md](../storage/interface.md)):
+Recording must go on when the store fills up sooner than the recording
+settings expect (adr/0065). The run loop checks each configured limit every
+60 s:
 
-- **Trigger:** minimum free bytes across roots below
-  `storage.disk_min_free_bytes` — the *same* line that degrades
-  readiness, so one number governs both signals. Unknown pressure (no
-  successful sample) never evicts.
-- **Action:** the `storage:disk` health component degrades
-  (edge-triggered, detail naming both config keys), the
-  `falcon_storage_eviction_active` gauge goes to 1, and the loop deletes
-  the **oldest sealed** chunks — `ChunkRepo::list_oldest_sealed`, by
-  `ended_at`, whatever their recording's status: a recording that runs
-  for weeks is evictable too, while an open or held chunk never is — in batches
-  of 2 chunks (`EVICTION_BATCH`, about two minutes of footage) through
-  the same object-first `delete_one` as retention, counting
-  `falcon_storage_evicted_chunks_total{camera}` and re-sampling pressure
-  between batches.
-- **Stop:** at `watermark + storage.disk_evict_hysteresis_bytes`
-  (recover + gauge 0), when candidates run out (`error!` — the disk is
-  full of held footage or other non-evictable data), when pressure becomes unmeasurable, or at
-  a hard per-pass cap of 16 chunks (`EVICTION_PASS_CAP`, about 16 minutes
-  of footage; still-degraded state continues next tick).
+| Limit | Free space is | On when |
+|---|---|---|
+| disk | the least free on any filesystem root ([../storage/interface.md](../storage/interface.md)) | `storage.disk_evict_enabled` (default) and a filesystem backend |
+| store quota | `storage.store_quota_bytes` less all sealed footage | the quota is set; for object storage, which reports no free space |
 
-Disabled (`storage.disk_evict_enabled = false`): below-watermark pressure
-shows only in the disk gauges (`/readyz` never checks disk, adr/0017); the
-composition root logs the choice
-at boot naming the flag.
+- **Starts** below `storage.evict_horizon` (1 h) of recording at the current
+  write rate. The rate is what each camera sealed in the last 10 minutes
+  (the decision delay), over the footage that is. The horizon claims at most
+  half of what is free or could be freed, so a small store still keeps
+  footage. A disk also starts below `storage.disk_min_free_bytes`. Unknown
+  free space (no successful sample) never evicts.
+- **Takes** sealed chunks of every camera, whatever its settings
+  (`ChunkRepo::list_eviction_candidates`): non-event footage oldest first,
+  then event footage oldest first. A non-event chunk, one awaiting its tier
+  included, is checked against review items first and ranked with the events
+  if one overlaps it. An open or held chunk is never taken.
+- **Stops** `storage.disk_evict_hysteresis_bytes` past where it starts (at
+  most a tenth of a store quota), when nothing evictable is left (`error!`),
+  when free space cannot be measured, after 16 chunks that fail to delete, or
+  at the pass's cap: 16 chunks, or four minutes' worth of what the cameras
+  seal if that is more. The next check goes on.
+- **Tells**: the `storage:disk` or `storage:quota` health component degrades
+  until enough is free; each pass publishes one `footage_evicted` event per
+  camera ([../core/event-bus.md](../core/event-bus.md)); and
+  `falcon_storage_evicted_chunks_total{camera,tier}`,
+  `falcon_storage_evicted_bytes_total{camera}`,
+  `falcon_storage_eviction_active{limit}` and
+  `falcon_storage_evict_below_bytes{limit}` are kept.
+
+With `storage.disk_evict_enabled = false` a filling disk shows only in the
+disk gauges (`/readyz` never checks disk, adr/0017), and boot logs the choice.
 
 ## Decisions
 
@@ -196,8 +201,7 @@ at boot naming the flag.
   default-on).** An NVR that stops recording because the disk filled is
   worse than one that trims its oldest footage: the recording path stays
   alive at the cost of the oldest data, and the override is loud
-  (`storage:disk` degradation → `systemHealth`, eviction gauge,
-  per-camera counter, `warn!`/`error!` naming the keys) so a
+  (a health component, an event, metrics, `warn!`/`error!`) so a
   retention-promise breach is never silent. A hold is the exception
   (adr/0064): somebody asked for exactly that footage, so a disk full of it
   stays full. Open chunks are excluded structurally, not by policy. Rejected: readiness-

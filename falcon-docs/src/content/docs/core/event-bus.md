@@ -154,7 +154,7 @@ that construction point: `component(name)` returns the one shared
 owner recovered its causes (camera removal). The server wiring builds one
 registry for the CV components and hands it to both the
 `DetectionScheduler` and the `AudioAnalyzer`; components with a single
-writer (`camera:{id}`, `cv:keyframes:{id}`, `storage:disk`)
+writer (`camera:{id}`, `cv:keyframes:{id}`, `storage:disk`, `storage:quota`)
 may construct their `HealthSignal` directly — the instance is the
 construction point.
 
@@ -167,7 +167,8 @@ listed where multiple writers overlap):
 | `cv:keyframes:{id}` | keyframe broadcaster subscriber ([stream/keyframes](../stream/keyframes.md)) | tee lag dropped keyframes; recovers after 100 consecutive clean deliveries |
 | `cv:camera:{id}` | `DetectionScheduler` + `AudioAnalyzer`, one shared signal via the wiring's `HealthRegistry` ([cv/pipeline](../cv/pipeline.md), [cv/audio](../cv/audio.md)) | cause `video-decode`: `detection.decode_failure_threshold` consecutive keyframe-decode failures (recovers on first success); cause `codec`: the camera's codec is unsupported by the active decode backend (H.265, [cv/pipeline](../cv/pipeline.md) D7 codec gate; recovers only if the camera starts delivering a supported codec); cause `audio-decode`: the same threshold of consecutive audio access-unit decode failures ([cv/audio](../cv/audio.md) "Health"); cause `analyzer-restart`: the camera's analyzer ended unexpectedly and was made again, recovering once the new one has run 60 s ([server/wiring](../server/wiring.md), adr/0054); cause `analysis-rate`: the camera's detections stayed later than `detection.analysis_lag_threshold`, so it is analysed below the configured rate, recovering once that rate is restored or the analyzer stops ([cv/pipeline](../cv/pipeline.md#rate-shedding), adr/0062). The component publishes `Up` only when the last cause clears |
 | `cv:persistence` | both `DeferredWriteQueue`s, one shared signal (causes `detection-writes` / `audio-writes`; [cv/pipeline](../cv/pipeline.md)) | deferred detection/face/audio rows dropped (overflow/expiry); each queue recovers its cause when it drains to empty — `Up` publishes once both have |
-| `storage:disk` | retention sweeper eviction ([stream/retention](../stream/retention.md)) | emergency eviction active below the disk watermark; recovers above watermark + hysteresis |
+| `storage:disk` | retention sweeper eviction ([stream/retention](../stream/retention.md)) | footage is being evicted because a disk is short of room; recovers once enough is free |
+| `storage:quota` | retention sweeper eviction | footage is being evicted to stay within `storage.store_quota_bytes`; recovers likewise |
 | `storage:identity` | `store-identity` task ([storage/identity](../storage/identity.md)) | a store does not match the database, one cause per store; recovers once each is verified |
 | `storage:replication` | one `Replicator` per replica, one shared signal ([storage/redundancy](../storage/redundancy.md)) | three passes in a row failed for a replica, one cause per replica; recovers once it takes something |
 | `storage:snapshots` | `db-snapshot` task ([operations/backup-restore](../operations/backup-restore.md)) | the last database snapshot failed; recovers on the next that succeeds |

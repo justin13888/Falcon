@@ -10,6 +10,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use metrics::gauge;
 use tracing::warn;
@@ -38,6 +39,8 @@ pub struct DiskUsage {
 pub struct DiskMonitor {
     roots: Vec<PathBuf>,
     min_free_bytes: u64,
+    /// What eviction last said it keeps free, `min_free_bytes` until then.
+    evict_below: AtomicU64,
     state: Mutex<Vec<Result<DiskSpace, String>>>,
 }
 
@@ -51,6 +54,7 @@ impl DiskMonitor {
             state: Mutex::new(vec![Err("not sampled yet".into()); roots.len()]),
             roots,
             min_free_bytes,
+            evict_below: AtomicU64::new(min_free_bytes),
         };
         monitor.sample();
         monitor
@@ -83,11 +87,12 @@ impl DiskMonitor {
             .collect()
     }
 
-    /// The free space below which footage is evicted
-    /// (`storage.disk_min_free_bytes`).
+    /// The free space below which footage is evicted: what
+    /// [`DiskPressure::evicts_below`] was last told, or
+    /// `storage.disk_min_free_bytes` while eviction is off.
     #[must_use]
     pub fn watermark_bytes(&self) -> u64 {
-        self.min_free_bytes
+        self.evict_below.load(Ordering::Relaxed)
     }
 
     /// Watermark check: `Err(detail)` when any root is below the watermark or
@@ -151,7 +156,7 @@ fn sample_root(root: &Path) -> Result<DiskSpace, String> {
     }
 }
 
-/// Read-side view of disk pressure for the emergency-eviction loop
+/// The disks as the eviction loop sees them
 /// ([stream/retention](../../docs/stream/retention.md) eviction): the
 /// current worst-case free space across roots, plus the ability to take a
 /// fresh sample after deleting data. Trait-shaped so eviction is testable
@@ -165,6 +170,10 @@ pub trait DiskPressure: Send + Sync + 'static {
     /// Take a fresh sample (one `statvfs` per root — cheap, but a dying
     /// disk may stall; eviction calls this between small delete batches).
     fn resample(&self);
+
+    /// Told at each check the free space below which footage is evicted,
+    /// which follows the cameras' write rate (adr/0065).
+    fn evicts_below(&self, bytes: u64);
 }
 
 impl DiskPressure for DiskMonitor {
@@ -180,6 +189,10 @@ impl DiskPressure for DiskMonitor {
 
     fn resample(&self) {
         self.sample();
+    }
+
+    fn evicts_below(&self, bytes: u64) {
+        self.evict_below.store(bytes, Ordering::Relaxed);
     }
 }
 
@@ -228,6 +241,8 @@ mod tests {
         let roots = vec![dir.path().to_path_buf(), dir.path().join("replica")];
         let monitor = DiskMonitor::new(roots.clone(), 42);
         assert_eq!(monitor.watermark_bytes(), 42);
+        monitor.evicts_below(43);
+        assert_eq!(monitor.watermark_bytes(), 43);
         let usage = monitor.usage();
         assert_eq!(
             usage.iter().map(|u| u.root.clone()).collect::<Vec<_>>(),

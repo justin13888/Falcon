@@ -224,7 +224,7 @@ fn report_stores(stores: &StoreIdentities, health: &HealthSignal) {
 pub(super) fn disk_monitor(config: &FalconConfig) -> Option<Arc<DiskMonitor>> {
     // Disk monitor over every filesystem backend root ([storage/interface]):
     // publishes the disk gauges and (as `DiskPressure`) drives the retention
-    // sweeper's emergency eviction below `storage.disk_min_free_bytes`. It
+    // sweeper's eviction (adr/0065). It
     // never feeds `/readyz` (adr/0017). Only built when a filesystem
     // backend exists — S3/memory have no local medium to watch.
     let fs_roots: Vec<std::path::PathBuf> = std::iter::once(&config.storage.primary)

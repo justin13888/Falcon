@@ -125,8 +125,10 @@ implementation names, `label` is a COCO class, `result` is the enum below.
 | `falcon_retention_quota_deleted_total` | counter | `camera` | `falcon-record/src/retention.rs` (chunks deleted to bring a camera under `recording.quota_bytes`) |
 | `falcon_orphans_deleted_total` | counter | — | `falcon-stream/src/orphan.rs` (orphan sweep collected an unreferenced object, [stream/retention](../stream/retention.md)) |
 | `falcon_orphan_sweep_failures_total` | counter | — | `falcon-stream/src/orphan.rs` (pass-level sweep failure; retried next interval) |
-| `falcon_storage_eviction_active` | gauge | — | `falcon-stream/src/retention.rs` (`evict_if_pressured` — 1 while emergency eviction is active, [stream/retention](../stream/retention.md)) |
-| `falcon_storage_evicted_chunks_total` | counter | `camera` | `falcon-record/src/retention.rs` (sealed chunks evicted under disk pressure, overriding every recording setting) |
+| `falcon_storage_eviction_active` | gauge | `limit` ∈ {`disk`, `store_quota`} | `falcon-record/src/retention/eviction.rs` (1 while footage is evicted for that limit, [stream/retention](../stream/retention.md)) |
+| `falcon_storage_evict_below_bytes` | gauge | `limit` | `falcon-record/src/retention/eviction.rs` (free bytes below which eviction starts, at the last measured write rate) |
+| `falcon_storage_evicted_chunks_total` | counter | `camera`, `tier` ∈ {`pending`, `discard`, `continuous`, `event`} | `falcon-record/src/retention/eviction.rs` (sealed chunks evicted, overriding every recording setting) |
+| `falcon_storage_evicted_bytes_total` | counter | `camera` | `falcon-record/src/retention/eviction.rs` |
 | `falcon_cv_detect_seconds` | histogram | `detector` | `falcon-cv/src/scheduler.rs:160` |
 | `falcon_cv_detection_events_total` | counter | `label` | `falcon-cv/src/scheduler.rs:218` |
 | `falcon_cv_face_matches_total` | counter | — | `falcon-cv/src/scheduler.rs:271` |

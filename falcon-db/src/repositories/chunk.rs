@@ -73,6 +73,9 @@ pub trait ChunkRepo: Send + Sync + 'static {
     /// The bytes of every camera's sealed chunks: the footage the store
     /// holds.
     async fn sealed_bytes(&self) -> Result<u64, DbError>;
+    /// The part of [`Self::sealed_bytes`] a retention hold pins (adr/0064),
+    /// which eviction cannot reclaim.
+    async fn held_bytes(&self) -> Result<u64, DbError>;
     /// What each camera wrote in `(after, until]`, by chunk end. A camera
     /// that sealed nothing in it is absent.
     async fn writes_between(
@@ -276,6 +279,20 @@ impl ChunkRepo for SqlxChunkRepo {
         let total: Option<i64> = on_pool!(self.pool, |p| sqlx::query_scalar(
             "SELECT CAST(SUM(size_bytes) AS BIGINT) FROM chunks WHERE state = 'sealed'"
         )
+        .fetch_one(p)
+        .await?);
+        Ok(total.map_or(0, |t| u64::try_from(t).unwrap_or(0)))
+    }
+
+    #[instrument(skip(self))]
+    async fn held_bytes(&self) -> Result<u64, DbError> {
+        // Asked chunk by chunk, so only of the cameras with a hold.
+        let total: Option<i64> = on_pool!(self.pool, |p| sqlx::query_scalar(concat!(
+            "SELECT CAST(SUM(size_bytes) AS BIGINT) FROM chunks WHERE state = 'sealed' \
+             AND camera_id IN (SELECT camera_id FROM retention_holds) AND ",
+            held_chunk!("$1")
+        ))
+        .bind(SqlTimestamp(Timestamp::now()))
         .fetch_one(p)
         .await?);
         Ok(total.map_or(0, |t| u64::try_from(t).unwrap_or(0)))
@@ -1167,12 +1184,15 @@ mod tests {
                         .unwrap();
                 }
                 assert_eq!(repo.tiered_bytes(cam).await.unwrap(), 5);
+                assert_eq!(repo.sealed_bytes().await.unwrap(), 6, "and elsewhere's");
                 let evictable = of(repo.list_eviction_candidates(10).await.unwrap());
                 let expired = repo
                     .list_sealed_in_tier(cam, ChunkTier::Continuous, now, 10)
                     .await
                     .unwrap();
                 assert_eq!(of(expired), evictable);
+                let held = evictable.iter().filter(|free| !**free).count() as u64;
+                assert_eq!(repo.held_bytes().await.unwrap(), held);
                 let quota = repo.list_quota_candidates(cam, 10).await.unwrap();
                 assert_eq!(of(quota), evictable);
                 for (c, &free) in c.iter().zip(&evictable) {

@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
 use std::collections::HashMap;
 
@@ -15,8 +15,11 @@ use falcon_db::{
 };
 use falcon_storage::{ContentType, OpendalStorage};
 
+use super::eviction::EVICTION_BATCH;
 use super::*;
 use crate::test_helpers::insert_camera;
+
+mod eviction;
 
 /// Monday 2026-12-07 12:00 UTC: every test sweeps as of this instant.
 fn now() -> Timestamp {
@@ -688,6 +691,8 @@ struct WatchedChunks {
     /// A hold to place right after the first deletion listing, so that the
     /// listing names chunks held by the time they are reached.
     late_hold: parking_lot::Mutex<Option<(SqlxHoldRepo, Hold)>>,
+    /// The disk a deleted chunk's bytes are given back to.
+    disk: Option<Arc<eviction::FillingDisk>>,
 }
 
 impl WatchedChunks {
@@ -698,6 +703,7 @@ impl WatchedChunks {
             late_hold: parking_lot::Mutex::new(
                 late_hold.map(|h| (SqlxHoldRepo::new(f.pool.clone()), h)),
             ),
+            disk: None,
         })
     }
 
@@ -740,6 +746,9 @@ impl ChunkRepo for WatchedChunks {
     }
     async fn sealed_bytes(&self) -> Result<u64, falcon_db::DbError> {
         self.inner.sealed_bytes().await
+    }
+    async fn held_bytes(&self) -> Result<u64, falcon_db::DbError> {
+        self.inner.held_bytes().await
     }
     async fn writes_between(
         &self,
@@ -798,6 +807,11 @@ impl ChunkRepo for WatchedChunks {
             .await)
     }
     async fn delete(&self, key: &str) -> Result<(), falcon_db::DbError> {
+        if let Some(disk) = &self.disk
+            && let Some(chunk) = self.inner.get(key).await?
+        {
+            disk.used.fetch_sub(chunk.size_bytes, Ordering::SeqCst);
+        }
         self.inner.delete(key).await
     }
 }
@@ -1131,6 +1145,7 @@ impl falcon_storage::DiskPressure for FakePressure {
         self.free
             .store(self.after_resample, std::sync::atomic::Ordering::Relaxed);
     }
+    fn evicts_below(&self, _bytes: u64) {}
 }
 
 struct EvictionFixture {
@@ -1152,7 +1167,7 @@ async fn eviction_fixture(
     watermark: u64,
     hysteresis: u64,
 ) -> EvictionFixture {
-    use falcon_core::{BroadcastEventBus, EventBus, HealthSignal};
+    use falcon_core::{BroadcastEventBus, EventBus};
 
     let f = Fixture::new().await;
     let (cam_id, ended_rid) = f.camera().await;
@@ -1203,13 +1218,14 @@ async fn eviction_fixture(
     let sweeper = f
         // Keep forever: eviction must ignore every setting.
         .sweeper(vec![(cam_id, RecordingSettings::keep_forever())])
-        .with_eviction(
+        .with_disk_eviction(
             pressure as Arc<dyn falcon_storage::DiskPressure>,
             EvictionConfig {
+                horizon: Duration::ZERO,
                 watermark_bytes: watermark,
                 hysteresis_bytes: hysteresis,
             },
-            HealthSignal::new("storage:disk", bus),
+            bus,
         );
     EvictionFixture {
         f,
@@ -1401,13 +1417,14 @@ mod holds {
     /// Eviction whose disk never recovers: it takes everything it may.
     fn evicting(sweeper: RetentionSweeper) -> RetentionSweeper {
         let bus = Arc::new(falcon_core::BroadcastEventBus::new(64));
-        sweeper.with_eviction(
+        sweeper.with_disk_eviction(
             FakePressure::new(0, 0),
             EvictionConfig {
+                horizon: Duration::ZERO,
                 watermark_bytes: 1000,
                 hysteresis_bytes: 0,
             },
-            HealthSignal::new("storage:disk", bus),
+            bus,
         )
     }
 
