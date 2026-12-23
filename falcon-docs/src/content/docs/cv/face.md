@@ -115,6 +115,10 @@ The session runs on the object detector's settings:
 keys for them, so `execution_provider = "openvino"` on a runtime without
 OpenVINO fails startup for the face detector too.
 
+These settings do not reach the embedder yet: `OrtArcFaceEmbedder::load`
+opens its session with ONNX Runtime's defaults, the CPU provider with a
+thread per core (issue 121).
+
 ### `OrtScrfdDetector` (`ort_scrfd.rs`)
 
 The default detector, for InsightFace SCRFD (the pinned SCRFD-500M):
