@@ -1,0 +1,52 @@
+amends "Adr.pkl"
+
+id = 58
+title = "Motion regions ignore lighting, noise and static change"
+status = "accepted"
+date = "2026-12-23"
+context {
+  "ADR 0011 keeps detection inside the CPU budget by inferring only where the substream's Y plane moved, so every false wake is paid for in inference."
+  "The first detector compared nearest-sampled pixels with a background that replaced a tenth of itself each frame, so lights, IR switches and noise woke it, and slow objects left ghosts."
+  "Frigate, Motion and ZoneMinder each answer part of this: calibration, contrast normalisation, a lightning or lightswitch limit, and absorbing static objects."
+}
+decision {
+  "Frames are box-averaged by an integer factor to about 100 rows (`motion_frame_height`) before anything is compared."
+  "Unchanged pixels follow the scene with a 20 s time constant; changed ones leave the background alone until they have changed without a break for `motion_static_time` (10 s), then replace it."
+  "The background is learnt fast for `motion_calibration` (1 s of media time) at the start and after every reset, and no region is reported until then."
+  "When `motion_lightswitch_fraction` (0.6) of the unmasked cells change in one frame, the change is lighting: no region is reported, the background starts over, and a per-camera counter records it."
+  "Contrast normalisation clips to rolling 4th and 96th percentile levels and stretches, but only ever raises the change needed: from the camera's `motion_luma_threshold` in a flat scene to twice it at full contrast."
+  "The clip leaves headroom beyond each level, so an object brighter than the whole scene still counts in front of its brightest surface."
+  "Regions are reported from the second consecutive frame with motion (`motion_min_frames`)."
+  "The knobs are `[detection]` settings shared by every camera; only the luma threshold is per camera."
+}
+consequences {
+  "Noise that stays below `motion_luma_threshold` cannot yield a region at any contrast, which a property test asserts."
+  "A camera is blind to luma motion for a second after it starts and after each lighting change; one whose lighting never settles stays blind, visible only in the counter."
+  "Something that stops moving costs inference for at most ten seconds, and is reported again for as long when it leaves."
+  "A camera analysed from main-stream keyframes needs motion in two of them; `motion_min_frames = 1` undoes that."
+  "The defaults come from the tools above and synthetic scenes, not from measurements on real cameras."
+}
+alternatives {
+  new {
+    option = "Compare fully stretched luma with the threshold, as Frigate does"
+    rejectedBecause =
+      "Stretching a dark, flat scene multiplies its sensor noise as much as its objects, so noise below the threshold would become motion."
+  }
+  new {
+    option = "Clip exactly at the percentile levels"
+    rejectedBecause =
+      "A bright object in front of a dark scene's brightest wall would clip to the wall's own level and never be seen."
+  }
+  new {
+    option = "Blend every pixel into the background, changed or not"
+    rejectedBecause =
+      "A slow object leaves a ghost along its path that keeps waking inference after it has gone."
+  }
+  new {
+    option = "Count calibration and absorption in frames"
+    rejectedBecause =
+      "Their length would change with `analysis_fps` and stretch to minutes on a camera analysed from keyframes."
+  }
+}
+issues { 68 }
+tags { "vision"; "performance" }

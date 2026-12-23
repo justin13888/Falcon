@@ -129,6 +129,7 @@ implementation names, `label` is a COCO class, `result` is the enum below.
 | `falcon_cv_keyframe_errors_total` | counter | — | `falcon-cv/src/scheduler.rs:146` |
 | `falcon_cv_decode_failures_total` | counter | `camera` | `falcon-cv/src/scheduler.rs` (`note_decode_failure` — consecutive failures degrade `cv:camera:{id}`, [cv/pipeline](../cv/pipeline.md)) |
 | `falcon_cv_unsupported_codec_keyframes_total` | counter | `camera`, `codec` | `falcon-cv/src/scheduler.rs` (`note_unsupported_codec` — keyframe skipped by the codec gate, backend cannot decode the codec at all; not a decode failure, [cv/pipeline](../cv/pipeline.md) D7) |
+| `falcon_vision_motion_lightswitch_resets_total` | counter | `camera` | `falcon-vision/src/analysis/camera.rs` (a lighting change started the motion background over; the camera reports no motion until it is calibrated again, so a steady rate means the scene keeps blinding it, [cv/pipeline](../cv/pipeline.md)) |
 | `falcon_cv_deferred_dropped_total` | counter | `kind` ∈ {`detection`, `face_match`, `audio`}, `reason` ∈ {`overflow`, `expired`} | `falcon-cv/src/deferred.rs` (deferred row dropped — data lost; degrades `cv:persistence`) |
 | `falcon_cv_deferred_depth` | gauge | — | `falcon-cv/src/deferred.rs` (queue depth, updated on every mutation) |
 | `falcon_cv_decode_seconds` | histogram | `backend` | `falcon-cv/src/decoder.rs` (`TimedDecoder` — one keyframe decode call, [cv/pipeline](../cv/pipeline.md)) |

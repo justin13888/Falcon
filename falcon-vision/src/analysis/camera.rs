@@ -234,7 +234,17 @@ impl CameraAnalyzer {
         }
         state.luma_live = plan.luma;
         let mut regions = if plan.luma {
-            state.regions.detect(&frame)
+            let masked = state.masks.union_for(frame.width(), frame.height());
+            let resets = state.regions.lightswitch_resets();
+            let regions = state.regions.detect_masked(&frame, masked.as_deref());
+            if state.regions.lightswitch_resets() > resets {
+                debug!(camera_id = %self.camera_id,
+                    "lighting change; the motion background starts over");
+                counter!("falcon_vision_motion_lightswitch_resets_total",
+                    "camera" => self.camera_id.to_string())
+                .increment(1);
+            }
+            regions
         } else {
             Vec::new()
         };
