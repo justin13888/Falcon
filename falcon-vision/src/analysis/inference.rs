@@ -1,7 +1,7 @@
 //! The one global inference scheduler (adr/0011-cpu-only-analysis.pkl).
 //!
-//! Every camera's analyzer submits the motion regions of its latest frame
-//! here. Dedicated OS threads, outside the async runtime, take regions
+//! Every camera's analyzer submits the regions of its latest frame here.
+//! Dedicated OS threads, outside the async runtime, take regions
 //! round-robin across cameras, one region per camera per turn, into
 //! micro-batches of up to `max_batch`, so a camera with a busy scene cannot
 //! starve a quiet one and a batch amortises one model invocation over
@@ -21,7 +21,7 @@ use parking_lot::{Condvar, Mutex};
 use tokio::sync::oneshot;
 use tracing::warn;
 
-use super::frame::PixelRect;
+use super::frame::{PixelRect, YuvFrame};
 use super::merge::merge_across_regions;
 use crate::detector::{BoundingBox, Detection};
 use crate::error::CvError;
@@ -34,20 +34,35 @@ pub trait BatchDetector: Send + Sync + 'static {
     /// with boxes in that crop's pixel coordinates.
     fn detect_batch(&self, crops: &[RgbImage]) -> Result<Vec<Vec<Detection>>, CvError>;
 
-    /// The square input side the model runs at; motion regions are at least
-    /// this large.
+    /// The square input side the model runs at; regions are at least this
+    /// large.
     fn input_size(&self) -> u32;
 
     /// Stable name for metric labels.
     fn name(&self) -> &'static str;
 }
 
-/// One motion region of a frame and its pixels.
+/// One region of a frame and its pixels.
 #[derive(Debug, Clone)]
 pub struct RegionCrop {
     /// Where the crop sits in the frame.
     pub rect: PixelRect,
+    /// The frame's width and height: an object that ends at the frame's
+    /// edge is whole, one that ends at the crop's is cut off.
+    pub frame: (u32, u32),
     pub pixels: RgbImage,
+}
+
+impl RegionCrop {
+    /// Cut `rect` out of `frame`.
+    #[must_use]
+    pub fn cut(frame: &YuvFrame, rect: PixelRect) -> Self {
+        Self {
+            rect,
+            frame: (frame.width(), frame.height()),
+            pixels: frame.crop_rgb(rect),
+        }
+    }
 }
 
 /// What inference found in one request.
@@ -55,7 +70,8 @@ pub struct RegionCrop {
 pub struct InferenceOutcome {
     /// Detections across every region, in frame coordinates, one per
     /// object: copies from overlapping regions and pieces cut at a seam
-    /// are folded together.
+    /// are folded together, and one still cut off by a region's edge has its
+    /// confidence capped (adr/0059).
     pub detections: Vec<Detection>,
     /// The regions that were inferred, in frame coordinates.
     pub covered: Vec<BoundingBox>,
@@ -103,6 +119,8 @@ struct Pending {
     generation: u64,
     queued: VecDeque<RegionCrop>,
     in_flight: usize,
+    /// The size of the frame the regions were cut from.
+    frame: (u32, u32),
     /// Each region's detections in frame coordinates, with the region,
     /// folded into one per object once the last region is back.
     found: Vec<(Detection, PixelRect)>,
@@ -199,6 +217,7 @@ impl InferenceScheduler {
         let generation = state.next_generation;
         let pending = Pending {
             generation,
+            frame: regions.first().map_or((0, 0), |r| r.frame),
             queued: regions.into(),
             in_flight: 0,
             found: Vec::new(),
@@ -388,7 +407,8 @@ fn complete(shared: &Shared, items: Vec<BatchItem>, result: Result<Vec<Vec<Detec
             && pending.queued.is_empty()
             && let Some(mut done) = state.pending.remove(&item.camera)
         {
-            done.outcome.detections = merge_across_regions(std::mem::take(&mut done.found));
+            done.outcome.detections =
+                merge_across_regions(std::mem::take(&mut done.found), done.frame);
             done.outcome.latency = done.submitted.elapsed();
             histogram!("falcon_vision_inference_latency_seconds")
                 .record(done.outcome.latency.as_secs_f64());

@@ -1,20 +1,20 @@
 //! Y-plane motion regions: where in a frame inference should look
-//! (adr/0011-cpu-only-analysis.pkl).
+//! (adr/0011-cpu-only-analysis.pkl,
+//! adr/0059-detector-regions-from-tracks-and-motion-gated-on.pkl).
 //!
 //! Each sampled frame's luma is averaged down to about
 //! [`frame_height`](MotionRegionConfig::frame_height) rows and compared with
 //! a slow running-average background. Pixels that differ by more than a
 //! contrast-adjusted threshold mark grid cells active, 8-connected active
-//! cells form components, and each component becomes a square region at
-//! least the detector's input size, so the crop it yields is never upscaled.
-//! Overlapping regions merge, and the closest pairs merge until at most
-//! `max_regions` remain.
+//! cells form components, and each component's bounding box is one motion
+//! box. [`select`] then chooses the regions to infer from those boxes and
+//! the tracked objects.
 //!
 //! What is not motion is kept from waking inference (adr/0058): a frame
 //! where most of the image changed at once (lights on, IR switch) starts
 //! the background over, nothing is reported while it calibrates, change
 //! that stays put is absorbed into it, and change must last a few frames
-//! before it yields a region.
+//! before it is reported.
 
 use std::time::Duration;
 
@@ -22,10 +22,14 @@ use super::frame::{PixelRect, YuvFrame};
 
 mod background;
 mod geometry;
+mod select;
 
 use background::{Background, Plane};
+use geometry::components;
 pub(crate) use geometry::full_frame_tiles;
-use geometry::{components, merge_regions};
+pub use select::RegionTargets;
+use select::select_regions;
+pub(crate) use select::{overlaps, rect_of};
 
 /// Smallest share of the frame's cells that must be unmasked for a change
 /// over most of them to be taken as lighting. In less than this, such as a
@@ -53,7 +57,7 @@ pub struct MotionRegionConfig {
     /// Change that stays this long without a break becomes background
     /// (`detection.motion_static_time`).
     pub static_time: Duration,
-    /// Consecutive frames with motion before regions are reported
+    /// Consecutive frames with motion before it is reported
     /// (`detection.motion_min_frames`).
     pub min_frames: u32,
     /// Grid cell side, in analysed pixels.
@@ -72,6 +76,9 @@ pub struct MotionRegionConfig {
     /// Smallest region side in frame pixels: the detector's input size, so
     /// a crop is downscaled or kept, never upscaled.
     pub min_side: u32,
+    /// A region's side over the longest side of what it holds: the margin
+    /// that gives the detector context around an object.
+    pub region_scale: f32,
     /// Most regions one frame yields.
     pub max_regions: usize,
 }
@@ -91,6 +98,7 @@ impl Default for MotionRegionConfig {
             background_time: Duration::from_secs(20),
             lightswitch_fraction: 0.6,
             min_side: 320,
+            region_scale: 1.35,
             max_regions: 3,
         }
     }
@@ -123,8 +131,9 @@ impl MotionRegionDetector {
         }
     }
 
-    /// Regions with motion in `frame`, in frame pixels. Frames are given in
-    /// presentation order.
+    /// The boxes holding motion in `frame`, in frame pixels; [`Self::regions`]
+    /// turns them into regions to infer. Frames are given in presentation
+    /// order.
     pub fn detect(&mut self, frame: &YuvFrame) -> Vec<PixelRect> {
         self.detect_masked(frame, None)
     }
@@ -188,13 +197,14 @@ impl MotionRegionDetector {
         if self.motion_frames < self.config.min_frames {
             return Vec::new();
         }
-        merge_regions(
-            boxes,
-            self.config.min_side,
-            self.config.max_regions,
-            frame.width(),
-            frame.height(),
-        )
+        boxes
+    }
+
+    /// The regions to infer for `targets` in a `width` x `height` frame: at
+    /// most `max_regions`, each inside the frame.
+    #[must_use]
+    pub fn regions(&self, targets: &RegionTargets<'_>, width: u32, height: u32) -> Vec<PixelRect> {
+        select_regions(&self.config, targets, width, height)
     }
 
     /// Forget the background, e.g. after the stream reconnects.

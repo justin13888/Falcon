@@ -1,5 +1,4 @@
-//! Region geometry: cell components, the squares around them and how they
-//! merge, and the tiles that cover a whole frame.
+//! Region geometry: cell components, and the tiles that cover a whole frame.
 
 use super::super::frame::PixelRect;
 
@@ -42,87 +41,6 @@ pub(super) fn components(active: &[bool], cols: u32, rows: u32) -> Vec<(u32, u32
         out.push((c0, r0, c1, r1));
     }
     out
-}
-
-/// The square of side at least `min_side` centred on `rect`, shifted to lie
-/// inside the frame; a frame smaller than the side bounds it.
-fn square_around(rect: PixelRect, min_side: u32, width: u32, height: u32) -> PixelRect {
-    let side = rect.width.max(rect.height).max(min_side);
-    let (w, h) = (side.min(width), side.min(height));
-    let cx = rect.x + rect.width / 2;
-    let cy = rect.y + rect.height / 2;
-    let x = cx.saturating_sub(w / 2).min(width - w);
-    let y = cy.saturating_sub(h / 2).min(height - h);
-    PixelRect::new(x, y, w, h)
-}
-
-fn overlaps(a: &PixelRect, b: &PixelRect) -> bool {
-    a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom()
-}
-
-/// Square each box, merge overlapping squares, then merge the pair whose
-/// union is smallest until at most `max_regions` remain.
-pub(super) fn merge_regions(
-    boxes: Vec<PixelRect>,
-    min_side: u32,
-    max_regions: usize,
-    width: u32,
-    height: u32,
-) -> Vec<PixelRect> {
-    if width == 0 || height == 0 {
-        return Vec::new();
-    }
-    let mut regions: Vec<PixelRect> = boxes
-        .into_iter()
-        .map(|b| square_around(b, min_side, width, height))
-        .collect();
-    loop {
-        let mut merged = false;
-        'outer: for i in 0..regions.len() {
-            for j in (i + 1)..regions.len() {
-                if let (Some(a), Some(b)) = (regions.get(i), regions.get(j))
-                    && overlaps(a, b)
-                {
-                    let union = square_around(a.union(b), min_side, width, height);
-                    regions.swap_remove(j);
-                    if let Some(slot) = regions.get_mut(i) {
-                        *slot = union;
-                    }
-                    merged = true;
-                    break 'outer;
-                }
-            }
-        }
-        if merged {
-            continue;
-        }
-        if regions.len() <= max_regions.max(1) {
-            break;
-        }
-        // Merge the pair whose union is smallest.
-        let mut best: Option<(usize, usize, u64)> = None;
-        for i in 0..regions.len() {
-            for j in (i + 1)..regions.len() {
-                if let (Some(a), Some(b)) = (regions.get(i), regions.get(j)) {
-                    let area = a.union(b).area();
-                    if best.is_none_or(|(_, _, best_area)| area < best_area) {
-                        best = Some((i, j, area));
-                    }
-                }
-            }
-        }
-        let Some((i, j, _)) = best else { break };
-        let union = match (regions.get(i), regions.get(j)) {
-            (Some(a), Some(b)) => square_around(a.union(b), min_side, width, height),
-            _ => break,
-        };
-        regions.swap_remove(j);
-        if let Some(slot) = regions.get_mut(i) {
-            *slot = union;
-        }
-    }
-    regions.sort_by_key(|r| (r.y, r.x));
-    regions
 }
 
 /// Square tiles covering the whole frame, for a frame with no motion
