@@ -368,8 +368,11 @@ mod tests {
     use bytes::Bytes;
 
     use super::*;
-    use crate::OpendalStorage;
     use crate::storage::{ContentType, ObjectMetadata, Storage, StorageKey};
+    use crate::{
+        EncryptedStorage, Envelope, GuardedStorage, MemoryDekStore, MemoryStoreLedger,
+        MockKeyVault, OpendalStorage, StoreIdentity, StoreRole,
+    };
 
     /// A test backend that fails the first N `put`s and succeeds after.
     struct FlakyBackend {
@@ -716,6 +719,42 @@ mod tests {
         assert_eq!(
             *outbox.owed.lock().unwrap(),
             ["copy primary", "delete primary", "copy fallback"]
+        );
+    }
+
+    /// What a decorator is asked to owe reaches the outbox beneath it: the
+    /// trait's default would answer `Ok` and drop the copy unnoticed.
+    #[tokio::test]
+    async fn decorators_forward_owed_copies() {
+        let outbox = Arc::new(ListedOutbox::default());
+        let memory: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
+        let replicated: Arc<dyn Storage> = Arc::new(
+            RedundantStorage::new(memory, vec![], Duration::from_secs(5))
+                .with_outbox(outbox.clone()),
+        );
+        let envelope = Envelope::new(
+            Arc::new(MockKeyVault::new()),
+            Arc::new(MemoryDekStore::default()),
+        );
+        let encrypted = EncryptedStorage::new(replicated.clone(), Arc::new(envelope));
+        let guarded = GuardedStorage::new(Arc::new(StoreIdentity::new(
+            "test".into(),
+            StoreRole::Primary,
+            replicated,
+            Arc::new(MemoryStoreLedger::default()),
+        )));
+        for (storage, key) in [
+            (&encrypted as &dyn Storage, "encrypted"),
+            (&guarded, "guarded"),
+        ] {
+            storage
+                .owe_replicas(&StorageKey::new(key).unwrap())
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            *outbox.owed.lock().unwrap(),
+            ["copy encrypted", "copy guarded"]
         );
     }
 
