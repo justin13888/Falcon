@@ -29,6 +29,7 @@ parking_lot = { workspace = true }
 proptest = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 tempfile = { workspace = true }
+uuid = { workspace = true }
 # Snapshotting recorder asserting the retention and recorder counters.
 metrics-util = { workspace = true }
 assert_matches = { workspace = true }

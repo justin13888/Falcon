@@ -1,13 +1,14 @@
-//! Redundant storage that fans a write out to multiple backends with a
-//! budget for the primary→fallback chain and best-effort async replicas.
+//! Redundant storage: a primary, synchronous fallbacks within a wall-clock
+//! budget, and an outbox that owes off-site replicas their copies.
 //!
 //! Configuration mirrors `falcon-core::StorageConfig`:
 //! - `primary`: the canonical destination. A write succeeds iff this (or a
 //!   fallback within the wall-clock budget) succeeds.
 //! - `fallbacks`: synchronous fallbacks tried in order. Each consumes some
 //!   of the budget; we never start one once the budget is exhausted.
-//! - `replicas`: best-effort asynchronous copies. Spawned via Tokio; failures
-//!   are logged + counted but never propagated.
+//! - `replicas`: not written here. Each write and delete is recorded in the
+//!   [`ReplicaOutbox`], from which a worker brings them up to date
+//!   (adr/0063).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -20,6 +21,16 @@ use tracing::{debug, instrument, warn};
 use crate::error::StorageError;
 use crate::storage::{ContentType, ObjectMetadata, Storage, StorageKey};
 
+/// Where what the off-site replicas are owed is recorded (adr/0063).
+/// Recording an operation replaces the one still pending for the same key.
+#[async_trait]
+pub trait ReplicaOutbox: Send + Sync + 'static {
+    /// Every replica is owed a copy of the object at `key`.
+    async fn copy(&self, key: &StorageKey) -> Result<(), StorageError>;
+    /// Every replica is owed the removal of the object at `key`.
+    async fn delete(&self, key: &StorageKey) -> Result<(), StorageError>;
+}
+
 #[derive(Clone)]
 pub struct RedundantStorage {
     inner: Arc<Inner>,
@@ -28,7 +39,7 @@ pub struct RedundantStorage {
 struct Inner {
     primary: Arc<dyn Storage>,
     fallbacks: Vec<Arc<dyn Storage>>,
-    replicas: Vec<Arc<dyn Storage>>,
+    outbox: Option<Arc<dyn ReplicaOutbox>>,
     budget: Duration,
 }
 
@@ -40,10 +51,7 @@ impl std::fmt::Debug for Inner {
                 "fallbacks",
                 &self.fallbacks.iter().map(|s| s.name()).collect::<Vec<_>>(),
             )
-            .field(
-                "replicas",
-                &self.replicas.iter().map(|s| s.name()).collect::<Vec<_>>(),
-            )
+            .field("replicated", &self.outbox.is_some())
             .field("budget", &self.budget)
             .finish()
     }
@@ -60,19 +68,33 @@ impl std::fmt::Debug for RedundantStorage {
 impl RedundantStorage {
     /// Compose backends. `budget` is the wall-clock window during which the
     /// primary + fallbacks must succeed; once it elapses, further fallbacks
-    /// are skipped and the write is reported as failed.
+    /// are skipped and the write is reported as failed. There are no replicas
+    /// until [`Self::with_outbox`].
     pub fn new(
         primary: Arc<dyn Storage>,
         fallbacks: Vec<Arc<dyn Storage>>,
-        replicas: Vec<Arc<dyn Storage>>,
         budget: Duration,
     ) -> Self {
         Self {
             inner: Arc::new(Inner {
                 primary,
                 fallbacks,
-                replicas,
+                outbox: None,
                 budget,
+            }),
+        }
+    }
+
+    /// Record in `outbox` every write and delete the replicas must follow.
+    #[must_use]
+    pub fn with_outbox(self, outbox: Arc<dyn ReplicaOutbox>) -> Self {
+        let inner = &self.inner;
+        Self {
+            inner: Arc::new(Inner {
+                primary: inner.primary.clone(),
+                fallbacks: inner.fallbacks.clone(),
+                outbox: Some(outbox),
+                budget: inner.budget,
             }),
         }
     }
@@ -82,6 +104,16 @@ impl RedundantStorage {
 impl Storage for RedundantStorage {
     fn name(&self) -> &str {
         "redundant"
+    }
+
+    /// Called for each object `put` stored too. A write that cannot be
+    /// recorded has failed: its caller retries it, where a copy nobody owes
+    /// would never be made.
+    async fn owe_replicas(&self, key: &StorageKey) -> Result<(), StorageError> {
+        match &self.inner.outbox {
+            Some(outbox) => outbox.copy(key).await,
+            None => Ok(()),
+        }
     }
 
     // `last_err` is updated on each failure; only the final iteration's
@@ -114,8 +146,7 @@ impl Storage for RedundantStorage {
                     .increment(1);
                 histogram!("falcon_storage_put_seconds", "backend" => primary_name.clone())
                     .record(started.elapsed().as_secs_f64());
-                self.spawn_replicas(key.clone(), body, content_type);
-                return Ok(());
+                return self.owe_replicas(key).await;
             }
             // Time ran out (pre-check or timeout): the chain stops here with
             // the budget error — untried fallbacks stay untried
@@ -165,8 +196,7 @@ impl Storage for RedundantStorage {
                         key = %key,
                         "primary failed; succeeded on fallback"
                     );
-                    self.spawn_replicas(key.clone(), body, content_type);
-                    return Ok(());
+                    return self.owe_replicas(key).await;
                 }
                 Err(AttemptError::Exhausted(e)) => {
                     counter!("falcon_storage_put_total", "backend" => backend_name.clone(), "result" => "err")
@@ -245,18 +275,18 @@ impl Storage for RedundantStorage {
 
     #[instrument(skip(self), fields(key = %key))]
     async fn delete(&self, key: &StorageKey) -> Result<(), StorageError> {
-        // Delete from primary AND all fallbacks/replicas to avoid resurrection.
+        // Recorded before anything is deleted, so an off-site copy never
+        // outlives the object with nothing left to say it should go.
+        if let Some(outbox) = &self.inner.outbox {
+            outbox.delete(key).await?;
+        }
+        // Delete from primary AND all fallbacks to avoid resurrection.
         // We report failure only if the primary delete fails.
         let mut err = None;
         if let Err(e) = self.inner.primary.delete(key).await {
             err = Some(e);
         }
-        for s in self
-            .inner
-            .fallbacks
-            .iter()
-            .chain(self.inner.replicas.iter())
-        {
+        for s in &self.inner.fallbacks {
             if let Err(e) = s.delete(key).await {
                 debug!(error = %e, backend = %s.name(), "secondary delete failed (continuing)");
             }
@@ -329,43 +359,6 @@ async fn try_put(
     }
 }
 
-impl RedundantStorage {
-    fn spawn_replicas(&self, key: StorageKey, body: Bytes, content_type: ContentType) {
-        if self.inner.replicas.is_empty() {
-            return;
-        }
-        let replicas = self.inner.replicas.clone();
-        tokio::spawn(async move {
-            // One task per replica so a slow replica does not delay the others;
-            // wall-clock is the max of replica latencies, not the sum.
-            let mut set = tokio::task::JoinSet::new();
-            for replica in replicas {
-                let key = key.clone();
-                let body = body.clone();
-                let content_type = content_type.clone();
-                set.spawn(async move {
-                    let backend_name = replica.name().to_string();
-                    let started = Instant::now();
-                    match replica.put(&key, body, content_type).await {
-                        Ok(()) => {
-                            counter!("falcon_storage_put_total", "backend" => backend_name.clone(), "result" => "replica_ok")
-                                .increment(1);
-                            histogram!("falcon_storage_put_seconds", "backend" => backend_name.clone())
-                                .record(started.elapsed().as_secs_f64());
-                        }
-                        Err(e) => {
-                            counter!("falcon_storage_put_total", "backend" => backend_name.clone(), "result" => "replica_err")
-                                .increment(1);
-                            warn!(error = %e, backend = %backend_name, key = %key, "replica write failed");
-                        }
-                    }
-                });
-            }
-            set.join_all().await;
-        });
-    }
-}
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 mod tests {
@@ -375,8 +368,11 @@ mod tests {
     use bytes::Bytes;
 
     use super::*;
-    use crate::OpendalStorage;
     use crate::storage::{ContentType, ObjectMetadata, Storage, StorageKey};
+    use crate::{
+        EncryptedStorage, Envelope, GuardedStorage, MemoryDekStore, MemoryStoreLedger,
+        MockKeyVault, OpendalStorage, StoreIdentity, StoreRole,
+    };
 
     /// A test backend that fails the first N `put`s and succeeds after.
     struct FlakyBackend {
@@ -439,7 +435,6 @@ mod tests {
         let r = RedundantStorage::new(
             primary.clone(),
             vec![fallback.clone()],
-            vec![],
             Duration::from_secs(5),
         );
         let key = StorageKey::new("a.bin").unwrap();
@@ -453,12 +448,7 @@ mod tests {
     async fn primary_fails_falls_back() {
         let primary: Arc<dyn Storage> = Arc::new(FlakyBackend::new("p", 100));
         let fallback: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
-        let r = RedundantStorage::new(
-            primary,
-            vec![fallback.clone()],
-            vec![],
-            Duration::from_secs(5),
-        );
+        let r = RedundantStorage::new(primary, vec![fallback.clone()], Duration::from_secs(5));
         let key = StorageKey::new("a.bin").unwrap();
         r.put(&key, Bytes::from_static(b"x"), ContentType::octet_stream())
             .await
@@ -470,7 +460,7 @@ mod tests {
     async fn all_backends_fail_returns_all_backends_failed() {
         let primary: Arc<dyn Storage> = Arc::new(FlakyBackend::new("p", 100));
         let fallback: Arc<dyn Storage> = Arc::new(FlakyBackend::new("fb", 100));
-        let r = RedundantStorage::new(primary, vec![fallback], vec![], Duration::from_secs(5));
+        let r = RedundantStorage::new(primary, vec![fallback], Duration::from_secs(5));
         let key = StorageKey::new("a.bin").unwrap();
         let err = r
             .put(&key, Bytes::from_static(b"x"), ContentType::octet_stream())
@@ -490,7 +480,7 @@ mod tests {
     async fn primary_timeout_with_no_fallbacks_is_budget_exhausted() {
         let primary: Arc<dyn Storage> =
             Arc::new(SlowBackend::new("slow-p", Duration::from_secs(60)));
-        let r = RedundantStorage::new(primary, vec![], vec![], Duration::from_millis(100));
+        let r = RedundantStorage::new(primary, vec![], Duration::from_millis(100));
         let key = StorageKey::new("a.bin").unwrap();
         let err = r
             .put(&key, Bytes::from_static(b"x"), ContentType::octet_stream())
@@ -509,7 +499,7 @@ mod tests {
         let primary: Arc<dyn Storage> = Arc::new(FlakyBackend::new("p", 100));
         let fallback: Arc<dyn Storage> =
             Arc::new(SlowBackend::new("slow-fb", Duration::from_secs(60)));
-        let r = RedundantStorage::new(primary, vec![fallback], vec![], Duration::from_millis(100));
+        let r = RedundantStorage::new(primary, vec![fallback], Duration::from_millis(100));
         let key = StorageKey::new("a.bin").unwrap();
         let err = r
             .put(&key, Bytes::from_static(b"x"), ContentType::octet_stream())
@@ -521,32 +511,8 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn replicas_fire_after_primary_success() {
-        let primary: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
-        let replica: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
-        let r = RedundantStorage::new(
-            primary,
-            vec![],
-            vec![replica.clone()],
-            Duration::from_secs(5),
-        );
-        let key = StorageKey::new("a.bin").unwrap();
-        r.put(&key, Bytes::from_static(b"x"), ContentType::octet_stream())
-            .await
-            .unwrap();
-        // The replica write runs on a spawned task. Yield until it lands.
-        for _ in 0..50 {
-            if replica.head(&key).await.unwrap().is_some() {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        panic!("replica never received the write");
-    }
-
     /// A test backend that sleeps `delay` before delegating to an in-memory
-    /// store — used to prove replica fan-out is concurrent, not sequential.
+    /// store, so an attempt outlives the budget.
     struct SlowBackend {
         name: &'static str,
         delay: Duration,
@@ -592,50 +558,6 @@ mod tests {
         ) -> Result<Vec<ObjectMetadata>, StorageError> {
             self.inner.list(prefix, after, limit).await
         }
-    }
-
-    #[tokio::test]
-    async fn replicas_fan_out_concurrently() {
-        // Two replicas, each of which takes ~200ms to write. If the fan-out is
-        // concurrent, wall-clock until both land is ~max (≈200ms); if it were
-        // sequential it would be ~sum (≈400ms).
-        let replica_delay = Duration::from_millis(200);
-        let primary: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
-        let replica_a: Arc<dyn Storage> = Arc::new(SlowBackend::new("ra", replica_delay));
-        let replica_b: Arc<dyn Storage> = Arc::new(SlowBackend::new("rb", replica_delay));
-        let r = RedundantStorage::new(
-            primary,
-            vec![],
-            vec![replica_a.clone(), replica_b.clone()],
-            Duration::from_secs(5),
-        );
-        let key = StorageKey::new("a.bin").unwrap();
-
-        let start = Instant::now();
-        r.put(&key, Bytes::from_static(b"x"), ContentType::octet_stream())
-            .await
-            .unwrap();
-        // Wait until both replicas have received the write.
-        loop {
-            let a = replica_a.head(&key).await.unwrap().is_some();
-            let b = replica_b.head(&key).await.unwrap().is_some();
-            if a && b {
-                break;
-            }
-            assert!(
-                start.elapsed() < Duration::from_secs(2),
-                "replicas never both landed"
-            );
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        let elapsed = start.elapsed();
-        // Concurrent fan-out finishes near the max (~200ms). Sequential would be
-        // ~400ms. A 350ms ceiling separates the two while tolerating scheduling
-        // jitter and the 5ms poll granularity.
-        assert!(
-            elapsed < Duration::from_millis(350),
-            "replica fan-out took {elapsed:?}; expected ~max (200ms) not ~sum (400ms) — looks sequential"
-        );
     }
 
     /// A test backend delegating to memory storage, with per-operation
@@ -713,12 +635,7 @@ mod tests {
     async fn zero_budget_is_budget_exhausted_without_invoking_backends() {
         let primary = Arc::new(FlakyBackend::new("p", 0));
         let fallback = Arc::new(FlakyBackend::new("fb", 0));
-        let r = RedundantStorage::new(
-            primary.clone(),
-            vec![fallback.clone()],
-            vec![],
-            Duration::ZERO,
-        );
+        let r = RedundantStorage::new(primary.clone(), vec![fallback.clone()], Duration::ZERO);
         let key = StorageKey::new("a.bin").unwrap();
         let err = r
             .put(&key, Bytes::from_static(b"x"), ContentType::octet_stream())
@@ -732,27 +649,135 @@ mod tests {
         assert_eq!(fallback.attempts.load(Ordering::SeqCst), 0);
     }
 
-    /// `delete` removes the object from the primary AND every fallback AND
-    /// every replica, so a later `get` fallback can't resurrect it.
+    /// `delete` removes the object from the primary AND every fallback, so a
+    /// later `get` fallback can't resurrect it.
     #[tokio::test]
-    async fn delete_removes_from_primary_fallbacks_and_replicas() {
+    async fn delete_removes_from_primary_and_fallbacks() {
         let primary: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
         let fallback: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
-        let replica: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
         let key = StorageKey::new("a.bin").unwrap();
-        for s in [&primary, &fallback, &replica] {
+        for s in [&primary, &fallback] {
             put_direct(s, &key).await;
         }
         let r = RedundantStorage::new(
             primary.clone(),
             vec![fallback.clone()],
-            vec![replica.clone()],
             Duration::from_secs(5),
         );
         r.delete(&key).await.unwrap();
-        for s in [&primary, &fallback, &replica] {
+        for s in [&primary, &fallback] {
             assert!(s.head(&key).await.unwrap().is_none());
         }
+    }
+
+    /// An outbox that lists what it was told, or refuses everything.
+    #[derive(Default)]
+    struct ListedOutbox {
+        owed: std::sync::Mutex<Vec<String>>,
+        down: bool,
+    }
+    impl ListedOutbox {
+        fn record(&self, op: &str, key: &StorageKey) -> Result<(), StorageError> {
+            if self.down {
+                return Err(StorageError::Outbox("simulated".into()));
+            }
+            self.owed.lock().unwrap().push(format!("{op} {key}"));
+            Ok(())
+        }
+    }
+    #[async_trait]
+    impl ReplicaOutbox for ListedOutbox {
+        async fn copy(&self, key: &StorageKey) -> Result<(), StorageError> {
+            self.record("copy", key)
+        }
+        async fn delete(&self, key: &StorageKey) -> Result<(), StorageError> {
+            self.record("delete", key)
+        }
+    }
+
+    /// The replicas are owed each write that landed, on the primary or a
+    /// fallback, and each delete; one that landed nowhere is owed to nobody.
+    #[tokio::test]
+    async fn the_outbox_is_told_of_writes_that_landed_and_of_deletes() {
+        let outbox = Arc::new(ListedOutbox::default());
+        let memory = || -> Arc<dyn Storage> { Arc::new(OpendalStorage::memory().unwrap()) };
+        let broken = || -> Arc<dyn Storage> { Arc::new(FlakyBackend::new("p", 100)) };
+        let put = async |primary, fallbacks, key: &str| {
+            let r = RedundantStorage::new(primary, fallbacks, Duration::from_secs(5))
+                .with_outbox(outbox.clone());
+            let key = StorageKey::new(key).unwrap();
+            let put = r
+                .put(&key, Bytes::from_static(b"x"), ContentType::octet_stream())
+                .await;
+            (r, key, put)
+        };
+        let (r, key, landed) = put(memory(), vec![], "primary").await;
+        landed.unwrap();
+        r.delete(&key).await.unwrap();
+        put(broken(), vec![memory()], "fallback").await.2.unwrap();
+        put(broken(), vec![], "nowhere").await.2.unwrap_err();
+        assert_eq!(
+            *outbox.owed.lock().unwrap(),
+            ["copy primary", "delete primary", "copy fallback"]
+        );
+    }
+
+    /// What a decorator is asked to owe reaches the outbox beneath it: the
+    /// trait's default would answer `Ok` and drop the copy unnoticed.
+    #[tokio::test]
+    async fn decorators_forward_owed_copies() {
+        let outbox = Arc::new(ListedOutbox::default());
+        let memory: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
+        let replicated: Arc<dyn Storage> = Arc::new(
+            RedundantStorage::new(memory, vec![], Duration::from_secs(5))
+                .with_outbox(outbox.clone()),
+        );
+        let envelope = Envelope::new(
+            Arc::new(MockKeyVault::new()),
+            Arc::new(MemoryDekStore::default()),
+        );
+        let encrypted = EncryptedStorage::new(replicated.clone(), Arc::new(envelope));
+        let guarded = GuardedStorage::new(Arc::new(StoreIdentity::new(
+            "test".into(),
+            StoreRole::Primary,
+            replicated,
+            Arc::new(MemoryStoreLedger::default()),
+        )));
+        for (storage, key) in [
+            (&encrypted as &dyn Storage, "encrypted"),
+            (&guarded, "guarded"),
+        ] {
+            storage
+                .owe_replicas(&StorageKey::new(key).unwrap())
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            *outbox.owed.lock().unwrap(),
+            ["copy encrypted", "copy guarded"]
+        );
+    }
+
+    /// A write or delete the outbox could not record fails, so its caller
+    /// retries it, and the delete removes nothing.
+    #[tokio::test]
+    async fn an_unrecorded_write_or_delete_fails() {
+        let primary: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
+        let key = StorageKey::new("a.bin").unwrap();
+        let r = RedundantStorage::new(primary.clone(), vec![], Duration::from_secs(5)).with_outbox(
+            Arc::new(ListedOutbox {
+                down: true,
+                ..ListedOutbox::default()
+            }),
+        );
+        let err = r
+            .put(&key, Bytes::from_static(b"x"), ContentType::octet_stream())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, StorageError::Outbox(_)), "got {err:?}");
+        let err = r.delete(&key).await.unwrap_err();
+        assert!(matches!(err, StorageError::Outbox(_)), "got {err:?}");
+        assert!(primary.head(&key).await.unwrap().is_some());
     }
 
     /// Only a PRIMARY delete failure propagates; secondary failures are
@@ -766,12 +791,7 @@ mod tests {
         let primary: Arc<dyn Storage> = Arc::new(FailingBackend::new("p", true, false));
         let fallback: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
         put_direct(&fallback, &key).await;
-        let r = RedundantStorage::new(
-            primary,
-            vec![fallback.clone()],
-            vec![],
-            Duration::from_secs(5),
-        );
+        let r = RedundantStorage::new(primary, vec![fallback.clone()], Duration::from_secs(5));
         let err = r.delete(&key).await.unwrap_err();
         assert!(matches!(err, StorageError::Backend { .. }), "got {err:?}");
         assert!(
@@ -783,12 +803,7 @@ mod tests {
         let primary: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
         put_direct(&primary, &key).await;
         let fallback: Arc<dyn Storage> = Arc::new(FailingBackend::new("fb", true, false));
-        let r = RedundantStorage::new(
-            primary.clone(),
-            vec![fallback],
-            vec![],
-            Duration::from_secs(5),
-        );
+        let r = RedundantStorage::new(primary.clone(), vec![fallback], Duration::from_secs(5));
         r.delete(&key).await.unwrap();
         assert!(primary.head(&key).await.unwrap().is_none());
     }
@@ -801,14 +816,14 @@ mod tests {
 
         let primary: Arc<dyn Storage> = Arc::new(FailingBackend::new("p", false, true));
         let fallback: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
-        let r = RedundantStorage::new(primary, vec![fallback], vec![], Duration::from_secs(5));
+        let r = RedundantStorage::new(primary, vec![fallback], Duration::from_secs(5));
         let err = r.head(&key).await.unwrap_err();
         assert!(matches!(err, StorageError::Backend { .. }), "got {err:?}");
 
         // Primary misses cleanly; the fallback's error still propagates.
         let primary: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
         let fallback: Arc<dyn Storage> = Arc::new(FailingBackend::new("fb", false, true));
-        let r = RedundantStorage::new(primary, vec![fallback], vec![], Duration::from_secs(5));
+        let r = RedundantStorage::new(primary, vec![fallback], Duration::from_secs(5));
         let err = r.head(&key).await.unwrap_err();
         assert!(matches!(err, StorageError::Backend { .. }), "got {err:?}");
     }
@@ -820,12 +835,7 @@ mod tests {
         let primary: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
         let fallback: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
         let key = StorageKey::new("a.bin").unwrap();
-        let r = RedundantStorage::new(
-            primary,
-            vec![fallback.clone()],
-            vec![],
-            Duration::from_secs(5),
-        );
+        let r = RedundantStorage::new(primary, vec![fallback.clone()], Duration::from_secs(5));
         assert!(r.head(&key).await.unwrap().is_none());
         put_direct(&fallback, &key).await;
         assert!(r.head(&key).await.unwrap().is_some());
@@ -836,16 +846,9 @@ mod tests {
     async fn list_is_primary_only() {
         let primary: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
         let fallback: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
-        let replica: Arc<dyn Storage> = Arc::new(OpendalStorage::memory().unwrap());
         put_direct(&primary, &StorageKey::new("p.bin").unwrap()).await;
         put_direct(&fallback, &StorageKey::new("f.bin").unwrap()).await;
-        put_direct(&replica, &StorageKey::new("r.bin").unwrap()).await;
-        let r = RedundantStorage::new(
-            primary,
-            vec![fallback],
-            vec![replica],
-            Duration::from_secs(5),
-        );
+        let r = RedundantStorage::new(primary, vec![fallback], Duration::from_secs(5));
         let listed = r.list(String::new(), None, 10).await.unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].key.as_str(), "p.bin");
@@ -860,7 +863,7 @@ mod tests {
             .put(&key, Bytes::from_static(b"v"), ContentType::octet_stream())
             .await
             .unwrap();
-        let r = RedundantStorage::new(primary, vec![fallback], vec![], Duration::from_secs(5));
+        let r = RedundantStorage::new(primary, vec![fallback], Duration::from_secs(5));
         let got = r.get(&key).await.unwrap();
         assert_eq!(&got[..], b"v");
     }
@@ -880,7 +883,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let r = RedundantStorage::new(primary, vec![fallback], vec![], Duration::from_secs(5));
+        let r = RedundantStorage::new(primary, vec![fallback], Duration::from_secs(5));
         assert_eq!(&r.get_range(&key, 2, 3).await.unwrap()[..], b"cde");
         let missing = StorageKey::new("b.bin").unwrap();
         let err = r.get_range(&missing, 0, 1).await.unwrap_err();

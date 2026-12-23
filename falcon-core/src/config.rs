@@ -420,8 +420,15 @@ fn lexical_absolute(path: &Path) -> PathBuf {
     out
 }
 
-/// The file a `sqlite:` URL names, or `None` for an in-memory database or
-/// another scheme.
+impl DatabaseConfig {
+    /// The SQLite file `url` names, or `None` for an in-memory database or
+    /// PostgreSQL.
+    #[must_use]
+    pub fn sqlite_path(&self) -> Option<PathBuf> {
+        sqlite_path(&self.url)
+    }
+}
+
 fn sqlite_path(url: &str) -> Option<PathBuf> {
     let rest = url
         .strip_prefix("sqlite://")
@@ -586,8 +593,14 @@ pub struct StorageConfig {
     pub primary: StorageBackendConfig,
     /// Synchronous fallbacks tried in order if `primary` fails.
     pub fallbacks: Vec<StorageBackendConfig>,
-    /// Async replicas; failures here are logged but do not block recording.
+    /// Off-site stores that get a copy of everything stored, through an
+    /// outbox in the database that retries until each has it (adr/0063). One
+    /// that is down never blocks recording; one added later is sent the
+    /// footage already recorded.
     pub replicas: Vec<StorageBackendConfig>,
+    /// Scheduled database snapshots, which follow the footage to `replicas`.
+    #[validate(nested)]
+    pub snapshots: SnapshotConfig,
     /// Maximum wall-clock budget for the primary→fallback chain before a
     /// segment write is declared failed. Matches the README's "10 s tolerance"
     /// promise.
@@ -655,6 +668,7 @@ impl Default for StorageConfig {
             },
             fallbacks: Vec::new(),
             replicas: Vec::new(),
+            snapshots: SnapshotConfig::default(),
             fallback_budget: Duration::from_secs(10),
             encryption: EncryptionConfig::default(),
             chunk_duration: Duration::from_secs(60),
@@ -669,6 +683,44 @@ impl Default for StorageConfig {
             disk_evict_hysteresis_bytes: 536_870_912,
         }
     }
+}
+
+/// Scheduled snapshots of a SQLite database (adr/0063), sealed under the
+/// master key (`storage.encryption.key_vault`, read even with footage
+/// encryption off) and stored beside the footage, from where they replicate
+/// like it. Taken only with a replica configured; PostgreSQL is backed up
+/// with its own tools.
+#[derive(Debug, Clone, Serialize, Deserialize, Validate)]
+#[serde(deny_unknown_fields, default)]
+pub struct SnapshotConfig {
+    pub enabled: bool,
+    /// Time between snapshots, and so how much of the footage index losing
+    /// the server can lose. Each one writes the whole database. At least a
+    /// minute; default an hour.
+    #[serde(with = "humantime_serde_compat")]
+    #[validate(custom(function = "validate_snapshot_interval"))]
+    pub interval: Duration,
+    /// How many snapshots are kept; the oldest go first. Default 24.
+    #[validate(range(min = 1))]
+    pub keep: u32,
+}
+
+impl Default for SnapshotConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            interval: Duration::from_secs(3600),
+            keep: 24,
+        }
+    }
+}
+
+fn validate_snapshot_interval(interval: &Duration) -> Result<(), ValidationError> {
+    if *interval < Duration::from_secs(60) {
+        return Err(ValidationError::new("snapshot_interval")
+            .with_message("storage.snapshots.interval must be at least 1m".into()));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2485,6 +2537,31 @@ mod tests {
             assert!(err.to_string().contains("chunk_duration"), "{err}");
             Ok(())
         });
+    }
+
+    /// Snapshots are hourly unless set; one a second, or keeping none, is
+    /// refused at load.
+    #[test]
+    fn snapshot_settings_are_bounded() {
+        let defaults = StorageConfig::default().snapshots;
+        assert!(defaults.enabled);
+        assert_eq!(
+            (defaults.interval, defaults.keep),
+            (Duration::from_secs(3600), 24)
+        );
+        for (setting, ok) in [
+            ("interval = \"1m\"", true),
+            ("interval = \"59s\"", false),
+            ("keep = 1", true),
+            ("keep = 0", false),
+        ] {
+            Jail::expect_with(|jail| {
+                jail.create_file("config.toml", &format!("[storage.snapshots]\n{setting}"))?;
+                let loaded = FalconConfig::load(Some(Path::new("config.toml")));
+                assert_eq!(loaded.is_ok(), ok, "{setting}: {:?}", loaded.err());
+                Ok(())
+            });
+        }
     }
 
     /// A spool directory that equals, contains or sits inside a filesystem

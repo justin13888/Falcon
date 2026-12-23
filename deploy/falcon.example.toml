@@ -68,6 +68,24 @@ disk_min_free_bytes = 1073741824
 # disk_evict_enabled = true
 # disk_evict_hysteresis_bytes = 536870912
 
+# An off-site copy of all footage and of the database, in case the server
+# burns or is stolen (docs/operations/backup-restore.md). Falcon keeps
+# retrying until each replica has everything; `falcon backup verify` checks.
+# [[storage.replicas]]
+# kind = "s3"
+# bucket = "falcon-offsite"
+# region = "us-east-1"
+# access_key_id = "falcon"
+# secret_key_env = "OFFSITE_SECRET_KEY"
+#
+# Snapshots of a SQLite database, sealed under the master key below and sent
+# to every replica. Footage newer than the last snapshot is not indexed after
+# a restore. Defaults shown.
+# [storage.snapshots]
+# enabled = true
+# interval = "1h"
+# keep = 24
+
 [storage.encryption]
 enabled = true
 [storage.encryption.key_vault]

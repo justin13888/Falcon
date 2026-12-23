@@ -109,7 +109,8 @@ The review covers the repository as of 2026-09-01.
 | Filesystem storage | **Implemented** | Local object backend through OpenDAL (`falcon-storage/src/backend.rs`). |
 | S3-compatible storage | **Implemented** | Bucket, region, optional prefix/endpoint, and environment-sourced credentials through OpenDAL. |
 | Storage fallbacks | **Implemented** | Ordered synchronous fallback attempts under one configurable wall-clock budget (`falcon-storage/src/redundant.rs`). |
-| Asynchronous replicas | **Implemented** | Concurrent best-effort replica fan-out after one synchronous destination succeeds; failures are logged/metricized and do not block recording. |
+| Off-site replicas | **Implemented** | A durable outbox copies every stored object to each replica with retry, backoff and backfill, and reports lag (`falcon-record/src/replication.rs`, [storage/redundancy](storage/redundancy.md)). |
+| Off-site database backup | **Implemented for SQLite** | Scheduled snapshots sealed under the master key follow the footage to every replica; `falcon backup verify` and `falcon backup restore` ([operations/backup-restore](operations/backup-restore.md)). |
 | At-rest video encryption | **Implemented, opt-in** | Envelope encryption (adr/0051): a key-ID'd master key wraps per-camera, per-day data keys in the database; each fragment is sealed alone with XChaCha20-Poly1305 bound to its camera, chunk and offset; keys cached and zeroized (`falcon-storage/src/encryption.rs`). |
 | Encryption-key rotation | **Implemented** | `falcon keys rotate --old-key-file PATH` re-wraps the data keys under the configured master key without rewriting footage ([storage/encryption](storage/encryption.md#rotation)). |
 | Multi-node clustering/HA | **Not implemented** | The architecture targets a single host/process with SQLite and a process-local event bus. Storage replication is not server failover. |

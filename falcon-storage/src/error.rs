@@ -59,6 +59,10 @@ pub enum StorageError {
     #[error("store ledger failed: {0}")]
     Ledger(String),
 
+    /// What the replicas are owed could not be recorded (adr/0063).
+    #[error("replication outbox failed: {0}")]
+    Outbox(String),
+
     #[error("encryption error: {0}")]
     Encryption(#[from] EncryptionError),
 
@@ -108,6 +112,16 @@ pub enum EncryptionError {
     ForeignKek {
         dek: String,
         wrapped_under: String,
+        configured: String,
+    },
+    /// A database snapshot is sealed under another master key than the
+    /// configured one, such as the one before a rotation (adr/0063).
+    #[error(
+        "snapshot {snapshot} is sealed under master key {sealed_under}, but the configured master key is {configured}"
+    )]
+    ForeignSnapshot {
+        snapshot: String,
+        sealed_under: String,
         configured: String,
     },
     /// Camera credentials that authenticated but do not decode: a bug, not

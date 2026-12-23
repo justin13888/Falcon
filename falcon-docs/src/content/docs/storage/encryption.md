@@ -64,6 +64,21 @@ and `ChunkStore::read_fragment`/`get_object`/`recover` take the camera):
 a payload whose DEK belongs to another scope is `WrongScope` before any
 decryption. A payload in any other format is `UnknownFormat`.
 
+## Database snapshots
+
+A snapshot holds the DEKs, so it is sealed under the KEK instead
+(`Envelope::snapshot_cipher`, adr/0063):
+
+```
+[ 0x01 ][ 8-byte KEK id ][ 24-byte nonce ][ ciphertext ][ 16-byte tag ]
+```
+
+The key is HKDF-SHA256(KEK, salt = snapshot name, info
+`falcon-db-snapshot-v1`), one per snapshot. The AAD binds each object to its
+place, manifest or part number, so parts cannot be reordered or taken from
+another snapshot. One sealed under another master key is `ForeignSnapshot`,
+naming both keys. Snapshots are sealed even with footage encryption off.
+
 ## Caching and zeroization
 
 `Envelope` reads the KEK on first use (`check_key` forces it) and caches
@@ -85,6 +100,9 @@ errors name keys by id only.
    command.
 4. Start the server. With encryption on, boot fails if any DEK is wrapped
    under another key, naming `falcon keys rotate`.
+5. Database snapshots from before still need the old key. With a replica the
+   server takes a new one at start; keep the old key until
+   `falcon backup verify` passes.
 
 ## Decisions
 

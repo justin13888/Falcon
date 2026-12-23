@@ -480,6 +480,18 @@ opening it (`claim_id`, `claimed_at`), and `created_at`.
 `StoreIdentityRepo::complete_open` updates only under the claim that holds
 the row, and a claim replaces another only once that one is stale.
 
+### Migration 0020 — replication outbox
+
+`0020_replication_outbox.sql` (adr/0063, [storage/redundancy](../storage/redundancy.md))
+adds `replication_targets`, one row per configured replica: `target` (its
+store location), `store_id` (the store its backfill last covered, `NULL`
+until one finishes) and `created_at`; and `replication_tasks`, the one
+pending operation per target and object (`PRIMARY KEY (target,
+storage_key)`): `op` (`copy`/`delete`), `backfill`, `queued_at`,
+`next_attempt_at` (also the lease of a running attempt), `attempts`,
+`version` and `last_error`. Replacing an operation raises `version`, so an
+attempt already running cannot settle the newer one.
+
 ### FK / cascade map
 
 | Table | FK | On camera delete… |

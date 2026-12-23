@@ -105,6 +105,11 @@ endpoint = "http://minio:9000"
 access_key_id = "falcon"
 secret_key_env = "FALCON_REPLICA_SECRET"
 
+[storage.snapshots]
+enabled = true
+interval = "1h"
+keep = 24
+
 [storage.encryption]
 enabled = true
 
