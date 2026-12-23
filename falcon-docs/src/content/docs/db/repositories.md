@@ -194,7 +194,7 @@ a chunk — its chunk's `storage_key`, `byte_offset` and stored `size_bytes`
 | `sealed_bytes`, `held_bytes` | Every camera's sealed bytes, the footage stored; the part a hold pins. |
 | `writes_between` | Each camera's sealed chunks, bytes and span, for chunks that ended in a stretch of time — what the write rate is measured from. |
 | `is_held` | Whether an active hold pins the chunk, asked just before each deletion. |
-| `delete` | Deletes the chunk, by cascade its fragment rows, and the activity rows its camera has no other chunk for, in one transaction (adr/0070). |
+| `delete` | Deletes the chunk, by cascade its fragment rows, and the activity rows its camera has no other chunk for, in one transaction; those a chunk still open may cover go back to the sweep (adr/0070). |
 
 **`ActivityRepo`** (`repositories/activity.rs`, migration 0026, adr/0070):
 the motion-activity series, one row per camera and 10 s bucket.

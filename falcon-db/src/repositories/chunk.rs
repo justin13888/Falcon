@@ -504,6 +504,20 @@ impl ChunkRepo for SqlxChunkRepo {
                 .bind(last)
                 .fetch_all(&mut *tx)
                 .await?;
+                // An open chunk may yet seal short of these, so the sweep must
+                // judge them again.
+                let waiting = buckets.iter().copied().filter(|b| left.only_open(*b));
+                for (from, to) in runs(waiting) {
+                    sqlx::query(
+                        "UPDATE activity_buckets SET has_footage = FALSE
+                         WHERE camera_id = $1 AND bucket BETWEEN $2 AND $3",
+                    )
+                    .bind(&camera)
+                    .bind(from)
+                    .bind(to)
+                    .execute(&mut *tx)
+                    .await?;
+                }
                 for (from, to) in runs(buckets.into_iter().filter(|b| !left.any(*b))) {
                     sqlx::query(DELETE_RUN_SQL)
                         .bind(&camera)

@@ -4,8 +4,9 @@
 //!
 //! A row starts out unchecked. [`ActivityRepo::settle`] marks it once a
 //! sealed chunk covers it, or deletes it when none will; from then on
-//! [`super::ChunkRepo::delete`] deletes it with the last such chunk. So each
-//! row is looked at once, however long its footage is kept.
+//! [`super::ChunkRepo::delete`] deletes it with the last such chunk, or
+//! unmarks it when a chunk still open may cover it. So each row is looked at
+//! once, however long its footage is kept, unless it waits for an open chunk.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -297,6 +298,11 @@ impl Footage {
     /// Whether any chunk does, or may.
     pub(super) fn any(&self, bucket: i64) -> bool {
         self.open_from.is_some_and(|from| from <= bucket) || self.sealed(bucket)
+    }
+
+    /// Whether an open chunk may cover `bucket` and no sealed one does.
+    pub(super) fn only_open(&self, bucket: i64) -> bool {
+        self.any(bucket) && !self.sealed(bucket)
     }
 }
 
