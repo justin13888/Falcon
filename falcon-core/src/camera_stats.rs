@@ -91,6 +91,18 @@ pub struct CameraSnapshot {
     /// From handing a frame's regions to inference to its detections;
     /// `None` when nothing was inferred in the last minute.
     pub inference_latency: Option<LatencySummary>,
+    /// How often frames are analysed; `None` while no analyzer runs.
+    pub analysis_rate: Option<AnalysisRate>,
+}
+
+/// How often a camera's frames are analysed now (adr/0062).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AnalysisRate {
+    /// Frames a second its analysis stream is sampled at.
+    pub fps: f32,
+    /// How many times that has been lowered below the configured rate; 0 at
+    /// the configured rate.
+    pub shed_steps: u32,
 }
 
 /// A stream's average rate over the last ten seconds.
@@ -139,6 +151,7 @@ struct State {
     gaps: VecDeque<GapMinute>,
     decodes: VecDeque<(Instant, Duration)>,
     inferences: VecDeque<(Instant, Duration)>,
+    analysis_rate: Option<AnalysisRate>,
 }
 
 #[derive(Debug)]
@@ -194,6 +207,12 @@ impl CameraMeter {
     /// Inference answered after `latency`.
     pub fn inferred(&self, latency: Duration) {
         push_sample(&mut self.state.lock().inferences, Instant::now(), latency);
+    }
+
+    /// Frames are analysed at `rate` from now on; `None` once the analyzer
+    /// stopped.
+    pub fn analysis_rate(&self, rate: Option<AnalysisRate>) {
+        self.state.lock().analysis_rate = rate;
     }
 
     #[must_use]
@@ -284,6 +303,7 @@ impl CameraMeter {
         let last_footage_at = state.footage_end;
         let decodes = recent(&state.decodes, now);
         let inferences = recent(&state.inferences, now);
+        let analysis_rate = state.analysis_rate;
         drop(state);
 
         let open = wall.duration_since(last_footage_at.unwrap_or(self.since));
@@ -299,6 +319,7 @@ impl CameraMeter {
             last_footage_at,
             decoder_lag: summarise(decodes),
             inference_latency: summarise(inferences),
+            analysis_rate,
         }
     }
 }

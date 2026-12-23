@@ -899,6 +899,17 @@ pub struct DetectionConfig {
     /// second reach motion analysis and inference.
     #[validate(range(min = 0.5, max = 30.0))]
     pub analysis_fps: f32,
+    /// Analysis lag, from a frame's arrival to its detections, past which a
+    /// result is late. A camera whose results stay late is sampled less
+    /// often until they come within half of this again (adr/0062).
+    #[serde(with = "humantime_serde_compat")]
+    #[validate(custom(function = "validate_analysis_lag_threshold"))]
+    pub analysis_lag_threshold: Duration,
+    /// Rate, in frames per second, late results never lower a camera's
+    /// sampling below (adr/0062). At or above `analysis_fps`, the rate is
+    /// never lowered.
+    #[validate(range(min = 0.5, max = 30.0))]
+    pub analysis_fps_floor: f32,
     /// Path to the detector ONNX model: a YOLO11n or YOLOv8n export. The
     /// default is the pinned `yolo11n` that `falcon models fetch` installs
     /// and the image bundles (adr/0055).
@@ -988,6 +999,8 @@ impl Default for DetectionConfig {
         Self {
             enabled: true,
             analysis_fps: 5.0,
+            analysis_lag_threshold: Duration::from_secs(1),
+            analysis_fps_floor: 1.0,
             model_path: PathBuf::from("models/yolo11n.onnx"),
             model_sha256: None,
             input_size: 320,
@@ -1033,6 +1046,18 @@ fn validate_review_gap(gap: &Duration) -> Result<(), ValidationError> {
     } else {
         Err(ValidationError::new("review_gap")
             .with_message("detection.review_gap must be at least 1s".into()))
+    }
+}
+
+/// Bounds on `detection.analysis_lag_threshold`: under a tenth of a second
+/// a healthy pool reads as late, and past ten seconds a camera is all but
+/// unwatched before anything is done about it (adr/0062).
+fn validate_analysis_lag_threshold(lag: &Duration) -> Result<(), ValidationError> {
+    if (Duration::from_millis(100)..=Duration::from_secs(10)).contains(lag) {
+        Ok(())
+    } else {
+        Err(ValidationError::new("analysis_lag_threshold")
+            .with_message("detection.analysis_lag_threshold must be between 100ms and 10s".into()))
     }
 }
 
@@ -2159,6 +2184,26 @@ mod tests {
         }
         for (i, set) in refused.iter().enumerate() {
             assert!(!valid(set), "refused case {i}");
+        }
+    }
+
+    /// The rate-shedding knobs (adr/0062) accept their documented bounds and
+    /// nothing past them; a floor above the rate is allowed, and turns
+    /// shedding off.
+    #[test]
+    fn shedding_knobs_are_bounded() {
+        let config = |millis, fps_floor| DetectionConfig {
+            analysis_lag_threshold: Duration::from_millis(millis),
+            analysis_fps_floor: fps_floor,
+            ..DetectionConfig::default()
+        };
+        for (millis, fps_floor) in [(100, 0.5), (10_000, 30.0)] {
+            let config = config(millis, fps_floor);
+            assert!(config.validate().is_ok(), "{millis} ms, {fps_floor} fps");
+        }
+        for (millis, fps_floor) in [(99, 1.0), (10_001, 1.0), (1_000, 0.49), (1_000, 30.1)] {
+            let config = config(millis, fps_floor);
+            assert!(config.validate().is_err(), "{millis} ms, {fps_floor} fps");
         }
     }
 

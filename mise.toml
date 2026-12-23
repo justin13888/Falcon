@@ -321,7 +321,7 @@ run = "bash deploy/helm/falcon/e2e/kind.sh"
 # --- Release gates (.github/workflows/release-pr.yml slots) ---------------
 
 [tasks."bench:cpu-budget"]
-description = "CPU budget (adr/0011): 8 cameras with substreams, 4 pinned cores, no gaps, lag p95 < 2 s, CPU <= 70%"
+description = "CPU budget (adr/0011): 8 cameras with substreams, 4 pinned cores, no gaps, lag p95 < 2 s, CPU <= 70%, no rate shedding"
 # Needs ffmpeg and taskset on PATH and an ONNX Runtime library ort can load.
 # The detector is the pinned default the image ships, installed by the
 # built binary's `falcon models fetch` (adr/0055) unless

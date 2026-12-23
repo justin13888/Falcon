@@ -70,6 +70,13 @@ pub struct DetectionSettings {
     /// Frames a second each camera's analysis stream is sampled at, 0.5 to
     /// 30.
     pub analysis_fps: f64,
+    /// Analysis lag past which a camera's results are late and it is
+    /// sampled less often, until they come within half of this again; 0.1
+    /// to 10.
+    pub analysis_lag_threshold_seconds: f64,
+    /// Rate that sampling is never lowered below, 0.5 to 30; at or above
+    /// `analysis_fps` it is never lowered.
+    pub analysis_fps_floor: f64,
     /// The detector ONNX model, as a path on the server.
     pub model_path: String,
     /// Lowercase hex SHA-256 the model must match.
@@ -233,6 +240,8 @@ impl From<&DetectionConfig> for DetectionSettings {
         Self {
             enabled: c.enabled,
             analysis_fps: wide(c.analysis_fps),
+            analysis_lag_threshold_seconds: seconds(c.analysis_lag_threshold),
+            analysis_fps_floor: wide(c.analysis_fps_floor),
             model_path: path(&c.model_path),
             model_sha256: c.model_sha256.clone(),
             input_size: c.input_size,
@@ -262,6 +271,11 @@ impl DetectionSettings {
         Ok(DetectionConfig {
             enabled: self.enabled,
             analysis_fps: narrow(self.analysis_fps),
+            analysis_lag_threshold: duration(
+                "detection.analysis_lag_threshold_seconds",
+                self.analysis_lag_threshold_seconds,
+            )?,
+            analysis_fps_floor: narrow(self.analysis_fps_floor),
             model_path: PathBuf::from(self.model_path),
             model_sha256: self.model_sha256,
             input_size: self.input_size,
@@ -407,6 +421,8 @@ mod tests {
         let mut settings = RuntimeSettings::default();
         settings.ingest.read_timeout = Duration::from_millis(1_250);
         settings.detection.confidence_threshold = 0.45;
+        settings.detection.analysis_lag_threshold = Duration::from_millis(1_500);
+        settings.detection.analysis_fps_floor = 0.7;
         settings.audio.enabled = true;
         settings.detection.motion_frame_height = 180;
         settings.detection.motion_contrast_normalization = false;

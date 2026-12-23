@@ -54,6 +54,19 @@ falcon_vision_analysis_lag_seconds_sum 10
     assert_eq!(summary_quantile(exposition, "absent", "0.95"), None);
 }
 
+/// One shedding camera among eight is seen, and an absent gauge is not 0.
+#[test]
+fn a_gauge_reads_its_largest_series() {
+    let exposition = "\
+# TYPE falcon_vision_analysis_shed_steps gauge
+falcon_vision_analysis_shed_steps{camera=\"a\"} 0
+falcon_vision_analysis_shed_steps{camera=\"b\"} 2
+falcon_vision_analysis_shed_steps{camera=\"c\"} 0
+";
+    assert_eq!(gauge_max(exposition, SHED_STEPS), Some(2.0));
+    assert_eq!(gauge_max("", SHED_STEPS), None);
+}
+
 fn passing() -> Measured {
     Measured {
         cpu_fraction: 0.5,
@@ -63,6 +76,7 @@ fn passing() -> Measured {
         keyframes_missing: 0,
         frames_dropped: 0.0,
         frames_analysed: 1_000.0,
+        shed_steps: Some(0.0),
     }
 }
 
@@ -106,6 +120,17 @@ fn each_budget_is_enforced() {
         },
         Measured {
             frames_dropped: 1.0,
+            ..passing()
+        },
+        // Cheap and prompt, because it analyses fewer frames than configured.
+        Measured {
+            cpu_fraction: 0.2,
+            lag_p95_seconds: Some(0.3),
+            shed_steps: Some(1.0),
+            ..passing()
+        },
+        Measured {
+            shed_steps: None,
             ..passing()
         },
     ];

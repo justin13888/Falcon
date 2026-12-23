@@ -33,7 +33,7 @@ pub use alerts::{
 };
 pub use build_info::{BuildInfo, LICENSE, REVISION, SOURCE_URL, VERSION};
 pub use camera_stats::{
-    CameraMeter, CameraSnapshot, CameraStats, GapSummary, LatencySummary, StreamRate,
+    AnalysisRate, CameraMeter, CameraSnapshot, CameraStats, GapSummary, LatencySummary, StreamRate,
 };
 pub use clock::{Clock, WallClock};
 pub use config::{

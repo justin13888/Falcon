@@ -1,0 +1,59 @@
+amends "Adr.pkl"
+
+id = 62
+title = "Shed analysis rate while results stay late"
+status = "accepted"
+date = "2026-12-23"
+context {
+  "More cameras or busier scenes than the CPU budget of ADR 0011 allows saturate the one inference pool (#70)."
+  "A camera has one request out at a time and drops the frames in between, so lag is bounded, but every result is still late and the frames between are converted and searched for motion for nothing."
+  "Nothing told an operator that a camera was analysed less often than configured."
+}
+decision {
+  "Each camera's analyzer measures its own lag, from a frame's arrival to its detections, and judges it over windows of 3 s, or of the threshold if that is longer."
+  "Two windows in a row in which most results came later than `detection.analysis_lag_threshold` (1 s) halve that camera's analysis rate, down to `detection.analysis_fps_floor` (1 fps). A request still out past the threshold counts as late."
+  "Five windows in a row in which at least nine in ten results came within half the threshold double the rate again, up to `detection.analysis_fps`. A window with nothing inferred counts as one of them."
+  "When a raised rate has to be lowered again before it has lasted as long as it waited, counted in windows since the raise, the next wait doubles, up to 100 windows (5 min). A raise that lasts resets it."
+  "Only analysis is shed. The recording path has its own stream, task and queue (ADR 0053), and every access unit is still decoded, since a P-frame needs its predecessors."
+  "The gauges `falcon_vision_analysis_fps` and `falcon_vision_analysis_shed_steps` carry each camera's current rate and the halvings behind it."
+  "The camera's meter (ADR 0060) keeps both too, and `GET /api/system/camera-health` returns them as `analysis_rate`, null while no analyzer runs."
+  "The camera's `cv:camera:{id}` health component is degraded with cause `analysis-rate` while the rate is lowered."
+  "The CPU-budget release gate (ADR 0011) fails when any camera's rate is lowered while it measures: analysing less costs less CPU, so an overloaded build would otherwise pass."
+}
+consequences {
+  "The health component publishes only a change of status, so for a camera already degraded for another cause, shedding shows only in the gauges and in camera health."
+  "At 5 fps, sustained overload reaches the 1 fps floor in about 18 s, and a full recovery takes about 45 s."
+  "Cameras shed on their own lag, so a camera that asks for more of a shared pool is not singled out: every camera the pool answers late slows down."
+  "At a lower rate, whatever is counted in analysed frames takes longer: a new object needs two, and a stationary one is re-checked every 50."
+  "On a host where one unloaded inference takes over half the threshold, a lowered rate stays lowered until inference is idle or the threshold is raised."
+  "At the floor the pool can still be saturated. Lag is then bounded by one request per camera, as before."
+}
+alternatives {
+  new {
+    option = "Rely on dropping the frames that arrive while a request is out"
+    rejectedBecause =
+      "It bounds lag but keeps the pool saturated and every result late, and spends conversion and motion search on frames nothing will infer."
+  }
+  new {
+    option = "Lower every camera's rate together from the scheduler"
+    rejectedBecause =
+      "It would slow cameras whose results are prompt, and the scheduler sees neither decode lag nor the time a frame waited before it was submitted."
+  }
+  new {
+    option = "Restore the rate at the same threshold that lowers it"
+    rejectedBecause =
+      "A camera near the threshold would switch back and forth for as long as it stays there."
+  }
+  new {
+    option = "Restore after a fixed wait"
+    rejectedBecause =
+      "Under an overload that stays, the rate would be raised and lowered again every half minute, each time with a health event."
+  }
+  new {
+    option = "Make the windows and the wait configurable"
+    rejectedBecause =
+      "The threshold and the floor say what an operator cares about; nobody has asked to tune the rest."
+  }
+}
+issues { 70 }
+tags { "vision"; "performance" }
