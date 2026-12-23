@@ -108,6 +108,7 @@ pub(crate) async fn list_review_items(
         bookmarked: query.bookmarked,
         false_positive: query.false_positive,
         cameras,
+        ..ReviewFilter::default()
     };
     let rows = api
         .repositories

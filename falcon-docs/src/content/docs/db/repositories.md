@@ -216,15 +216,18 @@ shared by every `ChunkRepo` query above that mentions held chunks.
 | `list` | `DetectionFilter { camera_id, label, since (>=), until (<), only_unacknowledged, review_item_id }`, `ORDER BY occurred_at DESC LIMIT ? OFFSET ?` (`detection.rs:99-121`). |
 | `count` | Same filter, `COUNT(*)` → u64 (clamped ≥ 0). |
 
-**`ReviewRepo`** (`repositories/review.rs`): review items (migration 0012,
-adr/0038).
+**`ReviewRepo`** (`repositories/review.rs`): review items (migrations 0012
+and 0024, adr/0038).
 
 | Method | Contract |
 |---|---|
-| `upsert` | Inserts, or rewrites only the columns analysis owns (`severity`, `ended_at`, `labels_json`, `zones_json`); a reviewer's marks survive every upsert. |
+| `upsert` | Inserts, or rewrites only the columns analysis owns (`severity`, `ended_at`, the labels with their scores, the zones); a reviewer's marks survive every upsert. |
 | `close_open` | Ends every open item, of one camera when given, except `keep`, at its latest detection after its start, else at its start; returns how many closed. |
 | `get` | `Option<ReviewItemRow>`. |
 | `list` | `ReviewFilter { camera_id, severity, since (>=), until (<), acknowledged, bookmarked, false_positive }` on `started_at`, `ORDER BY started_at DESC, id DESC LIMIT ? OFFSET ?`. |
+| `search` | `ReviewFilter` also takes `labels`, `zones` and `identities` (any of each), `min_score` (of the named labels, or any), and `reviewed` by `viewer`. The items after a `ReviewCursor (started_at, id)`, in `list`'s order, each with the viewer's `reviewed_at` (adr/0068). |
+| `summary` | The same filter counted per day and severity, newest day first, at an offset from UTC in minutes. |
+| `set_reviewed` | Sets or clears one user's own mark; an unknown user or item → `NotFound`. |
 | `set_mark` | Sets (`Some`) or clears (`None`) one of the three marks; 0 rows → `NotFound`. |
 
 **`FaceRepo`** (`repositories/face.rs:16-52`)

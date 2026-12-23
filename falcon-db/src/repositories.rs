@@ -61,7 +61,9 @@ pub use recording::{RecordingRepo, SqlxRecordingRepo};
 pub use replication::{
     ReplicationOp, ReplicationRepo, ReplicationStatus, ReplicationTask, SqlxReplicationRepo,
 };
-pub use review::{ReviewFilter, ReviewMark, ReviewRepo, SqlxReviewRepo};
+pub use review::{
+    ReviewCursor, ReviewDay, ReviewFilter, ReviewMark, ReviewRepo, ReviewedItem, SqlxReviewRepo,
+};
 pub use segment::{SegmentRepo, SegmentWindow, SqlxSegmentRepo};
 pub use session::{SessionRepo, SqlxSessionRepo};
 pub use settings::{SettingsRepo, SqlxSettingsRepo, StoredSettings};
