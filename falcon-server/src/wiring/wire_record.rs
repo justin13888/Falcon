@@ -62,7 +62,8 @@ pub(super) fn retention_sweeper(
         repos.reviews.clone(),
     )
     .with_identities(stores.clone())
-    .with_stills(repos.stills.clone());
+    .with_stills(repos.stills.clone())
+    .with_activity(repos.activity.clone());
     let eviction = falcon_record::EvictionConfig {
         horizon: config.storage.evict_horizon,
         watermark_bytes: config.storage.disk_min_free_bytes,

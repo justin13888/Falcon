@@ -121,6 +121,7 @@ implementation names, `label` is a COCO class, `result` is the enum below.
 | `falcon_ingest_timeouts_total` | counter | `camera`, `phase` ∈ {`describe`, `setup`, `play`, `read`} | `falcon-stream/src/ingest.rs` (`timeout_error` — `[ingest]` timeout expiries, [stream/ingest](../stream/ingest.md)) |
 | `falcon_ingest_invalid_frames_total` | counter | `camera` | `falcon-stream/src/ingest.rs` (invalid-frame gate: every skipped malformed access unit, [stream/ingest](../stream/ingest.md)) |
 | `falcon_retention_deleted_total` | counter | — | `falcon-record/src/retention.rs` (chunks discarded or past their tier's window, adr/0044) |
+| `falcon_retention_activity_deleted_total` | counter | — | `falcon-record/src/retention.rs` (motion-activity rows no footage was stored for, adr/0069) |
 | `falcon_retention_tiered_total` | counter | `tier` | `falcon-record/src/retention.rs` (sealed chunks given a retention tier: `continuous`, `event` or `discard`) |
 | `falcon_retention_quota_deleted_total` | counter | `camera` | `falcon-record/src/retention.rs` (chunks deleted to bring a camera under `recording.quota_bytes`) |
 | `falcon_retention_stills_deleted_total` | counter | `kind` | `falcon-record/src/retention/stills.rs` (still frames nothing keeps any more, adr/0065) |
